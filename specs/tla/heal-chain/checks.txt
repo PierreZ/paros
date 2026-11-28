@@ -1,0 +1,17 @@
+# How the matchmakers keep the heals of a sealed segment (R8 of
+# docs/architecture/04-7-segments.md): one decree for each heal, the chain,
+# and the handover that carries the decree.
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+heal           pass       ci
+heal_chain     violation  ci
+heal_one       violation  ci
+heal_frozen    violation  ci
+heal_proposed  violation  ci
+heals          pass       ci
+heals_vote     violation  ci
+reach_carried  violation  ci
+reach_vote     violation  ci
+reach_two      violation  ci

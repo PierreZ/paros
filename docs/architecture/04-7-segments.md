@@ -352,8 +352,22 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     tally across the heal is `held-reseat/`): the leader and the new replica read
     the heal from the chain on each beat, so the tally judges the segment over the healed set
     through changes of leader (controls: only the node that ran the `Decree` learns it, `own`;
-    a read only at an election or a boot, `election`). How the answers of the matchmakers carry
-    the heal is not designed yet.
+    a read only at an election or a boot, `election`). Which answers of the matchmakers carry
+    the heal to a reader is the step that builds the read (**Open**, step 6).
+  - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
+    Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
+    vote, durable, and only a member that serves the generation of the request votes. A node
+    that saw heal k chosen publishes it into the chain, an add-only record keyed by the segment
+    and the heal number, so every writer writes the chosen value. A node opens heal k + 1 only
+    on the set that the chain gives for heal k, never on a vote. A matchmaker handover carries
+    the decree acceptors: each frozen member reports its promise and its vote of each heal, the
+    close takes the maximum promise and the highest-ballot vote of the stop quorum, and a member
+    of the new set activates with them merged into what it holds. `specs/tla/heal-chain/`
+    checks it: one value chosen for each heal across a handover, every record of the chain
+    chosen, and each heal on the set of the heal before it (controls: a close that carries only
+    the chain, `heal_chain`; the votes of one report, `heal_one`; a frozen member that votes,
+    `heal_frozen`; a publish of a proposal, `heal_proposed`; a heal opened on a vote,
+    `heals_vote`). Not built.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on
