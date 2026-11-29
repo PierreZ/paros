@@ -308,8 +308,10 @@ impl HealerReady<'_> {
                 HealRequest::Prepare { ballot, .. } | HealRequest::Accept { ballot, .. } =>
                     ballot.round <= written,
                 HealRequest::Publish { .. } => true,
+                // A healer reads no chain: a leader's held tally does.
+                HealRequest::Read { .. } => false,
             }),
-            "a heal request carries a round that is on disk before it leaves"
+            "a heal request carries a round that is on disk before it leaves, and a healer sends no read"
         );
         &h.pending
     }
@@ -792,7 +794,9 @@ impl Healer {
                     promised: *promised,
                 }
             }
-            HealReply::Published { .. } | HealReply::Refused { .. } => HealStep::Ignored,
+            HealReply::Published { .. } | HealReply::Heals { .. } | HealReply::Refused { .. } => {
+                HealStep::Ignored
+            }
         }
     }
 

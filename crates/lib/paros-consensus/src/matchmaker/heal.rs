@@ -67,7 +67,12 @@ impl Matchmaker {
         let generation = request.generation();
         let segment = request.segment();
         let writes = self.pending_writes.len();
-        let reply = if self.generation_refusal(generation).is_some() {
+        let reply = if let HealRequest::Read { .. } = request {
+            // A read is answered whatever generation this member serves:
+            // every record of the chain is chosen, so a member that lags
+            // answers a part of the truth, and a frozen one too.
+            self.read_heals(generation, segment)
+        } else if self.generation_refusal(generation).is_some() {
             HealReply::Refused {
                 matchmaker: self.config.id,
                 generation,
@@ -92,6 +97,7 @@ impl Matchmaker {
                 HealRequest::Publish {
                     start, end, heals, ..
                 } => self.publish_heals(generation, segment, start, end, heals),
+                HealRequest::Read { .. } => unreachable!("a read is answered above"),
             }
         };
         assert!(
@@ -102,6 +108,12 @@ impl Matchmaker {
             assert!(
                 self.pending_writes.len() == writes,
                 "a refused heal request writes nothing"
+            );
+        }
+        if matches!(reply, HealReply::Heals { .. }) {
+            assert!(
+                self.pending_writes.len() == writes,
+                "a read of the heals writes nothing"
             );
         }
         assert!(
@@ -209,6 +221,51 @@ impl Matchmaker {
                 ballot,
                 promised,
             },
+        }
+    }
+
+    /// The chosen heals that the chain holds, for each segment from
+    /// `segment` on that has any, at most [`Limits::registry_page`] of
+    /// them, and the first segment of the next page when the page is cut
+    /// short. Reads only.
+    ///
+    /// [`Limits::registry_page`]: crate::contract::Limits::registry_page
+    fn read_heals(&self, generation: MatchmakerGeneration, segment: SegmentId) -> HealReply {
+        let page = self.limits.registry_page;
+        assert!(page > 0, "a registry page holds a record");
+        let mut healed = self
+            .hard_state
+            .journal
+            .segments
+            .range(segment..)
+            .filter(|(_, record)| !record.heals.is_empty());
+        let heals: BTreeMap<SegmentId, BTreeMap<HealNumber, Heal>> = healed
+            .by_ref()
+            .take(page)
+            .map(|(id, record)| (*id, record.heals.clone()))
+            .collect();
+        let next = healed.next().map(|(id, _)| *id);
+        assert!(heals.len() <= page, "a read answers one page at most");
+        assert!(
+            heals.values().all(|chosen| !chosen.is_empty()),
+            "a page holds only segments that have heals"
+        );
+        assert!(
+            next.is_none() || heals.len() == page,
+            "only a full page is cut short"
+        );
+        assert!(
+            heals
+                .keys()
+                .all(|id| *id >= segment && next.is_none_or(|n| *id < n)),
+            "a page holds the segments from the asked one, before the next page"
+        );
+        HealReply::Heals {
+            matchmaker: self.config.id,
+            generation,
+            segment,
+            heals,
+            next,
         }
     }
 

@@ -283,3 +283,99 @@ fn an_activation_merges_the_carried_heal_records() {
     let rebooted = Matchmaker::new(&mmconfig(0, &[0, 1, 2]), &image(&mm), Limits::DEFAULT);
     assert_eq!(rebooted.heal_votes(), mm.heal_votes());
 }
+
+fn publish_at(segment: u64, heals: &[Heal]) -> HealRequest {
+    HealRequest::Publish {
+        from: NodeId(1),
+        generation: G0,
+        segment: SegmentId(segment),
+        start: Slot(segment * 10),
+        end: Slot(segment * 10 + 10),
+        heals: (1..).map(HealNumber).zip(heals.iter().cloned()).collect(),
+    }
+}
+
+fn read(generation: MatchmakerGeneration, segment: u64) -> HealRequest {
+    HealRequest::Read {
+        from: NodeId(1),
+        generation,
+        segment: SegmentId(segment),
+    }
+}
+
+/// A read of the heals answers the chosen heals of each segment from the
+/// asked one on that has any, a page at a time, and writes nothing.
+#[test]
+fn a_read_answers_the_chosen_heals_a_page_at_a_time() {
+    let limits = Limits {
+        registry_page: 2,
+        ..Limits::DEFAULT
+    };
+    let mut mm = Matchmaker::new(&mmconfig(0, &[0, 1, 2]), &MemRegistry::default(), limits);
+    let (_, reply) = step(&mut mm, read(G0, 0));
+    assert_eq!(
+        reply,
+        HealReply::Heals {
+            matchmaker: MatchmakerId(0),
+            generation: G0,
+            segment: SegmentId(0),
+            heals: BTreeMap::new(),
+            next: None,
+        },
+        "an empty chain has no heal"
+    );
+    let one = heal(&[1, 2], &[1, 3]);
+    let _ = step(&mut mm, publish_at(1, std::slice::from_ref(&one)));
+    let _ = step(&mut mm, publish_at(2, &[]));
+    let _ = step(
+        &mut mm,
+        publish_at(3, &[one.clone(), heal(&[1, 3], &[1, 4])]),
+    );
+    let _ = step(&mut mm, publish_at(4, std::slice::from_ref(&one)));
+    let (writes, reply) = step(&mut mm, read(G0, 0));
+    assert_eq!(writes, [], "a read writes nothing");
+    let HealReply::Heals { heals, next, .. } = reply else {
+        panic!("a read is answered with the heals, got {reply:?}");
+    };
+    assert_eq!(
+        heals.keys().copied().collect::<Vec<_>>(),
+        [SegmentId(1), SegmentId(3)],
+        "a segment with no heal is left out"
+    );
+    assert_eq!(heals[&SegmentId(3)].len(), 2);
+    assert_eq!(next, Some(SegmentId(4)), "a full page is cut short");
+    let (_, reply) = step(&mut mm, read(G0, 4));
+    let HealReply::Heals { heals, next, .. } = reply else {
+        panic!("a read is answered with the heals, got {reply:?}");
+    };
+    assert_eq!(heals.keys().copied().collect::<Vec<_>>(), [SegmentId(4)]);
+    assert_eq!(next, None, "the last page");
+}
+
+/// A read is answered whatever generation the member serves: every record
+/// of the chain is chosen, so a frozen member, or one asked at another
+/// generation, answers a part of the truth.
+#[test]
+fn a_read_is_answered_off_its_generation_and_by_a_frozen_member() {
+    let mut mm = fresh(0);
+    let _ = step(&mut mm, publish(G0, &[heal(&[1], &[2])]));
+    let later = MatchmakerGeneration(3);
+    let (writes, reply) = step(&mut mm, read(later, 0));
+    assert_eq!(writes, []);
+    assert!(matches!(
+        &reply,
+        HealReply::Heals { generation, heals, .. }
+            if *generation == later && heals[&SEGMENT].len() == 1
+    ));
+    mm.step_reconfigure(ReconfigureRequest::Stop {
+        from: NodeId(5),
+        generation: G0,
+    });
+    let _ = drain_reconfigure(&mut mm);
+    let (writes, reply) = step(&mut mm, read(G0, 0));
+    assert_eq!(writes, []);
+    assert!(matches!(
+        &reply,
+        HealReply::Heals { heals, .. } if heals[&SEGMENT].len() == 1
+    ));
+}

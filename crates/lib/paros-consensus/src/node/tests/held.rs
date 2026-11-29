@@ -335,3 +335,179 @@ fn a_laggard_jumps_past_a_held_segment_and_folds_its_hold() {
     assert_eq!(nodes[2].known_held(), leader.held.map(|h| h.segment));
     assert_eq!(nodes[2].known_held(), Some(SegmentId::FIRST));
 }
+
+/// Drain the reads of the heals of `n`, step each at its matchmaker, and
+/// return the answers.
+fn read_at(n: &mut ColocatedNode, mms: &mut [Matchmaker]) -> Vec<crate::matchmaker::HealReply> {
+    let (q, reads) = drain_with(n, |ready| ready.heal_reads().to_vec());
+    assert_eq!(q, Vec::new(), "a read of the heals sends no peer message");
+    let mut replies = Vec::new();
+    for (id, request) in reads {
+        let mm = &mut mms[usize::try_from(id.0).expect("matchmaker index")];
+        mm.step_heal(request);
+        let batch = mm.ready();
+        replies.extend(batch.heal_replies().iter().cloned());
+        batch.advance();
+    }
+    replies
+}
+
+/// A leader whose tally holds the first segment (replicas 8 and 9, one
+/// write in it) and whose `Hold` of it is chosen. Returns the end of the
+/// segment.
+fn held_first(first: &ReplicaSet) -> ([ColocatedNode; 3], Vec<Matchmaker>, Slot) {
+    let (mut nodes, mut mms) = super::route::cluster_with_first(Some(first), 3);
+    let q = super::route::matchmade(&mut nodes, 0, &mut mms);
+    deliver_all(&mut nodes, q);
+    // Nothing is sealed: the leader reads nothing.
+    nodes[0].read_heals();
+    assert_eq!(read_at(&mut nodes[0], &mut mms), []);
+    // One write, so that no `Truncate` has released the segment.
+    let mut routed = Vec::new();
+    own_and_write(&mut nodes, &mut routed);
+    let RollResult::Accepted { slot, .. } = nodes[0].roll(None) else {
+        panic!("the leader admits a roll");
+    };
+    for _ in 0..3 {
+        for i in 0..nodes.len() {
+            let q = super::route::drain_routed(&mut nodes[i], &mut routed);
+            routed.extend(super::route::deliver_routed(&mut nodes, q));
+        }
+    }
+    nodes[0].resend_segment_publishes();
+    let requests = drain_publishes(&mut nodes[0]);
+    for ack in publish(&mut mms, &requests) {
+        let _ = nodes[0].on_segment_ack(&ack);
+    }
+    let end = Slot(slot.0 + 1);
+    nodes[0].step(held(8, 0, end));
+    nodes[0].step(held(9, 0, end));
+    assert!(nodes[0].held_in_force(SegmentId::FIRST));
+    // The `Hold` of the held segment is chosen.
+    for _ in 0..3 {
+        for i in 0..nodes.len() {
+            let q = super::route::drain_routed(&mut nodes[i], &mut routed);
+            routed.extend(super::route::deliver_routed(&mut nodes, q));
+        }
+    }
+    assert!(nodes[0].replica().journal().held.is_some());
+    (nodes, mms, end)
+}
+
+/// The leader reads the heals from the chain on each beat (R8, the rule
+/// `beat` of `specs/tla/heal-learn/`): it learns a heal it did not run, and
+/// its tally judges the held segment again over the healed set. The segment
+/// stays held, its `Hold` stands, and it is held in force again once `F + 1`
+/// members of the healed set report it; the member that the heal removed
+/// counts no more (`specs/tla/held-reseat/`).
+#[test]
+fn the_leader_learns_a_heal_from_the_chain_and_judges_the_segment_again() {
+    use crate::journal::{Heal, HealNumber};
+    use crate::matchmaker::{HealReply, HealRequest};
+    let first = ReplicaSet::new([NodeId(8), NodeId(9)]);
+    let (mut nodes, mut mms, end) = held_first(&first);
+    // The chain holds no heal yet: the read changes nothing.
+    nodes[0].read_heals();
+    for reply in read_at(&mut nodes[0], &mut mms) {
+        assert_eq!(nodes[0].on_heal_reply(&reply), []);
+    }
+    // A follower reads nothing.
+    nodes[1].read_heals();
+    assert_eq!(read_at(&mut nodes[1], &mut mms), []);
+    // Another node saw heal 1 chosen (9 out, 7 in) and published it to a
+    // majority.
+    let heal = Heal {
+        base: first.clone(),
+        replicas: ReplicaSet::new([NodeId(7), NodeId(8)]),
+    };
+    for mm in &mut mms[..2] {
+        mm.step_heal(HealRequest::Publish {
+            from: NodeId(2),
+            generation: crate::membership::MatchmakerGeneration(0),
+            segment: SegmentId::FIRST,
+            start: Slot(0),
+            end,
+            heals: [(HealNumber::FIRST, heal.clone())].into_iter().collect(),
+        });
+        mm.ready().advance();
+    }
+    nodes[0].read_heals();
+    let replies = read_at(&mut nodes[0], &mut mms);
+    assert_eq!(replies.len(), 3, "one read for each matchmaker");
+    // An answer from outside the believed set, and another heal reply,
+    // change nothing.
+    let HealReply::Heals { .. } = &replies[0] else {
+        panic!("a read is answered with the heals");
+    };
+    let mut foreign = replies[0].clone();
+    if let HealReply::Heals { matchmaker, .. } = &mut foreign {
+        *matchmaker = MatchmakerId(9);
+    }
+    assert_eq!(nodes[0].on_heal_reply(&foreign), []);
+    let published = HealReply::Published {
+        matchmaker: MatchmakerId(0),
+        generation: crate::membership::MatchmakerGeneration(0),
+        segment: SegmentId::FIRST,
+        last: Some(HealNumber::FIRST),
+    };
+    assert_eq!(nodes[0].on_heal_reply(&published), []);
+    assert!(nodes[0].held_in_force(SegmentId::FIRST));
+    let moved: Vec<SegmentId> = replies
+        .iter()
+        .flat_map(|reply| nodes[0].on_heal_reply(reply))
+        .collect();
+    assert_eq!(moved, [SegmentId::FIRST], "the heal is learned once");
+    assert_eq!(
+        nodes[0].held_segments().collect::<Vec<_>>(),
+        [SegmentId::FIRST],
+        "the segment stays held through the heal"
+    );
+    assert!(!nodes[0].held_in_force(SegmentId::FIRST));
+    nodes[0].step(held(9, 0, end));
+    nodes[0].step(held(8, 0, end));
+    assert!(
+        !nodes[0].held_in_force(SegmentId::FIRST),
+        "the removed member counts no more"
+    );
+    nodes[0].step(held(7, 0, end));
+    assert!(nodes[0].held_in_force(SegmentId::FIRST));
+    assert!(!nodes[1].held_in_force(SegmentId::FIRST));
+    assert_eq!(
+        nodes[0]
+            .chosen_commands()
+            .filter(|(_, c)| matches!(c, Command::Hold(_)))
+            .count(),
+        1,
+        "a judgement again proposes no second Hold"
+    );
+    let (q, _) = drain_with(&mut nodes[0], |ready| ready.heal_reads().to_vec());
+    assert!(
+        q.iter().all(|(_, m)| !matches!(
+            m,
+            Message::Accept {
+                command: Command::Hold(_),
+                ..
+            }
+        )),
+        "a judgement again proposes no second Hold"
+    );
+}
+
+/// A plain deployment reads no heal and ignores every heal reply.
+#[test]
+fn a_plain_node_reads_no_heal() {
+    let mut nodes: [ColocatedNode; 3] = cluster();
+    nodes[0].campaign();
+    nodes[0].read_heals();
+    let (_, reads) = drain_with(&mut nodes[0], |ready| ready.heal_reads().to_vec());
+    assert_eq!(reads, []);
+    let reply = crate::matchmaker::HealReply::Heals {
+        matchmaker: MatchmakerId(0),
+        generation: crate::membership::MatchmakerGeneration(0),
+        segment: SegmentId::FIRST,
+        heals: std::collections::BTreeMap::new(),
+        next: None,
+    };
+    assert_eq!(nodes[0].on_heal_reply(&reply), []);
+    assert!(!nodes[0].held_in_force(SegmentId::FIRST));
+}
