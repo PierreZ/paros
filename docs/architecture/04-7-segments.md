@@ -381,7 +381,17 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     proposal, `heal_proposed`; a new ballot not above the carried promise, `heal_fence`; a heal
     opened on a vote, `heals_vote`. A node counts a heal chosen on the votes of one ballot from
     a Phase-2 quorum of one generation; the model has no control for a tally that mixes the
-    sets, since no ballot is voted in both. Not built.
+    sets, since no ballot is voted in both. **Built at the matchmakers** (2026-11-29): each
+    matchmaker keeps a `DecreeRecord<Heal>` for each segment and heal number
+    (`JournalScalars::heals`) and steps the shared `Acceptor` over it
+    (`Matchmaker::step_heal`, `matchmaker/heal.rs` and `matchmaker/vote.rs`, the same steps as
+    the successor decree); a request off its generation is refused, so a frozen member votes
+    no more; a publish merges the chosen heals into the sealed record of the chain
+    (`SegmentRecord::heals`, from the first with no gap, each on the set of the one before
+    it); `close_stop` carries the maximum promise and the highest-ballot vote of each heal,
+    and the activation merges them into the member's own. A `Promised` reply names its
+    generation, for the fence. The node half (the order, the proposer, the read of the chain,
+    the versioned held tally and the pull route) is not built.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on

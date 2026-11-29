@@ -117,6 +117,7 @@
 
 mod chain;
 mod generation;
+mod heal;
 mod message;
 pub mod ready;
 mod reconfigurer;
@@ -124,6 +125,7 @@ mod reconfigurer;
 pub(crate) use reconfigurer::odd_answerers;
 mod state;
 mod storage;
+mod vote;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -132,8 +134,8 @@ use std::collections::BTreeMap;
 pub type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::chain::PublishOutcome;
 pub use self::message::{
-    GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest,
-    ReconfigureReply, ReconfigureRequest, SegmentAck, SegmentPublish,
+    GcAck, GcRequest, HealReply, HealRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
+    MatchRequest, ReconfigureReply, ReconfigureRequest, SegmentAck, SegmentPublish,
 };
 pub use self::ready::{MatchmakerReady, MatchmakerWriteOp};
 pub use self::reconfigurer::{
@@ -141,8 +143,9 @@ pub use self::reconfigurer::{
     StartRefusal,
 };
 pub use self::state::{
-    DecreeRecord, JournalRegistry, JournalScalars, MatchmakerConfig, MatchmakerHardState,
-    MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind, Retirement,
+    DecreeRecord, HealVotes, JournalRegistry, JournalScalars, MatchmakerConfig,
+    MatchmakerHardState, MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind,
+    Retirement,
 };
 pub(crate) use self::state::{raise_effective, resolved_phase, resolved_set};
 pub use self::storage::{MemRegistry, RegistryStorage};
@@ -296,6 +299,7 @@ pub struct Matchmaker {
     pending_writes: Vec<MatchmakerWriteOp>,
     pending_replies: Vec<MatchReply>,
     pending_reconfigure_replies: Vec<ReconfigureReply>,
+    pending_heal_replies: Vec<HealReply>,
     /// The limits this matchmaker runs under, fixed at boot
     /// ([`Matchmaker::new`]): the most registrations one page carries
     /// (#338), [`Limits::registry_page`].
@@ -367,6 +371,7 @@ impl Matchmaker {
             pending_writes: Vec::new(),
             pending_replies: Vec::new(),
             pending_reconfigure_replies: Vec::new(),
+            pending_heal_replies: Vec::new(),
             limits,
         };
         matchmaker.assert_invariants();
@@ -1148,6 +1153,7 @@ impl Matchmaker {
             effective: self.hard_state.effective().cloned(),
             retired: self.hard_state.journal.retired.clone(),
             segments: self.hard_state.journal.segments.clone(),
+            heals: self.hard_state.journal.heals.clone(),
         };
         assert!(
             registry.holds_nothing_below(),
@@ -1250,6 +1256,8 @@ impl Matchmaker {
         );
         // The chain keeps its shape, and its neighbours meet.
         crate::journal::chain::assert_chain(&self.hard_state.journal.segments);
+        // The heal decree records keep their shape (the accessor checks it).
+        let _ = self.heal_votes();
         // The effective configuration is a *scalar*, not a record: it may
         // legitimately sit below the watermark (its record was collected),
         // but it never disagrees with a record the registry still holds.

@@ -178,7 +178,15 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   `SetReplicas` that names one again is refused (`Outcome::ReseatRemoved`), a peer still
   serves the pull of a removed member that lags, and the tally counts the
   set that the fold gives at the `Roll`, which is final then. The version stamp comes with the
-  heal of a sealed segment, which is not built.
+  heal of a sealed segment. Its matchmaker half is built: heal k of a segment is one single
+  decree over the matchmaker set (`Matchmaker::step_heal`, a `DecreeRecord<Heal>` for each heal
+  number, stepped by the shared `Acceptor` as the handover's own decree is), the chosen heals
+  sit in the sealed record of the chain (`SegmentRecord::heals`), and a handover carries the
+  maximum promise and the highest-ballot vote of each heal (`specs/tla/heal-chain/`, the
+  recommendation of R8 of §4.7). R8 takes the change of a sealed set from Delos
+  `reconfigModify`; the decree at the matchmakers and its carry across a handover are rules of
+  paros, with their controls in `heal-chain/` (`heal_chain`, `heal_one`, `heal_fence`). The
+  node half is not built.
 
 ## 10. Pitfalls
 

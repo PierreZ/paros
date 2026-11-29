@@ -18,20 +18,15 @@ use std::collections::BTreeMap;
 
 use super::Retirement;
 
+use super::vote::{Vote, merge_heal_votes};
 use super::{
-    DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PendingBootstrap,
-    ReconfigureReply, ReconfigureRequest, Registration, raise_effective,
+    DecreeRecord, JournalRegistry, JournalScalars, Matchmaker, MatchmakerPhase, MatchmakerWriteOp,
+    PendingBootstrap, ReconfigureReply, ReconfigureRequest, Registration, raise_effective,
 };
-use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
-use crate::contract::write::AcceptorWrite;
 use crate::journal::chain::merge_chain;
 use crate::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::retained::RetainedWindow;
-use crate::types::{Ballot, Slot};
-
-/// The one slot a successor decree runs over: a matchmaker set is a single
-/// value, chosen once per generation.
-const DECREE_SLOT: Slot = Slot(0);
+use crate::types::Ballot;
 
 impl Matchmaker {
     /// Answer one reconfiguration message (the module doc's *Generations*).
@@ -226,71 +221,8 @@ impl Matchmaker {
         }
     }
 
-    /// This matchmaker's acceptor half of the successor decree, reconstructed
-    /// over the durable record: the shared [`Acceptor`] role over a one-value
-    /// log — slot zero, floor at zero, no tri-state (a lost decree vote is
-    /// not repaired in place; the generation is replaced instead).
-    fn decree_acceptor(&self) -> Acceptor<Vec<MatchmakerId>> {
-        let records = self
-            .hard_state
-            .decree
-            .vote
-            .clone()
-            .map_or_default(|vote| BTreeMap::from([(DECREE_SLOT, vote)]));
-        let acceptor = Acceptor::new(
-            self.hard_state.decree.promised,
-            records,
-            DECREE_SLOT,
-            BTreeMap::new(),
-        );
-        // The decree's acceptor is exactly the durable decree record.
-        assert!(
-            acceptor.promised() == self.hard_state.decree.promised,
-            "the decree acceptor holds the durable promise"
-        );
-        assert!(
-            acceptor.record(DECREE_SLOT).cloned() == self.hard_state.decree.vote,
-            "the decree acceptor holds the durable vote"
-        );
-        acceptor
-    }
-
-    /// Fold an acceptor whose voting moved back into the durable record, and
-    /// stage the scalars that carry it. `writes` is the acceptor's own report
-    /// that something durable changed: a matchmaker persists its scalars
-    /// whole, so its batch carries one [`MatchmakerWriteOp::SetScalars`]
-    /// rather than the role's two ops, and an empty report means there is
-    /// nothing to persist.
-    ///
-    /// [`MatchmakerWriteOp::SetScalars`]: crate::matchmaker::MatchmakerWriteOp::SetScalars
-    fn store_decree(
-        &mut self,
-        acceptor: &Acceptor<Vec<MatchmakerId>>,
-        writes: &[AcceptorWrite<Vec<MatchmakerId>>],
-    ) {
-        if writes.is_empty() {
-            return;
-        }
-        let promised = self.hard_state.decree.promised;
-        self.hard_state.decree.promised = acceptor.promised();
-        self.hard_state.decree.vote = acceptor.record(DECREE_SLOT).cloned();
-        self.stage_scalars();
-        // The decree promise is monotone, and a vote never outranks it.
-        assert!(
-            self.hard_state.decree.promised >= promised,
-            "the decree promise never falls"
-        );
-        assert!(
-            self.hard_state
-                .decree
-                .vote
-                .as_ref()
-                .is_none_or(|(b, _)| *b <= self.hard_state.decree.promised),
-            "a decree vote never outranks the decree promise"
-        );
-    }
-
-    /// Phase 1b of the successor decree.
+    /// Phase 1b of the successor decree: the shared acceptor over the durable
+    /// decree record (`matchmaker/vote.rs`).
     fn on_decree_prepare(
         &mut self,
         generation: MatchmakerGeneration,
@@ -299,40 +231,8 @@ impl Matchmaker {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
-        let me = self.config.id;
-        let mut acceptor = self.decree_acceptor();
-        let mut writes = Vec::new();
-        match acceptor.prepare(ballot, DECREE_SLOT, &mut writes) {
-            // The floor is slot zero and so is the prepare, so a
-            // below-floor refusal is not expressible here.
-            PrepareOutcome::Promised { .. } => {
-                let vote = acceptor.record(DECREE_SLOT).cloned();
-                self.store_decree(&acceptor, &writes);
-                assert!(
-                    self.hard_state.decree.promised == ballot,
-                    "a decree promise lands on the prepared ballot"
-                );
-                ReconfigureReply::Promised {
-                    matchmaker: me,
-                    generation,
-                    ballot,
-                    vote,
-                }
-            }
-            PrepareOutcome::Refused | PrepareOutcome::BelowFloor => {
-                // The decree slot is the floor, so only a higher promise refuses.
-                assert!(
-                    acceptor.promised() > ballot,
-                    "a decree Nack names a higher promise"
-                );
-                ReconfigureReply::Nacked {
-                    matchmaker: me,
-                    generation,
-                    ballot,
-                    promised: acceptor.promised(),
-                }
-            }
-        }
+        let (answer, changed) = self.hard_state.decree.prepare(ballot);
+        self.decree_reply(generation, ballot, answer, changed)
     }
 
     /// Phase 2b of the successor decree.
@@ -345,49 +245,71 @@ impl Matchmaker {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
-        let me = self.config.id;
         members.sort_unstable();
         members.dedup();
-        let mut acceptor = self.decree_acceptor();
-        let mut writes = Vec::new();
-        match acceptor.admit(ballot, DECREE_SLOT) {
-            // A vote is a promise too: the acceptor raises the promise
-            // before it records, exactly as the log wiring does.
-            AcceptOutcome::Admitted => {
-                acceptor.set_promise(ballot, &mut writes);
-                acceptor.record_accepted(DECREE_SLOT, ballot, members, &mut writes);
-                self.store_decree(&acceptor, &writes);
-                // A decree vote raises the promise to its ballot first.
+        let (answer, changed) = self.hard_state.decree.accept(ballot, members);
+        self.decree_reply(generation, ballot, answer, changed)
+    }
+
+    /// Stage the decree record when a step changed it, and answer the step.
+    fn decree_reply(
+        &mut self,
+        generation: MatchmakerGeneration,
+        ballot: Ballot,
+        answer: Vote<Vec<MatchmakerId>>,
+        changed: bool,
+    ) -> ReconfigureReply {
+        let writes = self.pending_writes.len();
+        if changed {
+            self.stage_scalars();
+        }
+        assert!(
+            self.pending_writes.len() == writes + usize::from(changed),
+            "a decree step stages one write exactly when it changed the record"
+        );
+        // Each answer is the decree record's own state.
+        match &answer {
+            Vote::Promised { vote } => {
                 assert!(
                     self.hard_state.decree.promised == ballot,
-                    "a decree vote lands with the promise at its ballot"
+                    "a decree promise lands on the prepared ballot"
                 );
                 assert!(
-                    self.hard_state
-                        .decree
-                        .vote
-                        .as_ref()
-                        .is_some_and(|(b, _)| *b == ballot),
-                    "a decree vote is recorded at its ballot"
+                    *vote == self.hard_state.decree.vote,
+                    "a decree promise reports the vote it holds"
                 );
-                ReconfigureReply::Accepted {
-                    matchmaker: me,
-                    generation,
-                    ballot,
-                }
             }
-            AcceptOutcome::Refused | AcceptOutcome::BelowFloor => {
-                assert!(
-                    acceptor.promised() > ballot,
-                    "a decree Nack names a higher promise"
-                );
-                ReconfigureReply::Nacked {
-                    matchmaker: me,
-                    generation,
-                    ballot,
-                    promised: acceptor.promised(),
-                }
+            Vote::Accepted => assert!(
+                self.hard_state
+                    .decree
+                    .vote
+                    .as_ref()
+                    .is_some_and(|(b, _)| *b == ballot),
+                "a decree vote is recorded at its ballot"
+            ),
+            Vote::Nacked { promised } => {
+                assert!(*promised > ballot, "a decree Nack names a higher promise");
             }
+        }
+        let matchmaker = self.config.id;
+        match answer {
+            Vote::Promised { vote } => ReconfigureReply::Promised {
+                matchmaker,
+                generation,
+                ballot,
+                vote,
+            },
+            Vote::Accepted => ReconfigureReply::Accepted {
+                matchmaker,
+                generation,
+                ballot,
+            },
+            Vote::Nacked { promised } => ReconfigureReply::Nacked {
+                matchmaker,
+                generation,
+                ballot,
+                promised,
+            },
         }
     }
 
@@ -571,35 +493,7 @@ impl Matchmaker {
         let held = &mut self.hard_state.journal;
         let local = held.gc_watermark;
         let watermark = reconstructed.gc_watermark.max(local);
-        // The effective configuration crosses the generation the same
-        // way, and by the same argument: it is monotone in its ballot,
-        // and both candidates are durable facts (this matchmaker
-        // accepted one; the reconstruction's is the maximum over a
-        // frozen quorum). Taking the maximum is what keeps the acceptor
-        // set in force across a handover even when the record it came
-        // from was collected generations ago.
-        if let Some((theirs, other)) = &reconstructed.effective {
-            raise_effective(&mut held.effective, *theirs, other);
-        }
-        // The retirement records cross it merged (#1002 (retire fence
-        // gaps)): the later incarnation wins, and at one incarnation a
-        // retirement wins, so only a rejoin ever clears one.
-        let retired_before = held.retired.len();
-        Retirement::merge_all(&mut held.retired, &reconstructed.retired);
-        assert!(
-            held.retired.len() >= retired_before,
-            "an activation never forgets a retirement record"
-        );
-        // The chain crosses it merged too (R5): it is add-only, so the
-        // member keeps every record it took and adds the reconstruction's
-        // (the control `chain_overwrite` of `specs/tla/handover-scalars/`
-        // replaces it, and loses a seal that only a minority took).
-        let chain_before = held.segments.len();
-        merge_chain(&mut held.segments, &reconstructed.segments);
-        assert!(
-            held.segments.len() >= chain_before,
-            "an activation never forgets a segment of the chain"
-        );
+        carry_journal(held, &reconstructed);
         // The member's own records are dropped: the registry is replaced
         // whole by the reconstructed history at or above the higher floor.
         let registrations: BTreeMap<Ballot, Registration> = reconstructed
@@ -716,4 +610,50 @@ impl Matchmaker {
             "the staged scalars are the scalars in memory"
         );
     }
+}
+
+/// Merge the journal scalars that a handover carries into what an activating
+/// member holds: the effective configuration, the retirement records, the
+/// chain and the decree records of the heals. Each is monotone, so the merge
+/// only grows what the member held.
+fn carry_journal(held: &mut JournalScalars, reconstructed: &JournalRegistry) {
+    // The effective configuration crosses the generation the same
+    // way, and by the same argument: it is monotone in its ballot,
+    // and both candidates are durable facts (this matchmaker
+    // accepted one; the reconstruction's is the maximum over a
+    // frozen quorum). Taking the maximum is what keeps the acceptor
+    // set in force across a handover even when the record it came
+    // from was collected generations ago.
+    if let Some((theirs, other)) = &reconstructed.effective {
+        raise_effective(&mut held.effective, *theirs, other);
+    }
+    // The retirement records cross it merged (#1002 (retire fence
+    // gaps)): the later incarnation wins, and at one incarnation a
+    // retirement wins, so only a rejoin ever clears one.
+    let retired_before = held.retired.len();
+    Retirement::merge_all(&mut held.retired, &reconstructed.retired);
+    assert!(
+        held.retired.len() >= retired_before,
+        "an activation never forgets a retirement record"
+    );
+    // The chain crosses it merged too (R5): it is add-only, so the
+    // member keeps every record it took and adds the reconstruction's
+    // (the control `chain_overwrite` of `specs/tla/handover-scalars/`
+    // replaces it, and loses a seal that only a minority took).
+    let chain_before = held.segments.len();
+    merge_chain(&mut held.segments, &reconstructed.segments);
+    assert!(
+        held.segments.len() >= chain_before,
+        "an activation never forgets a segment of the chain"
+    );
+    // The decree records of the heals cross it merged (R8): the
+    // maximum promise and the higher vote of each heal, into what the
+    // member holds (`Activate` of `specs/tla/heal-chain/`).
+    merge_heal_votes(&mut held.heals, &reconstructed.heals);
+    assert!(
+        reconstructed.heals.iter().all(|(segment, heals)| heals
+            .iter()
+            .all(|(k, record)| held.heals[segment][k].promised >= record.promised)),
+        "an activation never lowers the promise of a heal"
+    );
 }

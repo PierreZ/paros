@@ -108,6 +108,7 @@ fn an_activation_merges_the_reconstructed_chain_into_its_own() {
                 start: Slot(0),
                 opening: None,
                 end: Some(Slot(5)),
+                heals: BTreeMap::new(),
             },
         ),
         (
@@ -119,6 +120,7 @@ fn an_activation_merges_the_reconstructed_chain_into_its_own() {
                     boundary: crate::journal::JournalState::default(),
                 }),
                 end: None,
+                heals: BTreeMap::new(),
             },
         ),
     ]
@@ -138,6 +140,7 @@ fn an_activation_merges_the_reconstructed_chain_into_its_own() {
                 effective: None,
                 retired: BTreeMap::new(),
                 segments: reconstructed,
+                heals: BTreeMap::new(),
             },
         },
     });

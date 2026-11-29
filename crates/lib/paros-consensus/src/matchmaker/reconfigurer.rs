@@ -57,6 +57,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::vote::merge_heal_votes;
 use super::{
     JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureReply,
     ReconfigureRequest, raise_effective,
@@ -783,6 +784,13 @@ impl MatchmakerReconfigurer {
             // a publish completed at a majority of the old set, which
             // meets every frozen quorum.
             merge_chain(&mut registry.segments, &frozen.segments);
+            // The decree records of the heals merge over the frozen members
+            // (R8): the maximum promise and the highest-ballot vote of each
+            // heal. A heal chosen in the old set has a vote in every frozen
+            // quorum, and every vote above it has its value, so the highest
+            // vote carries it (`Carry = "votes"` of `specs/tla/heal-chain/`;
+            // the controls `heal_chain` and `heal_one` lose it).
+            merge_heal_votes(&mut registry.heals, &frozen.heals);
         }
         let mut disagreements: u64 = 0;
         let gc_watermark = registry.gc_watermark;
