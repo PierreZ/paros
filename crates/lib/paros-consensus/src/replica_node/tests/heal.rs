@@ -360,3 +360,28 @@ fn a_moved_replica_reads_no_heal() {
     replica.read_heals();
     assert_eq!(reads(&mut replica), []);
 }
+
+/// A member that only a heal names knows no set to check the first heal
+/// against: a `SetReplicas` inside the segment can make the sealed set
+/// differ from the bootstrap set its fold starts from, and it still takes
+/// the chain's first heal.
+#[test]
+fn a_member_that_only_a_heal_names_takes_the_chain_first_heal() {
+    let disk = MemStorage::new(healing(12));
+    let mut new = ReplicaNode::new(&disk, Limits::DEFAULT);
+    assert!(!new.replica().is_sealed());
+    let healed = chain(&[(1, &[10, 13], &[10, 12, 13])]);
+    assert!(new.on_heal_reply(&heals(0, 0, healed)));
+    assert_eq!(new.heal_version(), 1, "the first heal is the chain's");
+}
+
+/// The heals a replica holds are each on the set of the one before it: the
+/// invariant check sees a broken chain.
+#[test]
+#[should_panic(expected = "each heal a replica knows is on the set of the one before it")]
+fn the_invariants_see_heals_off_their_chain() {
+    let (mut replica, _disk) = sealed(10);
+    let broken = chain(&[(1, &[10, 11], &[10, 12]), (2, &[10, 11], &[10, 13])]);
+    replica.heals = broken.into_values().collect();
+    replica.assert_invariants();
+}
