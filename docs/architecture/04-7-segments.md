@@ -343,8 +343,24 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     only once it is sealed (`report_held` of `replica_node.rs`). So the set of a segment that
     the tally counts is final when the tally first sees the segment, and every report it
     keeps is of that set: with no heal, a stamp has only one version to name. The stamp and the
-    second judgement come with the heal, the first change of the set of a sealed segment. The
-    fault rule above is still a reading, not decided. The routing of
+    second judgement come with the heal, the first change of the set of a sealed segment.
+    **Built** (2026-11-29): `HeldTally` (`collector/held.rs`) keeps the last heal it learned of
+    each sealed segment, and its number is the version of the set in force (0 for the set of the
+    fold). A learned heal drops the reports of the version before it, so a report counts only at
+    the version it came at and only from a member of the set in force; the held mark names the
+    version it judged (`HeldTally::held_in_force`), and a segment held at an earlier version is
+    judged again over the healed set. The segment stays `Held` through the heal: its `Hold` is
+    decided, and no second `Hold` is proposed. A heal whose base is not the set in force, or
+    one past a gap, changes nothing (wire input). A removed replica is released only once the
+    segment is held at the version in force that the chain gives, never the version that a
+    tally knows (`ColocatedNode::held_at`; the control `heal_lag` of `held-reseat/`: a tally
+    learns a heal late, so its mark can still name the set before it). No replica drops its
+    copy yet (a `ReplicaNode` keeps its records). **Open** (the replica half of the heal): the
+    tally stamps a report when it arrives, so a report that a replica sent before a heal that
+    removed it, and that arrives after a later heal that adds it back, counts at the later
+    version; the model counts a report when it is sent. The replica must stamp its report with
+    the version it knows before a released replica may drop its copy.
+    The fault rule above is still a reading, not decided. The routing of
     `SetReplicas` and the join of a new replica are `segment-reseat/` (D10).
   - **Open** (liveness): the heal of a sealed segment is a `Decree` at the matchmakers, which
     the leader's fold does not see. The tally and the route must learn the new set from the
@@ -352,8 +368,18 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     tally across the heal is `held-reseat/`): the leader and the new replica read
     the heal from the chain on each beat, so the tally judges the segment over the healed set
     through changes of leader (controls: only the node that ran the `Decree` learns it, `own`;
-    a read only at an election or a boot, `election`). Which answers of the matchmakers carry
-    the heal to a reader is the step that builds the read (**Open**, step 6).
+    a read only at an election or a boot, `election`). **Built for the leader** (2026-11-29):
+    a new matchmaker request, `HealRequest::Read`, asks for the chosen heals of the chain from a
+    segment on; an active member of the generation it names answers with `HealReply::Heals`
+    (a page of segments that have heals, `Limits::registry_page`, and the next page), and any
+    other refuses with the later set it knows, which the reader then asks. The leader keeps one
+    cursor for each matchmaker, since members lag each other and their pages differ. A
+    reply holds every heal of each segment of its page, with no limit for one segment (the
+    Open below on the limit of the heal records). A leader whose tally has a sealed segment with replicas queues a read toward each
+    matchmaker of the believed set when its driver calls `ColocatedNode::read_heals`, on each
+    beat as it calls `resend_segment_publishes`; `ColocatedNode::on_heal_reply` learns the heals
+    in order and judges each segment whose set moved again. A follower and a plain deployment
+    read nothing. The read of the new replica (its peers, its pull and its join) is not built.
   - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
     Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
     vote, durable, and only a member that serves the generation of the request votes. A node
@@ -405,7 +431,8 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     a majority holds it in its chain. A member that serves a later set ends the heal
     (`HealStep::Superseded`), and the driver orders it again over that set. The rest of the
     node half (the driver that orders a heal, the read of the chain on each beat, the versioned
-    held tally and the pull route) is not built.
+    held tally and the pull route) was not built then; the leader's read and the versioned
+    tally are built now (above), and the order, the replica's read and the pull route are not.
   - **Open** (the node half of the heal decides it): a matchmaker keeps a decree record for any
     segment and heal number that a request names, and never collects one, so a stale or wrong
     peer can grow its scalars. A limit is still to choose: a refusal of a heal of a segment

@@ -4,7 +4,7 @@
 use crate::contract::message::{Audience, Message};
 use crate::contract::write::{AcceptorWrite, WriteOp};
 use crate::journal::{Command, JournalIdentifier};
-use crate::matchmaker::{GcRequest, MatchRequest, SegmentPublish};
+use crate::matchmaker::{GcRequest, HealRequest, MatchRequest, SegmentPublish};
 use crate::membership::MatchmakerId;
 use crate::node::ColocatedNode;
 use crate::quorum_read::ReadState;
@@ -252,6 +252,22 @@ impl<'a> Ready<'a> {
         self.node.queued_segment_publishes()
     }
 
+    /// The reads of the heals in the chain to send this batch (R8 of §4.7),
+    /// one per addressed matchmaker, over the matchmaker RPC service: a
+    /// matchmaker answers each with
+    /// [`Matchmaker::step_heal`](crate::Matchmaker::step_heal), and the
+    /// answers come back through [`ColocatedNode::on_heal_reply`]. Always
+    /// empty on plain Multi-Paxos.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error,
+    /// never an operating condition.
+    #[must_use]
+    pub fn heal_reads(&self) -> &[(MatchmakerId, HealRequest)] {
+        self.node.queued_heal_reads()
+    }
+
     /// Whether the batch holds no work: nothing to persist, send, learn or
     /// answer. A driver loop drains a node until its batch is empty:
     ///
@@ -292,6 +308,7 @@ impl<'a> Ready<'a> {
             && self.match_requests().is_empty()
             && self.gc_requests().is_empty()
             && self.segment_publishes().is_empty()
+            && self.heal_reads().is_empty()
     }
 
     /// Acknowledge the batch: clears the pending buckets and releases the unique

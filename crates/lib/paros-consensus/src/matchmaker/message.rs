@@ -619,6 +619,19 @@ pub enum HealRequest {
         /// The chosen heals, from the first with no gap.
         heals: BTreeMap<HealNumber, Heal>,
     },
+    /// Read the chosen heals that the chain holds, for the segments from
+    /// `segment` on: what a leader's held tally learns on each beat (the
+    /// rule `beat` of `specs/tla/heal-learn/`). Fenced by generation, as
+    /// every arm: a member that does not serve it refuses, and names the
+    /// later set it knows.
+    Read {
+        /// The reading node.
+        from: NodeId,
+        /// The generation the node believes in force.
+        generation: MatchmakerGeneration,
+        /// The first segment asked.
+        segment: SegmentId,
+    },
 }
 
 impl HealRequest {
@@ -626,9 +639,10 @@ impl HealRequest {
     #[must_use]
     pub fn from(&self) -> NodeId {
         match self {
-            Self::Prepare { from, .. } | Self::Accept { from, .. } | Self::Publish { from, .. } => {
-                *from
-            }
+            Self::Prepare { from, .. }
+            | Self::Accept { from, .. }
+            | Self::Publish { from, .. }
+            | Self::Read { from, .. } => *from,
         }
     }
 
@@ -638,17 +652,19 @@ impl HealRequest {
         match self {
             Self::Prepare { generation, .. }
             | Self::Accept { generation, .. }
-            | Self::Publish { generation, .. } => *generation,
+            | Self::Publish { generation, .. }
+            | Self::Read { generation, .. } => *generation,
         }
     }
 
-    /// The sealed segment.
+    /// The sealed segment (the first segment asked, for a read).
     #[must_use]
     pub fn segment(&self) -> SegmentId {
         match self {
             Self::Prepare { segment, .. }
             | Self::Accept { segment, .. }
-            | Self::Publish { segment, .. } => *segment,
+            | Self::Publish { segment, .. }
+            | Self::Read { segment, .. } => *segment,
         }
     }
 }
@@ -715,6 +731,21 @@ pub enum HealReply {
         /// of no heal only sealed the record.
         last: Option<HealNumber>,
     },
+    /// The answer to a [`HealRequest::Read`]: the chosen heals that the
+    /// chain held here, for each segment from the asked one on that has
+    /// any, at most a registry page of segments.
+    Heals {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The request's generation, echoed.
+        generation: MatchmakerGeneration,
+        /// The first segment asked, echoed.
+        segment: SegmentId,
+        /// The heals of each segment, from the first with no gap.
+        heals: BTreeMap<SegmentId, BTreeMap<HealNumber, Heal>>,
+        /// The first segment of the next page, when this one was cut short.
+        next: Option<SegmentId>,
+    },
     /// Not active for the addressed generation: refused, with the later set
     /// to ask instead, as a [`SegmentAck`] names it.
     Refused {
@@ -738,6 +769,7 @@ impl HealReply {
             | Self::Accepted { matchmaker, .. }
             | Self::Nacked { matchmaker, .. }
             | Self::Published { matchmaker, .. }
+            | Self::Heals { matchmaker, .. }
             | Self::Refused { matchmaker, .. } => *matchmaker,
         }
     }
@@ -750,6 +782,7 @@ impl HealReply {
             | Self::Accepted { generation, .. }
             | Self::Nacked { generation, .. }
             | Self::Published { generation, .. }
+            | Self::Heals { generation, .. }
             | Self::Refused { generation, .. } => *generation,
         }
     }

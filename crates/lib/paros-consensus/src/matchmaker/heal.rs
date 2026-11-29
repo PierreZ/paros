@@ -1,6 +1,6 @@
 //! **The heals of a sealed segment** at a matchmaker (R8 of §4.7,
 //! [`crate::journal::heal`]): the acceptor half of the decree of each heal,
-//! and the publish of the chosen heals into the chain.
+//! the publish of the chosen heals into the chain, and the read of them.
 //!
 //! Heal `k` of a segment is one single decree over the matchmaker set in
 //! force. A matchmaker keeps one [`DecreeRecord`](super::DecreeRecord) for
@@ -12,7 +12,10 @@
 //! publish merges the heals that a node saw chosen into the record of the
 //! segment in the chain; every writer of a heal writes its one chosen value,
 //! so the merge agrees (`ChainTrue`). The handover carries the decree records
-//! and the chain (`close_stop` and the activation).
+//! and the chain (`close_stop` and the activation). A read
+//! ([`HealRequest::Read`]) returns a page of the chosen heals of the chain
+//! and writes nothing; it is fenced by generation as every other arm, so a
+//! reader learns a later set from the refusal, as a publisher does.
 
 use std::collections::BTreeMap;
 
@@ -92,6 +95,7 @@ impl Matchmaker {
                 HealRequest::Publish {
                     start, end, heals, ..
                 } => self.publish_heals(generation, segment, start, end, heals),
+                HealRequest::Read { .. } => self.read_heals(generation, segment),
             }
         };
         assert!(
@@ -102,6 +106,12 @@ impl Matchmaker {
             assert!(
                 self.pending_writes.len() == writes,
                 "a refused heal request writes nothing"
+            );
+        }
+        if matches!(reply, HealReply::Heals { .. }) {
+            assert!(
+                self.pending_writes.len() == writes,
+                "a read of the heals writes nothing"
             );
         }
         assert!(
@@ -209,6 +219,51 @@ impl Matchmaker {
                 ballot,
                 promised,
             },
+        }
+    }
+
+    /// The chosen heals that the chain holds, for each segment from
+    /// `segment` on that has any, at most [`Limits::registry_page`] of
+    /// them, and the first segment of the next page when the page is cut
+    /// short. Reads only.
+    ///
+    /// [`Limits::registry_page`]: crate::contract::Limits::registry_page
+    fn read_heals(&self, generation: MatchmakerGeneration, segment: SegmentId) -> HealReply {
+        let page = self.limits.registry_page;
+        assert!(page > 0, "a registry page holds a record");
+        let mut healed = self
+            .hard_state
+            .journal
+            .segments
+            .range(segment..)
+            .filter(|(_, record)| !record.heals.is_empty());
+        let heals: BTreeMap<SegmentId, BTreeMap<HealNumber, Heal>> = healed
+            .by_ref()
+            .take(page)
+            .map(|(id, record)| (*id, record.heals.clone()))
+            .collect();
+        let next = healed.next().map(|(id, _)| *id);
+        assert!(heals.len() <= page, "a read answers one page at most");
+        assert!(
+            heals.values().all(|chosen| !chosen.is_empty()),
+            "a page holds only segments that have heals"
+        );
+        assert!(
+            next.is_none() || heals.len() == page,
+            "only a full page is cut short"
+        );
+        assert!(
+            heals
+                .keys()
+                .all(|id| *id >= segment && next.is_none_or(|n| *id < n)),
+            "a page holds the segments from the asked one, before the next page"
+        );
+        HealReply::Heals {
+            matchmaker: self.config.id,
+            generation,
+            segment,
+            heals,
+            next,
         }
     }
 

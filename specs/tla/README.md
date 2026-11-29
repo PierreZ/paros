@@ -232,7 +232,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` | not built (step 3 of `docs/archive/journal-design-a/prompt.md`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` (the held tally across a change of the replica set); `segment-reseat/` (the route, the join and the removed member across a `SetReplicas`); `reseat-many/` (the removed members over several `SetReplicas`, and the refusal of a removed member); `heal-learn/` (the heal of a sealed segment, learned from the chain); `heal-chain/` (the decree of each heal at the matchmakers, the chain and the handover; the matchmaker half is built, `matchmaker/heal.rs`, and the proposer of a heal, `matchmaker/healer.rs`; the rest of the node half is not); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
+| Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` (the held tally across a change of the replica set); `segment-reseat/` (the route, the join and the removed member across a `SetReplicas`); `reseat-many/` (the removed members over several `SetReplicas`, and the refusal of a removed member); `heal-learn/` (the heal of a sealed segment, learned from the chain); `heal-chain/` (the decree of each heal at the matchmakers, the chain and the handover; the matchmaker half is built, `matchmaker/heal.rs`, and the proposer of a heal, `matchmaker/healer.rs`; the leader's read of the heals and the versioned held tally, `node/held.rs` and `collector/held.rs`; the rest of the node half is not); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -2954,8 +2954,10 @@ What is not in the model: a third configuration, the restart and the faulty reco
 
 ### `held-reseat/`: the held tally across a change of the replica set of a segment, for step 6 of the segments in the core
 
-R8 of `docs/architecture/04-7-segments.md`; Pierre adopted the rule on 2026-11-27, and it is
-not built yet. A segment is `Held` once `F + 1` of its replicas reported it whole, and then the
+R8 of `docs/architecture/04-7-segments.md`; Pierre adopted the rule on 2026-11-27. It is built
+in `collector/held.rs` (`HeldTally::learn_heals`, `version`, `in_force`, `held_in_force`): the
+version is the number of the last heal learned, a heal drops the reports of the version before
+it, and the held mark names its version. A segment is `Held` once `F + 1` of its replicas reported it whole, and then the
 acceptors drop it (R7). The set of a segment changes by a `SetReplicas` of the open segment at
 slot `SetAt` (D10: each `Commit` above it goes to the new set), or by a heal of the sealed
 segment, a `Decree` at the matchmakers that replaces `HealOut` by `HealIn` and that the fold does
@@ -2970,8 +2972,12 @@ at any time. Any replica that a set named may report, a removed one too, so the 
 reports. `Kept`: once the acceptors dropped the segment, each slot is held by some replica.
 `Sound`, in every check: a replica holds only chosen slots, only a replica that a set named holds
 any, the acceptors hold nothing once they dropped the segment, and a heal comes only on a sealed
-segment. Every guard mutant is caught (`scripts/mutate-tla.py held-reseat`: 13 caught). Every
-check has `F = 1`, three losses and `N = 2`.
+segment. The tally learns the heal some time after it is decided (`Learn`, the read of the chain of
+`heal-learn/`), and until then it counts and stamps over the set before the heal. A removed
+replica is released at the version in force that the chain gives (`Release = "chain"`), never at
+the version that the tally knows: a lagging tally's mark still names the set before the heal
+(the control `heal_lag`). Every guard mutant is caught (`scripts/mutate-tla.py held-reseat`: 14
+caught). Every check has `F = 1`, three losses and `N = 2`.
 
 | Check | CI | Result |
 |---|---|---|
@@ -2980,17 +2986,21 @@ check has `F = 1`, three losses and `N = 2`.
 | `open_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the report of the removed `c` |
 | `open_routed` | ci | violation of `Kept`: the control `Report = "routed"`; the new `d` reports without slot 1 |
 | `heal` | ci | pass of `Kept`: a heal of the sealed segment replaces `a` by `d`; the tally judges the segment again over `b`, `c`, `d` (0.18 million distinct states) |
-| `heal_fold` | ci | violation of `Kept`: the control `Count = "fold"` knows only the set of the fold; its mark stands after the heal and releases `a` |
+| `heal_fold` | ci | violation of `Kept`: the control `Count = "fold"` knows only the set of the fold, with `Release = "tally"`; its mark stands after the heal and releases `a` |
+| `heal_lag` | ci | violation of `Kept`: the control `Release = "tally"`; the tally learns the heal late, and `a` is released on the held mark of the old set while `d` is not whole |
 | `heal_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the new report of the removed `a` |
 | `reach_heal` | ci | violation of `NoHeldAfterHeal`: the constants of `heal`; the tally marks the segment held again after the heal |
 | `back` | ci | pass of `Kept`: the set goes back; `SetReplicas` replaces `c` by `d`, then a heal replaces `a` by `c` (0.31 million distinct states) |
 | `back_nostamp` | ci | violation of `Kept`: the control `Stamp = "none"`; `c` reports at version 0, is released and drops its copy, the heal adds it back, its old report counts, and `a` is released |
 
 What is not in the model: the routing of a `SetReplicas` and what a new replica serves before it
-is whole (`segment-reseat/`), a second heal, who proposes the heal, and how the tally learns
-a heal from the chain (the liveness Open of R8). The tally of the code (`collector/held.rs`)
-deletes the reports of a segment at `Held` and refuses later reports of it, so it must change
-before a set can change.
+is whole (`segment-reseat/`), a second heal (the code learns any number, in order), who proposes
+the heal, how the tally reads the chain (`heal-learn/`), and a report in flight: the model counts
+a report when it is sent. In the code the tally stamps a report when it arrives, so a report that
+a replica sent before a heal that removed it and a later heal that adds it back can count at the
+later version. No replica drops its copy today (a `ReplicaNode` keeps its records), so no such
+report is wrong yet; a replica must stamp its own report before a released replica drops its
+copy (the Open of R8).
 
 ### `segment-reseat/`: a `SetReplicas` of the open segment, for step 5d of the segments in the core
 
@@ -3054,8 +3064,10 @@ segment over the healed set (`Heals`), through changes of leader that empty the 
 new replica must learn that the set names it before it pulls the segment and reports it. The
 rule (`Learn = "beat"`): the leader and the new replica read the heal from the chain on each
 beat. The model checks liveness only: the controls show that a read on each beat is enough, and
-the safety of the tally across the heal is `held-reseat/`. A proposed rule, modelled and not
-built.
+the safety of the tally across the heal is `held-reseat/`. A proposed rule. The leader's read is
+built: `ColocatedNode::read_heals` on each beat, `HealRequest::Read` and `HealReply::Heals` at the
+matchmakers, `ColocatedNode::on_heal_reply` into the versioned held tally. The read of the new
+replica is not built.
 
 | Check | CI | Result |
 |---|---|---|
@@ -3063,8 +3075,9 @@ built.
 | `own` | ci | violation of `Heals`: the control `Learn = "own"`; only the node that ran the `Decree` learns it, and it loses its leadership before the `Decree` is decided |
 | `election` | ci | violation of `Heals`: the control `Learn = "election"`; a leader reads the chain only as it wins, and the heal is decided after the last election |
 
-What is not in the model: how the chain carries the heal (a field of the answers of the
-matchmakers, not built), the tally itself (`held-reseat/`), and the pull (`peer-pull/`).
+What is not in the model: how the chain carries the heal (`HealRequest::Read`, a page of the
+chosen heals that any member answers), the tally itself (`held-reseat/`), and the pull
+(`peer-pull/`).
 
 ### `heal-chain/`: how the matchmakers keep the heals of a sealed segment, for step 6 of the segments in the core
 

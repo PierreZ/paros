@@ -11,6 +11,7 @@ mod authority;
 mod boot;
 mod catch_up;
 mod chain;
+use self::chain::ChainOutbox;
 mod counters;
 mod election;
 mod feedback;
@@ -56,7 +57,7 @@ use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
-use crate::matchmaker::{GcRequest, MatchRequest, SegmentPublish};
+use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::matchmaking::{Matchmaking, MembershipProbe, RetireCheck};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem};
@@ -498,9 +499,9 @@ pub struct ColocatedNode {
     /// report again on each beat. `None` on plain Multi-Paxos, always.
     /// Boxed: it is rare and the node is held inside the driver's future.
     held: Option<Box<HeldTally>>,
-    /// Publishes to send this batch, drained via
-    /// [`Ready::segment_publishes`] over the matchmaker wire.
-    pending_segment_publishes: Vec<(MatchmakerId, SegmentPublish)>,
+    /// The chain's requests to send this batch over the matchmaker wire.
+    /// Boxed: the node is held in arrays and inside the driver's future.
+    chain_outbox: Box<ChainOutbox>,
     /// The matchmaker set this node believes authoritative (#125): the
     /// bootstrap set at generation 0 on boot, moved forward by a refusal
     /// naming a successor, by a matchmaker-set reconfiguration this node
@@ -1462,7 +1463,8 @@ impl ColocatedNode {
         self.pending_read_states.clear();
         self.pending_match_requests.clear();
         self.pending_gc_requests.clear();
-        self.pending_segment_publishes.clear();
+        self.chain_outbox.publishes.clear();
+        self.chain_outbox.heal_reads.clear();
         self.pending_recovery_batch = None;
         // An acknowledged batch leaves nothing to persist, send or apply.
         assert!(
