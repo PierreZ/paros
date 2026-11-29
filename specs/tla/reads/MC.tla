@@ -13,6 +13,8 @@ OwnerSame3 == <<1, 1, 1>>
 \* A configuration of three members, then one of two with one common member.
 \* A majority of the first can choose a slot without the common member.
 ConfigsRead == {{"a1", "a2", "a3"}, {"a3", "a4"}}
+\* Only ballot 1 runs a Phase 1: the ballots above it come by bypasses.
+Phase1AtOne == \A p \in promises : p[2] = 1
 
 \* One reader that is only in the old configuration, and the common member.
 ReadersBoth == {"a1", "a3"}

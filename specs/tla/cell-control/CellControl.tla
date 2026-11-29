@@ -117,10 +117,11 @@ Campaign(i) ==
   /\ UNCHANGED <<alive, addr, gone, registry, members, seen, top, net,
                  outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
-\* Replace a member that is gone, one for one: the record, then the order.
-\* A second order for the same member, while the first is in flight, is
-\* safe: the receiver applies the orders of one term in any order, and each
-\* keeps the size of the set (SizeKept).
+\* Replace a member that is gone, one for one. The routine writes a record
+\* before the order, so it sends one order for each gone member and term.
+\* The model lets it send more, also with another spare: the receiver
+\* applies the orders of one term in any order, and each keeps the size of
+\* the set (SizeKept), so the record is not needed for safety.
 Replace(i, s, d, n) ==
   /\ Writer(i) /\ Repair = "routine"
   /\ d \in members[s] \cap gone /\ n \in Spares(s)

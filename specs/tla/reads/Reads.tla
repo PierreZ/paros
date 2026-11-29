@@ -113,7 +113,6 @@ CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner, Check, Mode
 
 ASSUME Seal \in {"quorum", "reads", "others"}
 ASSUME Mode = "p212" => Cardinality(Slots) = 1
-ASSUME NB > 2 => Cardinality(Values) = 1
 ASSUME ReaderGate \in {"promise", "belief"}
 ASSUME Fence \in {"promise", "belief", "none"}
 ASSUME Laggers \cup Restarters \subseteq Acceptors
@@ -277,6 +276,9 @@ Accept(a, b, s, v) ==
 ProposedAt(b) == {p[2] : p \in {q \in proposals : q[1] = b}}
 ValAt(b, s)   == (CHOOSE p \in proposals : p[1] = b /\ p[2] = s)[3]
 
+\* The leader proposed each value that its Phase 1 recovered.
+Settled(b) == \A s \in Slots : safe[b][s] # Free => s \in ProposedAt(b)
+
 
 \* b2 is the next ballot of the owner of b.
 NextOwn(b, b2) ==
@@ -290,11 +292,7 @@ Bypass(b, b2) ==
     /\ status[b] = "leading"
     /\ status[b2] = "matched"
     /\ NextOwn(b, b2)
-    \* No guard that b proposed each value that its Phase 1 recovered
-    \* (Settled): with two ballots a bypass leaves only ballot 1, whose
-    \* Phase 1 recovers no value, and with three ballots the model has one
-    \* value (an ASSUME), so b2 can propose only the value that b recovered.
-    \* zero-stall/ checks the rule with two values.
+    /\ Settled(b)
     /\ Check => \A r \in hist[b2] : ~ (r[1] > b /\ r[1] < b2)
     \* No prefix rule for "p212": the model runs it with one slot only (an
     \* ASSUME), where each set of proposals is a prefix. zero-stall/ checks
@@ -359,7 +357,7 @@ FenceOf(b) == Max({s \in Slots : safe[b][s] # Free} \cup {0})
 
 \* "won": reader n hears a leadership that won b (its beat can be late, thus
 \* a ballot that its owner already left counts too).
-\* With Basis = "promise" nothing reads `basis`, so the step needs no guard
+\* With Basis = "belief" nothing reads `basis`, so the step needs no guard
 \* on Basis.
 LearnBasis(n, b) ==
     /\ status[b] \in {"leading", "switched"}

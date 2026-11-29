@@ -385,6 +385,8 @@ Ends == <>(\A s \in Slots : Committed(s))
 Chosen(s, v) == \E b \in Ballots : ChosenAt(b, s, v)
 
 \* One command for each slot.
+Agreement == \A s \in Slots, v, w \in Commands : Chosen(s, v) /\ Chosen(s, w) => v = w
+
 \* An acceptor promises only a ballot that started: its leader sent the
 \* `Prepare`, or the ballot is in Phase 2 (an `Accept` raises the promise).
 PromiseStarted ==
@@ -397,8 +399,6 @@ DownStill ==
 \* A proxy decides a round once at its ballot: an open round is not one it
 \* decided at that ballot.
 OpenNotDone == \A p \in Proxies, s \in Slots : round[p][s] # NoRound => done[p][s] # round[p][s].bal
-
-Agreement == \A s \in Slots, v, w \in Commands : Chosen(s, v) /\ Chosen(s, w) => v = w
 
 \* The rule of the proxy: each `Commit` is backed by a Phase-2 quorum of
 \* the configuration that its round's `Accept` carried, at its ballot.

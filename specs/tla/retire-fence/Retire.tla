@@ -218,10 +218,8 @@ Alive(c) == \E Q \in Q1(c) : Q \cap (retired \cup crashed) = {}
 \* retire or crash always answers, so Phase 1 closes once matching did.
 Phase1Done(b) ==
     /\ status[b] = "matched"
-    \* No guard on the configurations of H_b: no campaign that matched meets
-    \* one without a Phase-1 quorum (NotStranded). No guard on a live quorum
-    \* of its own configuration: a win before the crash reaches the same
-    \* states (crash_small has the same states with and without it).
+    /\ \A c \in PriorCfgs(b) : Alive(c)
+    /\ Live(cfgOf[b])
     /\ status' = [status EXCEPT ![b] = "leading"]
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
@@ -553,7 +551,8 @@ NoRetiredNamed ==
 NoRetirement == retired = {}
 
 \* The state that each step keeps, for the guard mutants of #1311 (mutate
-\* spec guards): ask_all_tomb and crash_majority check them.
+\* spec guards): crash_small checks them, and ask_all_tomb checks WmFloor and
+\* Phase1Live.
 
 \* A node has one open campaign at a time.
 OneCampaign ==
@@ -592,10 +591,15 @@ ReconfNamesLive ==
               (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
                   => cfgOf'[b] \cap retired = {}]_vars
 
-\* No campaign is stranded: a campaign that matched meets no configuration
-\* of H_b without a Phase-1 quorum of nodes that did not retire or crash.
-\* With the rules that ship it holds; the controls break Electable first.
-NotStranded ==
-    \A b \in Ballots : status[b] = "matched" => \A c \in PriorCfgs(b) : Alive(c)
+\* A campaign leads only after a Phase-1 quorum of each configuration of
+\* H_b, of nodes that did not retire or crash, and a live quorum of its own
+\* configuration. A stale campaign may stay matched with no such quorum (in
+\* ask_all_tomb, ballot 1 matched before ballot 2 retired a node of its
+\* configuration), so this is a step property, not a state invariant.
+Phase1Live ==
+    [][\A b \in Ballots :
+          (status[b] = "matched" /\ status'[b] = "leading")
+              => /\ \A c \in PriorCfgs(b) : Alive(c)
+                 /\ Live(cfgOf[b])]_vars
 
 =============================================================================
