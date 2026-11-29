@@ -336,7 +336,7 @@ impl ReconfigurerReady<'_> {
 /// Mint the next decree round: strictly above `round` (the last round minted,
 /// at or above the round on disk) and above `floor`, and mark it to be
 /// written before the batch that carries it leaves.
-fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
+pub(super) fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
     let before = *round;
     *round = (*round).max(floor).saturating_add(1);
     *unpersisted = Some(*round);

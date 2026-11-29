@@ -378,8 +378,12 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     chosen heal 1, with no contest across the sets). The chain crosses the handover by the merge
     of `handover-scalars/`; for the heals that crossing is liveness only, and no check judges it. The controls: a close that carries only the chain, `heal_chain`; the
     votes of one report, `heal_one`; a frozen member that votes, `heal_frozen`; a publish of a
-    proposal, `heal_proposed`; a new ballot not above the carried promise, `heal_fence`; a heal
-    opened on a vote, `heals_vote`. A node counts a heal chosen on the votes of one ballot from
+    proposal, `heal_proposed`; a ballot of the old set that opens again in the new set,
+    `heal_fence`; a heal opened on a vote, `heals_vote`; a Phase 1 of the new set that also
+    counts promises given in the old set, before the member held the carried votes,
+    `heal_mixed` (across a handover from five members to three). A Phase 1 that counts each
+    answer when it came, so a member can freeze or activate after it answered, passes
+    (`heal_stale`). A node counts a heal chosen on the votes of one ballot from
     a Phase-2 quorum of one generation; the model has no control for a tally that mixes the
     sets, since no ballot is voted in both. **Built at the matchmakers** (2026-11-29): each
     matchmaker keeps a `DecreeRecord<Heal>` for each segment and heal number
@@ -390,8 +394,18 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     (`SegmentRecord::heals`, from the first with no gap, each on the set of the one before
     it); `close_stop` carries the maximum promise and the highest-ballot vote of each heal,
     and the activation merges them into the member's own. A `Promised` reply names its
-    generation, for the fence. The node half (the order, the proposer, the read of the chain,
-    the versioned held tally and the pull route) is not built.
+    generation, for the fence. **The proposer is built** (2026-11-29): `Healer`
+    (`matchmaker/healer.rs`) runs one heal of a `HealOrder` (the segment, its sealed set, the
+    heals the chain holds and the set to give) over the matchmaker set in force. It opens each
+    decree strictly above the heal round on disk, which the driver writes before the batch
+    leaves (`HealerReady::round`, as #1229 (a stale `Stopped` reply reuses a decree ballot)
+    does for the successor decree); it counts only the replies of members of its set at its
+    generation (the fence; its control is `heal_mixed`); it adopts a vote another proposer left (P2c); it reopens above a
+    refusing promise; and it publishes the chosen value, which can be another proposer's, until
+    a majority holds it in its chain. A member that serves a later set ends the heal
+    (`HealStep::Superseded`), and the driver orders it again over that set. The rest of the
+    node half (the driver that orders a heal, the read of the chain on each beat, the versioned
+    held tally and the pull route) is not built.
   - **Open** (the node half of the heal decides it): a matchmaker keeps a decree record for any
     segment and heal number that a request names, and never collects one, so a stale or wrong
     peer can grow its scalars. A limit is still to choose: a refusal of a heal of a segment

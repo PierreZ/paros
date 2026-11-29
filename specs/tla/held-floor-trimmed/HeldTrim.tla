@@ -34,7 +34,11 @@ ASSUME TrimBy \in {"released", "segment"}
 
 VARIABLE rtrim \* the pairs <<replica, segment>> marked `Trimmed`
 
-TrimTypeOK == HeldTypeOK /\ rtrim \subseteq (Replicas \X Segs)
+\* A trimmed pair names a replica of its segment.
+TrimTypeOK ==
+  /\ HeldTypeOK
+  /\ rtrim \subseteq (Replicas \X Segs)
+  /\ \A x \in rtrim : x[1] \in RepOf[x[2]]
 
 TrimInit == HeldInit /\ rtrim = {}
 
@@ -64,11 +68,15 @@ TrimProof(p, k) ==
 
 \* Replica r of segment k, which does not hold all of it, takes the state of
 \* a `TrimmedTo` of acceptor p as the proof that its segment is released,
-\* marks it `Trimmed` and drops what it holds of it.
+\* marks it `Trimmed` and drops what it holds of it. The step is wider
+\* than `ReplicaNode`, the stronger case: any replica of the segment may
+\* take it, at any time. The code trims only a replica that lags (one that
+\* holds its whole segment is sealed and asks for nothing), and only once
+\* (it ignores a later `TrimmedTo`); but a record that it learned after the
+\* trim (a late `Commit` or `CatchUpResponse`, or a copy after a restart,
+\* since the flag is volatile; `Copy` stays open to it) can then be dropped
+\* again. Only `TrimProof` guards the step: the segment is released.
 TrimReplica(r, k, p) ==
-  /\ r \in RepOf[k]
-  /\ <<r, k>> \notin rtrim
-  /\ ~(LogEnd(k) > 0 /\ SegSlots(k, LogEnd(k)) \subseteq rhold[r])
   /\ TrimProof(p, k)
   /\ rtrim' = rtrim \cup {<<r, k>>}
   /\ rhold' = [rhold EXCEPT ![r] = {s \in @ : SegAt(s) # k}]
@@ -76,7 +84,7 @@ TrimReplica(r, k, p) ==
 
 TrimNext ==
   \/ HeldStep /\ UNCHANGED rtrim
-  \/ \E r \in Replicas, k \in Segs, p \in Acceptors : TrimReplica(r, k, p)
+  \/ \E k \in Segs : \E r \in RepOf[k], p \in Acceptors : TrimReplica(r, k, p)
 
 TrimSpec == TrimInit /\ [][TrimNext]_<<hvars, past, reported, rtrim>>
 

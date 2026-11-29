@@ -20,14 +20,16 @@
 (*     number: every writer writes the chosen value, so a merge agrees.    *)
 (*   - A node opens heal k + 1 only on the base that the chain gives for   *)
 (*     heal k (a record is chosen, never only a vote).                     *)
-(*   - A heal ballot opens in one generation only: a proposer of the new   *)
-(*     set opens strictly above the promise that the close carried. A      *)
-(*     proposal of the old set needs a Phase-1 quorum of it, which meets    *)
-(*     the stop quorum, so its ballot is at or below the carried promise:  *)
-(*     the ballots of the two sets are disjoint, and one value is voted at *)
-(*     each ballot. Inside one set a proposer proposes one value at a      *)
-(*     ballot (its round is durable, as the round of the handover's own    *)
-(*     decree, #1229).                                                     *)
+(*   - The fence: a member of the new set activates with the carried     *)
+(*     promise, so a ballot that a quorum of the new set promised is at or *)
+(*     above every ballot the old set proposed (its Phase-1 quorum meets   *)
+(*     the stop quorum). A ballot opens once, in one generation: a node's  *)
+(*     heal round is durable and each decree opens above it, as the round  *)
+(*     of the handover's own decree (#1229). So one value is voted at each *)
+(*     ballot. A Phase 1 counts only the promises that members gave while  *)
+(*     they served its generation (a `Promised` names it): a promise given *)
+(*     in the old set was given before the member held the carried votes   *)
+(*     (the control `heal_mixed` loses it).                                *)
 (*   - The handover carries the decree acceptors. A frozen member reports  *)
 (*     its promise and its vote of each heal; the close takes the maximum  *)
 (*     promise and the highest-ballot vote of the stop quorum; a member of *)
@@ -54,9 +56,18 @@
 (*           holds.                                                        *)
 (*   Handover  whether M1 replaces M0 (a check of the heals alone has     *)
 (*           none, to keep its states few).                                *)
-(*   Fence   "carried": the fence above. "none": the new set may open any *)
-(*           ballot, and a ballot of the old set opens again with another  *)
-(*           value.                                                        *)
+(*   Fence   "carried": the fence above. "none": a ballot opens again in  *)
+(*           the other generation with another value. "mixed": a Phase 1  *)
+(*           of the new set also counts promises given in the old set,    *)
+(*           before the member held the carried state. With a handover    *)
+(*           from five to three, two members of both sets that promised in *)
+(*           the old set and missed the vote make a quorum of the new set *)
+(*           that never heard the chosen value (`heal_mixed`).            *)
+(*   Stale   TRUE: a Phase 1 counts each answer when it came, as the      *)
+(*           `Healer` does, so a member can freeze, report or activate    *)
+(*           after it answered (the ghosts pbal, pgen, pvote). FALSE:  *)
+(*           it counts a quorum that serves and holds the promise at the  *)
+(*           step, a smaller graph for the other checks.                  *)
 (*   NH      the number of heals; NB the ballots; Picks the new sets that   *)
 (*           a heal can name (with its base, a value is <<base, pick>>).   *)
 (*                                                                         *)
@@ -69,13 +80,14 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS M0, M1, Handover, NH, NB, Picks, Carry, Frozen, Source, Base, Fence
+CONSTANTS M0, M1, Handover, NH, NB, Picks, Carry, Frozen, Source, Base, Fence, Stale
 
 ASSUME Carry \in {"votes", "chain", "one"}
 ASSUME Frozen \in BOOLEAN /\ Handover \in BOOLEAN
 ASSUME Source \in {"chosen", "proposed"}
 ASSUME Base \in {"chain", "vote"}
-ASSUME Fence \in {"carried", "none"}
+ASSUME Fence \in {"carried", "none", "mixed"}
+ASSUME Stale \in BOOLEAN /\ (Fence = "mixed" => Stale)
 ASSUME NH \in Nat /\ NB \in Nat
 
 Pool    == M0 \cup M1
@@ -109,10 +121,14 @@ VARIABLES gen,       \* matchmaker -> its generation (0 or 1)
           chain,     \* matchmaker -> heal -> the published value, or None
           proposals, \* generation -> heal -> ballot -> the proposed value, or None
           votes,     \* ghost: the set of <<m, k, b, value, generation>> votes cast
+          pbal,      \* under Stale: matchmaker -> heal -> the ballot of its
+                     \* last `Promised`
+          pgen,      \* under Stale: the generation it served when it sent it
+          pvote,     \* under Stale: the vote that it reported in it
           reports,   \* set of <<m, promise, vote, chain>> of frozen members
           carried    \* None, or the successor state [promise, vote, chain]
 
-vars == <<gen, phase, promise, vote, chain, proposals, votes, reports, carried>>
+vars == <<gen, phase, promise, vote, chain, proposals, votes, pbal, pgen, pvote, reports, carried>>
 
 NoChain == [k \in Heals |-> None]
 
@@ -124,6 +140,9 @@ Init ==
   /\ chain = [m \in Pool |-> NoChain]
   /\ proposals = [g \in {0, 1} |-> [k \in Heals |-> [b \in Ballots |-> None]]]
   /\ votes = {}
+  /\ pbal = [m \in Pool |-> [k \in Heals |-> 0]]
+  /\ pgen = [m \in Pool |-> [k \in Heals |-> 0]]
+  /\ pvote = [m \in Pool |-> [k \in Heals |-> NoVote]]
   /\ reports = {}
   /\ carried = None
 
@@ -141,11 +160,17 @@ Chosen(k, v) == ChosenIn(k, v, 0) \/ ChosenIn(k, v, 1)
 -----------------------------------------------------------------------------
 (* The decree of each heal *)
 
-\* Phase 1: m promises ballot b for heal k. A member that does not serve
-\* the generation of the request refuses it, and its promise stays.
+\* Phase 1: m promises ballot b for heal k, at or above its promise (the
+\* shared `Acceptor` refuses only a lower ballot), and answers with its
+\* generation and its vote. A member that does not serve the generation of
+\* the request refuses it, and its promise stays.
 Promise(m, k, b) ==
-  /\ promise[m][k] < b
-  /\ promise' = [promise EXCEPT ![m][k] = IF Serves(m, gen[m]) THEN b ELSE @]
+  /\ promise[m][k] <= b
+  /\ Serves(m, gen[m])
+  /\ promise' = [promise EXCEPT ![m][k] = b]
+  /\ pbal' = IF Stale THEN [pbal EXCEPT ![m][k] = b] ELSE pbal
+  /\ pgen' = IF Stale THEN [pgen EXCEPT ![m][k] = gen[m]] ELSE pgen
+  /\ pvote' = IF Stale THEN [pvote EXCEPT ![m][k] = vote[m][k]] ELSE pvote
   /\ UNCHANGED <<gen, phase, vote, chain, proposals, votes, reports, carried>>
 
 \* The bases a node may open heal k on.
@@ -155,20 +180,42 @@ Bases(k, g) ==
        THEN {chain[m][k - 1] : m \in {a \in Pool : Serves(a, g)}} \ {None}
   ELSE {vote[m][k - 1].val : m \in Pool} \ {None}
 
+\* m answered the Phase 1 of ballot b of heal k in a way that a proposer of
+\* generation g counts: its last `Promised` is of b, and it sent it while it
+\* served g (the rule: a `Promised` names its generation, and the `Healer`
+\* drops one of another), or of any generation under the control "mixed".
+\* A vote or an activation since does not take the answer back. A later
+\* promise does, in the model only: the `Healer` still counts a `Promised`
+\* at b that comes late, which is the plain Phase 1 of Paxos (a member
+\* never votes below a ballot it promised), and keeping every answer of
+\* every member multiplies the states past what a check can explore.
+AnsweredIn(m, k, b, g) ==
+  pbal[m][k] = b /\ (Fence = "mixed" \/ pgen[m][k] = g)
+
 \* The proposer of ballot b for heal k, with a Phase-1 quorum of
 \* generation g that promised b: it proposes the highest vote that the
-\* quorum reports (P2c), else a value of its own on a base it read.
+\* quorum reports (P2c), else a value of its own on a base it read. It
+\* gathers the answers over time, as the `Healer` does: a member that
+\* promised can freeze, report, stop serving and even activate in the new
+\* set before the quorum closes, and its promise still counts, with the
+\* vote that it reported then. Under the rule, a node opens a ballot once
+\* in every generation: its heal round is durable, and each decree opens
+\* above it (#1229). Each member that promised has one vote to report at
+\* b in one generation before b is proposed (a vote at a higher ballot
+\* raises the promise past b), so the vote of its last `Promised` is the
+\* vote that the proposer heard.
 Propose(k, b, g) ==
-  /\ proposals[g][k][b] = None
-  /\ (Fence = "carried" /\ g = 1) => (carried # None /\ b > carried.promise[k])
+  /\ \A h \in (IF Fence = "none" THEN {g} ELSE {0, 1}) : proposals[h][k][b] = None
   /\ \E Q \in Majorities(Set(g)) :
-       /\ \A m \in Q : Serves(m, g) /\ promise[m][k] = b
-       /\ LET hv == HighestOf({vote[m][k] : m \in Q}) IN
+       /\ IF Stale THEN \A m \in Q : AnsweredIn(m, k, b, g)
+                   ELSE \A m \in Q : Serves(m, g) /\ promise[m][k] = b
+       /\ LET heard == IF Stale THEN {pvote[m][k] : m \in Q} ELSE {vote[m][k] : m \in Q}
+              hv == HighestOf(heard) IN
             IF hv.bal > 0
             THEN proposals' = [proposals EXCEPT ![g][k][b] = hv.val]
             ELSE \E base \in Bases(k, g), p \in Picks :
                    proposals' = [proposals EXCEPT ![g][k][b] = <<base, p>>]
-  /\ UNCHANGED <<gen, phase, promise, vote, chain, votes, reports, carried>>
+  /\ UNCHANGED <<gen, phase, promise, vote, chain, votes, reports, carried, pbal, pgen, pvote>>
 
 \* Phase 2: m votes the proposal of ballot b for heal k. A frozen member
 \* votes only under the control Frozen.
@@ -179,7 +226,7 @@ Accept(m, k, b) ==
   /\ promise' = [promise EXCEPT ![m][k] = b]
   /\ vote' = [vote EXCEPT ![m][k] = [bal |-> b, val |-> proposals[gen[m]][k][b]]]
   /\ votes' = votes \cup {<<m, k, b, proposals[gen[m]][k][b], gen[m]>>}
-  /\ UNCHANGED <<gen, phase, chain, proposals, reports, carried>>
+  /\ UNCHANGED <<gen, phase, chain, proposals, reports, carried, pbal, pgen, pvote>>
 
 \* A node publishes heal k into the chain of m: the value that a Phase-2
 \* quorum of the generation of m chose, which the node saw in the answers
@@ -192,7 +239,7 @@ Publish(m, k, v) ==
   /\ (IF Source = "chosen" THEN ChosenIn(k, v, gen[m])
       ELSE \E g \in {0, 1}, b \in Ballots : proposals[g][k][b] = v) = TRUE
   /\ chain' = [chain EXCEPT ![m][k] = IF Serves(m, gen[m]) THEN v ELSE @]
-  /\ UNCHANGED <<gen, phase, promise, vote, proposals, votes, reports, carried>>
+  /\ UNCHANGED <<gen, phase, promise, vote, proposals, votes, reports, carried, pbal, pgen, pvote>>
 
 -----------------------------------------------------------------------------
 (* The handover *)
@@ -201,7 +248,7 @@ Stop(m) ==
   /\ m \in M0 /\ gen[m] = 0 /\ phase[m] = "active"
   /\ phase' = [phase EXCEPT ![m] = "frozen"]
   /\ reports' = reports \cup {<<m, promise[m], vote[m], chain[m]>>}
-  /\ UNCHANGED <<gen, promise, vote, chain, proposals, votes, carried>>
+  /\ UNCHANGED <<gen, promise, vote, chain, proposals, votes, carried, pbal, pgen, pvote>>
 
 \* The chain of a set of reports, merged (each record is chosen, so two
 \* records of one heal agree; the first one found stands for both).
@@ -226,7 +273,7 @@ CloseStop(Q) ==
                            [promise |-> [k \in Heals |-> 0],
                             vote |-> [k \in Heals |-> NoVote],
                             chain |-> MergeChains(R)]
-  /\ UNCHANGED <<gen, phase, promise, vote, chain, proposals, votes, reports>>
+  /\ UNCHANGED <<gen, phase, promise, vote, chain, proposals, votes, reports, pbal, pgen, pvote>>
 
 \* A member of M1 activates generation 1 with the successor state, merged
 \* into what it holds.
@@ -239,7 +286,7 @@ Activate(m) ==
   /\ vote' = [vote EXCEPT ![m] = [k \in Heals |-> Higher(@[k], carried.vote[k])]]
   /\ chain' = [chain EXCEPT ![m] = [k \in Heals |->
                  IF @[k] # None THEN @[k] ELSE carried.chain[k]]]
-  /\ UNCHANGED <<proposals, votes, reports, carried>>
+  /\ UNCHANGED <<proposals, votes, reports, carried, pbal, pgen, pvote>>
 
 Next ==
   \/ \E m \in Pool, k \in Heals, b \in Ballots : Promise(m, k, b) \/ Accept(m, k, b)

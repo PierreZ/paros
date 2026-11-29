@@ -118,6 +118,7 @@
 mod chain;
 mod generation;
 mod heal;
+mod healer;
 mod message;
 pub mod ready;
 mod reconfigurer;
@@ -133,6 +134,9 @@ use std::collections::BTreeMap;
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
 pub type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::chain::PublishOutcome;
+pub use self::healer::{
+    HealDecree, HealOrder, HealRefusal, HealStep, Healer, HealerPhase, HealerReady,
+};
 pub use self::message::{
     GcAck, GcRequest, HealReply, HealRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
     MatchRequest, ReconfigureReply, ReconfigureRequest, SegmentAck, SegmentPublish,
