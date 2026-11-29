@@ -8,7 +8,7 @@
 #
 # One `baseline` job for each folder whose checks a mutant runs times its
 # checks once (`--baseline-out`). Then two stages, each in jobs of 30
-# minutes. In the `slice` stage, one job for each slice of a folder
+# minutes. In the `guards` stage, one job for each slice of a folder
 # (`scripts/mutate-tla-shards.txt`, every folder has a line) judges its
 # mutants one at a time, each TLC on every CPU, with those times
 # (`--baseline-from`). A check starts only when its time limit (3 times its
@@ -99,7 +99,8 @@ jobs:
             done | jq -R . | jq -sc .)
           folders=$(echo "$list" | jq -R . | jq -sc .)
           # The baselines: the folders named and each folder that links one of their modules.
-          needs=$(python3 scripts/mutate-tla.py --needs $list | jq -R . | jq -sc .)
+          needs=$(python3 scripts/mutate-tla.py --needs $list | sed '/^$/d' | jq -R . | jq -sc .)
+          test "$needs" != "[]"
           test "$slices" != "[]"
           test "$(jq length <<<"$slices")" -le 512
           {
@@ -149,7 +150,7 @@ jobs:
       slices: ${{ needs.slices.outputs.rest }}
       max_parallel: ${{ inputs.max_parallel || '256' }}
 
-  # The checks that the `slice` stage deferred, one unit (a mutant and one
+  # The checks that the `guards` stage deferred, one unit (a mutant and one
   # check) each, packed into slices whose time limits fit in the budget.
   units-plan:
     needs: [slices, baseline, slice, slice-rest]
@@ -173,7 +174,9 @@ jobs:
         run: |
           cat baselines/*/baseline.tsv >baseline.tsv
           cat mutants/*/mutants.tsv >first.tsv
-          python3 scripts/mutate-tla.py --plan-units units.tsv --budget 1500 \
+          # Planned below the 1440 s of a units job: the margin covers the copy
+          # of the tree for each unit, on top of UNIT_OVERHEAD.
+          python3 scripts/mutate-tla.py --plan-units units.tsv --budget 1380 \
             --baseline-from baseline.tsv --from first.tsv
           n=$(cut -f1 units.tsv | sort -n | tail -1)
           slices=$(seq 1 "${n:-0}" | jq -R . | jq -sc .)
@@ -225,8 +228,10 @@ jobs:
         env:
           FOLDERS: ${{ needs.slices.outputs.folders }}
         run: |
+          cat mutants/*/mutants.tsv units/*/mutants.tsv 2>/dev/null >all.tsv || true
+          status=0
+          python3 scripts/mutate-tla.py --report --from all.tsv $(jq -r '.[]' <<<"$FOLDERS") || status=$?
           test "${{ needs.slices.result }}" = success
           test "${{ needs.baseline.result }}" = success
           test "${{ needs.units-plan.result }}" = success
-          cat mutants/*/mutants.tsv units/*/mutants.tsv 2>/dev/null >all.tsv || true
-          python3 scripts/mutate-tla.py --report --from all.tsv $(jq -r '.[]' <<<"$FOLDERS")
+          exit "$status"

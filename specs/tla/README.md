@@ -103,7 +103,8 @@ control). There is no allow list.
 The `spec` job of the `TLA` workflow runs `--parse` on each folder. The `TLA mutants` workflow
 runs every mutant each week and on demand, in jobs of 30 minutes, in two stages. In the first,
 each folder has its slices (`scripts/mutate-tla-shards.txt`, where every folder has a line), and
-a check starts only when 3 times its baseline fits in what is left of the job, so no check is
+a check starts only when its limit (3 times its baseline, at least 60 seconds) fits in what is left
+of the job, so no check is
 cut. A mutant whose next check does not fit is deferred: the second stage runs each check that
 it did not run, packed into jobs by those limits. A module that other folders link can need
 more than one job of checks (a mutant of `truncation/Truncation.tla` runs the checks of six

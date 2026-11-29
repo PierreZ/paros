@@ -60,18 +60,21 @@ jobs:
           status=0
           if [ "$STAGE" = units ]; then
             echo "artifact=units-$SLICE" >>"$GITHUB_OUTPUT"
-            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1500 \
+            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1440 \
               --baseline-from baseline.tsv --units plan/units.tsv --unit-slice "$SLICE" \
-              --out mutants.tsv || status=$?
+              --out mutants.tsv 2>&1 | tee run.log; status=${PIPESTATUS[0]}
           else
             read -r folder shard <<<"$SLICE"
             echo "artifact=mutants-$(echo "$folder-$shard" | tr '/' '_')" >>"$GITHUB_OUTPUT"
-            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1500 \
+            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1440 \
               --baseline-from baseline.tsv \
-              --shard "$shard" --out mutants.tsv "$folder" || status=$?
+              --shard "$shard" --out mutants.tsv "$folder" 2>&1 | tee run.log; status=${PIPESTATUS[0]}
           fi
           printf 'done\t%s\t%s\n' "$STAGE" "$SLICE" >>mutants.tsv
-          # 1 (a survivor) and 3 (a deferred mutant) are verdicts for the report.
+          # 1 (a survivor) and 3 (a deferred mutant) are verdicts for the
+          # report, when the script ended with its summary line (a crash
+          # also exits 1).
+          grep -qE '^[0-9]+ (mutants|units) ' run.log || exit 2
           case "$status" in 0 | 1 | 3) ;; *) exit "$status" ;; esac
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}

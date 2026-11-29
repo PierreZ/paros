@@ -46,7 +46,8 @@ budget runs alone in a slice; when it runs past the budget, its mutant is
 `unfinished`, never caught. `--report` gives the verdict of every guard of
 the folders named from the `--out` lines of both stages: a guard with no
 line, or with a check that has no verdict, is `unfinished`, and the exit
-status is 1 for a survivor or an unfinished guard. `--baseline-out` times
+status is 1 for a survivor or an unfinished guard, 2 for a tool error.
+`--self-test` checks `--plan-units` and `--report` on fixed lines. `--baseline-out` times
 every check once, and `--baseline-from` gives those times to the slices, so
 that a slice spends its budget on mutants. `--needs` prints the folders whose
 checks the mutants of the folders named run (each folder that links one of
@@ -222,6 +223,10 @@ def scan(path: Path, actions: set[str]) -> list[Guard]:
     for d in definitions(clean):
         body = clean[d.start : d.end]
         if not is_action(body) and not (set(IDENT_RE.findall(body)) & actions):
+            continue
+        if "[][" in body:
+            # A temporal property (`[][A]_vars`) primes variables but is no
+            # action: a conjunct of it is a part of the property, not a guard.
             continue
         for m in re.finditer(r"/\\", body):
             pos = d.start + m.start()
@@ -533,8 +538,13 @@ def read_tsv(paths: list[Path]) -> list[list[str]]:
     return rows
 
 
+# The seconds that a unit spends outside TLC (the copy of the tree, the kill
+# after a timeout), counted on top of its limit when slices are packed.
+UNIT_OVERHEAD = 5.0
+
+
 def plan_units(rows: list[list[str]], checks: dict[str, list[Check]], budget: float,
-               out: Path, max_slices: int) -> None:
+               out: Path, max_slices: int) -> int:
     """Pack each check that a `deferred` mutant did not run into the slices of the
     `units` stage. A slice holds checks whose time limits add up to at most the
     budget, so no check of the stage is cut: each one ends, or stops at its
@@ -555,7 +565,7 @@ def plan_units(rows: list[list[str]], checks: dict[str, list[Check]], budget: fl
                 sys.exit(f"--plan-units: no baseline for {name} (a --baseline-from file of its folder)")
             # A check whose limit is more than the budget gets a slice alone,
             # and its mutant is `unfinished` when it runs past the budget.
-            one = min(limit_of(c), budget)
+            one = min(limit_of(c), budget) + UNIT_OVERHEAD
             if chunk and cost + one > budget:
                 chunks.append((cost, parts[1], parts[2], chunk))
                 chunk, cost = [], 0.0
@@ -573,14 +583,14 @@ def plan_units(rows: list[list[str]], checks: dict[str, list[Check]], budget: fl
             k = len(room) - 1
         room[k] -= cost
         lines.extend(f"{k + 1}\t{where}\t{text}\t{name}\n" for name in names)
-    units = lines
     if len(room) > max_slices:
-        sys.exit(f"--plan-units: {len(units)} checks need {len(room)} slices, more than "
+        sys.exit(f"--plan-units: {len(lines)} checks need {len(room)} slices, more than "
                  f"{max_slices}: give the folders of the deferred mutants more slices "
                  "(scripts/mutate-tla-shards.txt)")
     out.write_text("".join(lines))
-    print(f"{len(units)} checks of {len({(c[1], c[2]) for c in chunks})} deferred mutants "
+    print(f"{len(lines)} checks of {len({(c[1], c[2]) for c in chunks})} deferred mutants "
           f"in {len(room)} slices")
+    return len(room)
 
 
 def run_units(units: list[list[str]], checks: dict[str, list[Check]], guards: list[Guard],
@@ -681,6 +691,62 @@ def report(rows: list[list[str]], guards: list[Guard]) -> int:
     return 1 if bad else 0
 
 
+def self_test() -> int:
+    """`--plan-units` and `--report` on fixed lines of three guards of `batcher`."""
+    gs = scan_folders(["batcher"])[:3]
+    assert len(gs) == 3
+    k = [(where_of(g), g.text) for g in gs]
+    fast = Check("batcher", "fast", "pass", baseline=1.0, base_result="pass")
+    slow = Check("batcher", "slow", "pass", baseline=400.0, base_result="pass")
+    big = Check("batcher", "big", "pass", baseline=900.0, base_result="pass")
+    checks = {"batcher": [fast, slow, big]}
+    rows = [["deferred", *k[0], "batcher/fast batcher/slow batcher/big"],
+            ["deferred", *k[1], "batcher/fast"],
+            ["caught", *k[2], "batcher/x: violation"]]
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "units.tsv"
+        n = plan_units(rows, checks, 1500.0, out, 512)
+        units = read_tsv([out])
+    # fast (65 s) and slow (1205 s) of guard 0 fit one slice; big (1505 s,
+    # its limit cut to the budget) is alone; fast of guard 1 joins the first.
+    assert n == 2, n
+    assert len(units) == 4, units
+    by = {(u[1], u[3]): u[0] for u in units}
+    assert by[(k[0][0], "batcher/fast")] == by[(k[0][0], "batcher/slow")]
+    assert by[(k[0][0], "batcher/big")] != by[(k[0][0], "batcher/fast")]
+
+    def verdicts(extra: list[list[str]]) -> dict[str, str]:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            report(rows + extra, gs)
+        out = {}
+        for line in buf.getvalue().splitlines()[1:]:
+            v, where, *_ = line.split("\t")
+            out[where] = v
+        return out
+
+    def unit(v: str, i: int, c: str) -> list[str]:
+        return ["unit", v, *k[i], f"batcher/{c}", ""]
+
+    # Every check passes: survivors; a catch in the units: caught; a
+    # missing check: unfinished.
+    assert verdicts([unit("pass", 0, "fast"), unit("pass", 0, "slow"), unit("pass", 0, "big"),
+                     unit("pass", 1, "fast")]) == {k[0][0]: "survived", k[1][0]: "survived"}
+    assert verdicts([unit("pass", 0, "fast"), unit("caught", 0, "slow"),
+                     unit("pass", 1, "fast")]) == {k[1][0]: "survived"}
+    assert verdicts([unit("pass", 0, "fast"), unit("pass", 0, "slow"),
+                     unit("unfinished", 0, "big")]) == {k[0][0]: "unfinished", k[1][0]: "unfinished"}
+    # A guard that no line names is unfinished.
+    assert verdicts([]).get(k[0][0]) == "unfinished"
+    assert verdicts([]).get(k[2][0]) is None
+    rows.pop()
+    assert verdicts([unit("caught", 0, "fast"), unit("caught", 1, "fast")]) == {k[2][0]: "unfinished"}
+    print("self-test: ok")
+    return 0
+
+
 def main() -> None:
     global BASE_TREE, TIMEOUT_MIN_S, TIMEOUT_FACTOR_X, TLC_WORKERS, DEADLINE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -717,6 +783,8 @@ def main() -> None:
                     help="--plan-units fails when the units need more slices")
     ap.add_argument("--units", type=Path, help="a file of --plan-units: run its units")
     ap.add_argument("--unit-slice", type=int, help="with --units: run the units of this slice")
+    ap.add_argument("--self-test", action="store_true",
+                    help="check --plan-units and --report on fixed lines, run no TLC")
     ap.add_argument("--report", action="store_true",
                     help="the verdict of every guard of the folders from the --from files")
     args = ap.parse_args()
@@ -727,7 +795,11 @@ def main() -> None:
     idx, count = (int(x) for x in args.shard.split("/"))
     assert 1 <= idx <= count
 
+    if args.self_test:
+        sys.exit(self_test())
     if args.units:
+        if args.unit_slice is None:
+            sys.exit("--units needs --unit-slice")
         units = [u for u in read_tsv([args.units]) if u[0] == str(args.unit_slice)]
         homes = sorted({str(Path(u[1].split(":")[0]).parent) for u in units})
         guards = scan_folders(homes)
