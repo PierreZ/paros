@@ -197,7 +197,8 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   (`SegmentHeld::version`), the tally counts a report only at its own version, so a report
   delayed across two changes of the set does not count (`specs/tla/held-reseat/`, the control
   `back_arrival` of `specs/tla/held-reseat-back/`), and its peers are the healed set, so a member that a heal added pulls the
-  segment from it. The order from the driver is not built.
+  segment from it (a member that a `SetReplicas` removed stays stopped: a heal must not name it
+  again, an Open of R8). The order from the driver is not built.
 
 ## 10. Pitfalls
 

@@ -390,8 +390,17 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     the chain's). Its peers are the set of the last heal it read, so a member that a heal added
     pulls the segment from the healed set, and a sealed peer serves it once it read the heal.
     It joins as any replica does (`join_segment` from the boundary state, or the first segment
-    from an empty log). The heals a replica knows are volatile: a boot reads them again, and a
-    report stamped 0 meanwhile counts at no later version.
+    from an empty log), and a join forgets the heals of the segment it leaves. A replica asks
+    every matchmaker of the pool at the generation it believes: one outside the believed set
+    counts only when it refuses with a later set, so a replica that boots on the bootstrap set
+    after a handover still learns the set in force. The heals a replica knows are volatile: a
+    boot reads them again, and a report stamped 0 meanwhile counts at no later version. A pull
+    or a page queued for a replica that a heal removed is dropped. **Open**: a member that a
+    `SetReplicas` of the segment removed stopped there for good (D10), reads no heal and pulls
+    nothing, so a heal that names it again leaves the healed set one copy short; the order of a
+    heal must not name such a member, as `Outcome::ReseatRemoved` refuses it for a
+    `SetReplicas`. `held-reseat-back/` lets such a member copy the segment again, more than the
+    code does, which is sound for the safety it checks.
   - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
     Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
     vote, durable, and only a member that serves the generation of the request votes. A node

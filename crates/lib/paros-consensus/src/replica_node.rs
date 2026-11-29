@@ -947,6 +947,14 @@ impl ReplicaNode {
                 .all(|(to, _)| !matches!(to, Audience::ReplicasOf { .. })),
             "a join keeps no message of the segment it leaves"
         );
+        // The heals it learned, and the reads it queued, are those of the
+        // segment it leaves: the joined segment starts at version 0.
+        self.heals.clear();
+        self.pending_heal_reads.clear();
+        assert!(
+            self.heals.is_empty() && self.pending_heal_reads.is_empty(),
+            "a join starts the joined segment at version 0"
+        );
         self.replica.unbind_segment();
         self.trim_to(start, boundary);
         self.replica.bind_segment();

@@ -189,7 +189,8 @@ fn a_refused_read_of_the_heals_teaches_the_later_set() {
     let asked = reads(&mut replica);
     assert_eq!(
         asked.iter().map(|(m, _)| *m).collect::<Vec<_>>(),
-        [MatchmakerId(1), MatchmakerId(2)]
+        (0..3).map(MatchmakerId).collect::<Vec<_>>(),
+        "a read asks the whole pool"
     );
     assert!(
         asked
@@ -199,6 +200,10 @@ fn a_refused_read_of_the_heals_teaches_the_later_set() {
     assert!(
         !replica.on_heal_reply(&heals(1, 0, chain(&[(1, &[10, 11], &[10, 12])]))),
         "an answer of the old generation"
+    );
+    assert!(
+        !replica.on_heal_reply(&heals(0, 1, chain(&[(1, &[10, 11], &[10, 12])]))),
+        "heals from a matchmaker outside the believed set"
     );
     assert!(replica.on_heal_reply(&heals(1, 1, chain(&[(1, &[10, 11], &[10, 12])]))));
     assert_eq!(replica.heal_version(), 1);
@@ -258,4 +263,100 @@ fn a_member_that_a_heal_adds_pulls_its_segment_from_the_healed_set() {
     assert_eq!(drain(&mut new, &mut disk), vec![Slot(0), Slot(1)]);
     assert_eq!(new.replica().sealed_end(), Some(Slot(2)));
     assert_eq!(stamp(&mut new, &mut disk), Some(1), "whole, at version 1");
+}
+
+/// A replica that booted on the bootstrap set after a handover still learns
+/// the set in force: a matchmaker of the pool outside the believed set that
+/// refuses with a later set teaches it.
+#[test]
+fn a_matchmaker_outside_the_believed_set_teaches_the_set_in_force() {
+    let mut disk = MemStorage::new(Config {
+        matchmaker_pool: (0..4).map(MatchmakerId).collect(),
+        ..healing(10)
+    });
+    let mut replica = ReplicaNode::new(&disk, Limits::DEFAULT);
+    replica.step(commit(0, write(7)));
+    replica.step(commit(1, roll(1)));
+    let _ = drain(&mut replica, &mut disk);
+    replica.read_heals();
+    assert_eq!(
+        reads(&mut replica)
+            .iter()
+            .map(|(m, _)| m.0)
+            .collect::<Vec<_>>(),
+        [0, 1, 2, 3],
+        "the pool outside the believed set is asked too"
+    );
+    let later = MatchmakerSet::new(MatchmakerGeneration(1), vec![MatchmakerId(3)]);
+    assert!(!replica.on_heal_reply(&HealReply::Refused {
+        matchmaker: MatchmakerId(3),
+        generation: MatchmakerGeneration(0),
+        segment: SegmentId::FIRST,
+        newer: Some(later),
+    }));
+    assert!(replica.on_heal_reply(&heals(3, 1, chain(&[(1, &[10, 11], &[10, 12])]))));
+    assert_eq!(replica.heal_version(), 1);
+}
+
+/// A heal that drops the peer a pull or a page was queued for drops that
+/// message from the batch, as the network may: the batch names only
+/// replicas that the set it knows serves.
+#[test]
+fn a_heal_drops_the_queued_messages_to_a_replica_it_removed() {
+    let (mut replica, mut disk) = sealed(10);
+    // Peer 11 asks for the segment; the page is queued for it.
+    replica.step(Message::CatchUpRequest {
+        from: NodeId(11),
+        from_slot: Slot(0),
+    });
+    assert!(replica.on_heal_reply(&heals(0, 0, chain(&[(1, &[10, 11], &[10, 12])]))));
+    assert_eq!(
+        sent(&mut replica, &mut disk),
+        Vec::new(),
+        "the page to the removed 11 is dropped"
+    );
+}
+
+/// The heals a replica learned are those of the segment it keeps: a join of
+/// a later segment starts at version 0, with the set of its own fold.
+#[test]
+fn a_join_forgets_the_heals_of_the_segment_it_leaves() {
+    let mut disk = MemStorage::new(healing(12));
+    let mut replica = ReplicaNode::new(&disk, Limits::DEFAULT);
+    replica.read_heals();
+    assert_eq!(reads(&mut replica).len(), 3);
+    assert!(replica.on_heal_reply(&heals(0, 0, chain(&[(1, &[10, 11], &[10, 12])]))));
+    assert_eq!(replica.heal_version(), 1);
+    replica.read_heals();
+    let state = JournalState {
+        next_seq: Seq(1),
+        segment: crate::journal::segment::Segment {
+            id: SegmentId(1),
+            start: Slot(2),
+        },
+        replicas: Some(set(&[12, 13])),
+        ..JournalState::default()
+    };
+    assert_eq!(replica.join_segment(Slot(2), state), Ok(()));
+    assert_eq!(replica.heal_version(), 0, "the joined segment has no heal");
+    assert_eq!(reads(&mut replica), [], "the queued reads are dropped");
+    let _ = drain(&mut replica, &mut disk);
+}
+
+/// A member that a `SetReplicas` removed stopped for good: it reads no heal.
+#[test]
+fn a_moved_replica_reads_no_heal() {
+    let mut disk = MemStorage::new(healing(11));
+    let mut replica = ReplicaNode::new(&disk, Limits::DEFAULT);
+    replica.step(commit(
+        0,
+        crate::journal::Command::SetReplicas(crate::journal::segment::SetReplicas {
+            segment: SegmentId::FIRST,
+            replicas: set(&[10, 12]),
+        }),
+    ));
+    let _ = drain(&mut replica, &mut disk);
+    assert!(replica.replica().is_moved());
+    replica.read_heals();
+    assert_eq!(reads(&mut replica), []);
 }

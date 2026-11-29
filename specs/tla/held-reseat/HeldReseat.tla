@@ -56,8 +56,13 @@
 (* delivers it once (`sent` holds the reports in flight). A replica sends  *)
 (* a report again on each beat, so a lost report is one never delivered.   *)
 (* A replica has at most one report in flight: a new report replaces the  *)
-(* one in flight, which the network lost (a bound of the model; two in     *)
-(* flight arrive each as one alone would).                                 *)
+(* one in flight, which the network lost (a bound of the model; under the  *)
+(* rule a delivery only adds a report, and its effect depends only on the  *)
+(* report and on the version of the tally, which never goes down, so two   *)
+(* in flight arrive each as one alone would). A replica never forgets the  *)
+(* heal (`rknown` never goes back), though in the code a boot does: a      *)
+(* report stamped with an older version then counts at no later version,   *)
+(* so a boot only withholds reports.                                       *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 

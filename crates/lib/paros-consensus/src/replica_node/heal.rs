@@ -15,7 +15,9 @@
 //!   `back_arrival` of `specs/tla/held-reseat-back/`: a stamp on arrival
 //!   counts it).
 //! - **The peers.** Its peers are the healed set, so a member that a heal
-//!   added pulls the segment from the members that hold it.
+//!   added pulls the segment from the members that hold it. A member that a
+//!   `SetReplicas` removed stopped for good and reads no heal; a heal must
+//!   not name it again (an **Open** of R8).
 //! - **The join.** A member that a heal added joins the segment from its
 //!   boundary state as any replica does ([`ReplicaNode::join_segment`]),
 //!   and then learns that the set names it.
@@ -26,16 +28,20 @@
 //! reads nothing.
 
 use super::ReplicaNode;
+use crate::contract::message::Audience;
 use crate::journal::{Heal, HealNumber, SetVersion};
 use crate::matchmaker::{HealReply, HealRequest};
 use crate::membership::MatchmakerSet;
 
 impl ReplicaNode {
     /// Whether this replica reads the heals of its segment: a matchmaker
-    /// deployment, a segment kept, not released, and either sealed or left
-    /// out of the set of its fold.
+    /// deployment, a segment kept, not released, not moved, and either
+    /// sealed or left out of the set of its fold. A member that a
+    /// `SetReplicas` removed stopped there for good (D10): it pulls nothing
+    /// more, so a heal that names it again gives it nothing to fill
+    /// (**Open** in R8: the order of a heal must not name it).
     fn reads_heals(&self) -> bool {
-        if self.matchmakers.is_none() || self.trimmed {
+        if self.matchmakers.is_none() || self.trimmed || self.replica.is_moved() {
             return false;
         }
         if self.replica.segment_bound().is_none() {
@@ -57,9 +63,13 @@ impl ReplicaNode {
     }
 
     /// Queue a read of the heals of this replica's segment to each
-    /// matchmaker of the set it believes ([`super::ReplicaReady::heal_reads`]),
-    /// when it reads them ([`ReplicaNode`]'s module doc of `heal`). The
-    /// driver calls it on each beat, as a leader calls
+    /// matchmaker of the deployment's pool, at the generation it believes
+    /// ([`super::ReplicaReady::heal_reads`]), when it reads them (the module
+    /// doc). A member of the believed set answers with the heals; one
+    /// outside it counts only when it refuses with a later set, so a replica
+    /// that booted on the bootstrap set after a handover still learns the
+    /// set in force (as #858 (boot from the cached registry) does for a
+    /// node). The driver calls it on each beat, as a leader calls
     /// [`ColocatedNode::read_heals`](crate::ColocatedNode::read_heals).
     ///
     /// # Panics
@@ -79,8 +89,12 @@ impl ReplicaNode {
             .segment_bound()
             .expect("a reading replica keeps a segment");
         assert!(!self.trimmed, "a trimmed replica reads nothing");
-        let requests: Vec<_> = set
-            .members()
+        let pool = self.config.matchmaker_pool();
+        assert!(
+            set.members().iter().all(|m| pool.contains(m)),
+            "the believed set is drawn from the pool"
+        );
+        let requests: Vec<_> = pool
             .iter()
             .map(|m| {
                 let request = HealRequest::Read {
@@ -104,20 +118,23 @@ impl ReplicaNode {
     /// Fold one matchmaker's answer to a read of the heals: learn the heals
     /// of this replica's segment, in order, from the one after the last
     /// learned. A refusal that names a later set teaches it (the next read
-    /// asks the new set). Any other heal reply, an answer from a
-    /// matchmaker outside the believed set or of another generation, and a
-    /// heal that is not on the set this replica knows change nothing (wire
-    /// input, never asserted). Returns whether the version it knows moved.
+    /// asks the new set), from any matchmaker of the pool. Any other heal
+    /// reply, heals from a matchmaker outside the believed set or of another
+    /// generation, and a heal that is not on the set this replica knows
+    /// change nothing (wire input, never asserted). When the version moves,
+    /// a pull or a page queued for a replica that the healed set no longer
+    /// names is dropped, as the network may. Returns whether the version it
+    /// knows moved.
     ///
     /// # Panics
     ///
     /// If an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(replica = self.config.id.0, matchmaker = reply.matchmaker().0)))]
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(replica = self.config.id.0, matchmaker = reply.matchmaker().0)))]
     pub fn on_heal_reply(&mut self, reply: &HealReply) -> bool {
         let Some(set) = self.matchmakers.as_ref() else {
             return false;
         };
-        if !set.contains(reply.matchmaker()) || reply.generation() != set.generation {
+        if reply.generation() != set.generation {
             return false;
         }
         if let HealReply::Refused {
@@ -128,6 +145,9 @@ impl ReplicaNode {
             // set.
             let _ = self.learn_matchmakers(newer);
             self.assert_invariants();
+            return false;
+        }
+        if !set.contains(reply.matchmaker()) {
             return false;
         }
         let HealReply::Heals { heals, .. } = reply else {
@@ -153,6 +173,9 @@ impl ReplicaNode {
             next = next.next();
         }
         let moved = self.heal_version() > before;
+        if moved {
+            self.drop_unserved_messages();
+        }
         assert!(
             chosen.get(&HealNumber(self.heal_version())).is_some() || !moved,
             "a moved version is a heal of the answer"
@@ -163,6 +186,39 @@ impl ReplicaNode {
         );
         self.assert_invariants();
         moved
+    }
+
+    /// Drop each queued pull or page whose replica the set this replica now
+    /// knows no longer serves: the audience of a message to a replica is
+    /// judged when the batch leaves ([`super::ReplicaReady::messages`]).
+    fn drop_unserved_messages(&mut self) {
+        let served: Vec<bool> = self
+            .pending_messages
+            .iter()
+            .map(|(to, _)| match to {
+                Audience::ReplicasOf { replicas, .. } => {
+                    replicas.members().iter().all(|r| self.serves_pull_of(*r))
+                }
+                _ => true,
+            })
+            .collect();
+        let before = self.pending_messages.len();
+        assert_eq!(served.len(), before, "one verdict for each message");
+        let mut keep = served.into_iter();
+        self.pending_messages
+            .retain(|_| keep.next().expect("one verdict for each message"));
+        assert!(
+            self.pending_messages.iter().all(|(to, _)| match to {
+                Audience::ReplicasOf { replicas, .. } =>
+                    replicas.members().iter().all(|r| self.serves_pull_of(*r)),
+                _ => true,
+            }),
+            "every queued message to a replica goes to one this replica serves"
+        );
+        assert!(
+            self.pending_messages.len() <= before,
+            "a heal only drops queued messages"
+        );
     }
 
     /// Whether `heal` is the next heal of the set this replica knows: its
