@@ -11,7 +11,7 @@ pub mod state;
 
 pub use chain::{Chain, Opening, SegmentRecord};
 pub use command::{Command, Control, Entry, command_fingerprint};
-pub use heal::{Heal, HealNumber};
+pub use heal::{Heal, HealNumber, SetVersion};
 pub use ids::{JournalId, JournalIdentifier, LeaderUuid, Seq, TenantId};
 pub use segment::{Hold, ReplicaSet, ReplicaSetError, Roll, Segment, SegmentId, SetReplicas};
 pub use state::{JournalState, JournalView, Outcome, WriterMode};

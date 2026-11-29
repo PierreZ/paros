@@ -4,6 +4,8 @@ use super::ReplicaNode;
 use crate::contract::message::{Audience, Message};
 use crate::contract::write::WriteOp;
 use crate::journal::Command;
+use crate::matchmaker::HealRequest;
+use crate::membership::MatchmakerId;
 use crate::quorum_read::ReadState;
 use crate::types::{Ballot, Slot};
 
@@ -151,6 +153,35 @@ impl ReplicaReady<'_> {
         committed
     }
 
+    /// The reads of the heals of this replica's segment (R8,
+    /// `specs/tla/heal-learn/`), one `HealRequest::Read` to each matchmaker
+    /// of the set it believes, queued by
+    /// [`ReplicaNode::read_heals`](super::ReplicaNode::read_heals). The
+    /// driver sends each to its matchmaker and hands each answer to
+    /// [`ReplicaNode::on_heal_reply`](super::ReplicaNode::on_heal_reply). A
+    /// read writes nothing, at the replica or at the matchmaker.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants fails: a programmer error,
+    /// never an operating condition.
+    #[must_use]
+    pub fn heal_reads(&self) -> &[(MatchmakerId, HealRequest)] {
+        let reads = &self.node.pending_heal_reads;
+        let me = self.node.config.id;
+        assert!(
+            reads
+                .iter()
+                .all(|(_, r)| matches!(r, HealRequest::Read { from, .. } if *from == me)),
+            "a replica asks only for reads of the heals, in its own name"
+        );
+        assert!(
+            reads.is_empty() || self.node.config.has_matchmakers(),
+            "only a matchmaker deployment reads the heals"
+        );
+        reads
+    }
+
     /// Whether the batch holds no work: nothing to persist, send, answer or
     /// report. The replica's [`crate::Ready::is_empty`].
     ///
@@ -164,6 +195,7 @@ impl ReplicaReady<'_> {
             && self.messages().is_empty()
             && self.read_states().is_empty()
             && self.ended_reads().is_empty()
+            && self.heal_reads().is_empty()
             && self.committed().is_empty()
     }
 

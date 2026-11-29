@@ -19,20 +19,30 @@
 //! ignores every report, and its tally stays empty.
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
-use crate::collector::SetVersion;
+use crate::contract::message::Message;
+use crate::journal::SetVersion;
 use crate::journal::{Command, Hold, SegmentId};
 use crate::matchmaker::{HealReply, HealRequest};
 use crate::membership::MatchmakerId;
 use crate::publisher::Publisher;
-use crate::types::{NodeId, Slot};
 
 impl ColocatedNode {
     /// Fold the report of the replica `from` that it holds `segment` up to
-    /// `end`, and judge the segment. A report on a plain deployment, or of a
+    /// `end`, stamped with the `version` of the set that it knows, and judge
+    /// the segment. A report on a plain deployment, or of a
     /// segment whose `Roll` this node has not folded, changes nothing (wire
     /// input, never asserted).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, segment = segment.0)))]
-    pub(super) fn on_segment_held(&mut self, from: NodeId, segment: SegmentId, end: Slot) {
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
+    pub(super) fn on_segment_held(&mut self, held: &Message) {
+        let &Message::SegmentHeld {
+            from,
+            segment,
+            end,
+            version,
+        } = held
+        else {
+            unreachable!("the step routes only a SegmentHeld here");
+        };
         let Some(held) = self.held.as_mut() else {
             assert!(
                 !self.config.has_matchmakers(),
@@ -40,7 +50,7 @@ impl ColocatedNode {
             );
             return;
         };
-        let counted = held.report(from, segment, end);
+        let counted = held.report(from, segment, end, version);
         assert!(
             !counted || held.sealed(segment).is_some(),
             "a counted report names a noted segment"

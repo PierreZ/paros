@@ -26,10 +26,12 @@
 //! `SetReplicas` is valid only for the open tail. A heal of the sealed
 //! segment (R8), which the chain gives and the fold does not, is version
 //! `k` for heal `k` ([`HeldTally::learn_heals`]). The tally counts a report
-//! only at the version it knows when the report comes, and only from a
-//! member of the set in force: a heal drops the reports of the version
-//! before (the control `back_nostamp`: a replica that left, dropped its copy
-//! and came back counts with its old report), and a report of a member that
+//! only at the version that its replica stamped it with, when that is the
+//! version the tally knows, and only from a member of the set in force: a
+//! heal drops the reports of the version before (the controls
+//! `back_nostamp` and `back_arrival` of `specs/tla/held-reseat-back/`: a
+//! replica that left, dropped its copy and came back counts with its old
+//! report), and a report of a member that
 //! the heal removed counts no more (`heal_fold`, `open_ever`, `heal_ever`).
 //! The held mark names the version it judged: a heal makes the tally judge
 //! the segment again over the healed set ([`HeldTally::held_in_force`]), and
@@ -44,7 +46,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId, Seq};
+use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId, Seq, SetVersion};
 use crate::membership::{AcceptorConfig, MatchmakerId};
 use crate::types::{NodeId, Slot};
 
@@ -64,10 +66,6 @@ pub struct SealedSegment {
     /// neither names one: such a segment is held only once released.
     pub replicas: Option<ReplicaSet>,
 }
-
-/// The version of the set of a sealed segment: 0 for the set the fold
-/// gives at its `Roll`, `k` once heal `k` is learned (the module doc).
-pub type SetVersion = u32;
 
 /// The count of the replicas that hold each sealed segment, and the
 /// segments it marked `Held` (the module doc).
@@ -295,18 +293,31 @@ impl HeldTally {
         true
     }
 
-    /// Fold the report of `from` that it holds `segment` up to `end`, at the
-    /// version in force. Returns whether the report counts: the segment is
-    /// noted and not held at that version yet, `from` is a member of the
-    /// set in force, and the ends agree. A report that does not count
+    /// Fold the report of `from` that it holds `segment` up to `end`, stamped
+    /// with the version of the set that `from` knows. Returns whether the
+    /// report counts: the segment is noted and not held at that version
+    /// yet, the stamp is the version in force here, `from` is a member of
+    /// the set in force, and the ends agree. A report that does not count
     /// changes nothing (wire input, never asserted): a held segment needs no
     /// report, and a replica reports on every beat.
+    ///
+    /// The stamp is the sender's, never the version when the report
+    /// arrives: a report sent before a heal that removed `from`, delayed
+    /// past a later heal that adds it back, names the old version and does
+    /// not count, though `from` may have dropped its copy in between (the
+    /// control `back_arrival` of `specs/tla/held-reseat-back/`).
     ///
     /// # Panics
     ///
     /// If a counted report names a sender outside the set in force: a
     /// programmer error.
-    pub fn report(&mut self, from: NodeId, segment: SegmentId, end: Slot) -> bool {
+    pub fn report(
+        &mut self,
+        from: NodeId,
+        segment: SegmentId,
+        end: Slot,
+        version: SetVersion,
+    ) -> bool {
         if self.held_in_force(segment) {
             return false;
         }
@@ -314,6 +325,9 @@ impl HeldTally {
             return false;
         };
         let fold_end = fold.end;
+        if version != self.version(segment) {
+            return false;
+        }
         assert!(fold.start < fold.end, "a sealed segment holds its `Roll`");
         let Some(replicas) = self.in_force(segment).cloned() else {
             return false;

@@ -191,9 +191,13 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   the heals from the chain on each beat (`ColocatedNode::read_heals`, `HealRequest::Read`,
   `ColocatedNode::on_heal_reply`; `specs/tla/heal-learn/`), and its tally is versioned
   (`HeldTally::learn_heals`, `ColocatedNode::held_at`): a heal drops the reports of the
-  version before it and makes the tally judge the segment again over the healed set. The rest
-  of the node half (the order from the driver, the read of the new replica, its pull and its
-  join) is not built.
+  version before it and makes the tally judge the segment again over the healed set. A
+  replica reads the heals of its segment from the chain too (`ReplicaNode::read_heals`,
+  `ReplicaNode::on_heal_reply`): it stamps its report with the number of the last heal it read
+  (`SegmentHeld::version`), the tally counts a report only at its own version, so a report
+  delayed across two changes of the set does not count (`specs/tla/held-reseat/`, the control
+  `back_arrival` of `specs/tla/held-reseat-back/`), and its peers are the healed set, so a member that a heal added pulls the
+  segment from it. The order from the driver is not built.
 
 ## 10. Pitfalls
 

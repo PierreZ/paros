@@ -663,9 +663,7 @@ impl ColocatedNode {
                 watermark,
                 config_since,
             } => self.on_pre_read_ack(from, ctx, watermark, config_since),
-            Message::SegmentHeld { from, segment, end } => {
-                self.on_segment_held(from, segment, end);
-            }
+            held @ Message::SegmentHeld { .. } => self.on_segment_held(&held),
         }
         self.after_step(ticks, marks);
     }

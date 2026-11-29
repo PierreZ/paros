@@ -2973,8 +2973,11 @@ fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
     // replicas of a segment and no `Hold` stay those of the code before them.
     // A trim point whose head `first_seq` is its state's digests without
     // it, for the same reason: the walks that send one digest as they did
-    // before the field existed, and a head that says more is judged.
+    // before the field existed, and a head that says more is judged. A
+    // held report stamped with version 0 (no heal read) digests as it did
+    // before its stamp existed: no walk reads a heal yet.
     let text = format!("{batch:?}")
+        .replace(", version: 0 }", " }")
         .replace(", removed: None }", " }")
         .replace(", held: None }", " }")
         .replace(", replicas: None }", " }");

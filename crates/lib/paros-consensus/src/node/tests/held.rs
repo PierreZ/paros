@@ -7,10 +7,16 @@ use crate::journal::{Command, Hold, Outcome, ReplicaSet, SegmentId, Seq};
 use crate::node::RollResult;
 
 fn held(from: u64, segment: u64, end: Slot) -> Message {
+    stamped(from, segment, end, 0)
+}
+
+/// A report stamped with the version of the set that its sender knows.
+fn stamped(from: u64, segment: u64, end: Slot, version: u32) -> Message {
     Message::SegmentHeld {
         from: NodeId(from),
         segment: SegmentId(segment),
         end,
+        version,
     }
 }
 
@@ -467,13 +473,18 @@ fn the_leader_learns_a_heal_from_the_chain_and_judges_the_segment_again() {
         Some(0),
         "the healed set is not judged yet"
     );
-    nodes[0].step(held(9, 0, end));
-    nodes[0].step(held(8, 0, end));
+    nodes[0].step(stamped(9, 0, end, 1));
+    nodes[0].step(stamped(8, 0, end, 1));
     assert!(
         nodes[0].held_at(SegmentId::FIRST) == Some(0),
         "the removed member counts no more"
     );
     nodes[0].step(held(7, 0, end));
+    assert!(
+        nodes[0].held_at(SegmentId::FIRST) == Some(0),
+        "a report stamped with the set before the heal counts no more"
+    );
+    nodes[0].step(stamped(7, 0, end, 1));
     assert_eq!(nodes[0].held_at(SegmentId::FIRST), Some(1));
     assert_eq!(nodes[1].held_at(SegmentId::FIRST), None);
     assert_eq!(

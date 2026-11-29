@@ -48,6 +48,7 @@ fn a_message_names_its_variant() {
         from: NodeId(7),
         segment: crate::journal::SegmentId(1),
         end: Slot(9),
+        version: 0,
     };
     assert_eq!(held.kind(), "SegmentHeld");
     assert_eq!(held.sender(), super::Party::Node(NodeId(7)));
