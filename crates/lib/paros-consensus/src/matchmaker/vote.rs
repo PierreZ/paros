@@ -9,6 +9,7 @@
 //! whether the record changed, and the matchmaker then stages its scalars
 //! whole, durable before the answer leaves.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::{DecreeRecord, HealVotes};
@@ -170,12 +171,15 @@ impl<V: Clone + PartialEq + Weigh> DecreeRecord<V> {
         let before = self.clone();
         self.promised = self.promised.max(other.promised);
         match (&self.vote, &other.vote) {
-            (Some((held, value)), Some((theirs, other_value))) if held == theirs => assert!(
-                value == other_value,
-                "R8: one value is voted at each ballot of a decree"
-            ),
-            (Some((held, _)), Some((theirs, _))) if held > theirs => {}
-            (_, Some(_)) => self.vote.clone_from(&other.vote),
+            (Some((held, value)), Some((theirs, other_value))) => match held.cmp(theirs) {
+                Ordering::Equal => assert!(
+                    value == other_value,
+                    "R8: one value is voted at each ballot of a decree"
+                ),
+                Ordering::Greater => {}
+                Ordering::Less => self.vote.clone_from(&other.vote),
+            },
+            (None, Some(_)) => self.vote.clone_from(&other.vote),
             (_, None) => {}
         }
         assert!(
@@ -188,7 +192,11 @@ impl<V: Clone + PartialEq + Weigh> DecreeRecord<V> {
         );
         assert!(
             self.vote.as_ref().map(|(b, _)| *b) >= other.vote.as_ref().map(|(b, _)| *b),
-            "a merged decree record keeps the higher vote"
+            "a merged decree record keeps the carried vote or a higher one"
+        );
+        assert!(
+            self.vote.as_ref().map(|(b, _)| *b) >= before.vote.as_ref().map(|(b, _)| *b),
+            "a merged decree record keeps its own vote or a higher one"
         );
         assert!(
             self.vote.as_ref().is_none_or(|(b, _)| *b <= self.promised),
@@ -200,23 +208,20 @@ impl<V: Clone + PartialEq + Weigh> DecreeRecord<V> {
 
 /// Merge the heal decree records `from` into `into`, record by record
 /// ([`DecreeRecord::merge`]): the close of a handover over its stop quorum,
-/// and the activation of a member of the new set. Returns whether `into`
-/// changed.
+/// and the activation of a member of the new set.
 ///
 /// # Panics
 ///
 /// If two votes at one ballot of one heal differ (see
 /// [`DecreeRecord::merge`]).
-pub(super) fn merge_heal_votes(into: &mut HealVotes, from: &HealVotes) -> bool {
-    let mut changed = false;
+pub(super) fn merge_heal_votes(into: &mut HealVotes, from: &HealVotes) {
     for (segment, heals) in from.iter().filter(|(_, heals)| !heals.is_empty()) {
         let held = into.entry(*segment).or_default();
         for (number, record) in heals {
             if let Some(mine) = held.get_mut(number) {
-                changed |= mine.merge(record);
+                mine.merge(record);
             } else {
                 held.insert(*number, record.clone());
-                changed = true;
             }
         }
     }
@@ -226,7 +231,6 @@ pub(super) fn merge_heal_votes(into: &mut HealVotes, from: &HealVotes) -> bool {
             .all(|k| into.get(segment).is_some_and(|held| held.contains_key(k)))),
         "a merge keeps every heal record it heard"
     );
-    changed
 }
 
 #[cfg(test)]
@@ -306,6 +310,14 @@ mod tests {
         assert_eq!(low.vote, Some((ballot(3), value(3))));
         // A merge with what it holds changes nothing.
         assert!(!low.clone().merge(&low));
+        // Its own higher vote stays over a lower carried one.
+        let mut own = high.clone();
+        assert!(own.merge(&DecreeRecord {
+            promised: ballot(6),
+            vote: Some((ballot(1), value(1))),
+        }));
+        assert_eq!(own.vote, Some((ballot(3), value(3))));
+        assert_eq!(own.promised, ballot(6));
         // A record with no vote takes the carried one.
         let mut empty = DecreeRecord::default();
         assert!(empty.merge(&high));

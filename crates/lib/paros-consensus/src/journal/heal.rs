@@ -124,6 +124,13 @@ mod tests {
         };
         assert_ne!(a.fingerprint(), b.fingerprint());
         assert_eq!(a.fingerprint(), a.clone().fingerprint());
-        assert_eq!(a.weight(), b.weight());
+        // Three node ids of eight bytes each.
+        assert_eq!(a.weight(), 24);
+        assert_eq!(b.weight(), 24);
+        let wide = Heal {
+            base: set(&[1, 2]),
+            replicas: set(&[3, 4, 5]),
+        };
+        assert_eq!(wide.weight(), 40);
     }
 }

@@ -8,7 +8,7 @@ use super::*;
 use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId};
 use crate::types::Slot;
 
-const SEGMENT: SegmentId = SegmentId(0);
+const SEGMENT: SegmentId = SegmentId(2);
 
 fn replicas(nodes: &[u64]) -> ReplicaSet {
     ReplicaSet::new(nodes.iter().map(|n| NodeId(*n)))
@@ -52,8 +52,8 @@ fn publish(generation: MatchmakerGeneration, heals: &[Heal]) -> HealRequest {
         from: NodeId(1),
         generation,
         segment: SEGMENT,
-        start: Slot(0),
-        end: Slot(5),
+        start: Slot(5),
+        end: Slot(9),
         heals: (1..).map(HealNumber).zip(heals.iter().cloned()).collect(),
     }
 }
@@ -138,7 +138,8 @@ fn a_request_of_another_generation_is_refused() {
     assert_eq!(writes, []);
     assert!(matches!(
         reply,
-        HealReply::Refused { generation, newer: None, .. } if generation == later
+        HealReply::Refused { generation, newer: None, segment, .. }
+            if generation == later && segment == SEGMENT
     ));
     assert!(mm.heal_votes().is_empty());
 }
@@ -189,7 +190,7 @@ fn a_publish_merges_the_chosen_heals_into_the_chain() {
         }
     ));
     let record = &mm.chain().expect("a chain")[&SEGMENT];
-    assert_eq!(record.end, Some(Slot(5)));
+    assert_eq!(record.end, Some(Slot(9)));
     assert_eq!(record.healed(), Some(&replicas(&[1, 3])));
     // The same publish again writes nothing; the next heal adds to it, and
     // the set returns to an earlier value.
