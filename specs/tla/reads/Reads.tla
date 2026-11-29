@@ -112,6 +112,8 @@ CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner, Check, Mode
           Targets, Seal, ReaderGate, ReadAgain, ReadHold, LiveLeader, Replicas
 
 ASSUME Seal \in {"quorum", "reads", "others"}
+ASSUME Mode = "p212" => Cardinality(Slots) = 1
+ASSUME NB > 2 => Cardinality(Values) = 1
 ASSUME ReaderGate \in {"promise", "belief"}
 ASSUME Fence \in {"promise", "belief", "none"}
 ASSUME Laggers \cup Restarters \subseteq Acceptors
@@ -261,11 +263,12 @@ Propose(b, s, v) ==
     /\ proposals' = proposals \cup {<<b, s, v>>}
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked, basis, rd, own, since, heard, returned>>
 
+\* A second Accept of the same round adds no vote. It lets a lagging acceptor
+\* learn the configuration of b, as a resent Accept does.
 Accept(a, b, s, v) ==
     /\ <<b, s, v>> \in proposals
     /\ a \in cfgOf[b]
     /\ promised[a] <= b
-    /\ <<a, s, b, v>> \notin votes
     /\ promised' = [promised EXCEPT ![a] = b]
     /\ votes' = votes \cup {<<a, s, b, v>>}
     /\ Learn(a, b)
@@ -274,8 +277,6 @@ Accept(a, b, s, v) ==
 ProposedAt(b) == {p[2] : p \in {q \in proposals : q[1] = b}}
 ValAt(b, s)   == (CHOOSE p \in proposals : p[1] = b /\ p[2] = s)[3]
 
-\* The leader proposed each value that its Phase 1 recovered.
-Settled(b) == \A s \in Slots : safe[b][s] # Free => s \in ProposedAt(b)
 
 \* b2 is the next ballot of the owner of b.
 NextOwn(b, b2) ==
@@ -289,10 +290,15 @@ Bypass(b, b2) ==
     /\ status[b] = "leading"
     /\ status[b2] = "matched"
     /\ NextOwn(b, b2)
-    /\ Settled(b)
+    \* No guard that b proposed each value that its Phase 1 recovered
+    \* (Settled): with two ballots a bypass leaves only ballot 1, whose
+    \* Phase 1 recovers no value, and with three ballots the model has one
+    \* value (an ASSUME), so b2 can propose only the value that b recovered.
+    \* zero-stall/ checks the rule with two values.
     /\ Check => \A r \in hist[b2] : ~ (r[1] > b /\ r[1] < b2)
-    /\ Mode = "p212" =>
-          \A s \in ProposedAt(b) : \A t \in Slots : t < s => t \in ProposedAt(b)
+    \* No prefix rule for "p212": the model runs it with one slot only (an
+    \* ASSUME), where each set of proposals is a prefix. zero-stall/ checks
+    \* the rule with two slots.
     /\ status' = [status EXCEPT ![b] = "switched", ![b2] = "leading"]
     /\ safe' = [safe EXCEPT ![b2] =
           [s \in Slots |->
@@ -337,8 +343,9 @@ Below(n, b) ==
          \/ Learner = "own" /\ promised[n] = own[n] /\ n \notin cfgOf[b]
 
 \* The leader of b tells a client that slot s is decided.
+\* The leader of b may tell it late, after it switched: a Phase-2 quorum at b
+\* chose the slot.
 Ack(b, s) ==
-    /\ status[b] = "leading"
     /\ s \notin acked
     /\ \E v \in Values : \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
     /\ Hold => Covered(b)
@@ -352,8 +359,9 @@ FenceOf(b) == Max({s \in Slots : safe[b][s] # Free} \cup {0})
 
 \* "won": reader n hears a leadership that won b (its beat can be late, thus
 \* a ballot that its owner already left counts too).
+\* With Basis = "promise" nothing reads `basis`, so the step needs no guard
+\* on Basis.
 LearnBasis(n, b) ==
-    /\ Basis = "won"
     /\ status[b] \in {"leading", "switched"}
     /\ Below(n, b)
     /\ ReadHold = "basis" => Covered(b)
@@ -540,4 +548,26 @@ NoReadAbove == ~ (rd.state = "done" /\ rd.snap # {} /\ promised[rd.node] > rd.b)
 NoStaleReplicaRead ==
     ~ (/\ rd.state # "none" /\ rd.node \in Replicas /\ rd.snap # {}
        /\ \E b \in Ballots : b > rd.b /\ status[b] \in {"leading", "switched"})
+
+\* The registrations of a campaign end with its matching phase.
+MatchFrozen ==
+    [][\A b \in Ballots : status[b] # "matching" =>
+          /\ replied'[b] = replied[b]
+          /\ \A m \in Matchmakers : <<b, cfgOf[b]>> \in reg'[m] => <<b, cfgOf[b]>> \in reg[m]]_vars
+
+\* A belief goes down only at a restart, which forgets that it heard.
+BeliefGrows == [][\A a \in Acceptors : since'[a] < since[a] => ~ heard'[a]]_vars
+
+\* The probe binds the belief at or above each ballot that the acceptor
+\* promised or accepted: each was registered at a matchmaker majority first.
+ProbeBinds ==
+    [][\A a \in Acceptors : (~ heard[a] /\ heard'[a]) =>
+          /\ \A p \in promises : p[1] = a => since'[a] >= p[2]
+          /\ \A w \in votes : w[1] = a => since'[a] >= w[3]]_vars
+
+\* The matchmakers refuse only a campaign that a matchmaker majority did not
+\* register: a campaign that matched is never abandoned.
+MatchedKept ==
+    [][\A b \in Ballots : status[b] # "matching" /\ status'[b] = "abandoned" => status[b] = "abandoned"]_vars
+
 =============================================================================

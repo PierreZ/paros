@@ -205,12 +205,12 @@ Propose ==
 
 \* A matchmaker votes for the value of an `Accept` at round b. A vote for a
 \* second value at one round is the assertion of `acceptor.rs`; the model
-\* lets it happen so that `OneValuePerRound` reports it.
+\* lets it happen so that `OneValuePerRound` reports it. A second vote for
+\* the same value at b is a stutter while a round has one value.
 Accept(a, b) ==
   /\ prom[a] <= b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b
-       /\ [type |-> "2b", acc |-> a, bal |-> b, val |-> m.val] \notin msgs
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vbal' = [vbal EXCEPT ![a] = b]
        /\ vval' = [vval EXCEPT ![a] = m.val]

@@ -207,7 +207,8 @@ Top(S, s) ==
 Win(b) ==
   /\ phase[b] = "p1"
   /\ \E S \in SUBSET {m \in msgs : m.type = "1b" /\ m.bal = b} :
-       /\ \A m, n \in S : m.acc = n.acc => m = n
+       \* An acceptor promises b at most once (`prom[a] < b`, and `prom`
+       \* only grows), so S holds one promise of each acceptor.
        /\ \A k \in History(b) : \E Q \in Q1[k] : Q \subseteq {m.acc : m \in S}
        /\ safe' = [safe EXCEPT ![b] = [s \in Slots |-> Top(S, s).val]]
   /\ phase' = [phase EXCEPT ![b] = "p2"]
@@ -227,9 +228,9 @@ Propose(b, s, v) ==
 \* The leader of ballot b delegates slot s to proxy p: to `ProxyOf[s]`
 \* (`ProxyId::of`), or with `Move` to any proxy. The leader has no state of
 \* its own here, and a `Commit` can be late, so a second delegation needs no
-\* condition.
+\* condition. Only a leader in Phase 2 proposes (`Propose`), and no ballot
+\* leaves Phase 2, so a proposal names a ballot that leads.
 Delegate(b, s, p) ==
-  /\ phase[b] = "p2"
   /\ prop[b][s] # None
   /\ p = ProxyOf[s] \/ Move
   /\ Send([type |-> "del", bal |-> b, slot |-> s, val |-> prop[b][s], proxy |-> p])
@@ -238,14 +239,13 @@ Delegate(b, s, p) ==
 \* Proxy p reads delegation m (`on_delegated`): a higher ballot closes
 \* every lower round and moves the configuration it believes; it opens the
 \* round and fans the `Accept` out. A lower ballot, an open round at the
-\* same ballot, or a round it decided at that ballot changes nothing.
+\* same ballot, or a round it decided at that ballot changes nothing. `Next`
+\* takes m from msgs. A delegation of the open round again is a stutter.
 Delegated(p, m) ==
   /\ p \notin Down
-  /\ m \in msgs
   /\ m.type = "del" /\ m.proxy = p
   /\ m.bal >= pbal[p]
   /\ done[p][m.slot] # m.bal
-  /\ round[p][m.slot] # [bal |-> m.bal, val |-> m.val]
   /\ pbal' = [pbal EXCEPT ![p] = m.bal]
   /\ pcfg' = [pcfg EXCEPT ![p] = IF m.bal > @ THEN m.bal ELSE @]
   /\ round' = [round EXCEPT ![p] =
@@ -385,6 +385,19 @@ Ends == <>(\A s \in Slots : Committed(s))
 Chosen(s, v) == \E b \in Ballots : ChosenAt(b, s, v)
 
 \* One command for each slot.
+\* An acceptor promises only a ballot that started: its leader sent the
+\* `Prepare`, or the ballot is in Phase 2 (an `Accept` raises the promise).
+PromiseStarted ==
+  [][\A a \in DOMAIN prom : prom'[a] # prom[a] => phase[prom'[a]] # "idle"]_vars
+
+\* A proxy of Down never takes a step.
+DownStill ==
+  [][\A p \in Down : <<pbal'[p], pcfg'[p], round'[p], done'[p]>> = <<pbal[p], pcfg[p], round[p], done[p]>>]_vars
+
+\* A proxy decides a round once at its ballot: an open round is not one it
+\* decided at that ballot.
+OpenNotDone == \A p \in Proxies, s \in Slots : round[p][s] # NoRound => done[p][s] # round[p][s].bal
+
 Agreement == \A s \in Slots, v, w \in Commands : Chosen(s, v) /\ Chosen(s, w) => v = w
 
 \* The rule of the proxy: each `Commit` is backed by a Phase-2 quorum of

@@ -283,7 +283,6 @@ Constants select the variant:
 | `Check` | `TRUE`: bypass only if the matchmaker answers show no registration between `b` and `b2`. |
 | `Mode` | `carry`: the leader proposes its own values again at `b2`, with no Phase 1. `p212`: frankenpaxos `Phase212`, the slots below the frontier get a Phase 1 at `b2`. `none`: no bypass. |
 | `Gc` | `off`: no garbage collection. `chosen`: the leader of `b` asks the matchmakers to forget the ballots below `b` when each slot that it recovered or carried is chosen at `b` (the paper, §3.5) and, with `Hold`, when its Phase 1 is covered. `nofence`: a control, the leader of `b2` asks before its Phase 1 at `b2` (the fence Phase 1) ends. `early`: a control, the leader asks with no condition. |
-| `CheckWm` | `TRUE`: bypass only if the highest watermark in the matchmaker answers is at most `b`. |
 | `Reads` | `TRUE`: the leader acks the chosen slots, and the model has the leaderless reads of Compartmentalized Paxos (§3.4) with the rule of `quorum_read.rs`: a reader asks a quorum of the configuration of a leadership that won, abandons the read if an answer shows a higher ballot, and reads at the highest slot voted or at the fence. |
 | `Hold` | `TRUE`: the decision hold. A leader acks no slot before a quorum of each prior configuration promised its ballot. |
 | `ReadHold` | `TRUE`: the rule of #1270 (bypass read order). A read (`ReadReturn`) counts a slot in its chosen prefix only once the ballot that chose it is covered. `FALSE`: a control. |
@@ -331,7 +330,8 @@ Findings of #1018 (2026-11-19). No design decision is refuted.
   is safe with GC on (`wm_nocheck_small`, 1.8 million states, complete). On four ballots and three
   proposers, TLC found no violation in bounded runs (`wm_nocheck`: 34 million states in 25 minutes;
   `wm_redundant_small`: 26.7 million states in 9 minutes) and did not end. The check is cheap, so
-  code can keep it as a defense; no control can fail for it.
+  code can keep it as a defense; no control can fail for it. The model has no switch for it:
+  `WmRedundant` checks that the registration half implies it.
 - **A successor must not bypass.** `successor_bypass`: on the paper's ballots, the minter hands
   ballot 1 on, the successor bypasses to its own ballot 3, and ballot 2 of the minter is between.
   The paper's ballots have no check, so ballot 2 chooses a value that ballot 3 does not see. Only
@@ -470,6 +470,7 @@ the floor past it.
 | `crash_reach` | `NoCrash`, a reachability control | violation |
 | `crash_all_tomb` | the rule that ships (`allTomb`, durable fence), `q1 = n`, one crash | `Electable` violation |
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
+| `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `NotStranded`, `GoneStill`, `ReconfNamesLive` and more) | pass (`ci`, 130,000 states) |
 
 The trace of `crash_all_tomb`: `n0` shrinks `{n0,n1,n2}` to `{n0,n1}` at ballot 1 and its floor is
 effective. `n1` missed the change and its campaign registers the old configuration at ballot 2 at

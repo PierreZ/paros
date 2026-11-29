@@ -177,7 +177,8 @@ Reconfigure(n, b, c) ==
 \* its watermark. It answers with what it holds.
 Register(b, m) ==
     /\ status[b] = "matching"
-    /\ m \notin replied[b]
+    \* No guard on m \notin replied[b]: a record at b that m holds is not
+    \* below b, and GC drops it only by raising wm[m] above b.
     /\ b >= wm[m]
     /\ \A r \in reg[m] : r[1] < b
     /\ \A t \in tomb[m] : t[1] \notin cfgOf[b]
@@ -214,11 +215,13 @@ PriorCfgs(b) == {r[2] : r \in {x \in hist[b] : x[1] >= hwm[b]}}
 Alive(c) == \E Q \in Q1(c) : Q \cap (retired \cup crashed) = {}
 
 \* Phase 1 needs a quorum of each configuration in H_b. A node that did not
-\* retire always answers.
+\* retire or crash always answers, so Phase 1 closes once matching did.
 Phase1Done(b) ==
     /\ status[b] = "matched"
-    /\ \A c \in PriorCfgs(b) : Alive(c)
-    /\ Live(cfgOf[b])
+    \* No guard on the configurations of H_b: no campaign that matched meets
+    \* one without a Phase-1 quorum (NotStranded). No guard on a live quorum
+    \* of its own configuration: a win before the crash reaches the same
+    \* states (crash_small has the same states with and without it).
     /\ status' = [status EXCEPT ![b] = "leading"]
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
@@ -548,4 +551,51 @@ NoRetiredNamed ==
 \* Not a real invariant. TLC must find a trace where a node retires: this
 \* shows that the model reaches a retirement.
 NoRetirement == retired = {}
+
+\* The state that each step keeps, for the guard mutants of #1311 (mutate
+\* spec guards): ask_all_tomb and crash_majority check them.
+
+\* A node has one open campaign at a time.
+OneCampaign ==
+    \A n \in Nodes :
+        Cardinality({b \in Ballots : owner[b] = n /\ status[b] \in {"matching", "matched"}}) <= 1
+
+\* An ordinary campaign registers a belief that names its owner.
+BeliefNamesOwner ==
+    \A b \in Ballots : (status[b] # "idle" /\ kind[b] = Belief) => owner[b] \in cfgOf[b]
+
+\* A matchmaker holds no record below its watermark.
+WmFloor == \A m \in Matchmakers : \A r \in reg[m] : r[1] >= wm[m]
+
+\* Each configuration that the journal still needs keeps a live Phase-1
+\* quorum: the fault model of the crashes (Crash), kept by the steps that add
+\* a needed configuration.
+NeededLive == \A c \in Needed : Live(c)
+
+\* The promise of a node never goes down.
+PromGrows == [][\A n \in Nodes : prom'[n] >= prom[n]]_vars
+
+\* A node that retired or crashed opens no campaign and follows no leader:
+\* only a restart, or the close of a campaign it opened before, moves its
+\* belief and its fence.
+GoneStill ==
+    [][\A n \in retired \cup crashed :
+          /\ prom'[n] = prom[n]
+          /\ \/ belief'[n] = belief[n] /\ fence'[n] = fence[n]
+             \/ belief'[n] = <<0, C0>> /\ fence'[n] \in {fence[n], 0}
+             \/ \E b \in Ballots : owner[b] = n /\ status[b] = "matching" /\ status'[b] = "stale"]_vars
+
+\* With the operator's half, no reconfiguration names a retired node.
+ReconfNamesLive ==
+    [][OperatorRule =>
+          \A b \in Ballots :
+              (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
+                  => cfgOf'[b] \cap retired = {}]_vars
+
+\* No campaign is stranded: a campaign that matched meets no configuration
+\* of H_b without a Phase-1 quorum of nodes that did not retire or crash.
+\* With the rules that ship it holds; the controls break Electable first.
+NotStranded ==
+    \A b \in Ballots : status[b] = "matched" => \A c \in PriorCfgs(b) : Alive(c)
+
 =============================================================================

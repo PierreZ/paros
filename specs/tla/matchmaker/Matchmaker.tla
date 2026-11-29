@@ -244,11 +244,12 @@ Propose(b) ==
             Send([type |-> "2a", bal |-> b, val |-> v, cfg |-> c])
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, prom, vbal, vval, retired>>
 
-\* Acceptor a votes for the value of ballot b.
+\* Acceptor a votes for the value of ballot b. A second vote at b is a
+\* stutter: a ballot proposes one value (`Propose` runs once, at
+\* p1[b] = "wait"), and the vote and its `2b` are there already.
 Accept(a, b) ==
   /\ a \notin retired
   /\ prom[a] <= b
-  /\ vbal[a] # b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ a \in m.cfg
        /\ prom' = [prom EXCEPT ![a] = b]
@@ -271,9 +272,10 @@ GcAsk(b) ==
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired>>
 
 \* Matchmaker m raises its watermark to b, forgets what is below, and acks.
+\* A second ack of b is a stutter: the watermark is at b or above, and
+\* nothing below it is left.
 GcAck(m, b) ==
   /\ [type |-> "ga", bal |-> b] \in msgs
-  /\ [type |-> "gb", mm |-> m, bal |-> b] \notin msgs
   /\ LET w == IF b > wm[m] THEN b ELSE wm[m]
      IN /\ wm' = [wm EXCEPT ![m] = w]
         /\ reg' = [reg EXCEPT ![m] = {e \in @ : e[1] >= w}]
@@ -295,9 +297,8 @@ Unnamed(a, f) == \A m \in Matchmakers : \A e \in reg[m] : e[1] >= f => a \notin 
 \* The newest configuration that a matchmaking phase gave.
 Newest == LET b == Max({x \in Ballots : matched[x]}) IN cfg[b]
 
-\* Acceptor a shuts down.
+\* Acceptor a shuts down. A second shutdown is a stutter.
 Shutdown(a) ==
-  /\ a \notin retired
   /\ CASE Retire \in {"effective", "oneAck"} -> \E f \in Effective : Unnamed(a, f)
        [] Retire = "removed" -> (\E b \in Ballots : matched[b]) /\ a \notin Newest
        [] Retire = "off" -> FALSE

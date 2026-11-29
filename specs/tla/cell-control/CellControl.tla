@@ -66,7 +66,6 @@ VARIABLES alive,     \* machines whose process runs
           seen,      \* seen[s]: the highest order term the receiver of s keeps
           top,       \* top[s]: the highest term of an order s applied
           net,       \* orders in flight: <<s, members, term>>
-          sent,      \* <<s, gone member, term>> of each recorded replacement
           outcome,   \* <<q, t>>: the outcome record of request q, in term t
           applies,   \* applies[q]: how many times q took effect
           survive, opSurvive,  \* the survive number, and its last operator record
@@ -76,7 +75,7 @@ VARIABLES alive,     \* machines whose process runs
           regress    \* TRUE once a set took an order below one it took
 
 vars == <<alive, addr, gone, registry, lead, term, coord, members, seen, top,
-          net, sent, outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
+          net, outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 Up(i) == i \in alive /\ i \in addr
 Quorum(s, ok) == 2 * Cardinality(members[s] \cap ok) > Size(s)
@@ -99,7 +98,7 @@ Init ==
   /\ coord = [i \in Ids |-> IF i = lead THEN 1 ELSE 0]
   /\ members = Mem0
   /\ seen = [s \in Sets |-> 0] /\ top = [s \in Sets |-> 0]
-  /\ net = {} /\ sent = {} /\ outcome = {}
+  /\ net = {} /\ outcome = {}
   /\ applies = [q \in Requests |-> 0]
   /\ survive = 1 /\ opSurvive = 1
   /\ reported = {} /\ restarts = 0 /\ stale = FALSE /\ regress = FALSE
@@ -115,15 +114,16 @@ Campaign(i) ==
   /\ Eager \/ ~Coordinator
   /\ lead' = i /\ term' = term + 1
   /\ coord' = [coord EXCEPT ![i] = term + 1]
-  /\ UNCHANGED <<alive, addr, gone, registry, members, seen, top, net, sent,
+  /\ UNCHANGED <<alive, addr, gone, registry, members, seen, top, net,
                  outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 \* Replace a member that is gone, one for one: the record, then the order.
+\* A second order for the same member, while the first is in flight, is
+\* safe: the receiver applies the orders of one term in any order, and each
+\* keeps the size of the set (SizeKept).
 Replace(i, s, d, n) ==
   /\ Writer(i) /\ Repair = "routine"
   /\ d \in members[s] \cap gone /\ n \in Spares(s)
-  /\ <<s, d, coord[i]>> \notin sent
-  /\ sent' = sent \cup {<<s, d, coord[i]>>}
   /\ net' = net \cup {<<s, (members[s] \ {d}) \cup {n}, coord[i]>>}
   /\ reported' = reported \ {s}
   /\ Wrote(i)
@@ -138,7 +138,7 @@ Report(i, s) ==
   /\ survive' = IF AutoLower /\ survive > 0 THEN survive - 1 ELSE survive
   /\ Wrote(i)
   /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, members, seen,
-                 top, net, sent, outcome, applies, opSurvive, restarts, regress>>
+                 top, net, outcome, applies, opSurvive, restarts, regress>>
 
 \* A machine with a new id asks to join; the coordinator records it.
 Admit(i, j) ==
@@ -146,7 +146,7 @@ Admit(i, j) ==
   /\ registry' = registry \cup {j}
   /\ Wrote(i)
   /\ UNCHANGED <<alive, addr, gone, lead, term, coord, members, seen, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, restarts, regress>>
+                 outcome, applies, survive, opSurvive, reported, restarts, regress>>
 
 \* `MachineGone`. The routine writes it once it replaced the id in each set;
 \* the model lets it come earlier, as the operator's `OpGone` already takes
@@ -156,7 +156,7 @@ MachineGone(i, d) ==
   /\ registry' = registry \ {d}
   /\ Wrote(i)
   /\ UNCHANGED <<alive, addr, gone, lead, term, coord, members, seen, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, restarts, regress>>
+                 outcome, applies, survive, opSurvive, reported, restarts, regress>>
 
 \* A request of the tenant level: its outcome record and its effect are one
 \* write; a later term finds the outcome and does not apply it again.
@@ -168,7 +168,7 @@ Apply(i, q) ==
   /\ applies' = [applies EXCEPT ![q] = @ + 1]
   /\ Wrote(i)
   /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, members, seen,
-                 top, net, sent, survive, opSurvive, reported, restarts, regress>>
+                 top, net, survive, opSurvive, reported, restarts, regress>>
 
 \* The operator lowers the survive number: a request, recorded.
 OpLower(i) ==
@@ -176,7 +176,7 @@ OpLower(i) ==
   /\ opSurvive' = opSurvive - 1 /\ survive' = opSurvive - 1
   /\ Wrote(i)
   /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, members, seen,
-                 top, net, sent, outcome, applies, reported, restarts, regress>>
+                 top, net, outcome, applies, reported, restarts, regress>>
 
 \* The operator declares a machine gone before a replacement exists
 \* (decision 24), behind the safety check: the live members of each set
@@ -186,7 +186,7 @@ OpGone(i, d) ==
   /\ GoneCheck => \A s \in Sets : d \in members[s] => Quorum(s, alive \ {d})
   /\ gone' = gone \cup {d} /\ registry' = registry \ {d}
   /\ Wrote(i)
-  /\ UNCHANGED <<alive, addr, lead, term, coord, members, seen, top, net, sent,
+  /\ UNCHANGED <<alive, addr, lead, term, coord, members, seen, top, net,
                  outcome, applies, survive, opSurvive, reported, restarts, regress>>
 
 \* The receiver of a set takes an order, or refuses one below its fence.
@@ -199,7 +199,7 @@ Deliver(o) ==
             /\ seen' = [seen EXCEPT ![o[1]] = IF o[3] > @ THEN o[3] ELSE @]
             /\ top' = [top EXCEPT ![o[1]] = IF o[3] > @ THEN o[3] ELSE @]
   /\ regress' = (regress \/ (~(OrderFence /\ o[3] < seen[o[1]]) /\ o[3] < top[o[1]]))
-  /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, sent, outcome,
+  /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, outcome,
                  applies, survive, opSurvive, reported, restarts, stale>>
 
 -----------------------------------------------------------------------------
@@ -212,7 +212,7 @@ Wipe(i) ==
   /\ \A s \in Sets : Quorum(s, Initial \ (gone \cup {i}))
   /\ gone' = gone \cup {i} /\ alive' = alive \ {i} /\ addr' = addr \ {i}
   /\ coord' = [coord EXCEPT ![i] = 0]
-  /\ UNCHANGED <<registry, lead, term, members, seen, top, net, sent, outcome,
+  /\ UNCHANGED <<registry, lead, term, members, seen, top, net, outcome,
                  applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 \* A new id comes up (Ids \ Initial: NewId, if any): the disk of a wiped
@@ -222,14 +222,14 @@ Wipe(i) ==
 Return ==
   /\ alive' = alive \cup (Ids \ Initial) /\ addr' = addr \cup (Ids \ Initial)
   /\ UNCHANGED <<gone, registry, lead, term, coord, members, seen, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
+                 outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 \* A machine stops; its term in memory is lost.
 Stop(i) ==
   /\ restarts < MaxRestarts /\ i \in alive \ gone
   /\ restarts' = restarts + 1
   /\ alive' = alive \ {i} /\ coord' = [coord EXCEPT ![i] = 0]
-  /\ UNCHANGED <<addr, gone, registry, lead, term, members, seen, top, net, sent,
+  /\ UNCHANGED <<addr, gone, registry, lead, term, members, seen, top, net,
                  outcome, applies, survive, opSurvive, reported, stale, regress>>
 
 \* It starts again, at a new address.
@@ -237,7 +237,7 @@ Start(i) ==
   /\ i \notin alive /\ i \notin gone /\ (i \in Initial \/ i \in registry)
   /\ alive' = alive \cup {i} /\ addr' = addr \ {i}
   /\ UNCHANGED <<gone, registry, lead, term, coord, members, seen, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
+                 outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 \* The new address reaches the cell. The rule: through the journals the
 \* machine serves, with no coordinator. The control: the coordinator writes it.
@@ -246,7 +246,7 @@ Readdress(i) ==
   /\ IF Address = "coordinator" THEN \E j \in Ids : Writer(j) /\ Holder(j) ELSE TRUE
   /\ addr' = addr \cup {i}
   /\ UNCHANGED <<alive, gone, registry, lead, term, coord, members, seen, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
+                 outcome, applies, survive, opSurvive, reported, restarts, stale, regress>>
 
 \* A receiver of orders restarts.
 RestartReceiver(s) ==
@@ -254,7 +254,7 @@ RestartReceiver(s) ==
   /\ restarts' = restarts + 1
   /\ seen' = [seen EXCEPT ![s] = 0]
   /\ UNCHANGED <<alive, addr, gone, registry, lead, term, coord, members, top, net,
-                 sent, outcome, applies, survive, opSurvive, reported, stale, regress>>
+                 outcome, applies, survive, opSurvive, reported, stale, regress>>
 
 Duty ==
   \/ \E i \in Ids : Campaign(i)
@@ -301,4 +301,6 @@ ServingNow == Coordinator /\ Serves("cj")
 CoordinatorServes == []<>ServingNow
 Heals == <>[]Healed
 NoDeadId == <>[](registry \cap gone = {})
+\* The cell learns an address only from a machine that runs.
+AddrFromAlive == [][\A i \in addr' \ addr : i \in alive']_vars
 =============================================================================

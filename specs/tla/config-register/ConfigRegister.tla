@@ -173,10 +173,11 @@ EndP1(b) ==
 \* generation 2b; a switch writes <<target, none>> at 2b + 1.
 Gen(b) == IF phase[b] = "announce" THEN 2 * b ELSE 2 * b + 1
 
+\* A matchmaker writes once in each phase: the write raises its generation to
+\* Gen(b), so `wg[m] < Gen(b)` holds only before it.
 Write(b, m) ==
   /\ phase[b] \in {"announce", "switch"}
   /\ Up(m)
-  /\ m \notin wrote[b]
   /\ wg[m] < Gen(b)
   /\ Stale \/ rg[m] <= b
   /\ wg' = [wg EXCEPT ![m] = Gen(b)]
@@ -186,19 +187,20 @@ Write(b, m) ==
   /\ held' = held \cup Mem[cur'[m]]
   /\ UNCHANGED <<rg, prom, votes, phase, reads, rcur, rsuc, p1, ncfg, lval, crashed, released>>
 
+\* Only a write of an announce or a switch fills wrote[b], and the end of
+\* that phase empties it: a quorum in wrote[b] names the phase.
 EndWrite(b) ==
-  /\ phase[b] \in {"announce", "switch"}
   /\ \E Q \in MQ : Q \subseteq wrote[b]
   /\ wrote' = [wrote EXCEPT ![b] = {}]
   /\ phase' = [phase EXCEPT ![b] =
        IF phase[b] = "announce" \/ Switch = "before" THEN "p2" ELSE "done"]
   /\ UNCHANGED <<rg, wg, cur, suc, prom, votes, reads, rcur, rsuc, p1, ncfg, lval, crashed, released, held>>
 
+\* A second vote of a at b is a stutter: b has one value, and prom[a] = b.
 Accept(b, a) ==
   /\ phase[b] = "p2"
   /\ a \in Mem[ncfg[b]] /\ a \notin Gone
   /\ prom[a] <= b
-  /\ <<a, b, lval[b]>> \notin votes
   /\ prom' = [prom EXCEPT ![a] = b]
   /\ votes' = votes \cup {<<a, b, lval[b]>>}
   /\ UNCHANGED <<rg, wg, cur, suc, phase, reads, rcur, rsuc, p1, ncfg, lval, wrote, crashed, released, held>>
@@ -271,6 +273,14 @@ GenUp == [][\A m \in Matchmakers : rg'[m] >= rg[m] /\ wg'[m] >= wg[m]]_vars
 \* Whatever a matchmaker majority answers, each configuration in it still
 \* has a live Phase-1 quorum.
 Electable == \A r \in Answers : Live(r[1]) /\ IF r[2] = None THEN TRUE ELSE Live(r[2])
+
+\* A matchmaker whose machine crashed takes no step: its register stays.
+CrashedStill ==
+  [][\A m \in Matchmakers : ~Up(m) =>
+       <<rg'[m], wg'[m], cur'[m], suc'[m]>> = <<rg[m], wg[m], cur[m], suc[m]>>]_vars
+
+\* No configuration that a read could return names a released store.
+NoReleasedInForce == \A c \in InForce : Mem[c] \cap released = {}
 
 Wins == <>(phase[NB] = "done")
 

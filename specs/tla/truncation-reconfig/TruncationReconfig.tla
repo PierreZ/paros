@@ -421,6 +421,18 @@ NoFillChosen ==
 \* A floor is chosen: each slot below the floor of an acceptor is chosen.
 FloorChosen == \A a \in Acceptors, s \in Slots : s < floor[a] => IsChosen(s)
 
+\* A floor releases the records below it: an acceptor keeps no vote and no
+\* learned value below its floor (`Compact` and `TrimTo` drop them, and no
+\* step writes one there again).
+Released == \A a \in Acceptors, s \in Slots :
+    s < floor[a] => vote[a][s] = NoVote /\ learned[a][s] = None
+
+\* With Identity, a wiped acceptor never takes a step again: its store does
+\* not change.
+WipedStill ==
+    [][Identity => \A a \in wiped :
+         <<vote'[a], learned'[a], prom'[a], floor'[a]>> = <<vote[a], learned[a], prom[a], floor[a]>>]_vars
+
 \* A record is of the chosen value: an accepted record at a chosen slot
 \* holds that value, or its ballot is below every ballot that chose it.
 RecordChosen ==

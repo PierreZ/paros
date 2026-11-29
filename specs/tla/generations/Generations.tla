@@ -145,10 +145,11 @@ Boot(m, g, s, w, regs) ==
   /\ UNCHANGED <<gen, phase, wm, reg, frozen, held, acked, votes, chosen>>
 
 \* Member m of generation g votes for the set s at decree ballot b. Every
-\* member of s holds its bootstrap of s, and one set stays chosen.
+\* member of s holds its bootstrap of s, and one set stays chosen. `Next`
+\* and the trace spec (`IsGen`, `IsSet`, `Decrees`) take g, b and s from
+\* their sets.
 Vote(m, g, b, s) ==
   LET V == votes \cup {[mm |-> m, gen |-> g, bal |-> b, set |-> s]} IN
-  /\ g \in Gens /\ b \in Decrees /\ s \in Targets
   /\ m \in Set(g) /\ gen[m] = g /\ phase[m] # "inactive"
   /\ \A x \in s : \E r \in boots : r.mm = x /\ r.gen = g + 1 /\ r.set = s
   /\ \A v \in votes : v.gen = g /\ v.bal = b => v.set = s

@@ -491,6 +491,22 @@ DeadSilent ==
        phase[b] = "dead" =>
          {m \in msgs' : m.type = "2a" /\ m.bal = b} = {m \in msgs : m.type = "2a" /\ m.bal = b}]_vars
 
+\* A damaged record keeps the ballot of a record that was there: a scrub or
+\* a boot finds damage only in a readable record.
+LostHasBallot == \A a \in Acceptors, s \in Slots : vote[a][s].val = Lost => vote[a][s].bal > 0
+
+\* A node forgets a learned slot only at a boot: a boot that finds the
+\* record damaged (`BootFinds`, one more fault) or a restart.
+LearnedKept ==
+    [][\A n \in DOMAIN learned, s \in Slots :
+         learned[n][s] # None /\ learned'[n][s] = None => faults' # faults \/ restarts' # restarts]_vars
+
+\* A slot leaves the blocked set of a ballot only when it is settled: its
+\* leader learned it, or the probe sends its refill.
+SettledLeaves ==
+    [][\A b \in DOMAIN blocked, s \in Slots :
+         s \in blocked[b] /\ s \notin blocked'[b] => learned[Owner[b]][s] # None \/ msgs' # msgs]_vars
+
 \* Reachability controls: each must be violated.
 \* A record of a chosen slot is faulty.
 NoFaultyChosen == ~\E a \in Acceptors, s \in Slots : Faulty(vote[a][s]) /\ IsChosen(s)

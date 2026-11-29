@@ -239,8 +239,9 @@ PromiseMsg(a, b, from) ==
 Prepare(b) ==
   LET o == Owner[b]
       from == FirstUnlearned(o)
-  IN /\ phase[b] = "idle"
-     /\ prom[o] < b
+  \* No guard on phase[b]: once b opened, the promise of its owner is at or
+  \* above b, and a promise never goes down.
+  IN /\ prom[o] < b
      /\ phase' = [phase EXCEPT ![b] = "p1"]
      /\ prom' = [prom EXCEPT ![o] = b]
      /\ role' = [role EXCEPT ![o] = "follower"]
@@ -274,8 +275,10 @@ Win(b) ==
   /\ phase[b] = "p1"
   /\ prom[o] = b
   /\ \E S \in SUBSET {m \in Delivered : m.type = "1b" /\ m.bal = b} :
-       /\ \A m, n \in S : m.acc = n.acc => m = n
-       /\ o \in {m.acc : m \in S}
+       \* No guard on one promise per acceptor: an acceptor promises b at
+       \* most once (OnePromise). No guard on the own promise of the owner:
+       \* the code counts it at once, and any Phase-1 quorum recovers each
+       \* value that a Phase-2 quorum may have chosen.
        /\ \E Q \in Q1 : Q \subseteq {m.acc : m \in S}
        /\ LET from == (CHOOSE m \in msgs : m.type = "1a" /\ m.bal = b).from
               f == Frontier(S, from)
@@ -325,10 +328,11 @@ AllocateStale(n, c) ==
 \* The leader n sends an open round again (`resend_pending`).
 Resend(n, s) ==
   LET m == [type |-> "2a", bal |-> bal[n], slot |-> s, val |-> pend[n][s]] IN
+  \* A resend of a learned slot sends again an Accept that was sent: a
+  \* correct acceptor may get a message two times.
   /\ Effective(n)
   /\ pend[n][s] # None
-  /\ learned[n][s] = None
-  /\ m \notin Delivered
+  \* A resend of a message that arrives changes nothing.
   /\ msgs' = msgs \cup {m}
   /\ lost' = lost \ {m}
   /\ UNCHANGED <<prom, vote, learned, phase, role, bal, origin, nxt, pend, restarts, drops>>
@@ -336,8 +340,9 @@ Resend(n, s) ==
 Accept(a, b, s) ==
   /\ prom[a] <= b
   /\ \E m \in Delivered :
+       \* A second accept of the same round changes nothing: the
+       \* promise is already b, and the 2b is already sent.
        /\ m.type = "2a" /\ m.bal = b /\ m.slot = s
-       /\ vote[a][s] # [bal |-> b, val |-> m.val]
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
@@ -345,8 +350,9 @@ Accept(a, b, s) ==
 
 \* The leader n learns slot s at a Phase-2 quorum of its ballot.
 Decide(n, s) ==
+  \* A learned slot may be learned again: the value is the same
+  \* (Agreement), and the learn is a record again, as `mark_chosen` is.
   /\ role[n] = "leader"
-  /\ learned[n][s] = None
   /\ \E v \in Values, Q \in Q2[s] :
        /\ \A a \in Q : [type |-> "2b", acc |-> a, bal |-> bal[n], slot |-> s, val |-> v] \in msgs
        /\ LET r == LearnRecs(n, [t \in {s} |-> [bal |-> bal[n], val |-> v]])
@@ -359,8 +365,8 @@ Decide(n, s) ==
 \* carries the record of each slot at p (`serve_catchup`), which holds the
 \* learned value (`LearnRecordsHeld`).
 CatchUp(n, p) ==
+  \* With no slot to learn, the step changes nothing.
   /\ n \in Learners
-  /\ \E s \in Slots : learned[n][s] = None /\ learned[p][s] # None
   /\ LET r == LearnRecs(n, [s \in {t \in Slots : learned[n][t] = None /\ learned[p][t] # None} |-> vote[p][s]])
      IN /\ learned' = [learned EXCEPT ![n] = r.l]
         /\ vote' = [vote EXCEPT ![n] = r.v]
@@ -403,7 +409,10 @@ Install(t) ==
     /\ PromiseGuard => m.bal >= prom[t]
     /\ ~(role[t] = "leader" /\ bal[t] = m.bal)
     /\ FrontierGuard => m.nxt >= nxt[t]
-    /\ m.nxt >= FirstUnlearned(t)
+    \* No guard on m.nxt >= FirstUnlearned(t) (`on_relinquish` has it): a
+    \* slot that t learned was chosen at a ballot that t promised, so it is
+    \* above m.bal and the promise guard refuses, or it is below the
+    \* frontier of the payload. LeaderFrontier checks it.
     /\ LET L == [s \in Slots |-> IF learned[t][s] = None THEN m.dec[s] ELSE learned[t][s]]
            cursor == Max({m.lo, FirstNone(L)})
            R == [s \in Slots |->
@@ -425,12 +434,13 @@ Install(t) ==
     /\ UNCHANGED <<phase, restarts, drops, lost>>
 
 \* A handoff leader whose learned prefix does not reach its frontier
-\* resigns (`tick_handoff_fence`).
+\* resigns (`tick_handoff_fence`). The model lets a handoff leader resign at
+\* any time: a step down costs availability, never safety, and the liveness
+\* checks hold with it.
 FenceResign(n) ==
   /\ Resign
   /\ role[n] = "leader"
   /\ origin[n] = "handoff"
-  /\ \E s \in Slots : s < nxt[n] /\ learned[n][s] = None
   /\ role' = [role EXCEPT ![n] = "follower"]
   /\ origin' = [origin EXCEPT ![n] = "elected"]
   /\ pend' = [pend EXCEPT ![n] = NoRounds]
@@ -569,4 +579,11 @@ NoHandoffLearns ==
      /\ origin[n] = "handoff" /\ role[n] = "leader"
      /\ learned[n][s] # None
      /\ \E m \in msgs : m.type = "rel" /\ m.to = n /\ m.pen[s] # None
+
+\* An acceptor sends at most one promise at each ballot: Promise needs its
+\* promise below the ballot, and a promise never goes down.
+OnePromise ==
+  \A m1, m2 \in msgs :
+    (m1.type = "1b" /\ m2.type = "1b" /\ m1.acc = m2.acc /\ m1.bal = m2.bal) => m1 = m2
+
 =============================================================================

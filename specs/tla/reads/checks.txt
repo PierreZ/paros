@@ -13,6 +13,7 @@ bypass_no_hold      violation  ci
 learner_stranded    violation  ci
 learner_own_serves  violation  ci
 reads_plain         pass       ci
+reads_values        pass       ci
 reads_bypass_hold   pass       ci
 reads_lag_reader    pass       ci
 reboot_promise_open pass       ci
