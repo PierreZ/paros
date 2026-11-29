@@ -92,6 +92,11 @@ fn a_heal_decree_is_durable_and_refuses_a_lower_ballot() {
     let (writes, reply) = step(&mut mm, accept(G0, 1, ballot(2, 4), value.clone()));
     assert_eq!(writes.len(), 1, "a vote is durable");
     assert!(matches!(reply, HealReply::Accepted { .. }));
+    // The same Accept again (its answer was lost) is answered again and
+    // writes nothing.
+    let (writes, reply) = step(&mut mm, accept(G0, 1, ballot(2, 4), value.clone()));
+    assert_eq!(writes, []);
+    assert!(matches!(reply, HealReply::Accepted { .. }));
     // A lower ballot is refused with the promise, and writes nothing.
     let (writes, reply) = step(&mut mm, prepare(G0, 1, ballot(1, 5)));
     assert_eq!(writes, []);

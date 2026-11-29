@@ -137,7 +137,11 @@ impl SegmentRecord {
     /// starts at slot 0 and has no opening to wait for, a later one starts at
     /// slot `id` or later, an end lies past the start, and the heals sit on a
     /// sealed record, numbered from the first with no gap, each on the set of
-    /// the one before it.
+    /// the one before it. The base of the first heal is not checked here: the
+    /// record cannot know the set that the `Roll` sealed (a `SetReplicas`
+    /// inside the segment changes it, and an opening of `None` keeps the set
+    /// of the segment before), so the node that proposes the first heal
+    /// checks it against its own fold.
     ///
     /// # Panics
     ///

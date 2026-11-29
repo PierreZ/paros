@@ -56,23 +56,31 @@ impl<V: Clone + PartialEq + Weigh> DecreeRecord<V> {
         acceptor
     }
 
-    /// Fold `acceptor` back into the record. `writes` is the acceptor's own
-    /// report that something durable changed; an empty report changes
-    /// nothing. Returns whether the record changed.
+    /// Fold `acceptor` back into the record, and return whether the record
+    /// changed. The acceptor reports a write for a vote that it records again
+    /// at the same ballot (a peer that sent its `Accept` two times), so the
+    /// change is judged on the record, never on the report: a step that
+    /// changed nothing stages nothing.
     fn store(&mut self, acceptor: &Acceptor<V>, writes: &[AcceptorWrite<V>]) -> bool {
-        if writes.is_empty() {
-            return false;
-        }
-        let promised = self.promised;
+        let before = self.clone();
         self.promised = acceptor.promised();
         self.vote = acceptor.record(DECREE_SLOT).cloned();
+        let changed = *self != before;
+        // A change always comes with a write of the acceptor.
+        assert!(
+            !changed || !writes.is_empty(),
+            "a decree record changes only with a write"
+        );
         // The promise is monotone, and a vote never outranks it.
-        assert!(self.promised >= promised, "the decree promise never falls");
+        assert!(
+            self.promised >= before.promised,
+            "the decree promise never falls"
+        );
         assert!(
             self.vote.as_ref().is_none_or(|(b, _)| *b <= self.promised),
             "a decree vote never outranks the decree promise"
         );
-        true
+        changed
     }
 
     /// Phase 1b at `ballot`. Returns the answer and whether the record
@@ -252,6 +260,8 @@ mod tests {
             (Vote::Promised { vote: None }, false)
         );
         assert_eq!(record.accept(ballot(2), value(7)), (Vote::Accepted, true));
+        // The same Accept again (its answer was lost) changes nothing.
+        assert_eq!(record.accept(ballot(2), value(7)), (Vote::Accepted, false));
         assert_eq!(
             record.prepare(ballot(1)),
             (

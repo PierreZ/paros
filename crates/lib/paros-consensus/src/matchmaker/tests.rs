@@ -707,6 +707,17 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
     let (writes, replies) = drain_reconfigure(mm);
     assert_eq!(writes.len(), 1, "a vote is durable");
     assert!(matches!(&replies[0], ReconfigureReply::Accepted { .. }));
+    // The same Accept again (its answer was lost) is answered again and
+    // writes nothing.
+    mm.step_reconfigure(ReconfigureRequest::DecreeAccept {
+        from: NodeId(5),
+        generation: G0,
+        ballot: ballot(1, 5),
+        members: successor.members().to_vec(),
+    });
+    let (writes, replies) = drain_reconfigure(mm);
+    assert_eq!(writes, []);
+    assert!(matches!(&replies[0], ReconfigureReply::Accepted { .. }));
     // A lower decree ballot is refused with the promise.
     mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
         from: NodeId(4),

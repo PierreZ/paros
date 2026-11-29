@@ -392,6 +392,12 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     and the activation merges them into the member's own. A `Promised` reply names its
     generation, for the fence. The node half (the order, the proposer, the read of the chain,
     the versioned held tally and the pull route) is not built.
+  - **Open** (the node half of the heal decides it): a matchmaker keeps a decree record for any
+    segment and heal number that a request names, and never collects one, so a stale or wrong
+    peer can grow its scalars. A limit is still to choose: a refusal of a heal of a segment
+    that its chain does not hold sealed, or of a number past its last heal plus one, would cost
+    liveness when the chain of that member lags, so the choice comes with the proposer and its
+    own publish of the chain before a heal.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on
