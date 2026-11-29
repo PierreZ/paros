@@ -151,8 +151,8 @@ TypeOK ==
   /\ origin \in [Acceptors -> {"elected", "handoff"}]
   /\ nxt \in [Acceptors -> 0..NS]
   /\ pend \in [Acceptors -> Rounds]
-  /\ restarts \in Nat
-  /\ drops \in Nat
+  /\ restarts \in 0..Restarts
+  /\ drops \in 0..Drops
   /\ lost \subseteq msgs
   /\ msgs \subseteq Msg
 
