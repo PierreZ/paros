@@ -309,6 +309,13 @@ fn tlc_accepts_the_segment_reseat_walks() {
     accepts(Spec::Matchmaker, &Flavor::segment_reseat());
 }
 
+/// The walks that heal a sealed segment: the same spec judges the log,
+/// and the heals at the matchmakers are none of its steps.
+#[test]
+fn tlc_accepts_the_segment_heal_walks() {
+    accepts(Spec::Matchmaker, &Flavor::segment_heal());
+}
+
 #[test]
 fn tlc_accepts_the_reconfigured_compartment_walks() {
     accepts(Spec::MatchmakerGrid, &Flavor::reconfiguring());

@@ -400,7 +400,17 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     nothing, so a heal that names it again leaves the healed set one copy short; the order of a
     heal must not name such a member, as `Outcome::ReseatRemoved` refuses it for a
     `SetReplicas`. `held-reseat-back/` lets such a member copy the segment again, more than the
-    code does, which is sound for the safety it checks.
+    code does, which is sound for the safety it checks. **Walked** (2026-11-29): the flavor
+    `segment-heal` of consensus-sim runs the whole heal under faults. Once a node's fold sealed
+    the first segment, the operator orders at that node the next heal (`HealOrder`, with the
+    sealed set from `ColocatedNode::sealed_segment` and the heals from the chain of a matchmaker
+    of the believed set), and half the orders meet a second one at another node that wants
+    another set, so two healers run one heal and one adopts the other's vote. Every node and
+    replica reads the heals about once a beat. The oracle `HEAL_TRUE` judges each chain: the
+    heals sit on the sealed set that the chosen log gives, each on the set of the one before
+    it, with one value for each heal number (the control `Mutant::HealOffSeal`); and the
+    liveness judge asks every member of the last heal's set to hold the whole segment. The
+    driver that orders a heal in a deployment is the journal controller's (§4.8), not built.
   - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
     Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
     vote, durable, and only a member that serves the generation of the request votes. A node

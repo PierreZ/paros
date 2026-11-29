@@ -19,6 +19,7 @@
 //! ignores every report, and its tally stays empty.
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
+use crate::collector::SealedSegment;
 use crate::contract::message::Message;
 use crate::journal::SetVersion;
 use crate::journal::{Command, Hold, SegmentId};
@@ -309,6 +310,11 @@ impl ColocatedNode {
             moved.windows(2).all(|w| w[0] < w[1]),
             "each segment moves once for one answer"
         );
+        probe!(
+            sometimes,
+            !moved.is_empty(),
+            "node: a leader's held tally learns a heal"
+        );
         for segment in &moved {
             self.judge_held(*segment);
         }
@@ -383,5 +389,31 @@ impl ColocatedNode {
             "the held tally lives beside the publisher"
         );
         self.held.iter().flat_map(|held| held.held())
+    }
+
+    /// What this node's fold said of the sealed `segment`: its slots, its
+    /// next position and the set that the fold gives at its `Roll`, which
+    /// the first heal of the segment changes ([`HealOrder::sealed`]). `None`
+    /// until the walk applied its `Roll`, and on a deployment without
+    /// matchmakers. Volatile, as [`ColocatedNode::held_segments`]: a
+    /// restart notes it again when the walk applies the `Roll` again.
+    ///
+    /// [`HealOrder::sealed`]: crate::matchmaker::HealOrder::sealed
+    ///
+    /// # Panics
+    ///
+    /// If a plain deployment notes a segment: a programmer error.
+    #[must_use]
+    pub fn sealed_segment(&self, segment: SegmentId) -> Option<&SealedSegment> {
+        let sealed = self.held.as_ref().and_then(|tally| tally.sealed(segment));
+        assert!(
+            sealed.is_none() || self.config.has_matchmakers(),
+            "only a matchmaker deployment notes a sealed segment"
+        );
+        assert!(
+            sealed.is_none_or(|s| s.start < s.end),
+            "a sealed segment holds its `Roll`"
+        );
+        sealed
     }
 }

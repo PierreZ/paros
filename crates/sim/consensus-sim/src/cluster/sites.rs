@@ -5,8 +5,9 @@ use paros_consensus::contract::write::AcceptorWrite;
 use std::collections::BTreeMap;
 
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig, MatchmakerHardState, MemRegistry,
-    ReconfigureReply, ReconfigureRequest, SegmentAck, SegmentPublish,
+    GcAck, GcRequest, HealReply, HealRequest, MatchReply, Matchmaker, MatchmakerConfig,
+    MatchmakerHardState, MemRegistry, ReconfigureReply, ReconfigureRequest, SegmentAck,
+    SegmentPublish,
 };
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{ColocatedNode, Config, Limits, NodeId, ProxyLeader, ReplicaNode, WriteOp};
@@ -253,6 +254,21 @@ impl MatchmakerSite {
         assert!(
             ready.replies().is_empty(),
             "a handover's request gets no matchmaking answer"
+        );
+        ready.advance();
+        Some(replies)
+    }
+
+    /// Answer a heal's request: step, persist, then the replies. `None` when
+    /// the matchmaker is down.
+    pub(super) fn heal(&mut self, request: HealRequest) -> Option<Vec<HealReply>> {
+        self.live.as_mut()?.step_heal(request);
+        self.persist();
+        let ready = self.live.as_mut()?.ready();
+        let replies = ready.heal_replies().to_vec();
+        assert!(
+            ready.replies().is_empty() && ready.reconfigure_replies().is_empty(),
+            "a heal's request gets no other answer"
         );
         ready.advance();
         Some(replies)

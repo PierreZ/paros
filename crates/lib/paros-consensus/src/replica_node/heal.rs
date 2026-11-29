@@ -173,6 +173,11 @@ impl ReplicaNode {
             next = next.next();
         }
         let moved = self.heal_version() > before;
+        probe!(
+            sometimes,
+            moved,
+            "replica: a replica learns a heal of its segment"
+        );
         if moved {
             self.drop_unserved_messages();
         }

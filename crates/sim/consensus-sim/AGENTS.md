@@ -103,7 +103,10 @@ Test only: `publish = false`, never a dependency of another crate.
     journal rules fold the chosen log below it into: R4d and R6 of §4.7; judged on each batch;
     `ROUTE_ON_PREFIX` is its R4d half), `TRIM_TRUE` (a replica of a segment stops as trimmed only
     once the chosen prefix seals its segment and its `first_seq` reaches the next position at the
-    seal: R6 and R7 of §4.7; judged when a replica turns trimmed).
+    seal: R6 and R7 of §4.7; judged when a replica turns trimmed), `HEAL_TRUE` (the heals of a
+    segment that a chain holds sit on the set that the chosen log gives the segment at its
+    `Roll`, each on the set of the one before it, with one value for each heal number across
+    every chain: R8 of §4.7, `specs/tla/heal-chain/`; judged with `CHAIN_TRUE`).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     (`docs/journal/02-data-plane.md` §J2.1-§J2.3, §J2.6 (tag `journal-design-a`)) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -161,6 +164,14 @@ Test only: `publish = false`, never a dependency of another crate.
     calls the node's `may_retire` at each tick until the node retires (`finish_retirements`). At the calm, one
     member of the configuration in force stops for good (`stop_for_good`). The last node of the
     pool is never offered as a spare, so rule 6 retires it once a floor is effective.
+  - `cluster/heal.rs` → the heals of a flavor with `LastSite::Healed` (R8 of §4.7): each node's
+    driver holds a `Healer` with its heal round on disk; in a quarter of the proposals the
+    operator orders at a node whose fold sealed the first segment the next heal (the sealed set
+    from `ColocatedNode::sealed_segment`, the heals from the chain of a matchmaker of its set),
+    the swap of the first and the last site, and half the orders meet a second order at another
+    node for a drawn set, so two healers run one heal; every node and replica reads the heals
+    (`read_heals`) every `HEAL_READ_TICKS` ticks, and the matchmakers answer them
+    (`Wire::Heal`, `Wire::HealReply`).
   - `cluster/handover.rs` → `Action::Handover`: each node's driver holds a
     `MatchmakerReconfigurer`, starts a handover to a target from the matchmaker pool, finishes
     a frozen generation it meets, adopts a chosen set, and republishes it to a matchmaker left
@@ -237,7 +248,14 @@ Test only: `publish = false`, never a dependency of another crate.
   the seeds the first site sleeps through its removal too; it must reach an admitted
   `SetReplicas`, a removed replica that stops there, a removed sleeper that stops there, a
   refused `SetReplicas` and an added replica that seals its segment; the liveness judge takes a removed replica
-  as done at its stop, and asks nothing of a site that no set of its segment named), and the journal controller (`healing`: matchmakers,
+  as done at its stop, and asks nothing of a site that no set of its segment named), the same
+  walk with the heal of the sealed first segment (`segment-heal`, `LastSite::Healed`: four
+  replica sites, the last asleep until the settle rounds and outside the first set; heals
+  ordered at the nodes, two at once in half the orders; it must reach a chosen heal, its
+  publish to a majority, a second heal, a preempted healer and one that adopts the other's
+  vote, a leader and a replica that learn a heal, a segment held at a heal's version, and the
+  added site sealed; the liveness judge asks every member of the last heal's set to hold the
+  segment), and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
   replace it and retire the spare that leaves; the operator makes no move). 60 seeds each in CI; `lagging-reads`
   takes 120. The `lagging-reads` walk is steered (`Steer::LaggingReader`) and is the control of
@@ -253,7 +271,9 @@ Test only: `publish = false`, never a dependency of another crate.
   `Mutant::CorruptTrimSegment`: a trim jump
   that carries the next segment, caught by the journal rules, whose spec folds the `Roll`;
   `Mutant::ForgeTrimRelease`: a trim point to a replica shaped as a release (its state one segment
-  on, its head `first_seq` at that state's next position), caught by `TRIM_TRUE`).
+  on, its head `first_seq` at that state's next position), caught by `TRIM_TRUE`;
+  `Mutant::HealOffSeal`: the order of a heal takes a sealed set that the fold never gave, caught by
+  `HEAL_TRUE`).
 - `tests/differential.rs` → the differential check of the core (#1101 (one Belief role, one
   copy of the retained log)): every flavor walks 12 fixed seeds, and the cluster folds every
   batch that a node, a proxy leader or a replica hands its driver into one FNV-1a digest

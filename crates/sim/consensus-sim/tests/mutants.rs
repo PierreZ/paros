@@ -7,7 +7,7 @@ use consensus_sim::cluster::{Cluster, Flavor, Mutant};
 use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::JOURNAL_FOLD;
 use consensus_sim::oracle::ledger::{
-    CHAIN_TRUE, COMMIT_BACKED, LEARNED_CHOSEN, MOVED_TRUE, ONE_PROPOSAL, ONE_VALUE,
+    CHAIN_TRUE, COMMIT_BACKED, HEAL_TRUE, LEARNED_CHOSEN, MOVED_TRUE, ONE_PROPOSAL, ONE_VALUE,
     PERSIST_BEFORE_SEND, PREFIX_SHRINKS, ROUTE_ON_PREFIX, ROUTE_TRUE, TRIM_TRUE,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
@@ -111,6 +111,11 @@ fn a_forged_removal_in_a_trim_point_is_caught_by_the_move_oracle() {
         400,
         MOVED_TRUE,
     );
+}
+
+#[test]
+fn a_heal_off_the_sealed_set_is_caught_by_the_heal_oracle() {
+    caught(Flavor::segment_heal(), Mutant::HealOffSeal, 400, HEAL_TRUE);
 }
 
 #[test]

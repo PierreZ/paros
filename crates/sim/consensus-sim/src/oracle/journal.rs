@@ -83,6 +83,10 @@ pub struct JournalSpec {
     first_replicas: Option<BTreeSet<NodeId>>,
     /// The last set that a valid `Roll` or `SetReplicas` named.
     replicas: Option<BTreeSet<NodeId>>,
+    /// Each sealed segment, by id: the set that kept it at its `Roll` (the
+    /// last one named, else the bootstrap set), which its first heal
+    /// changes (R8).
+    sealed_sets: Vec<Option<BTreeSet<NodeId>>>,
     /// The members that a valid `SetReplicas` of the tail removed.
     removed: BTreeSet<NodeId>,
     /// Every accepted write, by the position of its first record.
@@ -162,6 +166,16 @@ impl JournalSpec {
             .copied()
     }
 
+    /// The set that kept `segment` at its `Roll`, once the spec folded that
+    /// `Roll`: `Some(None)` when no set names one.
+    #[must_use]
+    pub fn sealed_set(&self, segment: SegmentId) -> Option<Option<&BTreeSet<NodeId>>> {
+        usize::try_from(segment.0)
+            .ok()
+            .and_then(|k| self.sealed_sets.get(k))
+            .map(Option::as_ref)
+    }
+
     /// The `first_seq` of the folded prefix.
     #[must_use]
     pub fn first(&self) -> u64 {
@@ -197,6 +211,13 @@ impl JournalSpec {
             Command::Roll(roll) => {
                 let outcome = self.roll(slot, roll.next);
                 if matches!(outcome, Outcome::Rolled(_)) {
+                    let kept = self.replicas.as_ref().or(self.first_replicas.as_ref());
+                    self.sealed_sets.push(kept.cloned());
+                    assert_eq!(
+                        self.sealed_sets.len(),
+                        self.ends.len(),
+                        "one set for each sealed segment"
+                    );
                     if let Some(set) = &roll.replicas {
                         self.replicas = Some(set.members().iter().copied().collect());
                     }

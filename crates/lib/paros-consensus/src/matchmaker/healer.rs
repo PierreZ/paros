@@ -735,6 +735,11 @@ impl Healer {
                     "R8: a proposed heal sits on the set of the heal before it"
                 );
                 let adopted = decree.adopted_prior_vote();
+                probe!(
+                    sometimes,
+                    adopted,
+                    "healer: a heal adopts another healer's vote"
+                );
                 let ballot = decree.ballot();
                 assert!(
                     decree.value() == Some(&value),
@@ -792,6 +797,7 @@ impl Healer {
                 if already || decree.preempted().is_none() {
                     return HealStep::Ignored;
                 }
+                probe!(reachable, "healer: a higher promise preempts a heal");
                 HealStep::Preempted {
                     ballot: *ballot,
                     promised: *promised,
