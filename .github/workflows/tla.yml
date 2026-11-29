@@ -103,6 +103,10 @@ jobs:
             push) scripts/ci-plan.py tla --base "$BEFORE" ;;
             *) scripts/ci-plan.py tla --all ;;
           esac
+      # The two stages of the `TLA mutants` workflow meet only in its weekly
+      # run: check how they plan and judge here, on fixed lines (no TLC).
+      - name: Self-test of the mutation report
+        run: python3 scripts/mutate-tla.py --self-test
 
   spec:
     needs: plan

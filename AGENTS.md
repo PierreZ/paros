@@ -286,7 +286,9 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - the `TLA mutants` workflow, each week and on demand: `scripts/mutate-tla.py` sets each guard
   of each action of `specs/tla/` to `TRUE` and runs the folder's `ci` checks; one check must
   fail. A survivor fails the run: remove the guard or add the check that needs it, never an
-  allow list (#1311 (mutate spec guards), `specs/tla/README.md`)
+  allow list (#1311 (mutate spec guards), `specs/tla/README.md`). A guard that no job judged
+  to the end is `unfinished` and fails the run too: no check is cut, a check that does not fit
+  in a job runs in the second stage (`--plan-units`)
 
 A pull request that touches only the browser side (`website/**`, `scripts/build-wasm.sh`,
 Markdown, `docs/`, `specs/`, the TLA+ scripts) runs only the `wasm` job of `rust.yml`

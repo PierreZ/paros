@@ -101,13 +101,19 @@ control). There is no allow list.
     nix develop .#tla --command scripts/mutate-tla.py --parse decree    # each mutant parses
 
 The `spec` job of the `TLA` workflow runs `--parse` on each folder. The `TLA mutants` workflow
-runs every mutant each week and on demand, in slices of 30 minutes
-(`scripts/mutate-tla-shards.txt`, where every folder has a line), and its `report` job lists
-the survivors. A run on demand can name its folders (`folders`) and hold each of its two
-matrices to a number of jobs at a time (`max_parallel`). The `--help` of the
-script names the other options (`--shard`, `--budget`, `--baseline-out`, `--baseline-from`,
-`--out`, `--skip`). The trace specs (`*Trace.tla`) are not mutated: `checks.txt` does not run
-them.
+runs every mutant each week and on demand, in jobs of 30 minutes, in two stages. In the first,
+each folder has its slices (`scripts/mutate-tla-shards.txt`, where every folder has a line), and
+a check starts only when its limit (3 times its baseline, at least 60 seconds) fits in what is left
+of the job, so no check is
+cut. A mutant whose next check does not fit is deferred: the second stage runs each check that
+it did not run, packed into jobs by those limits. A module that other folders link can need
+more than one job of checks (a mutant of `truncation/Truncation.tla` runs the checks of six
+folders). The `report` job gives the verdict of every guard from both stages. A guard that no
+job judged is `unfinished`, and the run fails on it as on a survivor. A run on demand can name
+its folders (`folders`) and hold each of its matrices to a number of jobs at a time
+(`max_parallel`). The `--help` of the script names the other options (`--shard`, `--budget`,
+`--baseline-out`, `--baseline-from`, `--out`, `--skip`, `--grep`, `--plan-units`, `--units`,
+`--report`). The trace specs (`*Trace.tla`) are not mutated: `checks.txt` does not run them.
 
 ## Layout
 
