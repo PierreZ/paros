@@ -1,15 +1,22 @@
 # The slice jobs of the `TLA mutants` workflow (`tla-mutants.yml`), one matrix
-# of at most 256 slices. Each slice judges its mutants one at a time, each TLC
-# on every CPU, with the baseline times of the run (`--baseline-from`). A slice
-# has a budget below its 30-minute job: a mutant that the budget cuts is
-# `unfinished`, and the slice fails.
+# of at most 256 slices, of one of its two stages. Each slice runs its checks
+# one at a time, each TLC on every CPU, with the baseline times of the run
+# (`--baseline-from`). A slice has a budget below its 30-minute job, and starts
+# no check whose time limit does not fit in what is left: in the `guards`
+# stage such a mutant is `deferred` to the `units` stage, which runs the units
+# (a mutant and one check) that `--plan-units` packed into its slice. Only a
+# tool error fails a slice: the `report` job judges every guard.
 name: TLA mutants slices
 
 on:
   workflow_call:
     inputs:
+      stage:
+        description: '`guards` (slices of the folders) or `units` (slices of the deferred checks)'
+        required: true
+        type: string
       slices:
-        description: 'JSON list of "<folder> <i>/<n>" slices, at most 256'
+        description: 'JSON list of "<folder> <i>/<n>" slices (guards) or of slice numbers (units), at most 256'
         required: true
         type: string
       max_parallel:
@@ -37,23 +44,37 @@ jobs:
         with:
           pattern: baseline-*
           path: baselines
-      - name: Mutate the guards of specs/tla/${{ matrix.slice }}
+      - uses: actions/download-artifact@v6
+        if: ${{ inputs.stage == 'units' }}
+        with:
+          name: plan-units
+          path: plan
+      - name: Judge ${{ inputs.stage }} ${{ matrix.slice }}
         id: name
         env:
           SLICE: ${{ matrix.slice }}
+          STAGE: ${{ inputs.stage }}
         run: |
-          read -r folder shard <<<"$SLICE"
-          echo "artifact=mutants-$(echo "$folder-$shard" | tr '/' '_')" >>"$GITHUB_OUTPUT"
           cat baselines/*/baseline.tsv >baseline.tsv
           touch mutants.tsv
           status=0
-          nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1320 \
-            --baseline-from baseline.tsv \
-            --shard "$shard" --out mutants.tsv "$folder" || status=$?
-          printf 'done\t%s\n' "$SLICE" >>mutants.tsv
-          exit "$status"
+          if [ "$STAGE" = units ]; then
+            echo "artifact=units-$SLICE" >>"$GITHUB_OUTPUT"
+            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1500 \
+              --baseline-from baseline.tsv --units plan/units.tsv --unit-slice "$SLICE" \
+              --out mutants.tsv || status=$?
+          else
+            read -r folder shard <<<"$SLICE"
+            echo "artifact=mutants-$(echo "$folder-$shard" | tr '/' '_')" >>"$GITHUB_OUTPUT"
+            nix develop .#tla --command scripts/mutate-tla.py --workers 1 --budget 1500 \
+              --baseline-from baseline.tsv \
+              --shard "$shard" --out mutants.tsv "$folder" || status=$?
+          fi
+          printf 'done\t%s\t%s\n' "$STAGE" "$SLICE" >>mutants.tsv
+          # 1 (a survivor) and 3 (a deferred mutant) are verdicts for the report.
+          case "$status" in 0 | 1 | 3) ;; *) exit "$status" ;; esac
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
         with:
-          name: ${{ steps.name.outputs.artifact || format('mutants-{0}', strategy.job-index) }}
+          name: ${{ steps.name.outputs.artifact || format('{0}-{1}', inputs.stage, strategy.job-index) }}
           path: mutants.tsv

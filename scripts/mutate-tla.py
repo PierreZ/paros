@@ -33,13 +33,26 @@ A check of a mutant that runs longer than `TIMEOUT_FACTOR` times its baseline
 bounds the state space of the check, as for the `Mutants` workflow of the core
 (a timeout counts as caught). The report names such mutants apart.
 
-`--budget` bounds a run in seconds, for a CI job: a mutant whose checks the
-budget cuts is `unfinished`, never caught, and the run fails. The fix is more
-slices. `--baseline-out` times every check once (the folders of a job of the
-`TLA` workflow), and `--baseline-from` gives those times to the slices, so that a slice
-spends its budget on mutants. `--workers` is the number of mutants judged at
-once; each TLC gets an equal share of the CPUs, so a baseline and the slices
-that use it must run with the same `--workers`.
+`--budget` bounds a run in seconds, for a CI job. A check starts only when
+its time limit fits in what is left, so no check is cut: a mutant whose next
+check does not fit is `deferred`, and the line of `--out` names every check
+that it did not run (exit status 3 when nothing else failed). The `TLA
+mutants` workflow runs those checks in its second stage: `--plan-units`
+packs each check of a deferred mutant (a unit) into slices whose limits fit
+in the budget, the checks of one mutant in order and together where they
+fit, and `--units FILE --unit-slice K` runs the units of slice K, a mutant up
+to its first check that does not pass. A check whose limit is more than the
+budget runs alone in a slice; when it runs past the budget, its mutant is
+`unfinished`, never caught. `--report` gives the verdict of every guard of
+the folders named from the `--out` lines of both stages: a guard with no
+line, or with a check that has no verdict, is `unfinished`, and the exit
+status is 1 for a survivor or an unfinished guard. `--baseline-out` times
+every check once, and `--baseline-from` gives those times to the slices, so
+that a slice spends its budget on mutants. `--needs` prints the folders whose
+checks the mutants of the folders named run (each folder that links one of
+their modules): the folders to time. `--workers` is the number of mutants
+judged at once; each TLC gets an equal share of the CPUs, so a baseline and
+the slices that use it must run with the same `--workers`.
 """
 
 import argparse
@@ -407,34 +420,61 @@ DEADLINE: float | None = None
 
 
 def judge(guard: Guard, checks: list[Check], scratch: Path) -> tuple[str, str]:
-    """Run the checks on the mutant; stop at the first check that fails."""
+    """Run the checks on the mutant; stop at the first check that fails.
+
+    A check starts only when its time limit fits in what is left of the
+    budget, so no check is cut. When one does not fit, the mutant is
+    `deferred`, and `why` names every check that it did not run: the
+    `units` stage runs each of them in a job of its own (`--plan-units`).
+    """
     tree = copy_tree(Path(tempfile.mkdtemp(dir=scratch)))
     try:
         (tree / guard.module.relative_to(SPECS)).write_text(mutate(guard))
-        for c in checks:
+        for i, c in enumerate(checks):
             bad = ensure_baseline(c)
             if bad:
                 return "tool-error", bad
-            if c.baseline is None:
-                return "unfinished", "the budget of the run ended"
-            limit = max(TIMEOUT_MIN_S, TIMEOUT_FACTOR_X * c.baseline)
             left = None if DEADLINE is None else DEADLINE - time.monotonic()
-            if left is not None and left <= 0:
-                return "unfinished", "the budget of the run ended"
-            got, _, log = run_tlc(tree, c, limit if left is None else min(limit, left))
-            if got == "timeout" and left is not None and left < limit:
-                return "unfinished", f"the budget of the run ended in {c.folder}/{c.name}"
-            if got == "parse":
-                tail = "\n".join(log.splitlines()[-15:])
-                return "tool-error", f"{c.folder}/{c.name}: the mutant does not parse\n{tail}"
-            if got == "timeout":
-                return "caught-timeout", f"{c.folder}/{c.name} ran past {limit:.0f}s"
-            if got != c.expected:
-                kind = next((l.strip() for l in log.splitlines() if l.startswith("Error:")), "")
-                return "caught", f"{c.folder}/{c.name}: {got}, expected {c.expected}. {kind}"
+            if c.baseline is None or (left is not None and left < limit_of(c)):
+                return "deferred", " ".join(f"{d.folder}/{d.name}" for d in checks[i:])
+            verdict, why = judge_one(tree, c)
+            if verdict != "pass":
+                return verdict, why
         return "survived", "every check gives its expected result"
     finally:
         shutil.rmtree(tree.parent, ignore_errors=True)
+
+
+def limit_of(c: Check) -> float:
+    """The time after which a check of a mutant stops and the mutant counts as caught."""
+    assert c.baseline is not None
+    return max(TIMEOUT_MIN_S, TIMEOUT_FACTOR_X * c.baseline)
+
+
+def judge_one(tree: Path, c: Check, left: float | None = None) -> tuple[str, str]:
+    """One check on a mutant tree: `pass` when it gives its expected result.
+
+    `left` is what is left of the budget. A check whose time limit is more
+    than that stops at `left`, and the mutant is `unfinished`, never caught:
+    the check did not run for 3 times its baseline.
+    """
+    limit = limit_of(c)
+    if left is not None and left < limit:
+        got, _, log = run_tlc(tree, c, left)
+        if got == "timeout":
+            return "unfinished", (f"{c.folder}/{c.name} ran past the {left:.0f}s left in the job, "
+                                  f"below its limit of {limit:.0f}s: split the check")
+    else:
+        got, _, log = run_tlc(tree, c, limit)
+    if got == "parse":
+        tail = "\n".join(log.splitlines()[-15:])
+        return "tool-error", f"{c.folder}/{c.name}: the mutant does not parse\n{tail}"
+    if got == "timeout":
+        return "caught-timeout", f"{c.folder}/{c.name} ran past {limit:.0f}s"
+    if got != c.expected:
+        kind = next((l.strip() for l in log.splitlines() if l.startswith("Error:")), "")
+        return "caught", f"{c.folder}/{c.name}: {got}, expected {c.expected}. {kind}"
+    return "pass", ""
 
 
 def parses(guard: Guard, scratch: Path) -> str:
@@ -453,31 +493,232 @@ def parses(guard: Guard, scratch: Path) -> str:
         shutil.rmtree(tree.parent, ignore_errors=True)
 
 
+def where_of(g: Guard) -> str:
+    return f"{g.module.relative_to(SPECS)}:{g.line} {g.definition}"
+
+
+def scan_folders(folders: list[str]) -> list[Guard]:
+    guards: list[Guard] = []
+    for f in folders:
+        acts = action_names([p for p in (SPECS / f).glob("*.tla")
+                             if not p.name.endswith(("Trace.tla", "Proof.tla"))])
+        for m in own_modules(f):
+            guards.extend(scan(m, acts))
+    return guards
+
+
+def needed(guards: list[Guard]) -> list[str]:
+    """The folders whose checks the mutants of these guards run."""
+    return sorted({u for g in guards for u in users(g.module)})
+
+
+def load_checks(folders: list[str], baselines: list[Path]) -> dict[str, list[Check]]:
+    checks = {f: read_checks(f) for f in folders}
+    for path in baselines:
+        for line in path.read_text().splitlines():
+            f, name, got, took = line.split("\t")
+            for c in checks.get(f, []):
+                if c.name == name:
+                    c.baseline, c.base_result = float(took), got
+    return checks
+
+
+def read_tsv(paths: list[Path]) -> list[list[str]]:
+    rows = []
+    for p in paths:
+        for line in p.read_text().splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                rows.append(parts)
+    return rows
+
+
+def plan_units(rows: list[list[str]], checks: dict[str, list[Check]], budget: float,
+               out: Path, max_slices: int) -> None:
+    """Pack each check that a `deferred` mutant did not run into the slices of the
+    `units` stage. A slice holds checks whose time limits add up to at most the
+    budget, so no check of the stage is cut: each one ends, or stops at its
+    limit and the mutant is caught."""
+    by_name = {f"{c.folder}/{c.name}": c for cs in checks.values() for c in cs}
+    # The checks of one mutant stay in order and together where they fit, so
+    # that a slice stops at the first check that catches it: a chunk is the
+    # longest run of its checks whose limits fit in the budget.
+    chunks = []
+    for parts in rows:
+        if parts[0] != "deferred":
+            continue
+        chunk: list[str] = []
+        cost = 0.0
+        for name in parts[3].split():
+            c = by_name.get(name)
+            if c is None or c.baseline is None:
+                sys.exit(f"--plan-units: no baseline for {name} (a --baseline-from file of its folder)")
+            # A check whose limit is more than the budget gets a slice alone,
+            # and its mutant is `unfinished` when it runs past the budget.
+            one = min(limit_of(c), budget)
+            if chunk and cost + one > budget:
+                chunks.append((cost, parts[1], parts[2], chunk))
+                chunk, cost = [], 0.0
+            chunk.append(name)
+            cost += one
+        if chunk:
+            chunks.append((cost, parts[1], parts[2], chunk))
+    chunks.sort(key=lambda u: -u[0])
+    room: list[float] = []
+    lines = []
+    for cost, where, text, names in chunks:
+        k = next((i for i, r in enumerate(room) if r >= cost), None)
+        if k is None:
+            room.append(budget)
+            k = len(room) - 1
+        room[k] -= cost
+        lines.extend(f"{k + 1}\t{where}\t{text}\t{name}\n" for name in names)
+    units = lines
+    if len(room) > max_slices:
+        sys.exit(f"--plan-units: {len(units)} checks need {len(room)} slices, more than "
+                 f"{max_slices}: give the folders of the deferred mutants more slices "
+                 "(scripts/mutate-tla-shards.txt)")
+    out.write_text("".join(lines))
+    print(f"{len(units)} checks of {len({(c[1], c[2]) for c in chunks})} deferred mutants "
+          f"in {len(room)} slices")
+
+
+def run_units(units: list[list[str]], checks: dict[str, list[Check]], guards: list[Guard],
+              scratch: Path, workers: int, out: Path | None) -> int:
+    """Run each unit (a mutant and one check) of one slice of the `units` stage."""
+    by_key = {(where_of(g), g.text): g for g in guards}
+    by_name = {f"{c.folder}/{c.name}": c for cs in checks.values() for c in cs}
+
+    def one(u: list[str]) -> tuple[str, str]:
+        g = by_key.get((u[1], u[2]))
+        c = by_name.get(u[3])
+        if g is None or c is None:
+            return "tool-error", f"no guard {u[1]}: {u[2]} or no check {u[3]} in the tree"
+        bad = ensure_baseline(c)
+        if bad:
+            return "tool-error", bad
+        left = None if DEADLINE is None else DEADLINE - time.monotonic()
+        if left is not None and left <= 0:
+            return "unfinished", f"the budget of the slice ended before {u[3]}"
+        tree = copy_tree(Path(tempfile.mkdtemp(dir=scratch)))
+        try:
+            (tree / g.module.relative_to(SPECS)).write_text(mutate(g))
+            return judge_one(tree, c, None if DEADLINE is None else DEADLINE - time.monotonic())
+        finally:
+            shutil.rmtree(tree.parent, ignore_errors=True)
+
+    def sequence(us: list[list[str]]) -> list[tuple[list[str], str, str]]:
+        # The checks of one mutant in their order, up to the first that does not pass.
+        out = []
+        for u in us:
+            verdict, why = one(u)
+            out.append((u, verdict, why))
+            if verdict != "pass":
+                break
+        return out
+
+    groups: dict[tuple[str, str], list[list[str]]] = {}
+    for u in units:
+        groups.setdefault((u[1], u[2]), []).append(u)
+    errors = 0
+    with concurrent.futures.ThreadPoolExecutor(workers) as ex:
+        for fut in concurrent.futures.as_completed([ex.submit(sequence, us) for us in groups.values()]):
+            for u, verdict, why in fut.result():
+                errors += verdict in ("tool-error", "unfinished")
+                print(f"{verdict:14} {u[1]}: /\\ {u[2]}  [{u[3]}]\n               {why}", flush=True)
+                if out:
+                    with out.open("a") as fh:
+                        fh.write(f"unit\t{verdict}\t{u[1]}\t{u[2]}\t{u[3]}\t"
+                                 f"{why.splitlines()[0] if why else ''}\n")
+    return errors
+
+
+def report(rows: list[list[str]], guards: list[Guard]) -> int:
+    """The verdict of every guard, from the lines of both stages.
+
+    A guard is caught when one of its checks is caught in either stage. It
+    survives when every check gave its expected result: all in the first
+    stage, or the rest in the `units` stage after a deferral. A guard that no
+    line names, or with a check that never ended, is `unfinished`.
+    """
+    first: dict[tuple[str, str], list[str]] = {}
+    units: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+    for parts in rows:
+        if parts[0] == "unit" and len(parts) >= 5:
+            units.setdefault((parts[2], parts[3]), {})[parts[4]] = (parts[1], parts[5] if len(parts) > 5 else "")
+        elif parts[0] != "done":
+            first[(parts[1], parts[2])] = parts
+    verdicts = []
+    for g in guards:
+        key = (where_of(g), g.text)
+        row = first.get(key)
+        done = units.get(key, {})
+        if row is None:
+            v, why = "unfinished", "no slice judged it (a slice that did not end)"
+        elif row[0] != "deferred":
+            v, why = row[0], row[3] if len(row) > 3 else ""
+        else:
+            hits = [(n, r) for n, r in done.items() if r[0] != "pass"]
+            caught = sorted(((n, r) for n, r in hits if r[0] in ("caught", "caught-timeout", "tool-error")),
+                            key=lambda x: x[1][0] != "tool-error")
+            missing = [n for n in row[3].split() if n not in done]
+            if caught:
+                v, why = caught[0][1][0], caught[0][1][1]
+            elif hits or missing:
+                v, why = "unfinished", "checks with no verdict: " + " ".join(missing + [n for n, _ in hits])
+            else:
+                v, why = "survived", "every check gives its expected result"
+        verdicts.append((v, key[0], key[1], why))
+    counts: dict[str, int] = {}
+    for v, *_ in verdicts:
+        counts[v] = counts.get(v, 0) + 1
+    print(f"{len(guards)} guards: " + ", ".join(f"{n} {v}" for v, n in sorted(counts.items())))
+    bad = sorted(x for x in verdicts if x[0] in ("survived", "unfinished", "tool-error"))
+    for v, where, text, why in bad:
+        print(f"{v}\t{where}\t{text}\t{why}")
+    if counts.get("tool-error"):
+        return 2
+    return 1 if bad else 0
+
+
 def main() -> None:
     global BASE_TREE, TIMEOUT_MIN_S, TIMEOUT_FACTOR_X, TLC_WORKERS, DEADLINE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="*", help="folders of specs/tla/ (default: every folder)")
     ap.add_argument("--list", action="store_true", help="print the guards, run nothing")
+    ap.add_argument("--needs", action="store_true",
+                    help="print the folders whose checks the mutants of the folders run")
     ap.add_argument("--parse", action="store_true",
                     help="check that each mutant parses (SANY), run no check")
     ap.add_argument("--shard", default="1/1", help="i/n: the i-th of n slices of the mutants")
     ap.add_argument("--workers", type=int, default=os.cpu_count() or 1,
                     help="mutants judged at once; each TLC gets an equal share of the CPUs")
     ap.add_argument("--budget", type=float,
-                    help="seconds: start no check after this; a mutant cut is `unfinished`")
+                    help="seconds: start no check whose time limit does not fit in what is "
+                         "left; such a mutant is `deferred`")
     ap.add_argument("--baseline-out", type=Path,
-                    help="time every check of the folders and their users, write them here, "
-                         "judge no mutant")
+                    help="time every check of the folders, write them here, judge no mutant")
     ap.add_argument("--baseline-from", type=Path, action="append", default=[],
                     help="a file of --baseline-out: the times of the checks, timed again "
                          "only when missing")
     ap.add_argument("--timeout-min", type=float, default=TIMEOUT_MIN, help="seconds")
     ap.add_argument("--timeout-factor", type=float, default=TIMEOUT_FACTOR)
-    ap.add_argument("--out", type=Path, help="append one line per mutant to this file")
+    ap.add_argument("--out", type=Path, help="append one line per mutant (or unit) to this file")
     ap.add_argument("--grep", help="judge only the guards whose `module:line action: text` "
                                    "matches this regular expression")
     ap.add_argument("--skip", type=Path,
                     help="a file of an earlier --out: leave out the mutants it judged")
+    ap.add_argument("--from", dest="from_", type=Path, action="append", default=[],
+                    help="a file of --out (either stage), for --plan-units and --report")
+    ap.add_argument("--plan-units", type=Path,
+                    help="write the units (a deferred mutant and one check it did not run) "
+                         "of the --from files here, packed into slices of --budget")
+    ap.add_argument("--max-slices", type=int, default=512,
+                    help="--plan-units fails when the units need more slices")
+    ap.add_argument("--units", type=Path, help="a file of --plan-units: run its units")
+    ap.add_argument("--unit-slice", type=int, help="with --units: run the units of this slice")
+    ap.add_argument("--report", action="store_true",
+                    help="the verdict of every guard of the folders from the --from files")
     args = ap.parse_args()
     TIMEOUT_MIN_S, TIMEOUT_FACTOR_X = args.timeout_min, args.timeout_factor
     TLC_WORKERS = max(1, (os.cpu_count() or 1) // args.workers)
@@ -486,30 +727,49 @@ def main() -> None:
     idx, count = (int(x) for x in args.shard.split("/"))
     assert 1 <= idx <= count
 
-    guards: list[Guard] = []
-    for f in folders:
-        mods = own_modules(f)
-        acts = action_names([p for p in (SPECS / f).glob("*.tla")
-                             if not p.name.endswith(("Trace.tla", "Proof.tla"))])
-        for m in mods:
-            guards.extend(scan(m, acts))
+    if args.units:
+        units = [u for u in read_tsv([args.units]) if u[0] == str(args.unit_slice)]
+        homes = sorted({str(Path(u[1].split(":")[0]).parent) for u in units})
+        guards = scan_folders(homes)
+        checks = load_checks(needed(guards), args.baseline_from)
+        scratch = Path(tempfile.mkdtemp(prefix="mutate-tla-"))
+        BASE_TREE = copy_tree(scratch / "base")
+        if args.budget is not None:
+            DEADLINE = time.monotonic() + args.budget
+        bad = run_units(units, checks, guards, scratch, args.workers, args.out)
+        shutil.rmtree(scratch, ignore_errors=True)
+        print(f"\n{len(units)} units of slice {args.unit_slice}, {bad} with no verdict")
+        sys.exit(2 if bad else 0)
+
+    guards = scan_folders(folders)
+    if args.report:
+        sys.exit(report(read_tsv(args.from_), guards))
+    if args.needs:
+        print("\n".join(needed(guards)))
+        return
+    if args.plan_units:
+        if args.budget is None:
+            sys.exit("--plan-units needs --budget")
+        rows = read_tsv(args.from_)
+        homes = sorted({str(Path(r[1].split(":")[0]).parent) for r in rows if r[0] == "deferred"})
+        checks = load_checks(needed(scan_folders(homes)), args.baseline_from)
+        plan_units(rows, checks, args.budget, args.plan_units, args.max_slices)
+        return
     if args.skip:
         done = set()
         for line in args.skip.read_text().splitlines():
             parts = line.split("\t")
             if len(parts) >= 3:
                 done.add((parts[1], parts[2]))
-        guards = [g for g in guards
-                  if (f"{g.module.relative_to(SPECS)}:{g.line} {g.definition}", g.text) not in done]
+        guards = [g for g in guards if (where_of(g), g.text) not in done]
     if args.grep:
         pat = re.compile(args.grep)
-        guards = [g for g in guards
-                  if pat.search(f"{g.module.relative_to(SPECS)}:{g.line} {g.definition}: {g.text}")]
+        guards = [g for g in guards if pat.search(f"{where_of(g)}: {g.text}")]
     guards = guards[idx - 1 :: count]
 
     if args.list:
         for g in guards:
-            print(f"{g.module.relative_to(SPECS)}:{g.line} {g.definition}: {g.text}")
+            print(f"{where_of(g)}: {g.text}")
         print(f"{len(guards)} guards")
         return
 
@@ -519,7 +779,7 @@ def main() -> None:
             errors = [(g, e) for g, e in zip(guards, ex.map(lambda g: parses(g, scratch), guards)) if e]
         shutil.rmtree(scratch, ignore_errors=True)
         for g, e in errors:
-            print(f"FAIL  {g.module.relative_to(SPECS)}:{g.line} {g.definition}: /\\ {g.text}\n{e}")
+            print(f"FAIL  {where_of(g)}: /\\ {g.text}\n{e}")
         print(f"{len(guards)} mutants, {len(errors)} do not parse")
         sys.exit(2 if errors else 0)
     BASE_TREE = copy_tree(scratch / "base")
@@ -527,12 +787,9 @@ def main() -> None:
     if args.budget is not None:
         DEADLINE = t0 + args.budget
     if args.baseline_out:
-        # The checks of each folder named; a folder that links one of its modules
-        # times its own checks in its own run.
-        need = folders
         bad = []
         with args.baseline_out.open("w") as fh:
-            for f in need:
+            for f in folders:
                 for c in read_checks(f):
                     got, took, _ = run_tlc(BASE_TREE, c, None)
                     print(f"baseline {f}/{c.name}: {got} in {took:.0f}s", flush=True)
@@ -543,23 +800,16 @@ def main() -> None:
         for b in bad:
             print("FAIL  baseline " + b, file=sys.stderr)
         sys.exit(2 if bad else 0)
-    need = sorted({u for g in guards for u in users(g.module)})
-    checks = {f: read_checks(f) for f in need}
-    for path in args.baseline_from:
-        for line in path.read_text().splitlines():
-            f, name, got, took = line.split("\t")
-            for c in checks.get(f, []):
-                if c.name == name:
-                    c.baseline, c.base_result = float(took), got
+    checks = load_checks(needed(guards), args.baseline_from)
 
     def plan(g: Guard) -> list[Check]:
-        out = []
-        for u in users(g.module):
-            # Fast checks first: a pass check is the one a weaker guard can break.
-            out.extend(sorted(checks[u], key=lambda c: c.expected != "pass"))
-        return out
+        # The pass checks first: a weaker guard mostly adds behaviours, which
+        # only a pass check sees. The fast ones first in each kind.
+        mine = [c for u in users(g.module) for c in checks[u]]
+        return sorted(mine, key=lambda c: (c.expected != "pass",
+                                           c.baseline if c.baseline is not None else float("inf")))
 
-    results = {"caught": 0, "caught-timeout": 0, "survived": 0, "unfinished": 0, "tool-error": 0}
+    results = {"caught": 0, "caught-timeout": 0, "survived": 0, "deferred": 0, "tool-error": 0}
     lines = []
     with concurrent.futures.ThreadPoolExecutor(args.workers) as ex:
         futs = {ex.submit(judge, g, plan(g), scratch): g for g in guards}
@@ -567,13 +817,12 @@ def main() -> None:
             g = futs[fut]
             verdict, why = fut.result()
             results[verdict] += 1
-            where = f"{g.module.relative_to(SPECS)}:{g.line} {g.definition}"
-            line = f"{verdict:14} {where}: /\\ {g.text}\n               {why}"
+            line = f"{verdict:14} {where_of(g)}: /\\ {g.text}\n               {why}"
             print(line, flush=True)
             if args.out:
                 with args.out.open("a") as fh:
-                    fh.write(f"{verdict}\t{where}\t{g.text}\t{why.splitlines()[0] if why else ''}\n")
-            lines.append((verdict, where, g.text, why))
+                    fh.write(f"{verdict}\t{where_of(g)}\t{g.text}\t{why.splitlines()[0] if why else ''}\n")
+            lines.append((verdict, where_of(g), g.text, why))
     shutil.rmtree(scratch, ignore_errors=True)
 
     print(f"\n{len(guards)} mutants in {time.monotonic() - t0:.0f}s: "
@@ -585,8 +834,13 @@ def main() -> None:
             print(f"  {verdict:10} {where}: /\\ {text}")
     if results["tool-error"]:
         sys.exit(2)
-    if results["survived"] or results["unfinished"]:
+    if results["survived"]:
         sys.exit(1)
+    if results["deferred"]:
+        # The `units` stage judges a deferred mutant (`--plan-units`); a run
+        # outside the workflow has no such stage, so it is not done.
+        print("Deferred mutants: their other checks run in the `units` stage (--plan-units).")
+        sys.exit(3)
 
 
 if __name__ == "__main__":
