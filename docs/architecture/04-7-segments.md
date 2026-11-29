@@ -352,8 +352,36 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     tally across the heal is `held-reseat/`): the leader and the new replica read
     the heal from the chain on each beat, so the tally judges the segment over the healed set
     through changes of leader (controls: only the node that ran the `Decree` learns it, `own`;
-    a read only at an election or a boot, `election`). How the answers of the matchmakers carry
-    the heal is not designed yet.
+    a read only at an election or a boot, `election`). Which answers of the matchmakers carry
+    the heal to a reader is the step that builds the read (**Open**, step 6).
+  - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
+    Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
+    vote, durable, and only a member that serves the generation of the request votes. A node
+    that saw heal k chosen publishes it into the chain, an add-only record keyed by the segment
+    and the heal number, so every writer writes the chosen value. A node opens heal k + 1 only
+    on the set that the chain gives for heal k, never on a vote. A matchmaker handover carries
+    the decree acceptors: each frozen member reports its promise and its vote of each heal, the
+    close takes the maximum promise and the highest-ballot vote of the stop quorum, and a member
+    of the new set activates with them merged into what it holds. A heal ballot opens in one
+    set only: a Phase 1 counts only the promises given in the generation in force, so a
+    proposer runs Phase 1 again in the new set, and since every activated member promised at
+    least the carried promise, its ballot is strictly above it; and a proposer never opens a
+    round of a heal again (its round is durable, as the round of the handover's decree,
+    #1229). The old set's ballots are at or below the carried
+    promise (each needed a Phase-1 quorum, which meets the stop quorum), so the ballots of the
+    two sets are disjoint: one value is voted at each ballot, and a vote that a member of both
+    sets kept outside the stop quorum is an old vote below every new ballot.
+    `specs/tla/heal-chain/` checks it: one value chosen for each heal, every record of the chain
+    chosen, each heal on the set of the heal before it, and one value voted at each ballot,
+    across a handover for one heal (`heal`), over two heals with no handover (`heals`), and for
+    two heals across a handover with one ballot (`heal_two`: heal 2 opens in the new set on a
+    chosen heal 1, with no contest across the sets). The chain crosses the handover by the merge
+    of `handover-scalars/`; for the heals that crossing is liveness only, and no check judges it. The controls: a close that carries only the chain, `heal_chain`; the
+    votes of one report, `heal_one`; a frozen member that votes, `heal_frozen`; a publish of a
+    proposal, `heal_proposed`; a new ballot not above the carried promise, `heal_fence`; a heal
+    opened on a vote, `heals_vote`. A node counts a heal chosen on the votes of one ballot from
+    a Phase-2 quorum of one generation; the model has no control for a tally that mixes the
+    sets, since no ballot is voted in both. Not built.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on

@@ -26,6 +26,7 @@ handover 10
 handover-chain 7.5
 handover-gc 1.5
 handover-scalars 2
+heal-chain 12
 heal-learn 0.1
 held-floor 21
 held-floor-hold 17
