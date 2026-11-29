@@ -527,6 +527,24 @@ impl Flavor {
         }
     }
 
+    /// The heal of a sealed segment across handovers of the matchmaker set
+    /// (R8 of §4.7, `specs/tla/heal-chain/`): the walk of
+    /// [`segment_heal`](Flavor::segment_heal) with two matchmaker spares
+    /// and [`Action::Handover`]. A heal's decree crosses a handover with
+    /// its promises and votes carried, a healer meets a set that moved
+    /// (`HealStep::Superseded`), and a reader is refused with the later
+    /// set. As the `handover` walk, it is traced against the model of the
+    /// generations.
+    #[must_use]
+    pub fn segment_heal_handover() -> Self {
+        Self {
+            name: "segment-heal-handover",
+            matchmaker_spares: 2,
+            options: &[Action::Reconfigure, Action::Truncate, Action::Handover],
+            ..Self::segment_heal()
+        }
+    }
+
     /// The journal controller (#1564 (journal controller, version 1)):
     /// matchmakers, three acceptors and three spares, and two controllers,
     /// one with a view that lags. When the faults stop, a member of the

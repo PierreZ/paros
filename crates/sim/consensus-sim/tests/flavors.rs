@@ -137,6 +137,22 @@ fn segment_heal() {
 }
 
 #[test]
+fn segment_heal_handover() {
+    walk(
+        Flavor::segment_heal_handover(),
+        &[
+            reach::HANDED_OVER,
+            reach::HEAL_CHOSEN,
+            reach::HEAL_PUBLISHED,
+            reach::HEAL_SUPERSEDED,
+            reach::HEAL_AFTER_HANDOVER,
+            reach::HEAL_LEADER_LEARNED,
+            reach::HEAL_REPLICA_LEARNED,
+        ],
+    );
+}
+
+#[test]
 fn segment_reseat() {
     walk(
         Flavor::segment_reseat(),

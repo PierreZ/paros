@@ -316,6 +316,14 @@ fn tlc_accepts_the_segment_heal_walks() {
     accepts(Spec::Matchmaker, &Flavor::segment_heal());
 }
 
+/// The walks that heal a sealed segment across handovers of the
+/// matchmaker set: as the `handover` walk, against the model of the
+/// generations.
+#[test]
+fn tlc_accepts_the_segment_heal_handover_walks() {
+    accepts(Spec::Handover, &Flavor::segment_heal_handover());
+}
+
 #[test]
 fn tlc_accepts_the_reconfigured_compartment_walks() {
     accepts(Spec::MatchmakerGrid, &Flavor::reconfiguring());

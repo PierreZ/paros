@@ -81,6 +81,7 @@ fn flavors() -> Vec<(String, Flavor)> {
         Flavor::segment_replicas(),
         Flavor::segment_reseat(),
         Flavor::segment_heal(),
+        Flavor::segment_heal_handover(),
         Flavor::healing(),
     ];
     let paged = [

@@ -169,9 +169,9 @@ Test only: `publish = false`, never a dependency of another crate.
     operator orders at a node whose fold sealed the first segment the next heal (the sealed set
     from `ColocatedNode::sealed_segment`, the heals from the chain of a matchmaker of its set),
     the swap of the first and the last site, and half the orders meet a second order at another
-    node for a drawn set, so two healers run one heal; every node and replica reads the heals
-    (`read_heals`) every `HEAL_READ_TICKS` ticks, and the matchmakers answer them
-    (`Wire::Heal`, `Wire::HealReply`).
+    node for a drawn set, so two healers run one heal; in every flavor with matchmakers each
+    node and replica reads the heals (`read_heals`) every `HEAL_READ_TICKS` ticks (every third
+    beat), and the matchmakers answer them (`Wire::Heal`, `Wire::HealReply`).
   - `cluster/handover.rs` → `Action::Handover`: each node's driver holds a
     `MatchmakerReconfigurer`, starts a handover to a target from the matchmaker pool, finishes
     a frozen generation it meets, adopts a chosen set, and republishes it to a matchmaker left
@@ -255,7 +255,9 @@ Test only: `publish = false`, never a dependency of another crate.
   publish to a majority, a second heal, a preempted healer and one that adopts the other's
   vote, a leader and a replica that learn a heal, a segment held at a heal's version, and the
   added site sealed; the liveness judge asks every member of the last heal's set to hold the
-  segment), and the journal controller (`healing`: matchmakers,
+  segment and to know that heal), the same walk across handovers of the matchmaker set
+  (`segment-heal-handover`, two matchmaker spares and `Action::Handover`: it must reach a
+  handover, a heal chosen after one, and a healer that meets a later set), and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
   replace it and retire the spare that leaves; the operator makes no move). 60 seeds each in CI; `lagging-reads`
   takes 120. The `lagging-reads` walk is steered (`Steer::LaggingReader`) and is the control of
@@ -315,7 +317,7 @@ Test only: `publish = false`, never a dependency of another crate.
   retirement with no evidence); the `reconfiguring` flavor against `node/MatchmakerGridTrace`
   (control: an early GC request on a grid, `Mutant::EarlyGc` on `reconfigured-compartments`);
   the batcher walk against `batcher/` (control: a lane sent out of push order); the `handover`
-  flavor against `generations/` (control: a bootstrap that lost a registration,
+  and `segment-heal-handover` flavors against `generations/` (control: a bootstrap that lost a registration,
   `Mutant::ShrinkBootstrap`). The tests
   `tlc_refuses_the_edited_*` apply every edit of `trace::mutate` to the recorded walks of each
   trace spec (the first seed and the seeds that meet a new rule; 40 seeds of the decree and
@@ -349,6 +351,8 @@ Test only: `publish = false`, never a dependency of another crate.
 ## Not traced yet
 
 Every cluster flavor has a trace spec (#1198 (trace checking), #1231 (traced walks reach the
-rules)). Every cluster trace spec extends `node/`, so one model judges the log, the
+rules)). The `segment-heal-handover` walk is traced against `generations/`, as the `handover`
+walk is, and no trace spec follows the steps of the heal decree at the matchmakers
+(`specs/tla/heal-chain/`): `HEAL_TRUE` alone judges them. Every cluster trace spec extends `node/`, so one model judges the log, the
 matchmaking, the GC, the proxy rounds and the handoff of every walk (#1343 (merge proxy and
 handoff into the node model)).

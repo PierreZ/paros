@@ -36,7 +36,7 @@ use crate::membership::MatchmakerSet;
 impl ReplicaNode {
     /// Whether this replica reads the heals of its segment: a matchmaker
     /// deployment, a segment kept, not released, not moved, and either
-    /// sealed or left out of the set of its fold. A member that a
+    /// sealed or left out of a set that its fold names. A member that a
     /// `SetReplicas` removed stopped there for good (D10): it pulls nothing
     /// more, so a heal that names it again gives it nothing to fill
     /// (**Open** in R8: the order of a heal must not name it).
@@ -47,10 +47,13 @@ impl ReplicaNode {
         if self.replica.segment_bound().is_none() {
             return false;
         }
-        let named = self
+        // Left out: the fold names a set, and not this replica. A segment
+        // with no set named has no heal to learn while it is open: the
+        // first heal changes the set of its seal.
+        let left_out = self
             .fold_set()
-            .is_some_and(|set| set.contains(self.config.id));
-        let reads = self.replica.is_sealed() || !named;
+            .is_some_and(|set| !set.contains(self.config.id));
+        let reads = self.replica.is_sealed() || left_out;
         assert!(
             !reads || self.config.has_matchmakers(),
             "only a matchmaker deployment reads the heals"

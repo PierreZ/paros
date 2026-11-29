@@ -7,8 +7,9 @@
 //! the first one back in for the last. The driver reads the heals that the
 //! order carries from the chain of a matchmaker of the node's believed set,
 //! where every record is chosen. The healer keeps only its heal round on
-//! disk: a crash of its node loses the rest. Every node and replica of such
-//! a flavor reads the chosen heals from the chain about once a beat
+//! disk: a crash of its node loses the rest. Every node and replica of a
+//! flavor with matchmakers reads the chosen heals from the chain every third
+//! beat (`HEAL_READ_TICKS`)
 //! ([`ColocatedNode::read_heals`](paros_consensus::ColocatedNode::read_heals),
 //! [`ReplicaNode::read_heals`](paros_consensus::ReplicaNode::read_heals)).
 
@@ -21,8 +22,13 @@ use std::collections::BTreeMap;
 
 use super::{Cluster, Envelope, Mutant, Party, REPLICA_BASE, Wire, reach};
 
-/// The driver ticks a heal may stall before its node gives it up.
+/// The driver ticks a heal may stall before its node gives it up, as a
+/// handover's (`handover.rs`): each tick re-sends every unanswered request,
+/// so a heal gives up only after more than the longest election timeout
+/// of the walk with no reply that moved it. Giving up is always safe: the
+/// votes stay at the matchmakers, and the next order adopts them.
 const ABANDON_TICKS: u64 = 12;
+const _: () = assert!(ABANDON_TICKS > super::TIMEOUT_MIN + super::TIMEOUT_SPREAD);
 
 impl Cluster {
     /// A fresh healer for node `id`, from its heal round on disk.
@@ -160,18 +166,19 @@ impl Cluster {
             .unwrap_or_default()
     }
 
-    /// The heals of the first segment that the chain holds at any
-    /// matchmaker that runs: what the liveness judge asks the replicas of
-    /// the set in force to keep.
-    pub(super) fn chain_heals_anywhere(&self) -> BTreeMap<HealNumber, Heal> {
-        self.matchmakers
+    /// The heals of the first segment that the chain holds at the
+    /// matchmaker set in force (the latest set that a running node
+    /// believes), read as an order reads them: what the liveness judge asks
+    /// the replicas of the healed set to keep and to know.
+    pub(super) fn chain_heals_in_force(&self) -> BTreeMap<HealNumber, Heal> {
+        let set = self
+            .nodes
             .iter()
-            .filter_map(|site| {
-                let record = site.live.as_ref()?.chain()?.get(&SegmentId::FIRST)?;
-                Some(record.heals.clone())
-            })
-            .max_by_key(BTreeMap::len)
-            .unwrap_or_default()
+            .filter_map(|site| site.live.as_ref()?.matchmaker_set().cloned())
+            .max_by_key(|set| set.generation);
+        set.map_or_else(BTreeMap::new, |set| {
+            self.chain_heals(&set, SegmentId::FIRST)
+        })
     }
 
     /// Send the healer's batch of node `id`.
@@ -273,6 +280,19 @@ impl Cluster {
             reach::HEAL_ADOPTED
         );
         sometimes!(matches!(step, HealStep::Done { .. }), reach::HEAL_PUBLISHED);
+        sometimes!(
+            matches!(step, HealStep::Superseded { .. }),
+            reach::HEAL_SUPERSEDED
+        );
+        let generation = self
+            .node(id)
+            .live
+            .as_ref()
+            .and_then(|n| n.matchmaker_set().map(|s| s.generation.0));
+        sometimes!(
+            matches!(step, HealStep::Chosen { .. }) && generation.is_some_and(|g| g > 0),
+            reach::HEAL_AFTER_HANDOVER
+        );
         if let HealStep::Superseded { newer } = &step {
             let node = self.node_mut(id).live.as_mut().expect("a live node");
             let _ = node.learn_matchmakers(newer);

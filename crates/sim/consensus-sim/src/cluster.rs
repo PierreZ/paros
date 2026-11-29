@@ -122,6 +122,11 @@ pub mod reach {
     pub const HEAL_PREEMPTED: &str = "cluster: a healer's ballot was preempted";
     /// A healer's Phase 1 adopted a vote that another healer left (R8).
     pub const HEAL_ADOPTED: &str = "cluster: a healer adopted another healer's vote";
+    /// A healer met a member that serves a later matchmaker set (R8).
+    pub const HEAL_SUPERSEDED: &str = "cluster: a healer met a later matchmaker set";
+    /// A heal was chosen over a matchmaker set that a handover installed
+    /// (R8, the decree across a handover).
+    pub const HEAL_AFTER_HANDOVER: &str = "cluster: a heal was chosen after a handover";
     /// A leader's held tally learned a heal from the chain (R8).
     pub const HEAL_LEADER_LEARNED: &str = "cluster: a leader learned a heal from the chain";
     /// A replica learned a heal of its segment from the chain (R8).
@@ -236,8 +241,11 @@ const CRASH_ODDS: u64 = 150;
 const DRAIN_LIMIT: usize = 64;
 /// The first replica's id; replicas are never acceptors.
 const REPLICA_BASE: u64 = 100;
-/// A node and a replica read the heals of the chain every this many ticks
-/// of a flavor whose walk heals (R8): about one beat.
+/// A node and a replica of a flavor with matchmakers read the heals of the
+/// chain every this many ticks (R8): a leader beats on every tick
+/// (`HEARTBEAT_TICKS`), so every third beat. A read skipped is safe (the
+/// contract of `read_heals`), and it keeps the traffic to the matchmakers
+/// small.
 const HEAL_READ_TICKS: u64 = 3;
 /// The client keeps this many of its last writes, to retry one.
 const RETRY_WINDOW: usize = 8;
@@ -810,10 +818,11 @@ impl Model for Cluster {
         // its members keep the whole segment, and a member that a heal
         // removed is not judged.
         let first = self.party_config(NodeId(0)).segment_replicas;
-        let healed = self
-            .chain_heals_anywhere()
+        let heals = self.chain_heals_in_force();
+        let healed = heals
             .last_key_value()
             .map(|(_, heal)| heal.replicas.clone());
+        let version = heals.last_key_value().map_or(0, |(number, _)| number.0);
         for site in self.replicas.iter().filter(|s| {
             !s.live.as_ref().is_some_and(ReplicaNode::is_trimmed)
                 && match &healed {
@@ -834,6 +843,15 @@ impl Model for Cluster {
                 return Err(format!(
                     "replica {} reached {reached:?}, the frontier is {}",
                     site.id.0, frontier.0
+                ));
+            }
+            // A member of the healed set knows the last heal, so its
+            // report counts at the version in force.
+            let known = site.live.as_ref().map(ReplicaNode::heal_version);
+            if healed.is_some() && known != Some(version) {
+                return Err(format!(
+                    "replica {} knows heal {known:?} of the first segment, the chain holds {version}",
+                    site.id.0
                 ));
             }
         }
@@ -1996,8 +2014,7 @@ impl Cluster {
         let matchmaking = self.flavor.matchmakers > 0;
         let after = self.take_back_after;
         self.ticks += 1;
-        let read_heals =
-            self.flavor.last_site.heals() && self.ticks.is_multiple_of(HEAL_READ_TICKS);
+        let read_heals = matchmaking && self.ticks.is_multiple_of(HEAL_READ_TICKS);
         for id in self.pool.clone() {
             if self.skips_tick(id, cx) {
                 continue;

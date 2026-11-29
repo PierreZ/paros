@@ -385,3 +385,28 @@ fn the_invariants_see_heals_off_their_chain() {
     replica.heals = broken.into_values().collect();
     replica.assert_invariants();
 }
+
+/// A replica of a deployment whose first segment no set names has no heal
+/// to learn while the segment is open: the first heal changes the set of
+/// its seal. It reads only once sealed.
+#[test]
+fn an_open_replica_that_no_set_names_reads_no_heal() {
+    let config = Config {
+        segment_replicas: None,
+        ..healing(10)
+    };
+    let mut disk = MemStorage::new(config);
+    let mut replica = ReplicaNode::new(&disk, Limits::DEFAULT);
+    replica.read_heals();
+    assert_eq!(
+        reads(&mut replica),
+        Vec::new(),
+        "open, and no set leaves it out"
+    );
+    replica.step(commit(0, write(7)));
+    replica.step(commit(1, roll(1)));
+    let _ = drain(&mut replica, &mut disk);
+    assert!(replica.replica().is_sealed());
+    replica.read_heals();
+    assert_eq!(reads(&mut replica).len(), 3, "sealed, it reads the pool");
+}
