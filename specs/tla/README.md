@@ -2972,8 +2972,12 @@ at any time. Any replica that a set named may report, a removed one too, so the 
 reports. `Kept`: once the acceptors dropped the segment, each slot is held by some replica.
 `Sound`, in every check: a replica holds only chosen slots, only a replica that a set named holds
 any, the acceptors hold nothing once they dropped the segment, and a heal comes only on a sealed
-segment. Every guard mutant is caught (`scripts/mutate-tla.py held-reseat`: 13 caught). Every
-check has `F = 1`, three losses and `N = 2`.
+segment. The tally learns the heal some time after it is decided (`Learn`, the read of the chain of
+`heal-learn/`), and until then it counts and stamps over the set before the heal. A removed
+replica is released at the version in force that the chain gives (`Release = "chain"`), never at
+the version that the tally knows: a lagging tally's mark still names the set before the heal
+(the control `heal_lag`). Every guard mutant is caught (`scripts/mutate-tla.py held-reseat`: 14
+caught). Every check has `F = 1`, three losses and `N = 2`.
 
 | Check | CI | Result |
 |---|---|---|
@@ -2982,17 +2986,21 @@ check has `F = 1`, three losses and `N = 2`.
 | `open_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the report of the removed `c` |
 | `open_routed` | ci | violation of `Kept`: the control `Report = "routed"`; the new `d` reports without slot 1 |
 | `heal` | ci | pass of `Kept`: a heal of the sealed segment replaces `a` by `d`; the tally judges the segment again over `b`, `c`, `d` (0.18 million distinct states) |
-| `heal_fold` | ci | violation of `Kept`: the control `Count = "fold"` knows only the set of the fold; its mark stands after the heal and releases `a` |
+| `heal_fold` | ci | violation of `Kept`: the control `Count = "fold"` knows only the set of the fold, with `Release = "tally"`; its mark stands after the heal and releases `a` |
+| `heal_lag` | ci | violation of `Kept`: the control `Release = "tally"`; the tally learns the heal late, and `a` is released on the held mark of the old set while `d` is not whole |
 | `heal_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the new report of the removed `a` |
 | `reach_heal` | ci | violation of `NoHeldAfterHeal`: the constants of `heal`; the tally marks the segment held again after the heal |
 | `back` | ci | pass of `Kept`: the set goes back; `SetReplicas` replaces `c` by `d`, then a heal replaces `a` by `c` (0.31 million distinct states) |
 | `back_nostamp` | ci | violation of `Kept`: the control `Stamp = "none"`; `c` reports at version 0, is released and drops its copy, the heal adds it back, its old report counts, and `a` is released |
 
 What is not in the model: the routing of a `SetReplicas` and what a new replica serves before it
-is whole (`segment-reseat/`), a second heal, who proposes the heal, and how the tally learns
-a heal from the chain (the liveness Open of R8). The tally of the code (`collector/held.rs`)
-deletes the reports of a segment at `Held` and refuses later reports of it, so it must change
-before a set can change.
+is whole (`segment-reseat/`), a second heal (the code learns any number, in order), who proposes
+the heal, how the tally reads the chain (`heal-learn/`), and a report in flight: the model counts
+a report when it is sent. In the code the tally stamps a report when it arrives, so a report that
+a replica sent before a heal that removed it and a later heal that adds it back can count at the
+later version. No replica drops its copy today (a `ReplicaNode` keeps its records), so no such
+report is wrong yet; a replica must stamp its own report before a released replica drops its
+copy (the Open of R8).
 
 ### `segment-reseat/`: a `SetReplicas` of the open segment, for step 5d of the segments in the core
 

@@ -1,6 +1,6 @@
 //! **The heals of a sealed segment** at a matchmaker (R8 of §4.7,
 //! [`crate::journal::heal`]): the acceptor half of the decree of each heal,
-//! and the publish of the chosen heals into the chain.
+//! the publish of the chosen heals into the chain, and the read of them.
 //!
 //! Heal `k` of a segment is one single decree over the matchmaker set in
 //! force. A matchmaker keeps one [`DecreeRecord`](super::DecreeRecord) for
@@ -12,7 +12,10 @@
 //! publish merges the heals that a node saw chosen into the record of the
 //! segment in the chain; every writer of a heal writes its one chosen value,
 //! so the merge agrees (`ChainTrue`). The handover carries the decree records
-//! and the chain (`close_stop` and the activation).
+//! and the chain (`close_stop` and the activation). A read
+//! ([`HealRequest::Read`]) returns a page of the chosen heals of the chain
+//! and writes nothing; it is fenced by generation as every other arm, so a
+//! reader learns a later set from the refusal, as a publisher does.
 
 use std::collections::BTreeMap;
 
@@ -67,12 +70,7 @@ impl Matchmaker {
         let generation = request.generation();
         let segment = request.segment();
         let writes = self.pending_writes.len();
-        let reply = if let HealRequest::Read { .. } = request {
-            // A read is answered whatever generation this member serves:
-            // every record of the chain is chosen, so a member that lags
-            // answers a part of the truth, and a frozen one too.
-            self.read_heals(generation, segment)
-        } else if self.generation_refusal(generation).is_some() {
+        let reply = if self.generation_refusal(generation).is_some() {
             HealReply::Refused {
                 matchmaker: self.config.id,
                 generation,
@@ -97,7 +95,7 @@ impl Matchmaker {
                 HealRequest::Publish {
                     start, end, heals, ..
                 } => self.publish_heals(generation, segment, start, end, heals),
-                HealRequest::Read { .. } => unreachable!("a read is answered above"),
+                HealRequest::Read { .. } => self.read_heals(generation, segment),
             }
         };
         assert!(

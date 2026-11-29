@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod held;
 
-pub use held::{HeldTally, SealedSegment};
+pub use held::{HeldTally, SealedSegment, SetVersion};
 
 use crate::matchmaker::GcAck;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};

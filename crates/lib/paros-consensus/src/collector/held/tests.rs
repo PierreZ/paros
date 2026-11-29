@@ -2,7 +2,7 @@ use super::{HeldTally, SealedSegment};
 use std::collections::BTreeMap;
 
 use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId, Seq};
-use crate::membership::{AcceptorConfig, QuorumSystem};
+use crate::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 use crate::types::{NodeId, Slot};
 
 const SEG: SegmentId = SegmentId(0);
@@ -262,31 +262,41 @@ fn a_released_segment_is_held_in_force_again_after_a_heal_with_no_report() {
 }
 
 /// The tally reads the heals only with a segment that a heal can change,
-/// and pages its reads: the next read asks from the page the last answer
-/// named, and from the first segment once a page was the last. An answer
-/// to another read moves nothing.
+/// and pages its reads of each matchmaker on its own: members lag each
+/// other, so the next page of one says nothing of another's. An answer to an
+/// earlier read, or a next page that is not past the asked segment, moves
+/// nothing.
 #[test]
-fn the_reads_of_the_heals_page_over_the_chain() {
+fn the_reads_of_the_heals_page_over_the_chain_of_each_matchmaker() {
+    let (m0, m1) = (MatchmakerId(0), MatchmakerId(1));
     let mut tally = HeldTally::default();
     assert!(!tally.reads_heals(), "nothing noted");
     tally.note(SEG, sealed(None));
     assert!(!tally.reads_heals(), "no replicas: no heal");
     tally.note(SegmentId(1), sealed(Some(&[7, 8, 9])));
     assert!(tally.reads_heals());
-    assert_eq!(tally.read_from(), SegmentId::FIRST);
-    tally.note_read(SegmentId(4), Some(SegmentId(9)));
-    assert_eq!(tally.read_from(), SegmentId::FIRST, "another read");
-    tally.note_read(SegmentId::FIRST, Some(SegmentId(3)));
-    assert_eq!(tally.read_from(), SegmentId(3));
-    tally.note_read(SegmentId::FIRST, None);
-    assert_eq!(tally.read_from(), SegmentId(3), "a stale answer");
-    tally.note_read(SegmentId(3), None);
-    assert_eq!(tally.read_from(), SegmentId::FIRST, "the last page");
-}
-
-#[test]
-#[should_panic(expected = "a next page starts past the asked segment")]
-fn a_next_page_before_the_asked_segment_is_a_bug() {
-    let mut tally = HeldTally::default();
-    tally.note_read(SegmentId::FIRST, Some(SegmentId::FIRST));
+    assert_eq!(tally.read_from(m0), SegmentId::FIRST);
+    assert!(
+        !tally.note_read(m0, SegmentId(4), Some(SegmentId(9))),
+        "another read"
+    );
+    assert_eq!(tally.read_from(m0), SegmentId::FIRST);
+    // A lagging member pages further than an up-to-date one: each keeps its
+    // own cursor.
+    assert!(tally.note_read(m0, SegmentId::FIRST, Some(SegmentId(5))));
+    assert!(tally.note_read(m1, SegmentId::FIRST, Some(SegmentId(3))));
+    assert_eq!(tally.read_from(m0), SegmentId(5));
+    assert_eq!(tally.read_from(m1), SegmentId(3));
+    assert!(
+        !tally.note_read(m0, SegmentId::FIRST, None),
+        "a stale answer"
+    );
+    assert!(
+        !tally.note_read(m1, SegmentId(3), Some(SegmentId(3))),
+        "a next page that is not past the asked segment"
+    );
+    assert_eq!(tally.read_from(m1), SegmentId(3));
+    assert!(tally.note_read(m1, SegmentId(3), None));
+    assert_eq!(tally.read_from(m1), SegmentId::FIRST, "the last page");
+    assert_eq!(tally.read_from(m0), SegmentId(5));
 }

@@ -382,7 +382,7 @@ fn held_first(first: &ReplicaSet) -> ([ColocatedNode; 3], Vec<Matchmaker>, Slot)
     let end = Slot(slot.0 + 1);
     nodes[0].step(held(8, 0, end));
     nodes[0].step(held(9, 0, end));
-    assert!(nodes[0].held_in_force(SegmentId::FIRST));
+    assert_eq!(nodes[0].held_at(SegmentId::FIRST), Some(0));
     // The `Hold` of the held segment is chosen.
     for _ in 0..3 {
         for i in 0..nodes.len() {
@@ -451,7 +451,7 @@ fn the_leader_learns_a_heal_from_the_chain_and_judges_the_segment_again() {
         last: Some(HealNumber::FIRST),
     };
     assert_eq!(nodes[0].on_heal_reply(&published), []);
-    assert!(nodes[0].held_in_force(SegmentId::FIRST));
+    assert_eq!(nodes[0].held_at(SegmentId::FIRST), Some(0));
     let moved: Vec<SegmentId> = replies
         .iter()
         .flat_map(|reply| nodes[0].on_heal_reply(reply))
@@ -462,16 +462,20 @@ fn the_leader_learns_a_heal_from_the_chain_and_judges_the_segment_again() {
         [SegmentId::FIRST],
         "the segment stays held through the heal"
     );
-    assert!(!nodes[0].held_in_force(SegmentId::FIRST));
+    assert_eq!(
+        nodes[0].held_at(SegmentId::FIRST),
+        Some(0),
+        "the healed set is not judged yet"
+    );
     nodes[0].step(held(9, 0, end));
     nodes[0].step(held(8, 0, end));
     assert!(
-        !nodes[0].held_in_force(SegmentId::FIRST),
+        nodes[0].held_at(SegmentId::FIRST) == Some(0),
         "the removed member counts no more"
     );
     nodes[0].step(held(7, 0, end));
-    assert!(nodes[0].held_in_force(SegmentId::FIRST));
-    assert!(!nodes[1].held_in_force(SegmentId::FIRST));
+    assert_eq!(nodes[0].held_at(SegmentId::FIRST), Some(1));
+    assert_eq!(nodes[1].held_at(SegmentId::FIRST), None);
     assert_eq!(
         nodes[0]
             .chosen_commands()
@@ -509,5 +513,46 @@ fn a_plain_node_reads_no_heal() {
         next: None,
     };
     assert_eq!(nodes[0].on_heal_reply(&reply), []);
-    assert!(!nodes[0].held_in_force(SegmentId::FIRST));
+    assert_eq!(nodes[0].held_at(SegmentId::FIRST), None);
+}
+
+/// A read refused by a member that serves a later set teaches that set,
+/// and the next read asks it whole; a refusal from outside the believed
+/// set changes nothing.
+#[test]
+fn a_refused_read_of_the_heals_teaches_the_later_set() {
+    use crate::matchmaker::HealReply;
+    use crate::membership::{MatchmakerGeneration, MatchmakerSet};
+    let first = ReplicaSet::new([NodeId(8), NodeId(9)]);
+    let (mut nodes, _mms, _) = held_first(&first);
+    let successor = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let refusal = |matchmaker| HealReply::Refused {
+        matchmaker: MatchmakerId(matchmaker),
+        generation: MatchmakerGeneration(0),
+        segment: SegmentId::FIRST,
+        newer: Some(successor.clone()),
+    };
+    assert_eq!(nodes[0].on_heal_reply(&refusal(9)), []);
+    assert_eq!(
+        nodes[0].deployment_matchmakers().generation,
+        MatchmakerGeneration(0)
+    );
+    assert_eq!(nodes[0].on_heal_reply(&refusal(2)), []);
+    assert_eq!(
+        nodes[0].deployment_matchmakers().generation,
+        MatchmakerGeneration(1)
+    );
+    let (_, _) = drain_with(&mut nodes[0], |ready| ready.heal_reads().to_vec());
+    nodes[0].read_heals();
+    let (_, reads) = drain_with(&mut nodes[0], |ready| ready.heal_reads().to_vec());
+    assert_eq!(reads.len(), 3, "the new set is asked whole");
+    assert!(
+        reads
+            .iter()
+            .all(|(_, r)| r.generation() == MatchmakerGeneration(1)),
+        "a read names the taught generation"
+    );
 }

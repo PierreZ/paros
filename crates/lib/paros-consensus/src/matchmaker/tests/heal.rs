@@ -352,11 +352,10 @@ fn a_read_answers_the_chosen_heals_a_page_at_a_time() {
     assert_eq!(next, None, "the last page");
 }
 
-/// A read is answered whatever generation the member serves: every record
-/// of the chain is chosen, so a frozen member, or one asked at another
-/// generation, answers a part of the truth.
+/// A read is fenced by generation, as every heal request: a member asked
+/// at another generation, or frozen, refuses and writes nothing.
 #[test]
-fn a_read_is_answered_off_its_generation_and_by_a_frozen_member() {
+fn a_read_off_its_generation_or_at_a_frozen_member_is_refused() {
     let mut mm = fresh(0);
     let _ = step(&mut mm, publish(G0, &[heal(&[1], &[2])]));
     let later = MatchmakerGeneration(3);
@@ -364,8 +363,12 @@ fn a_read_is_answered_off_its_generation_and_by_a_frozen_member() {
     assert_eq!(writes, []);
     assert!(matches!(
         &reply,
-        HealReply::Heals { generation, heals, .. }
-            if *generation == later && heals[&SEGMENT].len() == 1
+        HealReply::Refused { generation, .. } if *generation == later
+    ));
+    let (_, reply) = step(&mut mm, read(G0, 0));
+    assert!(matches!(
+        &reply,
+        HealReply::Heals { heals, .. } if heals[&SEGMENT].len() == 1
     ));
     mm.step_reconfigure(ReconfigureRequest::Stop {
         from: NodeId(5),
@@ -374,8 +377,8 @@ fn a_read_is_answered_off_its_generation_and_by_a_frozen_member() {
     let _ = drain_reconfigure(&mut mm);
     let (writes, reply) = step(&mut mm, read(G0, 0));
     assert_eq!(writes, []);
-    assert!(matches!(
-        &reply,
-        HealReply::Heals { heals, .. } if heals[&SEGMENT].len() == 1
-    ));
+    assert!(
+        matches!(reply, HealReply::Refused { .. }),
+        "a frozen member"
+    );
 }

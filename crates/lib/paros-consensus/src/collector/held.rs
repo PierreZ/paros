@@ -45,7 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId, Seq};
-use crate::membership::AcceptorConfig;
+use crate::membership::{AcceptorConfig, MatchmakerId};
 use crate::types::{NodeId, Slot};
 
 /// What the leader's fold says of a sealed segment: its end and its
@@ -71,7 +71,7 @@ pub type SetVersion = u32;
 
 /// The count of the replicas that hold each sealed segment, and the
 /// segments it marked `Held` (the module doc).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct HeldTally {
     /// What the fold said of each sealed segment, as the wiring noted it.
     sealed: BTreeMap<SegmentId, SealedSegment>,
@@ -83,20 +83,11 @@ pub struct HeldTally {
     reports: BTreeMap<SegmentId, BTreeSet<NodeId>>,
     /// The segments marked `Held`, each with the version it was judged at.
     held: BTreeMap<SegmentId, SetVersion>,
-    /// The first segment that the next read of the chain asks for.
-    read_from: SegmentId,
-}
-
-impl Default for HeldTally {
-    fn default() -> Self {
-        Self {
-            sealed: BTreeMap::new(),
-            heals: BTreeMap::new(),
-            reports: BTreeMap::new(),
-            held: BTreeMap::new(),
-            read_from: SegmentId::FIRST,
-        }
-    }
+    /// The first segment that the next read of the chain asks each
+    /// matchmaker for. One cursor for each member: members lag each other,
+    /// so their pages cover different ranges, and the next page of one says
+    /// nothing of another's.
+    read_from: BTreeMap<MatchmakerId, SegmentId>,
 }
 
 impl HeldTally {
@@ -231,19 +222,35 @@ impl HeldTally {
         after > before
     }
 
-    /// The first segment that the next read of the chain asks for.
+    /// The first segment that the next read of the chain asks `matchmaker`
+    /// for: the first segment until an answer of it named a next page.
+    ///
+    /// # Panics
+    ///
+    /// If a cursor stands at the first segment: a programmer error (a
+    /// cursor at the first segment is no cursor).
     #[must_use]
-    pub fn read_from(&self) -> SegmentId {
-        self.read_from
+    pub fn read_from(&self, matchmaker: MatchmakerId) -> SegmentId {
+        assert!(
+            self.read_from.values().all(|from| *from > SegmentId::FIRST),
+            "a kept cursor stands past the first segment"
+        );
+        let from = self
+            .read_from
+            .get(&matchmaker)
+            .copied()
+            .unwrap_or(SegmentId::FIRST);
+        assert!(from >= SegmentId::FIRST, "a read asks from a segment");
+        from
     }
 
     /// Whether the tally has a segment whose set a heal can change: a noted
     /// segment with replicas. Only then does a leader read the chain.
-    #[must_use]
     ///
     /// # Panics
     ///
     /// If a healed segment is not noted: a programmer error.
+    #[must_use]
     pub fn reads_heals(&self) -> bool {
         assert!(
             self.heals.keys().all(|k| self.sealed.contains_key(k)),
@@ -257,28 +264,35 @@ impl HeldTally {
         reads
     }
 
-    /// Note that a read of the chain from `asked` answered up to `next`:
-    /// the next read asks from `next`, or from the first segment again once
-    /// a page was the last. An answer to another read changes nothing.
+    /// Note that `matchmaker` answered a read of the chain from `asked` up
+    /// to `next`: the next read of it asks from `next`, or from the first
+    /// segment again once a page was the last. An answer to an earlier read
+    /// of it, or a next page that is not past the asked segment, changes
+    /// nothing (wire input, never asserted). Returns whether the cursor
+    /// moved.
     ///
     /// # Panics
     ///
-    /// If `next` is not past `asked`: a matchmaker pages forward, so this is
-    /// a programmer error of the wiring that hands the answer in.
-    pub fn note_read(&mut self, asked: SegmentId, next: Option<SegmentId>) {
-        if asked != self.read_from {
-            return;
+    /// If the cursor does not land where the answer says: a programmer
+    /// error.
+    pub fn note_read(
+        &mut self,
+        matchmaker: MatchmakerId,
+        asked: SegmentId,
+        next: Option<SegmentId>,
+    ) -> bool {
+        if asked != self.read_from(matchmaker) || next.is_some_and(|n| n <= asked) {
+            return false;
         }
-        let from = next.unwrap_or(SegmentId::FIRST);
+        match next {
+            Some(n) => self.read_from.insert(matchmaker, n),
+            None => self.read_from.remove(&matchmaker),
+        };
         assert!(
-            next.is_none_or(|n| n > asked),
-            "a next page starts past the asked segment"
-        );
-        self.read_from = from;
-        assert!(
-            self.read_from == SegmentId::FIRST || Some(self.read_from) == next,
+            self.read_from(matchmaker) == next.unwrap_or(SegmentId::FIRST),
             "a read asks from the next page or from the first segment"
         );
+        true
     }
 
     /// Fold the report of `from` that it holds `segment` up to `end`, at the
@@ -421,10 +435,26 @@ impl HeldTally {
         held
     }
 
+    /// The version of the set at which `segment` was last marked `Held`,
+    /// `None` while it is not held.
+    ///
+    /// # Panics
+    ///
+    /// If a segment is held at a version past the one in force: a
+    /// programmer error.
+    #[must_use]
+    pub fn held_at(&self, segment: SegmentId) -> Option<SetVersion> {
+        let at = self.held.get(&segment).copied();
+        assert!(
+            at.is_none_or(|v| v <= self.version(segment)),
+            "a segment is held at a version it knew"
+        );
+        at
+    }
+
     /// Whether `segment` is marked `Held` at the version in force: over the
-    /// set of its last learned heal, or of the fold before any. A replica
-    /// that a heal removed is released only then (`Released` of
-    /// `specs/tla/held-reseat/`).
+    /// set of its last learned heal, or of the fold before any. Reports are
+    /// counted only until then.
     ///
     /// # Panics
     ///

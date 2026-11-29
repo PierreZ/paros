@@ -82,7 +82,10 @@ pub struct HealOrder {
     /// The set that the `Roll` sealed: the base of the first heal. It is one
     /// fact of the chosen log, the same at every node: the set that the
     /// fold gives at the `Roll` (`JournalState::replicas` when the walk
-    /// applies it), which no later command changes.
+    /// applies it, else `Config::segment_replicas`, as
+    /// [`SealedSegment::replicas`](crate::collector::SealedSegment::replicas)
+    /// gives it to the held tally), which no later command changes. A heal
+    /// on another base is never learned by a tally.
     pub sealed: ReplicaSet,
     /// The heals that the chain holds for the segment, from the first with no
     /// gap: chosen values, never votes.

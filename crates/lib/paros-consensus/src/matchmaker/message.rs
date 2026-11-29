@@ -621,9 +621,9 @@ pub enum HealRequest {
     },
     /// Read the chosen heals that the chain holds, for the segments from
     /// `segment` on: what a leader's held tally learns on each beat (the
-    /// rule `beat` of `specs/tla/heal-learn/`). Every member answers,
-    /// whatever generation it serves: every record of the chain is chosen,
-    /// so a member that lags answers a part of the truth.
+    /// rule `beat` of `specs/tla/heal-learn/`). Fenced by generation, as
+    /// every arm: a member that does not serve it refuses, and names the
+    /// later set it knows.
     Read {
         /// The reading node.
         from: NodeId,

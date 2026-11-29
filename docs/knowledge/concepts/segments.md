@@ -190,7 +190,7 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   generation fence, P2c, and the publish of the chosen value to a majority). The leader reads
   the heals from the chain on each beat (`ColocatedNode::read_heals`, `HealRequest::Read`,
   `ColocatedNode::on_heal_reply`; `specs/tla/heal-learn/`), and its tally is versioned
-  (`HeldTally::learn_heals`, `HeldTally::held_in_force`): a heal drops the reports of the
+  (`HeldTally::learn_heals`, `ColocatedNode::held_at`): a heal drops the reports of the
   version before it and makes the tally judge the segment again over the healed set. The rest
   of the node half (the order from the driver, the read of the new replica, its pull and its
   join) is not built.
