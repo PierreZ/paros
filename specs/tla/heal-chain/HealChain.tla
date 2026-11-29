@@ -20,6 +20,14 @@
 (*     number: every writer writes the chosen value, so a merge agrees.    *)
 (*   - A node opens heal k + 1 only on the base that the chain gives for   *)
 (*     heal k (a record is chosen, never only a vote).                     *)
+(*   - A heal ballot opens in one generation only: a proposer of the new   *)
+(*     set opens strictly above the promise that the close carried. A      *)
+(*     proposal of the old set needs a Phase-1 quorum of it, which meets    *)
+(*     the stop quorum, so its ballot is at or below the carried promise:  *)
+(*     the ballots of the two sets are disjoint, and one value is voted at *)
+(*     each ballot. Inside one set a proposer proposes one value at a      *)
+(*     ballot (its round is durable, as the round of the handover's own    *)
+(*     decree, #1229).                                                     *)
 (*   - The handover carries the decree acceptors. A frozen member reports  *)
 (*     its promise and its vote of each heal; the close takes the maximum  *)
 (*     promise and the highest-ballot vote of the stop quorum; a member of *)
@@ -43,6 +51,9 @@
 (*           holds.                                                        *)
 (*   Handover  whether M1 replaces M0 (a check of the heals alone has     *)
 (*           none, to keep its states few).                                *)
+(*   Fence   "carried": the fence above. "none": the new set may open any *)
+(*           ballot, and a ballot of the old set opens again with another  *)
+(*           value.                                                        *)
 (*   NH      the number of heals; NB the ballots; Picks the new sets that   *)
 (*           a heal can name (with its base, a value is <<base, pick>>).   *)
 (*                                                                         *)
@@ -55,12 +66,13 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS M0, M1, Handover, NH, NB, Picks, Carry, Frozen, Source, Base
+CONSTANTS M0, M1, Handover, NH, NB, Picks, Carry, Frozen, Source, Base, Fence
 
 ASSUME Carry \in {"votes", "chain", "one"}
 ASSUME Frozen \in BOOLEAN /\ Handover \in BOOLEAN
 ASSUME Source \in {"chosen", "proposed"}
 ASSUME Base \in {"chain", "vote"}
+ASSUME Fence \in {"carried", "none"}
 ASSUME NH \in Nat /\ NB \in Nat
 
 Pool    == M0 \cup M1
@@ -74,8 +86,9 @@ Set(g) == IF g = 0 THEN M0 ELSE M1
 Majorities(S) == {Q \in SUBSET S : 2 * Cardinality(Q) > Cardinality(S)}
 Max(S) == IF S = {} THEN 0 ELSE CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
-\* The higher of two votes (the ballot decides; at one ballot the values
-\* agree, since a ballot proposes one value).
+\* The higher of two votes. At one ballot the values agree: a proposer
+\* proposes one value at a ballot in one generation, and the fence makes
+\* the ballots of the two generations disjoint (`OneValue` checks it).
 Higher(v, w) == IF v.bal >= w.bal THEN v ELSE w
 RECURSIVE HighestOf(_)
 HighestOf(S) ==
@@ -91,7 +104,7 @@ VARIABLES gen,       \* matchmaker -> its generation (0 or 1)
           promise,   \* matchmaker -> heal -> the promised ballot
           vote,      \* matchmaker -> heal -> [bal, val]: its last vote
           chain,     \* matchmaker -> heal -> the published value, or None
-          proposals, \* heal -> ballot -> the proposed value, or None
+          proposals, \* generation -> heal -> ballot -> the proposed value, or None
           votes,     \* ghost: the set of <<m, k, b, value, generation>> votes cast
           reports,   \* set of <<m, promise, vote, chain>> of frozen members
           carried    \* None, or the successor state [promise, vote, chain]
@@ -106,7 +119,7 @@ Init ==
   /\ promise = [m \in Pool |-> [k \in Heals |-> 0]]
   /\ vote = [m \in Pool |-> [k \in Heals |-> NoVote]]
   /\ chain = [m \in Pool |-> NoChain]
-  /\ proposals = [k \in Heals |-> [b \in Ballots |-> None]]
+  /\ proposals = [g \in {0, 1} |-> [k \in Heals |-> [b \in Ballots |-> None]]]
   /\ votes = {}
   /\ reports = {}
   /\ carried = None
@@ -141,26 +154,26 @@ Bases(k) ==
 \* generation g that promised b: it proposes the highest vote that the
 \* quorum reports (P2c), else a value of its own on a base it read.
 Propose(k, b, g) ==
-  /\ proposals[k][b] = None
+  /\ proposals[g][k][b] = None
+  /\ (Fence = "carried" /\ g = 1) => (carried # None /\ b > carried.promise[k])
   /\ \E Q \in Majorities(Set(g)) :
        /\ \A m \in Q : Serves(m, g) /\ promise[m][k] = b
        /\ LET hv == HighestOf({vote[m][k] : m \in Q}) IN
             IF hv.bal > 0
-            THEN proposals' = [proposals EXCEPT ![k][b] = hv.val]
+            THEN proposals' = [proposals EXCEPT ![g][k][b] = hv.val]
             ELSE \E base \in Bases(k), p \in Picks :
-                   proposals' = [proposals EXCEPT ![k][b] = <<base, p>>]
+                   proposals' = [proposals EXCEPT ![g][k][b] = <<base, p>>]
   /\ UNCHANGED <<gen, phase, promise, vote, chain, votes, reports, carried>>
 
 \* Phase 2: m votes the proposal of ballot b for heal k. A frozen member
 \* votes only under the control Frozen.
 Accept(m, k, b) ==
-  /\ proposals[k][b] # None
-  /\ \/ Serves(m, gen[m])
-     \/ Frozen /\ phase[m] = "frozen"
+  /\ proposals[gen[m]][k][b] # None
+  /\ (Serves(m, gen[m]) \/ (Frozen /\ phase[m] = "frozen")) = TRUE
   /\ promise[m][k] <= b
   /\ promise' = [promise EXCEPT ![m][k] = b]
-  /\ vote' = [vote EXCEPT ![m][k] = [bal |-> b, val |-> proposals[k][b]]]
-  /\ votes' = votes \cup {<<m, k, b, proposals[k][b], gen[m]>>}
+  /\ vote' = [vote EXCEPT ![m][k] = [bal |-> b, val |-> proposals[gen[m]][k][b]]]
+  /\ votes' = votes \cup {<<m, k, b, proposals[gen[m]][k][b], gen[m]>>}
   /\ UNCHANGED <<gen, phase, chain, proposals, reports, carried>>
 
 \* A node publishes heal k into the chain of m: the value that a quorum
@@ -169,8 +182,8 @@ Accept(m, k, b) ==
 \* writes the same value, since every write of heal k writes the one chosen
 \* value.
 Publish(m, k, v) ==
-  /\ IF Source = "chosen" THEN Chosen(k, v)
-     ELSE \E b \in Ballots : proposals[k][b] = v
+  /\ (IF Source = "chosen" THEN Chosen(k, v)
+      ELSE \E g \in {0, 1}, b \in Ballots : proposals[g][k][b] = v) = TRUE
   /\ chain' = [chain EXCEPT ![m][k] = IF Serves(m, gen[m]) THEN v ELSE @]
   /\ UNCHANGED <<gen, phase, promise, vote, proposals, votes, reports, carried>>
 
@@ -255,10 +268,18 @@ TypeOK ==
   /\ \A m \in Pool : phase[m] = "frozen" => m \in M0 /\ gen[m] = 0
   /\ \A m \in Pool : phase[m] = "active" => m \in Set(gen[m])
 
-Safe == TypeOK /\ ChosenOnce /\ ChainTrue /\ Based
+\* One value is voted at each ballot of each heal, in the two sets together.
+OneValue ==
+  \A x, y \in votes : x[2] = y[2] /\ x[3] = y[3] => x[4] = y[4]
 
-\* The successor state is closed once.
+Safe == TypeOK /\ ChosenOnce /\ ChainTrue /\ Based /\ OneValue
+
+\* The close runs once (`close_stop` leaves the stopping phase of the
+\* reconfigurer): the successor state never changes once it is closed. A
+\* close that ran again over more reports could carry another state; the
+\* model does not explore it.
 CarriedOnce == [][carried # None => carried' = carried]_vars
+
 
 \* Reach checks (each must be violated: the case is reached).
 \* A heal that the old set chose is published by a member of the new set.
@@ -273,6 +294,11 @@ NoCarriedVote ==
       /\ \E a \in M0 : <<a, k, b, v, 0>> \in votes
       /\ \E b2 \in Ballots, Q \in Majorities(M1) :
            b2 > b /\ \A a \in Q : <<a, k, b2, v, 1>> \in votes
+\* The old set chooses heal 1, and the new set chooses heal 2 on it.
+NoHealOnCarried ==
+  ~ \E v \in Values(2) :
+      /\ \E b \in Ballots, Q \in Majorities(M0) : \A a \in Q : <<a, 1, b, v[1], 0>> \in votes
+      /\ \E b \in Ballots, Q \in Majorities(M1) : \A a \in Q : <<a, 2, b, v, 1>> \in votes
 \* Two heals are chosen, the second on the first.
 NoTwoHeals ==
   ~ \E v \in Values(NH) : Chosen(NH, v)

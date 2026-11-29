@@ -10,8 +10,11 @@ heal_chain     violation  ci
 heal_one       violation  ci
 heal_frozen    violation  ci
 heal_proposed  violation  ci
+heal_fence     violation  ci
+heal_two       pass       ci
 heals          pass       ci
 heals_vote     violation  ci
 reach_carried  violation  ci
 reach_vote     violation  ci
 reach_two      violation  ci
+reach_carried_two violation ci

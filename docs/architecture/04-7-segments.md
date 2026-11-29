@@ -362,12 +362,22 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     on the set that the chain gives for heal k, never on a vote. A matchmaker handover carries
     the decree acceptors: each frozen member reports its promise and its vote of each heal, the
     close takes the maximum promise and the highest-ballot vote of the stop quorum, and a member
-    of the new set activates with them merged into what it holds. `specs/tla/heal-chain/`
-    checks it: one value chosen for each heal across a handover, every record of the chain
-    chosen, and each heal on the set of the heal before it (controls: a close that carries only
-    the chain, `heal_chain`; the votes of one report, `heal_one`; a frozen member that votes,
-    `heal_frozen`; a publish of a proposal, `heal_proposed`; a heal opened on a vote,
-    `heals_vote`). Not built.
+    of the new set activates with them merged into what it holds. A heal ballot opens in one
+    set only: a proposer of the new set opens strictly above the promise that the close
+    carried, and a proposer never opens a round of a heal again (its round is durable, as the
+    round of the handover's decree, #1229). The old set's ballots are at or below the carried
+    promise (each needed a Phase-1 quorum, which meets the stop quorum), so the ballots of the
+    two sets are disjoint: one value is voted at each ballot, and a vote that a member of both
+    sets kept outside the stop quorum is an old vote below every new ballot.
+    `specs/tla/heal-chain/` checks it: one value chosen for each heal, every record of the chain
+    chosen, each heal on the set of the heal before it, and one value voted at each ballot,
+    across a handover for one heal (`heal`) and for two (`heal_two`), and over two heals with no
+    handover (`heals`). The controls: a close that carries only the chain, `heal_chain`; the
+    votes of one report, `heal_one`; a frozen member that votes, `heal_frozen`; a publish of a
+    proposal, `heal_proposed`; a new ballot not above the carried promise, `heal_fence`; a heal
+    opened on a vote, `heals_vote`. A node counts a heal chosen on the votes of one ballot from
+    a Phase-2 quorum of one generation; the model has no control for a tally that mixes the
+    sets, since no ballot is voted in both. Not built.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on

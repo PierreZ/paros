@@ -3079,24 +3079,39 @@ rules that the recommendation of R8 proposes:
   and a member of the new set activates with them merged into what it holds. A value that the
   old set chose has a vote in each stop quorum, and every vote above it has the same value, so
   the highest vote is the chosen value.
+- A heal ballot opens in one set only: a proposer of the new set opens strictly above the
+  promise that the close carried. A proposal of the old set needs a Phase-1 quorum of the old
+  set, which meets the stop quorum, so its ballot is at or below the carried promise. The
+  ballots of the two sets are disjoint, so one value is voted at each ballot (`OneValue`), and a
+  member of both sets that keeps a vote the stop quorum did not report holds a vote of an old
+  ballot, below every ballot of the new set: Phase 1 of the new set treats it as any old vote.
+  Inside one set a proposer proposes one value at a ballot, because its round is durable, as the
+  round of the handover's own decree (#1229 (a stale `Stopped` reply reuses a decree ballot)).
 
 `Safe` holds that one value is chosen for each heal across the two sets (`ChosenOnce`), that
-every record of the chain is chosen (`ChainTrue`), and that each chosen heal changes the set that
-the heal before it chose (`Based`). The handover checks have one heal, and the checks of two
-heals have no handover, to keep the states few.
+every record of the chain is chosen (`ChainTrue`), that each chosen heal changes the set that
+the heal before it chose (`Based`), and that one value is voted at each ballot (`OneValue`). A
+node publishes a heal only when a Phase-2 quorum of one generation voted it at one ballot; since
+the ballots of the two sets are disjoint, a tally that counts the votes of one ballot cannot mix
+the two sets, and the model has no control for such a tally. `ChainTrue` follows from that
+publish rule; its control is `heal_proposed`. The members and the sets that a heal names are
+model values, and each check permutes the ones that play the same part. `CarriedOnce` pins the code's one close (`close_stop` leaves the stopping phase): a close that ran again over more reports is not explored.
 
 | Check | CI | Result |
 |---|---|---|
-| `heal` | ci | pass of `Safe` and `CarriedOnce`: one heal across a handover from `{X, Y, Z}` to `{Y, Z, W}`, two ballots, two sets to choose from |
+| `heal` | ci | pass of `Safe` and `CarriedOnce`: one heal across a handover from `{x, y, z}` to `{y, z, w}`, three ballots, two sets to choose from |
 | `heal_chain` | ci | violation of `Safe`: the control `Carry = "chain"`; the close carries only the chain, so a heal that the old set chose and nobody published is lost, and the new set chooses another |
 | `heal_one` | ci | violation of `Safe`: the control `Carry = "one"`; the close carries the votes of one report, which can miss the vote of the chosen heal |
 | `heal_frozen` | ci | violation of `Safe`: the control `Frozen = TRUE`; a frozen member votes after its report left, and the old set chooses a heal that the close did not see |
 | `heal_proposed` | ci | violation of `Safe`: the control `Source = "proposed"`; a node publishes the value that it proposed |
-| `heals` | ci | pass of `Safe` and `CarriedOnce`: two heals of one segment over one set of three (the members are symmetric) |
+| `heal_fence` | ci | violation of `Safe`: the control `Fence = "none"`; the new set opens a ballot that the old set used, with another value, and a member outside the stop quorum keeps its old vote at that ballot |
+| `heal_two` | ci | pass of `Safe` and `CarriedOnce`: two heals across a handover from `{x, y, z}` to `{y, z}`, one ballot; the new set opens a heal above the carried promise, so heal 2 opens there only when no stop report promised it, on the record of heal 1 that crossed the handover |
+| `heals` | ci | pass of `Safe` and `CarriedOnce`: two heals of one segment over one set of three, no handover |
 | `heals_vote` | ci | violation of `Safe`: the control `Base = "vote"`; heal 2 opens on a vote of heal 1, and heal 1 chooses another value |
 | `reach_carried` | ci | violation of `NoCarriedHeal`: a member of the new set holds in its chain a heal that the old set chose |
 | `reach_vote` | ci | violation of `NoCarriedVote`: the new set chooses, at a higher ballot, a heal that a member of the old set voted |
 | `reach_two` | ci | violation of `NoTwoHeals`: two heals are chosen, the second on the first |
+| `reach_carried_two` | ci | violation of `NoHealOnCarried`: in `heal_two`, the old set chooses heal 1 and the new set chooses heal 2 on it |
 
 What is not in the model: the order of the controller and the node that runs it (a heal of any
 ballot can run at any time), the liveness of the learning (`heal-learn/`), the held tally across
