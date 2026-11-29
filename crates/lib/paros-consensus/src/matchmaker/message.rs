@@ -1,19 +1,22 @@
 //! The matchmaker's **wire contract**: the matchmaking round trip
 //! (`MatchRequest` / `MatchReply` and its refusals), the garbage-collection
 //! pair (`GcRequest` / `GcAck`), the publish of a segment's end
-//! (`SegmentPublish` / `SegmentAck`), and the five-step generation handover
+//! (`SegmentPublish` / `SegmentAck`), the decree and the publish of the heals
+//! of a sealed segment (`HealRequest` / `HealReply`), and the five-step
+//! generation handover
 //! (`ReconfigureRequest` / `ReconfigureReply`).
 //!
 //! Types only. What a matchmaker *does* with them is
 //! [`Matchmaker::step`](super::Matchmaker::step),
 //! [`Matchmaker::advance_gc_watermark`](super::Matchmaker::advance_gc_watermark),
-//! [`Matchmaker::publish_segment`](super::Matchmaker::publish_segment)
+//! [`Matchmaker::publish_segment`](super::Matchmaker::publish_segment),
+//! [`Matchmaker::step_heal`](super::Matchmaker::step_heal)
 //! and the generation machine in [`super::generation`].
 
 use std::collections::BTreeMap;
 
 use super::{JournalRegistry, MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind};
-use crate::journal::{Chain, Opening, SegmentId, SegmentRecord};
+use crate::journal::{Chain, Heal, HealNumber, Opening, SegmentId, SegmentRecord};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::Slot;
 use crate::types::{Ballot, NodeId};
@@ -530,11 +533,13 @@ impl SegmentPublish {
             start: self.start,
             opening: None,
             end: Some(self.end),
+            heals: BTreeMap::new(),
         };
         let next = SegmentRecord {
             start: self.end,
             opening: Some(self.opening.clone()),
             end: None,
+            heals: BTreeMap::new(),
         };
         let chain: Chain = [(self.sealed, sealed), (self.sealed.successor(), next)]
             .into_iter()
@@ -562,10 +567,202 @@ pub struct SegmentAck {
     pub newer: Option<MatchmakerSet>,
 }
 
+/// A node's message to a matchmaker about the heals of a sealed segment (R8
+/// of §4.7, [`crate::journal::heal`]): the two phases of the decree of one
+/// heal, and the publish of the heals it saw chosen into the chain. Every
+/// arm is fenced by generation: only an active member of the addressed
+/// generation promises, votes or takes a publish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum HealRequest {
+    /// Phase 1a of the decree of heal `heal` of `segment`.
+    Prepare {
+        /// The requesting node.
+        from: NodeId,
+        /// The generation addressed.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The heal whose decree runs.
+        heal: HealNumber,
+        /// The decree ballot.
+        ballot: Ballot,
+    },
+    /// Phase 2a of the decree of heal `heal` of `segment`.
+    Accept {
+        /// The requesting node.
+        from: NodeId,
+        /// The generation addressed.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The heal whose decree runs.
+        heal: HealNumber,
+        /// The decree ballot.
+        ballot: Ballot,
+        /// The value proposed at `ballot`.
+        value: Heal,
+    },
+    /// Write the chosen heals of `segment` into the chain: every heal from the
+    /// first to the last one the node saw chosen, so the record has no gap.
+    Publish {
+        /// The publishing node.
+        from: NodeId,
+        /// The generation addressed.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The first slot of `segment`.
+        start: Slot,
+        /// The slot after the `Roll` that ended `segment`.
+        end: Slot,
+        /// The chosen heals, from the first with no gap.
+        heals: BTreeMap<HealNumber, Heal>,
+    },
+}
+
+impl HealRequest {
+    /// The requesting node.
+    #[must_use]
+    pub fn from(&self) -> NodeId {
+        match self {
+            Self::Prepare { from, .. } | Self::Accept { from, .. } | Self::Publish { from, .. } => {
+                *from
+            }
+        }
+    }
+
+    /// The generation addressed.
+    #[must_use]
+    pub fn generation(&self) -> MatchmakerGeneration {
+        match self {
+            Self::Prepare { generation, .. }
+            | Self::Accept { generation, .. }
+            | Self::Publish { generation, .. } => *generation,
+        }
+    }
+
+    /// The sealed segment.
+    #[must_use]
+    pub fn segment(&self) -> SegmentId {
+        match self {
+            Self::Prepare { segment, .. }
+            | Self::Accept { segment, .. }
+            | Self::Publish { segment, .. } => *segment,
+        }
+    }
+}
+
+/// A matchmaker's answer to a [`HealRequest`], sent once its write is
+/// durable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum HealReply {
+    /// Phase 1b: the promise of `ballot` holds, with the vote cast so far.
+    /// It names its generation: a proposer counts only the promises of the
+    /// generation in force (the fence of `specs/tla/heal-chain/`).
+    Promised {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The generation it serves.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The heal.
+        heal: HealNumber,
+        /// The promised ballot.
+        ballot: Ballot,
+        /// The highest-ballot vote of the heal, if any.
+        vote: Option<(Ballot, Heal)>,
+    },
+    /// Phase 2b: the vote at `ballot` is cast.
+    Accepted {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The generation it serves.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The heal.
+        heal: HealNumber,
+        /// The ballot voted.
+        ballot: Ballot,
+    },
+    /// A higher promise refused the step at `ballot`.
+    Nacked {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The generation it serves.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The heal.
+        heal: HealNumber,
+        /// The refused ballot.
+        ballot: Ballot,
+        /// The promise that refused it.
+        promised: Ballot,
+    },
+    /// The chain holds the published heals now, durably.
+    Published {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The generation it serves.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The last heal the chain holds for `segment`, `None` when a publish
+        /// of no heal only sealed the record.
+        last: Option<HealNumber>,
+    },
+    /// Not active for the addressed generation: refused, with the later set
+    /// to ask instead, as a [`SegmentAck`] names it.
+    Refused {
+        /// The answering matchmaker.
+        matchmaker: MatchmakerId,
+        /// The request's generation, echoed.
+        generation: MatchmakerGeneration,
+        /// The sealed segment.
+        segment: SegmentId,
+        /// The later set, if this matchmaker knows one.
+        newer: Option<MatchmakerSet>,
+    },
+}
+
+impl HealReply {
+    /// The answering matchmaker.
+    #[must_use]
+    pub fn matchmaker(&self) -> MatchmakerId {
+        match self {
+            Self::Promised { matchmaker, .. }
+            | Self::Accepted { matchmaker, .. }
+            | Self::Nacked { matchmaker, .. }
+            | Self::Published { matchmaker, .. }
+            | Self::Refused { matchmaker, .. } => *matchmaker,
+        }
+    }
+
+    /// The generation the reply names.
+    #[must_use]
+    pub fn generation(&self) -> MatchmakerGeneration {
+        match self {
+            Self::Promised { generation, .. }
+            | Self::Accepted { generation, .. }
+            | Self::Nacked { generation, .. }
+            | Self::Published { generation, .. }
+            | Self::Refused { generation, .. } => *generation,
+        }
+    }
+}
+
 /// A reconfigurer's message to a matchmaker (#125): one step of the
 /// stop / bootstrap / decree / publish handover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a handover step is rare and moved once; the registry it carries is its payload, and a box would only move it to the heap"
+)]
 pub enum ReconfigureRequest {
     /// Freeze `generation` and report its registry (`StopA`).
     Stop {
@@ -649,6 +846,10 @@ impl ReconfigureRequest {
 /// A matchmaker's answer to one [`ReconfigureRequest`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a handover reply is rare and moved once; the frozen registry it carries is its payload, and a box would only move it to the heap"
+)]
 pub enum ReconfigureReply {
     /// `generation` is frozen here (`StopB`): the journal's durable
     /// registry, and the successor if already learned.

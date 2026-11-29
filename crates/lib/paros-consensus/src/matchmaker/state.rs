@@ -7,28 +7,42 @@
 
 use std::collections::BTreeMap;
 
-use crate::journal::Chain;
+use crate::journal::{Chain, Heal, HealNumber, SegmentId};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
 
-/// This matchmaker's durable **acceptor record** in the successor decree: the
+/// This matchmaker's durable **acceptor record** in one single decree: the
 /// promise it made and the vote it cast, the two scalars of Paxos's acceptor
-/// half over a one-value log.
+/// half over a one-value log. The successor decree of a generation holds a
+/// matchmaker set (the default `V`); the decree of a heal holds a
+/// [`Heal`](crate::journal::Heal) ([`JournalScalars::heals`]).
 ///
 /// It is the persisted shape only. The decisions are the shared
-/// [`Acceptor`](crate::acceptor::Acceptor)'s
-/// ([`Matchmaker::decree_acceptor`](super::Matchmaker)), reconstructed over
-/// this record for each decree message: a matchmaker is an acceptor of
-/// exactly one value, at slot zero, with no compaction floor and no
-/// tri-state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// [`Acceptor`](crate::acceptor::Acceptor)'s, reconstructed over this record
+/// for each decree message (`matchmaker/vote.rs`): a matchmaker is an
+/// acceptor of exactly one value, at slot zero, with no compaction floor and
+/// no tri-state.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct DecreeRecord {
+pub struct DecreeRecord<V = Vec<MatchmakerId>> {
     /// The highest ballot promised. Monotone.
     pub promised: Ballot,
     /// The highest-ballot value accepted, if any.
-    pub vote: Option<(Ballot, Vec<MatchmakerId>)>,
+    pub vote: Option<(Ballot, V)>,
 }
+
+impl<V> Default for DecreeRecord<V> {
+    fn default() -> Self {
+        Self {
+            promised: Ballot::zero(),
+            vote: None,
+        }
+    }
+}
+
+/// The decree records of the heals of a journal (R8): by sealed segment, then
+/// by heal number.
+pub type HealVotes = BTreeMap<SegmentId, BTreeMap<HealNumber, DecreeRecord<Heal>>>;
 
 /// The phase of a matchmaker's current generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,11 +142,16 @@ pub struct JournalRegistry {
     /// over the frozen quorum, see [`JournalScalars::segments`]).
     #[cfg_attr(feature = "serde", serde(default))]
     pub segments: Chain,
+    /// The decree records of the heals (for a reconstruction: the maximum
+    /// promise and the highest-ballot vote of each heal over the frozen
+    /// quorum, see [`JournalScalars::heals`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub heals: HealVotes,
 }
 
 impl JournalRegistry {
     /// Whether this registry says nothing: no floor, no record, no
-    /// effective configuration, no retirement and no segment. A fresh
+    /// effective configuration, no retirement, no segment and no heal vote. A fresh
     /// matchmaker reads exactly so.
     #[must_use]
     pub fn is_blank(&self) -> bool {
@@ -141,6 +160,7 @@ impl JournalRegistry {
             && self.effective.is_none()
             && self.retired.is_empty()
             && self.segments.is_empty()
+            && self.heals.is_empty()
     }
 
     /// Whether every registration sits at or above the watermark: what a
@@ -234,6 +254,16 @@ pub struct JournalScalars {
     /// never collected by the GC watermark.
     #[cfg_attr(feature = "serde", serde(default))]
     pub segments: Chain,
+    /// This matchmaker's acceptor record in the decree of each heal of a
+    /// sealed segment (R8, [`crate::journal::heal`]): a promise and a vote,
+    /// written before the answer leaves. Only an active member of the
+    /// generation that a request addresses promises or votes. A handover
+    /// carries the records: the close takes the maximum promise and the
+    /// highest-ballot vote of each heal over the stop quorum, and a member of
+    /// the new set merges them into what it holds (`specs/tla/heal-chain/`,
+    /// `Carry = "votes"`). Never collected.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub heals: HealVotes,
 }
 
 /// The small, persisted-whole durable scalars of a matchmaker set — the

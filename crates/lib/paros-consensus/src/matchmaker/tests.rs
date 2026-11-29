@@ -5,6 +5,7 @@ use crate::types::NodeId;
 use std::collections::BTreeMap;
 
 mod chain;
+mod heal;
 
 /// Review 3 of #133: a member whose own GC floor sits *above* the
 /// reconstructed one activates with the higher floor, and its registry is
@@ -51,6 +52,7 @@ fn activation_applies_the_higher_of_the_local_and_reconstructed_floors() {
                 effective: None,
                 retired: BTreeMap::new(),
                 segments: Chain::new(),
+                heals: BTreeMap::new(),
             },
         },
     });
@@ -112,6 +114,7 @@ fn journal_registry(
         effective,
         retired: BTreeMap::new(),
         segments: Chain::new(),
+        heals: BTreeMap::new(),
     }
 }
 
@@ -546,6 +549,7 @@ fn a_registry_below_its_watermark_refuses_to_boot() {
             effective: None,
             retired: BTreeMap::new(),
             segments: Chain::new(),
+            heals: BTreeMap::new(),
         },
         ..Default::default()
     };
@@ -702,6 +706,17 @@ fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
     });
     let (writes, replies) = drain_reconfigure(mm);
     assert_eq!(writes.len(), 1, "a vote is durable");
+    assert!(matches!(&replies[0], ReconfigureReply::Accepted { .. }));
+    // The same Accept again (its answer was lost) is answered again and
+    // writes nothing.
+    mm.step_reconfigure(ReconfigureRequest::DecreeAccept {
+        from: NodeId(5),
+        generation: G0,
+        ballot: ballot(1, 5),
+        members: successor.members().to_vec(),
+    });
+    let (writes, replies) = drain_reconfigure(mm);
+    assert_eq!(writes, []);
     assert!(matches!(&replies[0], ReconfigureReply::Accepted { .. }));
     // A lower decree ballot is refused with the promise.
     mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
