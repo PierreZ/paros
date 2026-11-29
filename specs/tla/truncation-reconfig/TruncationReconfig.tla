@@ -405,11 +405,11 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Safety *)
 
-\* One value for each slot, the compacted slots included.
 \* Phase 2 addresses the configuration of its ballot alone: only a member
 \* of Conf(b) votes at b (`Accept` goes to C_b, never to the pool).
 VoteAddressed == \A m \in msgs : m.type = "2b" => m.acc \in Conf(m.bal)
 
+\* One value for each slot, the compacted slots included.
 Agreement == \A s \in Slots, v, w \in Values : Chosen(s, v) /\ Chosen(s, w) => v = w
 
 \* What a node learned is what was chosen.

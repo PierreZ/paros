@@ -470,7 +470,8 @@ the floor past it.
 | `crash_reach` | `NoCrash`, a reachability control | violation |
 | `crash_all_tomb` | the rule that ships (`allTomb`, durable fence), `q1 = n`, one crash | `Electable` violation |
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
-| `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive` and more) | pass (`ci`, 130,000 states) |
+| `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
+| `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (true while no rejoin drops a record) | pass (`ci`, 43,500 states, 6 s) |
 
 The trace of `crash_all_tomb`: `n0` shrinks `{n0,n1,n2}` to `{n0,n1}` at ballot 1 and its floor is
 effective. `n1` missed the change and its campaign registers the old configuration at ballot 2 at
@@ -2355,6 +2356,8 @@ The invariants are `Agreement`, `LearnedChosen`, `NoFillChosen` and `FloorChosen
   registered ballot at or above the watermark) has, in each of its Phase-1 quorums, a member
   that holds a record there or whose floor is above the slot. The candidate needs a quorum of
   each such configuration, so it meets that member. This is the question of #1218.
+- `VoteAddressed`: each 2b is from a member of the configuration of its ballot. Phase 2
+  addresses `C_b` alone.
 
 Results (`truncation-reconfig/checks.txt`: four acceptors, ballot 1 is `a1`'s, ballot 2 (the
 reconfiguration) is `a3`'s, ballot 3 is `a2`'s, the values `trunc` and `Noop`; `a2`, `a3` and
@@ -2370,7 +2373,7 @@ workers):
 | `gc_won` | ci | the GC at the win; two ballots, one slot | `Recoverable` violation |
 | `cover_joined` | ci | the new member counts with no record; two ballots, one slot | `Recoverable` violation |
 | `gc_won_fill` | ci | the GC at the win; two slots, no node catches up | `NoFillChosen` violation (1.4 million states, 73 s) |
-| `safety` | ci | the rules of the code; two ballots, one slot | pass (302 thousand states, 20 s) |
+| `safety` | ci | the rules of the code; two ballots, one slot | pass (399 thousand states, 72 s with 4 workers) |
 | `cover_joined_fill` | long | the new member counts with no record; two slots, `a3` alone catches up | `NoFillChosen` violation (4.8 million states, 4.5 min) |
 | `three_ballots` | long | the rules of the code; one slot | pass (41.5 million states, 54 min) |
 | `two_slots` | long | the rules of the code; two ballots | no violation in 43.8 million distinct states (bounded: stopped after 63 min, 21.2 million states left on the queue) |
