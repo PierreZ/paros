@@ -14,6 +14,12 @@
 use super::segment::ReplicaSet;
 use crate::types::{FNV_OFFSET, Fingerprint, NodeId, Weigh, fnv1a};
 
+/// The version of the set of a sealed segment: 0 for the set the fold
+/// gives at its `Roll`, `k` once heal `k` is chosen. A replica stamps its
+/// `SegmentHeld` report with the version it knows, and the held tally
+/// counts a report only at its own version (`specs/tla/held-reseat/`).
+pub type SetVersion = u32;
+
 /// The number of a heal of one segment: `1` for the first, one more for each
 /// heal after it. Numbers are dense, so heal `k + 1` follows heal `k`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

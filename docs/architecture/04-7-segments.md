@@ -355,11 +355,14 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     segment is held at the version in force that the chain gives, never the version that a
     tally knows (`ColocatedNode::held_at`; the control `heal_lag` of `held-reseat/`: a tally
     learns a heal late, so its mark can still name the set before it). No replica drops its
-    copy yet (a `ReplicaNode` keeps its records). **Open** (the replica half of the heal): the
-    tally stamps a report when it arrives, so a report that a replica sent before a heal that
-    removed it, and that arrives after a later heal that adds it back, counts at the later
-    version; the model counts a report when it is sent. The replica must stamp its report with
-    the version it knows before a released replica may drop its copy.
+    copy yet (a `ReplicaNode` keeps its records). **Built** (2026-11-29, the replica half): a
+    replica stamps its report with the version it knows, the number of the last heal of its
+    segment that it read from the chain (`Message::SegmentHeld::version`,
+    `ReplicaNode::heal_version`), and the tally counts a report only at its own version. A
+    report that a replica sent before a heal that removed it, delayed past a later heal that
+    adds it back, names the old version and does not count; `held-reseat/` puts the reports in
+    flight to check it, with the control `back_arrival` of `held-reseat-back/` (a stamp on
+    arrival loses a slot).
     The fault rule above is still a reading, not decided. The routing of
     `SetReplicas` and the join of a new replica are `segment-reseat/` (D10).
   - **Open** (liveness): the heal of a sealed segment is a `Decree` at the matchmakers, which
@@ -379,7 +382,25 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     matchmaker of the believed set when its driver calls `ColocatedNode::read_heals`, on each
     beat as it calls `resend_segment_publishes`; `ColocatedNode::on_heal_reply` learns the heals
     in order and judges each segment whose set moved again. A follower and a plain deployment
-    read nothing. The read of the new replica (its peers, its pull and its join) is not built.
+    read nothing. **Built for the replica** (2026-11-29): `ReplicaNode::read_heals` asks each
+    matchmaker of the set it believes for the heals of its segment while the segment is sealed
+    or the set of its fold leaves it out (a member that only a heal names), and
+    `ReplicaNode::on_heal_reply` learns them in order, each on the set of the one before it (the
+    first on the set of its fold once sealed; a member that has not walked to the `Roll` takes
+    the chain's). Its peers are the set of the last heal it read, so a member that a heal added
+    pulls the segment from the healed set, and a sealed peer serves it once it read the heal.
+    It joins as any replica does (`join_segment` from the boundary state, or the first segment
+    from an empty log), and a join forgets the heals of the segment it leaves. A replica asks
+    every matchmaker of the pool at the generation it believes: one outside the believed set
+    counts only when it refuses with a later set, so a replica that boots on the bootstrap set
+    after a handover still learns the set in force. The heals a replica knows are volatile: a
+    boot reads them again, and a report stamped 0 meanwhile counts at no later version. A pull
+    or a page queued for a replica that a heal removed is dropped. **Open**: a member that a
+    `SetReplicas` of the segment removed stopped there for good (D10), reads no heal and pulls
+    nothing, so a heal that names it again leaves the healed set one copy short; the order of a
+    heal must not name such a member, as `Outcome::ReseatRemoved` refuses it for a
+    `SetReplicas`. `held-reseat-back/` lets such a member copy the segment again, more than the
+    code does, which is sound for the safety it checks.
   - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
     Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
     vote, durable, and only a member that serves the generation of the request votes. A node

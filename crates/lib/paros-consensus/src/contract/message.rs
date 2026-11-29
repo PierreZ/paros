@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::journal::state::JournalState;
-use crate::journal::{Command, ReplicaSet, SegmentId, Seq};
+use crate::journal::{Command, ReplicaSet, SegmentId, Seq, SetVersion};
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -643,6 +643,11 @@ pub enum Message {
         /// The first slot past the end of the segment (the slot after its
         /// `Roll`), as the fold of the replica gives it.
         end: Slot,
+        /// The version of the set of the segment that the replica knows:
+        /// the number of the last heal of the segment it read from the
+        /// chain, 0 for none. The tally counts the report only at its own
+        /// version (`specs/tla/held-reseat/`).
+        version: SetVersion,
     },
 }
 

@@ -19,7 +19,8 @@
 //! ignores every report, and its tally stays empty.
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
-use crate::collector::SetVersion;
+use crate::contract::message::Message;
+use crate::journal::SetVersion;
 use crate::journal::{Command, Hold, SegmentId};
 use crate::matchmaker::{HealReply, HealRequest};
 use crate::membership::MatchmakerId;
@@ -27,12 +28,32 @@ use crate::publisher::Publisher;
 use crate::types::{NodeId, Slot};
 
 impl ColocatedNode {
+    /// Route a `SegmentHeld` report of [`ColocatedNode::step`] to
+    /// [`ColocatedNode::on_held_report`].
+    pub(super) fn on_segment_held(&mut self, held: &Message) {
+        let &Message::SegmentHeld {
+            from,
+            segment,
+            end,
+            version,
+        } = held
+        else {
+            unreachable!("the step routes only a SegmentHeld here");
+        };
+        assert!(
+            held.sender() == crate::contract::message::Party::Node(from),
+            "a held report names its sender"
+        );
+        self.on_held_report(from, segment, end, version);
+    }
+
     /// Fold the report of the replica `from` that it holds `segment` up to
-    /// `end`, and judge the segment. A report on a plain deployment, or of a
+    /// `end`, stamped with the `version` of the set that it knows, and judge
+    /// the segment. A report on a plain deployment, or of a
     /// segment whose `Roll` this node has not folded, changes nothing (wire
     /// input, never asserted).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, segment = segment.0)))]
-    pub(super) fn on_segment_held(&mut self, from: NodeId, segment: SegmentId, end: Slot) {
+    fn on_held_report(&mut self, from: NodeId, segment: SegmentId, end: Slot, version: SetVersion) {
         let Some(held) = self.held.as_mut() else {
             assert!(
                 !self.config.has_matchmakers(),
@@ -40,7 +61,7 @@ impl ColocatedNode {
             );
             return;
         };
-        let counted = held.report(from, segment, end);
+        let counted = held.report(from, segment, end, version);
         assert!(
             !counted || held.sealed(segment).is_some(),
             "a counted report names a noted segment"
@@ -235,7 +256,7 @@ impl ColocatedNode {
     /// # Panics
     ///
     /// If an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, matchmaker = reply.matchmaker().0)))]
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, matchmaker = reply.matchmaker().0)))]
     pub fn on_heal_reply(&mut self, reply: &HealReply) -> Vec<SegmentId> {
         self.assert_landed();
         if !self
