@@ -35,7 +35,10 @@
 (*     chosen in the old set has a vote in the stop quorum (the quorums    *)
 (*     intersect), and every vote above it has the same value (P2c), so    *)
 (*     the highest vote is the chosen value. The chain crosses by merge,   *)
-(*     as in `handover-scalars/`.                                          *)
+(*     as in `handover-scalars/`, which checks that a record a majority   *)
+(*     took crosses (`ChainCarried`). Here the crossing is only liveness:  *)
+(*     the new set needs heal k to open heal k + 1, and safety never       *)
+(*     rests on it.                                                        *)
 (*                                                                         *)
 (* Constants (the first value is the rule; each other is a control):       *)
 (*   Carry   "votes": the close carries the promise and the highest vote   *)
@@ -130,9 +133,10 @@ Serves(m, g) == gen[m] = g /\ phase[m] = "active"
 
 \* A value is chosen for heal k: a Phase-2 quorum of one generation voted
 \* it at one ballot.
-Chosen(k, v) ==
-  \E g \in {0, 1}, b \in Ballots :
+ChosenIn(k, v, g) ==
+  \E b \in Ballots :
     \E Q \in Majorities(Set(g)) : \A m \in Q : <<m, k, b, v, g>> \in votes
+Chosen(k, v) == ChosenIn(k, v, 0) \/ ChosenIn(k, v, 1)
 
 -----------------------------------------------------------------------------
 (* The decree of each heal *)
@@ -145,9 +149,10 @@ Promise(m, k, b) ==
   /\ UNCHANGED <<gen, phase, vote, chain, proposals, votes, reports, carried>>
 
 \* The bases a node may open heal k on.
-Bases(k) ==
+Bases(k, g) ==
   IF k = 1 THEN {S0}
-  ELSE IF Base = "chain" THEN {chain[m][k - 1] : m \in Pool} \ {None}
+  ELSE IF Base = "chain"
+       THEN {chain[m][k - 1] : m \in {a \in Pool : Serves(a, g)}} \ {None}
   ELSE {vote[m][k - 1].val : m \in Pool} \ {None}
 
 \* The proposer of ballot b for heal k, with a Phase-1 quorum of
@@ -161,7 +166,7 @@ Propose(k, b, g) ==
        /\ LET hv == HighestOf({vote[m][k] : m \in Q}) IN
             IF hv.bal > 0
             THEN proposals' = [proposals EXCEPT ![g][k][b] = hv.val]
-            ELSE \E base \in Bases(k), p \in Picks :
+            ELSE \E base \in Bases(k, g), p \in Picks :
                    proposals' = [proposals EXCEPT ![g][k][b] = <<base, p>>]
   /\ UNCHANGED <<gen, phase, promise, vote, chain, votes, reports, carried>>
 
@@ -176,13 +181,15 @@ Accept(m, k, b) ==
   /\ votes' = votes \cup {<<m, k, b, proposals[gen[m]][k][b], gen[m]>>}
   /\ UNCHANGED <<gen, phase, chain, proposals, reports, carried>>
 
-\* A node publishes heal k into the chain of m: the value that a quorum
-\* chose (or, under the control, the value of a proposal). A member that
-\* does not serve refuses it. A write of a record that the chain holds
+\* A node publishes heal k into the chain of m: the value that a Phase-2
+\* quorum of the generation of m chose, which the node saw in the answers
+\* of that generation (or, under the control, the value of a proposal). A
+\* member that does not serve refuses it. A heal that the old set chose
+\* reaches the chain of the new set only through the close. A write of a record that the chain holds
 \* writes the same value, since every write of heal k writes the one chosen
 \* value.
 Publish(m, k, v) ==
-  /\ (IF Source = "chosen" THEN Chosen(k, v)
+  /\ (IF Source = "chosen" THEN ChosenIn(k, v, gen[m])
       ELSE \E g \in {0, 1}, b \in Ballots : proposals[g][k][b] = v) = TRUE
   /\ chain' = [chain EXCEPT ![m][k] = IF Serves(m, gen[m]) THEN v ELSE @]
   /\ UNCHANGED <<gen, phase, promise, vote, proposals, votes, reports, carried>>
