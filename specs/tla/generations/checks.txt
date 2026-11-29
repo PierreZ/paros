@@ -10,6 +10,9 @@ reach_skip   violation  ci
 # Two handovers, from {m1, m2} to {m3} and back: the floor and the
 # registrations are carried, and m1 and m2 skip generation 1.
 chain        pass       ci
+# Two decree ballots in one generation: a second ballot votes only for the
+# set that the first chose (OneSuccessor).
+decrees      pass       ci
 # The close takes the frozen state of one member of a set of three: a
 # registration that a majority held is lost.
 close_one    violation  ci

@@ -5,7 +5,6 @@
 #             long       only `scripts/check-tla.sh --all` runs it
 reach              violation  ci
 safety             pass       ci
-safety_elect       pass       ci
 two_hops           violation  ci
 replay             violation  ci
 volatile_frontier  violation  ci
@@ -14,9 +13,8 @@ live_gone          pass       ci
 live_drop_pending  violation  ci
 live_late_beat     violation  ci
 safety_long        pass       long
-# The beat of the code before the beat guard (#902 (node handler gaps)):
-# safe, and only `live_late_beat` loses liveness without the guard.
-late_beat_safe     pass       ci
+# The safe beat of the code before the beat guard (#902 (node handler gaps))
+# and the elections of `safety_elect` are checked in `leader-handoff-elect/`.
 # A leader that a higher promise passed opens a round it cannot record; the
 # promise guard of the successor refuses the replayed payload. The control
 # installs it.

@@ -177,7 +177,8 @@ Reconfigure(n, b, c) ==
 \* its watermark. It answers with what it holds.
 Register(b, m) ==
     /\ status[b] = "matching"
-    /\ m \notin replied[b]
+    \* No guard on m \notin replied[b]: a record at b that m holds is not
+    \* below b, and GC drops it only by raising wm[m] above b.
     /\ b >= wm[m]
     /\ \A r \in reg[m] : r[1] < b
     /\ \A t \in tomb[m] : t[1] \notin cfgOf[b]
@@ -214,7 +215,7 @@ PriorCfgs(b) == {r[2] : r \in {x \in hist[b] : x[1] >= hwm[b]}}
 Alive(c) == \E Q \in Q1(c) : Q \cap (retired \cup crashed) = {}
 
 \* Phase 1 needs a quorum of each configuration in H_b. A node that did not
-\* retire always answers.
+\* retire or crash always answers, so Phase 1 closes once matching did.
 Phase1Done(b) ==
     /\ status[b] = "matched"
     /\ \A c \in PriorCfgs(b) : Alive(c)
@@ -545,7 +546,73 @@ NoRetiredNamed ==
         (status[b] = "matching" /\ kind[b] = Reconf /\ \A m \in Matchmakers : b > wm[m])
             => cfgOf[b] \cap retired = {}
 
+\* Only a leader reconfigures: the owner of a reconfiguration is the first
+\* leader, or it led a lower ballot (a ballot that leads stays "leading").
+ReconfByLeader ==
+    \A b \in Ballots :
+        (status[b] # "idle" /\ kind[b] = Reconf)
+            => \/ owner[b] = Leader0
+               \/ \E l \in Ballots : l < b /\ status[l] = "leading" /\ owner[l] = owner[b]
+
+\* A refusal is true: the matchmaker that refused b holds retired a node
+\* that the configuration of b names. It holds while no node rejoins
+\* (Rejoin = "off"): only a rejoin drops a record of tomb.
+RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
+
 \* Not a real invariant. TLC must find a trace where a node retires: this
 \* shows that the model reaches a retirement.
 NoRetirement == retired = {}
+
+\* The state that each step keeps, for the guard mutants of #1311 (mutate
+\* spec guards): crash_small checks them, and ask_all_tomb checks WmFloor and
+\* Phase1Live.
+
+\* A node has one open campaign at a time.
+OneCampaign ==
+    \A n \in Nodes :
+        Cardinality({b \in Ballots : owner[b] = n /\ status[b] \in {"matching", "matched"}}) <= 1
+
+\* An ordinary campaign registers a belief that names its owner.
+BeliefNamesOwner ==
+    \A b \in Ballots : (status[b] # "idle" /\ kind[b] = Belief) => owner[b] \in cfgOf[b]
+
+\* A matchmaker holds no record below its watermark.
+WmFloor == \A m \in Matchmakers : \A r \in reg[m] : r[1] >= wm[m]
+
+\* Each configuration that the journal still needs keeps a live Phase-1
+\* quorum: the fault model of the crashes (Crash), kept by the steps that add
+\* a needed configuration.
+NeededLive == \A c \in Needed : Live(c)
+
+\* The promise of a node never goes down.
+PromGrows == [][\A n \in Nodes : prom'[n] >= prom[n]]_vars
+
+\* A node that retired or crashed opens no campaign and follows no leader:
+\* only a restart, or the close of a campaign it opened before, moves its
+\* belief and its fence.
+GoneStill ==
+    [][\A n \in retired \cup crashed :
+          /\ prom'[n] = prom[n]
+          /\ \/ belief'[n] = belief[n] /\ fence'[n] = fence[n]
+             \/ belief'[n] = <<0, C0>> /\ fence'[n] \in {fence[n], 0}
+             \/ \E b \in Ballots : owner[b] = n /\ status[b] = "matching" /\ status'[b] = "stale"]_vars
+
+\* With the operator's half, no reconfiguration names a retired node.
+ReconfNamesLive ==
+    [][OperatorRule =>
+          \A b \in Ballots :
+              (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
+                  => cfgOf'[b] \cap retired = {}]_vars
+
+\* A campaign leads only after a Phase-1 quorum of each configuration of
+\* H_b, of nodes that did not retire or crash, and a live quorum of its own
+\* configuration. A stale campaign may stay matched with no such quorum (in
+\* ask_all_tomb, ballot 1 matched before ballot 2 retired a node of its
+\* configuration), so this is a step property, not a state invariant.
+Phase1Live ==
+    [][\A b \in Ballots :
+          (status[b] = "matched" /\ status'[b] = "leading")
+              => /\ \A c \in PriorCfgs(b) : Alive(c)
+                 /\ Live(cfgOf[b])]_vars
+
 =============================================================================

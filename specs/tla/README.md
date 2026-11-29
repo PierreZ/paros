@@ -217,14 +217,14 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 |---|---|---|---|
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority, the partitioned grid and the full grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
-| The cooperative handoff of DPaxos | `node/handoff.rs` | `leader-handoff/` | #1187 (rework 2.8), done |
+| The cooperative handoff of DPaxos | `node/handoff.rs` | `leader-handoff/`; `leader-handoff-elect/` for two of its safety checks | #1187 (rework 2.8), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records, the effective configuration and the chain of segments; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
 | `ColocatedNode` as one implementation model: the log, the handoff, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
-| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
+| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `reads-bypass/` for the bypass; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
 | Phase-1 bypass of Matchmaker MultiPaxos (§3.6), with GC, the handoff and two bypasses in a row | not built (#579 (zero-stall reconfiguration) is at the tag) | `zero-stall/` | #1018 (zero-stall model, more rules), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
@@ -283,7 +283,6 @@ Constants select the variant:
 | `Check` | `TRUE`: bypass only if the matchmaker answers show no registration between `b` and `b2`. |
 | `Mode` | `carry`: the leader proposes its own values again at `b2`, with no Phase 1. `p212`: frankenpaxos `Phase212`, the slots below the frontier get a Phase 1 at `b2`. `none`: no bypass. |
 | `Gc` | `off`: no garbage collection. `chosen`: the leader of `b` asks the matchmakers to forget the ballots below `b` when each slot that it recovered or carried is chosen at `b` (the paper, §3.5) and, with `Hold`, when its Phase 1 is covered. `nofence`: a control, the leader of `b2` asks before its Phase 1 at `b2` (the fence Phase 1) ends. `early`: a control, the leader asks with no condition. |
-| `CheckWm` | `TRUE`: bypass only if the highest watermark in the matchmaker answers is at most `b`. |
 | `Reads` | `TRUE`: the leader acks the chosen slots, and the model has the leaderless reads of Compartmentalized Paxos (§3.4) with the rule of `quorum_read.rs`: a reader asks a quorum of the configuration of a leadership that won, abandons the read if an answer shows a higher ballot, and reads at the highest slot voted or at the fence. |
 | `Hold` | `TRUE`: the decision hold. A leader acks no slot before a quorum of each prior configuration promised its ballot. |
 | `ReadHold` | `TRUE`: the rule of #1270 (bypass read order). A read (`ReadReturn`) counts a slot in its chosen prefix only once the ballot that chose it is covered. `FALSE`: a control. |
@@ -331,7 +330,8 @@ Findings of #1018 (2026-11-19). No design decision is refuted.
   is safe with GC on (`wm_nocheck_small`, 1.8 million states, complete). On four ballots and three
   proposers, TLC found no violation in bounded runs (`wm_nocheck`: 34 million states in 25 minutes;
   `wm_redundant_small`: 26.7 million states in 9 minutes) and did not end. The check is cheap, so
-  code can keep it as a defense; no control can fail for it.
+  code can keep it as a defense; no control can fail for it. The model has no switch for it:
+  `WmRedundant` checks that the registration half implies it.
 - **A successor must not bypass.** `successor_bypass`: on the paper's ballots, the minter hands
   ballot 1 on, the successor bypasses to its own ballot 3, and ballot 2 of the minter is between.
   The paper's ballots have no check, so ballot 2 chooses a value that ballot 3 does not see. Only
@@ -470,6 +470,8 @@ the floor past it.
 | `crash_reach` | `NoCrash`, a reachability control | violation |
 | `crash_all_tomb` | the rule that ships (`allTomb`, durable fence), `q1 = n`, one crash | `Electable` violation |
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
+| `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
+| `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (true while no rejoin drops a record) | pass (`ci`, 43,500 states, 6 s) |
 
 The trace of `crash_all_tomb`: `n0` shrinks `{n0,n1,n2}` to `{n0,n1}` at ballot 1 and its floor is
 effective. `n1` missed the change and its campaign registers the old configuration at ballot 2 at
@@ -1091,6 +1093,8 @@ ballots and the reader `a1`, the member that leaves:
 
 Results (`reads/checks.txt`):
 
+The checks of the bypass (`bypass_no_hold`, `reads_bypass_hold` and the `reads_bypass_hold_again*` checks below, and `settled_chain`) run in their own folder, `reads-bypass/`, which links `Reads.tla` and `MC.tla`, so that each folder fits its CI job. `settled_chain` checks the bypass rule `Settled`: three ballots of one proposer, only ballot 1 runs a Phase 1 (`CONSTRAINT Phase1AtOne`), and without the rule a second bypass leaves ballot 3 a fence below a slot that ballot 1 acked.
+
 | Rule | Result |
 |---|---|
 | The basis is the belief of the node | violation |
@@ -1684,15 +1688,15 @@ its first unlearned slot; `relinquish_to` asserts it), `OwnRecorded` (each open 
 leader is its own vote) and `LearnRecordsHeld` (a learned slot holds its record). `Ends` is the
 liveness check: a handoff ends, and an election replaces a successor that is gone.
 
-Results (`leader-handoff/checks.txt`):
+Results (`leader-handoff/checks.txt`; `safety_elect` and `late_beat_safe` run in `leader-handoff-elect/`, which links `LeaderHandoff.tla` and `MC.tla`, so that each folder fits its CI job):
 
 | Check | Shape | Result |
 |---|---|---|
 | `reach` | `NoHandoffLearns`, a reachability control: a successor learns a slot | violation (8 states) |
-| `safety` | NB 1, NS 2, two commands, one restart | pass (875 thousand states) |
-| `safety_elect` | NB 2, NS 1, one restart, a later election | pass (2.5 million states) |
-| `late_beat_safe` | `safety` with the beat of the code before #902 (`BeatGuard = FALSE`) | pass (950 thousand states) |
-| `live`, `live_gone` | `Ends` with a lost `Accept`, and with a lost payload or a restarted successor | pass (115 thousand, 441 thousand states) |
+| `safety` | NB 1, NS 2, two commands, one restart | pass (1.6 million states) |
+| `safety_elect` | NB 2, NS 1, one restart, a later election | pass (4.8 million states) |
+| `late_beat_safe` | `safety` with the beat of the code before #902 (`BeatGuard = FALSE`) | pass (1.6 million states) |
+| `live`, `live_gone` | `Ends` with a lost `Accept`, and with a lost payload or a restarted successor | pass (115 thousand, 604 thousand states) |
 | `grid` (`long`) | the 2 x 2 full grid, NB 1, NS 2, no restart | pass (2.5 million states, 7 minutes) |
 | `owner_twice` (`long`) | `safety_elect` where one node owns every ballot: the predecessor campaigns again after it hands on | pass (2.7 million states, 6 minutes) |
 | `two_ballots` (`long`, bounded at 60 minutes) | NB 2, NS 2: a tail with a decided and a pending slot meets an election with its gap fill | no violation in 5.4 million distinct states, to depth 17 (a first run, stopped after 13 minutes) |
@@ -2352,6 +2356,8 @@ The invariants are `Agreement`, `LearnedChosen`, `NoFillChosen` and `FloorChosen
   registered ballot at or above the watermark) has, in each of its Phase-1 quorums, a member
   that holds a record there or whose floor is above the slot. The candidate needs a quorum of
   each such configuration, so it meets that member. This is the question of #1218.
+- `VoteAddressed`: each 2b is from a member of the configuration of its ballot. Phase 2
+  addresses `C_b` alone.
 
 Results (`truncation-reconfig/checks.txt`: four acceptors, ballot 1 is `a1`'s, ballot 2 (the
 reconfiguration) is `a3`'s, ballot 3 is `a2`'s, the values `trunc` and `Noop`; `a2`, `a3` and
@@ -2367,7 +2373,7 @@ workers):
 | `gc_won` | ci | the GC at the win; two ballots, one slot | `Recoverable` violation |
 | `cover_joined` | ci | the new member counts with no record; two ballots, one slot | `Recoverable` violation |
 | `gc_won_fill` | ci | the GC at the win; two slots, no node catches up | `NoFillChosen` violation (1.4 million states, 73 s) |
-| `safety` | ci | the rules of the code; two ballots, one slot | pass (302 thousand states, 20 s) |
+| `safety` | ci | the rules of the code; two ballots, one slot | pass (399 thousand states, 72 s with 4 workers) |
 | `cover_joined_fill` | long | the new member counts with no record; two slots, `a3` alone catches up | `NoFillChosen` violation (4.8 million states, 4.5 min) |
 | `three_ballots` | long | the rules of the code; one slot | pass (41.5 million states, 54 min) |
 | `two_slots` | long | the rules of the code; two ballots | no violation in 43.8 million distinct states (bounded: stopped after 63 min, 21.2 million states left on the queue) |

@@ -27,6 +27,9 @@ live               pass       long
 live_release       pass       long
 grid_slack         violation  ci
 grid               pass       ci
+# A crash of a machine: a matchmaker whose machine crashed writes nothing
+# (CrashedStill).
+crash_resize       pass       ci
 grid_long          pass       long  120
 heal_partitioned_short violation ci
 heal_partitioned   pass       long

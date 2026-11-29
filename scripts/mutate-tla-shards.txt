@@ -35,6 +35,7 @@ held-reseat-back 0
 held-floor-retry 0
 journal-ids 3
 leader-handoff 12
+leader-handoff-elect 0
 matchmaker 3
 multi-paxos 14
 multi-paxos-roll 0
@@ -43,6 +44,7 @@ peer-pull 1
 proxy-leader 1
 read-replica 0
 reads 40
+reads-bypass 0
 reads-rows4 0
 reseat-many 1
 retire-fence 18

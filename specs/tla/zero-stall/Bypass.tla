@@ -25,8 +25,6 @@
 (*                     the slots that wait for it do not count, and the hold *)
 (*                     does not count.                                       *)
 (*          "early"  = a control: the leader asks with no condition.         *)
-(* CheckWm: TRUE = bypass only if the highest watermark in the matchmaker    *)
-(*          answers is at most the old ballot.                               *)
 (* Reads  : TRUE = the leader acks the chosen slots to the clients, and the  *)
 (*          model has the leaderless reads of Compartmentalized Paxos        *)
 (*          (section 3.4) with the rule of paros (quorum_read.rs).           *)
@@ -81,7 +79,7 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner, Check, Mode,
-          Gc, CheckWm, Reads, Hold, CfgChoices, Handoff, Relinquish, HandoffCarry,
+          Gc, Reads, Hold, CfgChoices, Handoff, Relinquish, HandoffCarry,
           ChainRule, SuccessorBypass, Restarts, RestartBypass, Gone, ReadHold
 
 Ballots == 1..NB
@@ -272,7 +270,6 @@ Bypass(b, b2) ==
           /\ NextOf(n, b, b2)
           /\ Settled(n, b)
           /\ Check => \A r \in hist[b2] : ~ (r[1] > b /\ r[1] < b2)
-          /\ CheckWm => maxwm[b2] <= b
           /\ status' = [status EXCEPT ![b] = "switched", ![b2] = "leading"]
           /\ safe' = [safe EXCEPT ![b2] =
                 [s \in Slots |->
@@ -303,9 +300,12 @@ HandOn(b, n) ==
                    acked, seen, via, restarts>>
 
 \* "p212" only: the Phase 1 at the new ballot for the slots below the frontier.
-\* With no slot that waits, it changes nothing.
+\* With no slot that waits, it changes nothing. No guard on the status of b:
+\* with ChainRule only a leading ballot holds a pending slot (PendingLeads),
+\* since Settled refuses a bypass from a ballot with one and Propose cannot
+\* fill one. The control ChainRule = FALSE must fail, and more behaviours
+\* keep it failing.
 Phase1Low(b) ==
-    /\ status[b] = "leading"
     /\ Covered(b)
     /\ safe' = [safe EXCEPT ![b] =
           [s \in Slots |-> IF safe[b][s] = Pending THEN SafeAt(b, s) ELSE safe[b][s]]]
@@ -481,6 +481,13 @@ WmRedundant ==
          /\ NextOf(holder[b], b, b2)
          /\ ~ \E r \in hist[b2] : r[1] > b /\ r[1] < b2)
             => maxwm[b2] <= b
+
+\* A matchmaker never lowers its watermark: a lower one would let a campaign
+\* below it register again.
+WmGrows == [][\A m \in Matchmakers : wm'[m] >= wm[m]]_vars
+
+\* With ChainRule, a slot waits for a fence Phase 1 only at a leading ballot.
+PendingLeads == ChainRule => \A b \in Ballots : HasPending(b) => status[b] = "leading"
 
 \* Not a real invariant. TLC must find a trace with two bypasses in a row.
 NoChain == ~ \E b \in Ballots : via[b] # 0 /\ via[via[b]] # 0
