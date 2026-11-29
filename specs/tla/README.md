@@ -232,7 +232,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` | not built (step 3 of `docs/archive/journal-design-a/prompt.md`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` (the held tally across a change of the replica set); `segment-reseat/` (the route, the join and the removed member across a `SetReplicas`); `reseat-many/` (the removed members over several `SetReplicas`, and the refusal of a removed member); `heal-learn/` (the heal of a sealed segment, learned from the chain); `heal-chain/` (the decree of each heal at the matchmakers, the chain and the handover; the matchmaker half is built, `matchmaker/heal.rs`, the node half is not); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
+| Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` (the held tally across a change of the replica set); `segment-reseat/` (the route, the join and the removed member across a `SetReplicas`); `reseat-many/` (the removed members over several `SetReplicas`, and the refusal of a removed member); `heal-learn/` (the heal of a sealed segment, learned from the chain); `heal-chain/` (the decree of each heal at the matchmakers, the chain and the handover; the matchmaker half is built, `matchmaker/heal.rs`, and the proposer of a heal, `matchmaker/healer.rs`; the rest of the node half is not); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -2893,7 +2893,7 @@ replica holds only chosen slots of its own segments).
 | `skip_none` (in `held-floor-released/`) | ci | pass of `NoSkipDrop`: `reach_skip` with `Skip = "none"`; segment 1 is never held, so no floor passes segment 2: without the rule, the segment with no replicas stops the held prefix |
 | `released_hold` (in `held-floor-released/`) | ci | pass: the decided `Hold` (`HoldBy = "decided"`) of the released segment 1 with no replicas, and `a1` judges (`CutHoldPlan`), with `OneAnswer`, `DupHasRecord` and `FoldedHeld` |
 | `reach_released_hold` (in `held-floor-released/`) | ci | violation of `NoHoldDrop`: the constants of `released_hold`; `a1` folds the `Hold` and drops the released segment |
-| `trimmed` (in `held-floor-trimmed/`) | ci | pass: `released_hold` with the replicas `r1` and `r2` of segment 1 (`Reps12`) and `TrimBy = "released"`; a replica that did not copy segment 1 reads the state at the floor of an acceptor and its head `first_seq` (`TrimProof`), marks the segment `Trimmed` and drops what it holds of it, and `TrimmedReleased` holds with every invariant of `released_hold` (0.16 million distinct states) |
+| `trimmed` (in `held-floor-trimmed/`) | ci | pass: `released_hold` with the replicas `r1` and `r2` of segment 1 (`Reps12`) and `TrimBy = "released"`; a replica of segment 1 reads the state at the floor of an acceptor and its head `first_seq` (`TrimProof`), marks the segment `Trimmed` and drops what it holds of it, and `TrimmedReleased` holds with every invariant of `released_hold` (0.1 million distinct states) |
 | `reach_trimmed` (in `held-floor-trimmed/`) | ci | violation of `NoTrimmed`: the constants of `trimmed`; a replica marks segment 1 `Trimmed` |
 | `trimmed_late` (in `held-floor-trimmed/`) | ci | pass: `c1`, `roll2`, `c2`, then a `Truncate` of `c1` (`LatePlan`): the floor is the slot of `c2`, and the state sealed there predates the `Truncate`, so only the head `first_seq` proves segment 1 released |
 | `reach_trimmed_late` (in `held-floor-trimmed/`) | ci | violation of `NoTrimmed`: the constants of `trimmed_late`; the head `first_seq` proves the release |
@@ -3085,16 +3085,24 @@ rules that the recommendation of R8 proposes:
   and a member of the new set activates with them merged into what it holds. A value that the
   old set chose has a vote in each stop quorum, and every vote above it has the same value, so
   the highest vote is the chosen value.
-- A heal ballot opens in one set only: a Phase 1 counts only the promises of the generation in
-  force, so a proposer of the new set runs Phase 1 again there, and since every activated member
-  promised at least the carried promise, its ballot is strictly above it (the model writes the
-  consequence, `b > carried.promise[k]`, which is weaker than the code's rule). A proposal of the old set needs a Phase-1 quorum of the old
-  set, which meets the stop quorum, so its ballot is at or below the carried promise. The
-  ballots of the two sets are disjoint, so one value is voted at each ballot (`OneValue`), and a
-  member of both sets that keeps a vote the stop quorum did not report holds a vote of an old
-  ballot, below every ballot of the new set: Phase 1 of the new set treats it as any old vote.
-  Inside one set a proposer proposes one value at a ballot, because its round is durable, as the
-  round of the handover's own decree (#1229 (a stale `Stopped` reply reuses a decree ballot)).
+- One value is voted at each ballot. A member of the new set activates with at least the carried
+  promise, so a ballot that a Phase-1 quorum of the new set promised is at or above every ballot
+  that the old set proposed: such a proposal needed a Phase-1 quorum of the old set, which meets
+  the stop quorum. A ballot opens once, in one generation, because a node's heal round is
+  durable and each decree opens above it, as the round of the handover's own decree (#1229 (a
+  stale `Stopped` reply reuses a decree ballot)). The model writes this as a guard of `Propose`:
+  no generation proposed the ballot yet. A member of both sets that keeps a vote the stop quorum
+  did not report holds a vote of an old ballot, and Phase 1 of the new set treats it as any old
+  vote.
+- A Phase 1 counts each answer when it came, as the `Healer` does (`Stale = TRUE`, the ghost
+  `answers`, which only grows): a member can freeze, report or activate in the new set after it
+  answered, and its answer still counts with the vote it reported then. It counts only the
+  answers that members sent while they served its generation (a `Promised` names its
+  generation): a promise given in the old set was given before the member held the carried
+  votes. Without that rule, two members of both sets that promised in the old set and missed
+  its vote make a quorum of the new set that never heard the chosen value (`heal_mixed`). A promise is at or
+  above the member's promise, as the shared `Acceptor` gives it (an equal ballot is promised
+  again).
 
 `Safe` holds that one value is chosen for each heal across the two sets (`ChosenOnce`), that
 every record of the chain is chosen (`ChainTrue`), that each chosen heal changes the set that
@@ -3112,12 +3120,15 @@ model values, and each check permutes the ones that play the same part. `Carried
 | Check | CI | Result |
 |---|---|---|
 | `heal` | ci | pass of `Safe` and `CarriedOnce`: one heal across a handover from `{x, y, z}` to `{y, z, w}`, three ballots, two sets to choose from |
+| `heal_stale` | ci | pass of `Safe` and `CarriedOnce`: as `heal` with two ballots, and a Phase 1 that counts each answer when it came (`Stale = TRUE`): a member can freeze, report or activate in the new set after it answered |
+| `heal_mixed` | ci | violation of `ChosenOnce`: the control `Fence = "mixed"`, with `Stale = TRUE`, across a handover from `{x, y, z, u1, u2}` to `{x, y, w}`; a Phase 1 of the new set also counts the promises that x and y gave in the old set, and they missed the vote that z, u1 and u2 chose, so the new set proposes another value. The search is cut to the shape of that witness (`FiveBound` of `MC.tla`), since the whole graph of six members does not fit in a CI job |
+| `heal_five` | ci | pass of `ChosenOnce`: the rule on the search of `heal_mixed` (the same handover from five to three, the same cut `FiveBound`: x and y stay active and vote only in the new set, z, u1 and u2 choose in the old set, nobody publishes), so the control loses the rule and not the cut |
 | `heal_chain` | ci | violation of `Safe`: the control `Carry = "chain"`; the close carries only the chain, so a heal that the old set chose and nobody published is lost, and the new set chooses another |
 | `heal_one` | ci | violation of `Safe`: the control `Carry = "one"`; the close carries the votes of one report, which can miss the vote of the chosen heal |
 | `heal_frozen` | ci | violation of `Safe`: the control `Frozen = TRUE`; a frozen member votes after its report left, and the old set chooses a heal that the close did not see |
 | `heal_proposed` | ci | violation of `Safe`: the control `Source = "proposed"`; a node publishes the value that it proposed |
-| `heal_fence` | ci | violation of `ChosenOnce` (the check judges it alone, so the control shows the loss and not only a broken `OneValue`): the control `Fence = "none"`; the new set opens a ballot that the old set used, with another value, and a member outside the stop quorum keeps its old vote at that ballot |
-| `heal_two` | ci | pass of `Safe` and `CarriedOnce`: two heals across a handover from `{x, y, z}` to `{y, z}`, one ballot. With one ballot and the fence, heal 1 cannot open in the new set, and heal 2 opens there only when no stop report promised it, so no decree meets an old vote across the sets: the check shows that the new set opens heal 2 on a chosen heal 1 that its members hold (`reach_carried_two`), not a contest across the sets (that is `heal`, with one heal and three ballots) |
+| `heal_fence` | ci | violation of `ChosenOnce` (the check judges it alone, so the control shows the loss and not only a broken `OneValue`): the control `Fence = "none"`; a ballot opens again in the other generation (a round that is not durable), here the new set opens a ballot that the old set used, with another value, and a member outside the stop quorum keeps its old vote at that ballot |
+| `heal_two` | ci | pass of `Safe` and `CarriedOnce`: two heals across a handover from `{x, y, z}` to `{y, z}`, one ballot. With one ballot, which opens once, no decree meets an old vote across the sets: the check shows that the new set opens heal 2 on a chosen heal 1 that its members hold (`reach_carried_two`), not a contest across the sets (that is `heal`, with one heal and three ballots) |
 | `heals` | ci | pass of `Safe` and `CarriedOnce`: two heals of one segment over one set of three, no handover |
 | `heals_vote` | ci | violation of `Safe`: the control `Base = "vote"`; heal 2 opens on a vote of heal 1, and heal 1 chooses another value |
 | `reach_carried` | ci | violation of `NoCarriedHeal`: a member of the new set holds in its chain a heal that the old set chose |

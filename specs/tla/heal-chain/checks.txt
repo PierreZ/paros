@@ -6,6 +6,9 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 heal           pass       ci
+heal_stale     pass       ci
+heal_mixed     violation  ci
+heal_five      pass       ci
 heal_chain     violation  ci
 heal_one       violation  ci
 heal_frozen    violation  ci

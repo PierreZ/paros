@@ -186,7 +186,10 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   recommendation of R8 of §4.7). R8 takes the change of a sealed set from Delos
   `reconfigModify`; the decree at the matchmakers and its carry across a handover are rules of
   paros, with their controls in `heal-chain/` (`heal_chain`, `heal_one`, `heal_fence`). The
-  node half is not built.
+  proposer of a heal is built too (`Healer`, `matchmaker/healer.rs`: a durable heal round, the
+  generation fence, P2c, and the publish of the chosen value to a majority). The rest of the
+  node half (the order from the driver, the read of the chain on each beat, the versioned held
+  tally) is not built.
 
 ## 10. Pitfalls
 
