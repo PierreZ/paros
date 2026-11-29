@@ -198,7 +198,10 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   delayed across two changes of the set does not count (`specs/tla/held-reseat/`, the control
   `back_arrival` of `specs/tla/held-reseat-back/`), and its peers are the healed set, so a member that a heal added pulls the
   segment from it (a member that a `SetReplicas` removed stays stopped: a heal must not name it
-  again, an Open of R8). The order from the driver is not built.
+  again, an Open of R8). The flavors `segment-heal` and `segment-heal-handover` of consensus-sim walk the heal under faults, the second across handovers:
+  healers at the nodes order heals, two at once in half the orders, and the oracle `HEAL_TRUE`
+  judges that each chain holds one sequence of sets on the sealed set (`Mutant::HealOffSeal` is
+  its control). The order from the journal controller is not built.
 
 ## 10. Pitfalls
 

@@ -289,6 +289,7 @@ impl Matchmaker {
         let mut merged = held.clone();
         merge_chain(&mut merged, &from);
         if merged != *held {
+            probe!(reachable, "matchmaker: a publish of a heal grows the chain");
             self.hard_state.journal.segments = merged;
             self.stage_scalars();
         }

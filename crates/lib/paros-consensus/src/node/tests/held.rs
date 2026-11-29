@@ -365,9 +365,11 @@ fn held_first(first: &ReplicaSet) -> ([ColocatedNode; 3], Vec<Matchmaker>, Slot)
     let (mut nodes, mut mms) = super::route::cluster_with_first(Some(first), 3);
     let q = super::route::matchmade(&mut nodes, 0, &mut mms);
     deliver_all(&mut nodes, q);
-    // Nothing is sealed: the leader reads nothing.
+    // Nothing is sealed: the leader reads nothing, and no fold noted a
+    // sealed segment.
     nodes[0].read_heals();
     assert_eq!(read_at(&mut nodes[0], &mut mms), []);
+    assert!(nodes[0].sealed_segment(SegmentId::FIRST).is_none());
     // One write, so that no `Truncate` has released the segment.
     let mut routed = Vec::new();
     own_and_write(&mut nodes, &mut routed);
@@ -386,6 +388,15 @@ fn held_first(first: &ReplicaSet) -> ([ColocatedNode; 3], Vec<Matchmaker>, Slot)
         let _ = nodes[0].on_segment_ack(&ack);
     }
     let end = Slot(slot.0 + 1);
+    // Every fold noted the sealed segment, with the set that keeps it: the
+    // set that the first heal changes.
+    for node in &nodes {
+        let sealed = node
+            .sealed_segment(SegmentId::FIRST)
+            .expect("the fold sealed the first segment");
+        assert_eq!((sealed.start, sealed.end), (Slot(0), end));
+        assert_eq!(sealed.replicas.as_ref(), Some(first));
+    }
     nodes[0].step(held(8, 0, end));
     nodes[0].step(held(9, 0, end));
     assert_eq!(nodes[0].held_at(SegmentId::FIRST), Some(0));

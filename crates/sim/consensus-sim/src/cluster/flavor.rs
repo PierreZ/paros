@@ -78,6 +78,14 @@ pub enum LastSite {
     /// last (`ColocatedNode::set_replicas`, in a quarter of the proposals).
     /// The removed site stops at it and the added one pulls the segment.
     Added,
+    /// It sleeps too, and it is not a replica of the first segment: once a
+    /// node's fold sealed the first segment, the operator orders at that
+    /// node, in a quarter of the proposals, the next heal of the segment
+    /// (R8 of §4.7, a decree at the matchmakers): the last site in for the
+    /// first one, or the first one back in for the last. Each node and
+    /// replica reads the chosen heals from the chain, and the added site
+    /// pulls the segment from its peers.
+    Healed,
 }
 
 impl LastSite {
@@ -91,6 +99,19 @@ impl LastSite {
     #[must_use]
     pub fn reseats(self) -> bool {
         self == Self::Added
+    }
+
+    /// Whether the walk heals the sealed first segment.
+    #[must_use]
+    pub fn heals(self) -> bool {
+        self == Self::Healed
+    }
+
+    /// Whether the last site is out of the first segment's set: a change of
+    /// the set adds it.
+    #[must_use]
+    pub fn outside_first(self) -> bool {
+        self.reseats() || self.heals()
     }
 }
 
@@ -488,6 +509,42 @@ impl Flavor {
         }
     }
 
+    /// The heal of a sealed segment (R8 of §4.7): the walk of
+    /// [`segment_replicas`](Flavor::segment_replicas) with four replica
+    /// sites, the first three the replicas of the first segment and the
+    /// last asleep until the settle rounds, and the heals
+    /// ([`LastSite::Healed`]) that the operator orders once a fold sealed
+    /// the segment: each a decree at the matchmakers that a node's healer
+    /// runs. The leader's held tally and every replica learn the heals from
+    /// the chain; the added site pulls the segment from its peers.
+    #[must_use]
+    pub fn segment_heal() -> Self {
+        Self {
+            name: "segment-heal",
+            replicas: 4,
+            last_site: LastSite::Healed,
+            ..Self::segment_replicas()
+        }
+    }
+
+    /// The heal of a sealed segment across handovers of the matchmaker set
+    /// (R8 of §4.7, `specs/tla/heal-chain/`): the walk of
+    /// [`segment_heal`](Flavor::segment_heal) with two matchmaker spares
+    /// and [`Action::Handover`]. A heal's decree crosses a handover with
+    /// its promises and votes carried, a healer meets a set that moved
+    /// (`HealStep::Superseded`), and a reader is refused with the later
+    /// set. As the `handover` walk, it is traced against the model of the
+    /// generations.
+    #[must_use]
+    pub fn segment_heal_handover() -> Self {
+        Self {
+            name: "segment-heal-handover",
+            matchmaker_spares: 2,
+            options: &[Action::Reconfigure, Action::Truncate, Action::Handover],
+            ..Self::segment_heal()
+        }
+    }
+
     /// The journal controller (#1564 (journal controller, version 1)):
     /// matchmakers, three acceptors and three spares, and two controllers,
     /// one with a view that lags. When the faults stop, a member of the
@@ -664,6 +721,11 @@ pub enum Mutant {
     /// `SetReplicas` removed it. Caught by
     /// [`MOVED_TRUE`](crate::oracle::ledger::MOVED_TRUE).
     ForgeMove,
+    /// The operator's order of a heal takes a sealed set that the fold
+    /// never gave (the fold's set without its first member), so the first
+    /// heal sits on a set that no `Roll` sealed. Caught by
+    /// [`HEAL_TRUE`](crate::oracle::ledger::HEAL_TRUE).
+    HealOffSeal,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
