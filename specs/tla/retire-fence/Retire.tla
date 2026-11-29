@@ -402,10 +402,9 @@ Crash(n) ==
 TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
 
 \* m refuses the reconfiguration b, as `MatchRefusal::Retired`, and the
-\* leader records the refusal (`Matchmaking::refuse_retired`). The code
+\* leader records the refusal (`Matchmaking::refuse_retired`). A matchmaker
 \* refuses such a registration with and without Abandon; only
-\* AbandonRetired reads the record, so Next takes this step only with
-\* Abandon on.
+\* AbandonRetired reads the record.
 RefuseRetired(b, m) ==
     /\ status[b] = "matching"
     /\ kind[b] = Reconf
@@ -442,9 +441,7 @@ Next ==
     \/ \E n \in Nodes : Comeback(n)
     \/ \E n \in Nodes, m \in Matchmakers : RejoinOne(n, m)
     \/ \E n \in Nodes : Crash(n)
-    \* The refusal record is read only by AbandonRetired: with Abandon off,
-    \* a refusal would change no other step and only multiply the states.
-    \/ Abandon /\ \E b \in Ballots, m \in Matchmakers : RefuseRetired(b, m)
+    \/ \E b \in Ballots, m \in Matchmakers : RefuseRetired(b, m)
     \/ \E b \in Ballots : AbandonRetired(b)
 
 Spec == Init /\ [][Next]_vars
