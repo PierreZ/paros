@@ -14,6 +14,8 @@ Three == (1 :> {a1, a2, a3}) @@ (2 :> {b1, b2, b3})
 ThreeOne == (1 :> {a1, a2, a3}) @@ (2 :> {b1})
 \* One move, each set of one machine.
 Pair == (1 :> {a1}) @@ (2 :> {b1})
+\* One move from one machine onto a set of two: b2 owns no ballot.
+OneTwo == (1 :> {a1}) @@ (2 :> {b1, b2})
 \* Two moves, each set of one machine.
 Ones == (1 :> {a1}) @@ (2 :> {b1}) @@ (3 :> {c1})
 
@@ -27,6 +29,8 @@ OwnNew == [b \in Ballots |-> IF b = 1 THEN a1 ELSE b1]
 \* a1 leads the first set and opens the move too (a leader that is not a
 \* member of the new set); b1 campaigns after it.
 OwnOld == [b \in Ballots |-> IF b <= 2 THEN a1 ELSE b1]
+\* b2, a member of the new set that starts empty, campaigns after b1.
+OwnLate == [b \in Ballots |-> IF b = 1 THEN a1 ELSE IF b = 2 THEN b1 ELSE b2]
 \* Two moves: the first member of each set leads it.
 OwnChain == [b \in Ballots |-> IF b = 1 THEN a1 ELSE IF b = 2 THEN b1 ELSE c1]
 

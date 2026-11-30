@@ -4,11 +4,13 @@
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
 # The controls: each rule off finds its bug.
-join_any              violation  ci
+campaign_any          violation  ci
+join_one              violation  ci
 gc_won                violation  ci
 roll_old              violation  ci
 # The reach checks: the cases of the question happen.
 reach_clean           violation  ci
+reach_takeover        violation  ci
 reach_below           violation  ci
 reach_wipe            violation  ci
 reach_chain           violation  ci
@@ -16,7 +18,14 @@ reach_chain           violation  ci
 safety                pass       ci
 # One move from a set of three onto a set of one, one slot, one lost disk.
 wipe                  pass       ci
-pair_three_ballots    pass       ci
+# One move from one machine onto a set of two, two slots: a member of the new
+# set that owns no ballot.
+one_two               pass       ci
+# A late candidate: `b2`, a member of the new set that starts empty, campaigns
+# from any slot after `b1` joined and the GC forgot the first set. No command.
+late                  pass       ci
+# `safety` with a second ballot of the new set.
+pair_three_ballots    pass       long  30
 # One move from a set of three, two slots (a command, then the cut).
 three_one             pass       long  15
 three_one_old_leader  pass       long  15
