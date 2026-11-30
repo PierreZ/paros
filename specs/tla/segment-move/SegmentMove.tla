@@ -316,7 +316,10 @@ DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 \* of H, a majority of set g - 1 (`F + 1` machines), hold each slot below t,
 \* and none of them shows the cut `RollTo[g]` below t - 1: the floor goes one
 \* past the cut at most, so j drops nothing of its own segment. When H shows
-\* the cut at t - 1, j knows that its segment starts at t. With the control
+\* the cut at t - 1, j knows that its segment starts at t. A machine of H
+\* that has a floor joined past its own cut: a machine that joined before
+\* its cut holds no record below its floor, and it could hide the cut for
+\* set g there. With the control
 \* `JoinRule = "one"`, H is one machine of set g - 1.
 Join(j, t) ==
   LET g == SetOf(j)
@@ -325,6 +328,7 @@ Join(j, t) ==
      /\ floor[j] < t
      /\ \E H \in (IF JoinRule = "held" THEN Maj(Sets[g - 1]) ELSE {{p} : p \in Sets[g - 1]}) :
           /\ HoldBelow(H, t)
+          /\ \A a \in H : floor[a] = 0 \/ a \in sealed
           /\ \A a \in H : \A u \in 0..(t - 2) : learned[a][u] # RollTo[g]
           /\ sealed' = IF \E a \in H : learned[a][t - 1] = RollTo[g]
                         THEN sealed \cup {j} ELSE sealed

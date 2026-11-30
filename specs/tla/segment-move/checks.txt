@@ -24,6 +24,8 @@ one_two               pass       ci
 # A late candidate: `b2`, a member of the new set that starts empty, campaigns
 # from any slot after `b1` joined and the GC forgot the first set. No command.
 late                  pass       ci
+# Two moves in a row, each set of one machine, two slots.
+chain_two_slots       pass       ci
 # `safety` with a second ballot of the new set.
 pair_three_ballots    pass       long  30
 # One move from a set of three, two slots (a command, then the cut).
@@ -34,5 +36,5 @@ three_slots           pass       long  15
 # One move, each set of three machines.
 three                 pass       long  15
 three_wipe            pass       long  15
-# Two moves in a row, each set of one machine.
+# Two moves in a row, each set of one machine, three slots.
 chain                 pass       long  15
