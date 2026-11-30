@@ -233,6 +233,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` | not built (step 3 of `docs/archive/journal-design-a/prompt.md`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
 | Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` and `held-reseat-back/` (the held tally across a change of the replica set); `segment-reseat/` (the route, the join and the removed member across a `SetReplicas`); `reseat-many/` (the removed members over several `SetReplicas`, and the refusal of a removed member); `heal-learn/` (the heal of a sealed segment, learned from the chain); `heal-chain/` (the decree of each heal at the matchmakers, the chain and the handover; the matchmaker half is built, `matchmaker/heal.rs`, and the proposer of a heal, `matchmaker/healer.rs`; the leader's read of the heals and the versioned held tally, `node/held.rs` and `collector/held.rs`; the replica's read and stamp, `replica_node/heal.rs`; walked under faults by the flavors `segment-heal` and `segment-heal-handover` of consensus-sim, with the oracle `HEAL_TRUE`; no trace spec follows the decree); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
+| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor one past the cut, and the old set keeps its segment | not built (the rework of segments, 2026-11-30) | `segment-move/` | the model; the code and the removal of the copy (`Hold`, the held tally, `SetReplicas`, the heals) come after it |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -3173,6 +3174,84 @@ What is not in the model: the order of the controller and the node that runs it 
 ballot can run at any time), the liveness of the learning (`heal-learn/`), the held tally across
 the heal (`held-reseat/`), lost matchmaker state, more than one handover (`generations/` chains
 them), and the decree that chooses the successor set. A proposed rule, modelled and not built.
+
+### `segment-move/`: the next segment on a new set of machines, with no copy of the old one
+
+The segments of §4.7 keep the acceptors at a `Roll`, so the sealed segment must go to other
+machines: the replicas copy it, a tally counts the copies, a `Hold` lets the acceptors drop it,
+and a heal repairs a copy. This model asks the opposite question (Pierre, 2026-11-30: "moving data
+is harder than moving the new segment in a new machine"): can the next segment go to a new set of
+machines, when no member of that set ever receives a slot of the old segment?
+
+The model is `truncation-reconfig/` without `Truncate` and CTRL, and with these rules:
+
+- **A set for each segment.** The sets `Sets[1]`, `Sets[2]`, ... share no machine. A ballot `b`
+  uses `Sets[Gen[b]]`: a move to the next set is a reconfiguration, and a reconfiguration is a
+  round change (`ColocatedNode::reconfigure`). Matchmaking, Phase 1 over each set of `H_b` and
+  Phase 2 on the set of the ballot alone are the ones of `truncation-reconfig/`.
+- **The cut is the first new command of the new round.** A leader of set `g > 1` that wins
+  Phase 1 proposes again what it recovered, then the command `RollTo[g]` at its frontier, unless
+  it knows of that command or recovered it. The first chosen `RollTo[g]` ends the segment of set
+  `g - 1`. A leader of the old set never proposes the cut: the control `RollBy = "old"` lets it,
+  and it pipelines above the cut.
+- **The old set keeps its segment.** The members of set `g - 1` learn each slot up to the cut as
+  learners (`Decide`, `CatchUp`), also the slots that the new round chose below the cut.
+- **A new member joins past the cut** (`Join`). A member of set `g` takes its floor one past
+  `RollTo[g]` and drops what it voted below, as the trim-point jump does. It never receives a
+  slot of the old segment.
+- **The join waits for `F + 1` holders** (`Held`). A member of set `g` joins only once a majority
+  of set `g - 1` holds each slot up to the cut. This is the one rule that the model adds. The
+  control `JoinRule = "any"` joins as soon as one peer learned the cut.
+- **The GC is the one of `node/gc.rs`**, with no change: the leader forgets the older sets once
+  a Phase-2 quorum of its set holds each slot below its election fence, and a slot below a floor
+  counts as held. The control `GcRule = "won"` forgets them at the win.
+- **A wipe** (`Wipes`): a machine loses its disk and never takes a step again, as in
+  `truncation-reconfig/`.
+
+The invariants are `Agreement`, `LearnedChosen`, `FloorChosen` and `Recoverable` of
+`truncation-reconfig/`, and:
+
+- `FloorAtEnd`: the floor of a member of set `g` is one past the first chosen `RollTo[g]`. A new
+  member drops nothing of its own segment.
+- `Kept`: a slot that some machine dropped is on a majority of one set, where a wiped member
+  counts in the majority, and on one machine that is up at least. This is the durability that
+  the copy gave before. It holds for at most `F` wipes.
+- `NoStray`: no slot above the cut for set `g` is chosen by an older set. Everything after the
+  cut is on the new sets.
+- `WipedStill`: the store of a wiped machine does not change.
+
+Results (`segment-move/checks.txt`; the values are one command, `Noop` and the cuts; `a1` leads
+the first set and `b1` the second; the CI set runs in about 7.5 minutes with 4 workers):
+
+| Check | CI | Result |
+|---|---|---|
+| `join_any` | ci | violation of `Kept`: a new member joins and drops the cut before a member of the old set learned it |
+| `gc_won` | ci | violation of `Recoverable`: the GC at the win forgets the first set, and the new set holds no record of a slot that the first set chose |
+| `roll_old` | ci | violation of `NoStray`: a leader of the old set proposes the cut, and the old set chooses a slot above it |
+| `reach_clean` | ci | violation of `NoCleanMove`, a reach check: the first set is forgotten, the new set chooses a slot above the cut, and no member of the new set ever voted a slot below the cut |
+| `reach_below` | ci | violation of `NoRecoveredBelow`, a reach check: the new round chooses a slot below the cut (a recovery), and the first set learns it all the same |
+| `reach_wipe` | ci | violation of `NoWipedHolder`, a reach check: a member of the first set loses its disk after a new member dropped the segment |
+| `reach_chain` | ci | violation of `NoSecondMove`, a reach check: two moves in a row, the cut for set 3 above the cut for set 2, a member of each new set joined, and the older sets forgotten |
+| `safety` | ci | pass: one move, each set of one machine, three slots, two ballots (12 thousand states) |
+| `wipe` | ci | pass: one move from a set of three onto a set of one, one slot, one wipe (69 thousand states) |
+| `pair_three_ballots` | ci | pass: `safety` with a second ballot of the new set (0.91 million states, about 6 minutes) |
+| `three_one` | long | no violation in 1.7 million distinct states (bounded: 15 minutes, 2 workers, 0.48 million states left on the queue): one move from a set of three onto a set of one, two slots |
+| `three_one_old_leader` | long | no violation in 1.8 million distinct states (bounded: 15 minutes, 2 workers, 0.97 million states left on the queue): the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
+| `three_one_wipe` | long | no violation in 2.6 million distinct states (bounded: 15 minutes, 2 workers, 0.96 million states left on the queue): `three_one` with one wipe |
+| `three_slots` | long | no violation in 1.6 million distinct states (bounded: 15 minutes, 2 workers, 0.86 million states left on the queue): `three_one` with three slots |
+| `three` | long | no violation in 1.8 million distinct states (bounded: 15 minutes, 2 workers, 1.0 million states left on the queue): one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set) |
+| `three_wipe` | long | no violation in 1.9 million distinct states (bounded: 15 minutes, 2 workers, 1.0 million states left on the queue): `three` with one wipe |
+| `chain` | long | no violation in 0.44 million distinct states (bounded: 15 minutes, 2 workers, 0.19 million states left on the queue): two moves in a row, each set of one machine, three slots, one ballot for each set |
+
+What the model shows: the move needs no copy, no tally of copies, no `Hold` and no heal. The
+matchmakers' history of the sets is the chain of segments. A set has two lives: it answers
+Phase 1 until the GC forgets it, and it holds its segment until a `Truncate` covers it.
+
+What is not in the model, and stays **Open** until the docs and the code of the rework: the
+`Truncate` that releases an old set; a read of an old segment from its set; a wiped machine that
+comes back or is replaced inside a sealed segment (the model only shows that `F` wipes lose no
+slot); a restart; the chain as the matchmakers publish it; and the long checks, which are bounded
+runs, not complete ones.
 
 ### `peer-pull/`: the pull of a lagging replica from a peer of its segment, for step 6 of the segments in the core
 

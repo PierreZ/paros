@@ -52,6 +52,7 @@ reads-bypass 11
 reads-rows4 9
 reseat-many 3.2
 retire-fence 18.5
+segment-move 8
 segment-reseat 1.7
 segment-roll 7.5
 takeover 6.5

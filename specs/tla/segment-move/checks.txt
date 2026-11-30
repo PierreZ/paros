@@ -1,0 +1,29 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# The controls: each rule off finds its bug.
+join_any              violation  ci
+gc_won                violation  ci
+roll_old              violation  ci
+# The reach checks: the cases of the question happen.
+reach_clean           violation  ci
+reach_below           violation  ci
+reach_wipe            violation  ci
+reach_chain           violation  ci
+# One move, each set of one machine, three slots.
+safety                pass       ci
+# One move from a set of three onto a set of one, one slot, one lost disk.
+wipe                  pass       ci
+pair_three_ballots    pass       ci
+# One move from a set of three, two slots (a command, then the cut).
+three_one             pass       long  15
+three_one_old_leader  pass       long  15
+three_one_wipe        pass       long  15
+three_slots           pass       long  15
+# One move, each set of three machines.
+three                 pass       long  15
+three_wipe            pass       long  15
+# Two moves in a row, each set of one machine.
+chain                 pass       long  15
