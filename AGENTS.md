@@ -57,8 +57,9 @@ departures, is `docs/architecture/04-7-segments.md` (§4.7).
 
 **The rework of segments (Pierre, 2026-11-30).** A segment stays on the machines that wrote it,
 and the next segment goes to a new set of machines by a reconfiguration and then the `Roll`. No
-machine copies a sealed segment. The copy that steps 5 to 7 of the plan built (the held tally,
-`Hold`, `SetReplicas`, the heals, the route to the replicas of a segment) is to be removed; the
+machine copies a sealed segment. The copy that steps 5 to 7 of the plan built is to be removed:
+the heals and `SetReplicas` are removed, and the held tally, `Hold` and the route to the replicas
+of a segment come next; the
 `Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
 again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
 `specs/tla/segment-move/` its model. The order: the model (done), the docs, the removal, then
@@ -109,7 +110,7 @@ model of `truncation-reconfig/`: a reconfiguration onto an empty member after th
 `specs/tla/held-floor-trimmed/`: a lagging replica of a released segment stops as trimmed; a
 lagging replica of a held segment copies it from a peer, `CanCopy` of `held-floor/` for safety and
 `specs/tla/peer-pull/` for liveness: the pull turns over the replica peers only; the held tally
-across a change of the replica set, `specs/tla/held-reseat/`, a rule that Pierre adopted on 2026-11-27, of which the count of the set in force is built (step 5d) and the version stamp comes with the heal; the route, the join and the removed member across a `SetReplicas`, `specs/tla/segment-reseat/`, built in step 5d, and several of them in one segment with the refusal of a removed member, `specs/tla/reseat-many/`, built in step 5d; and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30)), and the boundaries of
+across a change of the replica set, `specs/tla/held-reseat/`, a rule that Pierre adopted on 2026-11-27, not built; and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30)), and the boundaries of
 the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
 new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
 (`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag
