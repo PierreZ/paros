@@ -205,10 +205,6 @@ impl ColocatedNode {
             usize::try_from(tail.0 - folded.0).is_ok_and(|rolls| rolls <= known),
             "each step of the known tail is one Roll the node knows above its fold"
         );
-        assert!(
-            keepers.is_some() || self.config.segment_replicas.is_none(),
-            "a deployment that names the machines of its first segment knows those of each tail"
-        );
         (tail, keepers.cloned())
     }
 
@@ -242,10 +238,6 @@ impl ColocatedNode {
         }
         probe!(reachable, "move: the leader of a new set cuts the log");
         let next = tail.successor();
-        assert!(
-            next > self.replica.journal().segment.id,
-            "a cut names a segment past the folded tail"
-        );
         let set = ReplicaSet::new(members.iter().copied());
         let result = self.open_proposal(
             None,
@@ -255,9 +247,20 @@ impl ColocatedNode {
                 replicas: Some(set),
             }),
         );
+        let ProposeResult::Accepted(slot) = result else {
+            panic!("a leader that no ballot passed admits its cut");
+        };
+        // The known tail reads the slots at or above the fold: a cut below
+        // it would be proposed again at each beat.
         assert!(
-            matches!(result, ProposeResult::Accepted(_)),
-            "a leader that no ballot passed admits its cut"
+            slot >= self.replica.folded(),
+            "the cut takes a slot that the fold has not passed"
+        );
+        assert!(
+            self.proposer.rounds().get(&slot).is_none_or(
+                |round| matches!(round.command(), Command::Roll(roll) if roll.next == next)
+            ),
+            "the round of the cut, while it is open, holds the cut"
         );
         let (tail, keepers) = self.known_tail();
         assert!(

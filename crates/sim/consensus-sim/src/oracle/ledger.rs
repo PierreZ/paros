@@ -53,8 +53,7 @@
 //!     where a segment is kept by the set of machines that wrote it (M1 of
 //!     §4.7.5), once the faults stop, the machines that the chosen log
 //!     names for its tail segment are the members of the configuration in
-//!     force. The leader of a new set cut the log (M2), so no set writes on
-//!     in a segment that another set keeps. The judge is at the end of the
+//!     force: the leader of a new set cut the log (M2). The judge is at the end of the
 //!     settle rounds: while a move runs, the new set does write below its
 //!     cut (the slots in flight, M6).
 

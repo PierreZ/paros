@@ -134,8 +134,11 @@ The cut of a move is built (M2 of §4.7.5 of the architecture; the model
 `specs/tla/segment-move/`). On a deployment that names the machines of its first segment
 (`Config::segment_replicas`), a segment is the range of slots that one set of machines wrote. The
 leader of a round whose configuration has other members than the machines that keep the tail
-segment proposes the `Roll` itself, before any new command, and the `Roll` names its members
-(`ColocatedNode::cut_for_new_set`, `node/roll.rs`). The reconfiguration is a round change as in
+segment proposes the `Roll` itself, and the `Roll` names its members
+(`ColocatedNode::cut_for_new_set`, `node/roll.rs`). The leader cuts at its win, before any new
+command. When the repair probe owned the slot of a `Roll` at the win, the fold can ignore that
+cut; a later beat then cuts again, after the commands that the round admitted in between (an open
+point of §4.7.5: no model has this second cut yet). The reconfiguration is a round change as in
 [MMP §4.2]; the cut by the new round is a rule of paros, with the control `roll_old` of the model.
 The rest of the move (the join of a new member, the campaign and the catch-up that copy nothing,
 the retirement) is not built.
