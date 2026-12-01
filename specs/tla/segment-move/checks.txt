@@ -9,12 +9,15 @@ catch_any             violation  ci
 join_one              violation  ci
 gc_won                violation  ci
 roll_old              violation  ci
+share_join            violation  ci
+share_three_join      violation  ci
 # The reach checks: the cases of the question happen.
 reach_clean           violation  ci
 reach_takeover        violation  ci
 reach_below           violation  ci
 reach_wipe            violation  ci
 reach_chain           violation  ci
+reach_share           violation  ci
 # One move, each set of one machine, three slots.
 safety                pass       ci
 # One move from a set of three onto a set of one, one slot, one lost disk.
@@ -27,6 +30,14 @@ one_two               pass       ci
 late                  pass       ci
 # Two moves in a row, each set of one machine, two slots.
 chain_two_slots       pass       ci
+# One move that keeps one machine of two (a2 stays and opens the move, b1
+# is new), three slots.
+share                 pass       ci
+# One move that replaces one machine of three, one slot, one lost disk.
+share_three_wipe      pass       ci
+# Two moves, a set that grows and then shrinks ({a1}, {a1, b1}, {b1}), two
+# slots: a new member of the second set stays for the third.
+share_grow            pass       ci
 # `safety` with a second ballot of the new set.
 pair_three_ballots    pass       long  30
 # One move from a set of three, two slots (a command, then the cut).
@@ -37,5 +48,7 @@ three_slots           pass       long  15
 # One move, each set of three machines.
 three                 pass       long  15
 three_wipe            pass       long  15
+# One move that replaces one machine of three, two slots, one lost disk.
+share_three_two       pass       long  15
 # Two moves in a row, each set of one machine, three slots.
 chain                 pass       long  15
