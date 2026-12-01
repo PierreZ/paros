@@ -966,7 +966,6 @@ fn one_registration(round: u64) -> JournalRegistry {
         effective: None,
         retired: BTreeMap::new(),
         segments: Chain::new(),
-        heals: BTreeMap::new(),
     }
 }
 
@@ -1112,56 +1111,4 @@ fn odd_answerers_drop_one_of_an_even_count() {
 fn a_re_send_that_drops_a_request_breaks_its_postcondition() {
     let r = MatchmakerReconfigurer::new(NodeId(7), 0);
     r.assert_requests_since(1);
-}
-
-/// The close carries the decree records of the heals (R8): the maximum
-/// promise and the highest-ballot vote of each heal over the stop quorum
-/// (`Carry = "votes"` of `specs/tla/heal-chain/`; the controls `heal_one`
-/// and `heal_chain` keep one report or none).
-#[test]
-fn a_close_carries_the_highest_heal_vote_and_the_maximum_promise() {
-    use crate::journal::{Heal, HealNumber, ReplicaSet, SegmentId};
-    use crate::matchmaker::{DecreeRecord, HealRequest};
-    let heal = |to: u64| Heal {
-        base: ReplicaSet::new([NodeId(1)]),
-        replicas: ReplicaSet::new([NodeId(to)]),
-    };
-    let mut pool = pool(3, &[0, 1, 2]);
-    let g0 = MatchmakerGeneration(0);
-    // Member 0 voted heal 1 at a low ballot; member 1 at a higher one;
-    // member 2 promised a higher ballot still and voted nothing.
-    for (member, round, vote) in [(0_usize, 1, Some(2)), (1, 2, Some(3)), (2, 4, None)] {
-        let b = ballot(round, 9);
-        pool[member].step_heal(HealRequest::Prepare {
-            from: NodeId(9),
-            generation: g0,
-            segment: SegmentId(0),
-            heal: HealNumber(1),
-            ballot: b,
-        });
-        if let Some(to) = vote {
-            pool[member].step_heal(HealRequest::Accept {
-                from: NodeId(9),
-                generation: g0,
-                segment: SegmentId(0),
-                heal: HealNumber(1),
-                ballot: b,
-                value: heal(to),
-            });
-        }
-        pool[member].ready().advance();
-    }
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
-    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
-        .expect("start");
-    deliver(&mut r, &mut pool, &[]);
-    let reconstruction = r.close_stop().expect("the quorum closes");
-    let carried = &reconstruction.bootstrap.registry.heals[&SegmentId(0)][&HealNumber(1)];
-    assert_eq!(
-        *carried,
-        DecreeRecord {
-            promised: ballot(4, 9),
-            vote: Some((ballot(2, 9), heal(3))),
-        }
-    );
 }

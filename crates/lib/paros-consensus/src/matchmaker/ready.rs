@@ -4,9 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{
-    HealReply, MatchReply, Matchmaker, MatchmakerHardState, ReconfigureReply, Registration,
-};
+use super::{MatchReply, Matchmaker, MatchmakerHardState, ReconfigureReply, Registration};
 use crate::types::Ballot;
 
 /// A single semantic durable write the driver must apply to stable storage
@@ -52,15 +50,13 @@ pub enum MatchmakerWriteOp {
 ///
 /// 1. **Persist** [`MatchmakerReady::writes`] to stable storage, in order, and
 ///    fsync them. Every write here is safety-critical.
-/// 2. **Send** [`MatchmakerReady::replies`],
-///    [`MatchmakerReady::reconfigure_replies`] and
-///    [`MatchmakerReady::heal_replies`] — *only after* step 1 is
+/// 2. **Send** [`MatchmakerReady::replies`] and
+///    [`MatchmakerReady::reconfigure_replies`] — *only after* step 1 is
 ///    durable. A `Registered` reply published before its registration is on
 ///    disk is the matchmaker's version of an un-promise: a crash then forgets
 ///    a configuration the proposer already believes every later leader will
 ///    be told about. The same holds for a `Stopped` that left before the
-///    freeze was durable, and for a decree promise or vote (of the
-///    successor decree or of a heal).
+///    freeze was durable, and for a decree promise or vote.
 /// 3. Call [`MatchmakerReady::advance`] to release the gate.
 #[must_use = "a MatchmakerReady must be processed and then advanced; a dropped one keeps its batch, which the next ready() returns again"]
 pub struct MatchmakerReady<'a> {
@@ -133,25 +129,6 @@ impl MatchmakerReady<'_> {
         replies
     }
 
-    /// The replies to the heals of sealed segments to send **after** the
-    /// writes are durable (step 2).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn heal_replies(&self) -> &[HealReply] {
-        let replies = &self.matchmaker.pending_heal_replies;
-        assert!(
-            replies
-                .iter()
-                .all(|r| r.matchmaker() == self.matchmaker.config.id),
-            "a matchmaker answers a heal in its own name"
-        );
-        replies
-    }
-
     /// Acknowledge the batch: clears the pending buckets and releases the
     /// unique borrow. Consumes `self` — the guard cannot be reused.
     ///
@@ -163,7 +140,6 @@ impl MatchmakerReady<'_> {
         self.matchmaker.pending_writes.clear();
         self.matchmaker.pending_replies.clear();
         self.matchmaker.pending_reconfigure_replies.clear();
-        self.matchmaker.pending_heal_replies.clear();
         assert!(
             self.matchmaker.pending_writes.is_empty(),
             "an advanced batch has no write left"
@@ -171,14 +147,6 @@ impl MatchmakerReady<'_> {
         assert!(
             self.matchmaker.pending_replies.is_empty(),
             "an advanced batch has no reply left"
-        );
-        assert!(
-            self.matchmaker.pending_reconfigure_replies.is_empty(),
-            "an advanced batch has no handover reply left"
-        );
-        assert!(
-            self.matchmaker.pending_heal_replies.is_empty(),
-            "an advanced batch has no heal reply left"
         );
     }
 }

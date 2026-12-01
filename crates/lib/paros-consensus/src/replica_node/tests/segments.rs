@@ -20,14 +20,14 @@ use crate::types::{Ballot, NodeId, Slot, Value};
 
 /// A multi-writer replica: a write needs no leader, so a test commits
 /// writes alone.
-pub(super) fn multi() -> Config {
+fn multi() -> Config {
     Config {
         writer_mode: WriterMode::Multi,
         ..config(10)
     }
 }
 
-pub(super) fn write(byte: u8) -> Command {
+fn write(byte: u8) -> Command {
     Command::Write(Entry {
         leader: LeaderUuid(0),
         seq: Seq(0),
@@ -35,14 +35,14 @@ pub(super) fn write(byte: u8) -> Command {
     })
 }
 
-pub(super) fn roll(next: u64) -> Command {
+fn roll(next: u64) -> Command {
     Command::Roll(Roll {
         next: SegmentId(next),
         replicas: None,
     })
 }
 
-pub(super) fn commit(slot: u64, command: Command) -> Message {
+fn commit(slot: u64, command: Command) -> Message {
     Message::Commit {
         from: Party::Node(NodeId(0)),
         ballot: Ballot {
@@ -55,7 +55,7 @@ pub(super) fn commit(slot: u64, command: Command) -> Message {
 }
 
 /// Persist the batch on `disk` and acknowledge it.
-pub(super) fn drain(replica: &mut ReplicaNode, disk: &mut MemStorage) -> Vec<Slot> {
+fn drain(replica: &mut ReplicaNode, disk: &mut MemStorage) -> Vec<Slot> {
     let ready = replica.ready();
     disk.apply(ready.writes());
     let walked = ready.committed().iter().map(|(slot, ..)| *slot).collect();
@@ -475,7 +475,7 @@ fn matchmaker_multi() -> Config {
     }
 }
 
-pub(super) fn beat() -> Message {
+fn beat() -> Message {
     Message::Heartbeat {
         from: NodeId(0),
         ballot: Ballot {
@@ -522,7 +522,6 @@ fn a_sealed_replica_reports_its_whole_segment_on_each_beat() {
         from: NodeId(10),
         segment: SegmentId(0),
         end: Slot(2),
-        version: 0,
     };
     assert_eq!(
         reports(&mut replica, &mut disk),
@@ -548,7 +547,6 @@ fn a_joined_replica_reports_the_segment_it_joined() {
             from: NodeId(10),
             segment: SegmentId(1),
             end: Slot(4),
-            version: 0,
         }]
     );
 }
@@ -686,7 +684,7 @@ fn peer_config(id: u64) -> Config {
 }
 
 /// The messages of one batch, persisted on `disk` and acknowledged.
-pub(super) fn sent(replica: &mut ReplicaNode, disk: &mut MemStorage) -> Vec<(Audience, Message)> {
+fn sent(replica: &mut ReplicaNode, disk: &mut MemStorage) -> Vec<(Audience, Message)> {
     let ready = replica.ready();
     disk.apply(ready.writes());
     let out = ready.messages().to_vec();

@@ -172,7 +172,7 @@ impl ColocatedNode {
             segment_routed: Slot(0),
             choosing: BTreeMap::new(),
             held: matchmakers.as_ref().map(|_| Box::default()),
-            chain_outbox: Box::default(),
+            pending_segment_publishes: Vec::new(),
             matchmakers,
             matchmaker_pool,
             gc: None,

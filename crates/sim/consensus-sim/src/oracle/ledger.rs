@@ -61,19 +61,11 @@
 //! 13. **A move is true** ([`MOVED_TRUE`]): a replica of a segment stops as
 //!     moved at slot `end` only once the chosen log below `end` holds a
 //!     valid `SetReplicas` of that segment that removed it.
-//! 14. **The heals are true** ([`HEAL_TRUE`]): the heals of a segment that a
-//!     matchmaker's chain holds (R8 of §4.7) are one sequence of sets on the
-//!     chosen log: the segment is sealed, the first heal changes the set
-//!     that the journal rules give the segment at its `Roll`, each later
-//!     heal changes the set of the one before it, and every chain that ever
-//!     held heal `k` of a segment held the same heal (`Based` and
-//!     `ChosenOnce` of `specs/tla/heal-chain/`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::journal::{
-    Chain, Command, Heal, HealNumber, JournalView, Outcome, ReplicaSet, Segment, SegmentId,
-    command_fingerprint,
+    Chain, Command, JournalView, Outcome, ReplicaSet, Segment, SegmentId, command_fingerprint,
 };
 use paros_consensus::{Ballot, NodeId, Slot};
 
@@ -110,10 +102,6 @@ pub const TRIM_TRUE: &str = "a replica stops as trimmed only on a segment the ch
 /// its segment that removed it (D10 of `docs/architecture/04-7-segments.md`,
 /// `Out` of `specs/tla/segment-reseat/`).
 pub const MOVED_TRUE: &str = "a replica stops as moved only past a SetReplicas that removed it";
-/// Oracle 14: the heals of a sealed segment are one sequence of sets on the
-/// set that its `Roll` sealed, and one value for each heal (R8 of
-/// `docs/architecture/04-7-segments.md`, `specs/tla/heal-chain/`).
-pub const HEAL_TRUE: &str = "the heals of a segment are one sequence of sets on its sealed set";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -142,8 +130,6 @@ pub struct Ledger {
     /// Per `(slot, ballot)`, the fingerprint of the command its first
     /// `Accept` carried, and the party that sent it. Never pruned.
     proposals: BTreeMap<(Slot, Ballot), (u64, String)>,
-    /// Each heal that a chain held, by segment and number. Never pruned.
-    heals: BTreeMap<(SegmentId, HealNumber), Heal>,
 }
 
 impl Ledger {
@@ -161,7 +147,6 @@ impl Ledger {
             durable: BTreeMap::new(),
             journal: JournalSpec::default(),
             proposals: BTreeMap::new(),
-            heals: BTreeMap::new(),
         }
     }
 
@@ -579,55 +564,6 @@ impl Ledger {
                     end.0,
                 );
             }
-            self.heals_hold(who, *id, record);
-        }
-    }
-
-    /// Oracle 14: the heals that `who` holds for segment `id`. The chain
-    /// judge folded the `Roll` that seals it first.
-    ///
-    /// # Panics
-    ///
-    /// If a heal sits on a segment that is not sealed, off the set before
-    /// it, or differs from a heal of the same number that a chain held.
-    fn heals_hold(
-        &mut self,
-        who: &str,
-        id: SegmentId,
-        record: &paros_consensus::journal::SegmentRecord,
-    ) {
-        if record.heals.is_empty() {
-            return;
-        }
-        assert!(
-            record.end.is_some(),
-            "{HEAL_TRUE}: {who} holds heals of segment {}, which is not sealed",
-            id.0
-        );
-        let sealed: Option<BTreeSet<NodeId>> = self.journal.sealed_set(id).flatten().cloned();
-        let mut base = sealed;
-        let mut expected = HealNumber::FIRST;
-        for (number, heal) in &record.heals {
-            let on: BTreeSet<NodeId> = heal.base.members().iter().copied().collect();
-            assert!(
-                *number == expected && base.as_ref() == Some(&on),
-                "{HEAL_TRUE}: {who} holds heal {} of segment {} on {:?}, and the set before it is {base:?}",
-                number.0,
-                id.0,
-                heal.base,
-            );
-            let first = self
-                .heals
-                .entry((id, *number))
-                .or_insert_with(|| heal.clone());
-            assert!(
-                first == heal,
-                "{HEAL_TRUE}: {who} holds heal {} of segment {} as {heal:?}, and a chain held {first:?}",
-                number.0,
-                id.0,
-            );
-            base = Some(heal.replicas.members().iter().copied().collect());
-            expected = expected.next();
         }
     }
 

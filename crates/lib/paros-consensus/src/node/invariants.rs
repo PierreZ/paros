@@ -234,12 +234,8 @@ impl ColocatedNode {
             "a plain deployment publishes no chain"
         );
         assert!(
-            self.chain_outbox.publishes.is_empty(),
+            self.pending_segment_publishes.is_empty(),
             "a plain deployment queues no publish"
-        );
-        assert!(
-            self.chain_outbox.heal_reads.is_empty(),
-            "a plain deployment reads no heal"
         );
     }
 

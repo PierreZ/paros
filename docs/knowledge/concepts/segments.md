@@ -178,30 +178,7 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   `SetReplicas` that names one again is refused (`Outcome::ReseatRemoved`), a peer still
   serves the pull of a removed member that lags, and the tally counts the
   set that the fold gives at the `Roll`, which is final then. The version stamp comes with the
-  heal of a sealed segment. Its matchmaker half is built: heal k of a segment is one single
-  decree over the matchmaker set (`Matchmaker::step_heal`, a `DecreeRecord<Heal>` for each heal
-  number, stepped by the shared `Acceptor` as the handover's own decree is), the chosen heals
-  sit in the sealed record of the chain (`SegmentRecord::heals`), and a handover carries the
-  maximum promise and the highest-ballot vote of each heal (`specs/tla/heal-chain/`, the
-  recommendation of R8 of §4.7). R8 takes the change of a sealed set from Delos
-  `reconfigModify`; the decree at the matchmakers and its carry across a handover are rules of
-  paros, with their controls in `heal-chain/` (`heal_chain`, `heal_one`, `heal_fence`). The
-  proposer of a heal is built too (`Healer`, `matchmaker/healer.rs`: a durable heal round, the
-  generation fence, P2c, and the publish of the chosen value to a majority). The leader reads
-  the heals from the chain on each beat (`ColocatedNode::read_heals`, `HealRequest::Read`,
-  `ColocatedNode::on_heal_reply`; `specs/tla/heal-learn/`), and its tally is versioned
-  (`HeldTally::learn_heals`, `ColocatedNode::held_at`): a heal drops the reports of the
-  version before it and makes the tally judge the segment again over the healed set. A
-  replica reads the heals of its segment from the chain too (`ReplicaNode::read_heals`,
-  `ReplicaNode::on_heal_reply`): it stamps its report with the number of the last heal it read
-  (`SegmentHeld::version`), the tally counts a report only at its own version, so a report
-  delayed across two changes of the set does not count (`specs/tla/held-reseat/`, the control
-  `back_arrival` of `specs/tla/held-reseat-back/`), and its peers are the healed set, so a member that a heal added pulls the
-  segment from it (a member that a `SetReplicas` removed stays stopped: a heal must not name it
-  again, an Open of R8). The flavors `segment-heal` and `segment-heal-handover` of consensus-sim walk the heal under faults, the second across handovers:
-  healers at the nodes order heals, two at once in half the orders, and the oracle `HEAL_TRUE`
-  judges that each chain holds one sequence of sets on the sealed set (`Mutant::HealOffSeal` is
-  its control). The order from the journal controller is not built.
+  heal of a sealed segment, which is not built.
 
 ## 10. Pitfalls
 
