@@ -353,153 +353,15 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     only once it is sealed (`report_held` of `replica_node.rs`). So the set of a segment that
     the tally counts is final when the tally first sees the segment, and every report it
     keeps is of that set: with no heal, a stamp has only one version to name. The stamp and the
-    second judgement come with the heal, the first change of the set of a sealed segment.
-    **Built** (2026-11-29): `HeldTally` (`collector/held.rs`) keeps the last heal it learned of
-    each sealed segment, and its number is the version of the set in force (0 for the set of the
-    fold). A learned heal drops the reports of the version before it, so a report counts only at
-    the version it came at and only from a member of the set in force; the held mark names the
-    version it judged (`HeldTally::held_in_force`), and a segment held at an earlier version is
-    judged again over the healed set. The segment stays `Held` through the heal: its `Hold` is
-    decided, and no second `Hold` is proposed. A heal whose base is not the set in force, or
-    one past a gap, changes nothing (wire input). A removed replica is released only once the
-    segment is held at the version in force that the chain gives, never the version that a
-    tally knows (`ColocatedNode::held_at`; the control `heal_lag` of `held-reseat/`: a tally
-    learns a heal late, so its mark can still name the set before it). No replica drops its
-    copy yet (a `ReplicaNode` keeps its records). **Built** (2026-11-29, the replica half): a
-    replica stamps its report with the version it knows, the number of the last heal of its
-    segment that it read from the chain (`Message::SegmentHeld::version`,
-    `ReplicaNode::heal_version`), and the tally counts a report only at its own version. A
-    report that a replica sent before a heal that removed it, delayed past a later heal that
-    adds it back, names the old version and does not count; `held-reseat/` puts the reports in
-    flight to check it, with the control `back_arrival` of `held-reseat-back/` (a stamp on
-    arrival loses a slot).
-    The fault rule above is still a reading, not decided. The routing of
+    second judgement come with the heal, the first change of the set of a sealed segment. The
+    fault rule above is still a reading, not decided. The routing of
     `SetReplicas` and the join of a new replica are `segment-reseat/` (D10).
-  - **Open** (liveness): the heal of a sealed segment is a `Decree` at the matchmakers, which
-    the leader's fold does not see. The tally and the route must learn the new set from the
-    chain. `specs/tla/heal-learn/` checks the liveness of a proposed rule, not its safety (the
-    tally across the heal is `held-reseat/`): the leader and the new replica read
-    the heal from the chain on each beat, so the tally judges the segment over the healed set
-    through changes of leader (controls: only the node that ran the `Decree` learns it, `own`;
-    a read only at an election or a boot, `election`). **Built for the leader** (2026-11-29):
-    a new matchmaker request, `HealRequest::Read`, asks for the chosen heals of the chain from a
-    segment on; an active member of the generation it names answers with `HealReply::Heals`
-    (a page of segments that have heals, `Limits::registry_page`, and the next page), and any
-    other refuses with the later set it knows, which the reader then asks. The leader keeps one
-    cursor for each matchmaker, since members lag each other and their pages differ. A
-    reply holds every heal of each segment of its page, with no limit for one segment (the
-    Open below on the limit of the heal records). A leader whose tally has a sealed segment with replicas queues a read toward each
-    matchmaker of the believed set when its driver calls `ColocatedNode::read_heals`, on each
-    beat as it calls `resend_segment_publishes`; `ColocatedNode::on_heal_reply` learns the heals
-    in order and judges each segment whose set moved again. A follower and a plain deployment
-    read nothing. **Built for the replica** (2026-11-29): `ReplicaNode::read_heals` asks each
-    matchmaker of the set it believes for the heals of its segment while the segment is sealed
-    or the set of its fold leaves it out (a member that only a heal names), and
-    `ReplicaNode::on_heal_reply` learns them in order, each on the set of the one before it (the
-    first on the set of its fold once sealed; a member that has not walked to the `Roll` takes
-    the chain's). Its peers are the set of the last heal it read, so a member that a heal added
-    pulls the segment from the healed set, and a sealed peer serves it once it read the heal.
-    It joins as any replica does (`join_segment` from the boundary state, or the first segment
-    from an empty log), and a join forgets the heals of the segment it leaves. A replica asks
-    every matchmaker of the pool at the generation it believes: one outside the believed set
-    counts only when it refuses with a later set, so a replica that boots on the bootstrap set
-    after a handover still learns the set in force. The heals a replica knows are volatile: a
-    boot reads them again, and a report stamped 0 meanwhile counts at no later version. A pull
-    or a page queued for a replica that a heal removed is dropped. **Open**: a member that a
-    `SetReplicas` of the segment removed stopped there for good (D10), reads no heal and pulls
-    nothing, so a heal that names it again leaves the healed set one copy short; the order of a
-    heal must not name such a member, as `Outcome::ReseatRemoved` refuses it for a
-    `SetReplicas`. `held-reseat-back/` lets such a member copy the segment again, more than the
-    code does, which is sound for the safety it checks. **Walked** (2026-11-29): the flavors
-    `segment-heal` and `segment-heal-handover` of consensus-sim run the heal under faults, the
-    second across handovers of the matchmaker set (a decree whose votes a handover carries, a
-    healer that meets a later set). Once a node's fold sealed
-    the first segment, the operator orders at that node the next heal (`HealOrder`, with the
-    sealed set from `ColocatedNode::sealed_segment` and the heals from the chain of a matchmaker
-    of the believed set), and half the orders meet a second one at another node that wants
-    another set, so two healers run one heal and one adopts the other's vote. Every node and
-    replica of a flavor with matchmakers reads the heals every third beat. The oracle `HEAL_TRUE` judges each chain: the
-    heals sit on the sealed set that the chosen log gives, each on the set of the one before
-    it, with one value for each heal number (the control `Mutant::HealOffSeal`); and the
-    liveness judge asks every member of the last heal's set to hold the whole segment and to
-    know that heal. The heal decree is judged by `HEAL_TRUE` only: no trace spec follows the
-    steps of `heal-chain/`. The driver that orders a heal in a deployment is the journal
-    controller's (§4.8), not built.
-  - **Recommended** (2026-11-28, which Pierre may overrule): how the matchmakers keep the heals.
-    Each matchmaker is a decree acceptor for each heal number of a segment: a promise and a
-    vote, durable, and only a member that serves the generation of the request votes. A node
-    that saw heal k chosen publishes it into the chain, an add-only record keyed by the segment
-    and the heal number, so every writer writes the chosen value. A node opens heal k + 1 only
-    on the set that the chain gives for heal k, never on a vote. A matchmaker handover carries
-    the decree acceptors: each frozen member reports its promise and its vote of each heal, the
-    close takes the maximum promise and the highest-ballot vote of the stop quorum, and a member
-    of the new set activates with them merged into what it holds. A heal ballot opens in one
-    set only: a Phase 1 counts only the promises given in the generation in force, so a
-    proposer runs Phase 1 again in the new set, and since every activated member promised at
-    least the carried promise, its ballot is strictly above it; and a proposer never opens a
-    round of a heal again (its round is durable, as the round of the handover's decree,
-    #1229). The old set's ballots are at or below the carried
-    promise (each needed a Phase-1 quorum, which meets the stop quorum), so the ballots of the
-    two sets are disjoint: one value is voted at each ballot, and a vote that a member of both
-    sets kept outside the stop quorum is an old vote below every new ballot.
-    `specs/tla/heal-chain/` checks it: one value chosen for each heal, every record of the chain
-    chosen, each heal on the set of the heal before it, and one value voted at each ballot,
-    across a handover for one heal (`heal`), over two heals with no handover (`heals`), and for
-    two heals across a handover with one ballot (`heal_two`: heal 2 opens in the new set on a
-    chosen heal 1, with no contest across the sets). The chain crosses the handover by the merge
-    of `handover-scalars/`; for the heals that crossing is liveness only, and no check judges it. The controls: a close that carries only the chain, `heal_chain`; the
-    votes of one report, `heal_one`; a frozen member that votes, `heal_frozen`; a publish of a
-    proposal, `heal_proposed`; a ballot of the old set that opens again in the new set,
-    `heal_fence`; a heal opened on a vote, `heals_vote`; a Phase 1 of the new set that also
-    counts promises given in the old set, before the member held the carried votes,
-    `heal_mixed` (across a handover from five members to three). A Phase 1 that counts each
-    answer when it came, so a member can freeze or activate after it answered, passes
-    (`heal_stale`). A node counts a heal chosen on the votes of one ballot from
-    a Phase-2 quorum of one generation; the model has no control for a tally that mixes the
-    sets, since no ballot is voted in both. **Built at the matchmakers** (2026-11-29): each
-    matchmaker keeps a `DecreeRecord<Heal>` for each segment and heal number
-    (`JournalScalars::heals`) and steps the shared `Acceptor` over it
-    (`Matchmaker::step_heal`, `matchmaker/heal.rs` and `matchmaker/vote.rs`, the same steps as
-    the successor decree); a request off its generation is refused, so a frozen member votes
-    no more; a publish merges the chosen heals into the sealed record of the chain
-    (`SegmentRecord::heals`, from the first with no gap, each on the set of the one before
-    it); `close_stop` carries the maximum promise and the highest-ballot vote of each heal,
-    and the activation merges them into the member's own. A `Promised` reply names its
-    generation, for the fence. **The proposer is built** (2026-11-29): `Healer`
-    (`matchmaker/healer.rs`) runs one heal of a `HealOrder` (the segment, its sealed set, the
-    heals the chain holds and the set to give) over the matchmaker set in force. It opens each
-    decree strictly above the heal round on disk, which the driver writes before the batch
-    leaves (`HealerReady::round`, as #1229 (a stale `Stopped` reply reuses a decree ballot)
-    does for the successor decree); it counts only the replies of members of its set at its
-    generation (the fence; its control is `heal_mixed`); it adopts a vote another proposer left (P2c); it reopens above a
-    refusing promise; and it publishes the chosen value, which can be another proposer's, until
-    a majority holds it in its chain. A member that serves a later set ends the heal
-    (`HealStep::Superseded`), and the driver orders it again over that set. The rest of the
-    node half (the driver that orders a heal, the read of the chain on each beat, the versioned
-    held tally and the pull route) was not built then; the leader's read and the versioned
-    tally are built now (above), and the order, the replica's read and the pull route are not.
-  - **Open** (the node half of the heal decides it): a matchmaker keeps a decree record for any
-    segment and heal number that a request names, and never collects one, so a stale or wrong
-    peer can grow its scalars. A limit is still to choose: a refusal of a heal of a segment
-    that its chain does not hold sealed, or of a number past its last heal plus one, would cost
-    liveness when the chain of that member lags, so the choice comes with the proposer and its
-    own publish of the chain before a heal.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
-  - **Recommended** (2026-11-27, which Pierre may overrule; the split that he decided on
-    2026-11-26): who proposes the `Decree` of the heal of a sealed segment. The journal
-    controller (§4.8) orders the heal, as it orders the replacement of a silent acceptor: it
-    changes the set, and the core does not. The leader node carries the order: it runs the
-    `Decree` at the matchmakers, as it runs a reconfiguration, and refuses it unless the segment
-    is sealed and the replica that the order removes is in the set in force. It needs no proven
-    leadership (the `Unproven` refusal of a reconfiguration, §4.8): the `Decree` is a single
-    decree of its own at the matchmakers, so a node that lost its leadership can only decide the
-    heal that the order asked for, and a heal stalls no campaign. The tally of the
-    leader, the route of a pull and the new replica learn the healed set from the chain, never
-    from the order: a leader that ran the `Decree` can lose its leadership before the `Decree`
-    is decided, and the next leader did not see it. The liveness of that learning is the Open
-    above, and its model comes before its code. The order, its refusal and its field in the
-    controller's `Decision` are not built.
+  - **Removed** (D11, 2026-11-30): the heal of a sealed segment. Its `Decree` at the
+    matchmakers, its proposer, the reads of the heals from the chain and the version stamp of a
+    held report were built on 2026-11-29 and are removed, with the models `heal-chain/` and
+    `heal-learn/` and the walks of a heal. A sealed segment stays on its set (§4.7.5).
 - **R9. The grid does not change here.** A grid change is `ColocatedNode::reconfigure`, a round
   change, as today. It cuts no segment. What the removed journal called a reshape is two calls:
   `reconfigure(config)` and `roll(Some(replicas))` (D4).
@@ -588,15 +450,16 @@ harder than moving the next segment. So the data stays, and the writers move.
 **What the rework removes** (D11): the held reports (`Message::SegmentHeld`) and
 `collector::HeldTally`; `Command::Hold`, the drop at a `Hold`, `Outcome::Held` and the state `Held` of R1 and R5;
 `Command::SetReplicas`, its outcomes, the removed members of the fold (`JournalState::removed`)
-and the moved stop; the heal `Decree` at the matchmakers, its proposer `Healer`, the heals of a
-chain record and the reads of the heals; the route of a `Commit` to the replicas of a segment;
+and the moved stop; the route of a `Commit` to the replicas of a segment;
 the peer pull of a sealed segment (`segment_peers`, `serves_pull_of`) and the trimmed stop of a
-replica (`JournalState::releases`); in consensus-sim the flavors `segment-heal`,
-`segment-heal-handover` and `segment-reseat` and the oracles `HEAL_TRUE`, `ROUTE_TRUE` and
-`MOVED_TRUE`; with
-their models (`held-floor*/`, `held-reseat*/`, `segment-reseat/`, `reseat-many/`, `heal-learn/`,
-`heal-chain/`, `peer-pull/`), their walks and their oracles. The list of files comes with each
-removal. **What stays**: `Command::Roll` and its fold, and the chain of
+replica (`JournalState::releases`); in consensus-sim the flavor `segment-reseat` and the
+oracles `ROUTE_TRUE` and `MOVED_TRUE`; with
+their models (`held-floor*/`, `held-reseat*/`, `segment-reseat/`, `reseat-many/`,
+`peer-pull/`), their walks and their oracles. The list of files comes with each removal.
+**Removed so far**: the heal of a sealed segment (its `Decree` at the matchmakers, its proposer
+`Healer`, the heals of a chain record, the reads of the heals, the version stamp of a held
+report, the flavors `segment-heal` and `segment-heal-handover` with the oracle `HEAL_TRUE`, and
+the models `heal-chain/` and `heal-learn/`). **What stays**: `Command::Roll` and its fold, and the chain of
 segments at the matchmakers with its publish. Who calls for the cut is Open below.
 
 **Open**, each decided before the code that needs it:

@@ -18,22 +18,11 @@
 use super::ColocatedNode;
 use crate::collector::SealedSegment;
 use crate::journal::{Command, Opening, SegmentId};
-use crate::matchmaker::{HealRequest, SegmentAck, SegmentPublish};
+use crate::matchmaker::{SegmentAck, SegmentPublish};
 use crate::membership::MatchmakerId;
 use crate::publisher::Publisher;
 use crate::replica::ChosenLog;
 use crate::types::Slot;
-
-/// The requests of the chain that one batch sends over the matchmaker wire:
-/// the publishes of the ends ([`super::Ready::segment_publishes`]) and the
-/// reads of the heals ([`super::Ready::heal_reads`], `node/held.rs`).
-#[derive(Debug, Default)]
-pub(super) struct ChainOutbox {
-    /// The publishes to send this batch.
-    pub(super) publishes: Vec<(MatchmakerId, SegmentPublish)>,
-    /// The reads of the heals to send this batch.
-    pub(super) heal_reads: Vec<(MatchmakerId, HealRequest)>,
-}
 
 impl ColocatedNode {
     /// Note with the publisher each `Roll` that the fold applied since the
@@ -146,7 +135,7 @@ impl ColocatedNode {
                 && r.from == self.config.id),
             "a publish addresses the believed set in this node's name"
         );
-        self.chain_outbox.publishes.extend(requests);
+        self.pending_segment_publishes.extend(requests);
     }
 
     /// Re-queue every pending publish toward every matchmaker that has not
@@ -166,10 +155,10 @@ impl ColocatedNode {
         if !self.segment_publish_pending() {
             return;
         }
-        let queued = self.chain_outbox.publishes.len();
+        let queued = self.pending_segment_publishes.len();
         self.queue_segment_publishes();
         assert!(
-            self.chain_outbox.publishes.len() > queued,
+            self.pending_segment_publishes.len() > queued,
             "a re-send of a pending publish queues a request"
         );
         self.assert_invariants();
@@ -246,28 +235,27 @@ impl ColocatedNode {
             publisher.generation() == generation,
             "the publisher counts acks for the believed set"
         );
-        let queued = self.chain_outbox.publishes.len();
+        let queued = self.pending_segment_publishes.len();
         self.queue_segment_publishes();
         assert!(
-            self.chain_outbox.publishes.len() >= queued,
+            self.pending_segment_publishes.len() >= queued,
             "a new generation retracts no queued publish"
         );
     }
 
     pub(crate) fn queued_segment_publishes(&self) -> &[(MatchmakerId, SegmentPublish)] {
-        if !self.chain_outbox.publishes.is_empty() {
+        if !self.pending_segment_publishes.is_empty() {
             assert!(
                 self.config.has_matchmakers(),
                 "only a matchmaker deployment publishes the chain"
             );
         }
         assert!(
-            self.chain_outbox
-                .publishes
+            self.pending_segment_publishes
                 .iter()
                 .all(|(_, r)| r.from == self.config.id),
             "a publish leaves in this node's name"
         );
-        &self.chain_outbox.publishes
+        &self.pending_segment_publishes
     }
 }

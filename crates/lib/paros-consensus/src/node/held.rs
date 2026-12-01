@@ -9,52 +9,21 @@
 //! so that the held segments of the log are a prefix (D9: the held floor is a
 //! decided command, judged at apply by [`crate::journal::JournalState`]).
 //!
-//! The fold does not see a heal of a sealed segment (R8): the leader reads
-//! the heals from the chain on each beat ([`ColocatedNode::read_heals`],
-//! the rule `beat` of `specs/tla/heal-learn/`), so a leader that did not run
-//! the `Decree`, or that won after it, learns the healed set too, and its
-//! tally judges the segment again over it (`specs/tla/held-reseat/`).
-//!
 //! Segments exist only with matchmakers (R10, D5): a deployment without them
 //! ignores every report, and its tally stays empty.
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
-use crate::collector::SealedSegment;
-use crate::contract::message::Message;
-use crate::journal::SetVersion;
 use crate::journal::{Command, Hold, SegmentId};
-use crate::matchmaker::{HealReply, HealRequest};
-use crate::membership::MatchmakerId;
 use crate::publisher::Publisher;
 use crate::types::{NodeId, Slot};
 
 impl ColocatedNode {
-    /// Route a `SegmentHeld` report of [`ColocatedNode::step`] to
-    /// [`ColocatedNode::on_held_report`].
-    pub(super) fn on_segment_held(&mut self, held: &Message) {
-        let &Message::SegmentHeld {
-            from,
-            segment,
-            end,
-            version,
-        } = held
-        else {
-            unreachable!("the step routes only a SegmentHeld here");
-        };
-        assert!(
-            held.sender() == crate::contract::message::Party::Node(from),
-            "a held report names its sender"
-        );
-        self.on_held_report(from, segment, end, version);
-    }
-
     /// Fold the report of the replica `from` that it holds `segment` up to
-    /// `end`, stamped with the `version` of the set that it knows, and judge
-    /// the segment. A report on a plain deployment, or of a
+    /// `end`, and judge the segment. A report on a plain deployment, or of a
     /// segment whose `Roll` this node has not folded, changes nothing (wire
     /// input, never asserted).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, segment = segment.0)))]
-    fn on_held_report(&mut self, from: NodeId, segment: SegmentId, end: Slot, version: SetVersion) {
+    pub(super) fn on_segment_held(&mut self, from: NodeId, segment: SegmentId, end: Slot) {
         let Some(held) = self.held.as_mut() else {
             assert!(
                 !self.config.has_matchmakers(),
@@ -62,7 +31,7 @@ impl ColocatedNode {
             );
             return;
         };
-        let counted = held.report(from, segment, end, version);
+        let counted = held.report(from, segment, end);
         assert!(
             !counted || held.sealed(segment).is_some(),
             "a counted report names a noted segment"
@@ -188,188 +157,6 @@ impl ColocatedNode {
         }
     }
 
-    /// Queue a read of the heals in the chain toward every matchmaker of the
-    /// believed set (R8): the leader learns each heal of a sealed segment
-    /// from the chain, which its fold does not show. A no-op on a node that
-    /// does not lead, on a tally with no segment that a heal can change, and
-    /// on a plain deployment.
-    ///
-    /// **The driver is expected to call this on each beat** (the rule
-    /// `beat` of `specs/tla/heal-learn/`: a read only at an election misses
-    /// a heal decided after it, the control `election`), and **skipping a
-    /// call is always safe**: a tally that has not learned a heal counts the
-    /// set before it, whose members still hold the segment, and releases no
-    /// replica that the heal removed.
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
-    pub fn read_heals(&mut self) {
-        self.assert_landed();
-        if self.role != NodeRole::Leader {
-            return;
-        }
-        let Some(tally) = self.held.as_ref() else {
-            return;
-        };
-        if !tally.reads_heals() {
-            return;
-        }
-        let set = self.deployment_matchmakers();
-        assert!(
-            self.publisher
-                .as_ref()
-                .is_none_or(|p| p.generation() == set.generation),
-            "a read asks the set that the publisher counts"
-        );
-        let requests: Vec<(MatchmakerId, HealRequest)> = set
-            .members()
-            .iter()
-            .map(|m| {
-                let request = HealRequest::Read {
-                    from: self.config.id,
-                    generation: set.generation,
-                    segment: tally.read_from(*m),
-                };
-                (*m, request)
-            })
-            .collect();
-        assert!(!requests.is_empty(), "a matchmaker set has a member");
-        let queued = self.chain_outbox.heal_reads.len();
-        self.chain_outbox.heal_reads.extend(requests);
-        assert!(
-            self.chain_outbox.heal_reads.len() > queued,
-            "a read of the heals queues a request"
-        );
-        self.assert_invariants();
-    }
-
-    /// Fold one matchmaker's answer to a read of the heals: learn each heal
-    /// of a noted segment, in order, and judge each segment whose set it
-    /// changed again, then propose the `Hold`s that the tally allows. A
-    /// refusal that names a later set teaches it (the next read asks the new
-    /// set), as a refused publish does. Any other heal reply, or an answer
-    /// from a matchmaker outside the believed set, changes nothing (wire
-    /// input, never asserted). Returns the segments whose set in force
-    /// moved.
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, matchmaker = reply.matchmaker().0)))]
-    pub fn on_heal_reply(&mut self, reply: &HealReply) -> Vec<SegmentId> {
-        self.assert_landed();
-        if !self
-            .matchmakers
-            .as_ref()
-            .is_some_and(|set| set.contains(reply.matchmaker()))
-        {
-            return Vec::new();
-        }
-        if let HealReply::Refused {
-            newer: Some(newer), ..
-        } = reply
-        {
-            // `learn_matchmakers` takes only a set later than the believed
-            // one: it alone decides.
-            if self.learn_matchmakers(newer) {
-                assert!(
-                    self.deployment_matchmakers().generation == newer.generation,
-                    "a taught set is believed"
-                );
-            }
-            self.assert_invariants();
-            return Vec::new();
-        }
-        let HealReply::Heals {
-            matchmaker,
-            segment: asked,
-            heals,
-            next,
-            ..
-        } = reply
-        else {
-            return Vec::new();
-        };
-        let Some(tally) = self.held.as_mut() else {
-            return Vec::new();
-        };
-        let _ = tally.note_read(*matchmaker, *asked, *next);
-        let mut moved = Vec::new();
-        for (segment, chosen) in heals {
-            if tally.learn_heals(*segment, chosen) {
-                moved.push(*segment);
-            }
-        }
-        assert!(
-            moved.iter().all(|k| tally.version(*k) > 0),
-            "a moved set is a heal's"
-        );
-        assert!(
-            moved.windows(2).all(|w| w[0] < w[1]),
-            "each segment moves once for one answer"
-        );
-        probe!(
-            sometimes,
-            !moved.is_empty(),
-            "node: a leader's held tally learns a heal"
-        );
-        for segment in &moved {
-            self.judge_held(*segment);
-        }
-        self.propose_holds();
-        self.assert_invariants();
-        moved
-    }
-
-    /// The version of the set at which this node's tally last marked
-    /// `segment` `Held`: 0 over the set of the fold, `k` over the set of heal
-    /// `k`, which this node learned from the chain. `None` while the segment
-    /// is not held. Volatile, as [`ColocatedNode::held_segments`].
-    ///
-    /// A replica that heal `k` removed may drop its copy only once the
-    /// segment is held at the version in force that **the chain** gives,
-    /// never at the version that this tally knows (`Released` of
-    /// `specs/tla/held-reseat/` and its control `heal_lag`): a tally learns
-    /// a heal some time after it is chosen, so its mark can still name the
-    /// set before the heal. The mark is never past the chain: the tally
-    /// learns only chosen heals.
-    ///
-    /// # Panics
-    ///
-    /// If a plain deployment holds a segment: a programmer error.
-    #[must_use]
-    pub fn held_at(&self, segment: SegmentId) -> Option<SetVersion> {
-        let at = self.held.as_ref().and_then(|tally| tally.held_at(segment));
-        assert!(
-            at.is_none() || self.config.has_matchmakers(),
-            "only a matchmaker deployment holds a segment"
-        );
-        assert!(
-            at.is_none_or(|v| self.held.as_ref().is_some_and(|t| v <= t.version(segment))),
-            "a segment is held at a version its tally knew"
-        );
-        at
-    }
-
-    pub(crate) fn queued_heal_reads(&self) -> &[(MatchmakerId, HealRequest)] {
-        if !self.chain_outbox.heal_reads.is_empty() {
-            assert!(
-                self.config.has_matchmakers(),
-                "only a matchmaker deployment reads the heals"
-            );
-        }
-        assert!(
-            self.chain_outbox
-                .heal_reads
-                .iter()
-                .all(|(_, r)| r.from() == self.config.id && matches!(r, HealRequest::Read { .. })),
-            "a node sends only reads of the heals, in its own name"
-        );
-        &self.chain_outbox.heal_reads
-    }
-
     /// The segments this node's tally marked `Held` (R7): more than `F`
     /// of the replicas that the fold names hold the whole segment, and its
     /// end is in the chain. Empty on a deployment without matchmakers.
@@ -389,31 +176,5 @@ impl ColocatedNode {
             "the held tally lives beside the publisher"
         );
         self.held.iter().flat_map(|held| held.held())
-    }
-
-    /// What this node's fold said of the sealed `segment`: its slots, its
-    /// next position and the set that the fold gives at its `Roll`, which
-    /// the first heal of the segment changes ([`HealOrder::sealed`]). `None`
-    /// until the walk applied its `Roll`, and on a deployment without
-    /// matchmakers. Volatile, as [`ColocatedNode::held_segments`]: a
-    /// restart notes it again when the walk applies the `Roll` again.
-    ///
-    /// [`HealOrder::sealed`]: crate::matchmaker::HealOrder::sealed
-    ///
-    /// # Panics
-    ///
-    /// If a plain deployment notes a segment: a programmer error.
-    #[must_use]
-    pub fn sealed_segment(&self, segment: SegmentId) -> Option<&SealedSegment> {
-        let sealed = self.held.as_ref().and_then(|tally| tally.sealed(segment));
-        assert!(
-            sealed.is_none() || self.config.has_matchmakers(),
-            "only a matchmaker deployment notes a sealed segment"
-        );
-        assert!(
-            sealed.is_none_or(|s| s.start < s.end),
-            "a sealed segment holds its `Roll`"
-        );
-        sealed
     }
 }

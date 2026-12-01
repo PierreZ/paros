@@ -17,17 +17,9 @@
 //!
 //! A record that a minority of matchmakers took is already true: it is never
 //! taken back, and no later write can disagree with it.
-//!
-//! A sealed record also holds the heals of its segment (R8,
-//! [`super::heal`]): heal `k` is the value that the decree of heal `k`
-//! chose, so it too is written once and every writer writes the same value.
-//! A node publishes every heal from the first to the one it saw chosen, so a
-//! record holds the heals `1..=n` with no gap, each on the set of the one
-//! before it (`specs/tla/heal-chain/`, `ChainTrue` and `Based`).
 
 use std::collections::BTreeMap;
 
-use super::heal::{Heal, HealNumber};
 use super::segment::{ReplicaSet, SegmentId};
 use super::state::JournalState;
 use crate::types::Slot;
@@ -64,10 +56,6 @@ pub struct SegmentRecord {
     /// The slot after the `Roll` that ends the segment, once the segment is
     /// sealed. A sealed segment holds the slots `start..end`.
     pub end: Option<Slot>,
-    /// The chosen heals of the sealed segment, from the first with no gap
-    /// (R8). Empty while the segment is open.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub heals: BTreeMap<HealNumber, Heal>,
 }
 
 impl SegmentRecord {
@@ -108,21 +96,6 @@ impl SegmentRecord {
             (None, Some(theirs)) => self.end = Some(theirs),
             (_, None) => {}
         }
-        for (number, heal) in &other.heals {
-            match self.heals.get(number) {
-                Some(held) => assert!(
-                    held == heal,
-                    "R8: two records of one heal agree on its value"
-                ),
-                None => {
-                    self.heals.insert(*number, heal.clone());
-                }
-            }
-        }
-        assert!(
-            other.heals.keys().all(|k| self.heals.contains_key(k)),
-            "a merged record keeps every heal it heard"
-        );
         assert!(
             other.opening.is_none() || self.opening.is_some(),
             "a merged record keeps every opening it heard"
@@ -135,13 +108,7 @@ impl SegmentRecord {
 
     /// Check the shape of the record of segment `id`: only the first segment
     /// starts at slot 0 and has no opening to wait for, a later one starts at
-    /// slot `id` or later, an end lies past the start, and the heals sit on a
-    /// sealed record, numbered from the first with no gap, each on the set of
-    /// the one before it. The base of the first heal is not checked here: the
-    /// record cannot know the set that the `Roll` sealed (a `SetReplicas`
-    /// inside the segment changes it, and an opening of `None` keeps the set
-    /// of the segment before), so the node that proposes the first heal
-    /// checks it against its own fold.
+    /// slot `id` or later, and an end lies past the start.
     ///
     /// # Panics
     ///
@@ -159,43 +126,6 @@ impl SegmentRecord {
         if let Some(end) = self.end {
             assert!(end > self.start, "a sealed segment holds its Roll");
         }
-        assert!(
-            self.heals.is_empty() || self.is_sealed(),
-            "R8: only a sealed segment heals"
-        );
-        let mut expected = HealNumber::FIRST;
-        let mut previous: Option<&Heal> = None;
-        for (number, heal) in &self.heals {
-            assert!(
-                *number == expected,
-                "R8: the heals of a segment run from the first with no gap"
-            );
-            if let Some(before) = previous {
-                assert!(
-                    heal.base == before.replicas,
-                    "R8: a heal changes the set that the heal before it gave"
-                );
-            }
-            previous = Some(heal);
-            expected = expected.next();
-        }
-    }
-
-    /// The set that the heals give the sealed segment: the set of its last
-    /// heal, `None` when it never healed.
-    ///
-    /// # Panics
-    ///
-    /// If an open record holds a heal, which [`SegmentRecord::assert_shape`]
-    /// refuses.
-    #[must_use]
-    pub fn healed(&self) -> Option<&ReplicaSet> {
-        let last = self.heals.last_key_value().map(|(_, heal)| &heal.replicas);
-        assert!(
-            last.is_none() || self.is_sealed(),
-            "R8: only a sealed segment heals"
-        );
-        last
     }
 }
 
@@ -248,8 +178,6 @@ pub fn assert_chain(chain: &Chain) {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::{Chain, Opening, SegmentRecord, merge_chain};
     use crate::journal::segment::{ReplicaSet, SegmentId};
     use crate::types::{NodeId, Slot};
@@ -259,7 +187,6 @@ mod tests {
             start: Slot(start),
             opening: None,
             end: Some(Slot(end)),
-            heals: BTreeMap::new(),
         }
     }
 
@@ -271,7 +198,6 @@ mod tests {
                 boundary: crate::journal::JournalState::default(),
             }),
             end: None,
-            heals: BTreeMap::new(),
         }
     }
 
@@ -346,48 +272,5 @@ mod tests {
     #[should_panic(expected = "only the first segment starts at slot 0")]
     fn a_later_segment_at_slot_zero_is_a_bug() {
         sealed(0, 4).assert_shape(SegmentId(1));
-    }
-
-    fn healed(base: &[u64], new: &[u64]) -> crate::journal::Heal {
-        let set = |nodes: &[u64]| ReplicaSet::new(nodes.iter().map(|n| NodeId(*n)));
-        crate::journal::Heal {
-            base: set(base),
-            replicas: set(new),
-        }
-    }
-
-    #[test]
-    fn heals_merge_by_number() {
-        use crate::journal::HealNumber;
-        let mut record = sealed(0, 5);
-        record.heals.insert(HealNumber(1), healed(&[1], &[2]));
-        let mut other = sealed(0, 5);
-        other.heals.insert(HealNumber(1), healed(&[1], &[2]));
-        other.heals.insert(HealNumber(2), healed(&[2], &[1]));
-        record.merge(&other);
-        record.assert_shape(SegmentId(0));
-        assert_eq!(record.heals.len(), 2);
-        assert_eq!(record.healed(), Some(&ReplicaSet::new([NodeId(1)])));
-        assert_eq!(sealed(0, 5).healed(), None);
-    }
-
-    #[test]
-    #[should_panic(expected = "R8: only a sealed segment heals")]
-    fn an_open_segment_never_heals() {
-        let mut record = opened(5, None);
-        record
-            .heals
-            .insert(crate::journal::HealNumber(1), healed(&[1], &[2]));
-        record.assert_shape(SegmentId(1));
-    }
-
-    #[test]
-    #[should_panic(expected = "R8: the heals of a segment run from the first with no gap")]
-    fn a_heal_after_a_gap_is_a_bug() {
-        let mut record = sealed(0, 5);
-        record
-            .heals
-            .insert(crate::journal::HealNumber(2), healed(&[1], &[2]));
-        record.assert_shape(SegmentId(0));
     }
 }

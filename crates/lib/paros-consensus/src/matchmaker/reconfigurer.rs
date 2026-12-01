@@ -57,7 +57,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::vote::merge_heal_votes;
 use super::{
     JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureReply,
     ReconfigureRequest, raise_effective,
@@ -336,7 +335,7 @@ impl ReconfigurerReady<'_> {
 /// Mint the next decree round: strictly above `round` (the last round minted,
 /// at or above the round on disk) and above `floor`, and mark it to be
 /// written before the batch that carries it leaves.
-pub(super) fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
+fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
     let before = *round;
     *round = (*round).max(floor).saturating_add(1);
     *unpersisted = Some(*round);
@@ -784,13 +783,6 @@ impl MatchmakerReconfigurer {
             // a publish completed at a majority of the old set, which
             // meets every frozen quorum.
             merge_chain(&mut registry.segments, &frozen.segments);
-            // The decree records of the heals merge over the frozen members
-            // (R8): the maximum promise and the highest-ballot vote of each
-            // heal. A heal chosen in the old set has a vote in every frozen
-            // quorum, and every vote above it has its value, so the highest
-            // vote carries it (`Carry = "votes"` of `specs/tla/heal-chain/`;
-            // the controls `heal_chain` and `heal_one` lose it).
-            merge_heal_votes(&mut registry.heals, &frozen.heals);
         }
         let mut disagreements: u64 = 0;
         let gc_watermark = registry.gc_watermark;

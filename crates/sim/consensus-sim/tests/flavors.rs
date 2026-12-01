@@ -117,42 +117,6 @@ fn segment_replicas() {
 }
 
 #[test]
-fn segment_heal() {
-    walk(
-        Flavor::segment_heal(),
-        &[
-            reach::ROLLED,
-            reach::HELD_DROP,
-            reach::HEAL_CHOSEN,
-            reach::HEAL_PUBLISHED,
-            reach::HEAL_TWICE,
-            reach::HEAL_PREEMPTED,
-            reach::HEAL_ADOPTED,
-            reach::HEAL_LEADER_LEARNED,
-            reach::HEAL_REPLICA_LEARNED,
-            reach::HEAL_HELD,
-            reach::HEAL_JOINED,
-        ],
-    );
-}
-
-#[test]
-fn segment_heal_handover() {
-    walk(
-        Flavor::segment_heal_handover(),
-        &[
-            reach::HANDED_OVER,
-            reach::HEAL_CHOSEN,
-            reach::HEAL_PUBLISHED,
-            reach::HEAL_SUPERSEDED,
-            reach::HEAL_AFTER_HANDOVER,
-            reach::HEAL_LEADER_LEARNED,
-            reach::HEAL_REPLICA_LEARNED,
-        ],
-    );
-}
-
-#[test]
 fn segment_reseat() {
     walk(
         Flavor::segment_reseat(),

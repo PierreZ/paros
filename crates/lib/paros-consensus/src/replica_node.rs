@@ -136,7 +136,6 @@
 //!
 //! Hard `assert!`s throughout (AGENTS.md, *Assertion doctrine*).
 
-pub mod heal;
 pub mod ready;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,12 +149,8 @@ use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::segment::ReplicaSet;
 use crate::journal::state::JournalState;
-use crate::journal::{Command, Heal, Seq};
-use crate::matchmaker::HealRequest;
-use crate::membership::{
-    AcceptorConfig, MAX_ROLE_COUNT, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
-    QuorumSystem, ReplicaId,
-};
+use crate::journal::{Command, Seq};
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ReplicaId};
 use crate::quorum_read::ReadState;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadOpen};
 use crate::replica::Replica;
@@ -271,20 +266,6 @@ pub struct ReplicaNode {
     /// goes to the next peer of the set, so a peer that is down or holds
     /// less is not asked forever. Volatile.
     peer_turn: u64,
-    /// The matchmaker set this replica asks for the heals of its segment
-    /// (R8): the bootstrap set at generation 0, then any later set a
-    /// refusal names. `None` on a deployment without matchmakers. Volatile.
-    matchmakers: Option<MatchmakerSet>,
-    /// The chosen heals of the segment this replica keeps, read from the
-    /// chain (`heal-learn/`): heal `k` at index `k - 1`, each on the set of
-    /// the one before it. Its length is the version of the set this replica
-    /// knows, which stamps its `SegmentHeld` report. Volatile: after a boot
-    /// the next read learns them again, and a report stamped 0 meanwhile
-    /// counts at no later version.
-    heals: Vec<Heal>,
-    /// The reads of the heals to send, one to each matchmaker of the
-    /// believed set ([`ReplicaReady::heal_reads`]).
-    pending_heal_reads: Vec<(MatchmakerId, HealRequest)>,
 }
 
 impl ReplicaNode {
@@ -369,9 +350,6 @@ impl ReplicaNode {
         // trim point it wrote).
         replica.bind_segment();
         let belief = Belief::new(config.bootstrap(), config.has_matchmakers());
-        let matchmakers = config
-            .has_matchmakers()
-            .then(|| MatchmakerSet::new(MatchmakerGeneration(0), config.matchmakers.clone()));
         let mut node = Self {
             config,
             replica,
@@ -392,9 +370,6 @@ impl ReplicaNode {
             catchup_asked: None,
             peer_turn: 0,
             trimmed: false,
-            matchmakers,
-            heals: Vec::new(),
-            pending_heal_reads: Vec::new(),
         };
         for (slot, record) in above {
             // A record past the end of a sealed segment is not this
@@ -751,7 +726,6 @@ impl ReplicaNode {
                 from: self.config.id,
                 segment: base.id,
                 end,
-                version: self.heal_version(),
             },
         ));
     }
@@ -947,14 +921,6 @@ impl ReplicaNode {
                 .all(|(to, _)| !matches!(to, Audience::ReplicasOf { .. })),
             "a join keeps no message of the segment it leaves"
         );
-        // The heals it learned, and the reads it queued, are those of the
-        // segment it leaves: the joined segment starts at version 0.
-        self.heals.clear();
-        self.pending_heal_reads.clear();
-        assert!(
-            self.heals.is_empty() && self.pending_heal_reads.is_empty(),
-            "a join starts the joined segment at version 0"
-        );
         self.replica.unbind_segment();
         self.trim_to(start, boundary);
         self.replica.bind_segment();
@@ -1141,45 +1107,22 @@ impl ReplicaNode {
         Some(state)
     }
 
-    /// The set that this replica's own fold gives the segment it keeps
-    /// ([`ReplicaNode::segment_state`]: the `Roll` that opened the segment,
-    /// or a later `SetReplicas` of it, D10), else the bootstrap set of the
-    /// first segment. `None` when it keeps no segment or no set names one.
-    fn fold_set(&self) -> Option<ReplicaSet> {
-        let state = self.segment_state()?;
-        assert!(
-            self.replica.segment_bound() == Some(state.segment.id),
-            "a fold set names the segment this replica keeps"
-        );
-        state
-            .replicas
-            .or_else(|| self.config.segment_replicas.clone())
-    }
-
-    /// The set of the segment this replica keeps, as it knows it: the set of
-    /// the last heal it read from the chain (R8), else the set of its fold
-    /// ([`ReplicaNode::fold_set`]).
-    fn segment_set(&self) -> Option<ReplicaSet> {
-        let set = match self.heals.last() {
-            Some(heal) => Some(heal.replicas.clone()),
-            None => self.fold_set(),
-        };
-        assert!(
-            self.heals.is_empty() || set.is_some(),
-            "a healed segment has a set"
-        );
-        set
-    }
-
     /// The other replicas of the segment this replica keeps (R8): the set
-    /// it knows ([`ReplicaNode::segment_set`]). So a new member that has
-    /// not walked the `SetReplicas` yet pulls from the old set, whose
-    /// members hold every slot up to it, and from the new set once it
-    /// walked it; and a member that a heal added pulls from the healed set
-    /// once it read the heal. Empty when it keeps no segment.
+    /// that its own fold gives the segment ([`ReplicaNode::segment_state`]:
+    /// the `Roll` that opened the segment, or a later `SetReplicas` of it,
+    /// D10), else the bootstrap set of the first segment. So a new member
+    /// that has not walked the `SetReplicas` yet pulls from the old set,
+    /// whose members hold every slot up to it, and from the new set once it
+    /// walked it. Empty when it keeps no segment.
     fn segment_peers(&self) -> Vec<NodeId> {
-        let set = self.segment_set();
-        let peers: Vec<NodeId> = set.as_ref().map_or_else(Vec::new, |set| {
+        let Some(state) = self.segment_state() else {
+            return Vec::new();
+        };
+        let set = state
+            .replicas
+            .as_ref()
+            .or(self.config.segment_replicas.as_ref());
+        let peers: Vec<NodeId> = set.map_or_else(Vec::new, |set| {
             set.members()
                 .iter()
                 .copied()
@@ -1189,12 +1132,6 @@ impl ReplicaNode {
         assert!(
             !peers.contains(&self.config.id),
             "a replica is not its own peer"
-        );
-        assert!(
-            peers
-                .iter()
-                .all(|p| set.as_ref().is_some_and(|s| s.contains(*p))),
-            "a peer is a member of the set the replica knows"
         );
         peers
     }
@@ -1492,7 +1429,6 @@ impl ReplicaNode {
     /// operating condition.
     pub(crate) fn assert_invariants(&self) {
         self.belief.assert_invariants(self.config.pool());
-        self.assert_heals();
         assert!(
             !self.trimmed || self.replica.segment_bound().is_some(),
             "only a replica bound to a segment finds it released"
@@ -1837,7 +1773,6 @@ impl ReplicaNode {
         self.pending_messages.clear();
         self.pending_read_states.clear();
         self.pending_ended_reads.clear();
-        self.pending_heal_reads.clear();
         self.replica.clear_committed();
         assert!(
             self.pending_writes.is_empty(),

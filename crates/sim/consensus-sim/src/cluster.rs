@@ -25,7 +25,6 @@ mod control;
 mod faults;
 mod flavor;
 mod handover;
-mod heal;
 mod retire;
 mod sites;
 pub mod trace;
@@ -43,8 +42,8 @@ use paros_consensus::journal::{
     Command, Control, Entry, LeaderUuid, Outcome, ReplicaSet, Seq, command_fingerprint,
 };
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, HealReply, HealRequest, Healer, MatchReply, MatchRequest, ReconfigureReply,
-    ReconfigureRequest, SegmentAck, SegmentPublish,
+    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, SegmentAck,
+    SegmentPublish,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
 use paros_consensus::node::{
@@ -114,30 +113,6 @@ pub mod reach {
     /// A `SetReplicas` named again a member that an earlier one removed, and
     /// the journal refused it (D10).
     pub const RESEAT_REFUSED: &str = "cluster: a SetReplicas naming a removed member was refused";
-    /// A healer's decree chose a heal of a sealed segment (R8).
-    pub const HEAL_CHOSEN: &str = "cluster: a healer's decree chose a heal";
-    /// A majority of the matchmakers holds a chosen heal in its chain (R8).
-    pub const HEAL_PUBLISHED: &str = "cluster: a majority holds a published heal";
-    /// A healer's ballot met a higher promise of another healer (R8).
-    pub const HEAL_PREEMPTED: &str = "cluster: a healer's ballot was preempted";
-    /// A healer's Phase 1 adopted a vote that another healer left (R8).
-    pub const HEAL_ADOPTED: &str = "cluster: a healer adopted another healer's vote";
-    /// A healer met a member that serves a later matchmaker set (R8).
-    pub const HEAL_SUPERSEDED: &str = "cluster: a healer met a later matchmaker set";
-    /// A heal was chosen over a matchmaker set that a handover installed
-    /// (R8, the decree across a handover).
-    pub const HEAL_AFTER_HANDOVER: &str = "cluster: a heal was chosen after a handover";
-    /// A leader's held tally learned a heal from the chain (R8).
-    pub const HEAL_LEADER_LEARNED: &str = "cluster: a leader learned a heal from the chain";
-    /// A replica learned a heal of its segment from the chain (R8).
-    pub const HEAL_REPLICA_LEARNED: &str = "cluster: a replica learned a heal from the chain";
-    /// A leader held a segment at the set of a heal (R8, the held tally
-    /// across a heal).
-    pub const HEAL_HELD: &str = "cluster: a leader held a segment at a heal's version";
-    /// A second heal of one segment was chosen: the set moved twice (R8).
-    pub const HEAL_TWICE: &str = "cluster: a second heal of one segment was chosen";
-    /// A replica that only a heal names sealed the whole segment (R8).
-    pub const HEAL_JOINED: &str = "cluster: a replica that a heal added sealed its segment";
     /// A majority of the matchmakers holds a node's publish of the end of a
     /// segment (R5): the chain grows.
     pub const CHAIN_PUBLISHED: &str = "cluster: a majority holds a published segment end";
@@ -241,12 +216,6 @@ const CRASH_ODDS: u64 = 150;
 const DRAIN_LIMIT: usize = 64;
 /// The first replica's id; replicas are never acceptors.
 const REPLICA_BASE: u64 = 100;
-/// A node and a replica of a flavor with matchmakers read the heals of the
-/// chain every this many ticks (R8): a leader beats on every tick
-/// (`HEARTBEAT_TICKS`), so every third beat. A read skipped is safe (the
-/// contract of `read_heals`), and it keeps the traffic to the matchmakers
-/// small.
-const HEAL_READ_TICKS: u64 = 3;
 /// The client keeps this many of its last writes, to retry one.
 const RETRY_WINDOW: usize = 8;
 
@@ -295,11 +264,6 @@ pub enum Wire {
     Reconfigure(ReconfigureRequest),
     /// A matchmaker's answer to it, to the node whose reconfigurer asked.
     ReconfigureReply(ReconfigureReply),
-    /// A heal's request (a healer's decree, its publish, or a read of the
-    /// chosen heals), to a matchmaker.
-    Heal(HealRequest),
-    /// A matchmaker's answer to it, to the node or replica that asked.
-    HealReply(HealReply),
 }
 
 /// The cluster's own moves.
@@ -396,12 +360,6 @@ pub struct Cluster {
     reconfigurers: Vec<MatchmakerReconfigurer>,
     /// Each node's decree round on disk, by node id: it survives a crash.
     decree_rounds: Vec<u64>,
-    /// Each node's healer (R8), by node id.
-    healers: Vec<Healer>,
-    /// Each node's heal round on disk, by node id: it survives a crash.
-    heal_rounds: Vec<u64>,
-    /// The ticks of the walk: the cadence of the reads of the heals.
-    ticks: u64,
     /// The nodes the operator retired: down until it books them again.
     retired: BTreeSet<NodeId>,
     /// The replica sites that a valid `SetReplicas` of the first segment
@@ -495,9 +453,6 @@ impl Model for Cluster {
             Action::Propose if self.flavor.last_site.reseats() && cx.rng().chance(1, 4) => {
                 self.set_replicas(cx);
             }
-            Action::Propose if self.flavor.last_site.heals() && cx.rng().chance(1, 4) => {
-                self.heal(cx);
-            }
             Action::Propose
                 if self.flavor.steer == Steer::Rolling
                     && (self.held_leader().is_some() || cx.rng().chance(1, 4)) =>
@@ -526,9 +481,6 @@ impl Model for Cluster {
             (Party::Node(id), Wire::ReconfigureReply(reply)) => {
                 self.reconfigure_reply(id, reply, cx);
             }
-            (Party::Node(id), Wire::HealReply(reply)) => self.heal_reply(id, &reply, cx),
-            (Party::Replica(id), Wire::HealReply(reply)) => self.replica_heal_reply(id, &reply, cx),
-            (Party::Matchmaker(id), Wire::Heal(request)) => self.heal_request(id, request, cx),
             (Party::Node(id), wire) => {
                 let mutant = self.flavor.mutant;
                 if self.node(id).live.is_none() {
@@ -567,9 +519,7 @@ impl Model for Cluster {
                     | Wire::Gc(_)
                     | Wire::Publish(_)
                     | Wire::Reconfigure(_)
-                    | Wire::ReconfigureReply(_)
-                    | Wire::Heal(_)
-                    | Wire::HealReply(_) => {
+                    | Wire::ReconfigureReply(_) => {
                         unreachable!("a node gets no matchmaker request")
                     }
                 }
@@ -813,25 +763,12 @@ impl Model for Cluster {
         // check fails only when a walk stops short of its end. A replica
         // that a `SetReplicas` left out stops there (D10), and is judged the
         // same way at that end; one that no set of its segment named keeps
-        // nothing and is not judged. Once the chain holds a heal of the
-        // first segment, the set of the last heal is the set in force (R8):
-        // its members keep the whole segment, and a member that a heal
-        // removed is not judged.
+        // nothing and is not judged.
         let first = self.party_config(NodeId(0)).segment_replicas;
-        let heals = self.chain_heals_in_force();
-        let healed = heals
-            .last_key_value()
-            .map(|(_, heal)| heal.replicas.clone());
-        let version = heals.last_key_value().map_or(0, |(number, _)| number.0);
         for site in self.replicas.iter().filter(|s| {
             !s.live.as_ref().is_some_and(ReplicaNode::is_trimmed)
-                && match &healed {
-                    Some(set) => set.contains(s.id),
-                    None => {
-                        first.as_ref().is_none_or(|set| set.contains(s.id))
-                            || self.reseated.contains(&s.id)
-                    }
-                }
+                && (first.as_ref().is_none_or(|set| set.contains(s.id))
+                    || self.reseated.contains(&s.id))
         }) {
             let reached = site.live.as_ref().map(|r| r.replica().first_unchosen());
             let end = site
@@ -843,15 +780,6 @@ impl Model for Cluster {
                 return Err(format!(
                     "replica {} reached {reached:?}, the frontier is {}",
                     site.id.0, frontier.0
-                ));
-            }
-            // A member of the healed set knows the last heal, so its
-            // report counts at the version in force.
-            let known = site.live.as_ref().map(ReplicaNode::heal_version);
-            if healed.is_some() && known != Some(version) {
-                return Err(format!(
-                    "replica {} knows heal {known:?} of the first segment, the chain holds {version}",
-                    site.id.0
                 ));
             }
         }
@@ -945,9 +873,6 @@ impl Cluster {
             tracer: trace::Tracer::default(),
             reconfigurers: Vec::new(),
             decree_rounds: Vec::new(),
-            healers: Vec::new(),
-            heal_rounds: Vec::new(),
-            ticks: 0,
             retired: BTreeSet::new(),
             reseated: BTreeSet::new(),
             first_sleeps: flavor.last_site.reseats() && cx.rng().chance(1, 2),
@@ -968,8 +893,6 @@ impl Cluster {
             .iter()
             .map(|id| cluster.reconfigurer(*id))
             .collect();
-        cluster.heal_rounds = vec![0; cluster.pool.len()];
-        cluster.healers = cluster.pool.iter().map(|id| cluster.healer(*id)).collect();
         cluster.nodes = cluster
             .pool
             .iter()
@@ -1151,9 +1074,9 @@ impl Cluster {
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
             segment_replicas: self.flavor.segment_replicas.then(|| {
-                // A walk that reseats or heals keeps its last site out of
-                // the first set: the `SetReplicas` or a heal adds it.
-                let named = self.flavor.replicas - u64::from(self.flavor.last_site.outside_first());
+                // A walk that reseats keeps its last site out of the first
+                // set: the `SetReplicas` adds it.
+                let named = self.flavor.replicas - u64::from(self.flavor.last_site.reseats());
                 ReplicaSet::new((0..named).map(|i| NodeId(REPLICA_BASE + i)))
             }),
             ..Config::new(id, paros_consensus::journal::JournalIdentifier::UNSET)
@@ -1251,8 +1174,6 @@ impl Cluster {
         // The crash loses the reconfigurer; it starts again from the decree
         // round on disk (the driver syncs it before the batch leaves).
         self.reconfigurers[Self::index(id.0)] = self.reconfigurer(id);
-        // The healer too, from its heal round on disk.
-        self.healers[Self::index(id.0)] = self.healer(id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -1376,7 +1297,6 @@ impl Cluster {
             let mut gc: Vec<(MatchmakerId, GcRequest)> = ready.gc_requests().to_vec();
             out.extend(to_matchmakers(ready.match_requests(), &gc));
             out.extend(publishes_of(ready.segment_publishes()));
-            out.extend(heal_reads_of(ready.heal_reads()));
             // The batch flies until its persist below (`Cluster::land`).
             let flight = ready.release();
             self.fold_digest(digest);
@@ -1898,9 +1818,6 @@ impl Cluster {
                 && id.0 + 1 == REPLICA_BASE + self.flavor.replicas
                 && self.reseated.contains(&id);
             let lagged = self.first_sleeps && id.0 == REPLICA_BASE;
-            // The site that only a heal names: the last one.
-            let healed =
-                self.flavor.last_site.heals() && id.0 + 1 == REPLICA_BASE + self.flavor.replicas;
             let site = self.replica_mut(id);
             let Some(replica) = site.live.as_mut() else {
                 return;
@@ -1917,20 +1834,14 @@ impl Cluster {
             let out = route(ready.messages(), &pool, Some(id), &replicas);
             let committed = ready.committed().to_vec();
             let read_states = ready.read_states().to_vec();
-            let heal_reads = heal_reads_of(ready.heal_reads());
             ready.advance();
             sometimes!(replica.is_trimmed(), reach::REPLICA_TRIMMED);
             sometimes!(replica.replica().is_moved(), reach::RESEAT_MOVED);
             sometimes!(lagged && replica.replica().is_moved(), reach::RESEAT_LAGGED);
             sometimes!(added && replica.replica().is_sealed(), reach::RESEAT_JOINED);
-            sometimes!(healed && replica.replica().is_sealed(), reach::HEAL_JOINED);
             let open = !replica.replica().is_sealed() && !replica.is_trimmed();
             sometimes!(open && past, reach::PEER_ONLY);
-            if writes.is_empty()
-                && out.is_empty()
-                && committed.is_empty()
-                && read_states.is_empty()
-                && heal_reads.is_empty()
+            if writes.is_empty() && out.is_empty() && committed.is_empty() && read_states.is_empty()
             {
                 self.fold_digest(digest);
                 return;
@@ -1948,7 +1859,7 @@ impl Cluster {
             let index = site.disk.hard_state().chosen_index;
             self.fold_digest(digest);
             self.ledger.disk_chosen(&who, index);
-            for envelope in out.into_iter().chain(heal_reads) {
+            for envelope in out {
                 cx.send(envelope);
             }
             for (slot, _, command, outcome) in &committed {
@@ -2013,8 +1924,6 @@ impl Cluster {
         let resend = self.flavor.mutant != Some(Mutant::NoResend);
         let matchmaking = self.flavor.matchmakers > 0;
         let after = self.take_back_after;
-        self.ticks += 1;
-        let read_heals = matchmaking && self.ticks.is_multiple_of(HEAL_READ_TICKS);
         for id in self.pool.clone() {
             if self.skips_tick(id, cx) {
                 continue;
@@ -2036,19 +1945,12 @@ impl Cluster {
             }
             let taken = node.take_back_delegated(after);
             sometimes!(!taken.is_empty(), reach::TAKE_BACK);
-            if read_heals {
-                node.read_heals();
-            }
             self.drain_node(id, cx);
             self.tick_reconfigurer(id, cx);
-            self.tick_healer(id, cx);
         }
         for id in self.replica_ids() {
             if let Some(replica) = self.replica_mut(id).live.as_mut() {
                 replica.tick();
-                if read_heals {
-                    replica.read_heals();
-                }
                 self.drain_replica(id, cx);
             }
         }
@@ -3048,18 +2950,6 @@ fn publishes_of(
     })
 }
 
-/// The reads of the heals that a node or a replica queued, to the
-/// matchmakers they name.
-fn heal_reads_of(reads: &[(MatchmakerId, HealRequest)]) -> Vec<Envelope> {
-    reads
-        .iter()
-        .map(|(to, request)| Envelope {
-            to: Party::Matchmaker(*to),
-            msg: Wire::Heal(request.clone()),
-        })
-        .collect()
-}
-
 fn to_matchmakers<'a>(
     matches: &'a [(MatchmakerId, MatchRequest)],
     gc: &'a [(MatchmakerId, GcRequest)],
@@ -3083,11 +2973,8 @@ fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
     // replicas of a segment and no `Hold` stay those of the code before them.
     // A trim point whose head `first_seq` is its state's digests without
     // it, for the same reason: the walks that send one digest as they did
-    // before the field existed, and a head that says more is judged. A
-    // held report stamped with version 0 (no heal read) digests as it did
-    // before its stamp existed: no walk reads a heal yet.
+    // before the field existed, and a head that says more is judged.
     let text = format!("{batch:?}")
-        .replace(", version: 0 }", " }")
         .replace(", removed: None }", " }")
         .replace(", held: None }", " }")
         .replace(", replicas: None }", " }");
