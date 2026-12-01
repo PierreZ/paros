@@ -43,9 +43,12 @@
 (*   JoinRule "held": the rule. "one": a control, a member of set g joins  *)
 (*            on one holder of set g - 1.                                  *)
 (*   CampaignRule "held": a candidate of a new set campaigns only from at  *)
-(*            or above the prefix that the older set keeps. "any": a       *)
-(*            control, it campaigns from any slot, and the new set then    *)
+(*            or above the longest prefix that an older set keeps. "any":  *)
+(*            a control, it campaigns from any slot, and the new set then  *)
 (*            receives the old segment through Phase 2.                    *)
+(*   CatchRule "own": a member of a new set learns from a peer only a slot *)
+(*            that a ballot of its set or of a later set proposed. "any":  *)
+(*            a control, it learns each slot of the peer.                  *)
 (*   GcRule   "fence": the rule of the code. "won": a control, the leader  *)
 (*            forgets the older sets as soon as it wins.                   *)
 (*   Wipes    how many machines lose their disk. A wiped machine never     *)
@@ -54,7 +57,7 @@
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Commands, Noop, NB, NS, NG, Owner, Sets, Gen, RollTo,
-          RollBy, JoinRule, CampaignRule, GcRule, Wipes
+          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, Wipes
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -66,6 +69,7 @@ None == "none"
 ASSUME RollBy \in {"new", "old"}
 ASSUME JoinRule \in {"held", "one"}
 ASSUME CampaignRule \in {"held", "any"}
+ASSUME CatchRule \in {"own", "any"}
 ASSUME GcRule \in {"fence", "won"}
 ASSUME Wipes \in Nat
 ASSUME Sets \in [Gens -> SUBSET Acceptors]
@@ -178,14 +182,14 @@ PromiseMsg(a, b, f) ==
    rep |-> [s \in Slots |-> IF s >= f THEN vote[a][s] ELSE NoVote]]
 
 \* The owner of ballot b opens its campaign from its first unchosen slot.
-\* A candidate of a new set campaigns only from at or above the prefix that
-\* the older set keeps: it catches up or joins first. So it proposes again
+\* A candidate of a new set campaigns only from at or above the longest
+\* prefix that an older set keeps: it catches up or joins first. So it proposes again
 \* only the slots that were in flight, never the segment that the older set
 \* keeps. `base` records that prefix.
 Prepare(b) ==
   LET o == Owner[b]
       f == FirstUnchosen(o)
-      h == IF Gen[b] > 1 THEN HeldPrefix(Gen[b] - 1) ELSE 0
+      h == Max({0} \cup {HeldPrefix(k) : k \in 1..(Gen[b] - 1)})
   IN /\ Up(o)
      /\ phase[b] = "idle"
      /\ (CampaignRule = "held" => f >= h) = TRUE
@@ -296,9 +300,15 @@ Decide(b, s) ==
 
 \* Node n learns from peer p the slots that p learned (a `Commit`, or a
 \* catch-up). This is how the machines of an old set get the slots that
-\* were chosen in the new round below the cut.
+\* were chosen in the new round below the cut. A member of a new set takes
+\* only a slot whose record is of a ballot of its set or of a later set: a
+\* slot that a new round proposed. It takes no slot that only the rounds of
+\* an older set proposed. With the control `CatchRule = "any"` it takes each
+\* slot, and the old segment is copied by the catch-up. The model does not
+\* stop a machine of an old set from learning a slot above its cut.
 CatchUp(n, p) ==
-  LET new == {s \in Slots : ~Holds(n, s) /\ learned[p][s] # None}
+  LET new == {s \in Slots : /\ ~Holds(n, s) /\ learned[p][s] # None
+                             /\ (CatchRule = "own" => Gen[vote[p][s].bal] >= SetOf(n))}
       top == Max({prom[n]} \cup {vote[p][s].bal : s \in new})
   IN /\ Up(n)
      /\ learned' = [learned EXCEPT ![n] = [s \in Slots |->
@@ -311,22 +321,23 @@ CatchUp(n, p) ==
 DropVotes(a, f) == [s \in Slots |-> IF s < f THEN NoVote ELSE vote[a][s]]
 DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 
-\* A member j of set g > 1 joins at slot t: its floor goes to t, and it drops
+\* A member j of set g joins at slot t (the first set has no older set, so
+\* its members never join): its floor goes to t, and it drops
 \* what it voted below. It never receives the slots below t. The machines
-\* of H, a majority of set g - 1 (`F + 1` machines), hold each slot below t,
+\* of H, a majority of one older set (`F + 1` machines), hold each slot below t,
 \* and none of them shows the cut `RollTo[g]` below t - 1: the floor goes one
 \* past the cut at most, so j drops nothing of its own segment. When H shows
 \* the cut at t - 1, j knows that its segment starts at t. A machine of H
 \* that has a floor joined past its own cut: a machine that joined before
 \* its cut holds no record below its floor, and it could hide the cut for
 \* set g there. With the control
-\* `JoinRule = "one"`, H is one machine of set g - 1.
+\* `JoinRule = "one"`, H is one machine of an older set.
 Join(j, t) ==
   LET g == SetOf(j)
   IN /\ Up(j)
-     /\ g > 1
      /\ floor[j] < t
-     /\ \E H \in (IF JoinRule = "held" THEN Maj(Sets[g - 1]) ELSE {{p} : p \in Sets[g - 1]}) :
+     /\ \E k \in 1..(g - 1) :
+        \E H \in (IF JoinRule = "held" THEN Maj(Sets[k]) ELSE {{p} : p \in Sets[k]}) :
           /\ HoldBelow(H, t)
           /\ \A a \in H : floor[a] = 0 \/ a \in sealed
           /\ \A a \in H : \A u \in 0..(t - 2) : learned[a][u] # RollTo[g]
@@ -415,11 +426,20 @@ OneCut ==
   \A g \in 2..NG, s, t \in Slots :
     Chosen(s, RollTo[g]) /\ Chosen(t, RollTo[g]) => s = t
 
-\* Only the slots in flight go to a new set: a ballot of a new set proposes
-\* no slot below the prefix that the older set kept when the ballot opened.
-\* The new set never receives the segment that the older set keeps.
+\* A ballot of a new set proposes no slot below the longest prefix that an
+\* older set kept when the ballot opened. It is the campaign rule as a
+\* state. A slot at or above that prefix is in flight: fewer than `F + 1`
+\* machines of each older set learned it when the ballot opened.
 OnlyFlight ==
   \A m \in msgs : (m.type = "2a" /\ Gen[m.bal] > 1) => m.slot >= base[m.bal]
+
+\* The store of a member of a new set holds only the slots that a ballot of
+\* its set or of a later set proposed: with `OnlyFlight`, only the slots in
+\* flight at a move. No catch-up copies the segment of an older set to it.
+StoreInFlight ==
+  \A n \in Acceptors, s \in Slots :
+    (SetOf(n) > 1 /\ (learned[n][s] # None \/ vote[n][s].bal > 0)) =>
+      \E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] >= SetOf(n)
 
 \* Durable: a slot that some machine dropped is learned by a machine that is
 \* up. It needs `Wipes <= F`.
@@ -481,6 +501,7 @@ Clean(g) ==
   /\ \E s \in Slots, b \in Ballots, v \in Values :
        s > End(g) /\ Gen[b] = g /\ ChosenAt(b, s, v)
   /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in Sets[g]) => m.slot >= End(g)
+  /\ \A n \in Sets[g], s \in Slots : s < End(g) => learned[n][s] = None
   /\ \E j \in Sets[g] \cap sealed : floor[j] = End(g) + 1
 
 \* The first set is forgotten and the move to the second set is done with no
@@ -513,6 +534,7 @@ NoWipedHolder ==
 NoTakeover ==
   ~\E b \in Ballots :
      /\ Gen[b] = 2 /\ Owner[b] \in Sets[2] /\ base[b] > 0 /\ from[b] = base[b]
+     /\ floor[Owner[b]] >= base[b]
      /\ End(2) < NS /\ ChosenAt(b, End(2), RollTo[2])
      /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in Sets[2]) => m.slot >= base[b]
 =============================================================================

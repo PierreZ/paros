@@ -5,6 +5,7 @@
 #             long       only `scripts/check-tla.sh --all` runs it
 # The controls: each rule off finds its bug.
 campaign_any          violation  ci
+catch_any             violation  ci
 join_one              violation  ci
 gc_won                violation  ci
 roll_old              violation  ci
