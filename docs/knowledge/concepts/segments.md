@@ -86,9 +86,10 @@ belief that it carries is the true segment.
 ## 7. Liveness
 
 A roll needs a leader and a Phase-2 quorum of the grid, like any write. A replica of `k + 1`
-needs the boundary state, from the chain or from a replica of `k`. A `Commit` waits for the
-chosen prefix below it, so one slot that is slow to be chosen holds back the `Commit`s above
-it; the replicas apply in slot order anyway.
+needs the boundary state, from the chain or from a replica of `k`. In the model
+`specs/tla/segment-roll/`, a `Commit` waits for the chosen prefix below it, so one slot that is
+slow to be chosen holds back the `Commit`s above it. The code has no such route, so it has no
+such wait; the replicas apply in slot order anyway.
 
 ## 8. Costs
 

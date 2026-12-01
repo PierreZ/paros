@@ -2569,7 +2569,6 @@ fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, M
     }
 }
 
-/// The envelopes of a node's requests to the matchmakers.
 /// The envelopes of a batch's publishes of the chain of segments.
 fn publishes_of(
     publishes: &[(MatchmakerId, SegmentPublish)],
@@ -2580,6 +2579,7 @@ fn publishes_of(
     })
 }
 
+/// The envelopes of a node's requests to the matchmakers.
 fn to_matchmakers<'a>(
     matches: &'a [(MatchmakerId, MatchRequest)],
     gc: &'a [(MatchmakerId, GcRequest)],
@@ -2595,9 +2595,6 @@ fn to_matchmakers<'a>(
     matches.chain(gc)
 }
 
-/// The envelopes of one batch: each audience resolved to parties. A
-/// `Learners` audience reaches the replicas too, as a deployment map
-/// routes it.
 /// The FNV-1a digest of the `Debug` text of `batch`: every field of every
 /// value the core put in it, in order.
 fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
@@ -2638,6 +2635,9 @@ fn node_digest(id: NodeId, ready: &paros_consensus::Ready<'_>) -> u64 {
     }
 }
 
+/// The envelopes of one batch: each audience resolved to parties. A
+/// `Learners` audience reaches the replicas too, as a deployment map
+/// routes it.
 fn route(
     messages: &[(Audience, Message)],
     pool: &[NodeId],
