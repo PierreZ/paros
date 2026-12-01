@@ -39,8 +39,12 @@ OwnNew == [b \in Ballots |-> IF b = 1 THEN a1 ELSE b1]
 OwnOld == [b \in Ballots |-> IF b <= 2 THEN a1 ELSE b1]
 \* b2, a member of the new set that starts empty, campaigns after b1.
 OwnLate == [b \in Ballots |-> IF b = 1 THEN a1 ELSE IF b = 2 THEN b1 ELSE b2]
-\* a1 leads the first set, a2 stays and opens the move, b1 campaigns after.
+\* a1 leads the first set, a2 stays and opens the move. With a third ballot,
+\* b1, the new member, campaigns after a2.
 OwnShare == [b \in Ballots |-> IF b = 1 THEN a1 ELSE IF b = 2 THEN a2 ELSE b1]
+\* a1 leads the first set and opens the move, and it is not a member of the
+\* new set; a2, which stays, campaigns after it.
+OwnShareOld == [b \in Ballots |-> IF b <= 2 THEN a1 ELSE a2]
 \* The set that grows and shrinks: a1 opens the first move, b1 the second.
 OwnShareGrow == [b \in Ballots |-> IF b <= 2 THEN a1 ELSE b1]
 \* Two moves: the first member of each set leads it.

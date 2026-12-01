@@ -50,5 +50,10 @@ three                 pass       long  15
 three_wipe            pass       long  15
 # One move that replaces one machine of three, two slots, one lost disk.
 share_three_two       pass       long  15
+# `share` with a third ballot: b1, the new member, campaigns after a2.
+share_new_leader      pass       long  15
+# `share` with a third ballot: a1, which leaves, opens the move, and a2,
+# which stays, campaigns after it.
+share_old_leader      pass       long  15
 # Two moves in a row, each set of one machine, three slots.
 chain                 pass       long  15

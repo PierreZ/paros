@@ -2912,6 +2912,8 @@ the first set and `b1` the second; the CI set runs in about 7 minutes with 4 wor
 | `three` | long | no violation in 15 minutes (1.2 million distinct states, depth 19, not complete): one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` and `PromiseFromFloor` there) |
 | `three_wipe` | long | no violation in 15 minutes (1.3 million distinct states, depth 19, not complete): `three` with one wipe |
 | `share_three_two` | long | no violation in 15 minutes (1.7 million distinct states, depth 19, not complete): `share_three_wipe` with two slots |
+| `share_new_leader` | long | no violation in 15 minutes (0.88 million distinct states, depth 21, not complete): `share` with a third ballot, where `b1`, the new member, campaigns after `a2` |
+| `share_old_leader` | long | no violation in 15 minutes (0.89 million distinct states, depth 21, not complete): `share` with a third ballot, where `a1`, which leaves, opens the move and `a2`, which stays, campaigns after it |
 | `chain` | long | no violation in 15 minutes (0.55 million distinct states, depth 21, not complete): two moves in a row, each set of one machine, three slots, one ballot for each set |
 
 What the model shows, on the shapes of the table: no member of the new set votes or stores a
@@ -2932,6 +2934,12 @@ What is not in the model, and stays **Open** until the docs and the code of the 
   `Truncate` releases it, so a machine that stays in every set holds the whole log. And a move
   that replaces one machine of three leaves the old segment on the two machines that stay once
   the third is gone: `F + 1` holders with no spare (`share_three_wipe` has one wipe, one slot).
+- A complete check of a move that replaces one machine of three when the old segment holds a
+  command. `share_three_wipe` has one slot, so its old segment holds the cut alone, and
+  `share_three_two` is a bounded run. The complete checks with a command are on sets of two
+  (`share`, `share_grow`). In the complete checks a machine that stays opens the move: a new
+  member that campaigns (`share_new_leader`) and a leader that leaves (`share_old_leader`) are
+  bounded runs too.
 - Liveness. No check shows that a move ends. A new member joins only once `F + 1` machines of
   the old set hold the prefix, and a candidate campaigns only from that prefix, so a move waits
   for the old set.
