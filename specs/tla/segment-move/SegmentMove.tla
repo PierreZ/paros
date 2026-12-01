@@ -437,8 +437,9 @@ OnlyFlight ==
 
 \* The store of a member of a new set holds only the slots that a ballot of
 \* its set or of a later set proposed. It judges the catch-up: no catch-up
-\* copies the segment of an older set to it. For Phase 2 it needs
-\* `OnlyFlight`, which bounds the slots that such a ballot proposes. A
+\* copies the segment of an older set to it. Phase 2 keeps it with no
+\* rule: a vote is for a ballot of the set of the voter. `OnlyFlight` then
+\* bounds the slots that such a ballot proposes. A
 \* learned value always has a record with a ballot (`Decide` and `CatchUp`
 \* write one), so the filter of `CatchUp` reads a ballot above 0.
 StoreInFlight ==
