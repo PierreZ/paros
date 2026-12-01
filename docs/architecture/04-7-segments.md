@@ -13,8 +13,8 @@ journal above the core would compose them and write no consensus of its own (a l
 segment goes to a new set of machines** (Pierre, D11). No machine copies a sealed segment. §4.7.5
 is the desired state of that shape, with its model `specs/tla/segment-move/` (PR #1608
 (segment-move model)). The code still has the shape before it: the paragraphs "What is built"
-below, D2 to D4, D8 to D10 and R1, R4d, R6, R7 and R8 describe that code, and §4.7.5 lists what
-the rework removes. Each removal deletes its text here in the same pull request.
+below, D2 to D4, D8 to D10 and R1, R4d and R6 to R12 describe that code, and §4.7.5 lists what
+the rework removes and what is open again. Each removal deletes its text here in the same pull request.
 
 This section is the desired state; the order of work is §6 of the plan, and §4.7.5 for the
 rework. The model of the cut is
@@ -140,8 +140,8 @@ journal of design A (tag `journal-design-a`); it applies to the whole core.
 | D7 | The layering above the core and the journal built again on the core are dropped from this plan; a new plan comes after this work. `paros-host` is removed | Pierre, 2026-11-24; changed 2026-11-25 ("keep only 1271, and drop the layering and the new journal", "Remove Paros host too") |
 | D8 | `F` of R7 is the `f` of the acceptor configuration: a held segment survives as many lost replicas as the acceptors of its slots did | Taken on 2026-11-26 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre confirmed it on 2026-11-26 ("Go with the rest") |
 | D9 | The floor at `Held` is a decided command, `Command::Hold`, as `Truncate` is: the leader proposes it once its tally saw the segment held, and every node raises its floor where its fold applies it. From the slot of the `Hold`, every node answers a retry of a write below the end of the segment "held". The drop keeps every record that a retry chosen before the `Hold` reads, as the compaction of a `Truncate` does. A floor that each node took from its own tally made two nodes judge one retry two ways (`held-floor/`, the control `hold_tally`) | Taken on 2026-11-26 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre confirmed it on 2026-11-26 ("Go with the rest") |
-| D11 | **A segment stays on the machines that wrote it. The next segment goes to a new set of machines, and no machine copies a sealed segment.** The move is a reconfiguration to the new set and then the `Roll`; a machine of the new set starts past the `Roll`. The copy at a `Roll` and all that it needed are removed: the held reports and their tally, `Hold` (D9), `SetReplicas` (D10), the heal `Decree` and its proposer (the heal half of D3), and the route of a `Commit` to the replicas of a segment (R4d, R6). The `Roll` (D1) and the chain at the matchmakers (D0, the add-only map of D3) stay. Segments stay in `paros-consensus`, attached to the matchmakers. D2, D4 and D8 are open again (§4.7.5). The lesson: before a design moves data, ask whether the data must move at all | Pierre, 2026-11-30 ("moving data is harder than moving the new segment in a new machine"; "Go you are allowed to rework core"); the rules of §4.7.5 come from the model, and Pierre may overrule each one |
 | D10 | The replica set of the open segment changes by a decided command, `Command::SetReplicas { segment, replicas }`, proposed only by `ColocatedNode::set_replicas` (step 5d of the plan). It is judged at the fold and valid only for the tail segment; from the next slot the leader routes each `Commit` to the new set. A sealed segment's set changes at the matchmakers (R8). A rule that no paper has. Its model is `segment-reseat/`: the leader routes the `Commit` of a slot to the set that its fold names there now, so a slot above a chosen `SetReplicas` goes to the new set, and a slot that it routes before the `SetReplicas` is chosen goes to the old set (the new member pulls it); the control `route_proposed` routes by the proposed command, and the new member then holds a slot that no chosen set names (a `Noop` that a new leader chose at that slot keeps it out for good). A new member of the open segment pulls the slots that it lacks (control `no_pull`), and serves a read only from its own contiguous prefix; in the model a pull is one step, and its sources are checked by `held-floor/` and `peer-pull/`. How it joins is the join of any replica of a segment, checked by `compartments/`: `join_segment` from the boundary state of the chain, and a new member of the first segment boots with an empty log. A removed member that walked the `SetReplicas` knows that its segment ends there for it: it pulls no more and answers a read above it with "moved", as a replica past its `Roll` answers "sealed" (control `no_moved`: the read waits for ever). The held tally across the change is `held-reseat/`. **Built** (step 5d): `Command::SetReplicas`, `Outcome::Reseated` and `Outcome::ReseatIgnored` (`journal/state.rs`), `ColocatedNode::set_replicas` (`node/reseat.rs`), the route by the fold (`node/route.rs`, unchanged: it reads `JournalState::replicas` at the slot), and at a `ReplicaNode` the stop of a removed member (`Replica::moved_to`, a function of the fold, so a reboot or a compaction keeps it) with `LogRead::Moved`, and with "moved" for a quorum read past it (`ReplicaReady::ended_reads`). The fold keeps the members that a `SetReplicas` of the tail removed (`JournalState::removed`, the model's `Old \ New`: the members of the set before it, the bootstrap set for the first segment, that the new set leaves out; a valid `Roll` clears them), and a replica is moved only when the fold names it there: a replica that joins a later segment from a boundary whose set does not name it yet is not moved. A `SetReplicas` that names a removed member again is refused at the fold (`Outcome::ReseatRemoved`): the removed member stopped at the `SetReplicas` that removed it and would keep no slot after a second one. This refusal is a recommendation that Pierre has not adopted yet; `reseat-many/` checks it over two `SetReplicas` of one segment (control `back_norefuse`: without it, a member named again never walks the segment). The peers of a replica are the set that its own fold gives its segment at its head, or at its `Roll` once sealed (`ReplicaNode::segment_peers`): a new member that has not walked the `SetReplicas` pulls from the old set, whose members hold every slot below it, and from the new set once it walked it. A replica also serves the pull of a member that a `SetReplicas` of its segment removed (`ReplicaNode::serves_pull_of`; `CatchUp` of the model lets every member that a set named and that is not out pull), so a removed member that lags still reaches its stop. This closes the Open of the pull's peers; `peer-pull/` checks the pull over one fixed set, and the change of set at the walk is my reading of `segment-reseat/`, where a pull is one step. The walk `segment-reseat` of `consensus-sim` replaces a replica by a site that sleeps until the settle rounds, lets the removed site sleep through its removal in half the seeds, tries to name the removed site again in the other half, and judges the route (`ROUTE_TRUE`), the fold (`JOURNAL_FOLD`), each stop as moved (`MOVED_TRUE`: the chosen log below the stop removed the replica) and the liveness of both. It proposes a `SetReplicas` only while the leader's fold is in the first segment, and its replica sites keep only the first segment: a `SetReplicas` of a later segment is pinned by the unit tests of `replica_node/tests/segments.rs`. The removed members over several `SetReplicas`, the refusal of a removed member and the stop read from the removed members are checked by `specs/tla/reseat-many/` | Pierre, 2026-11-26: the mechanism confirmed ("Go with the rest"), the name `SetReplicas` chosen; the "moved" answer and the model are a recommendation of 2026-11-27, which Pierre may overrule |
+| D11 | **A segment stays on the machines that wrote it. The next segment goes to a new set of machines, and no machine copies a sealed segment.** The move is a reconfiguration to the new set and then the `Roll`; a machine of the new set starts past the `Roll`. The copy at a `Roll` and all that it needed are removed: the held reports and their tally, `Hold` (D9), `SetReplicas` (D10), the heal `Decree` and its proposer (the heal half of D3), and the route of a `Commit` to the replicas of a segment (R4d, and the route of R6). The `Roll` (D1) and the chain at the matchmakers (D0, the add-only map of D3) stay. Segments stay in `paros-consensus`, attached to the matchmakers. D2, D4 and D8 are open again, and with them the replica tier of R1 and R6 and the wording of R9 to R11 (§4.7.5). The lesson: before a design moves data, ask whether the data must move at all | Pierre, 2026-11-30 ("moving data is harder than moving the new segment in a new machine"; "Go you are allowed to rework core"); the rules of §4.7.5 come from the model, and Pierre may overrule each one |
 
 #### 4.7.3 Rules
 
@@ -522,7 +522,7 @@ ballot, and with R4d its route is a fold of the chosen prefix that it learns
 |---|---|---|---|
 | 1 | R2, the `Roll` | A command that ends a range of learners. Its nearest source is Paxos Made Simple §3 (a reconfiguration is a command of the state machine). Stoppable Paxos also decides the end in the log, but it stops the instance; the `Roll` stops nothing | `specs/tla/segment-roll/` (`safety_small`, `safety`, `safety_bare`; the control `act_vote`; the `reach_*` checks show that the cases are reached); `specs/tla/multi-paxos-roll/` (the `Roll` as a command of the Multi-Paxos model: `roll` with `Inv`, the control `act_vote`) |
 | 2 | R7, the floor at `Held` | Scenario 3 of Matchmaker Paxos §3.5 and §4.5 (the chosen prefix on `f + 1` replicas), used for the compaction floor. `node/gc.rs` declines Scenario 3 today. The GC watermark rule does not change | `specs/tla/held-floor/` (extends `truncation/`: the controls `held_f`, `Held` at `F` replicas loses a record, and `held_log`, a floor past an end that the chain does not publish, and `floor_any`, a floor past a segment that is not held; the passes `floor_prefix`, and `held` and `held_loss` in `specs/tla/held-floor-pass/`; a tally that never forgets a report, under at most `F` replicas down at one time: the pass `held_ever`, the control `held_ever_down` and the reach check `reach_held_stale`, in `specs/tla/held-floor-retry/`; the jump of a laggard below the floor; the decided `Hold` of D9: the pass `hold_decided` in `specs/tla/held-floor-hold/`, where every node gives one answer to a retry and a duplicate always has its record, the control `hold_tally`, a floor from each node's tally, which gives two answers, the control `hold_any`, a `Hold` of a segment that is not held, which loses a record, the reach checks `reach_hold_judge` and `reach_hold_drop`; the `Compact` of a `Truncate` over a retry: the passes `compact_kept` and `compact_target` in `specs/tla/held-floor-hold/`, where every `Compact` lands on the fixed point of the retries, and the control `compact_any`, a `Compact` that lands at any point up to its target; the retries in the log: the passes `hold_retry`, `hold_keep` and `hold_inner` in `specs/tla/held-floor-retry/`, where every floor stays closed (`RetryKept`), the control `hold_end`, a drop to the end over a retry that reads below it, and the control `hold_jump`, a jump to a point that no node held (the rule: a `TrimmedTo` carries the floor of its sender)) and `specs/tla/held-floor-reconfig/` (extends `truncation-reconfig/`: a reconfiguration onto an empty member after the acceptors dropped a held segment) |
-| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) counts the chosen prefix on `f + 1` replicas. Here the machines of the old set are those holders, a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won` and `roll_old`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots` and the long checks, the reach checks `reach_*` |
+| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won` and `roll_old`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots` and `pair_three_ballots`, the reach checks `reach_*`, and seven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, and `chain`) |
 
 R4d is not a departure: it changes no vote and no choice. It says when a learner message leaves,
 from what the leader learned.
@@ -541,8 +541,8 @@ harder than moving the next segment. So the data stays, and the writers move.
 
 - **M1. A set for each segment.** A segment is the range of slots that one set of machines
   wrote. That set keeps it: its members learn each slot up to the end of the segment, as the
-  learners that they are today. The model has sets that share no machine. **Open** (the docs of
-  the move in the code): a new set that shares a machine with the old one.
+  learners that they are today. The model has sets that share no machine. **Open** (the model gets
+  it before the code of M2): a new set that shares a machine with the old one.
 - **M2. A move is a reconfiguration, then the cut.** `ColocatedNode::reconfigure` binds the new
   set to a new round, as today (a reconfiguration is a round change). The leader of that round
   proposes again what its Phase 1 recovered, and then the `Roll` as its first new command. A
@@ -551,7 +551,8 @@ harder than moving the next segment. So the data stays, and the writers move.
   set (R2 and R3 do not change).
 - **M3. A new member joins at a held prefix.** A member of the new set takes its floor at a slot
   `t`, at most one past the `Roll`, as the trim-point jump does (`Message::TrimmedTo`). It joins
-  only once `F + 1` machines of one older set hold every slot below `t`. It never receives a slot
+  only once a majority of one older set holds every slot below `t` (`F + 1` machines of a set of
+  `2F + 1`; a grid is Open below). It never receives a slot
   below `t`. The control `join_one` joins on one holder, which then loses its disk, and a slot is
   lost. A machine of that majority has no floor, or it joined past its own cut (found by the
   check of two moves in a row).
@@ -564,25 +565,34 @@ harder than moving the next segment. So the data stays, and the writers move.
   set takes from a peer only a slot whose record is of a ballot of its set or of a later set.
   Without this rule (the control `catch_any`) the catch-up copies the old segment.
 - **M6. The slots in flight.** With M4 and M5, the new set votes and stores only the slots at or
-  above the held prefix of the move. They are the slots that no older set held in full on a
-  majority when the round of the move opened. The new set drops them when it joins past the
-  `Roll`, and the old set learns them as a learner.
+  above the held prefix of the move. That prefix is the one of M4, read when the round of the move
+  opened; "in flight" is by prefix, so a slot above a gap counts too. The new set drops them when it joins past the
+  `Roll`, and the old set can learn them as a learner (the reach check `reach_below`; that it
+  always does is liveness, Open below).
 - **M7. The GC does not change.** The leader forgets the older sets as `node/gc.rs` does today:
   once a Phase-2 quorum of its set holds each slot below its election fence, where a slot below
-  a floor counts as held. The control `gc_won` forgets them at the win and loses a slot.
+  a floor counts as held. The control `gc_won` forgets them at the win, and the new set
+  then holds no record of a slot that the old set chose (`Recoverable`).
 - **M8. A set has two lives** (my reading of the design; the model does not show it). As voters,
   its members answer Phase 1 until the GC forgets the set. As holders, they keep their segment
   until a `Truncate` releases every write of it (Pierre, 2026-11-30: "set A can be forgotten if
   and only if we truncated the segment"; that is the holder's life, and the GC ends the voter's
-  life earlier). The chain at the matchmakers (R5) names the set of each segment, so a reader of
-  an old segment finds its holders there.
-- **M9. Durability.** With at most `F` lost disks, no slot that a machine dropped is lost
-  (`Durable`). This is what the copy and the held tally gave before.
+  life earlier). A reader of an old segment must find its holders. The chain at the
+  matchmakers (R5) is the place for that, but its record holds the replicas that the `Roll`
+  named (D4), not the set of the round: Open below.
+- **M9. Durability.** With one lost disk in a set of three, no slot that a machine dropped is lost
+  (`Durable`; `wipe` is complete, the `*_wipe` runs are bounded). More than one lost disk is
+  not checked. This is what the copy and the held tally gave before.
 
-**What the rework removes** (D11): the held reports and `collector::HeldTally`, `Command::Hold`
-and the drop at a `Hold`, `Command::SetReplicas` and the moved stop, the heal `Decree` at the
-matchmakers, its proposer `Healer` and the reads of the heals, the route of a `Commit` to the
-replicas of a segment, the peer pull of a sealed segment and the trimmed stop of a replica, with
+**What the rework removes** (D11): the held reports (`Message::SegmentHeld`) and
+`collector::HeldTally`; `Command::Hold`, the drop at a `Hold` and the state `Held` of the chain;
+`Command::SetReplicas`, its outcomes, the removed members of the fold (`JournalState::removed`)
+and the moved stop; the heal `Decree` at the matchmakers, its proposer `Healer`, the heals of a
+chain record and the reads of the heals; the route of a `Commit` to the replicas of a segment;
+the peer pull of a sealed segment (`segment_peers`, `serves_pull_of`) and the trimmed stop of a
+replica (`JournalState::releases`); in consensus-sim the flavors `segment-heal`,
+`segment-heal-handover` and `segment-reseat` and the oracles `HEAL_TRUE`, `ROUTE_TRUE` and
+`MOVED_TRUE`; with
 their models (`held-floor*/`, `held-reseat*/`, `segment-reseat/`, `reseat-many/`, `heal-learn/`,
 `heal-chain/`, `peer-pull/`), their walks and their oracles. The list of files comes with each
 removal. **What stays**: `Command::Roll` and its fold, and the chain of
@@ -596,7 +606,16 @@ segments at the matchmakers with its publish. Who calls for the cut is Open belo
   of the `Roll` (D4) then names nothing: the set of a segment is the configuration of its round.
 - Pure voters (D2, #1271 (pure voters)). The new shape needs the acceptors of a set to hold its
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
-  them (R1, R6) is not decided.
+  them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
+  bound to a segment, `join_segment`, the "sealed" answer, `Config::segment_replicas`,
+  `JournalState::replicas`, the replicas of a segment in `specs/tla/compartments/`) and removes
+  only their route. R9 (`roll(Some(replicas))`), R10 (the bootstrap replicas) and R11 ("move
+  the log off the acceptors") follow that decision.
+- The chain record under M8: it must name the set that holds a segment. Today it holds the
+  replicas that the `Roll` named.
+- Retirement under M8: after the GC of M7, `may_retire` lets a member of an old set retire. A
+  holder must not drop its segment before a `Truncate` releases it. The retire rule needs a
+  model of that before the code of the move.
 - `F` (D8): the model counts a majority of the old set as `F + 1` holders. A grid is not
   modelled.
 - The liveness of a move: a join waits for `F + 1` holders of the old set, and a candidate waits

@@ -59,7 +59,8 @@ departures, is `docs/architecture/04-7-segments.md` (§4.7).
 and the next segment goes to a new set of machines by a reconfiguration and then the `Roll`. No
 machine copies a sealed segment. The copy that steps 5 to 7 of the plan built (the held tally,
 `Hold`, `SetReplicas`, the heals, the route to the replicas of a segment) is to be removed; the
-`Roll` and the chain at the matchmakers stay. §4.7.5 is the desired state and
+`Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
+again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
 `specs/tla/segment-move/` its model. The order: the model (done), the docs, the removal, then
 the move. The lesson: before a design moves data, ask whether the data must move at all.
 
