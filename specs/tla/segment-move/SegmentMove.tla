@@ -428,14 +428,19 @@ OneCut ==
 
 \* A ballot of a new set proposes no slot below the longest prefix that an
 \* older set kept when the ballot opened. It is the campaign rule as a
-\* state. A slot at or above that prefix is in flight: fewer than `F + 1`
-\* machines of each older set learned it when the ballot opened.
+\* state. A slot at or above that prefix is in flight. The prefix is the
+\* longest one that a majority of one older set holds in full, by a learned
+\* value or by a floor: a slot above a gap is in flight too, also when
+\* `F + 1` machines learned it.
 OnlyFlight ==
   \A m \in msgs : (m.type = "2a" /\ Gen[m.bal] > 1) => m.slot >= base[m.bal]
 
 \* The store of a member of a new set holds only the slots that a ballot of
-\* its set or of a later set proposed: with `OnlyFlight`, only the slots in
-\* flight at a move. No catch-up copies the segment of an older set to it.
+\* its set or of a later set proposed. It judges the catch-up: no catch-up
+\* copies the segment of an older set to it. For Phase 2 it needs
+\* `OnlyFlight`, which bounds the slots that such a ballot proposes. A
+\* learned value always has a record with a ballot (`Decide` and `CatchUp`
+\* write one), so the filter of `CatchUp` reads a ballot above 0.
 StoreInFlight ==
   \A n \in Acceptors, s \in Slots :
     (SetOf(n) > 1 /\ (learned[n][s] # None \/ vote[n][s].bal > 0)) =>
@@ -523,8 +528,9 @@ NoRecoveredBelow ==
        /\ ~\E b \in Ballots : Gen[b] = 1 /\ ChosenAt(b, s, v)
        /\ Held(1, End(2) + 1) /\ \E j \in Sets[2] : floor[j] > 0)
 
-\* A member of the first set that kept the segment loses its disk after a
-\* new member dropped it.
+\* A member of the first set has lost its disk, a new member has a floor,
+\* and the first set is forgotten. The check does not order the wipe and the
+\* join.
 NoWipedHolder ==
   ~(wiped \cap Sets[1] # {} /\ Forgot(2) /\ \E j \in Sets[2] : floor[j] > 0)
 
