@@ -2883,10 +2883,16 @@ The invariants are `Agreement`, `LearnedChosen`, `FloorChosen`, `Released`, `Vot
   chosen `RollTo[g]` at most, or at the release at most. A new member drops nothing of its own
   segment that a `Truncate` did not release.
 - `Durable`: a slot that some machine dropped and that is not released (`Dropped`: it is below
-  a floor, or a retired machine held it) is learned by a machine that is up. This is the
+  a floor, also the floor that a retired machine had, or a retired machine held it) is learned
+  by a machine that is up. This is the
   durability that the copy gave before. It holds for at most `F` wipes.
 - `RetiredReleased`: a retired machine dropped only slots below the release. It is the retire
-  rule as a state.
+  rule as a state: it is true by the rule, and it is the check that needs the second guard of
+  `Retire`.
+- `Available`: each set that the next candidate must cover has a majority of machines that did
+  not retire. It is the first life of a set as a state, and the check that needs the GC guard
+  of `Retire`: a machine that stops loses no slot, so no other invariant sees a machine that
+  retires too early as a voter.
 - `Kept`: a slot that some machine dropped and that is not released is on a majority of one set, where a wiped member
   counts in the majority. It is the join rule as a state; `Durable` is its result.
 - `OneCut`: `RollTo[g]` is chosen at one slot at most.
@@ -2918,7 +2924,7 @@ the first set and `b1` the second; the CI set runs in about 14 minutes with 4 wo
 | `reach_wipe` | ci | violation of `NoWipedHolder`, a reach check: a member of the first set has lost its disk, a new member has a floor, and the first set is forgotten (the check does not order the wipe and the join) |
 | `reach_chain` | ci | violation of `NoSecondMove`, a reach check: two moves in a row, the cut for set 3 above the cut for set 2, a member of each new set joined past its cut, and the older sets forgotten |
 | `reach_share` | ci | violation of `NoSharedMove`, a reach check: `a2`, a member of both sets, opens the move, its cut and a slot above it are chosen, `a2` holds the whole old segment with no floor, the new member `b1` joined past the cut with no slot of the old segment, and the first set is forgotten |
-| `reach_retire_join` | ci | violation of `NoJoinAfterRetire`, a reach check on a step: `a1`, the whole first set, has retired, and then a member of the new set joins |
+| `reach_retire_join` | ci | violation of `NoJoinAfterRetire`, a reach check on a step: `a1`, the whole first set, has retired and dropped a slot that it held, and then a member of the new set joins |
 | `reach_retire_chain` | ci | violation of `NoRetiredChain`, a reach check: two moves, `a1` retired and dropped a slot that it held, and the third set chose a slot |
 | `safety` | ci | pass: one move, each set of one machine, three slots, two ballots (11 thousand states) |
 | `wipe` | ci | pass: one move from a set of three onto a set of one, one slot, one wipe (70 thousand states) |
@@ -2930,7 +2936,7 @@ the first set and `b1` the second; the CI set runs in about 14 minutes with 4 wo
 | `share_grow` | ci | pass: two moves, a set that grows and then shrinks (sets `{a1}`, `{a1, b1}` and `{b1}`), two slots, one ballot for each set: `b1`, new in the second set, stays for the third (50 thousand states) |
 | `retire_two` | ci | pass: `one_two` with the release and the retirement (0.41 million states) |
 | `retire_held_all` | ci | pass of `NoJoinAfterRetire` alone, with `HeldRule = "all"`: no member joins after `a1` retired (0.18 million states). It is the control of the rule "a slot below the release needs no holder": the rule is for liveness, so its control is a step that never happens |
-| `retire_chain_rolls` | ci | pass: `chain_two_slots` with the release, the retirement and no command (0.28 million states) |
+| `retire_chain_rolls` | ci | pass: `chain_two_slots` with the release, the retirement and no command (0.30 million states) |
 | `pair_three_ballots` | long | pass, complete (1.3 million states, 8 minutes): `safety` with a second ballot of the new set |
 | `three_one` | long | no violation in 15 minutes (1.8 million distinct states, depth 23, not complete): one move from a set of three onto a set of one, two slots |
 | `three_one_old_leader` | long | no violation in 15 minutes (1.6 million distinct states, depth 18, not complete): the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
@@ -2943,8 +2949,8 @@ the first set and `b1` the second; the CI set runs in about 14 minutes with 4 wo
 | `share_old_leader` | long | no violation in 15 minutes (0.89 million distinct states, depth 21, not complete): `share` with a third ballot, where `a1`, which leaves, opens the move and `a2`, which stays, campaigns after it |
 | `retire` | long | pass, complete in about 3 minutes with 4 workers (0.54 million states): `safety` with the release and the retirement |
 | `retire_share` | long | pass, complete in about 2 minutes (0.31 million states): `share` with two slots, the release and the retirement |
-| `retire_wipe` | long | pass, complete in about 7 minutes (2.1 million states): `wipe` with the release and the retirement |
-| `retire_chain` | long | no violation in 15 minutes with 4 workers (1.4 million distinct states, depth 20, not complete): `chain_two_slots` with the release and the retirement |
+| `retire_wipe` | long | pass, complete in about 8 minutes (2.6 million states): `wipe` with the release and the retirement |
+| `retire_chain` | long | no violation in 15 minutes with 4 workers (1.4 million distinct states, depth 19, not complete): `chain_two_slots` with the release and the retirement |
 | `chain` | long | no violation in 15 minutes (0.55 million distinct states, depth 21, not complete): two moves in a row, each set of one machine, three slots, one ballot for each set |
 
 What the model shows, on the shapes of the table: no member of the new set votes or stores a

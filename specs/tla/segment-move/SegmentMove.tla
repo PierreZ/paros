@@ -132,12 +132,13 @@ VARIABLES prom,     \* the promise of each acceptor
           trunc,    \* the release: a `Truncate` released each slot below it
           heard,    \* the release that each machine heard
           retired,  \* the machines that shut down and dropped their store
-          gone      \* a ghost: the slots that a retired machine held and dropped
+          gone,     \* a ghost: the slots that a retired machine held and dropped
+          sunk      \* a ghost: the highest floor of a retired machine
 
 vars == <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped, base, sealed,
-          trunc, heard, retired, gone>>
+          trunc, heard, retired, gone, sunk>>
 \* The variables of the release and of the retirement.
-rvars == <<trunc, heard, retired, gone>>
+rvars == <<trunc, heard, retired, gone, sunk>>
 
 TypeOK ==
   /\ prom \in [Acceptors -> 0..NB]
@@ -157,6 +158,7 @@ TypeOK ==
   /\ heard \in [Acceptors -> 0..NS]
   /\ retired \subseteq Acceptors
   /\ gone \subseteq Slots
+  /\ sunk \in 0..NS
 
 Init ==
   /\ prom = [a \in Acceptors |-> 0]
@@ -177,6 +179,7 @@ Init ==
   /\ heard = [a \in Acceptors |-> 0]
   /\ retired = {}
   /\ gone = {}
+  /\ sunk = 0
 
 \* A test that holds an `\E` is written `(test) = TRUE` in an action: TLC
 \* then judges it, and does not take each witness as a choice of the step.
@@ -414,21 +417,18 @@ Gc(b) ==
 \* A `Truncate` releases each slot below t. The model has no `Truncate`
 \* command: the release is a prefix of chosen slots that only grows.
 Release(t) ==
-  /\ RetireRule # "off"
   /\ trunc < t
   /\ (\A s \in 0..(t - 1) : IsChosen(s)) = TRUE
   /\ trunc' = t
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
-                 base, sealed, heard, retired, gone>>
+                 base, sealed, heard, retired, gone, sunk>>
 
 \* Machine a hears the release, from a beat or from a peer. What it heard
 \* can be late, and it is never above the release.
 Hear(a) ==
-  /\ Up(a)
-  /\ heard[a] < trunc
   /\ heard' = [heard EXCEPT ![a] = trunc]
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
-                 base, sealed, trunc, retired, gone>>
+                 base, sealed, trunc, retired, gone, sunk>>
 
 \* Machine a, whose last set is g, shuts down and drops its store. A set
 \* has two lives. As voters, its members answer Phase 1 until the GC forgets
@@ -439,18 +439,18 @@ Hear(a) ==
 \* it as a holder of that slot, and so it keeps that slot too. With the
 \* control `RetireRule = "gc"`, the first life is enough. With the control
 \* `RetireRule = "cut"`, a release above its cut is enough. A machine of the
-\* last set never retires.
+\* last set never retires: no ballot is of a later set.
 Retire(a) ==
   LET g == LastSet(a)
-  IN /\ RetireRule # "off"
-     /\ Up(a)
-     /\ g < NG
-     /\ \E b \in Ballots : Gen[b] > g /\ wm >= b
-     /\ RetireRule = "released" => \A s \in Slots : learned[a][s] # None => s < heard[a]
-     /\ (RetireRule = "cut" =>
-           \E r \in Slots : learned[a][r] = RollTo[g + 1] /\ heard[a] > r) = TRUE
+  IN /\ \E b \in Ballots : Gen[b] > g /\ wm >= b
+     /\ (CASE RetireRule = "released" ->
+                 \A s \in Slots : learned[a][s] # None => s < heard[a]
+            [] RetireRule = "cut" ->
+                 \E r \in Slots : learned[a][r] = RollTo[g + 1] /\ heard[a] > r
+            [] OTHER -> TRUE) = TRUE
      /\ retired' = retired \cup {a}
      /\ gone' = gone \cup {s \in Slots : learned[a][s] # None}
+     /\ sunk' = IF floor[a] > sunk THEN floor[a] ELSE sunk
      /\ prom' = [prom EXCEPT ![a] = 0]
      /\ vote' = [vote EXCEPT ![a] = [s \in Slots |-> NoVote]]
      /\ floor' = [floor EXCEPT ![a] = 0]
@@ -460,7 +460,6 @@ Retire(a) ==
 
 \* Machine a loses its disk. It never takes a step again.
 Wipe(a) ==
-  /\ a \notin retired
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
   /\ prom' = [prom EXCEPT ![a] = 0]
@@ -469,6 +468,10 @@ Wipe(a) ==
   /\ learned' = [learned EXCEPT ![a] = [s \in Slots |-> None]]
   /\ sealed' = sealed \ {a}
   /\ UNCHANGED <<base, phase, from, next, fence, hist, wm, msgs, rvars>>
+
+\* With `RetireRule = "off"`, nothing is released and no machine retires.
+Releases == IF RetireRule = "off" THEN {} ELSE 1..NS
+Retirers == IF RetireRule = "off" THEN {} ELSE Acceptors
 
 Next ==
   \/ \E a \in Acceptors : Wipe(a)
@@ -479,8 +482,8 @@ Next ==
   \/ \E b \in Ballots, s \in Slots : Decide(b, s)
   \/ \E n, p \in Acceptors : CatchUp(n, p)
   \/ \E j \in Acceptors, t \in 1..NS : Join(j, t)
-  \/ \E t \in 1..NS : Release(t)
-  \/ \E a \in Acceptors : Hear(a) \/ Retire(a)
+  \/ \E t \in Releases : Release(t)
+  \/ \E a \in Retirers : Hear(a) \/ Retire(a)
 
 Spec == Init /\ [][Next]_vars
 
@@ -554,8 +557,9 @@ StoreInFlight ==
       \E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] >= FirstSet(n)
 
 \* A slot that some machine dropped and that no `Truncate` released: it is
-\* below a floor, or a retired machine dropped it.
-Dropped(s) == s >= trunc /\ (s \in gone \/ \E a \in Acceptors : s < floor[a])
+\* below a floor, also the floor that a retired machine had, or a retired
+\* machine held it.
+Dropped(s) == s >= trunc /\ (s \in gone \/ s < sunk \/ \E a \in Acceptors : s < floor[a])
 
 \* Durable: a slot that some machine dropped, and that is not released, is
 \* learned by a machine that is up. It needs `Wipes <= F`.
@@ -597,6 +601,13 @@ Recoverable ==
 \* holds: it drops no slot that a `Truncate` did not release. It is the
 \* retire rule as a state.
 RetiredReleased == \A s \in gone : s < trunc
+
+\* Available: no machine that Phase 1 can need has retired. Each set that
+\* the next candidate must cover has a majority of machines that did not
+\* retire. It is the first life of a set as a state: without the GC guard
+\* of `Retire`, a machine of a set in force shuts down.
+Available ==
+  \A C \in Live : \E Q \in Maj(C) : Q \cap retired = {}
 
 \* A wiped machine and a retired machine never take a step again: their
 \* store does not change.
@@ -674,10 +685,12 @@ NoSharedMove ==
      /\ \A s \in Slots : learned[Owner[b]][s] # None
 
 \* A reach check as a step property: a new member joins when each machine
-\* that is only in the first set has retired. Nothing holds the old segment
-\* then, and the join needs no holder below the release.
+\* that is only in the first set has retired, and one of them dropped a slot
+\* that it held. Nothing holds the old segment then, and the join needs no
+\* holder below the release.
 NoJoinAfterRetire ==
   [][~(/\ Sets[1] \ Sets[2] # {} /\ Sets[1] \ Sets[2] \subseteq retired
+       /\ gone # {}
        /\ \E j \in Acceptors : floor'[j] > floor[j])]_vars
 
 \* Two moves and the first set retired: each machine of the first set that
