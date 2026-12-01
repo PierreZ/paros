@@ -3202,7 +3202,9 @@ The model is `truncation-reconfig/` without `Truncate` and CTRL, and with these 
   segment.
 - **The join waits for `F + 1` holders** (`Held`). A member of set `g` joins at `t` only once a
   majority of set `g - 1` holds each slot below `t`. The control `JoinRule = "one"` joins on one
-  holder.
+  holder. A machine of that majority has no floor, or it joined past its own cut: a machine that
+  joined before its cut holds no record below its floor, and it could hide the cut for set `g`
+  there (`chain_two_slots` needs this rule).
 - **A candidate of the move starts from the held prefix** (`Prepare`, `CampaignRule`). A
   candidate of a new set campaigns only from at or above the prefix that the older set keeps: it
   catches up first (a member of the older set) or joins first (a member of the new set that
@@ -3239,7 +3241,7 @@ The invariants are `Agreement`, `LearnedChosen`, `FloorChosen`, `Released`, `Vot
 - `WipedStill`: the store of a wiped machine does not change.
 
 Results (`segment-move/checks.txt`; the values are one command, `Noop` and the cuts; `a1` leads
-the first set and `b1` the second; the CI set runs in about 3 minutes with 4 workers; the long checks ran with 2 workers on
+the first set and `b1` the second; the CI set runs in about 10 minutes with 4 workers; the long checks ran with 2 workers on
 2026-11-30):
 
 | Check | CI | Result |
@@ -3257,14 +3259,15 @@ the first set and `b1` the second; the CI set runs in about 3 minutes with 4 wor
 | `wipe` | ci | pass: one move from a set of three onto a set of one, one slot, one wipe (0.11 million states) |
 | `one_two` | ci | pass: one move from one machine onto a set of two, two slots; `b2` owns no ballot (36 thousand states) |
 | `late` | ci | pass: `one_two` with no command and three ballots, where `b2` starts empty and campaigns from any slot (`CampaignRule = "any"`) after `b1` joined and the GC forgot the first set; every invariant but `OnlyFlight` (3 thousand states) |
-| `pair_three_ballots` | long | not run yet on this version of the model: `safety` with a second ballot of the new set |
-| `three_one` | long | not run yet on this version of the model: one move from a set of three onto a set of one, two slots |
-| `three_one_old_leader` | long | not run yet on this version of the model: the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
-| `three_one_wipe` | long | not run yet on this version of the model: `three_one` with one wipe |
-| `three_slots` | long | not run yet on this version of the model: `three_one` with three slots |
-| `three` | long | not run yet on this version of the model: one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` there) |
-| `three_wipe` | long | not run yet on this version of the model: `three` with one wipe |
-| `chain` | long | not run yet on this version of the model: two moves in a row, each set of one machine, three slots, one ballot for each set |
+| `chain_two_slots` | ci | pass: two moves in a row, each set of one machine, two slots, one ballot for each set (0.92 million states, 7 minutes) |
+| `pair_three_ballots` | long | pass (2.3 million states, 16 minutes with 4 workers): `safety` with a second ballot of the new set |
+| `three_one` | long | no violation in 1.8 million distinct states (bounded: 15 minutes, 2 workers, 0.76 million states left on the queue): one move from a set of three onto a set of one, two slots |
+| `three_one_old_leader` | long | no violation in 1.5 million distinct states (bounded: 15 minutes, 2 workers, 0.80 million states left on the queue): the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
+| `three_one_wipe` | long | no violation in 1.9 million distinct states (bounded: 15 minutes, 2 workers, 0.83 million states left on the queue): `three_one` with one wipe |
+| `three_slots` | long | no violation in 1.2 million distinct states (bounded: 15 minutes, 2 workers, 0.65 million states left on the queue): `three_one` with three slots |
+| `three` | long | no violation in 1.2 million distinct states (bounded: 15 minutes, 2 workers, 0.71 million states left on the queue): one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` there) |
+| `three_wipe` | long | no violation in 1.3 million distinct states (bounded: 15 minutes, 2 workers, 0.71 million states left on the queue): `three` with one wipe |
+| `chain` | long | no violation in 0.52 million distinct states (bounded: 15 minutes, 2 workers, 0.25 million states left on the queue): two moves in a row, each set of one machine, three slots, one ballot for each set |
 
 What the model shows: the move needs no copy of the segment that the old set keeps, no tally
 of copies, no `Hold` and no heal. The new set receives only the slots in flight at the move. The
