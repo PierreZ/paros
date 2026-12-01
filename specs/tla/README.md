@@ -3220,12 +3220,11 @@ The model is `truncation-reconfig/` without `Truncate` and CTRL, and with these 
   a new set takes from a peer only a slot whose record is of a ballot of its set or of a later
   set. The control `CatchRule = "any"` lets it take each slot: the catch-up then copies the old
   segment.
-- **In flight** has one meaning here: a slot is in flight at a move when fewer than `F + 1`
-  machines of each older set learned it when the ballot of the move opened. A slot that is
-  chosen but not yet learned by `F + 1` machines is in flight, and the new set votes it again.
-- **The campaign rule is not a safety rule on the shape of `late`.** `late` checks every
-  invariant but `OnlyFlight` with `CampaignRule = "any"`, with no command and two slots. A larger
-  shape is not checked.
+- **In flight** has one meaning here, and it is by prefix, not by slot. The held prefix of a
+  move is the longest prefix that a majority of one older set held in full (each slot learned,
+  or below a floor) when the ballot of the move opened. A slot is in flight when it is at or
+  above that prefix. So a slot that `F + 1` machines learned is in flight all the same when a
+  slot below it is not yet held, and the new set votes it again.
 - **A wipe** (`Wipes`): a machine loses its disk and never takes a step again, as in
   `truncation-reconfig/`.
 
@@ -3235,8 +3234,8 @@ The invariants are `Agreement`, `LearnedChosen`, `FloorChosen`, `Released`, `Vot
 - `OnlyFlight`: a ballot of a new set proposes no slot below the longest prefix that an older
   set kept when the ballot opened (the ghost `base`). It is the campaign rule as a state.
 - `StoreInFlight`: a member of a new set has a vote or a learned value only at a slot that a
-  ballot of its set or of a later set proposed. With `OnlyFlight`: the store of the new set
-  holds only slots in flight, by Phase 2 and by catch-up.
+  ballot of its set or of a later set proposed. It judges the catch-up rule alone: Phase 2 keeps it by construction.
+  `OnlyFlight` then says that such a slot is in flight.
 - `FloorInOld`: only a member of a new set has a floor, and that floor is one past the first
   chosen `RollTo[g]` at most. A new member drops nothing of its own segment.
 - `Durable`: a slot that some machine dropped is learned by a machine that is up. This is the
@@ -3251,9 +3250,9 @@ The invariants are `Agreement`, `LearnedChosen`, `FloorChosen`, `Released`, `Vot
   the old set then chooses above the cut, not that a slot is lost.
 - `WipedStill`: the store of a wiped machine does not change.
 
-Results (`segment-move/checks.txt`; the values are one command, `Noop` and the cuts; `a1` leads
+Results (`segment-move/checks.txt`; the values are one command (none in `late`), `Noop` and the cuts; `a1` leads
 the first set and `b1` the second; the CI set runs in about 4 minutes with 4 workers; the long checks ran with 2 workers on
-2026-11-30):
+2026-12-01, on the model of this section):
 
 | Check | CI | Result |
 |---|---|---|
@@ -3270,22 +3269,26 @@ the first set and `b1` the second; the CI set runs in about 4 minutes with 4 wor
 | `safety` | ci | pass: one move, each set of one machine, three slots, two ballots (11 thousand states) |
 | `wipe` | ci | pass: one move from a set of three onto a set of one, one slot, one wipe (70 thousand states) |
 | `one_two` | ci | pass: one move from one machine onto a set of two, two slots; `b2` owns no ballot (6 thousand states) |
-| `late` | ci | pass: `one_two` with no command and three ballots, where `b2` starts empty and campaigns from any slot (`CampaignRule = "any"`) after `b1` joined and the GC forgot the first set; every invariant but `OnlyFlight` (3 thousand states) |
+| `late` | ci | pass: `one_two` with no command and three ballots, where `b2` starts empty and campaigns from any slot (`CampaignRule = "any"`) after `b1` joined and the GC forgot the first set; every invariant but `OnlyFlight`. The old segment holds the cut alone there, so the check says nothing of a campaign below a held prefix that holds a command (3 thousand states) |
 | `chain_two_slots` | ci | pass: two moves in a row, each set of one machine, two slots, one ballot for each set (0.18 million states) |
-| `pair_three_ballots` | long | not run yet on this version of the model: `safety` with a second ballot of the new set |
-| `three_one` | long | not run yet on this version of the model: one move from a set of three onto a set of one, two slots |
-| `three_one_old_leader` | long | not run yet on this version of the model: the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
-| `three_one_wipe` | long | not run yet on this version of the model: `three_one` with one wipe |
-| `three_slots` | long | not run yet on this version of the model: `three_one` with three slots |
-| `three` | long | not run yet on this version of the model: one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` and `PromiseFromFloor` there) |
-| `three_wipe` | long | not run yet on this version of the model: `three` with one wipe |
-| `chain` | long | not run yet on this version of the model: two moves in a row, each set of one machine, three slots, one ballot for each set |
+| `pair_three_ballots` | long | pass, complete (1.3 million states, 8 minutes): `safety` with a second ballot of the new set |
+| `three_one` | long | no violation in 15 minutes (1.8 million distinct states, depth 23, not complete): one move from a set of three onto a set of one, two slots |
+| `three_one_old_leader` | long | no violation in 15 minutes (1.6 million distinct states, depth 18, not complete): the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
+| `three_one_wipe` | long | no violation in 15 minutes (1.9 million distinct states, depth 21, not complete): `three_one` with one wipe |
+| `three_slots` | long | no violation in 15 minutes (1.3 million distinct states, depth 19, not complete): `three_one` with three slots |
+| `three` | long | no violation in 15 minutes (1.2 million distinct states, depth 19, not complete): one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` and `PromiseFromFloor` there) |
+| `three_wipe` | long | no violation in 15 minutes (1.3 million distinct states, depth 19, not complete): `three` with one wipe |
+| `chain` | long | no violation in 15 minutes (0.55 million distinct states, depth 21, not complete): two moves in a row, each set of one machine, three slots, one ballot for each set |
 
-What the model shows, on the shapes of the table: the move needs no copy of the segment that the
-old set keeps, no tally of copies, no `Hold` and no heal. The new set votes and stores only the
-slots in flight at the move, in the meaning above. The
-matchmakers' history of the sets is the chain of segments. A set has two lives: it answers
-Phase 1 until the GC forgets it, and it holds its segment until a `Truncate` covers it.
+What the model shows, on the shapes of the table: no member of the new set votes or stores a
+slot below the held prefix of the move, no slot that a machine dropped is lost with at most `F`
+wipes, and the GC of `node/gc.rs` needs no change. The model has no tally of copies, no `Hold`
+and no replica that copies a segment.
+
+What the design intends, and the model does not show: the matchmakers' history of the sets is
+the chain of segments; a set has two lives (it answers Phase 1 until the GC forgets it, and it
+holds its segment until a `Truncate` covers it); and no heal is needed. The repair of a wiped
+holder is Open below.
 
 What is not in the model, and stays **Open** until the docs and the code of the rework:
 
@@ -3293,8 +3296,14 @@ What is not in the model, and stays **Open** until the docs and the code of the 
   the old set hold the prefix, and a candidate campaigns only from that prefix, so a move waits
   for the old set.
 - How a candidate learns the prefix that the older sets keep: `Prepare` reads their stores in
-  one step. A real candidate knows a shorter prefix, so it proposes more slots again, and only
-  `late` says that this is safe.
+  one step. A real candidate knows a shorter prefix, so it campaigns from below the held prefix
+  and proposes more slots again. No check judges that case with a command in the old segment
+  (`late` has none): its safety is Open, and it is a copy of those slots through Phase 2.
+- What the catch-up rule needs from the code: the answer of a peer carries the ballot of each
+  record, a slot that a machine only learned keeps a ballot, and a member knows the first ballot
+  of its set.
+- A wipe of a holder and then a second ballot of the new set: `wipe` and the `*_wipe` checks
+  have one ballot of the new set, or a bounded run.
 - How a new member learns that `F + 1` machines hold a prefix: `Join` reads their stores, their
   floors and `sealed` in one step. A snapshot of `F + 1` reports is the same for what a machine
   holds, which only a wipe takes away. It is not the same for "has no floor": a holder can join
