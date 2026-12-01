@@ -230,7 +230,7 @@ ballot, and in the model its route is a fold of the chosen prefix that it learns
 |---|---|---|---|
 | 1 | R2, the `Roll` | A command that ends a range of learners. Its nearest source is Paxos Made Simple §3 (a reconfiguration is a command of the state machine). Stoppable Paxos also decides the end in the log, but it stops the instance; the `Roll` stops nothing | `specs/tla/segment-roll/` (`safety_small`, `safety`, `safety_bare`; the control `act_vote`; the `reach_*` checks show that the cases are reached); `specs/tla/multi-paxos-roll/` (the `Roll` as a command of the Multi-Paxos model: `roll` with `Inv`, the control `act_vote`) |
 | 2 | R7, the floor at `Held` | **Removed** (D11). It used Scenario 3 of Matchmaker Paxos §3.5 and §4.5 (the chosen prefix on `f + 1` replicas) for the compaction floor of a held segment | The models `held-floor*/`, removed with the rule |
-| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won`, `roll_old`, `share_join` and `share_three_join`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots`, `share`, `share_three_wipe`, `share_grow` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and ten bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, and `chain`) |
+| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won`, `roll_old`, `share_join`, `share_three_join`, `retire_gc`, `retire_cut` and `retire_held_all`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots`, `share`, `share_three_wipe`, `share_grow`, `retire_two`, `retire_chain_rolls`, `retire`, `retire_share`, `retire_wipe` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and eleven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, and `chain`) |
 
 R4d is not a departure: it changes no vote and no choice. It says when a learner message leaves,
 from what the leader learned. No code follows it now (R4).
@@ -289,11 +289,18 @@ harder than moving the next segment. So the data stays, and the writers move.
   once a Phase-2 quorum of its set holds each slot below its election fence, where a slot below
   a floor counts as held. The control `gc_won` forgets them at the win, and the new set
   then holds no record of a slot that the old set chose (`Recoverable`).
-- **M8. A set has two lives** (my reading of the design; the model does not show it). As voters,
+- **M8. A set has two lives.** As voters,
   its members answer Phase 1 until the GC forgets the set. As holders, they keep their segment
   until a `Truncate` releases every write of it (Pierre, 2026-11-30: "set A can be forgotten if
   and only if we truncated the segment"; that is the holder's life, and the GC ends the voter's
-  life earlier). A reader of an old segment must find its holders. The chain at the
+  life earlier). So a machine of an old set shuts down only once the GC forgot each of its
+  sets (`may_retire` today) and it heard a release above each slot that it holds. The control
+  `retire_gc` retires on the GC alone, and a slot is lost. The bound is each slot that the
+  machine holds, not the cut of its segment: a machine can learn a slot above its cut, and a
+  join can count it as a holder of that slot (the control `retire_cut`). A slot below the
+  release needs no holder: a new member joins after the old set retired, and its join carries
+  the journal state at its floor, as the trim-point jump does, which says whether its cut is
+  below the release (`reach_retire_join`; with the control `retire_held_all` it never joins). A reader of an old segment must find its holders. The chain at the
   matchmakers (R5) is the place for that, but its record holds the replicas that the `Roll`
   named (D4), not the set of the round: Open below.
 - **M9. Durability.** With one lost disk in a set of three, no slot that a machine dropped is lost
@@ -333,9 +340,10 @@ segments at the matchmakers with its publish. Who calls for the cut is Open belo
   the log off the acceptors") follow that decision.
 - The chain record under M8: it must name the set that holds a segment. Today it holds the
   replicas that the `Roll` named.
-- Retirement under M8: after the GC of M7, `may_retire` lets a member of an old set retire. A
-  holder must not drop its segment before a `Truncate` releases it. The retire rule needs a
-  model of that before the code of the move.
+- Retirement under M8: the model has the rule. How a machine of an old set hears the release
+  is not decided (a beat of the leader, a probe or the matchmakers), and the release of the
+  model is not a `Truncate` command of the log. The code can also stop a machine at its cut,
+  so that it holds nothing above it.
 - `F` (D8): the model counts a majority of the old set as `F + 1` holders. A grid is not
   modelled.
 - The liveness of a move: a join waits for `F + 1` holders of the old set, and a candidate waits

@@ -58,13 +58,23 @@
 (*   ShareRule "keep": the rule, a machine joins only for its first set.   *)
 (*            "join": a control, a machine that stays for the next set     *)
 (*            joins it as a new member and drops the old segment.          *)
+(*   RetireRule "off": no machine retires and nothing is released.        *)
+(*            "released": a machine of an old set shuts down and drops its *)
+(*            store only once the GC forgot each of its sets and it heard  *)
+(*            a release above each slot that it holds. "gc": a control,    *)
+(*            it shuts down as soon as the GC forgot its sets. "cut": a    *)
+(*            control, it shuts down once it heard a release above the cut *)
+(*            that ends its segment, and it drops what it learned above.   *)
+(*   HeldRule "released": a join and a campaign need no holder for a slot  *)
+(*            below the release. "all": a control, they need a holder for  *)
+(*            each slot, and no member joins after the old set retired.    *)
 (*   Wipes    how many machines lose their disk. A wiped machine never     *)
 (*            takes a step again.                                          *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Commands, Noop, NB, NS, NG, Owner, Sets, Gen, RollTo,
-          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, ShareRule, Wipes
+          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, ShareRule, RetireRule, HeldRule, Wipes
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -79,6 +89,8 @@ ASSUME CampaignRule \in {"held", "any"}
 ASSUME CatchRule \in {"own", "any"}
 ASSUME GcRule \in {"fence", "won"}
 ASSUME ShareRule \in {"keep", "join"}
+ASSUME RetireRule \in {"off", "released", "cut", "gc"}
+ASSUME HeldRule \in {"released", "all"}
 ASSUME Wipes \in Nat
 ASSUME Sets \in [Gens -> SUBSET Acceptors]
 \* The sets of a machine are sets in a row: a machine that left a set is in
@@ -98,6 +110,9 @@ NoVote == [bal |-> 0, val |-> None]
 Conf(b) == Sets[Gen[b]]
 FirstSet(a) == CHOOSE g \in Gens : a \in Sets[g] /\ \A h \in Gens : a \in Sets[h] => g <= h
 New(g) == {a \in Sets[g] : FirstSet(a) = g}
+\* The last set that machine a is a member of: it holds the segment of that
+\* set to its end.
+LastSet(a) == CHOOSE g \in Gens : a \in Sets[g] /\ \A h \in Gens : a \in Sets[h] => h <= g
 Maj(C) == {Q \in SUBSET C : 2 * Cardinality(Q) > Cardinality(C)}
 
 VARIABLES prom,     \* the promise of each acceptor
@@ -113,9 +128,16 @@ VARIABLES prom,     \* the promise of each acceptor
           msgs,     \* every message sent: the ghost of every vote
           wiped,    \* the machines that lost their disk
           base,     \* a ghost: the prefix that the older set held when each ballot opened
-          sealed    \* the members of a new set that joined past the cut
+          sealed,   \* the members of a new set that joined past the cut
+          trunc,    \* the release: a `Truncate` released each slot below it
+          heard,    \* the release that each machine heard
+          retired,  \* the machines that shut down and dropped their store
+          gone      \* a ghost: the slots that a retired machine held and dropped
 
-vars == <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped, base, sealed>>
+vars == <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped, base, sealed,
+          trunc, heard, retired, gone>>
+\* The variables of the release and of the retirement.
+rvars == <<trunc, heard, retired, gone>>
 
 TypeOK ==
   /\ prom \in [Acceptors -> 0..NB]
@@ -131,6 +153,10 @@ TypeOK ==
   /\ wiped \subseteq Acceptors
   /\ base \in [Ballots -> 0..NS]
   /\ sealed \subseteq Acceptors
+  /\ trunc \in 0..NS
+  /\ heard \in [Acceptors -> 0..NS]
+  /\ retired \subseteq Acceptors
+  /\ gone \subseteq Slots
 
 Init ==
   /\ prom = [a \in Acceptors |-> 0]
@@ -147,6 +173,10 @@ Init ==
   /\ wiped = {}
   /\ base = [b \in Ballots |-> 0]
   /\ sealed = {}
+  /\ trunc = 0
+  /\ heard = [a \in Acceptors |-> 0]
+  /\ retired = {}
+  /\ gone = {}
 
 \* A test that holds an `\E` is written `(test) = TRUE` in an action: TLC
 \* then judges it, and does not take each witness as a choice of the step.
@@ -154,9 +184,9 @@ Send(m) == msgs' = msgs \cup {m}
 SendAll(M) == msgs' = msgs \cup M
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 
-\* Machine n is up. A wiped machine changes its store no more; a wiped leader
-\* can still send, which only adds behaviours.
-Up(n) == n \notin wiped
+\* Machine n is up. A wiped machine and a retired machine change their store
+\* no more; a wiped leader can still send, which only adds behaviours.
+Up(n) == n \notin wiped \cup retired
 
 Holds(n, s) == s < floor[n] \/ learned[n][s] # None
 FirstUnchosen(n) ==
@@ -177,8 +207,11 @@ KnowsRoll(n, g) ==
   \/ n \in New(g) \cap sealed
   \/ \E s \in Slots : learned[n][s] = RollTo[g]
 
-\* The machines of H hold each slot below t.
-HoldBelow(H, t) == \A a \in H : \A u \in 0..(t - 1) : Holds(a, u)
+\* The first slot that needs a holder: a slot below the release needs none.
+Kept0 == IF HeldRule = "released" THEN trunc ELSE 0
+
+\* The machines of H hold each slot below t that needs a holder.
+HoldBelow(H, t) == \A a \in H : \A u \in Kept0..(t - 1) : Holds(a, u)
 
 \* Set k keeps the prefix below t: a majority of its members (`F + 1`
 \* machines) holds each slot below t. A slot below the floor of a member of
@@ -213,7 +246,7 @@ Prepare(b) ==
                    {Conf(c) : c \in {d \in Ballots : d < b /\ d >= wm /\ phase[d] # "idle"}}]
      /\ prom' = [prom EXCEPT ![o] = b]
      /\ SendAll({[type |-> "1a", bal |-> b, from |-> f], PromiseMsg(o, b, f)})
-     /\ UNCHANGED <<wiped, sealed, vote, floor, learned, next, fence, wm>>
+     /\ UNCHANGED <<wiped, sealed, vote, floor, learned, next, fence, wm, rvars>>
 
 AskAgain(b) ==
   LET o == Owner[b]
@@ -222,7 +255,7 @@ AskAgain(b) ==
      /\ prom[o] = b
      /\ from' = [from EXCEPT ![b] = f]
      /\ SendAll({[type |-> "1a", bal |-> b, from |-> f], PromiseMsg(o, b, f)})
-     /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, next, fence, hist, wm>>
+     /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, next, fence, hist, wm, rvars>>
 
 Promise(a, b) ==
   /\ Up(a)
@@ -233,7 +266,7 @@ Promise(a, b) ==
        /\ m.from >= floor[a]
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ Send(PromiseMsg(a, b, m.from))
-  /\ UNCHANGED <<wiped, base, sealed, vote, floor, learned, phase, from, next, fence, hist, wm>>
+  /\ UNCHANGED <<wiped, base, sealed, vote, floor, learned, phase, from, next, fence, hist, wm, rvars>>
 
 PromiseSets(b) ==
   {S \in SUBSET {m \in msgs : m.type = "1b" /\ m.bal = b /\ m.from <= from[b]} :
@@ -271,7 +304,7 @@ Win(b) ==
                    \cup (IF cut THEN {[type |-> "2a", bal |-> b, slot |-> f, val |-> RollTo[Gen[b]]]}
                          ELSE {}))
   /\ phase' = [phase EXCEPT ![b] = "p2"]
-  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, from, hist, wm>>
+  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, from, hist, wm, rvars>>
 
 \* A leader proposes a command at its next slot. With the control
 \* `RollBy = "old"`, a leader of set g - 1 proposes `RollTo[g]` too, and
@@ -282,7 +315,7 @@ Allocate(b, c) ==
   /\ c \in Rolls => RollBy = "old" /\ Gen[b] < NG /\ c = RollTo[Gen[b] + 1]
   /\ next' = [next EXCEPT ![b] = @ + 1]
   /\ Send([type |-> "2a", bal |-> b, slot |-> next[b], val |-> c])
-  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, from, fence, hist, wm>>
+  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, from, fence, hist, wm, rvars>>
 
 Accept(a, b, s) ==
   /\ Up(a)
@@ -294,7 +327,7 @@ Accept(a, b, s) ==
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
-  /\ UNCHANGED <<wiped, base, sealed, floor, learned, phase, from, next, fence, hist, wm>>
+  /\ UNCHANGED <<wiped, base, sealed, floor, learned, phase, from, next, fence, hist, wm, rvars>>
 
 -----------------------------------------------------------------------------
 LearnRecord(r, c, v) == IF r.val = v /\ r.bal >= c THEN r ELSE [bal |-> c, val |-> v]
@@ -308,7 +341,7 @@ Decide(b, s) ==
           /\ learned' = [learned EXCEPT ![o][s] = v]
           /\ vote' = [vote EXCEPT ![o][s] = LearnRecord(@, b, v)]
           /\ prom' = [prom EXCEPT ![o] = IF @ < b THEN b ELSE @]
-     /\ UNCHANGED <<wiped, base, sealed, floor, phase, from, next, fence, hist, wm, msgs>>
+     /\ UNCHANGED <<wiped, base, sealed, floor, phase, from, next, fence, hist, wm, msgs, rvars>>
 
 \* Node n learns from peer p the slots that p learned (a `Commit`, or a
 \* catch-up). This is how the machines of an old set get the slots that
@@ -328,7 +361,7 @@ CatchUp(n, p) ==
      /\ vote' = [vote EXCEPT ![n] = [s \in Slots |->
                    IF s \in new THEN LearnRecord(@[s], vote[p][s].bal, learned[p][s]) ELSE @[s]]]
      /\ prom' = [prom EXCEPT ![n] = top]
-     /\ UNCHANGED <<wiped, base, sealed, floor, phase, from, next, fence, hist, wm, msgs>>
+     /\ UNCHANGED <<wiped, base, sealed, floor, phase, from, next, fence, hist, wm, msgs, rvars>>
 
 DropVotes(a, f) == [s \in Slots |-> IF s < f THEN NoVote ELSE vote[a][s]]
 DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
@@ -346,7 +379,12 @@ DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 \* `JoinRule = "one"`, H is one machine of an older set. A machine joins
 \* for its first set only: for a later set it is a holder of the segment
 \* before, and a floor would drop that segment. With the control
-\* `ShareRule = "join"`, it joins for each of its sets.
+\* `ShareRule = "join"`, it joins for each of its sets. A slot below the
+\* release needs no holder, and no holder may be left to show a cut there:
+\* the join carries the journal state at its floor, as the trim-point jump
+\* does, and that state says whether the cut for set g is below the release.
+\* When it is, the segment of set g starts below the release, and the floor
+\* goes to the release at most.
 Join(j, t) ==
   /\ Up(j)
   /\ floor[j] < t
@@ -355,13 +393,15 @@ Join(j, t) ==
         \E H \in (IF JoinRule = "held" THEN Maj(Sets[k]) ELSE {{p} : p \in Sets[k]}) :
           /\ HoldBelow(H, t)
           /\ \A a \in H : floor[a] = 0 \/ a \in sealed
-          /\ \A a \in H : \A u \in 0..(t - 2) : learned[a][u] # RollTo[g]
-          /\ sealed' = IF \E a \in H : learned[a][t - 1] = RollTo[g]
+          /\ \A a \in H : \A u \in Kept0..(t - 2) : learned[a][u] # RollTo[g]
+          /\ (\A u \in 0..(Kept0 - 1) : Chosen(u, RollTo[g]) => t <= Kept0) = TRUE
+          /\ sealed' = IF \/ \E a \in H : learned[a][t - 1] = RollTo[g]
+                           \/ \E u \in 0..(Kept0 - 1) : u < t /\ Chosen(u, RollTo[g])
                         THEN sealed \cup {j} ELSE sealed
   /\ floor' = [floor EXCEPT ![j] = t]
   /\ vote' = [vote EXCEPT ![j] = DropVotes(j, t)]
   /\ learned' = [learned EXCEPT ![j] = DropLearned(j, t)]
-  /\ UNCHANGED <<wiped, base, prom, phase, from, next, fence, hist, wm, msgs>>
+  /\ UNCHANGED <<wiped, base, prom, phase, from, next, fence, hist, wm, msgs, rvars>>
 
 Covers(a, b) == \A s \in Slots : s < fence[b] => Holds(a, s)
 
@@ -369,10 +409,58 @@ Gc(b) ==
   /\ phase[b] = "p2"
   /\ (GcRule = "fence" => \E Q \in Maj(Conf(b)) : \A a \in Q : Covers(a, b)) = TRUE
   /\ wm' = IF wm < b THEN b ELSE wm
-  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, from, next, fence, hist, msgs>>
+  /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, from, next, fence, hist, msgs, rvars>>
+
+\* A `Truncate` releases each slot below t. The model has no `Truncate`
+\* command: the release is a prefix of chosen slots that only grows.
+Release(t) ==
+  /\ RetireRule # "off"
+  /\ trunc < t
+  /\ (\A s \in 0..(t - 1) : IsChosen(s)) = TRUE
+  /\ trunc' = t
+  /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
+                 base, sealed, heard, retired, gone>>
+
+\* Machine a hears the release, from a beat or from a peer. What it heard
+\* can be late, and it is never above the release.
+Hear(a) ==
+  /\ Up(a)
+  /\ heard[a] < trunc
+  /\ heard' = [heard EXCEPT ![a] = trunc]
+  /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
+                 base, sealed, trunc, retired, gone>>
+
+\* Machine a, whose last set is g, shuts down and drops its store. A set
+\* has two lives. As voters, its members answer Phase 1 until the GC forgets
+\* the set: the matchmakers forgot each set up to g. As holders, they keep
+\* what they learned until a `Truncate` releases it: a heard a release above
+\* each slot that it holds. The cut of its segment is not the bound: a
+\* machine of an old set can learn a slot above its cut, a join can count
+\* it as a holder of that slot, and so it keeps that slot too. With the
+\* control `RetireRule = "gc"`, the first life is enough. With the control
+\* `RetireRule = "cut"`, a release above its cut is enough. A machine of the
+\* last set never retires.
+Retire(a) ==
+  LET g == LastSet(a)
+  IN /\ RetireRule # "off"
+     /\ Up(a)
+     /\ g < NG
+     /\ \E b \in Ballots : Gen[b] > g /\ wm >= b
+     /\ RetireRule = "released" => \A s \in Slots : learned[a][s] # None => s < heard[a]
+     /\ (RetireRule = "cut" =>
+           \E r \in Slots : learned[a][r] = RollTo[g + 1] /\ heard[a] > r) = TRUE
+     /\ retired' = retired \cup {a}
+     /\ gone' = gone \cup {s \in Slots : learned[a][s] # None}
+     /\ prom' = [prom EXCEPT ![a] = 0]
+     /\ vote' = [vote EXCEPT ![a] = [s \in Slots |-> NoVote]]
+     /\ floor' = [floor EXCEPT ![a] = 0]
+     /\ learned' = [learned EXCEPT ![a] = [s \in Slots |-> None]]
+     /\ sealed' = sealed \ {a}
+     /\ UNCHANGED <<wiped, base, phase, from, next, fence, hist, wm, msgs, trunc, heard>>
 
 \* Machine a loses its disk. It never takes a step again.
 Wipe(a) ==
+  /\ a \notin retired
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
   /\ prom' = [prom EXCEPT ![a] = 0]
@@ -380,7 +468,7 @@ Wipe(a) ==
   /\ floor' = [floor EXCEPT ![a] = 0]
   /\ learned' = [learned EXCEPT ![a] = [s \in Slots |-> None]]
   /\ sealed' = sealed \ {a}
-  /\ UNCHANGED <<base, phase, from, next, fence, hist, wm, msgs>>
+  /\ UNCHANGED <<base, phase, from, next, fence, hist, wm, msgs, rvars>>
 
 Next ==
   \/ \E a \in Acceptors : Wipe(a)
@@ -391,6 +479,8 @@ Next ==
   \/ \E b \in Ballots, s \in Slots : Decide(b, s)
   \/ \E n, p \in Acceptors : CatchUp(n, p)
   \/ \E j \in Acceptors, t \in 1..NS : Join(j, t)
+  \/ \E t \in 1..NS : Release(t)
+  \/ \E a \in Acceptors : Hear(a) \/ Retire(a)
 
 Spec == Init /\ [][Next]_vars
 
@@ -408,12 +498,13 @@ End(g) ==
   IN IF rs = {} THEN NS ELSE CHOOSE r \in rs : \A q \in rs : r <= q
 
 \* Only a member of a new set has a floor, and that floor is one past the
-\* cut at most: a new member drops nothing of its own segment.
+\* cut at most, or at the release: a new member drops nothing of its own
+\* segment that a `Truncate` did not release.
 FloorInOld ==
   \A a \in Acceptors :
     floor[a] > 0 =>
       /\ FirstSet(a) > 1
-      /\ End(FirstSet(a)) < NS => floor[a] <= End(FirstSet(a)) + 1
+      /\ End(FirstSet(a)) < NS => floor[a] <= End(FirstSet(a)) + 1 \/ floor[a] <= trunc
 
 \* A floor releases the records below it.
 Released == \A a \in Acceptors, s \in Slots :
@@ -462,11 +553,15 @@ StoreInFlight ==
     (FirstSet(n) > 1 /\ (learned[n][s] # None \/ vote[n][s].bal > 0)) =>
       \E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] >= FirstSet(n)
 
-\* Durable: a slot that some machine dropped is learned by a machine that is
-\* up. It needs `Wipes <= F`.
+\* A slot that some machine dropped and that no `Truncate` released: it is
+\* below a floor, or a retired machine dropped it.
+Dropped(s) == s >= trunc /\ (s \in gone \/ \E a \in Acceptors : s < floor[a])
+
+\* Durable: a slot that some machine dropped, and that is not released, is
+\* learned by a machine that is up. It needs `Wipes <= F`.
 Durable ==
   \A s \in Slots :
-    (\E a \in Acceptors : s < floor[a]) =>
+    Dropped(s) =>
        \E a \in Acceptors : Up(a) /\ learned[a][s] # None
 
 \* Kept: a slot that some machine dropped is on a majority of one set, where
@@ -474,7 +569,7 @@ Durable ==
 \* `Durable` is the result that it gives.
 Kept ==
   \A s \in Slots :
-    (\E a \in Acceptors : s < floor[a]) =>
+    Dropped(s) =>
        \E k \in Gens :
          LET up == {a \in Sets[k] : learned[a][s] # None}
          IN 2 * Cardinality(up \cup (wiped \cap Sets[k])) > Cardinality(Sets[k])
@@ -498,9 +593,15 @@ Recoverable ==
       \E C \in Live : \A Q \in Maj(C) :
         (\A a \in Q : Up(a)) => \E a \in Q : vote[a][s].bal > 0 \/ floor[a] > s
 
-\* A wiped machine never takes a step again: its store does not change.
+\* A machine retires only once it heard a release above each slot that it
+\* holds: it drops no slot that a `Truncate` did not release. It is the
+\* retire rule as a state.
+RetiredReleased == \A s \in gone : s < trunc
+
+\* A wiped machine and a retired machine never take a step again: their
+\* store does not change.
 WipedStill ==
-  [][\A a \in wiped :
+  [][\A a \in wiped \cup retired :
        <<vote'[a], learned'[a], prom'[a], floor'[a]>> = <<vote[a], learned[a], prom[a], floor[a]>>]_vars
 
 \* The floor guard of Phase 1: a machine promises no campaign that asks from
@@ -571,4 +672,20 @@ NoSharedMove ==
      /\ Clean(2) /\ Forgot(2)
      /\ floor[Owner[b]] = 0
      /\ \A s \in Slots : learned[Owner[b]][s] # None
+
+\* A reach check as a step property: a new member joins when each machine
+\* that is only in the first set has retired. Nothing holds the old segment
+\* then, and the join needs no holder below the release.
+NoJoinAfterRetire ==
+  [][~(/\ Sets[1] \ Sets[2] # {} /\ Sets[1] \ Sets[2] \subseteq retired
+       /\ \E j \in Acceptors : floor'[j] > floor[j])]_vars
+
+\* Two moves and the first set retired: each machine of the first set that
+\* is in no later set has shut down, one of them dropped a slot that it held,
+\* and the third set chose a slot.
+NoRetiredChain ==
+  ~(/\ NG >= 3 /\ \A a \in Sets[1] : LastSet(a) = 1 => a \in retired
+    /\ \E a \in Sets[1] : LastSet(a) = 1
+    /\ gone # {}
+    /\ \E s \in Slots, b \in Ballots, v \in Values : Gen[b] = 3 /\ ChosenAt(b, s, v))
 =============================================================================
