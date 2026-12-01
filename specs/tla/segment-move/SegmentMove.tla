@@ -7,10 +7,14 @@
 (* member of that set ever receives a slot of the old segment?             *)
 (*                                                                         *)
 (* The shape:                                                              *)
-(*   - The sets of machines are `Sets[1]`, `Sets[2]`, ... and they share   *)
-(*     no machine. A ballot b uses the set `Sets[Gen[b]]`: a move to the   *)
-(*     next set is a reconfiguration, and a reconfiguration is a round     *)
-(*     change (Matchmaker Paxos).                                          *)
+(*   - The sets of machines are `Sets[1]`, `Sets[2]`, ... A ballot b uses  *)
+(*     the set `Sets[Gen[b]]`: a move to the next set is a                 *)
+(*     reconfiguration, and a reconfiguration is a round change            *)
+(*     (Matchmaker Paxos).                                                 *)
+(*   - Two sets can share a machine. The sets of a machine are sets in a   *)
+(*     row, and its first set is the one that it joins: a machine that     *)
+(*     stays for the next set keeps its segment and takes no floor, so it  *)
+(*     holds the old segment and votes in the new set.                     *)
 (*   - The cut is the first new command of the new round. A leader of set  *)
 (*     g > 1 that wins Phase 1 proposes again what it recovered, then the  *)
 (*     command `RollTo[g]` at its frontier, unless that command is already *)
@@ -51,13 +55,16 @@
 (*            a control, it learns each slot of the peer.                  *)
 (*   GcRule   "fence": the rule of the code. "won": a control, the leader  *)
 (*            forgets the older sets as soon as it wins.                   *)
+(*   ShareRule "keep": the rule, a machine joins only for its first set.   *)
+(*            "join": a control, a machine that stays for the next set     *)
+(*            joins it as a new member and drops the old segment.          *)
 (*   Wipes    how many machines lose their disk. A wiped machine never     *)
 (*            takes a step again.                                          *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Commands, Noop, NB, NS, NG, Owner, Sets, Gen, RollTo,
-          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, Wipes
+          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, ShareRule, Wipes
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -71,9 +78,12 @@ ASSUME JoinRule \in {"held", "one"}
 ASSUME CampaignRule \in {"held", "any"}
 ASSUME CatchRule \in {"own", "any"}
 ASSUME GcRule \in {"fence", "won"}
+ASSUME ShareRule \in {"keep", "join"}
 ASSUME Wipes \in Nat
 ASSUME Sets \in [Gens -> SUBSET Acceptors]
-ASSUME \A g, h \in Gens : g # h => Sets[g] \cap Sets[h] = {}
+\* The sets of a machine are sets in a row: a machine that left a set is in
+\* no later set.
+ASSUME \A g, h, k \in Gens : g < h /\ h < k => Sets[g] \cap Sets[k] \subseteq Sets[h]
 ASSUME Acceptors = UNION {Sets[g] : g \in Gens}
 ASSUME Gen \in [Ballots -> Gens] /\ \A b, c \in Ballots : b <= c => Gen[b] <= Gen[c]
 ASSUME Owner \in [Ballots -> Acceptors]
@@ -83,9 +93,11 @@ ASSUME Rolls \cap (Commands \cup {Noop}) = {} /\ Noop \notin Commands
 Vote == [bal : 0..NB, val : Values \cup {None}]
 NoVote == [bal |-> 0, val |-> None]
 
-\* The set of ballot b, and the set that machine a is a member of.
+\* The set of ballot b, and the first set that machine a is a member of:
+\* the set that it joins. The members of set g that are new to it.
 Conf(b) == Sets[Gen[b]]
-SetOf(a) == CHOOSE g \in Gens : a \in Sets[g]
+FirstSet(a) == CHOOSE g \in Gens : a \in Sets[g] /\ \A h \in Gens : a \in Sets[h] => g <= h
+New(g) == {a \in Sets[g] : FirstSet(a) = g}
 Maj(C) == {Q \in SUBSET C : 2 * Cardinality(Q) > Cardinality(C)}
 
 VARIABLES prom,     \* the promise of each acceptor
@@ -160,9 +172,9 @@ Chosen(s, v) == \E b \in Ballots : ChosenAt(b, s, v)
 IsChosen(s) == \E v \in Values : Chosen(s, v)
 
 \* Node n knows that the log was cut for set g: it learned `RollTo[g]`, or it
-\* is a member of set g that joined past the cut.
+\* is a new member of set g that joined past the cut.
 KnowsRoll(n, g) ==
-  \/ n \in Sets[g] \cap sealed
+  \/ n \in New(g) \cap sealed
   \/ \E s \in Slots : learned[n][s] = RollTo[g]
 
 \* The machines of H hold each slot below t.
@@ -308,7 +320,7 @@ Decide(b, s) ==
 \* stop a machine of an old set from learning a slot above its cut.
 CatchUp(n, p) ==
   LET new == {s \in Slots : /\ ~Holds(n, s) /\ learned[p][s] # None
-                             /\ (CatchRule = "own" => Gen[vote[p][s].bal] >= SetOf(n))}
+                             /\ (CatchRule = "own" => Gen[vote[p][s].bal] >= FirstSet(n))}
       top == Max({prom[n]} \cup {vote[p][s].bal : s \in new})
   IN /\ Up(n)
      /\ learned' = [learned EXCEPT ![n] = [s \in Slots |->
@@ -331,11 +343,14 @@ DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 \* that has a floor joined past its own cut: a machine that joined before
 \* its cut holds no record below its floor, and it could hide the cut for
 \* set g there. With the control
-\* `JoinRule = "one"`, H is one machine of an older set.
+\* `JoinRule = "one"`, H is one machine of an older set. A machine joins
+\* for its first set only: for a later set it is a holder of the segment
+\* before, and a floor would drop that segment. With the control
+\* `ShareRule = "join"`, it joins for each of its sets.
 Join(j, t) ==
-  LET g == SetOf(j)
-  IN /\ Up(j)
-     /\ floor[j] < t
+  /\ Up(j)
+  /\ floor[j] < t
+  /\ \E g \in (IF ShareRule = "keep" THEN {FirstSet(j)} ELSE {h \in Gens : j \in Sets[h]}) :
      /\ \E k \in 1..(g - 1) :
         \E H \in (IF JoinRule = "held" THEN Maj(Sets[k]) ELSE {{p} : p \in Sets[k]}) :
           /\ HoldBelow(H, t)
@@ -343,10 +358,10 @@ Join(j, t) ==
           /\ \A a \in H : \A u \in 0..(t - 2) : learned[a][u] # RollTo[g]
           /\ sealed' = IF \E a \in H : learned[a][t - 1] = RollTo[g]
                         THEN sealed \cup {j} ELSE sealed
-     /\ floor' = [floor EXCEPT ![j] = t]
-     /\ vote' = [vote EXCEPT ![j] = DropVotes(j, t)]
-     /\ learned' = [learned EXCEPT ![j] = DropLearned(j, t)]
-     /\ UNCHANGED <<wiped, base, prom, phase, from, next, fence, hist, wm, msgs>>
+  /\ floor' = [floor EXCEPT ![j] = t]
+  /\ vote' = [vote EXCEPT ![j] = DropVotes(j, t)]
+  /\ learned' = [learned EXCEPT ![j] = DropLearned(j, t)]
+  /\ UNCHANGED <<wiped, base, prom, phase, from, next, fence, hist, wm, msgs>>
 
 Covers(a, b) == \A s \in Slots : s < fence[b] => Holds(a, s)
 
@@ -397,8 +412,8 @@ End(g) ==
 FloorInOld ==
   \A a \in Acceptors :
     floor[a] > 0 =>
-      /\ SetOf(a) > 1
-      /\ End(SetOf(a)) < NS => floor[a] <= End(SetOf(a)) + 1
+      /\ FirstSet(a) > 1
+      /\ End(FirstSet(a)) < NS => floor[a] <= End(FirstSet(a)) + 1
 
 \* A floor releases the records below it.
 Released == \A a \in Acceptors, s \in Slots :
@@ -444,8 +459,8 @@ OnlyFlight ==
 \* write one), so the filter of `CatchUp` reads a ballot above 0.
 StoreInFlight ==
   \A n \in Acceptors, s \in Slots :
-    (SetOf(n) > 1 /\ (learned[n][s] # None \/ vote[n][s].bal > 0)) =>
-      \E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] >= SetOf(n)
+    (FirstSet(n) > 1 /\ (learned[n][s] # None \/ vote[n][s].bal > 0)) =>
+      \E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] >= FirstSet(n)
 
 \* Durable: a slot that some machine dropped is learned by a machine that is
 \* up. It needs `Wipes <= F`.
@@ -500,15 +515,15 @@ PromiseFromFloor ==
 \* The matchmakers forgot every set older than set g.
 Forgot(g) == \E b \in Ballots : Gen[b] >= g /\ wm >= b
 
-\* A slot above the cut for set g is chosen by set g, and no member of set g
-\* ever voted a slot below the cut.
+\* A slot above the cut for set g is chosen by set g, and no new member of
+\* set g ever voted a slot below the cut.
 Clean(g) ==
   /\ End(g) < NS
   /\ \E s \in Slots, b \in Ballots, v \in Values :
        s > End(g) /\ Gen[b] = g /\ ChosenAt(b, s, v)
-  /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in Sets[g]) => m.slot >= End(g)
-  /\ \A n \in Sets[g], s \in Slots : s < End(g) => learned[n][s] = None
-  /\ \E j \in Sets[g] \cap sealed : floor[j] = End(g) + 1
+  /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in New(g)) => m.slot >= End(g)
+  /\ \A n \in New(g), s \in Slots : s < End(g) => learned[n][s] = None
+  /\ \E j \in New(g) \cap sealed : floor[j] = End(g) + 1
 
 \* The first set is forgotten and the move to the second set is done with no
 \* copy at all.
@@ -543,5 +558,17 @@ NoTakeover ==
      /\ Gen[b] = 2 /\ Owner[b] \in Sets[2] /\ base[b] > 0 /\ from[b] = base[b]
      /\ floor[Owner[b]] >= base[b]
      /\ End(2) < NS /\ ChosenAt(b, End(2), RollTo[2])
-     /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in Sets[2]) => m.slot >= base[b]
+     /\ \A m \in msgs : (m.type = "2b" /\ m.acc \in New(2)) => m.slot >= base[b]
+
+\* A machine that stays leads the move: it is a member of both sets, its cut
+\* is chosen, a slot above the cut is chosen, it holds the whole old segment
+\* with no floor, and the new member joined past the cut with no slot of the
+\* old segment.
+NoSharedMove ==
+  ~\E b \in Ballots :
+     /\ Gen[b] = 2 /\ Owner[b] \in Sets[1] \cap Sets[2]
+     /\ End(2) > 0 /\ ChosenAt(b, End(2), RollTo[2])
+     /\ Clean(2) /\ Forgot(2)
+     /\ floor[Owner[b]] = 0
+     /\ \A s \in Slots : learned[Owner[b]][s] # None
 =============================================================================

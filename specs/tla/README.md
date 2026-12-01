@@ -2804,7 +2804,7 @@ machines, when the new set never receives the segment that the old set keeps?
 
 The model is `truncation-reconfig/` without `Truncate` and CTRL, and with these rules:
 
-- **A set for each segment.** The sets `Sets[1]`, `Sets[2]`, ... share no machine. A ballot `b`
+- **A set for each segment.** The sets are `Sets[1]`, `Sets[2]`, ... A ballot `b`
   uses `Sets[Gen[b]]`: a move to the next set is a reconfiguration, and a reconfiguration is a
   round change (`ColocatedNode::reconfigure`). Matchmaking, Phase 1 over each set of `H_b` and
   Phase 2 on the set of the ballot alone are the ones of `truncation-reconfig/`.
@@ -2813,6 +2813,14 @@ The model is `truncation-reconfig/` without `Truncate` and CTRL, and with these 
   it knows of that command or recovered it. The first chosen `RollTo[g]` ends the segment of set
   `g - 1`. A leader of the old set never proposes the cut: the control `RollBy = "old"` lets it,
   and it pipelines above the cut.
+- **A machine that stays joins nothing** (`ShareRule`). Two sets can share a machine: a move
+  that replaces one machine of three keeps two. The sets of a machine are sets in a row
+  (an `ASSUME`), and its first set is the one that it joins (`FirstSet`). For each later set it
+  is a holder of the segment before and a voter of the new round: it takes no floor and it
+  drops nothing. The rules that name "a member of a new set" (the join, the catch-up rule,
+  `FloorInOld`, `StoreInFlight`) read the first set of the machine. The control
+  `ShareRule = "join"` lets a machine join for each of its sets: the machines that stay then
+  drop the old segment, and too few holders are left.
 - **The old set keeps its segment.** The members of set `g - 1` learn each slot up to the cut as
   learners (`Decide`, `CatchUp`), also the slots that the new round chose below the cut.
 - **A new member joins at a held prefix** (`Join`). A member of set `g` takes its floor at a
@@ -2870,7 +2878,7 @@ The invariants are `Agreement`, `LearnedChosen`, `FloorChosen`, `Released`, `Vot
 - `WipedStill`: the store of a wiped machine does not change.
 
 Results (`segment-move/checks.txt`; the values are one command (none in `late`), `Noop` and the cuts; `a1` leads
-the first set and `b1` the second; the CI set runs in about 4 minutes with 4 workers; the long checks ran with 2 workers on
+the first set and `b1` the second; the CI set runs in about 7 minutes with 4 workers; the long checks ran with 2 workers on
 2026-12-01, on the model of this section):
 
 | Check | CI | Result |
@@ -2880,16 +2888,22 @@ the first set and `b1` the second; the CI set runs in about 4 minutes with 4 wor
 | `join_one` | ci | violation of `Durable`: a new member joins on one holder of the old set, and that holder loses its disk (a set of three, one wipe) |
 | `gc_won` | ci | violation of `Recoverable`: the GC at the win forgets the first set, and the new set holds no record of a slot that the first set chose |
 | `roll_old` | ci | violation of `NoStray`: a leader of the old set proposes the cut, and the old set chooses a slot above it |
+| `share_join` | ci | violation of `Kept`: a machine that stays joins the next set as a new member and drops the old segment (sets `{a1, a2}` and `{a2, b1}`) |
+| `share_three_join` | ci | violation of `Kept`: the same when the move replaces one machine of three (sets `{a1, a2, a3}` and `{a2, a3, b1}`) |
 | `reach_clean` | ci | violation of `NoCleanMove`, a reach check: the first set is forgotten, the new set chooses a slot above the cut, and no member of the new set ever voted or learned a slot below the cut |
 | `reach_takeover` | ci | violation of `NoTakeover`, a reach check: a member of the new set that starts empty joins at the prefix that the first set keeps, wins, and its cut is chosen; no member of the new set voted a slot below that join |
 | `reach_below` | ci | violation of `NoRecoveredBelow`, a reach check: the new round chooses a slot below the cut (a slot in flight), and the first set learns it all the same |
 | `reach_wipe` | ci | violation of `NoWipedHolder`, a reach check: a member of the first set has lost its disk, a new member has a floor, and the first set is forgotten (the check does not order the wipe and the join) |
 | `reach_chain` | ci | violation of `NoSecondMove`, a reach check: two moves in a row, the cut for set 3 above the cut for set 2, a member of each new set joined past its cut, and the older sets forgotten |
+| `reach_share` | ci | violation of `NoSharedMove`, a reach check: `a2`, a member of both sets, opens the move, its cut and a slot above it are chosen, `a2` holds the whole old segment with no floor, the new member `b1` joined past the cut with no slot of the old segment, and the first set is forgotten |
 | `safety` | ci | pass: one move, each set of one machine, three slots, two ballots (11 thousand states) |
 | `wipe` | ci | pass: one move from a set of three onto a set of one, one slot, one wipe (70 thousand states) |
 | `one_two` | ci | pass: one move from one machine onto a set of two, two slots; `b2` owns no ballot (6 thousand states) |
 | `late` | ci | pass: `one_two` with no command and three ballots, where `b2` starts empty and can campaign from any slot (`CampaignRule = "any"`), also after `b1` joined and the GC forgot the first set; every invariant but `OnlyFlight`. No reach check shows that order. The first set proposes nothing there and the old segment holds the cut alone, so the check judges little: it says nothing of a campaign below a held prefix that holds a command (3 thousand states) |
 | `chain_two_slots` | ci | pass: two moves in a row, each set of one machine, two slots, one ballot for each set (0.18 million states) |
+| `share` | ci | pass: one move that keeps one machine of two (sets `{a1, a2}` and `{a2, b1}`; `a2` opens the move), three slots, two ballots (0.29 million states) |
+| `share_three_wipe` | ci | pass: one move that replaces one machine of three (sets `{a1, a2, a3}` and `{a2, a3, b1}`), one slot, one wipe (0.19 million states) |
+| `share_grow` | ci | pass: two moves, a set that grows and then shrinks (sets `{a1}`, `{a1, b1}` and `{b1}`), two slots, one ballot for each set: `b1`, new in the second set, stays for the third (50 thousand states) |
 | `pair_three_ballots` | long | pass, complete (1.3 million states, 8 minutes): `safety` with a second ballot of the new set |
 | `three_one` | long | no violation in 15 minutes (1.8 million distinct states, depth 23, not complete): one move from a set of three onto a set of one, two slots |
 | `three_one_old_leader` | long | no violation in 15 minutes (1.6 million distinct states, depth 18, not complete): the same with three ballots, where `a1`, not a member of the new set, opens the move and `b1` campaigns after it |
@@ -2897,6 +2911,9 @@ the first set and `b1` the second; the CI set runs in about 4 minutes with 4 wor
 | `three_slots` | long | no violation in 15 minutes (1.3 million distinct states, depth 19, not complete): `three_one` with three slots |
 | `three` | long | no violation in 15 minutes (1.2 million distinct states, depth 19, not complete): one move, each set of three machines, two slots (the machines that own no ballot are a symmetry set, so TLC does not check `WipedStill` and `PromiseFromFloor` there) |
 | `three_wipe` | long | no violation in 15 minutes (1.3 million distinct states, depth 19, not complete): `three` with one wipe |
+| `share_three_two` | long | no violation in 15 minutes (1.7 million distinct states, depth 19, not complete): `share_three_wipe` with two slots |
+| `share_new_leader` | long | no violation in 15 minutes (0.88 million distinct states, depth 21, not complete): `share` with a third ballot, where `b1`, the new member, campaigns after `a2` |
+| `share_old_leader` | long | no violation in 15 minutes (0.89 million distinct states, depth 21, not complete): `share` with a third ballot, where `a1`, which leaves, opens the move and `a2`, which stays, campaigns after it |
 | `chain` | long | no violation in 15 minutes (0.55 million distinct states, depth 21, not complete): two moves in a row, each set of one machine, three slots, one ballot for each set |
 
 What the model shows, on the shapes of the table: no member of the new set votes or stores a
@@ -2911,6 +2928,18 @@ holder is Open below.
 
 What is not in the model, and stays **Open** until the docs and the code of the rework:
 
+- A machine that leaves and comes back (sets `1` and `3` but not `2`). Its store would have a
+  hole, the segment of set `2`, and one floor cannot say that. The model refuses such sets.
+- What a machine that stays costs. It holds each segment of each set that it was in until a
+  `Truncate` releases it, so a machine that stays in every set holds the whole log. And a move
+  that replaces one machine of three leaves the old segment on the two machines that stay once
+  the third is gone: `F + 1` holders with no spare (`share_three_wipe` has one wipe, one slot).
+- A complete check of a move that replaces one machine of three when the old segment holds a
+  command. `share_three_wipe` has one slot, so its old segment holds the cut alone, and
+  `share_three_two` is a bounded run. The complete checks with a command are on sets of two
+  (`share`, `share_grow`). In the complete checks a machine that stays opens the move: a new
+  member that campaigns (`share_new_leader`) and a leader that leaves (`share_old_leader`) are
+  bounded runs too.
 - Liveness. No check shows that a move ends. A new member joins only once `F + 1` machines of
   the old set hold the prefix, and a candidate campaigns only from that prefix, so a move waits
   for the old set.
