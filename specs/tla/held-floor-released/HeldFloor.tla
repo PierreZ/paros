@@ -1,1 +1,0 @@
-../held-floor/HeldFloor.tla

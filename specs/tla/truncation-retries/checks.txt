@@ -1,0 +1,13 @@
+# The retries of a write across a compaction (`TruncationRetries.tla`, on the
+# model of truncation/).
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant or the property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+compact_kept       pass       ci
+compact_target     pass       ci
+compact_any        violation  ci
+jump_any           violation  ci
+reach_compact_kept violation  ci
+reach_jump         violation  ci

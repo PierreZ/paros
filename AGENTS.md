@@ -58,8 +58,8 @@ departures, is `docs/architecture/04-7-segments.md` (§4.7).
 **The rework of segments (Pierre, 2026-11-30).** A segment stays on the machines that wrote it,
 and the next segment goes to a new set of machines by a reconfiguration and then the `Roll`. No
 machine copies a sealed segment. The copy that steps 5 to 7 of the plan built is to be removed:
-the heals and `SetReplicas` are removed, and the held tally, `Hold` and the route to the replicas
-of a segment come next; the
+the heals, `SetReplicas`, the held tally and `Hold` are removed, and the route to the replicas
+of a segment comes next; the
 `Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
 again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
 `specs/tla/segment-move/` its model. The order: the model (done), the docs, the removal, then
@@ -95,7 +95,9 @@ tri-state tally and the repair probe; #1017 (truncation model), #1216 (truncatio
 2)), truncation across a reconfiguration onto empty stores (`specs/tla/truncation-reconfig/`: the
 GC of `node/gc.rs` forgets the old configuration only once a Phase-2 quorum of the new one holds
 the prefix up to the election fence, with a control that forgets it at the win and a control
-that counts an empty new member; #1218 (truncation model, part 3)), the Phase-1 bypass of a
+that counts an empty new member; #1218 (truncation model, part 3)), the retries of a write
+across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-point jump land on
+a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the Phase-1 bypass of a
 reconfiguration (`specs/tla/zero-stall/`: the bypass check, the decision hold and the read prefix that it gates (#1270 (bypass read order)), GC after the fence
 Phase 1, the handoff of a ballot that bypassed, two bypasses in a row; #1018 (zero-stall model,
 more rules)), the `Roll` cut of segments
@@ -103,14 +105,7 @@ more rules)), the `Roll` cut of segments
 prefix, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
 plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
 at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
-that only a minority took is already true, the map across a handover), the floor at the end of a
-held segment (`specs/tla/held-floor/`, on the model of `truncation/`: `Held` at `F + 1` replicas,
-the floor that follows the chain, the jump of a laggard; `specs/tla/held-floor-reconfig/`, on the
-model of `truncation-reconfig/`: a reconfiguration onto an empty member after the drop;
-`specs/tla/held-floor-trimmed/`: a lagging replica of a released segment stops as trimmed; a
-lagging replica of a held segment copies it from a peer, `CanCopy` of `held-floor/` for safety and
-`specs/tla/peer-pull/` for liveness: the pull turns over the replica peers only; the held tally
-across a change of the replica set, `specs/tla/held-reseat/`, a rule that Pierre adopted on 2026-11-27, not built; and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30)), and the boundaries of
+that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30), and the boundaries of
 the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
 new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
 (`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag

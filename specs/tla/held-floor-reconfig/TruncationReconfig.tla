@@ -1,1 +1,0 @@
-../truncation-reconfig/TruncationReconfig.tla

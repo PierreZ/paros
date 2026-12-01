@@ -22,14 +22,6 @@ handover 5
 handover-chain 1
 handover-gc 1
 handover-scalars 2
-held-floor 12
-held-floor-hold 0
-held-floor-pass 0
-held-floor-reconfig 1
-held-floor-released 0
-held-floor-trimmed 2
-held-reseat 1
-held-floor-retry 0
 journal-ids 3
 leader-handoff 12
 leader-handoff-elect 0
@@ -37,7 +29,6 @@ matchmaker 3
 multi-paxos 14
 multi-paxos-roll 0
 node 42
-peer-pull 1
 proxy-leader 1
 read-replica 0
 reads 40
@@ -49,5 +40,6 @@ segment-roll 2
 takeover 3
 truncation 6
 truncation-reconfig 6
+truncation-retries 0
 zero-stall 17
 experiments/stale-stopped/restart 10

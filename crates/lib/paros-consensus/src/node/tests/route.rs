@@ -11,13 +11,10 @@ use crate::node::RollResult;
 
 /// One routed `Commit`: the node that sent it, its segment, its replicas
 /// and its slot.
-pub(super) type Routed = (NodeId, SegmentId, ReplicaSet, Slot);
+type Routed = (NodeId, SegmentId, ReplicaSet, Slot);
 
 /// Drain `n`, keeping the `Commit`s it routed to the replicas of a segment.
-pub(super) fn drain_routed(
-    n: &mut ColocatedNode,
-    routed: &mut Vec<Routed>,
-) -> Vec<(NodeId, Message)> {
+fn drain_routed(n: &mut ColocatedNode, routed: &mut Vec<Routed>) -> Vec<(NodeId, Message)> {
     let me = n.config().id;
     let (queue, mut more) = drain_with(n, |ready| {
         ready
@@ -40,10 +37,7 @@ pub(super) fn drain_routed(
 
 /// Deliver `queue` among `nodes` until it is empty, keeping every routed
 /// `Commit`; a message to an id outside the nodes (a replica) is dropped.
-pub(super) fn deliver_routed(
-    nodes: &mut [ColocatedNode],
-    mut queue: Vec<(NodeId, Message)>,
-) -> Vec<Routed> {
+fn deliver_routed(nodes: &mut [ColocatedNode], mut queue: Vec<(NodeId, Message)>) -> Vec<Routed> {
     let mut routed = Vec::new();
     while let Some((to, msg)) = queue.pop() {
         let Some(n) = nodes.iter_mut().find(|n| n.config().id == to) else {
@@ -86,7 +80,7 @@ fn the_leader_routes_each_walked_slot_to_the_replicas_of_its_segment() {
 /// Three nodes of a deployment with `matchmakers` matchmakers, whose
 /// configuration names `first` as the replicas of the first segment, and
 /// their matchmakers.
-pub(super) fn cluster_with_first(
+fn cluster_with_first(
     first: Option<&ReplicaSet>,
     matchmakers: u64,
 ) -> ([ColocatedNode; 3], Vec<Matchmaker>) {
@@ -103,7 +97,7 @@ pub(super) fn cluster_with_first(
 
 /// Campaign `nodes[idx]` through the matchmakers, and hand back the
 /// messages its matchmaking released (its `Prepare`s).
-pub(super) fn matchmade(
+fn matchmade(
     nodes: &mut [ColocatedNode],
     idx: usize,
     mms: &mut [Matchmaker],

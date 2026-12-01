@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::journal::state::JournalState;
-use crate::journal::{Command, ReplicaSet, SegmentId, Seq};
+use crate::journal::{Command, ReplicaSet, SegmentId};
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, NodeId, Slot};
 
@@ -103,10 +103,8 @@ pub enum Audience {
     /// The replicas of one segment (R6 of `docs/architecture/04-7-segments.md`
     /// §4.7): the `Commit` of a slot of `segment`, which a leader sends once
     /// its own fold applied every slot below it (R4d), so the segment is the
-    /// true one; and the pull between two replicas of one segment (R8), a
-    /// `CatchUpRequest` or a `CatchUpResponse` to the one peer it names. The
-    /// [`crate::ReplicaNode`]s it names are outside the pool; the driver's
-    /// deployment map resolves each id as it resolves a node.
+    /// true one. The [`crate::ReplicaNode`]s it names are outside the pool;
+    /// the driver's deployment map resolves each id as it resolves a node.
     ReplicasOf {
         /// The segment of the slot.
         segment: SegmentId,
@@ -424,12 +422,6 @@ pub enum Message {
         /// journal fold would restart from nothing and judge every later write
         /// against the wrong writer and the wrong next position.
         state: JournalState,
-        /// The serving peer's `first_seq` at the head of its fold, at or
-        /// above `state.first_seq`. A lagging replica of a segment that the
-        /// trim point passed reads from it whether the journal released
-        /// that segment ([`JournalState::releases`]): the state at the
-        /// point can predate the `Truncate` that raised the point.
-        first_seq: Seq,
     },
 
     // ---- Cooperative leader handoff (DPaxos "Leader Handoff") ----
@@ -623,27 +615,6 @@ pub enum Message {
         #[cfg_attr(feature = "serde", serde(default))]
         chosen: Option<Slot>,
     },
-
-    // ---- Segments (§4.7 of `docs/architecture/`) ----
-    /// Replica of a segment → the leader whose beat it answers: "I hold
-    /// every slot of `segment`, from its start to `end`, durably" (R7).
-    /// Sent only by a sealed `ReplicaNode` whose floor is the start of the
-    /// segment it keeps, so it holds the whole segment; the driver persists
-    /// the records before it sends the message, as for every reply. The
-    /// node that gets it (a leader, since only a leader beats) counts the
-    /// senders that its fold names as replicas of the segment
-    /// ([`crate::collector::HeldTally`]); more than `F` of them, with the
-    /// end in the chain, make the segment `Held`. A matchmaker deployment
-    /// only: a plain node ignores it.
-    SegmentHeld {
-        /// The replica that holds the segment.
-        from: NodeId,
-        /// The segment it holds.
-        segment: SegmentId,
-        /// The first slot past the end of the segment (the slot after its
-        /// `Roll`), as the fold of the replica gives it.
-        end: Slot,
-    },
 }
 
 impl Message {
@@ -677,8 +648,7 @@ impl Message {
             | Message::Relinquish { from, .. }
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
-            | Message::HeartbeatAck { from, .. }
-            | Message::SegmentHeld { from, .. } => Party::Node(*from),
+            | Message::HeartbeatAck { from, .. } => Party::Node(*from),
         }
     }
 
@@ -709,7 +679,6 @@ impl Message {
             Message::PreRead { .. } => "PreRead",
             Message::PreReadAck { .. } => "PreReadAck",
             Message::HeartbeatAck { .. } => "HeartbeatAck",
-            Message::SegmentHeld { .. } => "SegmentHeld",
         }
     }
 }

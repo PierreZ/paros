@@ -13,7 +13,7 @@ journal above the core would compose them and write no consensus of its own (a l
 segment goes to a new set of machines** (Pierre, D11). No machine copies a sealed segment. §4.7.5
 is the desired state of that shape, with its model `specs/tla/segment-move/` (PR #1608
 (segment-move model)). The code still has the shape before it: the paragraphs "What is built"
-below, D2 to D5, D8 to D10 and R1, the states and the replicas of R5, R4d and R6 to R12
+below, D2 to D5 and R1, the states and the replicas of R5, R4d, R6 and R9 to R12
 describe that code, and §4.7.5 lists what
 the rework removes and what is open again. Each removal deletes its text here in the same pull request.
 
@@ -47,10 +47,10 @@ member's own chain. The model is the chain of `specs/tla/handover-scalars/` (`Ch
 `CHAIN_TRUE` of consensus-sim with the mutant `EarlyPublish` (a publish on a proposal), and claim
 11 of the handover model checker (`models/handover.rs`). Not in step 4: the boundary state in
 the record and the chain in the matchmaking and probe answers, which come with the reader of the
-chain (step 5); the states past `Sealed` (`Held` in step 6, `Trimmed` and `Offloaded` later; a
+chain (step 5); the states past `Sealed` (`Trimmed` and `Offloaded`; a
 record is sealed when its end is known). **Open**: the chain has no size limit; it grows by one
-record for each `Roll` until the states past `Sealed` let a matchmaker forget old segments (step 6
-decides). The model of the replicas of a segment is `specs/tla/compartments/` (the join from
+record for each `Roll` until a state past `Sealed` lets a matchmaker forget old segments (the
+`Truncate` that releases an old set, Open in §4.7.5). The model of the replicas of a segment is `specs/tla/compartments/` (the join from
 the boundary state, the stop at the end, the "sealed" answer; `specs/tla/README.md`).
 
 **What is built (step 5, first part).** A `ReplicaNode` keeps one segment (R6). Its `Replica` is
@@ -83,41 +83,15 @@ that the leader learned with no choosing ballot (a catch-up replay, the decided 
 heal in Phase 1) is not routed either. Today the `Commit` to the
 learners reaches every replica, and with pure voters that `Commit` goes away. Not built yet: the chain in the matchmaking and probe answers, and the walk of consensus-sim with
 replicas of segments that join from the chain. The acceptors may compact past the `Roll` of a segment before its
-replicas hold it, since the compaction of a `Truncate` does not wait for `Held` (R7: a segment
-that a `Truncate` released counts as held); a replica of that segment that lags below the `Roll`
-then gets only trim points of a later segment and refuses each one. **A lagging replica of a
-released segment stops as trimmed** (Pierre, 2026-11-27, on the card "Choose how a lagging
-replica of a released segment finishes"; found by the `segment-replicas` walk of consensus-sim):
-a `TrimmedTo` also carries the sender's `first_seq` at the head of its fold, since the state
-sealed at the point can predate the `Truncate` that raised the point. When that state is in a
-later segment and proves every write of the replica's segment below that `first_seq`
-(`JournalState::releases`: it reaches the state's `next_seq`, or the `next_seq` of a `Hold` of
-that segment or a later one), the replica marks its segment trimmed
-(`ReplicaNode::is_trimmed`): it pulls nothing, serves no read (`LogRead::NotHeld`) and ignores
-later trim points, and it opens no quorum read (`ReadOpen::Trimmed`). The mark is not durable:
-after a boot, the replica pulls and serves its store again until the next trim point proves the
-release again. In that window it serves what its store holds, under the fold it reached, as any
-replica that lags behind a `Truncate` does.
-Its model is `specs/tla/held-floor-trimmed/` (`TrimProof`, with the control `trim_segment`: a
-trim point of any later segment as the proof marks a segment that its peers hold). **A lagging
-replica of a segment that its peers hold pulls it from a peer** (the first half of R8, decided by
-Pierre on 2026-11-26; found by the `segment-replicas` walk with three replicas, one of them down
-until the settle rounds: seed 37 stayed at slot 0 while its peers held slots 0 to 9 and every node
-had dropped them). A trim point of a later segment that does not prove the segment released means
-that the acceptors dropped the segment at its `Hold`, so the replica sends a `CatchUpRequest` to
-the next replica peer of its segment's set (the set that its base names, else
-`Config::segment_replicas`), one peer for each pull, in turn. A pooled node that the set names is
-never asked: it dropped the segment too and answers with a trim point, so a pull that rotates
-over it stalls while it leads (the control `guard_leader_peer` of `specs/tla/peer-pull/`). A peer answers with the records it holds, contiguous from the asked
-slot, at most a page, and only to a member of its set. Every record that a replica holds is
-chosen, so any peer is a safe source. Safety is `CanCopy` of `specs/tla/held-floor/`, where a
-replica copies a chosen slot of its segment from a node or a peer, and `held_ever` of
-`held-floor-retry/` checks the floor with it. Liveness is `Heals` of `specs/tla/peer-pull/`: the
-pull reaches a peer that holds the segment under crashes and recoveries, with the controls
-`guard_leader_peer` (a pull over the pooled nodes too) and `first_only` (a pull that never turns). **Open** (step 6): a slot past the end that a replica learned before its seal (above a
+replicas hold it: the compaction of a `Truncate` waits for no replica. A replica of that segment
+that lags below the `Roll` then gets only trim points of a later segment and refuses each one.
+The trimmed stop and the pull from a peer answered that case, and both are removed (D11).
+**Open** (the decision on the replica tier, §4.7.5, "Pure voters"): that replica never seals,
+and no walk of consensus-sim has replicas of a segment now (the flavor `segment-replicas` went
+with the trimmed stop), so the seal at the `Roll`, the "sealed" answer and `join_segment` have
+their unit tests and the model `specs/tla/compartments/` only. **Open**: a slot past the end that a replica learned before its seal (above a
 hole below the `Roll`) stays in its durable store; the seal drops it from memory and the boot
-skips it, and no `WriteOp` deletes a record above the floor. The states past `Sealed` decide
-what a sealed replica's store keeps.
+skips it, and no `WriteOp` deletes a record above the floor.
 
 #### 4.7.1 The rule of the papers
 
@@ -139,8 +113,8 @@ journal of design A (tag `journal-design-a`); it applies to the whole core.
 | D5 | A `roll` on a deployment with no matchmakers is refused, as `reconfigure` is (`ReconfigureRefusal::NoMatchmakers`): a roll needs healthy matchmakers | Pierre, 2026-11-25 |
 | D6 | The journal of design A (its crates, walks, docs and TLA+ models) is removed. A journal above the core is for a later plan (D7) | Pierre, 2026-11-24, changed 2026-11-25; done in PR #1538 (remove the journal of design A), at the tag `journal-design-a` |
 | D7 | The layering above the core and the journal built again on the core are dropped from this plan; a new plan comes after this work. `paros-host` is removed | Pierre, 2026-11-24; changed 2026-11-25 ("keep only 1271, and drop the layering and the new journal", "Remove Paros host too") |
-| D8 | `F` of R7 is the `f` of the acceptor configuration: a held segment survives as many lost replicas as the acceptors of its slots did | Taken on 2026-11-26 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre confirmed it on 2026-11-26 ("Go with the rest") |
-| D9 | The floor at `Held` is a decided command, `Command::Hold`, as `Truncate` is: the leader proposes it once its tally saw the segment held, and every node raises its floor where its fold applies it. From the slot of the `Hold`, every node answers a retry of a write below the end of the segment "held". The drop keeps every record that a retry chosen before the `Hold` reads, as the compaction of a `Truncate` does. A floor that each node took from its own tally made two nodes judge one retry two ways (`held-floor/`, the control `hold_tally`) | Taken on 2026-11-26 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre confirmed it on 2026-11-26 ("Go with the rest") |
+| D8 | **Open again** (D11). `F` of the removed R7 was the `f` of the acceptor configuration: a held segment survived as many lost replicas as the acceptors of its slots did. §4.7.5 lists `F` among its Open points | Taken on 2026-11-26 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre confirmed it on 2026-11-26 ("Go with the rest"); open again by D11, Pierre, 2026-11-30 |
+| D9 | **Removed** (D11). The floor at `Held` was a decided command, `Command::Hold`: the leader proposed it once its tally saw the segment held, and every node raised its floor where its fold applied it. It was built on 2026-11-26 and 2026-11-27 (step 6) and is removed with the held tally and the models `held-floor*/`: no machine copies a sealed segment, so no rule drops it from the machines that wrote it before a `Truncate` | Taken on 2026-11-26, confirmed by Pierre on 2026-11-26 ("Go with the rest"); removed by D11, Pierre, 2026-11-30 |
 | D10 | **Removed** (D11). The replica set of the open segment changed by a decided command, `Command::SetReplicas`, with a "moved" stop for a removed member. It was built on 2026-11-28 (step 5d) and is removed with its models `segment-reseat/` and `reseat-many/` and its walk: a segment stays on the set that wrote it, so no command changes that set | Pierre, 2026-11-26 (the mechanism and the name); removed by D11, Pierre, 2026-11-30 |
 | D11 | **A segment stays on the machines that wrote it. The next segment goes to a new set of machines, and no machine copies a sealed segment.** The move is a reconfiguration to the new set and then the `Roll`; a machine of the new set starts at a prefix that the old set holds, one past the `Roll` at most (M3), and so it receives nothing below the prefix that the old set holds. The copy at a `Roll` and all that it needed are removed: the held reports and their tally, `Hold` (D9), `SetReplicas` (D10), the heal `Decree` and its proposer (the heal half of D3), and the route of a `Commit` to the replicas of a segment (R4d, and the route of R6). The `Roll` (D1) and the chain at the matchmakers (D0, the add-only map of D3) stay. Segments stay in `paros-consensus`, attached to the matchmakers. D2, D4 and D8 are open again, and with them the replica tier of R1 and R6 and the wording of R9 to R11 (§4.7.5). The lesson: before a design moves data, ask whether the data must move at all | Pierre, 2026-11-30 ("moving data is harder than moving the new segment in a new machine"; "Go you are allowed to rework core"); the rules of §4.7.5 come from the model, and Pierre may overrule each one |
 
@@ -156,7 +130,7 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   after the acceptors drop it: replicas in the sense of Compartmentalized Paxos (§3.3), a
   `ReplicaNode` each. A node of the pool also runs the `Replica` role as a learner (D2); it is in
   no replica set unless a `Roll` names it. A segment has an id, a start, an end once it is sealed, its replicas and a
-  state: `Open`, `Sealed`, `Held`, `Offloaded`, `Trimmed`. The grid is not part of a segment: a
+  state: `Open`, `Sealed`, `Offloaded`, `Trimmed`. The grid is not part of a segment: a
   grid belongs to a round (Matchmaker Paxos §4.2).
 - **R2. The cut is a command.** `Command::Roll(Roll { next, replicas: Option<..> })` is a command of the
   core, beside `Write` and `Control`, so that no call that proposes a `Control` can carry it: only
@@ -198,7 +172,7 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   replicas, which the `Roll` names or keeps from the segment before (D4), the boundary state) is written once, and
   every writer writes the same value, because each is a function of the chosen log. The state
   only grows
-  (`Open` < `Sealed` < `Held` < `Offloaded` < `Trimmed`). A read is
+  (`Open` < `Sealed` < `Offloaded` < `Trimmed`). A read is
   a merge over a matchmaker quorum, and a handover carries the map by the same merge, as it
   carries `history` and the retirement records. There is no compare-and-set. Source: the
   registry of Matchmaker Paxos §3.2.
@@ -207,153 +181,36 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   segment of its slot only (pure voters, #1271). A replica starts at the start of its segment from the
   boundary state (the `JournalState` that `Message::TrimmedTo` carries), with the trim-point
   jump of the core. It stops at the end. It catches up from the acceptors while they hold the
-  slots, and from a peer replica after. A read that reaches a sealed replica at or above its end
+  slots. A read that reaches a sealed replica at or above its end
   is answered "sealed, the next segment is `k + 1`", and the reader fetches the chain again.
   Source: Delos §3.2 (the "sealed" error and the refetch; in Delos it answers an append, here
   a read too).
-- **R7. Held, and the floor.** A segment is `Held` when `F + 1` of its replicas hold every slot of
-  it and its seal is in the chain. The compaction floor of an acceptor may then rise to the end
-  of that segment. To an acceptor, a held segment is a `Truncate` whose records are kept
-  elsewhere: the floor stays inside the chosen prefix, a `Prepare` below the floor is refused,
-  and a laggard below the floor jumps with `TrimmedTo`. The floor follows the chain, so it never
-  passes an end that is not published. The floor moves on a decided `Hold` (D9): the leader
-  proposes it only for a segment that its tally saw held, and each node drops the records below
-  the end where its fold applies the `Hold`. From that slot, a retry of a write below the end
-  is answered "held" on every node, and the reader asks the replicas of the segment. A retry
-  chosen before the `Hold` folds as a duplicate, and a node that folds it again (after a jump or
-  a boot) reads the record of its write. So the drop keeps every record that a retry chosen
-  above the new floor reads, as the compaction of a `Truncate` does
-  (`Replica::compaction_target`, without the retries that fold "held"): the floor stays below
-  the end, and only a later drop whose fixed point lies above the retry lifts it. A
-  `TrimmedTo` carries the floor of its sender, so it lands a laggard on a floor that some node
-  held. A caller of `ColocatedNode::compact(up_to)` can ask for less than the target, so the
-  clamp walks down from the floor `up_to + 1` to a fixed point of the same walk
-  (`Replica::compaction_floor`), and `Replica::truncate` asserts that its floor is one: a floor
-  between a retry and the record that it reads would fold the retry `Refused` on a refold (the
-  class of #204). The plain `Compact` of a `Truncate` lands on the same fixed point:
-  `compact_kept` in `specs/tla/held-floor-hold/` passes with `c1`, `c2`, a retry of `c2` and a
-  `Truncate` that releases both writes. The target is slot 4, and a `Compact` that stops below it
-  at slot 2 would cut the retry from its record; the floor lands on slot 1 or 3 instead
-  (`reach_compact_kept`). Its control `compact_any`, the `Compact` of `truncation/`, which lands at
-  any point up to its target, breaks `RetryKept`. `compact_target` passes on a target that is
-  not closed itself (a retry of `c1` and a `Truncate` that releases `c1`).
-  The tally of the step 6 code: a sealed `ReplicaNode` whose floor is the start of its segment
-  answers each beat with `Message::SegmentHeld`; the leader counts a report only from a
-  replica that its fold names for that segment, with the end its fold gives
-  (`collector::HeldTally`, wired in `node/held.rs`); `AcceptorConfig::is_held_by` is the one
-  comparison with `F`; the end is in the chain once the node's own publish completed
-  (`Publisher::is_published`). `ColocatedNode::held_segments` lists the segments marked `Held`.
-  A leader proposes a `Hold` for each segment that its tally marks, in segment order
-  (`node/held.rs`, `propose_holds`), and the fold judges it (`JournalState::apply`): a `Hold` is
-  valid only for the segment right after the held prefix, over a sealed segment, so the held
-  segments of the log are a prefix (`FloorTo = "prefix"`, whose control `floor_any` loses a
-  slot). A `Hold` carries the end of its segment and the next position at its `Roll`, from the
-  leader's fold; the fold checks that both lie past the held prefix and inside what it reached
-  (`JournalState::held`). The model names only the segment, and reads the end from the chain.
-  Once a segment is held, a single-writer retry of a write below that position is
-  `Outcome::Held`, judged before the log is asked: the write's slot is below the end exactly
-  when its position is below the position at the `Roll`, because positions follow the slot
-  order (this equivalence is a reading of this step). `Held` is never an ack and carries no
-  fence verdict: a write below that position with a stale uuid or other bytes is `Held` too, and
-  the replicas of the segment answer what the log holds. The drop at the acceptors is a policy
-  of the replica (`replica::HeldRecords`): the replica of a `ColocatedNode` drops
-  (`HeldRecords::Drop`, set at the boot), and a `ReplicaNode` keeps (`Keep`), since a bound
-  replica keeps the segment that it is bound to. When the fold applies a `Hold`, a dropping
-  replica asks for a compaction (`Replica::advance` returns a target), and
-  `Replica::compaction_target` raises the floor to the end of the held prefix
-  (`HoldDrop = "keep"` of `specs/tla/held-floor-hold/`). The floor then walks down to the fixed
-  point of the retries, as for a `Truncate`. A retry that folded `Held` reads no record, so it
-  holds no floor down. **Decided** (Pierre, 2026-11-26): a released
-  segment counts as held. A segment whose writes all lie below `first_seq` is marked
-  `Held` with no replica, since a `Truncate` already released its records; in the model, a
-  segment with no write is released as soon as it ends. The code releases a segment with no
-  write once `first_seq` reaches its position, never earlier (`HeldTally::judge`): a `Roll`
-  never sets the replicas back to none, so the segments with no replicas are a prefix, and an
-  empty one has the position of the segment before it, which needs the same release. The held segments are a prefix, so without this rule a
-  segment with no replicas (the first segment of a journal with no `Config::segment_replicas`)
-  stops every `Hold` after it. The check is `Skip = "released"` of
-  `specs/tla/held-floor-released/`: a released segment with no replicas, then a held segment
-  with one, and the floor passes both (`reach_skip`; with `Skip = "none"` it never does,
-  `skip_none`). Its control `norep` (a segment with no replicas marked `Held` at once) loses a
-  record, and `released_part` keeps a segment that a `Truncate` released only in part. In the
-  code, `HeldTally::judge` marks a released segment once its end is published, with no report,
-  and `ColocatedNode::judge_released` judges the released segments after each walk, since a
-  `Truncate` releases a segment with no report or publish after it. **Open**
-  (step 6): the tally notes a segment from the outcomes that a node keeps above its
-  floor, so a leader whose floor passed a `Roll` (a restart, or a trim-point jump) forgets a
-  segment that another leader held. The rule covers that segment only once it is released; the
-  model has one `held` set for every leader and does not show the case. The fold checks the end and the position of a `Hold`
-  against bounds, not against the exact values of its segment, and the drop needs them exact.
-  They are exact by where they come from: the leader proposes a `Hold` only for a segment whose
-  `Roll` its fold noted, with the end and the position of that fold (`note_folded_rolls` and
-  `HeldTally::note`, which asserts that one segment is sealed one way, R3), and a `Roll` does not
-  move `next_seq`. The model `held-floor-hold/` assumes the same: a `Hold` names only its
-  segment, and its end is the one of the log. The oracle of consensus-sim checks them exact. An exact check at the fold would make the
-  journal state keep the end and the position of every sealed segment that is not yet held, a
-  list with no bound, on the wire of a trim-point jump, to guard only against a bug of the
-  leader. So the fold keeps its bounds (a recommendation of 2026-11-27, which Pierre may
-  overrule). The tally never forgets a sender that reported, and keeps a report
-  from the seal, before the chain publishes the end. Its safety rests on a fault model that the
-  tally cannot see and the deployment must keep: at most `F` replicas are down at one time, where
-  a replica is down from the loss of a segment that it held whole until it copies the segment
-  again. This is the reading of this step, not a decision of Pierre; the model with losses over
-  the whole run (`rlost < F`) stays beside it. Under that model a sender that lost its disk after
-  it reported still counts, and the floor is safe: `held_ever` in `specs/tla/held-floor-retry/`
-  passes with three replicas, `F = 1`, a tally that counts every reporter, and losses bounded at
-  one time. Its control `held_ever_down` (`F + 1` replicas down at one time) loses a record, and
-  `reach_held_stale` reaches a mark of `Held` while fewer than `F + 1` replicas hold the segment,
-  on the report of a replica that lost its disk since. `F` is the `f` of the configuration
-  that the leader believes in force when it judges (`judge_held`), not of the configurations
-  that chose the slots of the segment; for a grid, `tolerated_failures` is the availability `f`
-  (the minimum over the two phases). Pierre confirmed `F = f` on 2026-11-26 (D8); which
-  configuration counts is the reading of this step. A segment held under one `f` stays held when
-  a later configuration raises `f`: only a heal (R8) adds copies.
-  **Open** (step 6):
-  a sealed replica that compacted inside its segment, or jumped into it, reports nothing. It
-  holds every slot that a decided `Truncate` did not release, but the rule that counts it needs
-  a model with replicas that compact (`held-floor/` has none). The peer pull of R8 rests on
-  this rule as it is: a peer serves records contiguous from the asked slot, so a lagging
-  replica heals only while some holder keeps the segment from its start. The rule that counts
-  a compacted replica must also let a holder answer a pull below its floor (with a trim point
-  inside the segment that a replica takes from a peer), and `peer-pull/` must get a holder
-  with a floor.
-  **Departure 2** (§4.7.4).
-- **R8. After the seal.** A heal replaces one replica of a sealed segment. The set can return to
-  an earlier value, so it is not add-only: each change is one `Decree` over the matchmaker set, numbered by the count of heals of the record. A trim marks a sealed segment
-  whose records are all below the trim floor. Source: Delos `reconfigModify`.
-  **Decided** (Pierre, 2026-11-26): the heal has two halves. The core repairs the copies of the
-  set that is named: a replica that lost slots of its segment pulls them from a peer of the same
-  set (peer catch-up), and there is no choice to make. The journal controller (§4.8) changes the
-  set: a replacement is an order, as autoscaling is. No code comes before the models of the four
-  points below:
-  - **Decided** (Pierre, 2026-11-27, on the decision card "Adopt the versioned held tally for
-    replica set changes?"; not built): the held tally across a change of the set, by a
-    `SetReplicas` of the open segment (D10) or a heal of a sealed one, is versioned.
-    `specs/tla/held-reseat/` checks the rule: each change of the set is a
-    new version; the tally stamps a report with the version that it knows and counts it only
-    at that version, and only from a member of the set in force; a replica reports only once it
-    holds the segment whole, so a new member counts as down until then; the held mark names the
-    version that it judged, and a heal makes the tally judge the segment again. A removed
-    replica keeps its copy until the segment is held at the version in force (it is released
-    then). The fault rule of the model is a reading too: at most F replicas of the set in force
-    and the removed ones not yet released are lost and not yet whole at one time, and a released
-    replica may drop its copy at any time. The controls: a tally that counts any report
-    (`open_ever`, `heal_ever`), a report of only the routed slots (`open_routed`), a tally that
-    knows only the set of the fold (`heal_fold`), and reports with no version
-    (`back_nostamp`: the set goes back to an earlier value, and a replica that left, dropped its
-    copy and came back counts with its old report); each loses a slot. The tally of the code
-    (`collector/held.rs`) must change two ways for it: its reports are kept by segment and
-    version, and a held segment takes reports again after a change of its set (today `judge`
-    deletes the reports at `Held` and `report` refuses a held segment). My reading of the
-    order of work: that change comes with the first code that changes a set (`SetReplicas`,
-    step 5d), since before it the version of every segment is 0. The fault rule above is still
-    a reading, not decided.
-  - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
-    controller cannot see a sealed segment that lost a copy.
-  - **Removed** (D11, 2026-11-30): the heal of a sealed segment. Its `Decree` at the
-    matchmakers, its proposer, the reads of the heals from the chain and the version stamp of a
-    held report were built on 2026-11-29 and are removed, with the models `heal-chain/` and
-    `heal-learn/` and the walks of a heal. A sealed segment stays on its set (§4.7.5).
+- **R7. Held, and the floor.** **Removed** (D11, 2026-11-30). A segment was `Held` when `F + 1`
+  of its replicas held every slot of it and its seal was in the chain, and a decided `Hold` (D9)
+  then let the acceptors drop it. The held reports and their tally, the `Hold`, its drop, the
+  "held" answer to a retry, the rule that a released segment counts as held and the trimmed stop
+  of a lagging replica are removed, with the models `held-floor/`, `held-floor-hold/`,
+  `held-floor-pass/`, `held-floor-retry/`, `held-floor-released/`, `held-floor-trimmed/` and
+  `held-floor-reconfig/`. Departure 2 goes with it. Under D11 a segment leaves the machines that
+  wrote it only when a `Truncate` releases it (M8 of §4.7.5).
+  One rule that R7 described is a rule of `Truncate` and stays: a compaction lands on a floor
+  that keeps every record a retry above it reads. A caller of `ColocatedNode::compact(up_to)`
+  can ask for less than the target, so the clamp walks down from the floor `up_to + 1` to a
+  fixed point (`Replica::compaction_floor`), and `Replica::truncate` asserts that its floor is
+  one: a floor between a retry and the record that it reads would fold the retry `Refused` on a
+  refold (the class of #204). A `TrimmedTo` carries the floor of its sender, so it lands a
+  laggard on a floor that some node held. The model is `specs/tla/truncation-retries/`
+  (`compact_kept`, `compact_target`, with the controls `compact_any` and `jump_any`).
+- **R8. After the seal.** **Removed** (D11, 2026-11-30). A sealed segment stays on its set
+  (§4.7.5), so nothing replaces a replica of it and nothing copies it:
+  - the heal of a sealed segment: its `Decree` at the matchmakers, its proposer, the reads of
+    the heals from the chain and the version stamp of a held report, built on 2026-11-29, with
+    the models `heal-chain/` and `heal-learn/` and the walks of a heal;
+  - the pull of a lagging replica from a peer of its segment (the first half of the heal,
+    decided on 2026-11-26), with the model `peer-pull/`;
+  - the versioned held tally across a change of the replica set (adopted on 2026-11-27, never
+    built), with the model `held-reseat/`.
+  What a holder that lost its disk does is Open in §4.7.5.
 - **R9. The grid does not change here.** A grid change is `ColocatedNode::reconfigure`, a round
   change, as today. It cuts no segment. What the removed journal called a reshape is two calls:
   `reconfigure(config)` and `roll(Some(replicas))` (D4).
@@ -376,7 +233,7 @@ ballot, and with R4d its route is a fold of the chosen prefix that it learns
 | # | Rule | What no paper has | Check |
 |---|---|---|---|
 | 1 | R2, the `Roll` | A command that ends a range of learners. Its nearest source is Paxos Made Simple §3 (a reconfiguration is a command of the state machine). Stoppable Paxos also decides the end in the log, but it stops the instance; the `Roll` stops nothing | `specs/tla/segment-roll/` (`safety_small`, `safety`, `safety_bare`; the control `act_vote`; the `reach_*` checks show that the cases are reached); `specs/tla/multi-paxos-roll/` (the `Roll` as a command of the Multi-Paxos model: `roll` with `Inv`, the control `act_vote`) |
-| 2 | R7, the floor at `Held` | Scenario 3 of Matchmaker Paxos §3.5 and §4.5 (the chosen prefix on `f + 1` replicas), used for the compaction floor. `node/gc.rs` declines Scenario 3 today. The GC watermark rule does not change | `specs/tla/held-floor/` (extends `truncation/`: the controls `held_f`, `Held` at `F` replicas loses a record, and `held_log`, a floor past an end that the chain does not publish, and `floor_any`, a floor past a segment that is not held; the passes `floor_prefix`, and `held` and `held_loss` in `specs/tla/held-floor-pass/`; a tally that never forgets a report, under at most `F` replicas down at one time: the pass `held_ever`, the control `held_ever_down` and the reach check `reach_held_stale`, in `specs/tla/held-floor-retry/`; the jump of a laggard below the floor; the decided `Hold` of D9: the pass `hold_decided` in `specs/tla/held-floor-hold/`, where every node gives one answer to a retry and a duplicate always has its record, the control `hold_tally`, a floor from each node's tally, which gives two answers, the control `hold_any`, a `Hold` of a segment that is not held, which loses a record, the reach checks `reach_hold_judge` and `reach_hold_drop`; the `Compact` of a `Truncate` over a retry: the passes `compact_kept` and `compact_target` in `specs/tla/held-floor-hold/`, where every `Compact` lands on the fixed point of the retries, and the control `compact_any`, a `Compact` that lands at any point up to its target; the retries in the log: the passes `hold_retry`, `hold_keep` and `hold_inner` in `specs/tla/held-floor-retry/`, where every floor stays closed (`RetryKept`), the control `hold_end`, a drop to the end over a retry that reads below it, and the control `hold_jump`, a jump to a point that no node held (the rule: a `TrimmedTo` carries the floor of its sender)) and `specs/tla/held-floor-reconfig/` (extends `truncation-reconfig/`: a reconfiguration onto an empty member after the acceptors dropped a held segment) |
+| 2 | R7, the floor at `Held` | **Removed** (D11). It used Scenario 3 of Matchmaker Paxos §3.5 and §4.5 (the chosen prefix on `f + 1` replicas) for the compaction floor of a held segment | The models `held-floor*/`, removed with the rule |
 | 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won` and `roll_old`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and seven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, and `chain`) |
 
 R4d is not a departure: it changes no vote and no choice. It says when a learner message leaves,
@@ -439,19 +296,20 @@ harder than moving the next segment. So the data stays, and the writers move.
   (`Durable`; `wipe` is complete, the `*_wipe` runs are bounded). More than one lost disk is
   not checked. This is what the copy and the held tally gave before.
 
-**What the rework removes** (D11): the held reports (`Message::SegmentHeld`) and
-`collector::HeldTally`; `Command::Hold`, the drop at a `Hold`, `Outcome::Held` and the state `Held` of R1 and R5;
-the route of a `Commit` to the replicas of a segment;
-the peer pull of a sealed segment (`segment_peers`, `serves_pull_of`) and the trimmed stop of a
-replica (`JournalState::releases`); in consensus-sim the
-oracle `ROUTE_TRUE`; with
-their models (`held-floor*/`, `held-reseat*/`, `peer-pull/`), their walks and their oracles. The list of files comes with each removal.
+**What the rework still removes** (D11): the route of a `Commit` to the replicas of a segment
+(R4d, and the route of R6), with the oracle `ROUTE_TRUE` of consensus-sim. The list of files
+comes with the removal.
 **Removed so far**: the heal of a sealed segment (its `Decree` at the matchmakers, its proposer
 `Healer`, the heals of a chain record, the reads of the heals, the version stamp of a held
 report, the flavors `segment-heal` and `segment-heal-handover` with the oracle `HEAL_TRUE`, and
 the models `heal-chain/` and `heal-learn/`); `Command::SetReplicas` (D10), its outcomes, the
 removed members of the fold, the moved stop, the flavor `segment-reseat` with the oracle
-`MOVED_TRUE`, and the models `segment-reseat/` and `reseat-many/`. **What stays**: `Command::Roll` and its fold, and the chain of
+`MOVED_TRUE`, and the models `segment-reseat/` and `reseat-many/`; the held reports
+(`Message::SegmentHeld`) and `collector::HeldTally`, `Command::Hold`, the drop at a `Hold`,
+`Outcome::Held` and the state `Held` of R5, the pull of a sealed segment from a peer, the
+trimmed stop of a replica (`JournalState::releases`), the flavor `segment-replicas` of
+consensus-sim with the oracle `TRIM_TRUE` and its mutant, and the models `held-floor*/`, `held-reseat/` and `peer-pull/` (R7 and R8). The checks of
+a compaction over a retry moved from `held-floor-hold/` to `truncation-retries/`. **What stays**: `Command::Roll` and its fold, and the chain of
 segments at the matchmakers with its publish. Who calls for the cut is Open below.
 
 **Open**, each decided before the code that needs it:
