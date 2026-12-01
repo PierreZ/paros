@@ -798,6 +798,16 @@ impl ColocatedNode {
         // open or pending, and no new command is admitted yet, so the `Roll`
         // of a new set takes the first slot above them.
         self.cut_for_new_set();
+        // The pair of the cut and of the hold: a win that knows the whole
+        // log leaves with its cut proposed, so the hold of new commands
+        // lasts only while the repair probe owns a slot.
+        assert!(
+            self.role != NodeRole::Leader
+                || self.ballot < self.acceptor.promised()
+                || self.proposer.probe().is_some()
+                || !self.holds_for_cut(),
+            "a win that knows the whole log holds no command after its cut"
+        );
     }
 
     /// Heal every faulty chosen slot below the chosen prefix's frontier from

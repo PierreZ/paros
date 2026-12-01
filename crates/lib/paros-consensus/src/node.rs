@@ -132,8 +132,10 @@ pub enum NodeRole {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposeResult {
-    /// This node is not the leader; the client should retry the hinted node
-    /// (`None` if leadership is currently unknown).
+    /// This node admits nothing now; the client should retry the hinted node
+    /// (`None` if leadership is currently unknown). The hint is this node
+    /// itself when it leads but holds every new command until the cut of a
+    /// move ([`ColocatedNode::roll`], the module doc of `node/roll.rs`).
     NotLeader(Option<NodeId>),
     /// Admitted at this slot; answer from the slot's outcome once applied, when
     /// the command applied there is this one (else `Unknown`).
@@ -742,6 +744,9 @@ impl ColocatedNode {
             );
             return ProposeResult::NotLeader(None);
         }
+        if self.holds_for_cut() {
+            return ProposeResult::NotLeader(Some(self.config.id));
+        }
         let marks = self.durable_marks();
         let result = self.open_proposal(column, delegation, Command::Write(entry));
         self.assert_marks_monotone(marks);
@@ -886,6 +891,9 @@ impl ColocatedNode {
         if self.ballot < self.acceptor.promised() {
             // As `propose_in`: a passed leadership proposes nothing.
             return ProposeResult::NotLeader(None);
+        }
+        if self.holds_for_cut() {
+            return ProposeResult::NotLeader(Some(self.config.id));
         }
         let marks = self.durable_marks();
         let result = self.open_proposal(None, delegation, command);

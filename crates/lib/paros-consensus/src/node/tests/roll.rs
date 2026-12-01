@@ -304,39 +304,53 @@ fn a_reconfiguration_cuts_nothing_when_no_set_keeps_the_first_segment() {
 /// probe recovers the `Roll`, the old set still keeps the tail, and the next
 /// beat cuts again.
 #[test]
-fn a_beat_cuts_again_when_the_fold_ignored_the_cut_of_the_win() {
+fn a_leader_that_the_probe_blocks_holds_new_commands_until_its_cut() {
     let (mut nodes, set) = led_past_a_roll_that_the_probe_owns();
 
-    // Node 0 answers the probe with the roll: slot 1 opens segment 1, which
-    // the old set keeps, and the fold ignores the cut of slot 2.
+    // The probe owns slot 1: the leader does not know the tail, so it cuts
+    // nothing and admits nothing, at the win and at a beat.
+    assert_eq!(open_rolls(&nodes[1]), vec![]);
+    let held = ProposeResult::NotLeader(Some(NodeId(1)));
+    assert_eq!(nodes[1].propose(entry(1, 2, 2)), held);
+    assert_eq!(nodes[1].propose_control(Control::Noop), held);
+    assert_eq!(nodes[1].roll(None), RollResult::NotLeader(Some(NodeId(1))));
+    let frontier = nodes[1].proposer.next_slot();
+
+    // Node 0 answers the probe with the roll of the operator: slot 1 opens
+    // segment 1, which the old set keeps.
     nodes[1].set_election_timeout(NO_CHECK_QUORUM);
     nodes[1].tick();
     let q = drain(&mut nodes[1]);
     deliver_all(&mut nodes, q);
     assert_eq!(nodes[1].blocked_repairs(), 0);
-    let tail = Segment {
-        id: SegmentId(1),
-        start: Slot(2),
-    };
-    assert_eq!(
-        nodes[1].replica().outcome_at(Slot(2)),
-        Some(&Outcome::RollIgnored(tail))
-    );
     assert_eq!(nodes[1].replica().journal().replicas, None);
-    assert_eq!(open_rolls(&nodes[1]), vec![]);
+    assert_eq!(
+        nodes[1].proposer.next_slot(),
+        frontier,
+        "the round admitted no new command before its cut"
+    );
+    assert_eq!(
+        nodes[1].propose(entry(1, 2, 2)),
+        held,
+        "the tail is still the segment of the old set"
+    );
 
-    // The beat sees a tail that the old set keeps, and cuts.
+    // The first beat after the probe closed cuts from the whole log.
     nodes[1].tick();
     assert_eq!(
         open_rolls(&nodes[1]),
         vec![(
-            Slot(3),
+            frontier,
             Roll {
                 next: SegmentId(2),
                 replicas: Some(set.clone()),
             }
         )]
     );
+    assert!(matches!(
+        nodes[1].propose(entry(1, 2, 2)),
+        ProposeResult::Accepted(slot) if slot > frontier
+    ));
     nodes[1].tick();
     assert_eq!(
         open_rolls(&nodes[1]).len(),
@@ -348,6 +362,14 @@ fn a_beat_cuts_again_when_the_fold_ignored_the_cut_of_the_win() {
     for n in [&nodes[0], &nodes[1], &nodes[3]] {
         assert_eq!(n.replica().journal().segment.id, SegmentId(2));
         assert_eq!(n.replica().journal().replicas, Some(set.clone()));
+        assert_eq!(
+            n.replica().outcome_at(frontier),
+            Some(&Outcome::Rolled(Segment {
+                id: SegmentId(2),
+                start: Slot(frontier.0 + 1),
+            })),
+            "the fold takes the cut"
+        );
     }
     nodes[1].tick();
     assert!(
@@ -359,7 +381,7 @@ fn a_beat_cuts_again_when_the_fold_ignored_the_cut_of_the_win() {
 /// The move {0, 1, 2} -> {0, 1, 3} with node 1 as the leader of the new set
 /// while the repair probe owns slot 1: slot 1 holds a roll of the operator,
 /// which keeps the old set, and node 0 alone has a readable copy of it.
-/// Node 1 won without node 0, and its cut is at slot 2.
+/// Node 1 won without node 0.
 fn led_past_a_roll_that_the_probe_owns() -> (Vec<ColocatedNode>, ReplicaSet) {
     let mut nodes: Vec<ColocatedNode> = (0..5)
         .map(|id| ColocatedNode::new(&moving_storage(id), Limits::DEFAULT))
@@ -435,15 +457,6 @@ fn led_past_a_roll_that_the_probe_owns() -> (Vec<ColocatedNode>, ReplicaSet) {
     assert!(nodes[1].is_leader(), "nodes 2 and 3 elect node 1");
     assert_eq!(*nodes[1].acceptors(), cfg(&[0, 1, 3]));
     assert_eq!(nodes[1].blocked_repairs(), 1, "the probe owns slot 1");
-    let ignored = Roll {
-        next: SegmentId(1),
-        replicas: Some(set.clone()),
-    };
-    assert_eq!(
-        nodes[1].acceptor().records().get(&Slot(2)).map(|r| &r.1),
-        Some(&Command::Roll(ignored)),
-        "the win cuts from a tail that does not count the roll of slot 1"
-    );
     (nodes, set)
 }
 

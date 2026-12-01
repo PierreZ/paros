@@ -273,16 +273,14 @@ harder than moving the next segment. So the data stays, and the writers move.
   segment names its set in its boundary state (before any move, the set is
   `Config::segment_replicas`). A leader cuts when the machines that keep the tail
   segment, as it knows the log, are not the members of its configuration: at its win, after the
-  rounds of its recovery and before any new command, and at each beat while that is still so.
-  The beat is for the one case where the win knows less than the log: the repair probe (CTRL)
-  owns the slot of a `Roll` at the win. The fold can then ignore the `Roll` of the win, and the
-  beat cuts again. A second `Roll` is safe (R2: the fold ignores a `Roll` that does not name the
-  tail plus one; `OneEnd` of `specs/tla/segment-roll/` with any number of rolls). In that case the cut is not the
-  first new command of the round: the commands that the new round admitted between its win and
-  its second cut lie in a segment that the log gives to the old set, and only the new set voted
-  for them. The model has no faulty record, so it does not have this case. My reading: these
-  slots are as the slots in flight of M6 (the old set learns them as a learner). It is not
-  checked: **Open** below, to decide before M3.
+  rounds of its recovery, or at the first beat after that. The cut is the first new command of
+  the round, as in the model: until the tail that the leader knows is the segment of its set,
+  the leader admits no new command (`ColocatedNode::holds_for_cut`; a proposal answers
+  `ProposeResult::NotLeader` with the leader itself as the hint, so the caller tries again).
+  While the repair probe (CTRL) owns a slot, the leader can know less than the log: it does not
+  cut and it admits nothing, and it cuts at the first beat after the probe closed. The cost is
+  that a leader of such a deployment admits nothing while the probe owns a slot, with or
+  without a move. A later leader judges the tail again from its own recovery.
 - **M3. A new member joins at a held prefix.** A member of the new set takes its floor at a slot
   `t`, at most one past the `Roll`, as the trim-point jump does (`Message::TrimmedTo`). It joins
   only once a majority of one older set holds every slot below `t` (`F + 1` machines of a set of
@@ -348,7 +346,7 @@ members of the bootstrap configuration; `None` is the plain arm, where only a ca
 `ColocatedNode::roll` cuts the log and a reconfiguration cuts nothing). There, the leader of a
 round whose configuration has other members than the machines that keep the tail segment
 proposes the `Roll` of its set (M2 above). A reconfiguration that changes only the quorum
-system keeps the members, so it cuts nothing. A roll of the caller names no replicas there
+system keeps the members, so it cuts nothing. The leader admits no new command before its cut. A roll of the caller names no replicas there
 (`RollRefusal::NamesReplicas`) and keeps the set. Not built: M3 to M5 and M8. A new member of
 such a deployment still copies the log through the catch-up, as on every matchmaker
 deployment. In consensus-sim, the flavor `segment-move` walks it: the oracle `TAIL_KEPT` (once
@@ -357,12 +355,6 @@ of the configuration in force) with the mutant `NoCut`.
 
 **Open**, each decided before the code that needs it:
 
-- The second cut of a round (M2, "Built"). When the repair probe owns the slot of a `Roll` at
-  the win, a leader of a new set can admit commands below the cut that counts. No model has
-  this case. Two ways: a model of `segment-move/` with a faulty record and the second cut, which
-  checks that each such slot has `F + 1` holders before a join counts on them; or a leader of a
-  new set that admits no new command while the probe owns a slot. Decide it before the join of
-  M3 is built, since the join is the first rule that counts holders.
 - Pure voters (D2, #1271 (pure voters)). The new shape needs the acceptors of a set to hold its
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
   them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
