@@ -50,10 +50,6 @@ impl ColocatedNode {
         if ballot >= self.ballot {
             self.election_elapsed = 0;
         }
-        // The sender's quorum chose the slot at this ballot (decision 30: a
-        // pooled peer or a proxy commits only what its tally decided). Noted
-        // before the walk that `mark_chosen` drives, which routes.
-        self.note_choosing_ballot(slot, ballot);
         self.mark_chosen(slot, command, ballot);
         // `mark_chosen` closed the round open at the slot, if any
         // (`close_chosen_round`); below the floor, the compaction that
@@ -222,7 +218,6 @@ impl ColocatedNode {
             .replica
             .advance(&self.acceptor, &mut self.pending_writes);
         self.note_rolls();
-        self.route_to_segment_replicas();
         if let Some(up_to) = truncate_up_to {
             self.compact(up_to);
         }

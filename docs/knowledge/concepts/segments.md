@@ -55,9 +55,11 @@ sequenceDiagram
     Note over R2: start from the boundary state
 ```
 
-The `Roll` is an ordinary value of the log. A `Commit` of slot `t` goes to the replicas of the
-segment of `t`, and it leaves only once the leader knows that every slot below `t` is chosen
-(R4d), so its route is a fold of a chosen prefix.
+The `Roll` is an ordinary value of the log. In the model `specs/tla/segment-roll/`, a `Commit` of
+slot `t` goes to the replicas of the segment of `t`, and it leaves only once the leader knows
+that every slot below `t` is chosen (R4d), so its route is a fold of a chosen prefix. The code
+had this route and has it no more (D11 of §4.7): a replica of a segment gets each `Commit` as a
+learner.
 
 ## 5. Recovery flow
 
@@ -84,9 +86,10 @@ belief that it carries is the true segment.
 ## 7. Liveness
 
 A roll needs a leader and a Phase-2 quorum of the grid, like any write. A replica of `k + 1`
-needs the boundary state, from the chain or from a replica of `k`. A `Commit` waits for the
-chosen prefix below it, so one slot that is slow to be chosen holds back the `Commit`s above
-it; the replicas apply in slot order anyway.
+needs the boundary state, from the chain or from a replica of `k`. In the model
+`specs/tla/segment-roll/`, a `Commit` waits for the chosen prefix below it, so one slot that is
+slow to be chosen holds back the `Commit`s above it. The code has no such route, so it has no
+such wait; the replicas apply in slot order anyway.
 
 ## 8. Costs
 
@@ -123,10 +126,9 @@ compacts, takes no slot past the end and no trim point, and answers a read past 
 `LogRead::Sealed` (the end and the next segment), so the reader knows that its chain is stale and
 asks the next segment, as a Delos client that gets a "sealed" error refetches the chain
 ([Delos §3.2]). A fresh replica joins a later segment from the boundary state
-(`ReplicaNode::join_segment`). A leader routes the `Commit` of each slot that its fold applied to
-the replicas of the segment of that slot (`Audience::ReplicasOf`, R4d), with the set the journal
-state carries (`JournalState::replicas`), and the chain record holds the boundary state that a
-replica joins from (`Opening::boundary`).
+(`ReplicaNode::join_segment`). The journal state carries the replicas of the tail segment
+(`JournalState::replicas`), and the chain record holds the boundary state that a replica joins
+from (`Opening::boundary`).
 
 Divergences from the sources (each a departure of §4.7.4, with its check):
 
