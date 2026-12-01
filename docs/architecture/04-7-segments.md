@@ -347,7 +347,7 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
     deletes the reports at `Held` and `report` refuses a held segment). My reading of the
     order of work: that change comes with the first code that changes a set (`SetReplicas`,
     step 5d), since before it the version of every segment is 0. The fault rule above is still
-    a reading, not decided. 
+    a reading, not decided.
   - **Open**: `ReplicaFeedback` (§4.8) carries no fact of a segment or of `Held`, so the
     controller cannot see a sealed segment that lost a copy.
   - **Removed** (D11, 2026-11-30): the heal of a sealed segment. Its `Decree` at the
