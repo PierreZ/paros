@@ -45,7 +45,7 @@ names the segment after the tail; any other `Roll` changes nothing. Paxos choose
 each slot, so every node ends a segment at the same slot. A roll needs matchmakers: a deployment
 without them refuses it. A change of the acceptors is a new ballot, and it cuts no segment,
 with one exception. A deployment can name the machines that keep its first segment. Then a
-segment is the range of slots that one set of machines wrote: the leader of a new set of machines
+segment is the range of slots that one set of machines keeps: the leader of a new set of machines
 proposes the `Roll` itself when it wins, before any new command, and the `Roll` names its members.
 A leader that could not read the whole log at its win can cut a second time later.
 

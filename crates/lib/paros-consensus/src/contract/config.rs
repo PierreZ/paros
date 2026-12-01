@@ -83,7 +83,7 @@ pub struct Config {
     /// ([`crate::journal::JournalState::replicas`]). **`None` is the plain
     /// arm**: only a call of [`crate::ColocatedNode::roll`] cuts the log.
     /// With `Some`, a segment is the range of slots that one set of machines
-    /// wrote: the leader of a round whose configuration has other members
+    /// keeps (the slots in flight at a move are an open point of §4.7.5): the leader of a round whose configuration has other members
     /// than the machines that keep the tail segment cuts the log and names
     /// its members (the cut of a move, M2). So it names the members of the
     /// bootstrap configuration; with another set, the first leader cuts at
@@ -313,6 +313,10 @@ impl Config {
     /// leaves its pool, labels that do not match the membership, or a
     /// bootstrap configuration that its quorum system does not admit.
     pub fn assert_valid(&self) {
+        assert!(
+            self.segment_replicas.is_none() || self.has_matchmakers(),
+            "Config::segment_replicas names a set on a deployment with no matchmakers: segments exist only with matchmakers"
+        );
         assert!(
             !self.peers.is_empty(),
             "Config::peers is empty: the bootstrap membership names at least one acceptor (Config::with_peers)"

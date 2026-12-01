@@ -446,3 +446,45 @@ fn led_past_a_roll_that_the_probe_owns() -> (Vec<ColocatedNode>, ReplicaSet) {
     );
     (nodes, set)
 }
+
+/// A move to a set of one machine: the leader's own vote chooses the cut
+/// inside the proposal, and the walk folds it at once.
+#[test]
+fn a_cut_that_one_vote_chooses_is_folded_at_once() {
+    let mut nodes: Vec<ColocatedNode> = (0..5)
+        .map(|id| ColocatedNode::new(&moving_storage(id), Limits::DEFAULT))
+        .collect();
+    let mut mms = registries(1);
+    elect_first(&mut nodes, &mut mms, |_, _| true);
+    nodes[0].tick();
+    let q = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, q);
+    let asked = nodes[0].reconfigure(&cfg(&[0]));
+    assert!(matches!(asked, ReconfigureResult::Started(_)), "{asked:?}");
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let q = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, q);
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].tail_segment(), SegmentId(1));
+    assert_eq!(
+        nodes[0].replica.journal().replicas,
+        Some(ReplicaSet::new([NodeId(0)])),
+        "the fold names the set of one machine for the tail"
+    );
+    assert!(open_rolls(&nodes[0]).is_empty(), "the cut is not open");
+    nodes[0].tick();
+    assert!(open_rolls(&nodes[0]).is_empty(), "a beat cuts nothing more");
+}
+
+#[test]
+#[should_panic(
+    expected = "Config::segment_replicas names a set on a deployment with no matchmakers"
+)]
+fn a_first_set_with_no_matchmakers_is_refused_at_boot() {
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.segment_replicas = Some(ReplicaSet::new((0..3).map(NodeId)));
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}

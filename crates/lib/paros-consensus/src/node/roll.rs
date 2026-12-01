@@ -30,8 +30,9 @@
 //! ignore that cut, and the cut of a later beat lies above the commands
 //! that the round admitted in between. A reconfiguration
 //! is a round change, so the leader of the round that a reconfiguration
-//! opened is the one that cuts; a leader of the old set never proposes that
-//! `Roll` (`roll_old` of `specs/tla/segment-move/` is the control). A caller
+//! opened is the one that cuts. No `Roll` of the move by a leader of an older
+//! round is chosen (`roll_old` of `specs/tla/segment-move/` is the
+//! control): a quorum of its set promised the round of the move. A caller
 //! names no replicas there ([`RollRefusal::NamesReplicas`]).
 
 use std::collections::BTreeMap;
@@ -212,9 +213,10 @@ impl ColocatedNode {
     /// has other members than the machines that keep the tail segment,
     /// propose the `Roll` that opens the next segment for its members. A
     /// no-op on a node that is not the leader, on a leadership that a higher
-    /// ballot passed, on a deployment with no matchmakers (D5), and on one
-    /// that names no machines for its first segment (the plain arm: only a
-    /// call of [`ColocatedNode::roll`] cuts there).
+    /// ballot passed, and on a deployment that names no machines for its
+    /// first segment (the plain arm: only a call of [`ColocatedNode::roll`]
+    /// cuts there; a deployment that names them has matchmakers,
+    /// [`crate::contract::Config::assert_valid`]).
     ///
     /// The tail is the one this node knows ([`ColocatedNode::known_tail`]),
     /// so a `Roll` of the move that is chosen, open or still in the recovery
@@ -224,7 +226,6 @@ impl ColocatedNode {
     pub(super) fn cut_for_new_set(&mut self) {
         if self.role != NodeRole::Leader
             || self.ballot < self.acceptor.promised()
-            || !self.config.has_matchmakers()
             || self.config.segment_replicas.is_none()
         {
             return;
@@ -239,6 +240,7 @@ impl ColocatedNode {
         probe!(reachable, "move: the leader of a new set cuts the log");
         let next = tail.successor();
         let set = ReplicaSet::new(members.iter().copied());
+        let frontier = self.proposer.next_slot();
         let result = self.open_proposal(
             None,
             Delegation::Auto,
@@ -247,20 +249,12 @@ impl ColocatedNode {
                 replicas: Some(set),
             }),
         );
-        let ProposeResult::Accepted(slot) = result else {
-            panic!("a leader that no ballot passed admits its cut");
-        };
-        // The known tail reads the slots at or above the fold: a cut below
-        // it would be proposed again at each beat.
+        // The cut is ordered after every `Roll` that the known tail read:
+        // those are chosen slots, open rounds and recovered values, all
+        // below the allocator frontier.
         assert!(
-            slot >= self.replica.folded(),
-            "the cut takes a slot that the fold has not passed"
-        );
-        assert!(
-            self.proposer.rounds().get(&slot).is_none_or(
-                |round| matches!(round.command(), Command::Roll(roll) if roll.next == next)
-            ),
-            "the round of the cut, while it is open, holds the cut"
+            result == ProposeResult::Accepted(frontier),
+            "a leader that no ballot passed admits its cut at the allocator frontier"
         );
         let (tail, keepers) = self.known_tail();
         assert!(
