@@ -984,11 +984,7 @@ impl Replica {
     /// that rose ahead of the fold: a trim-point jump adopts the peer's base
     /// at its floor while the decided `Truncate` that let the peer's floor
     /// rise sits in a slot above it this fold has not reached yet (or a
-    /// reboot's refold stopped at a hole below that slot). Serving such a
-    /// read used to panic looking for the record in the positions index;
-    /// red→green: main-hunt seed 2382785388621081873 (a node jumped to trim
-    /// point 5 with base `first_seq` 0, `next_seq` 1, missed the truncation
-    /// at slot 19, and a quorum read from 0 confirmed at its fold head).
+    /// reboot's refold stopped at a hole below that slot).
     ///
     /// # Panics
     ///

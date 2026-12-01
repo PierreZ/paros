@@ -85,7 +85,11 @@ learners reaches every replica, and with pure voters that `Commit` goes away. No
 replicas of segments that join from the chain. The acceptors may compact past the `Roll` of a segment before its
 replicas hold it: the compaction of a `Truncate` waits for no replica. A replica of that segment
 that lags below the `Roll` then gets only trim points of a later segment and refuses each one.
-The trimmed stop and the pull from a peer answered that case, and both are removed (D11). **Open**: a slot past the end that a replica learned before its seal (above a
+The trimmed stop and the pull from a peer answered that case, and both are removed (D11).
+**Open** (the decision on the replica tier, §4.7.5, "Pure voters"): that replica never seals,
+and no walk of consensus-sim has replicas of a segment now (the flavor `segment-replicas` went
+with the trimmed stop), so the seal at the `Roll`, the "sealed" answer and `join_segment` have
+their unit tests and the model `specs/tla/compartments/` only. **Open**: a slot past the end that a replica learned before its seal (above a
 hole below the `Roll`) stays in its durable store; the seal drops it from memory and the boot
 skips it, and no `WriteOp` deletes a record above the floor.
 
