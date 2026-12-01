@@ -228,11 +228,11 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Phase-1 bypass of Matchmaker MultiPaxos (§3.6), with GC, the handoff and two bypasses in a row | not built (#579 (zero-stall reconfiguration) is at the tag) | `zero-stall/` | #1018 (zero-stall model, more rules), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
+| The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` | not built (step 3 of `docs/archive/journal-design-a/prompt.md`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core: `Held` at `F + 1` replicas and the floor at the end of a held segment (R7, departure 2), the floor on a decided `Hold` and the one answer to a retry below it (D9), the jump of a laggard below that floor, a reconfiguration onto empty stores after the acceptors dropped a segment | not built (step 6 of `docs/archive/journal-design-a/prompt.md`: `collector.rs`, `acceptor/retention.rs`, the beat) | `held-floor/`, `held-floor-pass/`, `held-floor-hold/`, `held-floor-retry/`, `held-floor-released/` and `held-floor-trimmed/` (a lagging replica of a released segment, `HeldTrim.tla`), which extend `truncation/`; `peer-pull/` (the liveness of the pull of a lagging replica from a peer of its segment); `held-reseat/` (the held tally across a change of the replica set); `held-floor-reconfig/`, which extends `truncation-reconfig/` | step 6 of the segments in the core, the model |
 | Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | not built (the rework of segments, 2026-11-30) | `segment-move/` | the model; the code and the removal of the copy (`Hold`, the held tally, `SetReplicas`, the heals) come after it |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
@@ -2099,7 +2099,7 @@ each of them:
   its own time, so the floors of the nodes differ for some time. A compaction can also stop
   below the target, since `ColocatedNode::compact(up_to)` clamps the floor to the driver's
   `up_to` (lowered to a floor that keeps every record a retry above it reads,
-  `Replica::compaction_floor`; this model has no retry). An acceptor holds no vote and no learned value below its floor.
+  `Replica::compaction_floor`; `truncation-retries/` checks it, this folder has no retry). An acceptor holds no vote and no learned value below its floor.
 - **The floor guard in Phase 1** (`PrepareOutcome::BelowFloor`, `node/acceptor.rs`). A campaign
   asks from its first unchosen slot. An acceptor whose floor is above that slot does not promise
   and does not move its promise, because its promise could not report the slots that it
@@ -2154,9 +2154,7 @@ each of them:
 | `Retry` | `"jump"`: a refused candidate asks again from its new first unchosen slot. `"none"`: a control, it never asks again. |
 | `Restarts` | How many restarts can happen in the run. |
 | `Faults`, `RotNodes` | How many faulty entries a boot can find in the run, and on which nodes. |
-| `Rolls` | The `Roll` values of segments: control values that weigh nothing. `{}` in every check of this folder; `held-floor/` gives them a meaning. |
-| `HoldCmds` | The `Hold` values of segments (D9 of §4.7): control values that weigh nothing. `{}` in every check of this folder; `held-floor/` gives them a meaning. |
-| `Retries` | The retries of a write in the log: values that take no position. `{}` in every check of this folder; `held-floor/` gives them a meaning. |
+| `Retries` | The retries of a write in the log: values that take no position. `{}` in every check of this folder; `truncation-retries/` gives them a meaning. |
 | `Learners` | The nodes that catch up and jump. |
 | `C3`, `R2` | A second reconfiguration: ballots from `R2` up use `C3`, whose new members start empty too. `R2 = NB + 1`: no second reconfiguration. |
 
@@ -2297,8 +2295,8 @@ memory.
 Not in the model: a reconfiguration onto empty stores with a floor from `TrimmedTo` (step 2 of
 #1216 was only to be done if the faulty entries were cheap; they are not, as `ctrl` is a long
 check, so it moves to #1218 (truncation model, part 3)), a retained retry that holds the floor down
-(`compaction_target` walks down to the record that a retry above `first_seq` read; the model has
-no retry of a write), a scrub racing a boot (`Rot` is the damage that the scrub missed), a
+(`compaction_target` walks down to the record that a retry above `first_seq` read;
+`truncation-retries/` has it), a scrub racing a boot (`Rot` is the damage that the scrub missed), a
 faulty entry at a slot that a node learned with no vote (in the code a learned slot always has
 its record), wipes (`multi-paxos/` checks the identity rule), and grids.
 
@@ -2346,7 +2344,6 @@ is no faulty entry and no restart.
 | `Cover` | `"chosen"`: a member counts toward the fence when it holds each slot up to `F` (it learned the slot, or the slot is below its floor). `"joined"`: a control, a new member counts too, with floor 0 and no record. |
 | `Learners` | The nodes that catch up and jump. |
 | `C3`, `R2` | A second reconfiguration: ballots from `R2` up use `C3`, whose new members start empty too. `R2 = NB + 1`: no second reconfiguration. |
-| `Rolls` | The `Roll` values of segments: control values that weigh nothing. `{}` in every check of this folder; `held-floor-reconfig/` gives them a meaning. |
 
 The invariants are `Agreement`, `LearnedChosen`, `NoFillChosen` and `FloorChosen` of
 `truncation/`, and:
@@ -2430,6 +2427,41 @@ The answer to #1218: with the rule of the code, `Recoverable` holds over the Pha
 up to `F`: it learned it (and so holds a record, `mark_chosen`) or jumped above it with
 `TrimmedTo` (and so refuses a campaign from below its floor). Each Phase-1 quorum of `C2` meets
 that Phase-2 quorum. No decision is refuted.
+
+### `truncation-retries/`: the retries of a write across a compaction
+
+`TruncationRetries.tla` extends `Truncation.tla` (a link). A retry of a write is a value of the
+log (`Retries`, `RetryOf` names the write that each one retries). The fold judges it against the
+record of the write (`JournalState::apply`): a duplicate reads that record. A node folds again
+every slot at or above its floor after a boot or a trim-point jump. So a floor must be
+**closed**: each retry at or above it that folds as a duplicate reads a write at or above it
+(`Closed`, the invariant `RetryKept`). A floor that is not closed makes one node judge the retry
+`Refused` where the others judged it `Duplicate`.
+
+Two rules keep each floor closed, each with its control:
+
+- **A compaction lands on a closed floor** (`CompactsKept`, `CompactTo = "kept"`). The driver's
+  `up_to` may stop a compaction below its target, and `Replica::compaction_floor` lowers the
+  floor to the record that each retry above it reads (the fixed point of `kept_from`).
+- **A jump lands on a floor that an acceptor held** (`FloorsHeld`, `JumpTo = "past"`). A
+  `TrimmedTo` carries the floor of the peer (`serve_catchup`), never a point below it.
+
+The script of the checks (`CompactPlan`): `c1`, `c2`, a retry, then a `Truncate`, with one
+leader and an acceptor that votes for nothing.
+
+| Check | Runs | Result |
+|---|---|---|
+| `compact_kept` | ci | pass: a retry of `c2` and a `Truncate` up to 2; the target is slot 4 and floor 2 is not closed (5,276 states) |
+| `compact_target` | ci | pass: a retry of `c1` and a `Truncate` up to 1; the target, slot 1, is not closed itself (4,670 states) |
+| `compact_any` | ci | violation of `RetryKept`: `compact_kept` with `CompactTo = "any"`, a compaction stops at any point up to its target |
+| `jump_any` | ci | violation of `RetryKept`: `compact_kept` with `JumpTo = "any"`, a jump lands below the floor of the peer |
+| `reach_compact_kept` | ci | violation of `NoCompactKept`: a floor stands on a fixed point below a point that is not closed |
+| `reach_jump` | ci | violation of `NoFloorJump`: an acceptor reached a floor above 0 with a jump |
+
+The model came from `held-floor/`, which had these checks beside the floor at a held segment
+and was removed with it (D11 of `docs/architecture/04-7-segments.md`). What is not in the
+model: a restart (the checks have `Restarts = 0`), two leaders, and two retries of one write.
+
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263
 
@@ -2713,8 +2745,7 @@ long passes: `ReplicaForward` (a replica keeps its start and never goes back) an
 | `window_off_alpha2` | long | violation of `NoStray`: with `Alpha = 2` and no window, the stray of three ballots comes back |
 
 What is not in the model: a change of the acceptors (a grid change is a round change and cuts no
-segment, R9), a restart or a lost disk, the chain at a matchmaker quorum (step 4), `Held`, the
-floor and the heal of a segment (steps 6 and 7), and the replicas that a `Roll` names (the sets are
+segment, R9), a restart or a lost disk, the chain at a matchmaker quorum (step 4), and the replicas that a `Roll` names (the sets are
 fixed).
 
 ### `multi-paxos-roll/`: the `Roll` on the Multi-Paxos model, for step 3 of the segments in the core
@@ -2756,248 +2787,6 @@ learned the same value at each slot of it, so they fold the same segments.
 
 What is not in this model: the replicas of a segment and the route of a `Commit` (they are in
 `segment-roll/`), the chain, and a grid.
-
-### `held-floor/`: `Held` and the floor of a held segment, for step 6 of the segments in the core
-
-R7 of `docs/architecture/04-7-segments.md`: a segment is `Held` when `F + 1` of its replicas
-hold every slot of it and its end is in the chain. The compaction floor of an acceptor may then
-rise to the end of that segment: to an acceptor, a held segment is a `Truncate` whose records are
-kept elsewhere. This is departure 2 of §4.7.4 (Scenario 3 of Matchmaker Paxos §3.5 and §4.5, the
-chosen prefix on `f + 1` replicas, used for the compaction floor), and this folder is its check.
-
-`HeldFloor.tla` extends `Truncation.tla` (a link to `truncation/`) and changes none of its
-steps: the floor guard of Phase 1, the `Accept` below the floor, the catch-up, the trim-point jump
-(`TrimTo`) and the retry of a refused candidate are the ones of `truncation/`. They read the floor
-and not its reason, so the jump of a laggard below a held floor is the jump below a truncation.
-`truncation/` has one new constant, `Rolls`: control values that weigh nothing, `{}` in every
-check of that folder. The module adds:
-
-- **The segments of the chosen log.** A `Roll` to `k + 1` at slot `s` ends segment `k` at
-  `s + 1` when `k` is the tail (R2). The segment of a slot is a fold of the chosen prefix (R3).
-- **The replicas.** Each segment has its replicas (`RepOf`), nodes that are not acceptors. A
-  replica copies the chosen slots of its segments from a node that learned them or from a peer
-  replica, all that it can in one step. Up to `F` replicas lose their disk.
-- **The chain.** A node that applied the `Roll` publishes the end (R5). Every writer writes the
-  same value, so the model writes the end of the chosen log; `segment-roll/` checks that a node
-  publishes only an end that it applied.
-- **`Held`** (the tally of `collector.rs`): the leader marks segment `k` when `F + 1` of its
-  replicas hold every slot of it below its end, and the end is in the chain. The model reads
-  what the replicas hold now; the code counts their reports, which can be late. A late report
-  says less than the replica holds, and a replica loses its slots only by a lost disk, at most
-  `F` in the run, so the count of `F + 1` holds for the reports too (an argument, not a check).
-- **The held floor** (`acceptor/retention.rs`): an acceptor raises its floor to the end of
-  segment `k` when every segment up to `k` is held, and drops the records below it in one write.
-  It needs to have learned nothing. Only the acceptors of `HeldFloorNodes` do it; in the checks
-  that must see a jump, the others reach the floor only with `TrimTo`.
-- **The decided `Hold`** (D9 of §4.7, `HoldBy = "decided"`): the leader proposes `Hold(k)` only
-  for a segment that its tally marked held (`HoldWhen`), and an acceptor raises its floor to the
-  end of `k` only once it learned the `Hold` and every slot below it. The tally floor of the
-  bullet above is `HoldBy = "tally"`, which `held-floor-reconfig/` keeps.
-- **The judge of a retry** (`Judges`): a node whose fold reached slot `t`, with slot `t + 1` not
-  chosen yet, judges a retry of the write at a position `p`: "truncated" below `first_seq`,
-  "held" below the end of a segment whose `Hold` the fold applied, and else "dup", which needs
-  the record of the write. With `HoldBy = "decided"` the answer is a function of the chosen
-  log, so `OneAnswer` holds by the fold: its content is the control `hold_tally`, and the
-  content of the pass is `DupHasRecord`.
-- **The retries in the log** (`Retries`, `RetryOf`): a retry is a value of a slot that takes no
-  position. Its fold (`RetryAnswer`) is "refused" with no write to retry, "truncated", "held"
-  after a `Hold` of the segment of its write, and else "dup", which reads the record of the
-  write. A node folds again every slot at or above its floor (after a jump or a boot), so the
-  drop at a `Hold` keeps every record that a duplicate above the new floor reads
-  (`HoldDrop = "keep"`, the fixed point of `Replica::compaction_target`, without the retries that
-  fold "held"). A retry chosen between the end of a held segment and its `Hold` holds the floor
-  below the end; only a later drop whose fixed point lies above the retry lifts it, and no check
-  has such a drop. `RetryKept` checks that every floor is closed: each duplicate at or above it
-  reads a write at or above it. A jump of `Truncation.tla` lands on a floor that an acceptor held
-  (`JumpTo = "past"`, with the history `past`), since a `TrimmedTo` carries the floor of the
-  peer (`serve_catchup`); `TrimPoints` also takes points below that floor, which no node held.
-  The model's `Compact` ignores the retries, and no check of this folder has a `Truncate`.
-  Every retry check has one ballot (`NB = 1`), no restart and one `Hold` at its last slot: no recovery runs over a kept floor, no retry is chosen above a floor, and no jump carries an older floor above 0.
-
-| Constant | Values (first: the rule) |
-|---|---|
-| `HeldAt` | `"f_plus_one"`: `Held` needs `F + 1` replicas. `"f"`: a control, `F` replicas. |
-| `HeldEnd` | `"chain"`: `Held` and the floor follow the end that the chain publishes. `"log"`: a control, the end of the chosen log, so a floor can pass an end that is not published. |
-| `FloorTo` | `"prefix"`: the floor rises to the end of segment `k` only when every segment up to `k` is held. `"any"`: a control, to the end of any held segment, over a segment before it that is not held. |
-| `F` | The replicas that may lose their disk. |
-| `HeldFloorNodes` | The acceptors that raise their floor at `Held`. |
-| `HoldBy` | `"decided"`: the floor moves on a decided `Hold`. `"tally"`: the floor moves on the tally of the node, a control for the judge (`hold_tally`), and the rule of the other checks of this folder, which have no judge. |
-| `Skip` | `"none"`: only the replicas of a segment make it `Held` (every check but those of `held-floor-released/`). `"released"`: a segment whose writes all lie below `first_seq` is marked `Held` too, with no replica, so a segment that no replica keeps does not stop the held prefix. `"norep"`: a control, a segment with no replicas is marked `Held` at once (`norep`). |
-| `HoldWhen` | `"held"`: a leader proposes a `Hold` only for a segment that its tally marked held. `"any"`: a control, for any segment. |
-| `HoldOf` | The segment that each `Hold` value names. |
-| `Judges` | The nodes that judge retries. `{}` in the checks that have no judge. |
-| `HoldDrop` | `"keep"`: the drop at a decided `Hold` keeps every record that a duplicate above the new floor reads. `"end"`: a control, the drop goes to the end of the segment (`hold_end`). |
-| `Retries`, `RetryOf` | The retries in the log and the write that each one retries. `{}` in the checks that look at no retry. |
-| `JumpTo` | `"past"`: a jump of `Truncation.tla` lands a floor on a floor that an acceptor held (`FloorsHeld`, with the history `past`), since a `TrimmedTo` carries the floor of the peer. `"any"`: a control, a jump lands on any point up to the floor of the peer, a point that no node held (`hold_jump`). Only the checks with retries keep the history. |
-
-The checks have one command `c1` and one `Roll` to segment 2, three acceptors and two slots, and a
-state constraint (`RollPlan`) makes a leader allocate `c1` at slot 0 and the `Roll` at slot 1; the
-gap fill still writes a `Noop` at a hole. The last segment has no replica, so it is never held.
-`floor_prefix` and `floor_any` have three slots and two `Roll`s (`RollPlan3`): `c1`, `roll2`,
-then `roll3`, so segment 2 is the slot of `roll3`, and it keeps the replica of segment 1 (D4).
-
-`FoldedHeld` (each `Hold` that a node folded names a held segment, and every segment before it
-is held) says that each drop of the decided floor is a drop that the tally floor may also take.
-The `Hold` takes a slot of its own, so the tally checks do not explore the decided runs: the
-`hold_*` passes do, with `FoldedHeld`.
-
-The invariants are those of `truncation/`, with two that know the held segments:
-`FloorTruncatedOrHeld` (each slot below a floor is at or below a chosen truncation, or in a held
-segment whose end the chain publishes, and in that segment by the fold of the chosen log) and
-`FloorReleasedOrHeld` (`FloorReleased` with the held segments). The chain is how a reader finds
-the replicas of a slot that the acceptors dropped, so `FloorTruncatedOrHeld` is the rule "the
-floor follows the chain" written as a state: `held_log` breaks it by its definition, and
-`floor_any` at a slot of a segment that is not held. New: `RecordKept` (each chosen command whose
-record no truncation released is readable at an acceptor or held by a replica, after up to `F`
-lost disks), `ChainTrue` (a published end is the end of the chosen log) and `ReplicaTrue` (a
-replica holds only chosen slots of its own segments).
-
-| Check | CI | Result |
-|---|---|---|
-| `reach_held`, `reach_held_drop`, `reach_held_win`, `reach_held_loss` | ci | violation: a segment is held; every acceptor dropped it; a leader wins Phase 1 from at or above the held floor; a replica loses its disk after a segment is held |
-| `reach_held_jump` | ci | violation of `NoHeldJump`: `a2`, which does not raise its floor at `Held`, jumps with `TrimTo` over a held slot that it never voted |
-| `reach_laggard_win` | ci | violation of `NoLaggardWin`: `a1` leads ballot 1 and `a3` ballot 2; `a3` does not raise its floor at `Held`; its campaign asks from below the held floor, it jumps with `TrimTo`, and it wins Phase 1 from at or above the floor (1.6 million states) |
-| `held_f` | ci | violation of `RecordKept`: `Held` at `F = 1` replica; the acceptors drop slot 0, and the one replica that holds it loses its disk (0.40 million states) |
-| `held_log` | ci | violation of `FloorTruncatedOrHeld`: the floor rises to an end that the chain does not publish |
-| `floor_any` | ci | violation of `FloorTruncatedOrHeld`: segment 2 is held and segment 1 is not; the floor rises to the end of segment 2 over slot 0 |
-| `held` (in `held-floor-pass/`) | ci | pass: every invariant, two ballots of one leader, `a2` catches up and jumps, `F = 0` and one replica (2.4 million states, 10 minutes with 4 workers) |
-| `held_loss` (in `held-floor-pass/`) | ci | pass: every invariant, `F = 1` with two replicas and one lost disk, one ballot (14 thousand) |
-| `held_ever` (in `held-floor-retry/`) | ci | pass: every invariant, with the tally of the code: a replica counts once it held the whole segment, before or after the publish, and is never forgotten (`Count = "ever"`); three replicas, `F = 1`, and at most `F` replicas down at one time (`Losses = "at_once"`: a replica is down from the loss of a segment it held until it holds it again) (22 thousand distinct states) |
-| `held_ever_down` (in `held-floor-retry/`) | ci | violation of `RecordKept`: `held_ever` with `F + 1` replicas down at one time (`Losses = "at_once_f1"`) |
-| `reach_held_stale` (in `held-floor-retry/`) | ci | violation of the action property `NoStaleMark`: the constants of `held_ever`; the leader marks the segment `Held` on the report of a replica that lost its disk since, while fewer than `F + 1` replicas hold it |
-| `floor_prefix` | ci | pass: every invariant, two `Roll`s, one ballot (0.21 million) |
-| `hold_decided` (in `held-floor-hold/`) | ci | pass: every invariant, with `OneAnswer` (every node gives one answer to a retry at one slot) and `DupHasRecord` (a "dup" answer has the record of the write); the decided `Hold` at slot 2, `a1` and `a2` judge (`HoldPlan`; 0.30 million states, 8 minutes with 4 workers) |
-| `hold_retry` (in `held-floor-retry/`) | ci | pass: `hold_decided` with four slots and a retry of `c1` at slot 2, between the end of segment 1 and the `Hold` at slot 3 (`RetryPlan`), and `RetryKept` (the floor of each acceptor is closed); no judge. The retry reads slot 0, so the drop keeps every slot and the floor stays at 0 (88 thousand states) |
-| `hold_keep` (in `held-floor-retry/`) | ci | pass: `c1`, `c2`, `roll2`, a retry of `c2`, `hold1` (`KeepPlan`, five slots): the drop keeps slot 1 and drops slot 0, and a laggard can jump to the kept floor. Only `a1` drops, and `a3` votes for no slot (`QuietA3`, a scenario constraint), so the check stays small (11 thousand states) |
-| `hold_inner` (in `held-floor-retry/`) | ci | pass: `c1`, a retry of `c1`, `roll2`, `hold1` (`InnerPlan`): the retry is inside segment 1, the drop goes to the end, and a jump lands on a floor that an acceptor held |
-| `hold_loss` (in `held-floor-hold/`) | ci | pass: `held_loss` with the decided `Hold`: `F = 1` (D8) with two replicas and one lost disk (24 thousand) |
-| `hold_held` (in `held-floor-hold/`) | long | pass: `held` with the decided `Hold`: two ballots of one leader (more than 1.3 million states in 30 minutes; not run to the end) |
-| `hold_jump` (in `held-floor-retry/`) | ci | violation of `RetryKept`: `hold_inner` with `JumpTo = "any"`; `a1` drops to the end, `a2` jumps to slot 1, below the write that the retry at slot 1 reads |
-| `reach_keep_mid` (in `held-floor-retry/`) | ci | violation of `NoKeepMid`: the constants of `hold_keep`; a floor stands strictly between 0 and the end |
-| `reach_keep_jump` (in `held-floor-retry/`) | ci | violation of `NoKeepJump`: the constants of `hold_keep`; `a2`, which does not drop, jumps to the kept floor |
-| `hold_end` (in `held-floor-retry/`) | ci | violation of `RetryKept`: the drop at the `Hold` goes to the end of segment 1, over the retry at slot 2, which reads the record of slot 0 |
-| `reach_retry_keep` (in `held-floor-retry/`) | ci | violation of `NoRetryKeep`: a node folded the `Hold` with a retry in the window, and its floor stays below the end |
-| `reach_hold_laggard` | long | violation of `NoLaggardWin`: `reach_laggard_win` with the decided `Hold` (5.9 million states, 14 minutes with 4 workers) |
-| `compact_kept` (in `held-floor-hold/`) | ci | pass: `c1`, `c2`, a retry of `c2`, then a `Truncate` that releases both (`CompactPlan`, `Cut2`, no `Roll`); the target is slot 4, floor 2 would cut the retry from its record, and every `Compact` lands on a closed floor, slot 1 or 3 (`CompactTo = "kept"`, `Replica::compaction_floor`), so `RetryKept` holds (5,276 distinct states) |
-| `compact_target` (in `held-floor-hold/`) | ci | pass: `compact_kept` with a retry of `c1` and a `Truncate` that releases `c1` (`Cut1`): the target, slot 1, is not closed, so no `Compact` moves a floor (4,670 distinct states) |
-| `compact_any` (in `held-floor-hold/`) | ci | violation of `RetryKept`: `compact_kept` with the `Compact` of `truncation/`, which lands at any point up to its target (`CompactTo = "any"`) |
-| `reach_compact_kept` (in `held-floor-hold/`) | ci | violation of `NoCompactKept`: the constants of `compact_kept`; a `Compact` stopped below its target lands on slot 1, a fixed point under slot 2, which is not closed |
-| `hold_tally` (in `held-floor-hold/`) | ci | violation of `OneAnswer`: the floor from the tally of each node; `a1` answers "held" where `a2` answers "dup" |
-| `hold_any` (in `held-floor-hold/`) | ci | violation of `RecordKept`: a `Hold` of a segment that is not held drops a record that no replica holds |
-| `reach_hold_judge`, `reach_hold_drop` (in `held-floor-hold/`) | ci | violation: a node answers "held"; a node folds a `Hold` and drops the held segment |
-| `held_laggard` | long | `Ends` (`HeldLiveSpec`) with the constants of `reach_laggard_win`: the laggard is refused by the held floor, jumps and wins |
-| `two_leaders` | long | pass: `held` with the owners `a1`, `a2` and `a3`, and `a1` and `a2` catch up |
-| `one_leader_f1` | long | pass: `held` with `F = 1`, two replicas and a lost disk |
-| `full` | long | pass: three owners, `F = 1`, two replicas and a lost disk |
-| `three_slots` | long | pass: a command in segment 2 (`CmdPlan3`), so slot 2 is above the held floor while it rises |
-| `released` (in `held-floor-released/`) | ci | pass: every invariant, `Skip = "released"`, no segment has replicas; `c1`, a `Truncate` of it, then `roll2` (`CutPlan`, `Cut1`): segment 1 is marked `Held` once it ends with every write released, and the floor rises to its end (0.17 million distinct states) |
-| `released_uncut` (in `held-floor-released/`) | ci | pass: `released` with no `Truncate` (`RollPlan`): segment 1 is never released, so it is never marked `Held` and no floor drops `c1` |
-| `norep` (in `held-floor-released/`) | ci | violation of `RecordKept`: `released_uncut` with `Skip = "norep"`; segment 1 has no replicas and is marked `Held`, and the floor drops `c1`, which nothing keeps |
-| `reach_released` (in `held-floor-released/`) | ci | violation of `NoHeldDrop`: the constants of `released`; every acceptor drops segment 1, which no replica holds |
-| `released_part` (in `held-floor-released/`) | ci | pass: `c1`, `c2`, a `Truncate` of the first, then `roll2` (`CutPartPlan`): `c2` stays above `first_seq`, so segment 1 is not released and no floor drops `c2` (a rule that asks for one released write, not every one, loses `c2`) |
-| `released_prefix` (in `held-floor-released/`) | ci | pass: two `Roll`s, segment 1 with no replicas and released, segment 2 with one replica (`Reps2`, `F = 0`), and `c2` in segment 2 (`CutPrefixPlan`); only `a1` drops and learns, and `a3` votes for no slot |
-| `reach_skip` (in `held-floor-released/`) | ci | violation of `NoSkipDrop`: the constants of `released_prefix`; a floor passes the end of the held segment 2, over the released segment 1, which has no replicas |
-| `skip_none` (in `held-floor-released/`) | ci | pass of `NoSkipDrop`: `reach_skip` with `Skip = "none"`; segment 1 is never held, so no floor passes segment 2: without the rule, the segment with no replicas stops the held prefix |
-| `released_hold` (in `held-floor-released/`) | ci | pass: the decided `Hold` (`HoldBy = "decided"`) of the released segment 1 with no replicas, and `a1` judges (`CutHoldPlan`), with `OneAnswer`, `DupHasRecord` and `FoldedHeld` |
-| `reach_released_hold` (in `held-floor-released/`) | ci | violation of `NoHoldDrop`: the constants of `released_hold`; `a1` folds the `Hold` and drops the released segment |
-| `trimmed` (in `held-floor-trimmed/`) | ci | pass: `released_hold` with the replicas `r1` and `r2` of segment 1 (`Reps12`) and `TrimBy = "released"`; a replica that did not copy segment 1 reads the state at the floor of an acceptor and its head `first_seq` (`TrimProof`), marks the segment `Trimmed` and drops what it holds of it, and `TrimmedReleased` holds with every invariant of `released_hold` (0.16 million distinct states) |
-| `reach_trimmed` (in `held-floor-trimmed/`) | ci | violation of `NoTrimmed`: the constants of `trimmed`; a replica marks segment 1 `Trimmed` |
-| `trimmed_late` (in `held-floor-trimmed/`) | ci | pass: `c1`, `roll2`, `c2`, then a `Truncate` of `c1` (`LatePlan`): the floor is the slot of `c2`, and the state sealed there predates the `Truncate`, so only the head `first_seq` proves segment 1 released |
-| `reach_trimmed_late` (in `held-floor-trimmed/`) | ci | violation of `NoTrimmed`: the constants of `trimmed_late`; the head `first_seq` proves the release |
-| `trim_held` (in `held-floor-trimmed/`) | ci | pass of `TrimmedReleased`: `c1`, `roll2`, `hold1` with no `Truncate` (`HoldPlan`), `Count = "ever"`, `Losses = "at_once"`; segment 1 is held by its replicas, one loses its disk, and no proof marks it `Trimmed` |
-| `trim_segment` (in `held-floor-trimmed/`) | ci | violation of `TrimmedReleased`: `trim_held` with `TrimBy = "segment"`; a trim point of a later segment alone marks segment 1 `Trimmed`, which no `Truncate` released |
-
-`held-floor-pass/` links `HeldFloor.tla`, `MC.tla` and `Truncation.tla` and runs `held` and
-`held_loss`; `held-floor-hold/` and `held-floor-retry/` link the same files and run the passes of
-the decided `Hold` and of the retries (`held-floor-hold/` also the `Compact` of a `Truncate` over
-a retry, `held-floor-retry/` the tally that never forgets a report), and `held-floor-released/`
-links them too and runs the released segment (`Skip`), so that each of the five jobs stays inside
-its minutes. The guard mutation of `HeldFloor.tla` runs the checks of the five folders.
-`held-floor-trimmed/` links `HeldFloor.tla` and `Truncation.tla`, and adds `HeldTrim.tla` (the
-step `TrimReplica` and the constant `TrimBy`: `"released"`, the proof of `JournalState::releases`;
-`"segment"`, a control) with its own `MC.tla`. `TrimProof` admits any chosen `Hold` below the
-floor that reaches the segment, and the head `first_seq` of `FirstUnchosen(p)`;
-`JournalState::releases` reads only the last valid `Hold` of the state at the point, a `Hold` at
-or above any earlier one, so every proof that Rust admits is one the model checks. No trace spec
-follows the trim step: the walks check it with the oracle `TRIM_TRUE` of consensus-sim.
-
-What is not in the model: the chain at a matchmaker quorum (one variable here; step 4), the
-replicas that a `Roll` names (the sets are fixed, D4), the heal and the trim of a sealed segment
-(step 7), a restart and a faulty record (`truncation/` checks them, and the floor reaches the disk
-in the same write as the drop), and a truncation beside the held floor (the two floors are one
-floor with two reasons; `truncation/` checks the fold). The CI checks have two slots, so the held
-floor is `NS` there: no vote of segment 2 is in flight while it rises. `three_slots` has one.
-
-### `held-floor-reconfig/`: a reconfiguration onto empty stores after a held segment was dropped
-
-`HeldFloorReconfig.tla` extends `TruncationReconfig.tla` (a link to `truncation-reconfig/`) with the
-steps of `HeldFloor.tla`, and changes none of its steps. The question: once the acceptors of `C1`
-dropped a held segment, can a reconfiguration onto `C2`, whose member `a4` starts empty, lose a
-slot or choose a second value? The new member holds nothing below the held floor: it jumps with
-`TrimmedTo`, or never holds the slots. The GC of `node/gc.rs` counts a member toward the fence when
-it holds each slot up to the fence, and a slot below its floor counts, so a member that raised its
-floor to a held end counts. `truncation-reconfig/` has one new constant, `Rolls`, `{}` in every
-check of that folder. No replica loses its disk here, and `Held` always needs `F + 1` replicas:
-that count is the question of `held-floor/`.
-
-The CI checks have one slot: segment 1 is the `Roll` alone at slot 0 (`RollPlan1`). `a4` alone
-catches up and jumps, and segment 1 has one replica with `F = 0`. `RecordKept` has no command to
-judge there, so the CI checks judge `SlotKept`: each chosen slot that no truncation covers is
-recorded at an acceptor that is up or held by a replica. A `Roll` is a slot of its segment, and a
-replica holds it, so `SlotKept` fails when the acceptors drop the slot before a replica holds it.
-The check with a command at slot 0 and the `Roll` at slot 1 is long.
-
-| Check | CI | Result |
-|---|---|---|
-| `reach_held_join` | ci | violation of `NoHeldJoin`: the GC forgets `C1` while `a4`, which does not raise its floor at `Held`, jumped with `TrimTo` over the held segment and holds no slot of it |
-| `reach_held_win` | ci | violation of `NoHeldWin`: a ballot of `C2` wins Phase 1 from at or above the held floor |
-| `held_log` | ci | violation of `FloorTruncatedOrHeld`: the floor passes an end that the chain does not publish |
-| `held` | ci | pass: `Agreement`, `LearnedChosen`, `NoFillChosen`, `FloorChosen`, `RecordChosen`, `Recoverable`, `FloorTruncatedOrHeld`, `RecordKept`, `ChainTrue`, `SlotKept`, `ReplicaTrue` (0.61 million states, 1.5 minutes) |
-| `held_wipe` | ci | pass: the same with one wipe of an acceptor (2.4 million states, 5.5 minutes) |
-| `held_cmd` | long | pass: two slots, a command and the `Roll`, `F = 0` |
-
-What is not in the model: a third configuration, the restart and the faulty record of
-`truncation/`, and the chain at a matchmaker quorum.
-
-### `held-reseat/`: the held tally across a change of the replica set of a segment, for step 6 of the segments in the core
-
-R8 of `docs/architecture/04-7-segments.md`; Pierre adopted the rule on 2026-11-27, and it is
-not built yet. A segment is `Held` once `F + 1` of its replicas reported it whole, and then the
-acceptors drop it (R7). The set of a segment changes by a `SetReplicas` of the open segment at
-slot `SetAt` (D10: each `Commit` above it goes to the new set), or by a heal of the sealed
-segment, a `Decree` at the matchmakers that replaces `HealOut` by `HealIn` and that the fold does
-not see. A set may go back to an earlier value (R8). `HeldReseat.tla` is standalone: the log is
-slots `1..N`, chosen in order, the `Roll` at `N` (`held-floor/` checks the log and the floor).
-Each change of the set is a new version. The tally stamps a report with the version that it
-knows and counts it only at that version (`Stamp`), and the held mark names the version that it
-judged. A removed replica keeps its copy until the segment is held at the version in force
-(`Released`), and the fault rule counts it with the set in force until then: at most `F`
-protected replicas are lost and not yet whole at one time. A released replica may lose its copy
-at any time. Any replica that a set named may report, a removed one too, so the tally sorts the
-reports. `Kept`: once the acceptors dropped the segment, each slot is held by some replica.
-`Sound`, in every check: a replica holds only chosen slots, only a replica that a set named holds
-any, the acceptors hold nothing once they dropped the segment, and a heal comes only on a sealed
-segment. Every guard mutant is caught (`scripts/mutate-tla.py held-reseat`: 13 caught). Every
-check has `F = 1`, three losses and `N = 2`.
-
-| Check | CI | Result |
-|---|---|---|
-| `open` | ci | pass of `Kept`: `SetReplicas` at slot 1 replaces `c` by `d`, the rule (`Count = "inforce"`, `Report = "whole"`, `Stamp = "version"`) |
-| `reach_open` | ci | violation of `NoRelease`: the constants of `open`; the removed `c` is released |
-| `open_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the report of the removed `c` |
-| `open_routed` | ci | violation of `Kept`: the control `Report = "routed"`; the new `d` reports without slot 1 |
-| `heal` | ci | pass of `Kept`: a heal of the sealed segment replaces `a` by `d`; the tally judges the segment again over `b`, `c`, `d` (0.18 million distinct states) |
-| `heal_fold` | ci | violation of `Kept`: the control `Count = "fold"` knows only the set of the fold; its mark stands after the heal and releases `a` |
-| `heal_ever` | ci | violation of `Kept`: the control `Count = "ever"` counts the new report of the removed `a` |
-| `reach_heal` | ci | violation of `NoHeldAfterHeal`: the constants of `heal`; the tally marks the segment held again after the heal |
-| `back` | ci | pass of `Kept`: the set goes back; `SetReplicas` replaces `c` by `d`, then a heal replaces `a` by `c` (0.31 million distinct states) |
-| `back_nostamp` | ci | violation of `Kept`: the control `Stamp = "none"`; `c` reports at version 0, is released and drops its copy, the heal adds it back, its old report counts, and `a` is released |
-
-What is not in the model: the routing of a `SetReplicas` and what a new replica serves before it
-is whole (the model `segment-reseat/` had it and is removed), a second heal, who proposes the heal, and how the tally learns
-a heal from the chain (the liveness Open of R8). The tally of the code (`collector/held.rs`)
-deletes the reports of a segment at `Held` and refuses later reports of it, so it must change
-before a set can change.
 
 ### `segment-move/`: the next segment on a new set of machines, with no copy of the old one
 
@@ -3142,29 +2931,3 @@ What is not in the model, and stays **Open** until the docs and the code of the 
   that `F` wipes lose no slot.
 - A restart, and the chain as the matchmakers publish it.
 - The long checks are bounded runs, not complete ones.
-
-### `peer-pull/`: the pull of a lagging replica from a peer of its segment, for step 6 of the segments in the core
-
-The first half of R8 of `docs/architecture/04-7-segments.md`: the acceptors dropped segment k
-at its `Hold`, so its peers hold it (R7), and a replica of k that lagged must copy it from a peer.
-The safety of the copy is `CanCopy` of `held-floor/` (a peer holds only chosen slots of its
-segment). `PeerPull.tla` checks liveness: the lagging replica holds its segment in the end
-(`Heals`), while the leader beats, every message is stepped, and the replicas of the set crash and
-recover. Each beat draws a trim point of a later segment that does not prove k released, and each
-trim point may draw a pull. A set may name pooled nodes beside replicas; a node of the set dropped
-k too and answers a pull with a trim point. The rule (`PullRule = "replicas"`) is the one of
-`ReplicaNode::request_peer_catch_up`: each trim point pulls from the next replica peer of the set,
-in turn, and never from a pooled node. No trace spec follows the pull: the `segment-replicas`
-walk of consensus-sim reaches it (`PEER_ONLY`) and its oracles judge the sealed replica.
-
-| Check | CI | Result |
-|---|---|---|
-| `leader_peer` | ci | pass of `Heals`: the leader is the node of the set, beside one replica that holds k and may crash once |
-| `guard_leader_peer` | ci | violation of `Heals`: the control `PullRule = "guard"` (pull on a trim point from a party outside the set, over every peer of the set, nodes too): every trim point comes from the leader, which is in the set, so no pull leaves |
-| `two_replicas` | ci | pass of `Heals`: two replica peers, of which only the second holds k, and two crashes |
-| `guard_two_replicas` | ci | pass of `Heals`: the same with the control rule; it heals when no node is in the set |
-| `first_only` | ci | violation of `Heals`: the control `PullRule = "first"` pulls from the first replica peer only, which does not hold k |
-| `no_beat` | ci | violation of `Heals`: `leader_peer` with no beat (`Beats = FALSE`); a pull leaves only on a trim point |
-
-What is not in the model: the pages of a long segment (one page holds k here), a peer that
-holds only a prefix of k, and a set that a `SetReplicas` changes (the heal models of step 7).

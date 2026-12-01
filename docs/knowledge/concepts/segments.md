@@ -141,37 +141,11 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   The `Roll` stops nothing: the same log goes on. The plan's pause (a leader sends
   nothing above its own `Roll` until it is chosen) was the rule of [Stoppable §3] for one
   ballot; with R4d routing does not need it, and paros has no pause (Pierre, 2026-11-25, §4.7.3).
-- The floor at `Held` (R7) uses Scenario 3 of Matchmaker Paxos for the compaction floor
-  (departure 2), checked by `specs/tla/held-floor/`. Its tally is built: a sealed replica that
-  holds its whole segment answers each beat with `Message::SegmentHeld`, and the leader marks
-  the segment `Held` (`collector::HeldTally`, `ColocatedNode::held_segments`) once more than
-  `F` replicas of the fold reported it (`AcceptorConfig::is_held_by`, `F` the `f` of the
-  acceptor configuration, D8) and its end is in the chain. The decided `Hold` (D9) is built
-  too: the leader proposes a `Command::Hold` for each segment its tally marks, in order, and the
-  fold accepts one only for the segment right after the held prefix (`JournalState::held`).
-  A retry of a write inside the held prefix is then `Outcome::Held`. The drop is built: the
-  replica of a `ColocatedNode` drops held records (`replica::HeldRecords::Drop`), so its floor
-  rises to the end of the held prefix when the fold applies the `Hold`
-  (`Replica::compaction_target`), and a `ReplicaNode` keeps them (`Keep`). A segment whose
-  writes all lie below `first_seq` counts as held with no report (Pierre, 2026-11-26;
-  `specs/tla/held-floor-released/`, `ColocatedNode::judge_released`). A replica of such a
-  segment that lagged gets only trim points of a later segment: a `TrimmedTo` carries the
-  sender's head `first_seq` (`Message::TrimmedTo::first_seq`), and when the state at the point
-  proves every write of the replica's segment below it (`JournalState::releases`), the replica
-  stops as trimmed (`ReplicaNode::is_trimmed`; Pierre, 2026-11-27;
-  `specs/tla/held-floor-trimmed/`). The `segment-replicas` walk of consensus-sim reaches it.
-  A replica of a segment that its peers hold, and that lagged while the acceptors dropped it,
-  pulls it from a peer of its set: a trim point of a later segment that does not prove the segment
-  released makes it send a `CatchUpRequest` to the next replica peer (never a pooled node of the
-  set), and a peer answers with the chosen records it holds (`ReplicaNode`, R8 of §4.7; Pierre,
-  2026-11-26). This is a rule of paros, not of a paper. Safety is the copy from a peer of
-  `specs/tla/held-floor/` (`CanCopy`); liveness is `Heals` of `specs/tla/peer-pull/`.
-  When the replica set of a segment changes (a `SetReplicas` of the open segment, or a heal of a
-  sealed one), the rule that Pierre adopted on 2026-11-27, modelled in
-  `specs/tla/held-reseat/`, has the held tally count
-  only whole reports of the set in force made at the version of the set in force, and judge the
-  segment again at each new version; a removed replica keeps its copy until then. It is not
-  built: no code changes a set yet.
+- The floor at `Held` (R7 and R8 of §4.7, departure 2) is removed (Pierre, 2026-11-30, D11 of
+  §4.7): the held tally, the decided `Hold`, the trimmed stop and the pull of a lagging replica
+  from a peer are gone, with their models. Under the rework a segment stays on the machines that
+  wrote it, so no rule drops a sealed segment from the acceptors before a `Truncate` releases
+  it (§4.7.5).
 
 ## 10. Pitfalls
 
@@ -182,15 +156,6 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
   of the plan.
 - **Acting on a vote.** A replica that applies a voted `Roll` can see a second end
   (`act_vote`).
-- **A lagging replica of a released segment never seals.** The acceptors drop the segment at
-  its `Hold` with no report, so the replica gets only trim points of a later segment (seeds 7 and
-  248 of the `segment-replicas` walk, 2026-11-27). The state sealed at the point can predate the
-  `Truncate` that raised it (seed 248: the floor at the slot of the write that `first_seq` names,
-  the `Truncate` two slots above), so the proof reads the sender's head `first_seq`.
-- **A replica that sleeps through its segment never seals.** With three replicas and `F = 1`,
-  two reports hold the segment, the acceptors drop it, and the third replica, down the whole
-  time, finds no node that holds it (seed 37 of the `segment-replicas` walk with a sleeper,
-  2026-11-27). Only a peer can serve it.
 
 ## 11. Relatives
 

@@ -17,9 +17,7 @@
 //! acceptors — adding a replica adds read capacity, never a vote.
 //!
 //! - **In:** `Commit` (from a leader or a proxy leader, the two alike), the
-//!   `CatchUpResponse` its own requests draw (from a pooled node or a peer
-//!   replica of its segment), the `CatchUpRequest` of a peer replica of its
-//!   segment, the `TrimmedTo` a peer serves
+//!   `CatchUpResponse` its own requests draw, the `TrimmedTo` a peer serves
 //!   when it asked below that peer's trim point, `Heartbeat` — for the
 //!   commit watermark, the leader hint and, on a matchmaker deployment, the
 //!   configuration in force, never the ballot — and the `PreReadAck`s its
@@ -27,19 +25,9 @@
 //!   and is ignored.
 //! - **Out:** `CatchUpRequest`, to the beat's sender when its watermark is
 //!   ahead of this replica's prefix, and on the driver's tick while a faulty
-//!   record is open; `PreRead`, to a row of acceptors, for a quorum read;
-//!   `SegmentHeld`, to the beat's sender, once sealed with its whole
-//!   segment on a matchmaker deployment (R7 of §4.7). A lagging replica is
-//!   healed by the acceptors, as a lagging acceptor is, until they drop its
-//!   segment at the `Hold`. Then a trim point of a later segment that does
-//!   not prove the segment released makes it pull from the next replica
-//!   peer of its segment's set, never a pooled node of the set
-//!   (`CatchUpRequest` to [`Audience::ReplicasOf`] that one peer), and a
-//!   peer answers with the records it holds, contiguous from the asked slot
-//!   (`CatchUpResponse`, R8). Every record a replica holds is chosen, so a
-//!   peer is a safe source (safety: `CanCopy` of
-//!   `specs/tla/held-floor/HeldFloor.tla`); the pull heals the replica
-//!   (liveness: `Heals` of `specs/tla/peer-pull/`).
+//!   record is open; `PreRead`, to a row of acceptors, for a quorum read. A
+//!   replica serves no peer: healing it is the acceptors' job, as healing a
+//!   lagging acceptor is.
 //! - **Reads:** the journal read ([`ReplicaNode::read_log`], #185) is served
 //!   from this replica's own chosen prefix, so read load leaves the
 //!   acceptors; the leaderless read (§3.4, the paper's own reader,
@@ -145,7 +133,6 @@ use crate::contract::limits::{CATCHUP_BATCH, READ_TTL_TICKS};
 use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
-use crate::journal::segment::ReplicaSet;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ReplicaId};
@@ -178,11 +165,6 @@ pub struct ReplicaCounters {
     /// Slots and trim points past the end of the segment this replica
     /// keeps, or of another segment (R6): not this replica's.
     pub past_end: u64,
-    /// `CatchUpRequest`s sent to a peer replica of the segment (R8): the
-    /// acceptors dropped records this replica misses.
-    pub peer_pulls: u64,
-    /// Pages of the segment served to a peer replica (R8).
-    pub peer_pages: u64,
 }
 
 /// Why [`ReplicaNode::join_segment`] refused a join.
@@ -253,16 +235,6 @@ pub struct ReplicaNode {
     /// its last trim-point jump: a `TrimmedTo` is taken only when it answers
     /// a request below its point, as on a node. Volatile.
     catchup_asked: Option<Slot>,
-    /// The segment this replica keeps is released: a trim jump carried a
-    /// state that proves every write of it below `first_seq`
-    /// ([`JournalState::releases`]) while this replica did not hold all of
-    /// it. It has nothing left to copy: it pulls nothing and serves no read.
-    /// Volatile: after a boot, the next trim jump proves it again.
-    trimmed: bool,
-    /// How many pulls this replica sent to its peers (R8): the next pull
-    /// goes to the next peer of the set, so a peer that is down or holds
-    /// less is not asked forever. Volatile.
-    peer_turn: u64,
 }
 
 impl ReplicaNode {
@@ -363,8 +335,6 @@ impl ReplicaNode {
             pending_sealed_reads: Vec::new(),
             counters: ReplicaCounters::default(),
             catchup_asked: None,
-            peer_turn: 0,
-            trimmed: false,
         };
         for (slot, record) in above {
             // A record past the end of a sealed segment is not this
@@ -450,14 +420,8 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            // A peer of the segment pulls what the acceptors dropped (R8).
-            Message::CatchUpRequest { from, from_slot } if self.is_segment_peer(from) => {
-                self.serve_peer(from, from_slot);
-            }
             Message::CatchUpResponse { from, entries } => {
-                if (self.in_pool(from) || self.is_segment_peer(from))
-                    && entries.len() <= CATCHUP_BATCH
-                {
+                if self.in_pool(from) && entries.len() <= CATCHUP_BATCH {
                     for (slot, (ballot, command)) in entries {
                         self.learn(slot, ballot, &command);
                     }
@@ -465,12 +429,7 @@ impl ReplicaNode {
                     self.counters.ignored += 1;
                 }
             }
-            Message::TrimmedTo {
-                from,
-                point,
-                state,
-                first_seq,
-            } => self.on_trimmed_to(from, point, state, first_seq),
+            Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
             // A replica is no acceptor: the floor a beat carries is for the
             // acceptors it retires, not for it.
             Message::Heartbeat {
@@ -522,7 +481,7 @@ impl ReplicaNode {
         self.quorum_reads
             .expire(self.tick_count, self.limits.read_window);
         self.serve_quorum_reads();
-        let first_faulty = self.faulty.first().copied().filter(|_| !self.trimmed);
+        let first_faulty = self.faulty.first().copied();
         if let Some(from_slot) = first_faulty {
             let targets: Vec<NodeId> = match self.leader {
                 Some(leader) => vec![leader],
@@ -552,9 +511,8 @@ impl ReplicaNode {
     /// row, since a replica votes nothing. `row` is the driver's choice, as
     /// on a node; a row the configuration lacks falls back to the default.
     ///
-    /// Returns what the ask did ([`ReadOpen`]): a token already open, a
-    /// trimmed replica, or no read basis yet, opens nothing and is a result,
-    /// never a panic.
+    /// Returns what the ask did ([`ReadOpen`]): a token already open, or no
+    /// read basis yet, opens nothing and is a result, never a panic.
     ///
     /// # Panics
     ///
@@ -564,16 +522,6 @@ impl ReplicaNode {
         if self.quorum_reads.is_open(ctx) {
             self.assert_invariants();
             return ReadOpen::TokenInUse;
-        }
-        // A trimmed replica applies nothing again: a read it opened would
-        // wait for a prefix it never reaches.
-        if self.trimmed {
-            assert!(
-                self.replica.segment_bound().is_some(),
-                "only a replica of a segment is trimmed"
-            );
-            self.assert_invariants();
-            return ReadOpen::Trimmed;
         }
         // On a matchmaker deployment a read waits for a won leadership's
         // beat (#260): the bootstrap configuration is no basis, the
@@ -676,50 +624,9 @@ impl ReplicaNode {
         }
         self.learn_config(ballot, config);
         // A sealed replica holds its whole segment: it pulls nothing more.
-        if commit > self.replica.chosen_index() && !self.replica.is_sealed() && !self.trimmed {
+        if commit > self.replica.chosen_index() && !self.replica.is_sealed() {
             self.request_catch_up(from, self.replica.first_unchosen());
         }
-        self.report_held(from);
-    }
-
-    /// Answer a beat with [`Message::SegmentHeld`] when this replica holds
-    /// the whole segment it keeps (R7): it is sealed, and its floor is the
-    /// start of the segment, so it dropped none of its slots. A replica that compacted inside its
-    /// segment or jumped into it reports nothing (**Open**: such a replica
-    /// holds every slot that a decided `Truncate` did not release, and the
-    /// rule that counts it needs its model). The records are durable before the report leaves:
-    /// persist before send.
-    fn report_held(&mut self, leader: NodeId) {
-        if !self.config.has_matchmakers() {
-            return;
-        }
-        let Some(end) = self.replica.sealed_end() else {
-            return;
-        };
-        let base = self.replica.journal_base().segment;
-        if self.floor != base.start {
-            return;
-        }
-        // A damaged record is a hole in the fold, which then stops below
-        // the `Roll`; one past the end is dropped at the seal. So a sealed
-        // replica holds no damaged record of its segment.
-        assert!(
-            self.faulty.is_empty(),
-            "a sealed replica holds no damaged record"
-        );
-        assert!(base.start < end, "a sealed segment holds its `Roll`");
-        assert!(
-            self.replica.segment_bound() == Some(base.id),
-            "a sealed replica keeps the segment of its base"
-        );
-        self.pending_messages.push((
-            Audience::Node(leader),
-            Message::SegmentHeld {
-                from: self.config.id,
-                segment: base.id,
-                end,
-            },
-        ));
     }
 
     /// The basis this replica's quorum reads are judged over (#260,
@@ -895,17 +802,6 @@ impl ReplicaNode {
             return Err(JoinRefusal::Boundary);
         }
         let joined = boundary.segment.id;
-        // A pull or a page of the segment before the join addresses a peer
-        // of that segment, which may be no peer of the joined one: drop it,
-        // as the network may.
-        self.pending_messages
-            .retain(|(to, _)| !matches!(to, Audience::ReplicasOf { .. }));
-        assert!(
-            self.pending_messages
-                .iter()
-                .all(|(to, _)| !matches!(to, Audience::ReplicasOf { .. })),
-            "a join keeps no message of the segment it leaves"
-        );
         self.replica.unbind_segment();
         self.trim_to(start, boundary);
         self.replica.bind_segment();
@@ -937,8 +833,8 @@ impl ReplicaNode {
     /// A peer's trim point: only a pooled node's, and only as the answer to
     /// a request of this replica below the point. An unasked point (a peer
     /// that pushes its prefix) makes the replica ask that peer.
-    fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState, first_seq: Seq) {
-        if !self.in_pool(from) || point <= self.floor || self.trimmed {
+    fn on_trimmed_to(&mut self, from: NodeId, point: Slot, state: JournalState) {
+        if !self.in_pool(from) || point <= self.floor {
             self.counters.ignored += 1;
             return;
         }
@@ -946,39 +842,6 @@ impl ReplicaNode {
         // need, would carry this replica out of the segment it keeps (R6).
         if self.replica.is_sealed() || Some(state.segment.id) != self.replica.segment_bound() {
             self.counters.past_end += 1;
-            // A lagging replica of a segment that a `Truncate` released gets
-            // only trim points of later segments: the acceptors dropped the
-            // segment with no report (R7). A state that proves every write
-            // of the segment released ends the copy for good: there is
-            // nothing left to hold (`TrimProof` of
-            // `specs/tla/held-floor-trimmed/`).
-            if let Some(bound) = self.replica.segment_bound()
-                && !self.replica.is_sealed()
-                && !self.trimmed
-                && state.is_well_formed()
-                && state.releases(bound, first_seq)
-            {
-                probe!(
-                    reachable,
-                    "replica: a lagging replica finds its whole segment released"
-                );
-                self.trimmed = true;
-                self.catchup_asked = None;
-                assert!(
-                    self.replica.segment_bound() == Some(bound),
-                    "a trimmed replica keeps the segment it found released"
-                );
-            } else if self.replica.segment_bound().is_some() && !self.replica.is_sealed() {
-                // The trim point names a later segment: the floor of a
-                // replica lies at or above the start of its segment, so a
-                // trim point of an earlier one was ignored above. The
-                // acceptors dropped the segment at its `Hold`: its peers
-                // hold it (R7), and the copy comes from one of them (R8).
-                // The pull goes to a replica peer only, which never answers
-                // with a trim point, so a pull asks no second pull
-                // (`PullRule = "replicas"` of `specs/tla/peer-pull/`).
-                self.request_peer_catch_up();
-            }
             return;
         }
         if self.open_catch_up().is_none_or(|asked| asked >= point) {
@@ -1074,139 +937,10 @@ impl ReplicaNode {
         self.catchup_asked
     }
 
-    /// The other replicas of the segment this replica keeps (R8): the set
-    /// that its base names (the `Roll` that opened the segment), else the
-    /// bootstrap set of the first segment. Empty when it keeps no segment.
-    fn segment_peers(&self) -> Vec<NodeId> {
-        if self.replica.segment_bound().is_none() {
-            return Vec::new();
-        }
-        let base = self.replica.journal_base();
-        let set = base
-            .replicas
-            .as_ref()
-            .or(self.config.segment_replicas.as_ref());
-        let peers: Vec<NodeId> = set.map_or_else(Vec::new, |set| {
-            set.members()
-                .iter()
-                .copied()
-                .filter(|n| *n != self.config.id)
-                .collect()
-        });
-        assert!(
-            !peers.contains(&self.config.id),
-            "a replica is not its own peer"
-        );
-        peers
-    }
-
-    pub(crate) fn is_segment_peer(&self, id: NodeId) -> bool {
-        let peer = self.segment_peers().contains(&id);
-        assert!(
-            !peer || id != self.config.id,
-            "a replica is never its own peer"
-        );
-        peer
-    }
-
-    /// Pull the slots this replica misses from the next replica peer of
-    /// its segment (R8 of `docs/architecture/04-7-segments.md`): the
-    /// acceptors dropped them at the segment's `Hold`, and its peers hold
-    /// them. A peer serves only chosen records, so any peer is a safe
-    /// source (`CanCopy` of `specs/tla/held-floor/HeldFloor.tla`). A pooled
-    /// node of the set is never asked: it dropped the segment too, and it
-    /// answers with a trim point. The turn moves on at each pull, so every
-    /// replica peer is asked in time (`Heals` of `specs/tla/peer-pull/`).
-    fn request_peer_catch_up(&mut self) {
-        let peers: Vec<NodeId> = self
-            .segment_peers()
-            .into_iter()
-            .filter(|p| !self.in_pool(*p))
-            .collect();
-        let Some(bound) = self.replica.segment_bound() else {
-            return;
-        };
-        if peers.is_empty() {
-            return;
-        }
-        assert!(!self.trimmed, "a trimmed replica pulls nothing");
-        assert!(!self.replica.is_sealed(), "a sealed replica pulls nothing");
-        let count = peers.len() as u64;
-        let to = peers[usize::try_from(self.peer_turn % count).expect("a small set")];
-        assert!(to != self.config.id, "a replica never pulls from itself");
-        self.peer_turn += 1;
-        probe!(
-            reachable,
-            "replica: a lagging replica pulls its segment from a peer"
-        );
-        self.counters.peer_pulls += 1;
-        self.pending_messages.push((
-            Audience::ReplicasOf {
-                segment: bound,
-                replicas: ReplicaSet::new([to]),
-            },
-            Message::CatchUpRequest {
-                from: self.config.id,
-                from_slot: self.catch_up_need(),
-            },
-        ));
-    }
-
-    /// Serve a peer of the segment (R8): the records this replica holds,
-    /// contiguous from `from_slot`, at most a page. Every record it holds
-    /// is chosen, so the peer learns only chosen values. A request below
-    /// this replica's floor, or from a slot it does not hold, gets nothing:
-    /// the peer asks the next peer.
-    fn serve_peer(&mut self, to: NodeId, from_slot: Slot) {
-        let Some(bound) = self.replica.segment_bound() else {
-            return;
-        };
-        if self.trimmed {
-            return;
-        }
-        // A page is contiguous from the asked slot, so a slot below the
-        // floor (no record) gives an empty page and no answer.
-        let mut entries: BTreeMap<Slot, (Ballot, Command)> = BTreeMap::new();
-        let mut expected = from_slot;
-        for (slot, record) in self.records.range(from_slot..) {
-            if *slot != expected || entries.len() >= CATCHUP_BATCH {
-                break;
-            }
-            entries.insert(*slot, record.clone());
-            expected = Slot(slot.0 + 1);
-        }
-        if entries.is_empty() {
-            return;
-        }
-        assert!(
-            entries.keys().all(|slot| self.replica.is_chosen(*slot)),
-            "a replica serves only chosen records"
-        );
-        assert!(
-            entries
-                .first_key_value()
-                .is_some_and(|(s, _)| *s == from_slot),
-            "a page starts where the peer asked"
-        );
-        probe!(reachable, "replica: a replica serves a peer of its segment");
-        self.counters.peer_pages += 1;
-        self.pending_messages.push((
-            Audience::ReplicasOf {
-                segment: bound,
-                replicas: ReplicaSet::new([to]),
-            },
-            Message::CatchUpResponse {
-                from: self.config.id,
-                entries,
-            },
-        ));
-    }
-
     fn request_catch_up(&mut self, to: NodeId, from_slot: Slot) {
         // A pull goes to an acceptor, never to a replica (itself included).
         assert!(to != self.config.id, "a replica never pulls from itself");
         assert!(self.in_pool(to), "a replica pulls only from a pooled node");
-        assert!(!self.trimmed, "a trimmed replica pulls nothing");
         self.counters.catch_up_requests += 1;
         let open = self.open_catch_up();
         self.catchup_asked = Some(open.map_or(from_slot, |a| a.min(from_slot)));
@@ -1368,14 +1102,6 @@ impl ReplicaNode {
     pub(crate) fn assert_invariants(&self) {
         self.belief.assert_invariants(self.config.pool());
         assert!(
-            !self.trimmed || self.replica.segment_bound().is_some(),
-            "only a replica bound to a segment finds it released"
-        );
-        assert!(
-            !self.trimmed || self.catchup_asked.is_none(),
-            "a trimmed replica asks for nothing"
-        );
-        assert!(
             self.floor <= self.replica.first_unchosen(),
             "a replica's floor never outruns its chosen prefix"
         );
@@ -1417,27 +1143,11 @@ impl ReplicaNode {
             "a replica never emits an acceptor write"
         );
         assert!(
-            self.pending_messages.iter().all(|(audience, m)| match m {
-                Message::CatchUpRequest { .. }
-                | Message::PreRead { .. }
-                | Message::SegmentHeld { .. } => true,
-                Message::CatchUpResponse { .. } => {
-                    matches!(audience, Audience::ReplicasOf { .. })
-                }
-                _ => false,
-            }),
-            "a replica sends nothing but catch-up requests, pre-reads, held reports and pages to its peers"
-        );
-        assert!(
-            self.pending_messages.iter().all(|(_, m)| match m {
-                Message::SegmentHeld { from, segment, .. } => {
-                    *from == self.config.id
-                        && self.replica.is_sealed()
-                        && self.replica.segment_bound() == Some(*segment)
-                }
-                _ => true,
-            }),
-            "a held report comes from a sealed replica of its segment, in its own name"
+            self.pending_messages.iter().all(|(_, m)| matches!(
+                m,
+                Message::CatchUpRequest { .. } | Message::PreRead { .. }
+            )),
+            "a replica sends nothing but catch-up requests and pre-reads"
         );
         assert!(
             self.quorum_reads
@@ -1536,23 +1246,6 @@ impl ReplicaNode {
         self.belief.config()
     }
 
-    /// Whether this replica found the segment it keeps released while it
-    /// lagged (a trim jump proved every write of it below `first_seq`): it
-    /// has nothing left to copy, pulls nothing and serves no read
-    /// ([`LogRead::NotHeld`](crate::replica::LogRead::NotHeld)).
-    ///
-    /// # Panics
-    ///
-    /// If a replica bound to no segment is trimmed: a programmer error.
-    #[must_use]
-    pub fn is_trimmed(&self) -> bool {
-        assert!(
-            !self.trimmed || self.replica.segment_bound().is_some(),
-            "only a replica bound to a segment finds it released"
-        );
-        self.trimmed
-    }
-
     /// The compaction floor: the first slot whose record is retained.
     ///
     /// # Panics
@@ -1577,11 +1270,6 @@ impl ReplicaNode {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn read_log(&self, from: Seq, limit: usize, max_bytes: usize) -> crate::replica::LogRead {
-        // A trimmed replica holds its segment in part, and the journal
-        // released all of it: the reader asks elsewhere.
-        if self.trimmed {
-            return crate::replica::LogRead::NotHeld;
-        }
         let read = self.replica.read(&self.records, from, limit, max_bytes);
         if let crate::replica::LogRead::Page(page) = &read {
             assert!(
