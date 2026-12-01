@@ -65,7 +65,8 @@ replica or off a state that is not the start of a segment).
 **What is built (step 5, second part).** The journal state holds the replicas of
 the tail segment (`JournalState::replicas`): a valid `Roll` that names a set gives it to the
 segment it opens, and a `Roll` with none keeps the set before it (D4). The bootstrap configuration
-names the replicas of the first segment (`Config::segment_replicas`; `None` is the plain arm).
+names the machines of the first segment (`Config::segment_replicas`; `None` is the plain arm; with
+`Some`, the leader of a new set cuts the log, §4.7.5).
 The chain record holds the boundary state
 (`Opening::boundary`, the journal state after the `Roll`), which the oracle `CHAIN_TRUE` of
 consensus-sim judges against its own fold of the chosen log. The route of a `Commit` to the
@@ -108,6 +109,7 @@ journal of design A (tag `journal-design-a`); it applies to the whole core.
 | D9 | **Removed** (D11). The floor at `Held` was a decided command, `Command::Hold`: the leader proposed it once its tally saw the segment held, and every node raised its floor where its fold applied it. It was built on 2026-11-26 and 2026-11-27 (step 6) and is removed with the held tally and the models `held-floor*/`: no machine copies a sealed segment, so no rule drops it from the machines that wrote it before a `Truncate` | Taken on 2026-11-26, confirmed by Pierre on 2026-11-26 ("Go with the rest"); removed by D11, Pierre, 2026-11-30 |
 | D10 | **Removed** (D11). The replica set of the open segment changed by a decided command, `Command::SetReplicas`, with a "moved" stop for a removed member. It was built on 2026-11-28 (step 5d) and is removed with its models `segment-reseat/` and `reseat-many/` and its walk: a segment stays on the set that wrote it, so no command changes that set | Pierre, 2026-11-26 (the mechanism and the name); removed by D11, Pierre, 2026-11-30 |
 | D11 | **A segment stays on the machines that wrote it. The next segment goes to a new set of machines, and no machine copies a sealed segment.** The move is a reconfiguration to the new set and then the `Roll`; a machine of the new set starts at a prefix that the old set holds, one past the `Roll` at most (M3), and so it receives nothing below the prefix that the old set holds. The copy at a `Roll` and all that it needed are removed: the held reports and their tally, `Hold` (D9), `SetReplicas` (D10), the heal `Decree` and its proposer (the heal half of D3), and the route of a `Commit` to the replicas of a segment (R4d, and the route of R6). The `Roll` (D1) and the chain at the matchmakers (D0, the add-only map of D3) stay. Segments stay in `paros-consensus`, attached to the matchmakers. D2, D4 and D8 are open again, and with them the replica tier of R1 and R6 and the wording of R9 to R11 (§4.7.5). The lesson: before a design moves data, ask whether the data must move at all | Pierre, 2026-11-30 ("moving data is harder than moving the new segment in a new machine"; "Go you are allowed to rework core"); the rules of §4.7.5 come from the model, and Pierre may overrule each one |
+| D12 | **The leader of a new set cuts the log; no call asks for the move.** On a deployment that names the machines of its first segment (`Config::segment_replicas`), the leader of a round whose configuration has other members than the machines that keep the tail segment proposes the `Roll`, and that `Roll` names its members in `replicas` (D4), so the chain record names the set of each segment. The reasons: a later leader of the new set must cut when the first one stopped before its `Roll` was chosen, so the fact "this round moves" has to be in what every leader reads, and the log and the configuration of the round already hold it; a reconfiguration that keeps the members (another quorum system) cuts nothing; no new message and no new call. On such a deployment the caller of `roll` names no replicas. This replaces the reading "one call for the move" of the Open list of §4.7.5 | Taken on 2026-12-01 under the rule "always take the recommendation" (Pierre, 2026-11-22); Pierre may overrule it |
 
 #### 4.7.3 Rules
 
@@ -237,7 +239,8 @@ from what the leader learned. No code follows it now (R4).
 
 #### 4.7.5 The move with no copy
 
-The desired state from 2026-11-30 (D11). Nothing of this subsection is built. Its model is
+The desired state from 2026-11-30 (D11). Of this subsection, M2 is built (see "What is built"
+below); the rest is not. Its model is
 `specs/tla/segment-move/` (`specs/tla/README.md` has its checks, its results and its Open list).
 A rule below is checked by the model unless it says "my reading" or **Open**.
 
@@ -265,6 +268,17 @@ harder than moving the next segment. So the data stays, and the writers move.
   leader of the old set never proposes that `Roll` (the control `roll_old`: the old set then
   chooses a slot above the cut). The first chosen `Roll` of the move ends the segment of the old
   set (R2 and R3 do not change).
+  **Built**: `ColocatedNode::cut_for_new_set` (`node/roll.rs`). The `Roll` of a move names the
+  members of the new set in its `replicas` field (D4), so the journal state and the chain record
+  name the set that keeps each segment. A leader cuts when the machines that keep the tail
+  segment, as it knows the log, are not the members of its configuration: at its win, after the
+  rounds of its recovery and before any new command, and at each beat while that is still so.
+  The beat is for the one case where the win knows less than the log: the repair probe (CTRL)
+  owns the slot of a `Roll` at the win. The fold can then ignore the `Roll` of the win, and the
+  beat cuts again. A second `Roll` is safe (R2: the fold ignores a `Roll` that does not name the
+  tail plus one; `OneEnd` of `specs/tla/segment-roll/` with any number of rolls). The commands
+  that the new round chose below its second cut are in the segment of the old set, as the slots
+  in flight are (M6).
 - **M3. A new member joins at a held prefix.** A member of the new set takes its floor at a slot
   `t`, at most one past the `Roll`, as the trim-point jump does (`Message::TrimmedTo`). It joins
   only once a majority of one older set holds every slot below `t` (`F + 1` machines of a set of
@@ -301,8 +315,8 @@ harder than moving the next segment. So the data stays, and the writers move.
   release needs no holder: a new member joins after the old set retired, and its join carries
   the journal state at its floor, as the trim-point jump does, which says whether its cut is
   below the release (`reach_retire_join`; with the control `retire_held_all` it never joins). A reader of an old segment must find its holders. The chain at the
-  matchmakers (R5) is the place for that, but its record holds the replicas that the `Roll`
-  named (D4), not the set of the round: Open below.
+  matchmakers (R5) is the place for that: its record holds the set that the `Roll` of the move
+  named (M2). No party reads the chain yet: Open below.
 - **M9. Durability.** With one lost disk in a set of three, no slot that a machine dropped is lost
   (`Durable`; `wipe` is complete, the `*_wipe` runs are bounded). More than one lost disk is
   not checked. This is what the copy and the held tally gave before.
@@ -322,15 +336,23 @@ of a segment (`Audience::ReplicasOf`, `node/route.rs`, the route mark and the ch
 of `ColocatedNode`), with the oracles `ROUTE_TRUE` and `ROUTE_ON_PREFIX` of consensus-sim and
 their mutants `RouteFromTail` and `RouteOnDecision`. The removal of the copy is complete.
 **What stays**: `Command::Roll` and its fold, and the chain of
-segments at the matchmakers with its publish. Who calls for the cut is Open below.
+segments at the matchmakers with its publish.
+
+**What is built (the move, step 1: M2).** A deployment turns the move on when its bootstrap
+configuration names the machines that keep the first segment (`Config::segment_replicas`, the
+members of the bootstrap configuration; `None` is the plain arm, where only a call of
+`ColocatedNode::roll` cuts the log and a reconfiguration cuts nothing). There, the leader of a
+round whose configuration has other members than the machines that keep the tail segment
+proposes the `Roll` of its set (M2 above). A reconfiguration that changes only the quorum
+system keeps the members, so it cuts nothing. A roll of the caller names no replicas there
+(`RollRefusal::NamesReplicas`) and keeps the set. Not built: M3 to M5 and M8. A new member of
+such a deployment still copies the log through the catch-up, as on every matchmaker
+deployment. In consensus-sim, the flavor `segment-move` walks it: the oracle `TAIL_KEPT` (once
+the faults stop, the machines that the chosen log names for its tail segment are the members
+of the configuration in force) with the mutant `NoCut`.
 
 **Open**, each decided before the code that needs it:
 
-- Who asks for the cut. In the model each leader of a new set proposes the `Roll`. In the code,
-  either each reconfiguration to a new set cuts, or the caller asks for the move in one call
-  (my reading: one call, so that a caller who only changes a grid, as R9 allows today, cuts
-  no segment). The `replicas` field
-  of the `Roll` (D4) then names nothing: the set of a segment is the configuration of its round.
 - Pure voters (D2, #1271 (pure voters)). The new shape needs the acceptors of a set to hold its
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
   them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
@@ -338,8 +360,9 @@ segments at the matchmakers with its publish. Who calls for the cut is Open belo
   `JournalState::replicas`, the replicas of a segment in `specs/tla/compartments/`); it removed
   only their route. R9 (`roll(Some(replicas))`), R10 (the bootstrap replicas) and R11 ("move
   the log off the acceptors") follow that decision.
-- The chain record under M8: it must name the set that holds a segment. Today it holds the
-  replicas that the `Roll` named.
+- The read of the chain: the record of a segment names its set now (`Opening::replicas`, from
+  the `Roll` of the move), but no party reads the chain yet. The record of the first segment
+  names no set: its machines are the members of the bootstrap configuration.
 - Retirement under M8: the model has the rule. How a machine of an old set hears the release
   is not decided (a beat of the leader, a probe or the matchmakers), and the release of the
   model is not a `Truncate` command of the log. The code can also stop a machine at its cut,

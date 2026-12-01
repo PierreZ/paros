@@ -77,14 +77,19 @@ pub struct Config {
     /// owner), and the format marker does not record it (#754).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub replica_count: usize,
-    /// The replicas of the first segment (R6, R10 of
-    /// `docs/architecture/04-7-segments.md` §4.7): the [`crate::ReplicaNode`]s,
-    /// by id, that keep the slots of the log from slot 0 until a `Roll` names
-    /// another set ([`crate::journal::JournalState::replicas`]). **`None` is
-    /// the plain arm**: the deployment has no replicas of a segment. Segments
-    /// exist only with matchmakers (R10, D5). Fixed when the journal is created and
-    /// recorded in the format marker with the rest, so a restart never changes
-    /// it.
+    /// The machines that keep the first segment (M1 of
+    /// `docs/architecture/04-7-segments.md` §4.7.5): the slots of the log from
+    /// slot 0 until a `Roll` names another set
+    /// ([`crate::journal::JournalState::replicas`]). **`None` is the plain
+    /// arm**: only a call of [`crate::ColocatedNode::roll`] cuts the log.
+    /// With `Some`, a segment is the range of slots that one set of machines
+    /// wrote: the leader of a round whose configuration has other members
+    /// than the machines that keep the tail segment cuts the log and names
+    /// its members (the cut of a move, M2). So it names the members of the
+    /// bootstrap configuration; with another set, the first leader cuts at
+    /// once. Segments exist only with matchmakers (R10, D5). Fixed when the
+    /// journal is created and recorded in the format marker with the rest, so
+    /// a restart never changes it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub segment_replicas: Option<ReplicaSet>,
     /// The journal this node serves, named with its tenant (#184, #235):

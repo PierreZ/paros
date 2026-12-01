@@ -304,6 +304,9 @@ impl World {
                      segments",
                 ));
             }
+            Some(RollResult::Refused(RollRefusal::NamesReplicas)) => {
+                unreachable!("this roll names no replicas")
+            }
             None => format!("{} is not running.", who(id)),
         };
         // A roll is a client's ask, not a change of the acceptors: it cuts no

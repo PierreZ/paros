@@ -15,6 +15,20 @@
 //! plain log never decides a `Roll` and stays in its first segment (R10,
 //! R11). There is no pause (R4a, dropped on 2026-11-25): the leader pipelines
 //! across a `Roll` like across any other command.
+//!
+//! **The cut of a move** (M2 of §4.7.5). On a deployment whose configuration
+//! names the machines that keep the first segment
+//! ([`crate::contract::Config::segment_replicas`]), a segment is the range of
+//! slots that one set of machines wrote, and the `Roll` that opens a segment
+//! names that set. A leader whose configuration has other members than the
+//! machines that keep the tail segment proposes that `Roll` itself
+//! (`ColocatedNode::cut_for_new_set`): when it wins, after the rounds of
+//! its recovery and before any new command, and at each beat while the tail
+//! as it knows the log is still the segment of another set. A reconfiguration
+//! is a round change, so the leader of the round that a reconfiguration
+//! opened is the one that cuts; a leader of the old set never proposes that
+//! `Roll` (`roll_old` of `specs/tla/segment-move/` is the control). A caller
+//! names no replicas there ([`RollRefusal::NamesReplicas`]).
 
 use std::collections::BTreeMap;
 
@@ -48,6 +62,13 @@ pub enum RollRefusal {
     /// The deployment has no matchmakers (D5): a roll needs the matchmakers
     /// that will hold the chain of segments.
     NoMatchmakers,
+    /// The roll names replicas on a deployment where a segment is kept by
+    /// the set of machines that wrote it
+    /// ([`crate::contract::Config::segment_replicas`] is set): there the
+    /// leader of a new set names them
+    /// (the cut of a move, M2 of §4.7.5), and a roll of the caller keeps
+    /// the set (`None`).
+    NamesReplicas,
 }
 
 impl ColocatedNode {
@@ -83,6 +104,9 @@ impl ColocatedNode {
         if !self.config.has_matchmakers() {
             return RollResult::Refused(RollRefusal::NoMatchmakers);
         }
+        if replicas.is_some() && self.config.segment_replicas.is_some() {
+            return RollResult::Refused(RollRefusal::NamesReplicas);
+        }
         let next = self.tail_segment().successor();
         let tail = self.replica.journal().segment.id;
         assert!(next > tail, "a roll names a segment past the folded tail");
@@ -108,15 +132,28 @@ impl ColocatedNode {
         answer
     }
 
-    /// The tail segment as this node knows the log (R4c): the fold of its
-    /// chosen prefix, then each later `Roll` it knows, in slot order, when it
-    /// names the tail plus one ([`SegmentId::after`]). It knows a `Roll`
-    /// chosen, in an open round, or still pending in its recovery (a
-    /// bounded recovery opens its rounds a page at a time;
-    /// [`Recovery::pending`] leaves out the slots the repair probe owns). A
-    /// guess that is wrong costs a `Roll` the fold ignores, never safety.
+    /// The tail segment as this node knows the log (R4c):
+    /// [`ColocatedNode::known_tail`] without the machines that keep it.
     pub(super) fn tail_segment(&self) -> SegmentId {
-        let folded = self.replica.journal().segment.id;
+        self.known_tail().0
+    }
+
+    /// The tail segment as this node knows the log (R4c), and the machines
+    /// that keep it: the fold of its chosen prefix, then each later `Roll`
+    /// it knows, in slot order, when it names the tail plus one
+    /// ([`SegmentId::after`]). It knows a `Roll` chosen, in an open round,
+    /// or still pending in its recovery (a bounded recovery opens its rounds
+    /// a page at a time; [`Recovery::pending`] leaves out the slots the
+    /// repair probe owns). A guess that is wrong costs a `Roll` the fold
+    /// ignores, never safety.
+    ///
+    /// The machines are those the last such `Roll` that names a set named
+    /// (D4), and before any, those of the first segment
+    /// ([`crate::contract::Config::segment_replicas`]): `None` when neither
+    /// names one.
+    fn known_tail(&self) -> (SegmentId, Option<ReplicaSet>) {
+        let journal = self.replica.journal();
+        let folded = journal.segment.id;
         let after = self.replica.folded();
         let chosen = self.replica.chosen().range(after..).filter_map(|slot| {
             self.replica
@@ -143,9 +180,18 @@ impl ColocatedNode {
         later.extend(chosen);
         let known = later.len();
         let mut tail = folded;
+        let mut keepers = journal
+            .replicas
+            .as_ref()
+            .or(self.config.segment_replicas.as_ref());
+        let folded_keepers = keepers.is_some();
         for command in later.into_values() {
             if let Command::Roll(roll) = command {
-                tail = tail.after(roll);
+                let next = tail.after(roll);
+                if next != tail && roll.replicas.is_some() {
+                    keepers = roll.replicas.as_ref();
+                }
+                tail = next;
             }
         }
         assert!(
@@ -156,6 +202,64 @@ impl ColocatedNode {
             usize::try_from(tail.0 - folded.0).is_ok_and(|rolls| rolls <= known),
             "each step of the known tail is one Roll the node knows above its fold"
         );
-        tail
+        assert!(
+            keepers.is_some() || !folded_keepers,
+            "a segment never loses the machines that keep it"
+        );
+        (tail, keepers.cloned())
+    }
+
+    /// **The cut of a move** (M2 of §4.7.5): on a leader whose configuration
+    /// has other members than the machines that keep the tail segment,
+    /// propose the `Roll` that opens the next segment for its members. A
+    /// no-op on a node that is not the leader, on a leadership that a higher
+    /// ballot passed, on a deployment with no matchmakers (D5), and on one
+    /// that names no machines for its first segment (the plain arm: only a
+    /// call of [`ColocatedNode::roll`] cuts there).
+    ///
+    /// The tail is the one this node knows ([`ColocatedNode::known_tail`]),
+    /// so a `Roll` of the move that is chosen, open or still in the recovery
+    /// is not proposed twice. It can know less than the log holds (a slot
+    /// that the repair probe owns): the fold then ignores this `Roll`, and
+    /// the next beat judges the tail again.
+    pub(super) fn cut_for_new_set(&mut self) {
+        if self.role != NodeRole::Leader
+            || self.ballot < self.acceptor.promised()
+            || !self.config.has_matchmakers()
+            || self.config.segment_replicas.is_none()
+        {
+            return;
+        }
+        let members = self.belief.config().members();
+        let (tail, keepers) = self.known_tail();
+        let keepers =
+            keepers.expect("a deployment that names the first set knows the set of its tail");
+        if keepers.members() == members {
+            return;
+        }
+        probe!(reachable, "move: the leader of a new set cuts the log");
+        let next = tail.successor();
+        let set = ReplicaSet::new(members.iter().copied());
+        let result = self.open_proposal(
+            None,
+            Delegation::Auto,
+            Command::Roll(Roll {
+                next,
+                replicas: Some(set),
+            }),
+        );
+        assert!(
+            matches!(result, ProposeResult::Accepted(_)),
+            "a leader that no ballot passed admits its cut"
+        );
+        let (tail, keepers) = self.known_tail();
+        assert!(
+            tail == next,
+            "the cut opens the next segment of the known tail"
+        );
+        assert!(
+            keepers.is_some_and(|k| k.members() == self.belief.config().members()),
+            "after its cut, the tail that a leader knows is the segment of its set"
+        );
     }
 }

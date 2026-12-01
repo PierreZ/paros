@@ -130,6 +130,16 @@ asks the next segment, as a Delos client that gets a "sealed" error refetches th
 (`JournalState::replicas`), and the chain record holds the boundary state that a replica joins
 from (`Opening::boundary`).
 
+The cut of a move is built (M2 of §4.7.5 of the architecture; the model
+`specs/tla/segment-move/`). On a deployment that names the machines of its first segment
+(`Config::segment_replicas`), a segment is the range of slots that one set of machines wrote. The
+leader of a round whose configuration has other members than the machines that keep the tail
+segment proposes the `Roll` itself, before any new command, and the `Roll` names its members
+(`ColocatedNode::cut_for_new_set`, `node/roll.rs`). The reconfiguration is a round change as in
+[MMP §4.2]; the cut by the new round is a rule of paros, with the control `roll_old` of the model.
+The rest of the move (the join of a new member, the campaign and the catch-up that copy nothing,
+the retirement) is not built.
+
 Divergences from the sources (each a departure of §4.7.4, with its check):
 
 - The `Roll` is a new command (departure 1). [PMS §3] decides a configuration through the state

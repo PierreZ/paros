@@ -43,7 +43,10 @@ write, and the leader does not wait for it. When a valid `Roll` is chosen at slo
 the last slot of its segment, and the next segment starts at `s + 1`. A `Roll` is valid when it
 names the segment after the tail; any other `Roll` changes nothing. Paxos chooses one value for
 each slot, so every node ends a segment at the same slot. A roll needs matchmakers: a deployment
-without them refuses it. A change of the acceptors is a new ballot, and it cuts no segment.
+without them refuses it. A change of the acceptors is a new ballot, and it cuts no segment,
+with one exception. A deployment can name the machines that keep its first segment. Then a
+segment is the range of slots that one set of machines wrote: the leader of a new set of machines
+proposes the `Roll` itself, before any new command, and the `Roll` names its members.
 
 The replicas that keep a sealed segment, and the chain of segments at the matchmakers, are not
 built yet. The design is

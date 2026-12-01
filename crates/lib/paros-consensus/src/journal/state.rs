@@ -123,10 +123,11 @@ pub struct JournalState {
     /// ever chosen in it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub segment: Segment,
-    /// The replicas of the tail segment that the last valid `Roll` naming a
-    /// set named (R6, D4 of §4.7): a `Roll` with no set keeps the set of the
-    /// segment before it. `None` until a `Roll` named one: the replicas of
-    /// the first segment, which the bootstrap configuration names
+    /// The machines that keep the tail segment (R6, D4 of §4.7; M1 of
+    /// §4.7.5): the set that the last valid `Roll` naming one named. A `Roll`
+    /// with no set keeps the set of the segment before it. `None` until a
+    /// `Roll` named one: the machines of the first segment, which the
+    /// bootstrap configuration names
     /// ([`crate::contract::Config::segment_replicas`]), keep every segment
     /// until then. A function of the chosen prefix like the rest of the
     /// state, so the floor seals it and a trim-point jump carries it.

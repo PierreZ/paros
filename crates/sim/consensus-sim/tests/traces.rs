@@ -294,6 +294,16 @@ fn tlc_accepts_the_segment_walks() {
     accepts(Spec::Matchmaker, &Flavor::segments());
 }
 
+/// The walks of the move: the cut of a new set is a `Roll` that its leader
+/// proposes in the batch of its win, above the rounds of its recovery. The
+/// matchmaker spec follows it as an opaque fresh command of that ballot, so
+/// it checks that the cut is a proposal that a leader may make there. That
+/// the set in force keeps the tail is judged on these walks by `TAIL_KEPT`.
+#[test]
+fn tlc_accepts_the_segment_move_walks() {
+    accepts(Spec::Matchmaker, &Flavor::segment_move());
+}
+
 #[test]
 fn tlc_accepts_the_reconfigured_compartment_walks() {
     accepts(Spec::MatchmakerGrid, &Flavor::reconfiguring());
