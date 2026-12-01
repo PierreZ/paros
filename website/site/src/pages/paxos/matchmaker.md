@@ -46,8 +46,8 @@ each slot, so every node ends a segment at the same slot. A roll needs matchmake
 without them refuses it. A change of the acceptors is a new ballot, and it cuts no segment,
 with one exception. A deployment can name the machines that keep its first segment. Then a
 segment is the range of slots that one set of machines keeps: the leader of a new set of machines
-proposes the `Roll` itself, and the `Roll` names its members. The leader takes no new command
-before that `Roll`.
+proposes the `Roll` itself when it wins, before any new command, and the `Roll` names its members.
+A leader that could not read the whole log at its win can cut a second time later.
 
 The replicas that keep a sealed segment, and the chain of segments at the matchmakers, are not
 built yet. The design is

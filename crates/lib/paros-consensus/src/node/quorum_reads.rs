@@ -282,7 +282,6 @@ impl ColocatedNode {
             || !self.leadership_settled()
             || self.ballot < self.acceptor.promised()
             || watermark < self.proposer.next_slot()
-            || self.holds_for_cut()
         {
             return;
         }

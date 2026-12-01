@@ -427,6 +427,9 @@ impl Flavor {
         Self {
             name: "segment-move",
             moving: true,
+            // A leader that a handoff named can know less than the log: it
+            // judges the tail from the rounds that it inherited.
+            options: &[Action::Reconfigure, Action::Truncate, Action::Handoff],
             ..Self::segments()
         }
     }

@@ -23,12 +23,15 @@
 //! names that set. A leader whose configuration has other members than the
 //! machines that keep the tail segment proposes that `Roll` itself
 //! (`ColocatedNode::cut_for_new_set`): when it wins, after the rounds of
-//! its recovery, or at the first beat after that. The cut is the first new
-//! command of the round: until the tail that the leader knows is the segment
-//! of its set, the leader admits no new command
-//! (`ColocatedNode::holds_for_cut`). While the repair probe owns a slot, the
-//! leader can know less than the log: it does not cut and admits nothing,
-//! and it cuts at the first beat after the probe closed. A reconfiguration
+//! its recovery and before any new command, and at each beat while the tail
+//! as it knows the log is still the segment of another set. The cut of the
+//! win is the first new command of the round. When the repair probe owns a
+//! slot at the win, or when a handoff named a leader whose chosen prefix is
+//! behind, the leader can know less than the log, the fold can ignore that
+//! cut, and the cut of a later beat lies above the commands that the round
+//! admitted in between. Those commands are in the segment of the old set,
+//! as the slots in flight at a move are (`specs/tla/segment-cut/`: a leader
+//! of the new set that cuts at any slot, more than once). A reconfiguration
 //! is a round change, so the leader of the round that a reconfiguration
 //! opened is the one that cuts. No `Roll` of the move by a leader of an older
 //! round is chosen (`roll_old` of `specs/tla/segment-move/` is the
@@ -209,29 +212,6 @@ impl ColocatedNode {
         (tail, keepers.cloned())
     }
 
-    /// Whether this leader holds every new command for the cut of a move
-    /// (M2 of §4.7.5: the cut is the first new command of the round). True
-    /// on a deployment that names the machines of its first segment, while
-    /// the repair probe owns a slot (the leader can know less than the log)
-    /// or while the tail that the leader knows is the segment of another
-    /// set. Always false on the plain arm.
-    ///
-    /// The caller is a leader that no higher ballot passed.
-    pub(super) fn holds_for_cut(&self) -> bool {
-        assert!(
-            self.role == NodeRole::Leader,
-            "only a leader holds a command for its cut"
-        );
-        if self.config.segment_replicas.is_none() {
-            return false;
-        }
-        if self.proposer.probe().is_some() {
-            return true;
-        }
-        let (_, keepers) = self.known_tail();
-        keepers.is_none_or(|k| k.members() != self.belief.config().members())
-    }
-
     /// **The cut of a move** (M2 of §4.7.5): on a leader whose configuration
     /// has other members than the machines that keep the tail segment,
     /// propose the `Roll` that opens the next segment for its members. A
@@ -243,17 +223,14 @@ impl ColocatedNode {
     ///
     /// The tail is the one this node knows ([`ColocatedNode::known_tail`]),
     /// so a `Roll` of the move that is chosen, open or still in the recovery
-    /// is not proposed twice. While the repair probe owns a slot the node
-    /// can know less than the log holds, so it cuts nothing: the first beat
-    /// after the probe closed judges the tail.
+    /// is not proposed twice. It can know less than the log holds (a slot
+    /// that the repair probe owns): the fold then ignores this `Roll`, and
+    /// the next beat judges the tail again.
     pub(super) fn cut_for_new_set(&mut self) {
         if self.role != NodeRole::Leader
             || self.ballot < self.acceptor.promised()
             || self.config.segment_replicas.is_none()
         {
-            return;
-        }
-        if self.proposer.probe().is_some() {
             return;
         }
         let members = self.belief.config().members();
@@ -266,7 +243,18 @@ impl ColocatedNode {
         probe!(reachable, "move: the leader of a new set cuts the log");
         let next = tail.successor();
         let set = ReplicaSet::new(members.iter().copied());
-        let frontier = self.proposer.next_slot();
+        // The cut names the segment after the known tail, so it must lie
+        // above every `Roll` that the known tail read. The open rounds and
+        // the recovered values are below the allocator frontier; so is each
+        // chosen slot that this leader knows, since no higher ballot passed
+        // it.
+        assert!(
+            self.replica
+                .chosen()
+                .last()
+                .is_none_or(|top| *top < self.proposer.next_slot()),
+            "the cut takes a slot above every chosen slot that its leader knows"
+        );
         let result = self.open_proposal(
             None,
             Delegation::Auto,
@@ -275,12 +263,9 @@ impl ColocatedNode {
                 replicas: Some(set),
             }),
         );
-        // The cut is ordered after every `Roll` that the known tail read:
-        // those are chosen slots, open rounds and recovered values, all
-        // below the allocator frontier.
         assert!(
-            result == ProposeResult::Accepted(frontier),
-            "a leader that no ballot passed admits its cut at the allocator frontier"
+            matches!(result, ProposeResult::Accepted(_)),
+            "a leader that no ballot passed admits its cut"
         );
         let (tail, keepers) = self.known_tail();
         assert!(

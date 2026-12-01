@@ -273,14 +273,20 @@ harder than moving the next segment. So the data stays, and the writers move.
   segment names its set in its boundary state (before any move, the set is
   `Config::segment_replicas`). A leader cuts when the machines that keep the tail
   segment, as it knows the log, are not the members of its configuration: at its win, after the
-  rounds of its recovery, or at the first beat after that. The cut is the first new command of
-  the round, as in the model: until the tail that the leader knows is the segment of its set,
-  the leader admits no new command (`ColocatedNode::holds_for_cut`; a proposal answers
-  `ProposeResult::NotLeader` with the leader itself as the hint, so the caller tries again).
-  While the repair probe (CTRL) owns a slot, the leader can know less than the log: it does not
-  cut and it admits nothing, and it cuts at the first beat after the probe closed. The cost is
-  that a leader of such a deployment admits nothing while the probe owns a slot, with or
-  without a move. A later leader judges the tail again from its own recovery.
+  rounds of its recovery and before any new command, and at each beat while that is still so.
+  A leader can know less than the log: the repair probe (CTRL) owns a slot at its win, or a
+  handoff named it and its chosen prefix is behind the rounds that it inherited. The fold can
+  then ignore the `Roll` that it proposed, and a beat cuts again once it knows more. Then the
+  cut that counts is not the first new command of its round: the commands that the round
+  admitted before it lie in the segment that the log gives to the old set. They are as the
+  slots in flight of M6: the old set learns them as a learner, and a new member joins only
+  past a prefix that `F + 1` machines of an older set hold (M3). The model checks it:
+  `specs/tla/segment-cut/` is `segment-move/` with `CutRule = "any"`, where a leader of a new
+  set cuts or not at its win, whatever it knows, cuts again at any later slot, and has its GC
+  fence below its cut, as `node/gc.rs` has. Every invariant of `segment-move/` holds there but
+  `OneCut`, which is not a claim: the first valid cut ends the segment (R2). The control
+  `roll_old` still fails. So the leader admits commands at once, with no hold: the rule is
+  "only a leader of the new set cuts", not "the cut comes first".
 - **M3. A new member joins at a held prefix.** A member of the new set takes its floor at a slot
   `t`, at most one past the `Roll`, as the trim-point jump does (`Message::TrimmedTo`). It joins
   only once a majority of one older set holds every slot below `t` (`F + 1` machines of a set of
@@ -346,7 +352,7 @@ members of the bootstrap configuration; `None` is the plain arm, where only a ca
 `ColocatedNode::roll` cuts the log and a reconfiguration cuts nothing). There, the leader of a
 round whose configuration has other members than the machines that keep the tail segment
 proposes the `Roll` of its set (M2 above). A reconfiguration that changes only the quorum
-system keeps the members, so it cuts nothing. The leader admits no new command before its cut. A roll of the caller names no replicas there
+system keeps the members, so it cuts nothing. A roll of the caller names no replicas there
 (`RollRefusal::NamesReplicas`) and keeps the set. Not built: M3 to M5 and M8. A new member of
 such a deployment still copies the log through the catch-up, as on every matchmaker
 deployment. In consensus-sim, the flavor `segment-move` walks it: the oracle `TAIL_KEPT` (once
