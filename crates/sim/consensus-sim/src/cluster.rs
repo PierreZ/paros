@@ -1143,29 +1143,6 @@ impl Cluster {
         self.ready_digest = fnv1a(self.ready_digest, &batch.to_le_bytes());
     }
 
-    /// Judge each `Commit` that node `id` routed to the replicas of a
-    /// segment in `batch` ([`ROUTE_TRUE`](crate::oracle::ledger::ROUTE_TRUE)).
-    fn judge_routes(
-        &mut self,
-        id: NodeId,
-        batch: &[(Audience, Message)],
-        first: Option<&ReplicaSet>,
-    ) {
-        for (audience, message) in batch {
-            if let (Audience::ReplicasOf { segment, replicas }, Message::Commit { slot, .. }) =
-                (audience, message)
-            {
-                self.ledger.route_holds(
-                    &format!("node {}", id.0),
-                    *slot,
-                    *segment,
-                    replicas,
-                    first,
-                );
-            }
-        }
-    }
-
     /// Run the driver loop of node `id` until its batches are empty.
     fn drain_node(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let replicas = self.replica_ids();
@@ -1250,7 +1227,6 @@ impl Cluster {
             for envelope in &out {
                 self.judge_sent(&format!("node {}", id.0), envelope);
             }
-            self.judge_routes(id, &batch, known.first.as_ref());
             self.send_from(id, out, cx);
             for (slot, _, command, outcome) in &committed {
                 self.applied(&format!("node {}", id.0), *slot, command, outcome, cx);
@@ -2570,104 +2546,26 @@ fn plant(mutant: Option<Mutant>, batch: &mut [(Audience, Message)]) {
     }
 }
 
-/// What a node's driver reads off the node before its batch, for the bugs
-/// it plants and the routes it judges.
+/// What a node's driver reads off the node before its batch, for the bug
+/// it plants.
 struct Known {
     /// The ballot of the node's belief.
     belief: Ballot,
-    /// The journal state at the head of the node's fold.
-    tail: paros_consensus::journal::state::JournalState,
-    /// The replicas of the first segment that the node's configuration names.
-    first: Option<ReplicaSet>,
-    /// The first slot the node's fold has not applied.
-    folded: Slot,
-    /// The lowest slot at or past `folded` where the node holds a `Roll`
-    /// record: the last slot of the tail segment as far as the node knows.
-    tail_end: Option<Slot>,
 }
 
 impl Known {
     fn of(node: &paros_consensus::ColocatedNode) -> Self {
-        let folded = node.replica().folded();
-        let tail_end = node
-            .acceptor()
-            .records()
-            .range(folded..)
-            .find(|(_, (_, command))| matches!(command, Command::Roll(_)))
-            .map(|(slot, _)| *slot);
         Self {
             belief: node.acceptors_since(),
-            tail: node.replica().journal(),
-            first: node.config().segment_replicas.clone(),
-            folded,
-            tail_end,
         }
     }
 }
 
-/// The bugs a node's driver plants on a batch from what the node knows:
-/// [`Mutant::BeliefFence`] from its belief, and [`Mutant::RouteFromTail`]
-/// and [`Mutant::RouteOnDecision`] from its tail segment and the replicas
-/// of its first segment.
-fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut Vec<(Audience, Message)>) {
-    match mutant {
-        Some(Mutant::BeliefFence) => belief_fences(known.belief, batch),
-        Some(Mutant::RouteFromTail) => route_from_tail(&known.tail, known.first.as_ref(), batch),
-        Some(Mutant::RouteOnDecision) => {
-            route_on_decision(known, batch);
-        }
-        _ => {}
-    }
-}
-
-/// The [`Mutant::RouteOnDecision`] bug: a `Commit` a leader sends to the
-/// learners for a slot its fold has not reached also goes to the replicas
-/// of its tail segment, at the decision, over the hole below it. It routes
-/// no slot past a `Roll` the leader holds above its fold: that slot is of
-/// a later segment, a second bug that `ROUTE_TRUE` judges, and the control
-/// plants one bug.
-fn route_on_decision(known: &Known, batch: &mut Vec<(Audience, Message)>) {
-    let tail = &known.tail;
-    let Some(replicas) = tail.replicas.clone().or_else(|| known.first.clone()) else {
-        return;
-    };
-    let decided: Vec<(Audience, Message)> = batch
-        .iter()
-        .filter(|(audience, message)| {
-            !matches!(audience, Audience::ReplicasOf { .. })
-                && matches!(message, Message::Commit { slot, .. }
-                    if *slot > known.folded && known.tail_end.is_none_or(|end| *slot <= end))
-        })
-        .map(|(_, message)| {
-            (
-                Audience::ReplicasOf {
-                    segment: tail.segment.id,
-                    replicas: replicas.clone(),
-                },
-                message.clone(),
-            )
-        })
-        .collect();
-    batch.extend(decided);
-}
-
-/// The [`Mutant::RouteFromTail`] bug: every `Commit` to the replicas of a
-/// segment names the tail segment of the leader's fold and its replicas.
-fn route_from_tail(
-    tail: &paros_consensus::journal::state::JournalState,
-    first: Option<&ReplicaSet>,
-    batch: &mut [(Audience, Message)],
-) {
-    let Some(replicas) = tail.replicas.clone().or_else(|| first.cloned()) else {
-        return;
-    };
-    for (audience, _) in batch {
-        if let Audience::ReplicasOf { .. } = audience {
-            *audience = Audience::ReplicasOf {
-                segment: tail.segment.id,
-                replicas: replicas.clone(),
-            };
-        }
+/// The bug a node's driver plants on a batch from what the node knows:
+/// [`Mutant::BeliefFence`] from its belief.
+fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, Message)]) {
+    if mutant == Some(Mutant::BeliefFence) {
+        belief_fences(known.belief, batch);
     }
 }
 
@@ -2753,25 +2651,6 @@ fn route(
                 to: Party::Proxy(proxy),
                 msg: Wire::Paxos(msg.clone()),
             });
-            continue;
-        }
-        // The replicas of a segment are replica sites, or nodes of the pool
-        // when a `Roll` named nodes.
-        if let Audience::ReplicasOf {
-            replicas: named, ..
-        } = audience
-        {
-            for to in named.members().iter().filter(|to| Some(**to) != me) {
-                let to = if replicas.contains(to) {
-                    Party::Replica(*to)
-                } else {
-                    Party::Node(*to)
-                };
-                out.push(Envelope {
-                    to,
-                    msg: Wire::Paxos(msg.clone()),
-                });
-            }
             continue;
         }
         if let Audience::Node(to) = audience

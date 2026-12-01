@@ -13,7 +13,7 @@ journal above the core would compose them and write no consensus of its own (a l
 segment goes to a new set of machines** (Pierre, D11). No machine copies a sealed segment. §4.7.5
 is the desired state of that shape, with its model `specs/tla/segment-move/` (PR #1608
 (segment-move model)). The code still has the shape before it: the paragraphs "What is built"
-below, D2 to D5 and R1, the states and the replicas of R5, R4d, R6 and R9 to R12
+below, D2 to D5 and R1, the states and the replicas of R5, R6 and R9 to R12
 describe that code, and §4.7.5 lists what
 the rework removes and what is open again. Each removal deletes its text here in the same pull request.
 
@@ -62,26 +62,17 @@ and the next segment) and a quorum read there in `ReplicaReady::sealed_reads`. A
 joins a later segment from the boundary state (`ReplicaNode::join_segment`, refused off a fresh
 replica or off a state that is not the start of a segment).
 
-**What is built (step 5, second part).** The route of R4d. The journal state holds the replicas of
+**What is built (step 5, second part).** The journal state holds the replicas of
 the tail segment (`JournalState::replicas`): a valid `Roll` that names a set gives it to the
 segment it opens, and a `Roll` with none keeps the set before it (D4). The bootstrap configuration
-names the replicas of the first segment (`Config::segment_replicas`; `None` is the plain arm). A
-leader routes the `Commit` of each slot that its own fold applied to the replicas of the segment of
-that slot (`Audience::ReplicasOf`, `node/route.rs`), so the route is a fold of a chosen prefix; the
-`Commit` to the learners does not change (D2). A routed `Commit` carries a ballot that chose its
-slot: the ballot of the leader's own decision, or of a `Commit` it learned. It never carries the
-ballot of the leader's own record, which can stand at a later ballot that chose nothing (a
-recovery vote for the chosen command). A proxy leader keeps its `Commit` to the learners:
-the leader's walk routes every slot, delegated or not. The chain record holds the boundary state
+names the replicas of the first segment (`Config::segment_replicas`; `None` is the plain arm).
+The chain record holds the boundary state
 (`Opening::boundary`, the journal state after the `Roll`), which the oracle `CHAIN_TRUE` of
-consensus-sim judges against its own fold of the chosen log; the oracle `ROUTE_TRUE` judges each
-routed `Commit` (its controls are the mutants `RouteFromTail`, caught by `ROUTE_TRUE`, and
-`RouteOnDecision`, caught by `ROUTE_ON_PREFIX`). Segments exist only with matchmakers,
-so a deployment without them routes nothing. **Open** (step 8): two kinds of slot are not routed. A slot that a
-follower folded and the leader of its time never routed is not routed by the next leader. A slot
-that the leader learned with no choosing ballot (a catch-up replay, the decided tail of a handoff, a
-heal in Phase 1) is not routed either. Today the `Commit` to the
-learners reaches every replica, and with pure voters that `Commit` goes away. Not built yet: the chain in the matchmaking and probe answers, and the walk of consensus-sim with
+consensus-sim judges against its own fold of the chosen log. The route of a `Commit` to the
+replicas of a segment (`Audience::ReplicasOf`, `node/route.rs`, the oracle `ROUTE_TRUE`) was
+built with this step and is removed (D11): a replica of a segment gets each `Commit` as a
+learner (`Audience::Learners` reaches every replica site, D2), and it pulls what it missed.
+Not built: the chain in the matchmaking and probe answers, and the walk of consensus-sim with
 replicas of segments that join from the chain. The acceptors may compact past the `Roll` of a segment before its
 replicas hold it: the compaction of a `Truncate` waits for no replica. A replica of that segment
 that lags below the `Roll` then gets only trim points of a later segment and refuses each one.
@@ -144,7 +135,12 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   alone keeps one end for each segment, with every routing rule off (`safety_bare`). Source:
   the replica rule of the core (`replica.rs`: the fold is contiguous or it stops).
 - **R4. Routing.** These rules keep a `Commit` away from the wrong replicas. Without them a
-  `Commit` can go astray, and two ends still cannot exist.
+  `Commit` can go astray, and two ends still cannot exist. **The code has no route now** (D11):
+  the route of R4d was built and is removed, since no machine copies a segment. R4b and R4c
+  are rules of the core and stay in the code (the gap fill, `tail_segment` of `node/roll.rs`).
+  R4a and R4d stay as rules of the model `specs/tla/segment-roll/`, which no code follows.
+  **Open** (the model of who learns a segment under the move, §4.7.5): whether the move needs
+  them, or the model loses its route.
   - **R4a. No pause** (Pierre, 2026-11-25). The plan had a pause: a leader proposes nothing
     above a `Roll` of its own ballot until that `Roll` is chosen at its ballot. With R4d the
     model shows that routing does not need it (`barrier_off_commit`, `barrier_off_full`), so
@@ -176,9 +172,9 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   a merge over a matchmaker quorum, and a handover carries the map by the same merge, as it
   carries `history` and the retirement records. There is no compare-and-set. Source: the
   registry of Matchmaker Paxos §3.2.
-- **R6. The replicas of a segment.** A `Commit` goes to the learners as today (D2), and also to
-  the replicas of the segment of its slot. From step 8 on, it goes to the replicas of the
-  segment of its slot only (pure voters, #1271). A replica starts at the start of its segment from the
+- **R6. The replicas of a segment.** A `Commit` goes to the learners (D2), and a replica of a
+  segment is a learner. The route to the replicas of the segment of a slot, and the plan to keep
+  only that route from step 8 on (pure voters, #1271), are removed (D11). A replica starts at the start of its segment from the
   boundary state (the `JournalState` that `Message::TrimmedTo` carries), with the trim-point
   jump of the core. It stops at the end. It catches up from the acceptors while they hold the
   slots. A read that reaches a sealed replica at or above its end
@@ -225,8 +221,8 @@ fence, where the segment id lives, the reply owner, the garbage of the chain).
   object store is I/O and stays out of `paros-consensus`. Source: Delos (the BackupLoglet).
 
 The cooperative handoff (`relinquish_to`) needs no rule of its own: the successor keeps the
-ballot, and with R4d its route is a fold of the chosen prefix that it learns
-(`specs/tla/segment-roll/`, the section of the model in `specs/tla/README.md`).
+ballot, and in the model its route is a fold of the chosen prefix that it learns (R4d,
+`specs/tla/segment-roll/`, the section of the model in `specs/tla/README.md`).
 
 #### 4.7.4 Departures from the papers
 
@@ -237,7 +233,7 @@ ballot, and with R4d its route is a fold of the chosen prefix that it learns
 | 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won` and `roll_old`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and seven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, and `chain`) |
 
 R4d is not a departure: it changes no vote and no choice. It says when a learner message leaves,
-from what the leader learned.
+from what the leader learned. No code follows it now (R4).
 
 #### 4.7.5 The move with no copy
 
@@ -296,9 +292,6 @@ harder than moving the next segment. So the data stays, and the writers move.
   (`Durable`; `wipe` is complete, the `*_wipe` runs are bounded). More than one lost disk is
   not checked. This is what the copy and the held tally gave before.
 
-**What the rework still removes** (D11): the route of a `Commit` to the replicas of a segment
-(R4d, and the route of R6), with the oracle `ROUTE_TRUE` of consensus-sim. The list of files
-comes with the removal.
 **Removed so far**: the heal of a sealed segment (its `Decree` at the matchmakers, its proposer
 `Healer`, the heals of a chain record, the reads of the heals, the version stamp of a held
 report, the flavors `segment-heal` and `segment-heal-handover` with the oracle `HEAL_TRUE`, and
@@ -309,7 +302,11 @@ removed members of the fold, the moved stop, the flavor `segment-reseat` with th
 `Outcome::Held` and the state `Held` of R5, the pull of a sealed segment from a peer, the
 trimmed stop of a replica (`JournalState::releases`), the flavor `segment-replicas` of
 consensus-sim with the oracle `TRIM_TRUE` and its mutant, and the models `held-floor*/`, `held-reseat/` and `peer-pull/` (R7 and R8). The checks of
-a compaction over a retry moved from `held-floor-hold/` to `truncation-retries/`. **What stays**: `Command::Roll` and its fold, and the chain of
+a compaction over a retry moved from `held-floor-hold/` to `truncation-retries/`; the route of a `Commit` to the replicas
+of a segment (`Audience::ReplicasOf`, `node/route.rs`, the route mark and the choosing ballots
+of `ColocatedNode`), with the oracles `ROUTE_TRUE` and `ROUTE_ON_PREFIX` of consensus-sim and
+their mutants `RouteFromTail` and `RouteOnDecision`. The removal of the copy is complete.
+**What stays**: `Command::Roll` and its fold, and the chain of
 segments at the matchmakers with its publish. Who calls for the cut is Open below.
 
 **Open**, each decided before the code that needs it:
@@ -323,7 +320,7 @@ segments at the matchmakers with its publish. Who calls for the cut is Open belo
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
   them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
   bound to a segment, `join_segment`, the "sealed" answer, `Config::segment_replicas`,
-  `JournalState::replicas`, the replicas of a segment in `specs/tla/compartments/`) and removes
+  `JournalState::replicas`, the replicas of a segment in `specs/tla/compartments/`); it removed
   only their route. R9 (`roll(Some(replicas))`), R10 (the bootstrap replicas) and R11 ("move
   the log off the acceptors") follow that decision.
 - The chain record under M8: it must name the set that holds a segment. Today it holds the

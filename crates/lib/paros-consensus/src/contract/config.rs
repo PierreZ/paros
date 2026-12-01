@@ -81,10 +81,8 @@ pub struct Config {
     /// `docs/architecture/04-7-segments.md` §4.7): the [`crate::ReplicaNode`]s,
     /// by id, that keep the slots of the log from slot 0 until a `Roll` names
     /// another set ([`crate::journal::JournalState::replicas`]). **`None` is
-    /// the plain arm**: the deployment has no replicas of a segment, and a
-    /// leader routes no `Commit` to one. Segments exist only with
-    /// matchmakers (R10, D5): a deployment without them routes nothing,
-    /// whatever this names. Fixed when the journal is created and
+    /// the plain arm**: the deployment has no replicas of a segment. Segments
+    /// exist only with matchmakers (R10, D5). Fixed when the journal is created and
     /// recorded in the format marker with the rest, so a restart never changes
     /// it.
     #[cfg_attr(feature = "serde", serde(default))]

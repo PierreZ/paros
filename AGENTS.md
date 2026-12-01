@@ -57,12 +57,11 @@ departures, is `docs/architecture/04-7-segments.md` (§4.7).
 
 **The rework of segments (Pierre, 2026-11-30).** A segment stays on the machines that wrote it,
 and the next segment goes to a new set of machines by a reconfiguration and then the `Roll`. No
-machine copies a sealed segment. The copy that steps 5 to 7 of the plan built is to be removed:
-the heals, `SetReplicas`, the held tally and `Hold` are removed, and the route to the replicas
-of a segment comes next; the
+machine copies a sealed segment. The copy that steps 5 to 7 of the plan built is removed:
+the heals, `SetReplicas`, the held tally, `Hold` and the route to the replicas of a segment; the
 `Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
 again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
-`specs/tla/segment-move/` its model. The order: the model (done), the docs, the removal, then
+`specs/tla/segment-move/` its model. The order: the model (done), the docs (done), the removal (done), then
 the move. The lesson: before a design moves data, ask whether the data must move at all.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
@@ -102,7 +101,7 @@ reconfiguration (`specs/tla/zero-stall/`: the bypass check, the decision hold an
 Phase 1, the handoff of a ballot that bypassed, two bypasses in a row; #1018 (zero-stall model,
 more rules)), the `Roll` cut of segments
 (`specs/tla/segment-roll/`: one end for each segment, the route of a `Commit` on a known chosen
-prefix, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
+prefix, a rule of the model that no code follows since the route is removed, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
 plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
 at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
 that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30), and the boundaries of

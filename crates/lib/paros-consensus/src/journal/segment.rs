@@ -82,8 +82,8 @@ pub struct Roll {
     /// The segment this `Roll` opens: valid only as the tail plus one.
     pub next: SegmentId,
     /// Where `next` lives (D4): `None` keeps the replicas of the segment the
-    /// `Roll` ends, `Some` names new ones. The fold judges `next` alone; the
-    /// replicas are carried for the routing of later steps.
+    /// `Roll` ends, `Some` names new ones. The fold judges `next` alone and
+    /// keeps the replicas in the journal state.
     pub replicas: Option<ReplicaSet>,
 }
 

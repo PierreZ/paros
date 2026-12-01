@@ -49,11 +49,6 @@
 //!    of a segment also holds its boundary state: the journal state after
 //!    the `Roll`, term included, that the journal rules fold, with the
 //!    replicas the chosen log names for the segment.
-//! 9. **The route is true** ([`ROUTE_TRUE`]): a `Commit` that a leader
-//!    sends to the replicas of a segment (R6, R4d of §4.7) names a slot
-//!    whose every slot below is chosen ([`ROUTE_ON_PREFIX`]), and the
-//!    segment and the replicas
-//!    that the journal rules fold the chosen log below it into.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,12 +75,6 @@ pub const PREFIX_SHRINKS: &str = "the durable chosen prefix never shrinks";
 pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
 /// Oracle 8.
 pub const CHAIN_TRUE: &str = "the chain of segments is the one the chosen log gives";
-/// Oracle 9.
-pub const ROUTE_TRUE: &str =
-    "a Commit goes to the replicas of the segment that the chosen log gives its slot";
-/// Oracle 9, its first half: R4d alone.
-pub const ROUTE_ON_PREFIX: &str =
-    "a Commit goes to the replicas of a segment only once every slot below it is chosen";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -322,48 +311,6 @@ impl Ledger {
             Outcome::Rolled(tail) => Some((*tail, command)),
             _ => None,
         }
-    }
-
-    /// Oracle 9: `who` routed the `Commit` of `slot` to `replicas` as the
-    /// replicas of `segment`, in a deployment whose first segment `first`
-    /// names.
-    ///
-    /// # Panics
-    ///
-    /// If a slot below `slot` is not chosen (R4d), or the chosen log below
-    /// `slot` folds it into another segment or names other replicas.
-    pub fn route_holds(
-        &mut self,
-        who: &str,
-        slot: Slot,
-        segment: SegmentId,
-        replicas: &ReplicaSet,
-        first: Option<&ReplicaSet>,
-    ) {
-        if let Some(hole) = (0..slot.0).find(|s| !self.chosen.contains_key(&Slot(*s))) {
-            panic!(
-                "{ROUTE_ON_PREFIX}: {who} routed slot {} while slot {hole} below it is not chosen",
-                slot.0
-            );
-        }
-        let (chosen, commands) = (&self.chosen, &self.commands);
-        let lookup = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
-        let mut expected = (SegmentId::FIRST, first.cloned());
-        for s in 0..slot.0 {
-            let (_, outcome) = self.journal.judge(Slot(s), lookup);
-            if let (Outcome::Rolled(tail), Some(Command::Roll(roll))) = (outcome, lookup(Slot(s))) {
-                expected.0 = tail.id;
-                if roll.replicas.is_some() {
-                    expected.1.clone_from(&roll.replicas);
-                }
-            }
-        }
-        assert!(
-            expected.0 == segment && expected.1.as_ref() == Some(replicas),
-            "{ROUTE_TRUE}: {who} routed slot {} to {replicas:?} of segment {}, and the chosen log gives {expected:?}",
-            slot.0,
-            segment.0,
-        );
     }
 
     /// The journal view after the chosen `Roll` at `slot`, and the replicas

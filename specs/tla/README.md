@@ -232,8 +232,8 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
-| Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` | not built (step 3 of `docs/archive/journal-design-a/prompt.md`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | not built (the rework of segments, 2026-11-30) | `segment-move/` | the model; the heals, `SetReplicas`, `Hold` and the held tally are removed, and the removal of the route and the code of the move come after |
+| Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
+| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | not built (the rework of segments, 2026-11-30) | `segment-move/` | the model; the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route), and the code of the move comes after |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -2066,8 +2066,8 @@ replicas reading, the state space passed 79 million distinct states without an e
 split the readers instead.
 
 Not in the model for segments: a leader change with a `Roll` (a `Noop` that fills a `Roll` slot);
-the route of a `Commit` to the replicas of its segment (R4d; `Learn` reaches every replica, and
-`segment-roll/` checks the route) and the catch-up from a peer replica; a reader that walks the
+the route of a `Commit` to the replicas of its segment (R4d, a rule of `segment-roll/` that no
+code follows; `Learn` reaches every replica); a reader that walks the
 chain across several answers (each read is judged at one replica, and a "sealed" answer sends
 the reader on). The read in this folder has no ballots and no promise fence: the fences of a
 leaderless read are `reads/`, which the segments leave as they are (2026-11-25): a read at a
@@ -2653,6 +2653,12 @@ does not check a machine reference that survives a restart: the reference of moo
 at each incarnation.
 
 ### `segment-roll/`: the `Roll` cut of a segment, for step 1 of the segments in the core
+
+The route of this model (`Sent`, `Route`, R4a and R4d) is a rule that no code follows: the
+route of a `Commit` to the replicas of a segment was built and is removed (D11 of
+`docs/architecture/04-7-segments.md`). The cut, the fold of a chosen prefix (R3) and the tail
+segment of a new leader (R4c) are in the code. **Open** (the model of who learns a segment
+under the move, §4.7.5): whether this model keeps its route.
 
 The plan is `docs/archive/journal-design-a/prompt.md` (Pierre, 2026-11-24): segments come down
 into `paros-consensus` as an optional behaviour, and a segment ends at a decided command, the

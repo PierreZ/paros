@@ -129,9 +129,7 @@ pub struct JournalState {
     /// the first segment, which the bootstrap configuration names
     /// ([`crate::contract::Config::segment_replicas`]), keep every segment
     /// until then. A function of the chosen prefix like the rest of the
-    /// state, so the floor seals it and a trim-point jump carries it: a
-    /// leader routes the `Commit` of a slot to the replicas of its segment
-    /// from its own fold (R4c, R4d), never from the chain.
+    /// state, so the floor seals it and a trim-point jump carries it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub replicas: Option<ReplicaSet>,
 }
