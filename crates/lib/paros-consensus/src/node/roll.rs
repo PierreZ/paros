@@ -24,7 +24,11 @@
 //! machines that keep the tail segment proposes that `Roll` itself
 //! (`ColocatedNode::cut_for_new_set`): when it wins, after the rounds of
 //! its recovery and before any new command, and at each beat while the tail
-//! as it knows the log is still the segment of another set. A reconfiguration
+//! as it knows the log is still the segment of another set. The cut of the
+//! win is the first new command of the round. When the repair probe owns a
+//! slot at the win, the leader can know less than the log, the fold can
+//! ignore that cut, and the cut of a later beat lies above the commands
+//! that the round admitted in between. A reconfiguration
 //! is a round change, so the leader of the round that a reconfiguration
 //! opened is the one that cuts; a leader of the old set never proposes that
 //! `Roll` (`roll_old` of `specs/tla/segment-move/` is the control). A caller
@@ -184,7 +188,6 @@ impl ColocatedNode {
             .replicas
             .as_ref()
             .or(self.config.segment_replicas.as_ref());
-        let folded_keepers = keepers.is_some();
         for command in later.into_values() {
             if let Command::Roll(roll) = command {
                 let next = tail.after(roll);
@@ -203,8 +206,8 @@ impl ColocatedNode {
             "each step of the known tail is one Roll the node knows above its fold"
         );
         assert!(
-            keepers.is_some() || !folded_keepers,
-            "a segment never loses the machines that keep it"
+            keepers.is_some() || self.config.segment_replicas.is_none(),
+            "a deployment that names the machines of its first segment knows those of each tail"
         );
         (tail, keepers.cloned())
     }
@@ -239,6 +242,10 @@ impl ColocatedNode {
         }
         probe!(reachable, "move: the leader of a new set cuts the log");
         let next = tail.successor();
+        assert!(
+            next > self.replica.journal().segment.id,
+            "a cut names a segment past the folded tail"
+        );
         let set = ReplicaSet::new(members.iter().copied());
         let result = self.open_proposal(
             None,

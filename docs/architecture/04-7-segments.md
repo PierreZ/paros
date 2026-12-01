@@ -276,9 +276,12 @@ harder than moving the next segment. So the data stays, and the writers move.
   The beat is for the one case where the win knows less than the log: the repair probe (CTRL)
   owns the slot of a `Roll` at the win. The fold can then ignore the `Roll` of the win, and the
   beat cuts again. A second `Roll` is safe (R2: the fold ignores a `Roll` that does not name the
-  tail plus one; `OneEnd` of `specs/tla/segment-roll/` with any number of rolls). The commands
-  that the new round chose below its second cut are in the segment of the old set, as the slots
-  in flight are (M6).
+  tail plus one; `OneEnd` of `specs/tla/segment-roll/` with any number of rolls). In that case the cut is not the
+  first new command of the round: the commands that the new round admitted between its win and
+  its second cut lie in a segment that the log gives to the old set, and only the new set voted
+  for them. The model has no faulty record, so it does not have this case. My reading: these
+  slots are as the slots in flight of M6 (the old set learns them as a learner). It is not
+  checked: **Open** below, to decide before M3.
 - **M3. A new member joins at a held prefix.** A member of the new set takes its floor at a slot
   `t`, at most one past the `Roll`, as the trim-point jump does (`Message::TrimmedTo`). It joins
   only once a majority of one older set holds every slot below `t` (`F + 1` machines of a set of
@@ -353,6 +356,12 @@ of the configuration in force) with the mutant `NoCut`.
 
 **Open**, each decided before the code that needs it:
 
+- The second cut of a round (M2, "Built"). When the repair probe owns the slot of a `Roll` at
+  the win, a leader of a new set can admit commands below the cut that counts. No model has
+  this case. Two ways: a model of `segment-move/` with a faulty record and the second cut, which
+  checks that each such slot has `F + 1` holders before a join counts on them; or a leader of a
+  new set that admits no new command while the probe owns a slot. Decide it before the join of
+  M3 is built, since the join is the first rule that counts holders.
 - Pure voters (D2, #1271 (pure voters)). The new shape needs the acceptors of a set to hold its
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
   them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
