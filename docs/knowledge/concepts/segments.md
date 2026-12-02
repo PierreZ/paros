@@ -119,16 +119,10 @@ too; its reader comes in step 5. A node publishes an end only after its fold app
 (`node/chain.rs`), on every path that folds a slot (the walk, a refold past a healed hole, a
 trim-point jump, the boot), and a publish completes at a majority (`publisher.rs`). The model is the chain of `specs/tla/handover-scalars/`.
 
-The replica of one segment is built (step 5, first part; the model `specs/tla/compartments/`). A
-`ReplicaNode` is bound to the segment of its base (`Replica::bind_segment`). Its walk stops at the
-`Roll` that ends that segment, and the replica is then sealed: it keeps the `Roll` when it
-compacts, takes no slot past the end and no trim point, and answers a read past the end
-`LogRead::Sealed` (the end and the next segment), so the reader knows that its chain is stale and
-asks the next segment, as a Delos client that gets a "sealed" error refetches the chain
-([Delos §3.2]). A fresh replica joins a later segment from the boundary state
-(`ReplicaNode::join_segment`). The journal state carries the replicas of the tail segment
-(`JournalState::replicas`), and the chain record holds the boundary state that a replica joins
-from (`Opening::boundary`).
+The replica of one segment was built and is removed (2026-12-02, the shrink of the core to
+Matchmaker and Compartmentalized Paxos): a `ReplicaNode` keeps the whole log. The journal state
+still carries the replicas that a `Roll` names (`JournalState::replicas`), and the chain record
+the boundary state (`Opening::boundary`); both leave with the `Roll`.
 
 Divergences from the sources (each a departure of §4.7.4, with its check):
 

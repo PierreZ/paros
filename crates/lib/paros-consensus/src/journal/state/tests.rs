@@ -320,66 +320,6 @@ fn a_roll_is_judged_alike_under_both_writer_modes_and_with_new_replicas() {
     }
 }
 
-/// A state from outside the core is judged by `is_well_formed`, one check
-/// for each ordering that `assert_invariants` asserts.
-#[test]
-fn a_state_out_of_order_is_not_well_formed() {
-    use crate::journal::segment::{Segment, SegmentId};
-    let good = JournalState::default();
-    assert!(good.is_well_formed());
-    let tail = JournalState {
-        segment: Segment {
-            id: SegmentId(2),
-            start: Slot(5),
-        },
-        ..good.clone()
-    };
-    assert!(tail.is_well_formed());
-    let bad = [
-        JournalState {
-            first_seq: Seq(1),
-            ..good.clone()
-        },
-        JournalState {
-            term: 1,
-            ..good.clone()
-        },
-        JournalState {
-            leader: Some(LeaderUuid(1)),
-            ..good.clone()
-        },
-        JournalState {
-            leader: Some(LeaderUuid::UNSET),
-            term: 1,
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(1),
-                start: Slot(0),
-            },
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(0),
-                start: Slot(3),
-            },
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(4),
-                start: Slot(3),
-            },
-            ..good.clone()
-        },
-    ];
-    for state in bad {
-        assert!(!state.is_well_formed(), "{state:?}");
-    }
-}
-
 /// A valid `Roll` that names replicas gives them to the segment it opens; a
 /// valid `Roll` with none keeps the set before it (D4); a `Roll` that is not
 /// valid changes no set.

@@ -232,7 +232,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
-| Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
+| Segments in the core: the `Roll` cut, the chain, the route of a `Commit` and the replicas of a segment (rules of the model only: the route and the replicas were built and are removed) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs` | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -2020,58 +2020,6 @@ What the model does not find: no rule of the code is refuted, and no design deci
 question. The rule for held answers (#1232) is the decision of 2026-11-20 (`Unknown`, resolved
 through `expected_seq`). The read replica's rule is the rule of `reads/`, and the walk's rule is the module doc
 of `replica.rs` ("the fold is contiguous or it stops").
-
-**The replicas of a segment** (R6 of `docs/architecture/04-7-segments.md`, step 5 of the
-segments plan). The leader may propose a `Roll` at its frontier (`Rolls`). A chosen `Roll` at slot
-`s` ends a segment at `s + 1` and takes no seq. Once the chosen prefix reaches a `Roll`, the chain
-gets the start of the next segment and the boundary state, the fold at the `Roll` (`Publish`; the
-chain itself is `handover-scalars/`). A replica of segment `k > 0` (`SegOf`) walks nothing before
-it joins. It joins once the chain holds `k`: it jumps to the start of `k` with the boundary state
-of the chain, as the trim-point jump does (`Join`). It then holds the scalars of that state and
-no record of an earlier segment (its `base` is the first seq it holds). It walks its segment and
-stops after the `Roll` that ends it. A read at a replica covers the writes of its segment and of
-the later ones; a write below its base is read from an earlier segment. A sealed replica answers
-a read with the records of its segment and "sealed" (`ReadSealed`), and the reader asks the
-replica of the next segment, whose own read covers the rest.
-
-The invariants judge a replica that started at its segment: `InOrder` (the fold of the prefix
-above the base), `Dense` (the ranges cover `[base, next)`), `AnswerAgrees`, and `ReadFresh` (a
-served read holds each complete write at or above the base; a "sealed" answer comes only from a
-segment that ended, and holds each such write below its end). `InSegment` says that no slot a
-replica walked comes after the `Roll` that ends its segment. `ChainTrue` says that each segment
-of the chain starts after a chosen `Roll`, with every slot below chosen, and that its boundary
-state is the fold below its start. `BaseTrue` says that the base of a replica is the next seq of
-the boundary state of its segment, also after a restart, so that a replica drops no record of its
-own segment. `Ends` also judges the segments: each replica walks to the end
-of its segment, or to the frontier.
-
-| Check | Result | What it shows |
-|---|---|---|
-| `segments_walk`, `segments_restart` | pass | `r2` keeps segment 1 and joins from the chain; with a restart |
-| `segments_stop` | pass | `r1` stops at the end of segment 0 |
-| `segments_restart_read` | pass | a read at the replica of segment 1, with a restart |
-| `segments_read`, `segments_read_sealed` | pass | a read at the replica of segment 1, and at the sealed replica of segment 0 |
-| `live_segments` | pass | the chain gets the segment, `r2` joins, and each replica walks to the end of its segment |
-| `segments_empty` (control) | `InOrder` fails | the joining replica starts from the empty state, not the boundary state |
-| `segments_early` (control) | `InOrder` fails | the chain holds the fold one slot before the `Roll` |
-| `segments_rebase` (control) | `BaseTrue` fails | the boot folds again from the next seq of its refold, and drops the records of its segment |
-| `segments_nostop` (control) | `InSegment` fails | the replica walks on past the `Roll` that ends its segment |
-| `segments_serve` (control) | `ReadFresh` fails | a sealed replica serves a read past its end as if it were the tail: a write of segment 1 that was complete is missing |
-| `reach_segment_read`, `reach_segment_sealed`, `reach_segment_sealed_answer` | violation | a replica of segment 1 serves a read after a write; a sealed replica and a joined one at once; a "sealed" answer to a read after a write |
-
-The pass checks are small (one or two writes, one `Roll`, at most one restart, no leader change,
-segments 0 and 1), so that the folder stays inside its CI budget. With two writes and both
-replicas reading, the state space passed 79 million distinct states without an end; the checks
-split the readers instead.
-
-Not in the model for segments: a leader change with a `Roll` (a `Noop` that fills a `Roll` slot);
-the route of a `Commit` to the replicas of its segment (R4d, a rule of `segment-roll/` that no
-code follows; `Learn` reaches every replica); a reader that walks the
-chain across several answers (each read is judged at one replica, and a "sealed" answer sends
-the reader on). The read in this folder has no ballots and no promise fence: the fences of a
-leaderless read are `reads/`, which the segments leave as they are (2026-11-25): a read at a
-replica of a segment takes the same quorum of watermarks, and the fences of `reads/` do not
-depend on segments. The plan named `reads/` too for the read across a roll.
 
 Not in the model: the log itself (`multi-paxos/`), the proxy leader (`proxy-leader/`), more
 than one journal (a lane never mixes journals, so one lane is enough), the `NotLeader` refusal at

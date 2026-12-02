@@ -61,8 +61,9 @@ handoff, the rejoin of a retired node, the tenant id and the TLA+ models with no
 tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
 "The work in order"). The tree before the first removal is commit `3a02fe0` of main. The move
 of a segment to a new set of machines (the cut of D12 and D13, `Config::segment_replicas`, the
-models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first;
-the replica of a segment, then the `Roll` and the chain, come next.
+models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first,
+then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
+the segments of `specs/tla/compartments/`); the `Roll` and the chain come next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, leader handoff, matchmakers, grid quorums, proxy leaders,
@@ -81,7 +82,7 @@ only a resize record changes, the floor and the register across the handover; #1
 and the two fences of the state transfer; `specs/tla/handover-scalars/`: the retirement records
 and the effective configuration across a handover; #1230 (rules no check tests)), the batcher, the replica and the read replica (`specs/tla/compartments/`: each write of a
 batch gets one range, the walk in slot order, the refold at boot, the read replica's leaderless
-read, the held answers of a deposed leader (#1232 (held writes)), the replicas of a segment (a join from the boundary state, a stop at the end, the "sealed" answer); #1190 (rework 6.10)), the proxy leader (`specs/tla/proxy-leader/`: a `Commit` only on a
+read, the held answers of a deposed leader (#1232 (held writes)); #1190 (rework 6.10)), the proxy leader (`specs/tla/proxy-leader/`: a `Commit` only on a
 Phase-2 quorum of the configuration that the round's `Accept` carried, a round that moves to
 another proxy when its proxy is gone; #1188 (rework 2.9)), leaderless reads
 (`specs/tla/reads/`: the read basis of a leadership that won, the fence of a `PreReadAck` on the

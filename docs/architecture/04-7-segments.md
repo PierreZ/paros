@@ -25,8 +25,11 @@ D0, D1, D4 and D11 to D15. The move is removed first: the cut of a leader of a n
 `Config::segment_replicas`, the flavor `segment-move` of consensus-sim and the models
 `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`. The join (D14) and the
 retry rule (D15) were never merged (PR #1618 (join of a new member), closed). The replica of a
-segment and then the `Roll` and the chain leave in the next two pull requests, and this section
-then moves to `docs/archive/`. Until then, the text below that names the move is history.
+segment is removed second (R6: `Replica::bind_segment`, `ReplicaNode::join_segment`,
+`LogRead::Sealed`, `ReplicaReady::sealed_reads`, and the segments of `specs/tla/compartments/`):
+a `ReplicaNode` keeps the whole log again. The `Roll` and the chain leave in the next pull
+request, and this section then moves to `docs/archive/`. Until then, the text below that names
+the move or the replicas of a segment is history.
 
 This section is the desired state; the order of work is §6 of the plan, and §4.7.5 for the
 rework. The model of the cut is
