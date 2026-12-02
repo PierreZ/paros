@@ -1,0 +1,40 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs> [<minutes>]
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The join of a new member on answers that can be late (M3 of §4.7.5 of
+# docs/architecture/04-7-segments.md). The model is
+# `segment-move/SegmentMove.tla`, linked here so that the `segment-move` job
+# stays inside its minutes. Each check has `JoinRule = "told"`: a machine of
+# an older set answers a new member with the prefix that it holds, whether
+# it has no floor or joined past its own cut, and where it learned the cut.
+# The new member keeps the last answer of each machine and joins on the
+# answers of a majority of one older set. An answer can be late: the machine
+# can lose its disk, join for its own first set or retire after it answered.
+#
+# The reach checks: a join counts an answer that is late. One for each way
+# to be late. A machine of the old set answered and then lost its disk, and
+# the stores of the step of the join do not allow the join.
+reach_late            violation  ci
+# A machine answered that it has no floor and then joined for its own first
+# set (a chain of three sets): no majority of clean machines is left in the
+# step of the join.
+reach_late_join       violation  ci
+# A join counts an answer of a machine that retired, before or after it
+# answered: no majority of machines that still run gave the answers. Such
+# an answer covers only slots below the release, which need no holder.
+reach_late_retire     violation  ci
+# The control: with `JoinRule = "told_one"` a join counts the answer of one
+# machine of the old set. That machine then loses its disk, and a chosen
+# value is lost (`Durable`).
+told_one              violation  ci
+# The shapes of `segment-move/` with the same names. The pass checks of a
+# machine that joins or retires after its answer are `long` only.
+safety                pass       ci
+wipe                  pass       ci
+one_two               pass       ci
+chain_two_slots       pass       long  25
+share_three_wipe      pass       long  25
+retire_two            pass       long  25

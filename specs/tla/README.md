@@ -233,7 +233,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/` | the model, `segment-order/` for the order of the sets (D13), and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
+| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/`, `segment-join/` | the model, `segment-order/` for the order of the sets (D13), and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -3049,6 +3049,56 @@ names machines from a round below the round that named the machines of the tail 
 For this model each is a plain command, which every leader can propose. `roll_old` is the check of
 the same name of `segment-move/` with `CutRule = "any"`: a leader of the old set that proposes the
 cut of the new set. It is not the control of D13; `segment-order/` is the model of that rule.
+
+### `segment-join/`: the join of a new member on answers that can be late
+
+The model is `segment-move/SegmentMove.tla`, linked here so that the `segment-move` job stays
+inside its minutes. In `segment-move/`, the join of a new member reads the stores of the old set
+in the step of the join (`JoinRule = "held"`). The code cannot do that: a new member asks the
+machines of the old set, and each answer is the store of a machine when it answered. So each
+check of this folder has `JoinRule = "told"`. A machine of an older set answers a new member
+(`Tell`) with three facts: the prefix that it holds (`pre`), whether it has no floor or joined
+past its own cut (`clean`), and the first slot where it learned the cut for the set of the new
+member (`cut`). The new member keeps the last answer of each machine (`told`), and `Join` reads
+the answers of a majority of one older set in place of their stores.
+
+An answer can be late. After it answered, a machine can lose its disk, join for its own first
+set (a chain of three sets) or retire after a release. Three reach checks show that a join counts
+such an answer. `reach_late` finds a join that the stores of its step do not allow (`JoinLive`):
+two machines of a set of three answered, one of them lost its disk, and the new member joined on
+the two answers. `reach_late_join` finds a join with no majority of answers from machines that
+still have no floor (`JoinClean`): a machine answered and then joined for its own first set.
+`reach_late_retire` finds a join with no majority of answers from machines that still run
+(`JoinUp`): the join counts the answer of a machine that retired, before or after the answer.
+Such an answer covers only slots below the release, since a machine retires only once each slot
+that it holds is released; so this check shows that the case is reached, and no more. The
+control `told_one` counts the answer of one machine of the old set (`JoinRule = "told_one"`):
+that machine answers and then loses its disk, the new member joins, and a chosen value is lost
+(`Durable`). So the majority is needed.
+Every invariant of `segment-move/` holds on the six shapes below.
+
+Results (`segment-join/checks.txt`; TLC 2.19, 2026-12-02, distinct states): `safety` 23,765;
+`wipe` 744,214; `one_two` 28,185; and as `long` checks `chain_two_slots` 2,996,239,
+`share_three_wipe` 2,883,497 and `retire_two` 2,433,265, about 15 to 20 minutes each. The pass
+checks of a machine that joins for its own set or retires after its answer (`chain_two_slots`,
+`retire_two`) are `long` only: CI runs their reach checks, not their passes.
+
+What the checks do not show. The question of how a new member learns the held prefix stays
+**Open** (§4.7.5) until the code of the join is built:
+
+- The release is not in an answer. The join reads the release (`Kept0`, from the global `trunc`)
+  and a cut below the release in its own step. `Tell` builds `pre` and `cut` from that same
+  global release, not from what the machine heard (`heard[a]`). So a machine with no store
+  answers that it holds each slot below the release, and no other slot.
+- `clean` reads `sealed`, a variable that only the model has. The code has no such fact yet.
+- A new member keeps one answer for each machine and asks only for its first set.
+- The results are for six bounded shapes, and the three largest are `long` checks. The weekly
+  guard mutants do not run a `long` check.
+- The messages of the code are not decided, and the liveness of a join is not checked.
+
+`Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. A machine that
+lost its disk or retired answers too, with the answer of an empty store; that adds behaviours
+only. Each guard mutant of `SegmentMove.tla` also runs the `ci` checks of this folder.
 
 ### `segment-order/`: the sets of machines follow the order of the rounds
 

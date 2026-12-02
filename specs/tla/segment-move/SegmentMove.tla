@@ -95,7 +95,9 @@ None == "none"
 
 ASSUME RollBy \in {"new", "old"}
 ASSUME CutRule \in {"first", "any"}
-ASSUME JoinRule \in {"held", "one"}
+ASSUME JoinRule \in {"held", "one", "told", "told_one"}
+\* An answer holds the cut for the first set of the machine that asks.
+ASSUME JoinRule \in {"told", "told_one"} => ShareRule = "keep"
 ASSUME CampaignRule \in {"held", "any"}
 ASSUME CatchRule \in {"own", "any"}
 ASSUME GcRule \in {"fence", "won"}
@@ -144,12 +146,22 @@ VARIABLES prom,     \* the promise of each acceptor
           heard,    \* the release that each machine heard
           retired,  \* the machines that shut down and dropped their store
           gone,     \* a ghost: the slots that a retired machine held and dropped
-          sunk      \* a ghost: the highest floor of a retired machine
+          sunk,     \* a ghost: the highest floor of a retired machine
+          told      \* what each new member heard from each machine of an older set
 
 vars == <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped, base, sealed,
-          trunc, heard, retired, gone, sunk>>
-\* The variables of the release and of the retirement.
-rvars == <<trunc, heard, retired, gone, sunk>>
+          trunc, heard, retired, gone, sunk, told>>
+\* The variables of the release and of the retirement, and the answers that
+\* the new members heard.
+rvars == <<trunc, heard, retired, gone, sunk, told>>
+
+\* The answer of a machine of an older set to a new member of set g: the
+\* prefix that it holds (`pre`), whether it has no floor or joined past its
+\* own cut (`clean`), and the first slot where it learned the cut for set g
+\* (`cut`, NS when it learned none). An answer is the store of the machine
+\* when it answered: it can be late.
+Answer == [pre : 0..NS, clean : BOOLEAN, cut : 0..NS]
+NoAnswer == [pre |-> 0, clean |-> FALSE, cut |-> 0]
 
 TypeOK ==
   /\ prom \in [Acceptors -> 0..NB]
@@ -170,6 +182,7 @@ TypeOK ==
   /\ retired \subseteq Acceptors
   /\ gone \subseteq Slots
   /\ sunk \in 0..NS
+  /\ told \in [Acceptors -> [Acceptors -> Answer]]
 
 Init ==
   /\ prom = [a \in Acceptors |-> 0]
@@ -191,6 +204,7 @@ Init ==
   /\ retired = {}
   /\ gone = {}
   /\ sunk = 0
+  /\ told = [j \in Acceptors |-> [a \in Acceptors |-> NoAnswer]]
 
 \* A test that holds an `\E` is written `(test) = TRUE` in an action: TLC
 \* then judges it, and does not take each witness as a choice of the step.
@@ -387,6 +401,36 @@ CatchUp(n, p) ==
 DropVotes(a, f) == [s \in Slots |-> IF s < f THEN NoVote ELSE vote[a][s]]
 DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 
+\* The first slot at or above the release where machine a learned the cut
+\* for set g, NS when there is none.
+CutSeen(a, g) ==
+  LET rs == {u \in Slots : u >= Kept0 /\ learned[a][u] = RollTo[g]}
+  IN IF rs = {} THEN NS ELSE CHOOSE r \in rs : \A q \in rs : r <= q
+
+\* The store of machine a as an answer to a new member of set g.
+AnswerOf(a, g) ==
+  [pre |-> Max({t \in 0..NS : HoldBelow({a}, t)}),
+   clean |-> floor[a] = 0 \/ a \in sealed,
+   cut |-> CutSeen(a, g)]
+
+\* A machine a of an older set answers the new member j: j keeps the last
+\* answer of each machine. The answer can be late when j joins: a can lose
+\* its disk, join for its own first set or retire after it answered. A
+\* machine with no store answers that it holds each slot below the release
+\* and no other slot: those slots need no holder. A machine that lost its
+\* disk or retired answers too, with that same answer of an empty store:
+\* it adds behaviours only.
+Tell(a, j) ==
+  /\ told' = [told EXCEPT ![j][a] = AnswerOf(a, FirstSet(j))]
+  /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
+                 base, sealed, trunc, heard, retired, gone, sunk>>
+
+\* What the join reads from the machine a of H for set g: the
+\* store of a in this step, or with a told rule (`TellRule`) the last answer of
+\* a that j keeps.
+TellRule == JoinRule \in {"told", "told_one"}
+Seen(j, a, g) == IF TellRule THEN told[j][a] ELSE AnswerOf(a, g)
+
 \* A member j of set g joins at slot t (the first set has no older set, so
 \* its members never join): its floor goes to t, and it drops
 \* what it voted below. It never receives the slots below t. The machines
@@ -406,17 +450,19 @@ DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 \* does, and that state says whether the cut for set g is below the release.
 \* When it is, the segment of set g starts below the release, and the floor
 \* goes to the release at most.
+\* With `JoinRule = "told"` the join reads the answers that j keeps, and
+\* with the control `JoinRule = "told_one"` one answer is enough.
 Join(j, t) ==
   /\ Up(j)
   /\ floor[j] < t
   /\ \E g \in (IF ShareRule = "keep" THEN {FirstSet(j)} ELSE {h \in Gens : j \in Sets[h]}) :
      /\ \E k \in 1..(g - 1) :
-        \E H \in (IF JoinRule = "held" THEN Maj(Sets[k]) ELSE {{p} : p \in Sets[k]}) :
-          /\ HoldBelow(H, t)
-          /\ \A a \in H : floor[a] = 0 \/ a \in sealed
-          /\ \A a \in H : \A u \in Kept0..(t - 2) : learned[a][u] # RollTo[g]
+        \E H \in (IF JoinRule \in {"one", "told_one"} THEN {{p} : p \in Sets[k]} ELSE Maj(Sets[k])) :
+          /\ \A a \in H : Seen(j, a, g).pre >= t
+          /\ \A a \in H : Seen(j, a, g).clean
+          /\ \A a \in H : Seen(j, a, g).cut >= t - 1
           /\ (\A u \in 0..(Kept0 - 1) : Chosen(u, RollTo[g]) => t <= Kept0) = TRUE
-          /\ sealed' = IF \/ \E a \in H : learned[a][t - 1] = RollTo[g]
+          /\ sealed' = IF \/ \E a \in H : Seen(j, a, g).cut = t - 1
                            \/ \E u \in 0..(Kept0 - 1) : u < t /\ Chosen(u, RollTo[g])
                         THEN sealed \cup {j} ELSE sealed
   /\ floor' = [floor EXCEPT ![j] = t]
@@ -439,14 +485,14 @@ Release(t) ==
   /\ (\A s \in 0..(t - 1) : IsChosen(s)) = TRUE
   /\ trunc' = t
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
-                 base, sealed, heard, retired, gone, sunk>>
+                 base, sealed, heard, retired, gone, sunk, told>>
 
 \* Machine a hears the release, from a beat or from a peer. What it heard
 \* can be late, and it is never above the release.
 Hear(a) ==
   /\ heard' = [heard EXCEPT ![a] = trunc]
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
-                 base, sealed, trunc, retired, gone, sunk>>
+                 base, sealed, trunc, retired, gone, sunk, told>>
 
 \* Machine a, whose last set is g, shuts down and drops its store. A set
 \* has two lives. As voters, its members answer Phase 1 until the GC forgets
@@ -474,9 +520,10 @@ Retire(a) ==
      /\ floor' = [floor EXCEPT ![a] = 0]
      /\ learned' = [learned EXCEPT ![a] = [s \in Slots |-> None]]
      /\ sealed' = sealed \ {a}
-     /\ UNCHANGED <<wiped, base, phase, from, next, fence, hist, wm, msgs, trunc, heard>>
+     /\ UNCHANGED <<wiped, base, phase, from, next, fence, hist, wm, msgs, trunc, heard, told>>
 
-\* Machine a loses its disk. It never takes a step again.
+\* Machine a loses its disk. It never takes a step again, but `Tell` can
+\* still read its empty store.
 Wipe(a) ==
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
@@ -490,6 +537,10 @@ Wipe(a) ==
 \* With `RetireRule = "off"`, nothing is released and no machine retires.
 Releases == IF RetireRule = "off" THEN {} ELSE 1..NS
 Retirers == IF RetireRule = "off" THEN {} ELSE Acceptors
+\* With a told rule, each machine asks the machines of the sets before its
+\* first set.
+Askers == IF TellRule THEN Acceptors ELSE {}
+Older(j) == UNION {Sets[k] : k \in 1..(FirstSet(j) - 1)}
 
 Next ==
   \/ \E a \in Acceptors : Wipe(a)
@@ -500,6 +551,7 @@ Next ==
   \/ \E b \in Ballots, s \in Slots : Decide(b, s)
   \/ \E n, p \in Acceptors : CatchUp(n, p)
   \/ \E j \in Acceptors, t \in 1..NS : Join(j, t)
+  \/ \E j \in Askers : \E a \in Older(j) : Tell(a, j)
   \/ \E t \in Releases : Release(t)
   \/ \E a \in Retirers : Hear(a) \/ Retire(a)
 
@@ -632,6 +684,40 @@ Available ==
 WipedStill ==
   [][\A a \in wiped \cup retired :
        <<vote'[a], learned'[a], prom'[a], floor'[a]>> = <<vote[a], learned[a], prom[a], floor[a]>>]_vars
+
+\* JoinLive: each join is one that the stores allow in the step of the
+\* join. A majority of one set older than the first set of j holds each
+\* slot below the new floor.
+\* With `JoinRule = "told"` it is not a claim: a join can count an answer
+\* of a machine that lost its disk since (the reach check `reach_late`).
+JoinLive ==
+  [][\A j \in Acceptors :
+       floor'[j] > floor[j] => \E k \in 1..(FirstSet(j) - 1) : Held(k, floor'[j])]_vars
+
+\* The majorities of an older set whose answers let j join at t. For
+\* `JoinRule = "told"` only: `"told_one"` counts one machine.
+Counted(j, t) ==
+  {H \in UNION {Maj(Sets[k]) : k \in 1..(FirstSet(j) - 1)} :
+     \A a \in H : /\ told[j][a].pre >= t
+                   /\ told[j][a].clean
+                   /\ told[j][a].cut >= t - 1}
+
+\* JoinClean: each join can count a majority whose machines still have no
+\* floor or joined past their own cut. Not a claim with `JoinRule =
+\* "told"`: a machine can answer with no floor and then join for its own
+\* first set, before its cut (the reach check `reach_late_join`).
+JoinClean ==
+  [][\A j \in Acceptors :
+       floor'[j] > floor[j] =>
+         \E H \in Counted(j, floor'[j]) : \A a \in H : floor[a] = 0 \/ a \in sealed]_vars
+
+\* JoinUp: each join can count a majority of machines that did not retire.
+\* Not a claim with `JoinRule = "told"`: a join can count the answer of a
+\* machine that retired (the reach check `reach_late_retire`). Such an
+\* answer covers only slots below the release.
+JoinUp ==
+  [][\A j \in Acceptors :
+       floor'[j] > floor[j] => \E H \in Counted(j, floor'[j]) : H \cap retired = {}]_vars
 
 \* The floor guard of Phase 1: a machine promises no campaign that asks from
 \* below its floor. It holds no record there, and its promise would report
