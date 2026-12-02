@@ -11,7 +11,7 @@ journal above the core would compose them and write no consensus of its own (a l
 
 **The shape changed on 2026-11-30: a segment stays on the machines that wrote it, and the next
 segment goes to a new set of machines** (Pierre, D11). No machine copies a sealed segment. §4.7.5
-is the desired state of that shape, with its model `specs/tla/segment-move/` (PR #1608
+is the desired state of that shape, with its model `specs/tla/segment-move/` (removed; at commit `3a02fe0`; PR #1608
 (segment-move model)). The code still has the shape before it: the paragraphs "What is built"
 below, D2 to D5 and R1, the states and the replicas of R5, R6 and R9 to R12
 describe that code, and §4.7.5 lists what
@@ -75,8 +75,7 @@ replica or off a state that is not the start of a segment).
 
 **What is built (step 5, second part).** The journal state holds the replicas of
 the tail segment (`JournalState::replicas`): a valid `Roll` that names a set gives it to the
-segment it opens, and a `Roll` with none keeps the set before it (D4). The bootstrap configuration
-names the replicas of the first segment (`Config::segment_replicas`; `None` is the plain arm).
+segment it opens, and a `Roll` with none keeps the set before it (D4).
 The chain record holds the boundary state
 (`Opening::boundary`, the journal state after the `Roll`), which the oracle `CHAIN_TRUE` of
 consensus-sim judges against its own fold of the chosen log. The route of a `Commit` to the
@@ -249,7 +248,7 @@ from what the leader learned. No code follows it now (R4).
 #### 4.7.5 The move with no copy
 
 The desired state from 2026-11-30 (D11). Nothing of this subsection is built. Its model is
-`specs/tla/segment-move/` (`specs/tla/README.md` has its checks, its results and its Open list).
+`specs/tla/segment-move/` (removed; at commit `3a02fe0`, where `specs/tla/README.md` has its checks, its results and its Open list).
 A rule below is checked by the model unless it says "my reading" or **Open**.
 
 **Why.** With D2 the acceptors stay at a `Roll`, so a sealed segment has to leave them: the
@@ -345,7 +344,7 @@ segments at the matchmakers with its publish. Who calls for the cut is Open belo
 - Pure voters (D2, #1271 (pure voters)). The new shape needs the acceptors of a set to hold its
   segment, so they are not pure voters. Whether a separate replica tier holds a segment beside
   them is not decided. Until it is, my reading is that the rework keeps the rest of R1 and R6 (a `ReplicaNode`
-  bound to a segment, `join_segment`, the "sealed" answer, `Config::segment_replicas`,
+  bound to a segment, `join_segment`, the "sealed" answer, `Config::segment_replicas` (removed),
   `JournalState::replicas`, the replicas of a segment in `specs/tla/compartments/`); it removed
   only their route. R9 (`roll(Some(replicas))`), R10 (the bootstrap replicas) and R11 ("move
   the log off the acceptors") follow that decision.

@@ -2261,14 +2261,21 @@ impl Cluster {
         });
     }
 
-    /// A matchmaker merges a publish of the chain: persist, judge the chain
-    /// it now holds, then ack.
+    /// A matchmaker merges a publish of the chain: judge the records that
+    /// the node published, persist, judge the chain the matchmaker now
+    /// holds, then ack. The publish is judged before the merge, so a record
+    /// that the chosen log does not give is red by the oracle and not by the
+    /// merge of the matchmaker, which also refuses two records that differ.
     fn publish_request(
         &mut self,
         id: MatchmakerId,
         request: &SegmentPublish,
         cx: &mut Cx<'_, Self>,
     ) {
+        self.ledger.chain_holds(
+            &format!("the publish of node {}", request.from.0),
+            &request.records(),
+        );
         let site = self.matchmaker_mut(id);
         let Some(ack) = site.publish(request) else {
             return;
