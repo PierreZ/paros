@@ -31,12 +31,12 @@ A walk is a `Flavor` of `consensus-sim` (`cluster/flavor.rs`), or its own walk w
 | Flavor | Model | Trace spec | Walks |
 |---|---|---|---|
 | Single decree | `decree/` | `decree/DecreeTrace.tla` | the decree walk (`src/decree.rs`) |
-| Multi-Paxos on a majority, a grid, partitions | `multi-paxos/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `multi_paxos_five`, `grid`, `partitions` |
+| Multi-Paxos on a majority, a grid, partitions | `multi-paxos/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `partitions` |
 | Leader handoff | `leader-handoff/`, `node/` | `node/LeaderHandoffTrace.tla` | `handoff` |
-| Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `proxies_on_grid`, `compartments` |
+| Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `compartments` |
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
-| Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `replicas`, `compartments_compacting` |
-| Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `reads`, `lagging_reads` |
+| Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments`, `compartments_compacting` |
+| Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `compartments`, `lagging_reads` |
 | Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring` |
 | Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring` |
 | Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover` |

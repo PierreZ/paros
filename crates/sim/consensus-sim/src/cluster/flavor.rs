@@ -4,7 +4,7 @@
 use paros_consensus::Limits;
 use paros_consensus::membership::QuorumSystem;
 
-use super::Action;
+use super::{Action, reach};
 
 /// One deployment of `ColocatedNode`s, and the moves a walk may make on it.
 ///
@@ -51,6 +51,11 @@ pub struct Flavor {
     /// configuration in force stops for good when the faults stop
     /// (`cluster/control.rs`).
     pub controllers: bool,
+    /// The sites that the walk of this flavor must reach, beside the ones
+    /// every flavor reaches (`tests/flavors.rs`).
+    pub reach: &'static [&'static str],
+    /// The seeds of the walk of this flavor in `tests/flavors.rs`.
+    pub seeds: u64,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -97,7 +102,51 @@ pub enum Steer {
     Rolling,
 }
 
+/// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
+/// milliseconds in a debug build.
+pub const SEEDS: u64 = 60;
+
+/// Calls `$m!` with the constructor of every flavor of the cluster, in the
+/// order the tests walk them: the one list of flavors. `tests/flavors.rs`
+/// makes one test of each, and [`Flavor::all`] builds them.
+#[macro_export]
+macro_rules! for_each_flavor {
+    ($m:ident) => {
+        $m! {
+            multi_paxos,
+            handoff,
+            partitions,
+            proxies,
+            compartments,
+            compaction,
+            compartments_compacting,
+            disk_faults,
+            disk_faults_three,
+            matchmakers,
+            reconfigured_compartments,
+            reconfiguring,
+            retirement,
+            retiring,
+            lagging_reads,
+            handover,
+            segments,
+            healing,
+        }
+    };
+}
+
 impl Flavor {
+    /// Every flavor of the cluster ([`for_each_flavor`]).
+    #[must_use]
+    pub fn all() -> Vec<Self> {
+        macro_rules! build {
+            ($($flavor:ident),* $(,)?) => {
+                vec![$(Self::$flavor()),*]
+            };
+        }
+        for_each_flavor!(build)
+    }
+
     /// Plain Multi-Paxos: three acceptors, a majority, nothing else.
     #[must_use]
     pub fn multi_paxos() -> Self {
@@ -116,17 +165,8 @@ impl Flavor {
             limits: Limits::DEFAULT,
             mutant: None,
             controllers: false,
-        }
-    }
-
-    /// Multi-Paxos over five acceptors, with truncation.
-    #[must_use]
-    pub fn multi_paxos_five() -> Self {
-        Self {
-            name: "multi-paxos-5",
-            acceptors: 5,
-            options: &[Action::Truncate],
-            ..Self::multi_paxos()
+            reach: &[reach::LOST_UNSYNCED],
+            seeds: SEEDS,
         }
     }
 
@@ -136,18 +176,7 @@ impl Flavor {
         Self {
             name: "handoff",
             options: &[Action::Handoff],
-            ..Self::multi_paxos()
-        }
-    }
-
-    /// An acceptor grid of `rows × cols` full columns.
-    #[must_use]
-    pub fn grid(rows: usize, cols: usize) -> Self {
-        Self {
-            name: "grid",
-            acceptors: (rows * cols) as u64,
-            quorum: QuorumSystem::grid(rows, cols),
-            options: &[Action::Read],
+            reach: &[reach::HANDOFF, reach::LOST_UNSYNCED],
             ..Self::multi_paxos()
         }
     }
@@ -165,6 +194,11 @@ impl Flavor {
                 acks: 2,
             },
             options: &[Action::MoveRound],
+            reach: &[
+                reach::NAMED_COLUMN,
+                reach::MOVED_ROUND,
+                reach::LOST_UNSYNCED,
+            ],
             ..Self::multi_paxos()
         }
     }
@@ -176,52 +210,125 @@ impl Flavor {
             name: "proxy-leaders",
             proxies: 2,
             options: &[Action::Handoff],
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::TAKE_BACK,
+                reach::PROXY_CRASH,
+                reach::HANDOFF,
+                reach::LOST_UNSYNCED,
+            ],
             ..Self::multi_paxos()
         }
     }
 
-    /// Two proxy leaders over a `2 × 2` grid.
-    #[must_use]
-    pub fn proxies_on_grid() -> Self {
-        Self {
-            name: "proxy-leaders-grid",
-            proxies: 2,
-            options: &[Action::Handoff, Action::Read],
-            ..Self::grid(2, 2)
-        }
-    }
-
-    /// Two replicas that learn the log and serve leaderless reads.
-    #[must_use]
-    pub fn replicas() -> Self {
-        Self {
-            name: "replicas",
-            replicas: 2,
-            options: &[Action::Read, Action::Truncate],
-            ..Self::multi_paxos()
-        }
-    }
-
-    /// Leaderless quorum reads at the acceptors.
-    #[must_use]
-    pub fn reads() -> Self {
-        Self {
-            name: "leaderless-reads",
-            options: &[Action::Read],
-            ..Self::multi_paxos()
-        }
-    }
-
-    /// Every part at once: a grid, proxies, replicas, handoff, reads and
-    /// truncation.
+    /// Every part at once: a `2 × 2` grid of full columns, two proxy
+    /// leaders, two replicas that learn the log and serve leaderless reads,
+    /// the handoff, reads and truncation.
     #[must_use]
     pub fn compartments() -> Self {
         Self {
             name: "compartments",
+            acceptors: 4,
+            quorum: QuorumSystem::grid(2, 2),
             proxies: 2,
             replicas: 2,
             options: &[Action::Handoff, Action::Read, Action::Truncate],
-            ..Self::grid(2, 2)
+            reach: &[
+                reach::PROXY_COMMIT,
+                reach::TAKE_BACK,
+                reach::NAMED_COLUMN,
+                reach::REPLICA_APPLIED,
+                reach::REPLICA_READ,
+                reach::NODE_READ,
+                reach::HANDOFF,
+                reach::COMPACTED,
+                reach::TRUNCATE_MOVED,
+                reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Multi-Paxos on five acceptors with truncation, steered toward
+    /// compactions ([`Steer::Compacting`]): the walk of `truncation/`'s
+    /// trace spec.
+    #[must_use]
+    pub fn compaction() -> Self {
+        Self {
+            name: "compaction",
+            acceptors: 5,
+            options: &[Action::Truncate],
+            steer: Steer::Compacting,
+            reach: &[
+                reach::COMPACTED,
+                reach::TRIM_JUMP,
+                reach::TRUNCATE_MOVED,
+                reach::RETRY,
+                reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Every compartment, steered toward compactions
+    /// ([`Steer::Compacting`]): the walk of the read replica's trace spec
+    /// (`compartments/`), whose replicas then move their floors.
+    #[must_use]
+    pub fn compartments_compacting() -> Self {
+        Self {
+            name: "compartments-compaction",
+            steer: Steer::Compacting,
+            reach: &[
+                reach::COMPACTED,
+                reach::REPLICA_APPLIED,
+                reach::REPLICA_READ,
+            ],
+            ..Self::compartments()
+        }
+    }
+
+    /// Disk faults over Multi-Paxos on five acceptors with truncation: a
+    /// disk loses the value of a record and keeps its identity (CTRL's
+    /// faulty entry), and a scrub may find the damage while the node runs.
+    /// A promise page holds two entries, so one page can mix a readable
+    /// record with a faulty one and still carry a continuation.
+    #[must_use]
+    pub fn disk_faults() -> Self {
+        Self {
+            name: "disk-faults",
+            acceptors: 5,
+            options: &[Action::Truncate, Action::Rot],
+            limits: Limits {
+                promise_page: 2,
+                ..Limits::DEFAULT
+            },
+            reach: &[
+                reach::ROT_CHOSEN,
+                reach::SCRUBBED,
+                reach::COMPACTED,
+                reach::LOST_UNSYNCED,
+            ],
+            ..Self::multi_paxos()
+        }
+    }
+
+    /// Disk faults on three acceptors: a promise quorum holds one peer
+    /// beside the candidate, so one faulty copy can leave a chosen slot
+    /// undecidable, and the leader's repair probe blocks on it. With
+    /// truncation, the slot can sit below a peer's trim point, and the
+    /// peer's `TrimmedTo` resolves the probe.
+    #[must_use]
+    pub fn disk_faults_three() -> Self {
+        Self {
+            name: "disk-faults-3",
+            acceptors: 3,
+            reach: &[
+                reach::ROT_CHOSEN,
+                reach::ROT_SPLIT_FLOOR,
+                reach::SCRUBBED,
+                reach::COMPACTED,
+            ],
+            ..Self::disk_faults()
         }
     }
 
@@ -234,6 +341,11 @@ impl Flavor {
             matchmakers: 3,
             spares: 2,
             options: &[Action::Reconfigure],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::CHOSEN_RECONFIGURED,
+                reach::GC_ACKED,
+            ],
             ..Self::multi_paxos()
         }
     }
@@ -260,6 +372,16 @@ impl Flavor {
                 Action::MoveRound,
                 Action::Admit,
             ],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::CHOSEN_RECONFIGURED,
+                reach::PROXY_COMMIT,
+                reach::REPLICA_APPLIED,
+                reach::NODE_READ,
+                reach::ADMITTED,
+                reach::REPLICA_ADMITTED,
+                reach::PROXY_ADMITTED,
+            ],
             ..Self::compartments()
         }
     }
@@ -280,39 +402,12 @@ impl Flavor {
                 Action::Reconfigure,
                 Action::MoveRound,
             ],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::CHOSEN_RECONFIGURED,
+                reach::PROXY_COMMIT,
+            ],
             ..Self::reconfigured_compartments()
-        }
-    }
-
-    /// Disk faults over Multi-Paxos on five acceptors with truncation: a
-    /// disk loses the value of a record and keeps its identity (CTRL's
-    /// faulty entry), and a scrub may find the damage while the node runs.
-    /// A promise page holds two entries, so one page can mix a readable
-    /// record with a faulty one and still carry a continuation.
-    #[must_use]
-    pub fn disk_faults() -> Self {
-        Self {
-            name: "disk-faults",
-            options: &[Action::Truncate, Action::Rot],
-            limits: Limits {
-                promise_page: 2,
-                ..Limits::DEFAULT
-            },
-            ..Self::multi_paxos_five()
-        }
-    }
-
-    /// Disk faults on three acceptors: a promise quorum holds one peer
-    /// beside the candidate, so one faulty copy can leave a chosen slot
-    /// undecidable, and the leader's repair probe blocks on it. With
-    /// truncation, the slot can sit below a peer's trim point, and the
-    /// peer's `TrimmedTo` resolves the probe.
-    #[must_use]
-    pub fn disk_faults_three() -> Self {
-        Self {
-            name: "disk-faults-3",
-            acceptors: 3,
-            ..Self::disk_faults()
         }
     }
 
@@ -332,47 +427,14 @@ impl Flavor {
                 Action::Rejoin,
                 Action::Admit,
             ],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::REBOOKED,
+                reach::ADMITTED,
+            ],
             ..Self::matchmakers()
-        }
-    }
-
-    /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
-    /// by a lagging reader)): the last spare joins the pool late, so a node
-    /// that has not admitted it ignores a configuration that names it while
-    /// it promises that configuration's ballot. Its belief stays below its
-    /// promise, and a read it opens or holds on the older basis must end.
-    #[must_use]
-    pub fn lagging_reads() -> Self {
-        Self {
-            name: "lagging-reads",
-            spares: 2,
-            late: 1,
-            steer: Steer::LaggingReader,
-            options: &[Action::Reconfigure, Action::Admit, Action::Read],
-            ..Self::matchmakers()
-        }
-    }
-
-    /// Multi-Paxos on five with truncation, steered toward compactions
-    /// ([`Steer::Compacting`]): the walk of `truncation/`'s trace spec.
-    #[must_use]
-    pub fn compaction() -> Self {
-        Self {
-            name: "compaction",
-            steer: Steer::Compacting,
-            ..Self::multi_paxos_five()
-        }
-    }
-
-    /// Every compartment, steered toward compactions
-    /// ([`Steer::Compacting`]): the walk of the read replica's trace spec
-    /// (`compartments/`), whose replicas then move their floors.
-    #[must_use]
-    pub fn compartments_compacting() -> Self {
-        Self {
-            name: "compartments-compaction",
-            steer: Steer::Compacting,
-            ..Self::compartments()
         }
     }
 
@@ -384,7 +446,53 @@ impl Flavor {
         Self {
             name: "retiring",
             steer: Steer::Retiring,
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::REBOOKED,
+            ],
             ..Self::retirement()
+        }
+    }
+
+    /// Leaderless reads on matchmakers whose pools lag (#1228 (stale read
+    /// by a lagging reader)): the last spare joins the pool late, so a node
+    /// that has not admitted it ignores a configuration that names it while
+    /// it promises that configuration's ballot. Its belief stays below its
+    /// promise, and a read it opens or holds on the older basis must end.
+    /// The walk is the control of #1228: with the reader gated on its belief
+    /// ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES`
+    /// catches, so it walks 120 seeds.
+    #[must_use]
+    pub fn lagging_reads() -> Self {
+        Self {
+            name: "lagging-reads",
+            spares: 2,
+            late: 1,
+            steer: Steer::LaggingReader,
+            options: &[Action::Reconfigure, Action::Admit, Action::Read],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::ADMITTED,
+                reach::NODE_READ,
+                reach::LAGGING_READER_REFUSED,
+            ],
+            seeds: 120,
+            ..Self::matchmakers()
+        }
+    }
+
+    /// Matchmakers with reconfiguration and the matchmaker set handover
+    /// (`MatchmakerReconfigurer`) over a matchmaker pool of five.
+    #[must_use]
+    pub fn handover() -> Self {
+        Self {
+            name: "handover",
+            matchmaker_spares: 2,
+            options: &[Action::Reconfigure, Action::Handover],
+            reach: &[reach::RECONFIGURED, reach::GC_ACKED, reach::HANDED_OVER],
+            ..Self::matchmakers()
         }
     }
 
@@ -405,6 +513,14 @@ impl Flavor {
                 recovery_page: 1,
                 ..Limits::DEFAULT
             },
+            reach: &[
+                reach::ROLLED,
+                reach::ROLL_PIPELINED,
+                reach::ROLL_JUMP,
+                reach::ROLL_IN_RECOVERY,
+                reach::CHAIN_PUBLISHED,
+                reach::RECONFIGURED,
+            ],
             ..Self::matchmakers()
         }
     }
@@ -413,7 +529,8 @@ impl Flavor {
     /// matchmakers, three acceptors and three spares, and two controllers,
     /// one with a view that lags. When the faults stop, a member of the
     /// configuration in force stops for good, and the controllers must
-    /// replace it (goal 2). The driver offers the last spare to no
+    /// replace it (goal 2, judged at the end of each seed by
+    /// `Cluster::healed`). The driver offers the last spare to no
     /// controller (a machine that leaves the cell), so once a floor is
     /// effective the controllers retire it. The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
@@ -424,18 +541,15 @@ impl Flavor {
             spares: 3,
             options: &[],
             controllers: true,
-            ..Self::matchmakers()
-        }
-    }
-
-    /// Matchmakers with reconfiguration and the matchmaker set handover
-    /// (`MatchmakerReconfigurer`) over a matchmaker pool of five.
-    #[must_use]
-    pub fn handover() -> Self {
-        Self {
-            name: "handover",
-            matchmaker_spares: 2,
-            options: &[Action::Reconfigure, Action::Handover],
+            reach: &[
+                reach::CONTROL_RECONFIGURE,
+                reach::CONTROL_STARTED,
+                reach::CONTROL_STALE_ORDER,
+                reach::CONTROL_RETIRE,
+                reach::CONTROL_RETIRED,
+                reach::CONTROL_RETIRED_CHECKED,
+                reach::GC_ACKED,
+            ],
             ..Self::matchmakers()
         }
     }

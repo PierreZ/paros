@@ -60,7 +60,7 @@ use crate::oracle::ledger::Ledger;
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 
-pub use flavor::{Flavor, Mutant, Steer};
+pub use flavor::{Flavor, Mutant, SEEDS, Steer};
 pub use trace::{ClusterEvent, Cmd, OwnAnswer, Rule, Spec};
 
 /// The coverage sites of the cluster. A walk names the ones its flavor must
