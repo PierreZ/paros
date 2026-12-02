@@ -152,6 +152,7 @@ impl ColocatedNode {
             pull_index: None,
             pull_beats: 0,
             catchup_asked: None,
+            join: None,
             election_timeout: 0,
             needs_election_timeout: true,
             counters: Counters::default(),

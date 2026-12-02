@@ -392,6 +392,7 @@ mod election;
 mod gc;
 mod handoff;
 mod invariants;
+mod join;
 mod matchmaking;
 mod membership_probe;
 mod phase2;

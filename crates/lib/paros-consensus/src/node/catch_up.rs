@@ -46,8 +46,35 @@ impl ColocatedNode {
         // the journal state our log folded to below it (#204), and asks again
         // from there. No bytes (paros runs no application) and no ballot (the
         // peer's promise does not move, #180).
+        // A new member of a new set gets the first slot of its segment in
+        // place of the slots of the segment before (M3 of §4.7.5).
+        if let Some((start, state, keepers)) = self.segment_start_for(to, from_slot) {
+            probe!(
+                reachable,
+                "join: a machine that kept the segment answers with the start of the next one"
+            );
+            self.send(
+                to,
+                Message::SegmentStart {
+                    from: me,
+                    start,
+                    state,
+                    keepers,
+                },
+            );
+            return;
+        }
         let point = self.acceptor.first_slot();
         if from_slot < point {
+            // The floor of a join is not a trim point: the machines of an
+            // older set keep the slots below it, and they answer for them.
+            if self.config.segment_replicas.is_some() && !self.floor_released() {
+                probe!(
+                    reachable,
+                    "join: a floor that the fold has not released is not answered as a trim point"
+                );
+                return;
+            }
             self.send(
                 to,
                 Message::TrimmedTo {
@@ -201,6 +228,19 @@ impl ColocatedNode {
             self.send(from, request);
             return;
         }
+        self.jump_to(point, state);
+    }
+
+    /// Move the floor of this node to `point`, with `state` the journal
+    /// state there: the jump below a trim point of a peer, and the join of
+    /// a new member at the first slot of its segment (`node/join.rs`). The
+    /// node drops what it holds below `point`, and each open request and
+    /// each open join ends.
+    ///
+    /// # Panics
+    ///
+    /// If `point` is at or below the floor.
+    pub(super) fn jump_to(&mut self, point: Slot, state: JournalState) {
         let promised = self.acceptor.promised();
         let old_floor = self.acceptor.first_slot();
         let old_chosen_index = self.replica.chosen_index();
@@ -210,8 +250,10 @@ impl ColocatedNode {
         self.note_rolls();
         self.acceptor
             .trim_to(point, sealed, &mut self.pending_writes);
-        // The jump answers every request open below the point.
+        // The jump answers every request open below the point, and a join
+        // that counted answers for a floor at or below it.
         self.catchup_asked = None;
+        self.join = None;
         // A probe blocked below the point is resolved by the jump as well:
         // the slot is chosen and gone cluster-wide (#409, the split-floor
         // outage reaches it).

@@ -1,0 +1,250 @@
+//! **The join of a new member** (M3 of §4.7.5 of
+//! `docs/architecture/04-7-segments.md`, D14 of §4.7.2). On a deployment
+//! whose configuration names the machines that keep the first segment
+//! ([`crate::contract::Config::segment_replicas`]), a member of a new set
+//! of machines never receives the segment that the set before it keeps. It
+//! takes its floor at the first slot of its own segment, one past the cut
+//! that named it.
+//!
+//! The request is the catch-up request of a node that lags
+//! ([`Message::CatchUpRequest`]). A machine that kept the segment before,
+//! and whose fold applied the cut that named the asker, does not send the
+//! slots below the cut. It answers [`Message::SegmentStart`]: the first
+//! slot of the new segment, the journal state there, and the machines that
+//! kept the segment before (`ColocatedNode::segment_start_for`). Each such
+//! machine folds the same chosen log, so the answers agree.
+//!
+//! The new member asks each machine that kept the segment before, and
+//! counts the answers that agree. On a plain majority of those machines it
+//! takes its floor as a trim-point jump does (`ColocatedNode::jump_to`,
+//! [`crate::WriteOp::TrimmedTo`]) and catches up from there. The answers
+//! can be late: a machine can lose its disk or retire after it answered
+//! (`specs/tla/segment-join/`; `told_one` is the control that joins on one
+//! answer). A grid counts as a plain majority too (Open in §4.7.5).
+//!
+//! A machine that has not applied the cut answers with the slots, as
+//! before, so a move whose leader stops before the cut still ends. A
+//! machine that stays in the next set is not named anew, so it gets no such
+//! answer and joins nothing. A machine that left a set and comes back in a
+//! later one holds a part of a segment that it keeps: it refuses the join.
+//!
+//! The floor of a join is not a release: the machines of an older set keep
+//! the records below it. So a node does not answer [`Message::TrimmedTo`]
+//! for a floor that its fold has not released
+//! (`ColocatedNode::floor_released`); the asker gets its answer from the
+//! machines that keep the segment. The fold of a member that joined reads
+//! no record below its floor: a retry there is
+//! [`crate::journal::state::Outcome::Moved`] on every node (D15).
+
+use std::collections::BTreeSet;
+
+use super::ColocatedNode;
+use crate::journal::ReplicaSet;
+use crate::journal::state::JournalState;
+use crate::membership::{AcceptorConfig, QuorumSystem};
+use crate::types::{NodeId, Slot};
+
+/// The answers that a new member counts toward its join: the answer that
+/// they agree on, and the machines that gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Join {
+    /// The first slot of the segment of the new member.
+    start: Slot,
+    /// The journal state at `start`.
+    state: JournalState,
+    /// The machines that kept the segment before.
+    keepers: ReplicaSet,
+    /// The machines of `keepers` that gave this answer.
+    answered: BTreeSet<NodeId>,
+}
+
+impl ColocatedNode {
+    /// What this node answers to `asker`, which asks for the slots from
+    /// `from_slot`, in place of those slots: the first slot of the segment
+    /// of `asker`, the journal state there and the machines that kept the
+    /// segment before. `None` when it answers with the slots or with its
+    /// trim point, as a deployment with no move always does.
+    ///
+    /// It answers so for the first cut at or above `from_slot` that its
+    /// fold applied and that names `asker` where the set before did not,
+    /// and only when this node is of the set before: it keeps the segment
+    /// that the cut ended, so it holds each slot of it from its floor.
+    pub(super) fn segment_start_for(
+        &self,
+        asker: NodeId,
+        from_slot: Slot,
+    ) -> Option<(Slot, JournalState, ReplicaSet)> {
+        let first = self.config.segment_replicas.as_ref()?;
+        let me = self.config.id;
+        let from = from_slot.max(self.acceptor.first_slot());
+        if from >= self.replica.folded() {
+            return None;
+        }
+        // No round named machines between `from` and the head of the fold:
+        // no cut of a move lies there, and the scan below finds nothing.
+        if self.replica.journal_at(from).named_at == self.replica.journal().named_at {
+            return None;
+        }
+        for (slot, _, tail) in self.replica.rolls_from(from) {
+            let before = self.replica.journal_at(slot);
+            let after = self.replica.journal_at(tail.start);
+            let keepers = before.replicas.as_ref().unwrap_or(first);
+            let named = after.replicas.as_ref().unwrap_or(first);
+            if !named.members().contains(&asker) || keepers.members().contains(&asker) {
+                continue;
+            }
+            if !keepers.members().contains(&me) {
+                return None;
+            }
+            assert!(
+                tail.start > from_slot,
+                "the segment of a new member starts above the slot that it asked from"
+            );
+            assert!(
+                after.segment == tail,
+                "the journal state of the answer is the state at the first slot of the segment"
+            );
+            return Some((tail.start, after, keepers.clone()));
+        }
+        None
+    }
+
+    /// Whether the fold of this node released each record below its floor:
+    /// each one lies below the first position of the journal. True of a
+    /// floor that a `Truncate` set. False of the floor of a join, until a
+    /// `Truncate` releases the older segments, and of a trim-point jump
+    /// whose `Truncate` this fold has not reached.
+    pub(super) fn floor_released(&self) -> bool {
+        self.replica.journal_base().next_seq <= self.replica.journal().first_seq
+    }
+
+    /// Whether this node keeps a segment that starts below `start` and holds
+    /// a chosen slot below `start`: a floor at `start` would drop a part of
+    /// a segment that it keeps. The machines of the first set, the machines
+    /// that the base of this fold names, and the machines that a folded cut
+    /// below `start` named keep such a segment.
+    fn keeps_below(&self, start: Slot) -> bool {
+        let me = self.config.id;
+        if self.replica.chosen().range(..start).next().is_none() {
+            return false;
+        }
+        let names = |state: &JournalState| {
+            state
+                .replicas
+                .as_ref()
+                .or(self.config.segment_replicas.as_ref())
+                .is_some_and(|set| set.members().contains(&me))
+        };
+        let floor = self.acceptor.first_slot();
+        (floor < start && names(&self.replica.journal_base()))
+            || self
+                .replica
+                .rolls_from(floor)
+                .into_iter()
+                .any(|(_, _, tail)| {
+                    tail.start < start && names(&self.replica.journal_at(tail.start))
+                })
+    }
+
+    /// Count the answer of `from` toward the join of this node at `start`,
+    /// and join on a plain majority of `keepers`.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, start = start.0)))]
+    pub(super) fn on_segment_start(
+        &mut self,
+        from: NodeId,
+        start: Slot,
+        state: JournalState,
+        keepers: ReplicaSet,
+    ) {
+        let me = self.config.id;
+        // Wire hygiene: only a deployment with the move takes the answer,
+        // only from a pooled peer that names itself among the keepers, and
+        // never for a set that this node is of.
+        if self.config.segment_replicas.is_none()
+            || !self.in_pool(from)
+            || !keepers.members().contains(&from)
+            || keepers.members().contains(&me)
+            || state.segment.start != start
+            || start.0 == 0
+        {
+            return;
+        }
+        // The node already holds or passed the start of its segment.
+        if start <= self.catch_up_need() {
+            if self.join.as_ref().is_some_and(|join| join.start <= start) {
+                self.join = None;
+            }
+            return;
+        }
+        if self.keeps_below(start) {
+            probe!(
+                reachable,
+                "join: a machine that keeps an older segment refuses the join"
+            );
+            return;
+        }
+        // As a trim point, the answer is taken only for an open request of
+        // this node that asked below it. A machine also sends it unasked,
+        // when it pushes a prefix to a node whose beat is behind; such a
+        // node asks, and takes the answer.
+        if self.open_catch_up().is_none_or(|asked| asked >= start) {
+            let request = self.catch_up_request(self.catch_up_need());
+            self.send(from, request);
+            return;
+        }
+        let Ok(old) = AcceptorConfig::try_new(keepers.members().to_vec(), QuorumSystem::Majority)
+        else {
+            return;
+        };
+        let same = self.join.as_ref().is_some_and(|join| {
+            join.start == start && join.state == state && join.keepers == keepers
+        });
+        let mut join = match self.join.take() {
+            Some(join) if same => join,
+            _ => Join {
+                start,
+                state,
+                keepers,
+                answered: BTreeSet::new(),
+            },
+        };
+        let counted = !join.answered.insert(from);
+        if old.has_phase2_quorum(&join.answered) {
+            probe!(
+                reachable,
+                "join: a new member takes its floor one slot past the cut"
+            );
+            assert!(
+                join.answered
+                    .iter()
+                    .all(|a| join.keepers.members().contains(a)),
+                "a join counts only the machines that kept the segment before"
+            );
+            self.jump_to(join.start, join.state);
+            assert!(self.join.is_none(), "a jump ends the join");
+            return;
+        }
+        // The first answer, or one more answer of a machine already
+        // counted (an answer to a later pull of this node): ask the
+        // machines that have not answered.
+        if !same || counted {
+            let need = self.catch_up_need();
+            let missing: Vec<NodeId> = join
+                .keepers
+                .members()
+                .iter()
+                .copied()
+                .filter(|k| !join.answered.contains(k))
+                .collect();
+            for keeper in missing {
+                let request = self.catch_up_request(need);
+                self.send(keeper, request);
+            }
+        }
+        assert!(
+            join.start > self.acceptor.first_slot(),
+            "an open join lies above the floor"
+        );
+        self.join = Some(join);
+    }
+}

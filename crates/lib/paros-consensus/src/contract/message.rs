@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::journal::Command;
+use crate::journal::ReplicaSet;
 use crate::journal::state::JournalState;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, NodeId, Slot};
@@ -404,6 +405,35 @@ pub enum Message {
         state: JournalState,
     },
 
+    // ---- The join of a new member (M3 of §4.7.5, D14 of §4.7.2) ----
+    /// A machine that kept a segment → a requester that the cut after that
+    /// segment named as a member of a new set: "your segment starts at
+    /// `start`". It is the answer to a
+    /// [`CatchUpRequest`](Message::CatchUpRequest) from below `start`, in
+    /// place of the slots: a new member never receives the segment that
+    /// the set before it keeps. The requester asks each machine of
+    /// `keepers`, and on the same answer from a plain majority of them it
+    /// takes its floor at `start`, as a trim-point jump does, and catches
+    /// up from there.
+    ///
+    /// Like [`TrimmedTo`](Message::TrimmedTo) it carries no bytes and no
+    /// ballot, and the promise of the requester does not move. Only a
+    /// deployment that names the machines of its first segment
+    /// ([`crate::contract::Config::segment_replicas`]) sends it.
+    SegmentStart {
+        /// Sender: a machine of `keepers` whose fold applied the cut.
+        from: NodeId,
+        /// The first slot of the segment of the requester: one past the cut
+        /// that named it.
+        start: Slot,
+        /// The journal state at `start`: the fold of the requester starts
+        /// from it.
+        state: JournalState,
+        /// The machines that kept the segment that the cut ended. The
+        /// requester counts their answers.
+        keepers: ReplicaSet,
+    },
+
     // ---- Cooperative leader handoff (DPaxos "Leader Handoff") ----
     /// Outgoing leader → **one** successor: "I permanently give up the
     /// Phase-2 authority of `ballot` for every slot at or after `next_slot`,
@@ -625,6 +655,7 @@ impl Message {
             | Message::CatchUpRequest { from, .. }
             | Message::CatchUpResponse { from, .. }
             | Message::TrimmedTo { from, .. }
+            | Message::SegmentStart { from, .. }
             | Message::Relinquish { from, .. }
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
@@ -654,6 +685,7 @@ impl Message {
             Message::CatchUpRequest { .. } => "CatchUpRequest",
             Message::CatchUpResponse { .. } => "CatchUpResponse",
             Message::TrimmedTo { .. } => "TrimmedTo",
+            Message::SegmentStart { .. } => "SegmentStart",
             Message::Relinquish { .. } => "Relinquish",
             Message::Heartbeat { .. } => "Heartbeat",
             Message::PreRead { .. } => "PreRead",

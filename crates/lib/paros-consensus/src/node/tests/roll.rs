@@ -154,7 +154,7 @@ fn paged_recovery_holds_the_roll(learned_first: bool) {
 /// A node of a three-member matchmaker deployment over a pool of five, where
 /// a segment is kept by the set of machines that wrote it: the members keep
 /// the first segment.
-fn moving_storage(id: u64) -> MemStorage {
+pub(super) fn moving_storage(id: u64) -> MemStorage {
     let mut storage = MemStorage::for_node(id, &[0, 1, 2]);
     storage.config.nodes = (0..5).map(NodeId).collect();
     storage.config.matchmakers = vec![MatchmakerId(0)];
@@ -164,7 +164,7 @@ fn moving_storage(id: u64) -> MemStorage {
 
 /// Elect `nodes[0]` through a matchmaking round, with `deliver` choosing
 /// the messages that arrive.
-fn elect_first(
+pub(super) fn elect_first(
     nodes: &mut [ColocatedNode],
     mms: &mut [Matchmaker],
     deliver: impl Fn(NodeId, &Message) -> bool,
