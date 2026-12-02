@@ -86,5 +86,5 @@ their union. A nightly run walks new seeds.
 ## What is not there yet
 
 - A moonpool-sim run of the whole journal, with its driver, many journals in one process, machine
-  and zone loss. The journal is designed again on the core with segments.
+  and zone loss. The journal is designed again on the core, in a new plan.
 - Coverage of the model's states, not only of the code's branches (moonpool #553).

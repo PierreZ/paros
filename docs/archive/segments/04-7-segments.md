@@ -1,10 +1,10 @@
-[← 04-6-parity.md](04-6-parity.md) · [Index](README.md) · [04-8-journal-controller.md →](04-8-journal-controller.md)
+[Recap](README.md) · This section was §4.7 of `docs/architecture/`. It is history: no code of the tree follows it.
 
 ### 4.7 Segments in the core
 
 **A segment is a range of slots of one Multi-Paxos log and the replicas that keep it, and it ends
 at a decided command, the `Roll`** (Pierre, 2026-11-24, the plan
-[`docs/archive/journal-design-a/prompt.md`](../archive/journal-design-a/prompt.md)). Segments are
+[`docs/archive/journal-design-a/prompt.md`](../journal-design-a/prompt.md)). Segments are
 an optional behaviour of `paros-consensus`, like the matchmakers, the proxy leaders and the
 replica tier (§4.3): the `Some` arm of the same state machine. The plain arm does not change. A
 journal above the core would compose them and write no consensus of its own (a later plan, D7).
@@ -17,19 +17,13 @@ below, D2 to D5 and R1, the states and the replicas of R5, R6 and R9 to R12
 describe that code, and §4.7.5 lists what
 the rework removes and what is open again. Each removal deletes its text here in the same pull request.
 
-**Segments leave the core (Pierre, 2026-12-02).** The goal is now one stable version of
+**Segments left the core (Pierre, 2026-12-02).** The goal is now one stable version of
 `paros-consensus` with Matchmaker Paxos and Compartmentalized Paxos only ("Keep matchmaker and
 compartmentalized"; plan <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>). This reverses
-D0, D1, D4 and D11 to D15. The move is removed first: the cut of a leader of a new set (D12,
-`cut_for_new_set`), the round of a `Roll` that names machines (D13, `Keepers`, `named_at`),
-`Config::segment_replicas`, the flavor `segment-move` of consensus-sim and the models
-`segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`. The join (D14) and the
-retry rule (D15) were never merged (PR #1618 (join of a new member), closed). The replica of a
-segment is removed second (R6: `Replica::bind_segment`, `ReplicaNode::join_segment`,
-`LogRead::Sealed`, `ReplicaReady::sealed_reads`, and the segments of `specs/tla/compartments/`):
-a `ReplicaNode` keeps the whole log again. The `Roll` and the chain leave in the next pull
-request, and this section then moves to `docs/archive/`. Until then, the text below that names
-the move or the replicas of a segment is history.
+every decision of this section. Three pull requests removed the code: the move (D12, D13), then
+the replica of a segment (R6), then the `Roll`, the chain and the publisher. The text below is
+the desired state as it stood before the removal. `README.md` of this folder says what was built
+and where it is.
 
 This section is the desired state; the order of work is §6 of the plan, and §4.7.5 for the
 rework. The model of the cut is

@@ -1,18 +1,24 @@
 # Segments in the core
 
-Group: On the log. Status: written 2026-11-25 (built in part: the cut, the chain, the replica of one segment).
+Group: On the log. Status: written 2026-11-25. **Removed from paros on 2026-12-02** (Pierre: one
+stable core with Matchmaker Paxos and Compartmentalized Paxos only). The cut, the chain and the
+replica of one segment were built and removed; the code is at commit `3a02fe0` of `main`, and
+[`README.md`](README.md) of this folder says what was removed. The card left
+`docs/knowledge/concepts/` with the code: the knowledge base keeps a card only for a concept
+that paros uses.
 
 A **segment** is a range of slots of one Multi-Paxos log and the replicas that keep that range.
 A segment ends at a decided command, the `Roll`. The acceptors do not change at the boundary, so
 nothing must be sealed in the sense of Delos: every node only has to agree on the last slot of
-the segment, and a log decides one value for each slot ([PMS §3]). The design is §4.7 of
-`docs/architecture/` (`04-7-segments.md`), and its models are `specs/tla/segment-roll/` and
-`specs/tla/multi-paxos-roll/` (the `Roll` on the Multi-Paxos model).
+the segment, and a log decides one value for each slot ([PMS §3]). The design was §4.7 of
+`docs/architecture/` (now `docs/archive/segments/04-7-segments.md`), and its models were
+`specs/tla/segment-roll/` and `specs/tla/multi-paxos-roll/` (the `Roll` on the Multi-Paxos model),
+removed with the code.
 
 ## 1. Problem
 
 A log that lives for ever on its acceptors grows for ever. The compaction floor (the
-[truncation](truncation.md) card) drops a prefix, but only when the tenant truncates. To move
+[truncation](../../knowledge/concepts/truncation.md) card) drops a prefix, but only when the tenant truncates. To move
 old slots off the acceptors, to give a range of the log other replicas, or later to put a range
 in an object store, the log needs a boundary that every node agrees on. Delos does this with a
 chain of ranges, each range its own log, and a seal of the last range before a new one starts
@@ -155,12 +161,12 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
 
 ## 11. Relatives
 
-- [Replica tier](replica-tier.md): the replicas of a segment are replicas in this sense.
-- [Truncation](truncation.md): the floor and the trim-point jump that a replica starts from.
-- [Matchmaking](matchmaking.md): the matchmakers that hold the chain.
-- [Leader handoff](leader-handoff.md): the successor keeps the ballot; with R4d it needs no rule
+- [Replica tier](../../knowledge/concepts/replica-tier.md): the replicas of a segment are replicas in this sense.
+- [Truncation](../../knowledge/concepts/truncation.md): the floor and the trim-point jump that a replica starts from.
+- [Matchmaking](../../knowledge/concepts/matchmaking.md): the matchmakers that hold the chain.
+- [Leader handoff](../../knowledge/concepts/leader-handoff.md): the successor keeps the ballot; with R4d it needs no rule
   for segments.
-- [Election](election.md): the gap fill `Noop` (R4b).
+- [Election](../../knowledge/concepts/election.md): the gap fill `Noop` (R4b).
 
 ## 12. Sources
 

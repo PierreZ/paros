@@ -27,7 +27,6 @@ leader-handoff 12
 leader-handoff-elect 0
 matchmaker 3
 multi-paxos 14
-multi-paxos-roll 0
 node 42
 proxy-leader 1
 read-replica 0
@@ -35,7 +34,6 @@ reads 40
 reads-bypass 0
 reads-rows4 0
 retire-fence 18
-segment-roll 2
 takeover 3
 truncation 6
 truncation-reconfig 6
