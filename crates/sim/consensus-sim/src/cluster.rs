@@ -2651,11 +2651,13 @@ fn to_matchmakers<'a>(
 /// The FNV-1a digest of the `Debug` text of `batch`: every field of every
 /// value the core put in it, in order.
 fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
-    // A journal state with no replica set, or with one that no round named,
+    // A journal state with no replica set, with one that no round named, or
+    // with no move,
     // digests as it did before each field existed, so the digests of the
     // flavors with no replicas of a segment stay those of the code before
     // them.
     let text = format!("{batch:?}")
+        .replace(", moved_at: Seq(0) }", " }")
         .replace(", named_at: Ballot { round: 0, node: NodeId(0) } }", " }")
         .replace(", replicas: None }", " }");
     fnv1a(paros_consensus::types::FNV_OFFSET, text.as_bytes())

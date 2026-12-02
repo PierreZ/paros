@@ -49,3 +49,4 @@ truncation 7.5
 truncation-reconfig 12.5
 truncation-retries 1
 zero-stall 14
+segment-retry 1

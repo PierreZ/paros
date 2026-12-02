@@ -1,0 +1,29 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs> [<minutes>]
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The answer to a retry of a write below a move (D15 of §4.7.2 of
+# docs/architecture/04-7-segments.md). The model is the chosen log alone:
+# three nodes fold a log of five slots, and a node can join one slot past a
+# cut, where it holds no record of the older segment.
+#
+# The rule: the journal state keeps the position of the last move, and each
+# node answers a retry below it "moved". The nodes give one answer, and a
+# fold reads only a record that its node holds.
+safety                pass       ci
+# The controls. The rule before D15: a node that joined answers "refused"
+# where a node that holds the record answers "duplicate".
+by_record             violation  ci
+# Only the node that does not hold the record answers "moved": two answers.
+by_floor              violation  ci
+# A join at any slot, not one past a cut: a retry above the last move reads
+# a record below the floor.
+join_any              violation  ci
+# The reach checks: a node that joined answers "moved"; it answers
+# "duplicate" for a record of its own segment; a node answers "moved" for a
+# record that it holds.
+reach_moved           violation  ci
+reach_duplicate       violation  ci
+reach_moved_held      violation  ci

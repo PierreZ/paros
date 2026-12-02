@@ -16,6 +16,10 @@
 //! - A `Noop` moves nothing.
 //! - A call under the unset uuid is of the other writer mode: `WrongMode`.
 //! - `Write(uuid, seq, batch)`: below `first_seq` it is `Truncated`. Below
+//!   the position of the last move (the next position when the last valid
+//!   `Roll` that named machines was folded) it is `Moved` (D15 of §4.7.2 of
+//!   `docs/architecture/04-7-segments.md`): the machines of an older set
+//!   keep the record, so no party compares. Below
 //!   `next_seq` it is a `Duplicate` when it is exactly the write accepted
 //!   with its first record at `seq` (same uuid, same records), else
 //!   `Refused`. At `next_seq` under the current uuid with records it is
@@ -61,6 +65,9 @@ pub struct JournalSpec {
     segment_start: u64,
     /// The round of the last valid `Roll` that named machines.
     named: Option<Ballot>,
+    /// The next position when the last valid `Roll` that named machines was
+    /// folded.
+    moved: u64,
     /// Every accepted write, by the position of its first record.
     accepted: BTreeMap<u64, Entry>,
     /// Per folded slot: the view before it and the outcome it gets.
@@ -142,6 +149,9 @@ impl JournalSpec {
         if seq < self.first {
             return Outcome::Truncated(self.view());
         }
+        if seq < self.moved {
+            return Outcome::Moved(self.view());
+        }
         if seq < self.next {
             return if self.accepted.get(&seq) == Some(entry) {
                 Outcome::Duplicate {
@@ -185,6 +195,9 @@ impl JournalSpec {
             return Outcome::RollIgnored(self.tail());
         }
         self.named = round.or(self.named);
+        if round.is_some() {
+            self.moved = self.next;
+        }
         self.segment = roll.next.0;
         self.segment_start = slot.0 + 1;
         Outcome::Rolled(self.tail())
@@ -271,6 +284,39 @@ mod tests {
             "still older"
         );
         assert!(matches!(outcomes[5], Outcome::Rolled(_)), "newer");
+    }
+
+    #[test]
+    fn a_retry_below_the_last_move_is_moved_whatever_its_records() {
+        let outcomes = fold(&[
+            claim(1, None),
+            write(1, 0, b"a"),
+            roll(1),
+            write(1, 0, b"a"),
+            roll_named(2, 1),
+            write(1, 1, b"b"),
+            write(1, 0, b"a"),
+            write(1, 0, b"x"),
+            write(1, 1, b"b"),
+            truncate(1, 1),
+            write(1, 0, b"a"),
+        ]);
+        assert!(
+            matches!(outcomes[3], Outcome::Duplicate { .. }),
+            "a Roll that names no machines moves nothing: {:?}",
+            outcomes[3]
+        );
+        let moved = Outcome::Moved(view(Some(1), 2, 0));
+        assert_eq!(outcomes[6], moved, "the same write");
+        assert_eq!(outcomes[7], moved, "another write");
+        assert!(
+            matches!(outcomes[8], Outcome::Duplicate { .. }),
+            "at the move"
+        );
+        assert!(
+            matches!(outcomes[10], Outcome::Truncated(_)),
+            "a release wins"
+        );
     }
 
     #[test]

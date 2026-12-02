@@ -902,8 +902,10 @@ impl Replica {
                     // slot or above (`slot_holding`), never below `first`:
                     // only a retry below that position can pull the floor.
                     let entry = chosen_command(log, *slot).1.write()?;
+                    // A retry below the last move reads no record either
+                    // (`Outcome::Moved`).
                     let at = self.state_at(*slot);
-                    (entry.seq >= at.first_seq).then(|| self.slot_holding(log, entry.seq))
+                    (entry.seq >= at.compared_from()).then(|| self.slot_holding(log, entry.seq))
                 })
                 .min()
                 .unwrap_or(first);
@@ -1453,8 +1455,10 @@ impl Replica {
                 };
                 // A write at or past the journal's position when it folded
                 // reads no earlier record, and its own record is retained.
+                // A retry below the first position or below the last move
+                // reads none.
                 let at = self.state_at(*slot);
-                if entry.seq < at.first_seq {
+                if entry.seq < at.compared_from() {
                     continue;
                 }
                 assert!(

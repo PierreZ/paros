@@ -46,3 +46,4 @@ truncation-reconfig 6
 truncation-retries 0
 zero-stall 17
 experiments/stale-stopped/restart 10
+segment-retry 1

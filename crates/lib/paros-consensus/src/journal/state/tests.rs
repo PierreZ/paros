@@ -500,3 +500,109 @@ fn an_ignored_roll_that_names_another_tail_is_a_bug() {
         &Outcome::RollIgnored(other),
     );
 }
+
+fn cut(next: u64, round: u64) -> Command {
+    Command::Roll(Roll {
+        next: SegmentId(next),
+        replicas: Some(Keepers {
+            set: ReplicaSet::new([NodeId(7)]),
+            round: Ballot {
+                round,
+                node: NodeId(7),
+            },
+        }),
+    })
+}
+
+/// D15 of §4.7.2: a fold that holds no record below the last move gives
+/// the outcomes of a fold that holds each record (`OneAnswer` of
+/// `specs/tla/segment-retry/`).
+#[test]
+fn a_retry_below_the_last_move_gets_one_answer_with_or_without_the_record() {
+    let before = [set_leader(1, None), write(1, 0, &[b"a"]), cut(1, 1)];
+    let after = [
+        write(1, 1, &[b"b"]),
+        write(1, 0, &[b"a"]),
+        write(1, 0, &[b"x"]),
+        write(1, 1, &[b"b"]),
+        write(1, 1, &[b"y"]),
+    ];
+    let whole: Vec<Command> = before.iter().chain(&after).cloned().collect();
+    let (state, outcomes) = fold(&whole);
+    assert_eq!(state.moved_at, Seq(1));
+    assert!(matches!(outcomes[3], Outcome::Accepted { .. }));
+    let judged = state.view();
+    assert_eq!(outcomes[4], Outcome::Moved(judged), "the same write");
+    assert_eq!(outcomes[5], Outcome::Moved(judged), "another write");
+    assert!(
+        matches!(outcomes[6], Outcome::Duplicate { .. }),
+        "a retry at the move reads a record of the new segment"
+    );
+    assert!(matches!(outcomes[7], Outcome::Refused(_)));
+
+    // A member that joined one slot past the cut: the journal state there,
+    // and no record below it.
+    let (mut joined, _) = fold(&before);
+    let mut held: Vec<Entry> = Vec::new();
+    for (i, command) in after.iter().enumerate() {
+        let slot = Slot(3 + u64::try_from(i).expect("a small index"));
+        let outcome = joined.apply(WriterMode::Single, slot, command, |seq| {
+            held.iter().find(|e| e.seq == seq)
+        });
+        if let (Outcome::Accepted { .. }, Command::Write(entry)) = (&outcome, command) {
+            held.push(entry.clone());
+        }
+        assert_eq!(outcome, outcomes[3 + i], "slot {}", slot.0);
+    }
+    assert_eq!(joined, state);
+}
+
+#[test]
+fn only_a_roll_that_names_machines_moves_the_position_of_the_last_move() {
+    let (state, outcomes) = fold(&[
+        set_leader(1, None),
+        write(1, 0, &[b"a"]),
+        roll(1),
+        write(1, 0, &[b"a"]),
+        cut(3, 1),
+        cut(2, 1),
+        truncate(1, 1),
+        write(1, 0, &[b"a"]),
+    ]);
+    assert!(
+        matches!(outcomes[3], Outcome::Duplicate { .. }),
+        "a Roll that names no machines moves nothing"
+    );
+    assert!(
+        matches!(outcomes[4], Outcome::RollIgnored(_)),
+        "an ignored Roll moves nothing"
+    );
+    assert_eq!(state.moved_at, Seq(1));
+    assert_eq!(state.compared_from(), Seq(1));
+    assert!(
+        matches!(outcomes[7], Outcome::Truncated(_)),
+        "a release wins over a move"
+    );
+}
+
+#[test]
+#[should_panic(expected = "the position of the last move never passes the next one")]
+fn a_move_past_the_next_position_fails_the_invariants() {
+    let state = JournalState {
+        moved_at: Seq(1),
+        replicas: Some(ReplicaSet::new([NodeId(7)])),
+        ..JournalState::default()
+    };
+    state.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "a move is recorded only when a Roll named machines")]
+fn a_move_with_no_named_machines_fails_the_invariants() {
+    let state = JournalState {
+        next_seq: Seq(1),
+        moved_at: Seq(1),
+        ..JournalState::default()
+    };
+    state.assert_invariants();
+}

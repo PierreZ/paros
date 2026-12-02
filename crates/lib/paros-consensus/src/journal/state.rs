@@ -16,7 +16,11 @@
 //!   uuid, same records — is an idempotent ack ([`Outcome::Duplicate`]);
 //!   anything else below `next_seq` is refused, and below `first_seq` it is
 //!   [`Outcome::Truncated`]. The log is the deduplication table: there is no
-//!   per-client session ledger and nothing to expire.
+//!   per-client session ledger and nothing to expire. A retry below the
+//!   position of the last move ([`JournalState::moved_at`]) is
+//!   [`Outcome::Moved`] on every node: the machines of an older set keep
+//!   the record, and a member of a newer set holds none to compare with
+//!   (D15 of §4.7.2 of `docs/architecture/04-7-segments.md`).
 //! - **`SetLeader(new_uuid, old_uuid)`** ([`Control::SetLeader`]) is a pure
 //!   compare-and-set: it wins iff `old_uuid` is the current leader (`None` on
 //!   a journal that never had one), and the term then rises by one. It is
@@ -139,6 +143,14 @@ pub struct JournalState {
     /// ([`Roll::opens`], D13 of §4.7.2).
     #[cfg_attr(feature = "serde", serde(default))]
     pub named_at: Ballot,
+    /// The position of the last move: `next_seq` when the fold applied the
+    /// last `Roll` that named machines, position zero until then. Each
+    /// record below it is of a segment that an older set of machines keeps,
+    /// so a retry there is [`Outcome::Moved`] and reads no record (D15 of
+    /// §4.7.2; `specs/tla/segment-retry/`). A function of the chosen prefix,
+    /// so each node gives that answer, whether it holds the record or not.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub moved_at: Seq,
 }
 
 /// What a client learns of a journal's state (#241): the [`JournalState`]
@@ -183,6 +195,15 @@ pub enum Outcome {
     /// are gone, so whether it was accepted is unknowable here. The leader
     /// treats it as ambiguous and reads the tail.
     Truncated(JournalView),
+    /// The write asked for a position below the last move
+    /// ([`JournalState::moved_at`]) and at or above `first_seq`: the
+    /// machines of an older set keep the record there, and this fold reads
+    /// none, so whether the write is the one accepted there is not judged
+    /// here. Each node gives this answer, also one that holds the record
+    /// (D15 of §4.7.2). Nothing moved; the view is the one it was judged
+    /// against. The caller reads the position from the machines that keep
+    /// it.
+    Moved(JournalView),
     /// The `SetLeader` won: the view after it (the new leader, the next
     /// position it continues from).
     Leader(JournalView),
@@ -218,6 +239,16 @@ impl JournalState {
             next_seq: self.next_seq,
             first_seq: self.first_seq,
         }
+    }
+
+    /// The lowest position at which a retry is compared with the record
+    /// that the log holds: a retry below `first_seq` is
+    /// [`Outcome::Truncated`], and one below the last move is
+    /// [`Outcome::Moved`]. A floor keeps the records from this position up
+    /// that a retained retry reads ([`crate::replica::Replica::compaction_target`]).
+    #[must_use]
+    pub fn compared_from(&self) -> Seq {
+        self.first_seq.max(self.moved_at)
     }
 
     /// Apply one decided `command`, chosen at `slot`, under the journal's
@@ -271,7 +302,22 @@ impl JournalState {
         if entry.seq < self.first_seq {
             return Outcome::Truncated(self.view());
         }
+        if entry.seq < self.moved_at {
+            // The record is of a segment that an older set keeps: no node
+            // compares, so the nodes that hold it and the nodes that joined
+            // past the cut give one answer (`OneAnswer` of
+            // `specs/tla/segment-retry/`; `by_record` is the control).
+            assert!(
+                entry.seq < self.next_seq,
+                "a position below the last move is a position the log holds"
+            );
+            return Outcome::Moved(self.view());
+        }
         if entry.seq < self.next_seq {
+            assert!(
+                entry.seq >= self.compared_from(),
+                "a retry is compared only at a position that every node of its set holds"
+            );
             // A retry is answered from the log itself: exactly the write
             // accepted at this position — same leader uuid, same records — is
             // an ack; anything else is a write that lost the position.
@@ -337,6 +383,7 @@ impl JournalState {
         match outcome {
             Outcome::Refused(_)
             | Outcome::Truncated(_)
+            | Outcome::Moved(_)
             | Outcome::LeaderRefused(_)
             | Outcome::TruncateRefused(_)
             | Outcome::WrongMode(_)
@@ -398,9 +445,26 @@ impl JournalState {
                 assert!(self.term == before.term, "a Roll keeps the term");
             }
         }
+        // The position of the last move: only a valid `Roll` that names
+        // machines moves it, to the next position.
+        if self.moved_at != before.moved_at {
+            assert!(
+                matches!(outcome, Outcome::Rolled(_)),
+                "only a valid Roll moves the position of the last move"
+            );
+            assert!(
+                self.replicas.is_some(),
+                "only a Roll that names machines moves the position of the last move"
+            );
+            assert!(
+                self.moved_at == self.next_seq,
+                "a move is recorded at the next position"
+            );
+        }
         // The refusals name the view they were judged against.
         if let Outcome::Refused(judged)
         | Outcome::Truncated(judged)
+        | Outcome::Moved(judged)
         | Outcome::LeaderRefused(judged)
         | Outcome::TruncateRefused(judged)
         | Outcome::WrongMode(judged) = outcome
@@ -471,6 +535,7 @@ impl JournalState {
         if let Some(named) = &roll.replicas {
             self.replicas = Some(named.set.clone());
             self.named_at = named.round;
+            self.moved_at = self.next_seq;
         }
         assert!(
             self.segment.id == next,
@@ -549,6 +614,7 @@ impl JournalState {
                     *outcome,
                     Outcome::Duplicate { .. }
                         | Outcome::Truncated(_)
+                        | Outcome::Moved(_)
                         | Outcome::Leader(_)
                         | Outcome::LeaderRefused(_)
                         | Outcome::TruncateRefused(_)
@@ -691,6 +757,14 @@ impl JournalState {
         assert!(
             self.first_seq <= self.next_seq,
             "a journal's first position never passes its next one"
+        );
+        assert!(
+            self.moved_at <= self.next_seq,
+            "the position of the last move never passes the next one"
+        );
+        assert!(
+            self.replicas.is_some() || self.moved_at == Seq(0),
+            "a move is recorded only when a Roll named machines"
         );
         assert!(
             self.leader.is_some() == (self.term > 0),
