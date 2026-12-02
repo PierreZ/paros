@@ -41,6 +41,7 @@
 //! that round proposes none. A caller names no replicas there
 //! ([`RollRefusal::NamesReplicas`]).
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
@@ -263,9 +264,13 @@ impl ColocatedNode {
         }
         // The order of the sets is the order of the rounds (D13): a round
         // above this one named the machines of the tail, so this leader is
-        // of an older set and its `Roll` would open nothing.
-        if named_at > self.ballot {
-            return;
+        // of an older set and its `Roll` would open nothing. A round has one
+        // configuration, so the machines that this round named are its
+        // members, and the check above returned.
+        match named_at.cmp(&self.ballot) {
+            Ordering::Greater => return,
+            Ordering::Equal => unreachable!("the machines that a round named are its members"),
+            Ordering::Less => {}
         }
         probe!(reachable, "move: the leader of a new set cuts the log");
         let next = tail.successor();

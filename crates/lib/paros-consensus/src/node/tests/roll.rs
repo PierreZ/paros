@@ -598,3 +598,56 @@ fn a_caller_roll_that_names_machines_is_not_admitted_below_the_naming_round() {
         }
     ));
 }
+
+/// A leader of a new set that a higher ballot passed proposes no cut: a
+/// `Commit` of that ballot raised its promise, and the slots that it chose
+/// can lie above the frontier of this leader.
+#[test]
+fn a_leader_that_a_higher_ballot_passed_does_not_cut() {
+    let mut nodes: Vec<ColocatedNode> = (0..5)
+        .map(|id| ColocatedNode::new(&moving_storage(id), Limits::DEFAULT))
+        .collect();
+    let mut mms = registries(1);
+    elect_first(&mut nodes, &mut mms, |_, _| true);
+    nodes[0].tick();
+    let q = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, q);
+    let _ = nodes[0].propose(entry(1, 1, 1));
+    let q = drain(&mut nodes[0]);
+    deliver_all(&mut nodes, q);
+    let new = cfg(&[0, 1, 3]);
+    assert!(matches!(
+        nodes[0].reconfigure(&new),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    let q = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, q, |_, m| !matches!(m, Message::Accept { .. }));
+    assert!(nodes[0].is_leader(), "the round of the new set is won");
+    let cuts = open_rolls(&nodes[0]);
+    assert_eq!(cuts.len(), 1, "the win proposes the cut");
+    let higher = Ballot {
+        round: nodes[0].ballot.round + 1,
+        node: NodeId(3),
+    };
+    // The higher ballot chose a `Noop` at the slot of the cut and a command
+    // above the frontier of this leader.
+    for slot in [cuts[0].0, Slot(cuts[0].0.0 + 4)] {
+        nodes[0].step(Message::Commit {
+            from: Party::Node(NodeId(3)),
+            ballot: higher,
+            slot,
+            command: Command::Control(Control::Noop),
+        });
+    }
+    assert_eq!(nodes[0].acceptor().promised(), higher);
+    nodes[0].tick();
+    assert_eq!(
+        open_rolls(&nodes[0]),
+        vec![],
+        "a passed leader cuts nothing"
+    );
+}
