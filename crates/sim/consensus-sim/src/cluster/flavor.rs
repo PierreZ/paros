@@ -94,12 +94,6 @@ pub enum Steer {
     /// settles, and a round it delegates, which a plain walk of 150 steps
     /// seldom gathers.
     Reconfiguring,
-    /// Steered toward segments: a quarter of the client moves are rolls
-    /// (`ColocatedNode::roll`), half of them naming new replicas. A roll
-    /// across a leader change and a trim jump over a roll need many rolls
-    /// among the writes and truncations, which a walk of 150 steps with no
-    /// roll move never makes.
-    Rolling,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -129,7 +123,6 @@ macro_rules! for_each_flavor {
             retiring,
             lagging_reads,
             handover,
-            segments,
             healing,
         }
     };
@@ -496,35 +489,6 @@ impl Flavor {
         }
     }
 
-    /// Segments (§4.7 of `docs/architecture/04-7-segments.md`): the
-    /// matchmaker flavor with truncation, steered toward rolls
-    /// ([`Steer::Rolling`]). The `Roll` is folded by every node, at the same
-    /// slot, and a trim jump carries the tail segment.
-    #[must_use]
-    pub fn segments() -> Self {
-        Self {
-            name: "segments",
-            steer: Steer::Rolling,
-            options: &[Action::Reconfigure, Action::Truncate],
-            // Recovery pages of one: with the slow driver of the steer, a
-            // leader often rolls while its recovery still holds values to
-            // propose again, which the tail must count.
-            limits: Limits {
-                recovery_page: 1,
-                ..Limits::DEFAULT
-            },
-            reach: &[
-                reach::ROLLED,
-                reach::ROLL_PIPELINED,
-                reach::ROLL_JUMP,
-                reach::ROLL_IN_RECOVERY,
-                reach::CHAIN_PUBLISHED,
-                reach::RECONFIGURED,
-            ],
-            ..Self::matchmakers()
-        }
-    }
-
     /// The journal controller (#1564 (journal controller, version 1)):
     /// matchmakers, three acceptors and three spares, and two controllers,
     /// one with a view that lags. When the faults stop, a member of the
@@ -682,11 +646,6 @@ pub enum Mutant {
     /// another way than the rules give. Caught by
     /// [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD).
     CorruptTrimJump,
-    /// The network moves the tail segment of the journal state that a
-    /// trim-point jump carries one segment on. The node that jumps then
-    /// folds the next `Roll` another way than the rules give. Caught by
-    /// [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD).
-    CorruptTrimSegment,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle
@@ -702,11 +661,6 @@ pub enum Mutant {
     /// leader missed while it was down, and that runs again. Caught by
     /// [`NO_FALSE_SILENCE`](crate::oracle::healed::NO_FALSE_SILENCE).
     LateView,
-    /// The driver of a leader publishes the end of the tail segment as soon
-    /// as the leader admits a `Roll`, before the log chooses it: a publish on
-    /// a proposal (`Source = "proposed"` of `specs/tla/handover-scalars/`).
-    /// Caught by [`CHAIN_TRUE`](crate::oracle::ledger::CHAIN_TRUE).
-    EarlyPublish,
     /// The driver drops the faulty records from every `Promise` it sends:
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a

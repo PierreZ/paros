@@ -143,6 +143,6 @@ This is the shape of FoundationDB's spill. It is not proposed now.
   memory. Then its two choices are Pierre's: a request to the driver or a synchronous read of
   `Storage` inside a step (which the sans-IO contract forbids today), and a refusal or a hold
   at the hard limit.
-- **Open: the journal.** The journal is built again on the core with segments
-  (`docs/archive/journal-design-a/prompt.md`). Whether its roles report the same measure is
+- **Open: the journal.** The journal is built again on the core, in a new plan after the
+  shrink of the core (segments left it on 2026-12-02, `docs/archive/segments/`). Whether its roles report the same measure is
   decided when it is built.

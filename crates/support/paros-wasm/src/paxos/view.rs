@@ -65,7 +65,6 @@ pub fn value_text(command: &Command) -> String {
             Some(old) => format!("SetLeader {new} after {old}"),
             None => format!("SetLeader {new}"),
         },
-        Command::Roll(roll) => format!("Roll to segment {}", roll.next.0),
     }
 }
 
@@ -79,7 +78,6 @@ pub fn control_kind(command: &Command) -> Option<String> {
         Command::Control(Control::Noop) => Some("noop".to_string()),
         Command::Control(Control::Truncate { .. }) => Some("truncate".to_string()),
         Command::Control(Control::SetLeader { .. }) => Some("set_leader".to_string()),
-        Command::Roll(_) => Some("roll".to_string()),
     }
 }
 
@@ -273,21 +271,6 @@ pub struct NodeView {
     /// own record: the identity was provisioned once, and the store no longer
     /// carries the marker that says so. The library refuses such a boot.
     pub wiped: bool,
-    /// The tail segment of the log, as the walk of this node's chosen prefix
-    /// gives it (`JournalState::segment`). `None` for a crashed node and for
-    /// the single-decree world, which has no log.
-    pub segment: Option<SegmentView>,
-}
-
-/// The tail segment of a log (`docs/architecture/04-7-segments.md` §4.7):
-/// its id and its first slot. A valid `Roll` chosen at slot `s` opens the
-/// next segment at `s + 1`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SegmentView {
-    /// The id of the segment: 0 for the first, one more at each valid `Roll`.
-    pub id: u64,
-    /// Its first slot.
-    pub start: u64,
 }
 
 /// Which family of quorums a configuration counts with.
@@ -558,19 +541,6 @@ pub struct MatchmakerView {
     pub registrations: Vec<RegistrationView>,
     /// The chosen successor of its generation, once it has learned one.
     pub successor: Option<MatchmakerSetView>,
-    /// Its chain of segments, in id order: what it heard of each segment.
-    pub chain: Vec<ChainEntryView>,
-}
-
-/// One record of a matchmaker's chain of segments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChainEntryView {
-    /// The id of the segment.
-    pub id: u64,
-    /// Its first slot.
-    pub start: u64,
-    /// Its last slot (the slot of the `Roll` that ends it), once it is sealed.
-    pub last: Option<u64>,
 }
 
 /// A candidate's open matchmaking phase: what it is registering, and how many

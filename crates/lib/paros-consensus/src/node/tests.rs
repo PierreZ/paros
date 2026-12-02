@@ -386,7 +386,6 @@ fn step_at(nodes: &mut [ColocatedNode], to: NodeId, msg: Message) {
 mod acceptor;
 mod bounds;
 mod catch_up;
-mod chain;
 mod decide_apply;
 mod election;
 mod gc;
@@ -401,6 +400,5 @@ mod reconfigure;
 mod recovery;
 mod replication;
 mod retire_fence;
-mod roll;
 mod silent;
 mod wire_hygiene;

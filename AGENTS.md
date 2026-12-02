@@ -46,14 +46,12 @@ of the website and their wasm engine. Three removals came before:
 - The pure host of actors `paros-host` and its two TLA+ models (`flight-rule/`,
   `recorded-inputs/`) were removed on 2026-11-25 (Pierre: the layering above the core is
   dropped from the plan). `docs/archive/paros-host/README.md` says what it held and where it is.
+- Segments (the `Roll` cut, the chain at the matchmakers, the replica of a segment and the move
+  of a segment) were removed on 2026-12-02 (Pierre: one stable core, next paragraph).
+  `docs/archive/segments/README.md` says what was removed, and its `04-7-segments.md` was §4.7
+  of `docs/architecture/`. The code is at commit `3a02fe0` of main.
 
-Read the recap before you copy an idea back. **The work now** is the plan of
-`docs/archive/journal-design-a/prompt.md`: segments come down into `paros-consensus` as an
-optional behaviour, with the `Roll` cut (a segment ends at a decided command), a TLA+ model
-first, and then the acceptors become pure voters (#1271 (pure voters), step 8 of the plan). The
-new journal and the layering above the core are dropped from this plan (Pierre, 2026-11-25); a
-new plan comes after this work. The desired state of segments, with its decisions, rules and
-departures, is `docs/architecture/04-7-segments.md` (§4.7).
+Read the recap before you copy an idea back.
 
 **The shrink of the core (Pierre, 2026-12-02).** The goal is one stable version of
 `paros-consensus`: Matchmaker Paxos and Compartmentalized Paxos stay; segments, the leader
@@ -63,7 +61,9 @@ tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzf
 of a segment to a new set of machines (the cut of D12 and D13, `Config::segment_replicas`, the
 models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first,
 then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
-the segments of `specs/tla/compartments/`); the `Roll` and the chain come next.
+the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
+models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`). The leader
+handoff, the rejoin and the tenant id come next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, leader handoff, matchmakers, grid quorums, proxy leaders,
@@ -100,12 +100,7 @@ across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-po
 a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the Phase-1 bypass of a
 reconfiguration (`specs/tla/zero-stall/`: the bypass check, the decision hold and the read prefix that it gates (#1270 (bypass read order)), GC after the fence
 Phase 1, the handoff of a ballot that bypassed, two bypasses in a row; #1018 (zero-stall model,
-more rules)), the `Roll` cut of segments
-(`specs/tla/segment-roll/`: one end for each segment, the route of a `Commit` on a known chosen
-prefix, a rule of the model that no code follows since the route is removed, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
-plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
-at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
-that only a minority took is already true, the map across a handover), and the boundaries of
+more rules)), and the boundaries of
 the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
 new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
 (`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag

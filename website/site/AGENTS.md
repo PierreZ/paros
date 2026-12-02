@@ -25,7 +25,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 
 The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349). The Journal
 pages left with the journal of design A on 2026-11-24 (at the tag `journal-design-a`); the
-journal is designed again on the core with segments.
+journal is designed again in a new plan, after the shrink of the core.
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in

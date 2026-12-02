@@ -98,11 +98,7 @@ Test only: `publish = false`, never a dependency of another crate.
     chosen prefix never shrinks: a crash may take back only what no fsync covered),
     `ONE_PROPOSAL` (every `Accept` that a node or a proxy sends at one `(slot, ballot)` carries
     one command, across a handoff, a restart and a duplicated `Relinquish`; #1292 (duplicated
-    Relinquish)), `CHAIN_TRUE` (every record of the chain of segments that a matchmaker holds is
-    the one the chosen log gives: a start and an end each at the slot after a chosen `Roll` that
-    the journal rules fold into the next segment, the replicas that `Roll` named, and the boundary
-    state, term included, that the journal rules fold after it; judged after each publish and each
-    handover step at a matchmaker).
+    Relinquish)).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     (`docs/journal/02-data-plane.md` §J2.1-§J2.3, §J2.6 (tag `journal-design-a`)) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -220,23 +216,13 @@ Test only: `publish = false`, never a dependency of another crate.
   retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
   operator retries the node it asked the matchmakers to check), leaderless reads on matchmakers
   whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
-  handover, matchmakers steered toward the `Roll` (`segments`, `Steer::Rolling`: a quarter of the
-  proposals are `ColocatedNode::roll`, with the same replicas or two pool nodes, and half the
-  admitted rolls step the leader down; recovery pages of one, and in the chaos phase a slow
-  driver holds back the recovery pages of half the leaders that still have values to propose
-  again, until the next roll, which goes to such a leader first; it must reach a valid `Roll`,
-  two `Roll` rounds open at once, a trim jump past a `Roll`, and a `Roll` admitted while the
-  recovery still holds values to propose again, and a publish of a segment's end that a majority
-  of the matchmakers holds), and the journal controller (`healing`: matchmakers,
+  handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
   replace it and retire the spare that leaves; the operator makes no move). The `lagging_reads`
   walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
   its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
-  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::EarlyPublish`: a leader's driver
-  publishes the end of the tail segment as the leader admits a `Roll`, caught by `CHAIN_TRUE`;
-  `Mutant::CorruptTrimSegment`: a trim jump
-  that carries the next segment, caught by the journal rules, whose spec folds the `Roll`).
+  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`.)
 - `tests/differential.rs` → the differential check of the core (#1101 (one Belief role, one
   copy of the retained log)): every flavor walks 12 fixed seeds, and the cluster folds every
   batch that a node, a proxy leader or a replica hands its driver into one FNV-1a digest

@@ -63,7 +63,6 @@ use super::{
 };
 use super::{Retirement, SuccessorDecree};
 use crate::decree::{AcceptFold, DecreePromise};
-use crate::journal::chain::merge_chain;
 use crate::membership::{AcceptorConfig, QuorumSystem};
 use crate::types::{Ballot, NodeId};
 
@@ -779,10 +778,6 @@ impl MatchmakerReconfigurer {
             // only once every member of the old set holds it, so every
             // frozen quorum reports it.
             Retirement::merge_all(&mut registry.retired, &frozen.retired);
-            // The chain of segments merges over the frozen members (R5):
-            // a publish completed at a majority of the old set, which
-            // meets every frozen quorum.
-            merge_chain(&mut registry.segments, &frozen.segments);
         }
         let mut disagreements: u64 = 0;
         let gc_watermark = registry.gc_watermark;

@@ -1,10 +1,7 @@
 use super::*;
-use crate::journal::Chain;
 use crate::membership::{AcceptorConfig, QuorumSystem};
 use crate::types::NodeId;
 use std::collections::BTreeMap;
-
-mod chain;
 
 /// Review 3 of #133: a member whose own GC floor sits *above* the
 /// reconstructed one activates with the higher floor, and its registry is
@@ -50,7 +47,6 @@ fn activation_applies_the_higher_of_the_local_and_reconstructed_floors() {
                 history,
                 effective: None,
                 retired: BTreeMap::new(),
-                segments: Chain::new(),
             },
         },
     });
@@ -111,7 +107,6 @@ fn journal_registry(
         history,
         effective,
         retired: BTreeMap::new(),
-        segments: Chain::new(),
     }
 }
 
@@ -545,7 +540,6 @@ fn a_registry_below_its_watermark_refuses_to_boot() {
             gc_watermark: ballot(2, 0),
             effective: None,
             retired: BTreeMap::new(),
-            segments: Chain::new(),
         },
         ..Default::default()
     };

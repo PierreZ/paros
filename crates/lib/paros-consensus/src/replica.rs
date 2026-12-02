@@ -55,7 +55,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::write::WriteOp;
-use crate::journal::segment::Segment;
 use crate::journal::state::{JournalState, JournalView, Outcome, WriterMode};
 use crate::journal::{Command, Entry, Seq};
 use crate::types::{Ballot, Slot, Value};
@@ -223,13 +222,6 @@ impl Replica {
         sealed: JournalState,
         records: &BTreeMap<Slot, (Ballot, Command)>,
     ) -> Self {
-        // The pair of the seal (`WriteOp::Truncate`, `WriteOp::TrimmedTo`):
-        // the sealed tail segment opened at a `Roll` below the floor, or is
-        // the first segment.
-        assert!(
-            sealed.segment.start <= floor,
-            "the sealed tail segment opens at or below the sealed floor"
-        );
         let chosen: BTreeSet<Slot> = records
             .keys()
             .filter(|slot| chosen_index.is_some_and(|ci| **slot <= ci))
@@ -581,55 +573,6 @@ impl Replica {
             );
         }
         hole
-    }
-
-    /// The journal state the fold judged `slot` against: the state after
-    /// every slot below it. Its tail segment is the segment of `slot`, and
-    /// its replicas name who keeps it (R6), both functions of the chosen
-    /// prefix below `slot` (R4d).
-    ///
-    /// # Panics
-    ///
-    /// If `slot` lies below the floor or past the fold.
-    #[must_use]
-    pub fn journal_at(&self, slot: Slot) -> JournalState {
-        let state = self.state_at(slot);
-        assert!(
-            state.segment.start <= slot,
-            "a slot lies inside the segment it was judged in"
-        );
-        state
-    }
-
-    /// Each `Roll` this fold applied at slot `from` or later, in slot
-    /// order: its slot, the first slot of the segment it sealed, and the
-    /// tail segment it opened. Both are read from the fold itself, so they
-    /// are functions of the chosen log whatever path folded the slot (the
-    /// walk, the refold past a healed hole, the fold at boot or after a
-    /// trim-point jump).
-    ///
-    /// # Panics
-    ///
-    /// If a folded `Roll` does not end its segment at the slot after it, or
-    /// the segment it sealed does not start below it.
-    #[must_use]
-    pub fn rolls_from(&self, from: Slot) -> Vec<(Slot, Slot, Segment)> {
-        let rolls: Vec<(Slot, Slot, Segment)> = self
-            .outcomes
-            .range(from..)
-            .filter_map(|(slot, outcome)| match outcome {
-                Outcome::Rolled(tail) => Some((*slot, self.state_at(*slot).segment.start, *tail)),
-                _ => None,
-            })
-            .collect();
-        for (slot, start, tail) in &rolls {
-            assert!(
-                tail.start.0 == slot.0 + 1,
-                "R2: a Roll ends its segment at the slot after it"
-            );
-            assert!(*start <= *slot, "a Roll lies inside the segment it seals");
-        }
-        rolls
     }
 
     /// The outcome of the folded slot `slot`, if it is retained and was not
@@ -1091,7 +1034,7 @@ impl Replica {
         );
         let before = self.state.clone();
         let mut state = self.state.clone();
-        let outcome = state.apply(self.mode, slot, command, |seq| self.accepted_at(log, seq));
+        let outcome = state.apply(self.mode, command, |seq| self.accepted_at(log, seq));
         self.state = state;
         if let (Outcome::Accepted { seq, .. }, Command::Write(_)) = (&outcome, command) {
             // The index stays monotone: the head's write starts past every
@@ -1409,12 +1352,6 @@ impl Replica {
         // and the transport proves the bytes. A broken state is a detected
         // corruption of a peer's fold.
         base.assert_invariants();
-        // The write half of the pair `from_boot` reads back: the sealed tail
-        // segment opens at or below the new floor.
-        assert!(
-            base.segment.start <= first,
-            "the sealed tail segment opens at or below the sealed floor"
-        );
         self.base = base;
         self.floor = first;
         self.chosen = self.chosen.split_off(&first);
