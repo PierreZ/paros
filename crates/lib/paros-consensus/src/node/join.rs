@@ -127,7 +127,7 @@ impl ColocatedNode {
     /// a segment that it keeps. The machines of the first set, the machines
     /// that the base of this fold names, and the machines that a folded cut
     /// below `start` named keep such a segment.
-    fn keeps_below(&self, start: Slot) -> bool {
+    pub(super) fn keeps_below(&self, start: Slot) -> bool {
         let me = self.config.id;
         if self.replica.chosen().range(..start).next().is_none() {
             return false;
@@ -140,7 +140,7 @@ impl ColocatedNode {
                 .is_some_and(|set| set.members().contains(&me))
         };
         let floor = self.acceptor.first_slot();
-        (floor < start && names(&self.replica.journal_base()))
+        names(&self.replica.journal_base())
             || self
                 .replica
                 .rolls_from(floor)

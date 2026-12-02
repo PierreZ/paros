@@ -1394,3 +1394,23 @@ fn a_replica_request_answered_by_entries_closes_the_trim_point_gate() {
 }
 
 mod segments;
+
+/// A replica takes no part in the join of a new member: it ignores the
+/// start of a segment and the request of a machine that refused a join.
+#[test]
+fn a_replica_ignores_the_messages_of_a_join() {
+    let mut replica = plain_replica(Limits::DEFAULT);
+    replica.step(Message::SegmentStart {
+        from: NodeId(1),
+        start: Slot(1),
+        state: crate::journal::state::JournalState::default(),
+        keepers: crate::journal::ReplicaSet::new([NodeId(1)]),
+    });
+    assert_eq!(replica.counters().ignored, 1);
+    replica.step(Message::CatchUpKept {
+        from: NodeId(1),
+        from_slot: Slot(0),
+    });
+    assert_eq!(replica.counters().ignored, 2);
+    assert!(sent(&mut replica).is_empty());
+}

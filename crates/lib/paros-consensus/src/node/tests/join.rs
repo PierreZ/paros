@@ -115,7 +115,12 @@ fn a_new_member_joins_one_slot_past_the_cut_on_a_majority_of_the_old_set() {
     // The same machine again does not count twice.
     nodes[3].step(answers[0].clone());
     assert_eq!(nodes[3].acceptor.first_slot(), Slot(0), "one machine");
-    let _ = drain(&mut nodes[3]);
+    let again: Vec<NodeId> = drain(&mut nodes[3]).iter().map(|(to, _)| *to).collect();
+    assert_eq!(
+        again,
+        vec![NodeId(1), NodeId(2)],
+        "an answer to a later pull asks the missing machines again"
+    );
 
     // Node 2 kept the old segment and is not of the new set: it answers
     // too, and its answer makes the majority.
@@ -384,4 +389,75 @@ fn a_deployment_with_no_move_never_joins() {
     }
     assert_eq!(n.acceptor.first_slot(), Slot(0));
     assert!(n.join.is_none());
+    // It serves no request of a machine that refused a join.
+    let server = &mut nodes[0];
+    let _ = drain(server);
+    server.step(Message::CatchUpKept {
+        from: NodeId(1),
+        from_slot: Slot(0),
+    });
+    assert!(drain(server).is_empty());
+}
+
+/// Node 3 takes the slots from `from_slot` from node 0 as a machine that
+/// refused a join does.
+fn copy_slots(nodes: &mut [ColocatedNode], from_slot: u64) {
+    nodes[0].step(Message::CatchUpKept {
+        from: NodeId(3),
+        from_slot: Slot(from_slot),
+    });
+    for (to, answer) in drain(&mut nodes[0]) {
+        assert_eq!(to, NodeId(3));
+        assert!(matches!(answer, Message::CatchUpResponse { .. }));
+        nodes[3].step(answer);
+    }
+    let _ = drain(&mut nodes[3]);
+}
+
+/// A request of a machine that refused a join is served only to a node of
+/// the pool.
+#[test]
+fn a_request_for_the_slots_from_outside_the_pool_is_ignored() {
+    let mut nodes = moved(&[0, 1, 3], |_| true);
+    let _ = drain(&mut nodes[0]);
+    nodes[0].step(Message::CatchUpKept {
+        from: NodeId(99),
+        from_slot: Slot(0),
+    });
+    assert!(drain(&mut nodes[0]).is_empty());
+}
+
+/// A member that got the slots while its join was open drops the join: an
+/// answer for a start that it holds counts for nothing.
+#[test]
+fn a_member_that_holds_the_start_of_its_segment_drops_its_open_join() {
+    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    let answers = ask(&mut nodes, 3, 0, 0);
+    nodes[3].step(answers[0].clone());
+    let _ = drain(&mut nodes[3]);
+    assert!(nodes[3].join.is_some(), "one answer opens the join");
+    copy_slots(&mut nodes, 0);
+    assert!(nodes[3].catch_up_need() >= Slot(3));
+    nodes[3].step(answers[0].clone());
+    assert!(nodes[3].join.is_none());
+    assert_eq!(nodes[3].acceptor.first_slot(), Slot(0));
+}
+
+/// A machine keeps a segment below a start when a cut that its log holds
+/// named it for a segment that starts below. The segment that starts at
+/// the start itself is not below it.
+#[test]
+fn a_machine_keeps_a_segment_that_a_cut_of_its_log_named_it_for() {
+    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    assert!(
+        !nodes[3].keeps_below(Slot(3)),
+        "an empty store keeps nothing"
+    );
+    copy_slots(&mut nodes, 0);
+    let n = &nodes[3];
+    assert!(n.chosen_at(Slot(2)).is_some(), "it holds the cut");
+    // The first set does not name node 3; the cut at slot 2 does, for the
+    // segment that starts at slot 3.
+    assert!(n.keeps_below(Slot(9)));
+    assert!(!n.keeps_below(Slot(3)));
 }

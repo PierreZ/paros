@@ -606,3 +606,20 @@ fn a_move_with_no_named_machines_fails_the_invariants() {
     };
     state.assert_invariants();
 }
+
+/// Only a valid `Roll` moves the position of the last move.
+#[test]
+#[should_panic(expected = "only a valid Roll moves the position of the last move")]
+fn a_move_with_no_roll_is_a_bug() {
+    let after = JournalState {
+        next_seq: Seq(1),
+        moved_at: Seq(1),
+        replicas: Some(ReplicaSet::new([NodeId(7)])),
+        ..JournalState::default()
+    };
+    let before = JournalState {
+        moved_at: Seq(0),
+        ..after.clone()
+    };
+    after.assert_moved(&before, &Outcome::Noop);
+}
