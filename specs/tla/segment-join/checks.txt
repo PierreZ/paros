@@ -14,11 +14,22 @@
 # answers of a majority of one older set. An answer can be late: the machine
 # can lose its disk, join for its own first set or retire after it answered.
 #
-# The reach check: a join counts an answer that is late. A machine of the
-# old set answered and then lost its disk, and the stores of the step of
-# the join do not allow the join.
+# The reach checks: a join counts an answer that is late. One for each way
+# to be late. A machine of the old set answered and then lost its disk, and
+# the stores of the step of the join do not allow the join.
 reach_late            violation  ci
-# The shapes of `segment-move/` with the same names.
+# A machine answered that it has no floor and then joined for its own first
+# set (a chain of three sets): no majority of clean machines is left in the
+# step of the join.
+reach_late_join       violation  ci
+# A join counts an answer of a machine that retired, before or after it
+# answered: no majority of machines that still run gave the answers.
+reach_late_retire     violation  ci
+# The control: with `JoinRule = "told_one"` a join counts the answer of one
+# machine of the old set, and a lost disk loses a chosen value (`Kept`).
+told_one              violation  ci
+# The shapes of `segment-move/` with the same names. The pass checks of a
+# machine that joins or retires after its answer are `long` only.
 safety                pass       ci
 wipe                  pass       ci
 one_two               pass       ci

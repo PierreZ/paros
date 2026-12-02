@@ -95,7 +95,9 @@ None == "none"
 
 ASSUME RollBy \in {"new", "old"}
 ASSUME CutRule \in {"first", "any"}
-ASSUME JoinRule \in {"held", "one", "told"}
+ASSUME JoinRule \in {"held", "one", "told", "told_one"}
+\* An answer holds the cut for the first set of the machine that asks.
+ASSUME JoinRule \in {"told", "told_one"} => ShareRule = "keep"
 ASSUME CampaignRule \in {"held", "any"}
 ASSUME CatchRule \in {"own", "any"}
 ASSUME GcRule \in {"fence", "won"}
@@ -399,6 +401,34 @@ CatchUp(n, p) ==
 DropVotes(a, f) == [s \in Slots |-> IF s < f THEN NoVote ELSE vote[a][s]]
 DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 
+\* The first slot at or above the release where machine a learned the cut
+\* for set g, NS when there is none.
+CutSeen(a, g) ==
+  LET rs == {u \in Slots : u >= Kept0 /\ learned[a][u] = RollTo[g]}
+  IN IF rs = {} THEN NS ELSE CHOOSE r \in rs : \A q \in rs : r <= q
+
+\* The store of machine a as an answer to a new member of set g.
+AnswerOf(a, g) ==
+  [pre |-> Max({t \in 0..NS : HoldBelow({a}, t)}),
+   clean |-> floor[a] = 0 \/ a \in sealed,
+   cut |-> CutSeen(a, g)]
+
+\* A machine a of an older set answers the new member j: j keeps the last
+\* answer of each machine. The answer can be late when j joins: a can lose
+\* its disk, join for its own first set or retire after it answered. A
+\* machine with no store answers that it holds each slot below the release
+\* and no other slot: those slots need no holder.
+Tell(a, j) ==
+  /\ told' = [told EXCEPT ![j][a] = AnswerOf(a, FirstSet(j))]
+  /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
+                 base, sealed, trunc, heard, retired, gone, sunk>>
+
+\* What the join reads from the machine a of H for set g and floor t: the
+\* store of a in this step, or with `JoinRule = "told"` the last answer of
+\* a that j keeps.
+Told == JoinRule \in {"told", "told_one"}
+Seen(j, a, g) == IF Told THEN told[j][a] ELSE AnswerOf(a, g)
+
 \* A member j of set g joins at slot t (the first set has no older set, so
 \* its members never join): its floor goes to t, and it drops
 \* what it voted below. It never receives the slots below t. The machines
@@ -418,38 +448,14 @@ DropLearned(a, f) == [s \in Slots |-> IF s < f THEN None ELSE learned[a][s]]
 \* does, and that state says whether the cut for set g is below the release.
 \* When it is, the segment of set g starts below the release, and the floor
 \* goes to the release at most.
-\* The first slot at or above the release where machine a learned the cut
-\* for set g, NS when there is none.
-CutSeen(a, g) ==
-  LET rs == {u \in Slots : u >= Kept0 /\ learned[a][u] = RollTo[g]}
-  IN IF rs = {} THEN NS ELSE CHOOSE r \in rs : \A q \in rs : r <= q
-
-\* The store of machine a as an answer to a new member of set g.
-AnswerOf(a, g) ==
-  [pre |-> Max({t \in 0..NS : HoldBelow({a}, t)}),
-   clean |-> floor[a] = 0 \/ a \in sealed,
-   cut |-> CutSeen(a, g)]
-
-\* A machine a of an older set answers the new member j: j keeps the last
-\* answer of each machine. The answer can be late when j joins: a can lose
-\* its disk, join for its own first set or retire after it answered. A
-\* machine with no store answers that it holds nothing.
-Tell(a, j) ==
-  /\ told' = [told EXCEPT ![j][a] = AnswerOf(a, FirstSet(j))]
-  /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
-                 base, sealed, trunc, heard, retired, gone, sunk>>
-
-\* What the join reads from the machine a of H for set g and floor t: the
-\* store of a in this step, or with `JoinRule = "told"` the last answer of
-\* a that j keeps.
-Seen(j, a, g) == IF JoinRule = "told" THEN told[j][a] ELSE AnswerOf(a, g)
-
+\* With `JoinRule = "told"` the join reads the answers that j keeps, and
+\* with the control `JoinRule = "told_one"` one answer is enough.
 Join(j, t) ==
   /\ Up(j)
   /\ floor[j] < t
   /\ \E g \in (IF ShareRule = "keep" THEN {FirstSet(j)} ELSE {h \in Gens : j \in Sets[h]}) :
      /\ \E k \in 1..(g - 1) :
-        \E H \in (IF JoinRule = "one" THEN {{p} : p \in Sets[k]} ELSE Maj(Sets[k])) :
+        \E H \in (IF JoinRule \in {"one", "told_one"} THEN {{p} : p \in Sets[k]} ELSE Maj(Sets[k])) :
           /\ \A a \in H : Seen(j, a, g).pre >= t
           /\ \A a \in H : Seen(j, a, g).clean
           /\ \A a \in H : Seen(j, a, g).cut >= t - 1
@@ -530,7 +536,7 @@ Releases == IF RetireRule = "off" THEN {} ELSE 1..NS
 Retirers == IF RetireRule = "off" THEN {} ELSE Acceptors
 \* With `JoinRule = "told"`, each machine asks the machines of the sets
 \* before its first set.
-Askers == IF JoinRule = "told" THEN Acceptors ELSE {}
+Askers == IF JoinRule \in {"told", "told_one"} THEN Acceptors ELSE {}
 Older(j) == UNION {Sets[k] : k \in 1..(FirstSet(j) - 1)}
 
 Next ==
@@ -683,6 +689,29 @@ WipedStill ==
 JoinLive ==
   [][\A j \in Acceptors :
        floor'[j] > floor[j] => \E k \in Gens : Held(k, floor'[j])]_vars
+
+\* The majorities of an older set whose answers let j join at t.
+Counted(j, t) ==
+  {H \in UNION {Maj(Sets[k]) : k \in 1..(FirstSet(j) - 1)} :
+     \A a \in H : /\ told[j][a].pre >= t
+                   /\ told[j][a].clean
+                   /\ told[j][a].cut >= t - 1}
+
+\* JoinClean: each join can count a majority whose machines still have no
+\* floor or joined past their own cut. Not a claim with `JoinRule =
+\* "told"`: a machine can answer with no floor and then join for its own
+\* first set, before its cut (the reach check `reach_late_join`).
+JoinClean ==
+  [][\A j \in Acceptors :
+       floor'[j] > floor[j] =>
+         \E H \in Counted(j, floor'[j]) : \A a \in H : floor[a] = 0 \/ a \in sealed]_vars
+
+\* JoinUp: each join can count a majority of machines that did not retire.
+\* Not a claim with `JoinRule = "told"`: a machine can answer and then
+\* retire (the reach check `reach_late_retire`).
+JoinUp ==
+  [][\A j \in Acceptors :
+       floor'[j] > floor[j] => \E H \in Counted(j, floor'[j]) : H \cap retired = {}]_vars
 
 \* The floor guard of Phase 1: a machine promises no campaign that asks from
 \* below its floor. It holds no record there, and its promise would report

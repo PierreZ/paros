@@ -234,7 +234,7 @@ ballot, and in the model its route is a fold of the chosen prefix that it learns
 |---|---|---|---|
 | 1 | R2, the `Roll` | A command that ends a range of learners. Its nearest source is Paxos Made Simple §3 (a reconfiguration is a command of the state machine). Stoppable Paxos also decides the end in the log, but it stops the instance; the `Roll` stops nothing | `specs/tla/segment-roll/` (`safety_small`, `safety`, `safety_bare`; the control `act_vote`; the `reach_*` checks show that the cases are reached); `specs/tla/multi-paxos-roll/` (the `Roll` as a command of the Multi-Paxos model: `roll` with `Inv`, the control `act_vote`) |
 | 2 | R7, the floor at `Held` | **Removed** (D11). It used Scenario 3 of Matchmaker Paxos §3.5 and §4.5 (the chosen prefix on `f + 1` replicas) for the compaction floor of a held segment | The models `held-floor*/`, removed with the rule |
-| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won`, `roll_old`, `share_join`, `share_three_join`, `retire_gc`, `retire_cut` and `retire_held_all`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots`, `share`, `share_three_wipe`, `share_grow`, `retire_two`, `retire_chain_rolls`, `retire`, `retire_share`, `retire_wipe` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and eleven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, the two leader checks of a shared machine, `chain` and `retire_chain`) |
+| 3 | M3, M4 and M5 of §4.7.5, the move with no copy (not built) | Matchmaker Paxos reconfigures onto a new set, and its Scenario 3 (§3.5 and §4.5) lets the GC forget a configuration once the chosen prefix is on `f + 1` machines that are not acceptors. Here, unlike the paper, the holders are the acceptors of an older configuration, the GC does not change (M7), and the rule is used for the floor of a join: a new member starts at a floor inside the prefix that the old set holds, a candidate starts from that prefix, and a catch-up refuses the records of an older set | `specs/tla/segment-move/`: the controls `join_one`, `campaign_any`, `catch_any`, `gc_won`, `roll_old`, `share_join`, `share_three_join`, `retire_gc`, `retire_cut` and `retire_held_all`, the passes `safety`, `wipe`, `one_two`, `chain_two_slots`, `share`, `share_three_wipe`, `share_grow`, `retire_two`, `retire_chain_rolls`, `retire`, `retire_share`, `retire_wipe` and `pair_three_ballots` (`late` passes too and judges little: it has no command), the reach checks `reach_*`, and eleven bounded runs of 15 minutes with no violation, which are not complete (the sets of three with two slots or more, the two leader checks of a shared machine, `chain` and `retire_chain`); `specs/tla/segment-join/`: the join of M3 on answers of the old set that can be late (the passes `safety`, `wipe` and `one_two`, the control `told_one`, the reach checks `reach_late*`, and three `long` passes) |
 
 R4d is not a departure: it changes no vote and no choice. It says when a learner message leaves,
 from what the leader learned. No code follows it now (R4).
@@ -388,14 +388,18 @@ of the configuration in force) with the mutant `NoCut`.
 - The liveness of a move: a join waits for `F + 1` holders of the old set, and a candidate waits
   for the held prefix. No check shows that a move ends, or that the old set learns the
   slots in flight that the new round chose.
-- How a candidate learns the held prefix: the model reads the stores of the old set in one
-  step. A candidate that knows a shorter prefix proposes more slots again; no check judges that
-  case when the old segment holds a command. For a new member the question is closed in the
-  model: `specs/tla/segment-join/` is `segment-move/` where the join counts the last answer of
+- **Open**: how a candidate or a new member learns the held prefix. The model reads the stores
+  of the old set in one step. A candidate that knows a shorter prefix proposes more slots again;
+  no check judges that case when the old segment holds a command. For a new member, one part is
+  checked: `specs/tla/segment-join/` is `segment-move/` where the join counts the last answer of
   each machine of a majority of one older set (the prefix that it holds, whether it has no floor
   or joined past its own cut, and where it learned the cut). An answer can be late (the machine
-  lost its disk, joined for its own first set or retired since), and every invariant holds. The
-  messages of the code are not decided.
+  lost its disk, joined for its own first set or retired since), and every invariant holds on
+  six bounded shapes; a join on the answer of one machine loses a chosen value (`told_one`).
+  What is left: the join still reads the release, and a cut below the release, in its own step
+  and not from an answer; an answer is built from the release of the model, not from what the
+  machine heard; "joined past its own cut" is a fact that only the model has; and the messages
+  of the code are not decided. Step 2 of the move decides it.
 - What M5 needs from the code: the answer of a peer carries the ballot of each record, and a
   member knows the first ballot of its set.
 - The `Truncate` that releases an old set, the read of an old segment from its holders, a

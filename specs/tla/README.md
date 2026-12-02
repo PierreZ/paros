@@ -3063,21 +3063,38 @@ member (`cut`). The new member keeps the last answer of each machine (`told`), a
 the answers of a majority of one older set in place of their stores.
 
 An answer can be late. After it answered, a machine can lose its disk, join for its own first
-set (a chain of three sets) or retire after a release. `reach_late` finds a join that the stores
-of its step do not allow (`JoinLive`): two machines of a set of three answered, one of them lost
-its disk, and the new member joined on the two answers. Every invariant of `segment-move/` still
-holds on the six shapes below. So the rule of M3 can be built with a request and an answer, and
-the new member needs no second round to confirm the answers.
+set (a chain of three sets) or retire after a release. Three reach checks show that a join counts
+such an answer. `reach_late` finds a join that the stores of its step do not allow (`JoinLive`):
+two machines of a set of three answered, one of them lost its disk, and the new member joined on
+the two answers. `reach_late_join` finds a join with no majority of answers from machines that
+still have no floor (`JoinClean`): a machine answered and then joined for its own first set.
+`reach_late_retire` finds a join with no majority of answers from machines that still run
+(`JoinUp`): the join counts the answer of a machine that retired, before or after the answer. The
+control `told_one` counts the answer of one machine of the old set (`JoinRule = "told_one"`):
+that machine loses its disk, and a chosen value is lost (`Kept`). So the majority is needed.
+Every invariant of `segment-move/` holds on the six shapes below.
 
 Results (`segment-join/checks.txt`; TLC 2.19, 2026-12-02, distinct states): `safety` 23,765;
-`wipe` 744,214; `one_two` 28,185; and as `long` checks `chain_two_slots` (about 3.0 million),
-`share_three_wipe` 2,883,497 and `retire_two` 2,433,265, about 15 to 20 minutes each. `Tell` has
-no guard: a machine with no store answers that it holds nothing, which no join can count.
+`wipe` 744,214; `one_two` 28,185; and as `long` checks `chain_two_slots` 2,996,239,
+`share_three_wipe` 2,883,497 and `retire_two` 2,433,265, about 15 to 20 minutes each. The pass
+checks of a machine that joins for its own set or retires after its answer (`chain_two_slots`,
+`retire_two`) are `long` only: CI runs their reach checks, not their passes.
 
-The limits are those of `segment-move/`, and three of its own. The release that a join reads
-(`Kept0`, and the cut below the release) is still read in the step of the join, not from an
-answer. A new member keeps one answer for each machine and asks only for its first set. The
-answers are not messages: no answer is lost, and none arrives after a later one.
+What the checks do not show. The question of how a new member learns the held prefix stays
+**Open** (§4.7.5) until the code of the join is built:
+
+- The release is not in an answer. The join reads the release (`Kept0`, from the global `trunc`)
+  and a cut below the release in its own step. `Tell` builds `pre` and `cut` from that same
+  global release, not from what the machine heard (`heard[a]`). So a machine with no store
+  answers that it holds each slot below the release, and no other slot.
+- `clean` reads `sealed`, a variable that only the model has. The code has no such fact yet.
+- A new member keeps one answer for each machine and asks only for its first set.
+- The results are for six bounded shapes, and the three largest are `long` checks. The weekly
+  guard mutants do not run a `long` check.
+- The messages of the code are not decided, and the liveness of a join is not checked.
+
+`Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. Each guard
+mutant of `SegmentMove.tla` now also runs the `ci` checks of this folder.
 
 ### `segment-order/`: the sets of machines follow the order of the rounds
 
