@@ -145,8 +145,19 @@ one from a round below the round that named the machines of the tail
 (`Roll::opens`, D13 of §4.7.2): the sets of machines follow the order of the rounds, so a leader of
 an older set cuts nothing. The reconfiguration is a round change as in
 [MMP §4.2]; the cut by the new round is a rule of paros, with the control `roll_old` of the model.
-The rest of the move (the join of a new member, the campaign and the catch-up that copy nothing,
-the retirement) is not built.
+The join of a new member is built one slot past the cut (M3 of §4.7.5, D14 of §4.7.2;
+`node/join.rs`). A machine that kept the segment before the cut, once its fold applied the cut,
+answers the `CatchUpRequest` of a member that the cut named for the first time with
+`Message::SegmentStart`: the first slot of the new segment, the journal state there and the
+machines that kept the segment before. The member counts the same answer from a plain majority
+of those machines and takes its floor at that slot, as a trim-point jump does (the
+[catch-up](catch-up.md) card). It never receives the old segment. The majority is the holder
+rule of [MMP §3.5 and §4.5] used for the floor of a join (departure 3 of §4.7); the model is
+`specs/tla/segment-join/`, where a join on one answer loses a chosen value (`told_one`). Such a
+member holds no record below its floor, so a retry of a write below the last move gets one
+answer on every node, `Outcome::Moved` (D15; `specs/tla/segment-retry/`). The rest of the move
+(the campaign and the catch-up that copy nothing, a join before the cut, the retirement of an
+old set) is not built.
 
 Divergences from the sources (each a departure of §4.7.4, with its check):
 
