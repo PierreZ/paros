@@ -16,7 +16,8 @@ safety                pass       ci
 # that would open nothing.
 order_only            pass       ci
 # The guard of the leader alone is safe only when each new value goes above
-# every chosen slot; a leader that knows less than its quorum held breaks it.
+# every chosen slot. The frontier "known" is weaker than the allocator of the
+# code, so the trace of `guard_only` is one of the model only.
 guard_only_frontier   pass       ci
 guard_only            violation  ci
 # The controls: with no rule, a leader of an old set that learns the state of

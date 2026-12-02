@@ -88,7 +88,9 @@ impl ColocatedNode {
     /// it ends, D4).
     ///
     /// A plain deployment refuses ([`RollRefusal::NoMatchmakers`]), and so
-    /// does a node that is not the leader. Nothing waits on the `Roll`: the
+    /// does a node that is not the leader. A leader that knows that a round
+    /// above its ballot named the machines of the tail answers `NotLeader`
+    /// to a roll that names machines (D13 of §4.7.2). Nothing waits on the `Roll`: the
     /// leader goes on proposing above it (no pause).
     ///
     /// ```
@@ -118,7 +120,15 @@ impl ColocatedNode {
         if replicas.is_some() && self.config.segment_replicas.is_some() {
             return RollResult::Refused(RollRefusal::NamesReplicas);
         }
-        let next = self.tail_segment().successor();
+        let (known, _, named_at) = self.known_tail();
+        // A round above this node's ballot named the machines of the tail
+        // (D13): a newer leader is in force, and the fold would ignore a
+        // `Roll` that names machines from this round. A jump can teach it
+        // with no move of the promise, so the role alone does not say it.
+        if replicas.is_some() && named_at > self.ballot {
+            return RollResult::NotLeader(None);
+        }
+        let next = known.successor();
         let tail = self.replica.journal().segment.id;
         assert!(next > tail, "a roll names a segment past the folded tail");
         // The round of a leader that no ballot passed names the machines.

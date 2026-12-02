@@ -546,3 +546,55 @@ fn a_leader_of_an_older_set_does_not_cut_after_a_jump() {
         "a leader of an older set names no machines"
     );
 }
+
+/// On a deployment that names no first set, a caller's roll that names
+/// machines is answered `NotLeader` by a leader that learned, by a jump, a
+/// naming round above its ballot: the fold would ignore its `Roll`.
+#[test]
+fn a_caller_roll_that_names_machines_is_not_admitted_below_the_naming_round() {
+    let storage = |id: u64| {
+        let mut storage = moving_storage(id);
+        storage.config.segment_replicas = None;
+        storage
+    };
+    let mut nodes: Vec<ColocatedNode> = (0..5)
+        .map(|id| ColocatedNode::new(&storage(id), Limits::DEFAULT))
+        .collect();
+    let mut mms = registries(1);
+    elect_first(&mut nodes, &mut mms, |_, m| {
+        matches!(m, Message::Prepare { .. } | Message::Promise { .. })
+    });
+    let _ = drain(&mut nodes[0]);
+    let newer = Ballot {
+        round: nodes[0].ballot.round + 1,
+        node: NodeId(1),
+    };
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point: Slot(4),
+        state: crate::journal::JournalState {
+            segment: Segment {
+                id: SegmentId(1),
+                start: Slot(2),
+            },
+            replicas: Some(ReplicaSet::new([NodeId(0), NodeId(1), NodeId(3)])),
+            named_at: newer,
+            ..Default::default()
+        },
+    });
+    assert!(nodes[0].is_leader(), "still the leader of its ballot");
+    assert_eq!(
+        nodes[0].roll(Some(ReplicaSet::new([NodeId(3), NodeId(4)]))),
+        RollResult::NotLeader(None),
+        "a round above this leader named the machines of the tail"
+    );
+    assert_eq!(open_rolls(&nodes[0]), vec![]);
+    // A roll that names no machines is judged by its number alone.
+    assert!(matches!(
+        nodes[0].roll(None),
+        RollResult::Accepted {
+            next: SegmentId(2),
+            ..
+        }
+    ));
+}

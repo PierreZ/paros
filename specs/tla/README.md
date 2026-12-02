@@ -3075,19 +3075,27 @@ back to an older set. The rules are constants:
 
 | Check | Where | Result |
 |---|---|---|
-| `safety` | ci | pass: both rules, `FrontierRule = "known"`, three ballots of three sets, three slots; 3,971,907 distinct states |
-| `order_only` | ci | pass: the fold rule alone; 4,153,929 distinct states |
-| `guard_only_frontier` | ci | pass: the guard alone, when each new value goes above every chosen slot; 3,420,107 distinct states |
-| `guard_only` | ci | violation: the guard alone, with a leader whose frontier is below a chosen slot. A leader of the third set that did not see a chosen `Roll` of the second set gets its cut chosen below it, and the number of the older `Roll` then fits |
+| `safety` | ci | pass: both rules, `FrontierRule = "known"`, three ballots of three sets, three slots; 3,872,383 distinct states, with the action property `Stable` (a chosen value stays chosen) |
+| `order_only` | ci | pass: the fold rule alone; 4,053,432 distinct states |
+| `guard_only_frontier` | ci | pass: the guard alone, when each new value goes above every chosen slot; 3,334,135 distinct states |
+| `guard_only` | ci | violation: the guard alone, with a leader whose frontier is below a chosen slot. A leader of the third set that did not see a chosen `Roll` of the second set gets its cut chosen below it, and the number of the older `Roll` then fits. The allocator of the code does not do that (its frontier is above every slot that its Phase-1 quorum reported), so this trace is one of the model and not one of the code |
 | `no_rule`, `no_rule_frontier` | ci | violation: no rule. The leader of the first ballot learns the state after the cut of the second set, cuts for its own set, and the third ballot recovers that `Roll` and gets it chosen |
 | `reach_ignored` | ci | violation of `NoIgnoredOld`, a reach check: the fold ignores, by the order alone, a chosen `Roll` with the right number |
 | `reach_chain` | ci | violation of `NoChain`, a reach check: the second set cuts, then the third |
 | `reach_second_cut` | ci | violation of `NoSecondCut`, a reach check: a leader cuts a second time after the fold ignored its first cut by the number |
 
-The result: the fold rule is the rule of safety, and it needs nothing from the leader. The guard
-of the leader is not a rule of safety (`order_only` passes): it stops a leader of an older set
-from proposing, at each beat, a `Roll` that opens nothing. Alone it is safe only under an
-allocator that the code does not promise to a leader that knows less than the log.
+The result: the fold rule keeps the claim with nothing from the leader (`order_only`), under the
+weak frontier too. The guard of the leader stops a leader of an older set from proposing, at each
+beat, a `Roll` that opens nothing. Alone, the guard keeps the claim under the frontier
+`chosen` and not under `known`; `known` is an over-approximation of the code, so `guard_only`
+shows only that the guard alone leans on the allocator, and the code has both rules.
 
-The limits: Paxos is abstract (no votes, no quorums, no configurations; `matchmaker/` and
-`segment-move/` have those), the sets are numbers, and the model has no member that joins.
+The limits. With `OrderRule = "on"` the claim follows from the fold and from `Gen`, which never
+goes back: `safety` and `order_only` check the arithmetic of the fold, and the evidence about
+Paxos is in the controls (`no_rule` finds the trace with a leader that jumps). The model takes
+as given that the set of a `Roll` is the configuration of its round (`Gen[b]`); a caller's
+`Roll` that names machines of its own choice has no counterpart here. `FrontierRule = "chosen"`
+holds every ballot above every chosen slot, also a leader that a newer ballot passed, which is
+stricter than the code for that leader. Paxos is abstract (no votes, no quorums, no
+configurations; `matchmaker/` and `segment-move/` have those), the sets are numbers, and the
+model has no member that joins.

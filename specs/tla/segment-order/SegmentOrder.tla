@@ -58,12 +58,15 @@ Cmd == [kind |-> "cmd"]
 Roll(n, g, r) == [kind |-> "roll", next |-> n, gen |-> g, round |-> r]
 
 VARIABLES
-  started,  \* the ballots that started
+  top,      \* the ballots 1..top started, in their order
   prop,     \* prop[b][s]: the value that ballot b proposed at slot s
   chosen,   \* chosen[s]: the value chosen at slot s
   view      \* view[b]: the leader of b folded the chosen slots below it
 
-vars == <<started, prop, chosen, view>>
+vars == <<top, prop, chosen, view>>
+
+\* The ballots that started.
+started == 1..top
 
 \* The journal state that the fold keeps for the tail: the segment, the set
 \* that keeps it and the round that named that set.
@@ -100,35 +103,34 @@ At(k) == Fold(First, chosen, 0, k)
 Known(b) == Fold(At(view[b]), prop[b], view[b], NS)
 
 Init ==
-  /\ started = {}
+  /\ top = 0
   /\ prop = [b \in Ballots |-> [s \in Slots |-> None]]
   /\ chosen = [s \in Slots |-> None]
   /\ view = [b \in Ballots |-> 0]
 
-\* Ballot b starts, above every ballot that started. Its Phase 1 gives it,
-\* at each slot, nothing, the chosen value, or a value of an older ballot
-\* when the slot is not chosen. It folds any part of the chosen prefix.
-Start(b) ==
-  /\ b \notin started
-  /\ \A c \in started : c < b
-  /\ \E r \in [Slots -> {None, Cmd} \cup {prop[c][s] : c \in started, s \in Slots}] :
-       /\ \A s \in Slots :
-            \/ r[s] = None
-            \/ chosen[s] # None /\ r[s] = chosen[s]
-            \/ chosen[s] = None /\ \E c \in started : prop[c][s] # None /\ r[s] = prop[c][s]
-       /\ prop' = [prop EXCEPT ![b] = r]
-  /\ \E k \in 0..Prefix : view' = [view EXCEPT ![b] = k]
-  /\ started' = started \cup {b}
+\* The next ballot starts. Its Phase 1 gives it, at each slot, nothing, the
+\* chosen value, or a value of an older ballot when the slot is not chosen.
+\* It folds any part of the chosen prefix.
+Start ==
+  /\ top < NB
+  /\ LET b == top + 1
+     IN /\ \E r \in [Slots -> {None} \cup {prop[c][s] : c \in started, s \in Slots}] :
+             /\ \A s \in Slots :
+                  \/ r[s] = None
+                  \/ chosen[s] # None /\ r[s] = chosen[s]
+                  \/ chosen[s] = None /\ \E c \in started : prop[c][s] # None /\ r[s] = prop[c][s]
+             /\ prop' = [prop EXCEPT ![b] = r]
+        /\ \E k \in 0..Prefix : view' = [view EXCEPT ![b] = k]
+  /\ top' = top + 1
   /\ UNCHANGED chosen
 
 \* A leader learns more of the chosen prefix, by a commit or by a jump. The
 \* chosen value replaces its own round at each slot that it folds.
 Learn(b) ==
-  /\ b \in started
-  /\ \E k \in (view[b] + 1)..Prefix :
-       /\ view' = [view EXCEPT ![b] = k]
-       /\ prop' = [prop EXCEPT ![b] = [s \in Slots |-> IF s < k THEN None ELSE prop[b][s]]]
-  /\ UNCHANGED <<started, chosen>>
+  \E k \in (view[b] + 1)..Prefix :
+    /\ view' = [view EXCEPT ![b] = k]
+    /\ prop' = [prop EXCEPT ![b] = [s \in Slots |-> IF s < k THEN None ELSE prop[b][s]]]
+    /\ UNCHANGED <<top, chosen>>
 
 \* The frontier of the leader of b: above the prefix that it folded and
 \* above each of its rounds.
@@ -140,7 +142,6 @@ Frontier(b, s) ==
 \* The leader of b proposes a new value at its frontier: a command, a
 \* caller's `Roll`, or the cut of a move for its set.
 Propose(b, s) ==
-  /\ b \in started
   /\ Frontier(b, s)
   /\ chosen[s] = None
   /\ LET k == Known(b)
@@ -150,20 +151,21 @@ Propose(b, s) ==
                  \cup (IF CallerRolls THEN {Roll(k.tail + 1, 0, 0)} ELSE {})
                  \cup (IF cut THEN {Roll(k.tail + 1, Gen[b], b)} ELSE {}) :
           prop' = [prop EXCEPT ![b][s] = v]
-  /\ UNCHANGED <<started, chosen, view>>
+  /\ UNCHANGED <<top, chosen, view>>
 
-\* A value of the newest ballot is chosen.
+\* A value of the newest ballot, b, is chosen. A slot that is chosen holds
+\* that same value in the newest ballot, or nothing.
 Choose(b, s) ==
-  /\ b \in started
-  /\ \A c \in started : c <= b
   /\ prop[b][s] # None
-  /\ chosen[s] = None
   /\ chosen' = [chosen EXCEPT ![s] = prop[b][s]]
-  /\ UNCHANGED <<started, prop, view>>
+  /\ UNCHANGED <<top, prop, view>>
 
+\* Each ballot that started learns and proposes; only the newest one gets a
+\* value chosen.
 Next ==
-  \/ \E b \in Ballots : Start(b) \/ Learn(b)
-  \/ \E b \in Ballots, s \in Slots : Propose(b, s) \/ Choose(b, s)
+  \/ Start
+  \/ \E b \in started : Learn(b) \/ \E s \in Slots : Propose(b, s)
+  \/ \E b \in started \cap {top}, s \in Slots : Choose(b, s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -172,7 +174,7 @@ Values ==
   {None, Cmd} \cup {Roll(n, g, r) : n \in 1..NS, g \in 0..NB, r \in 0..NB}
 
 TypeOK ==
-  /\ started \subseteq Ballots
+  /\ top \in 0..NB
   /\ prop \in [Ballots -> [Slots -> Values]]
   /\ chosen \in [Slots -> Values]
   /\ view \in [Ballots -> 0..NS]
@@ -181,6 +183,10 @@ TypeOK ==
 \* goes back to an older set.
 SetsFollowRounds ==
   \A j, k \in 0..Prefix : j <= k => At(j).gen <= At(k).gen
+
+\* A chosen value stays chosen.
+Stable ==
+  [][\A s \in Slots : chosen[s] # None => chosen'[s] = chosen[s]]_vars
 
 \* The set of the tail is the set of a ballot that started: the fold names
 \* no set of the future.
