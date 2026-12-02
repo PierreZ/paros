@@ -81,7 +81,7 @@ the core) tracks the change.
   chance of a collision is about `2^-64`). A counter in the cell is refused: every cell would get
   the same first id. The universe tenant's own id, drawn at `universe init`, and the id of each
   tenant's control journal, drawn with the tenant and recorded beside it (below), are drawn the
-  same way; `journal-ids/` does not model them, and a collision there has the same `2^-64` chance.
+  same way; `journal-ids/` did not model them, and a collision there has the same `2^-64` chance.
 - **Token.** A tenant token is pinned to a tenant id: it carries the tenant's `u64` as a fact
   beside its name, and the frontend checks it against the id that the name resolves to. So a
   token for a deleted tenant fails after its name is used again. This amends "Names, not ids" of

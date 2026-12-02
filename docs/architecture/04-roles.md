@@ -66,11 +66,11 @@ row of the old grid (decision 31, section 2.5).
 **Rule 1: seal the latest configuration** (decision 2; #1042 (retire fence rework); steps 1.6,
 2.2 to 2.5). **Not planned for v1** (2026-12-02: the core is cut to a stable v1 with
 Matchmaker and Compartmentalized Paxos, and the models of this rule left the tree; they are at
-commit 3a02fe0f). **Not proved** until the TLA+ gate of phase 2 is green: the model `config-register`
+commit 3a02fe0f). **Not proved**. Its gate was the TLA+ gate of phase 2: the model `config-register`
 (Agreement with three ballots and a candidate that stops after any step, also with a partitioned
 layout, a full grid and a successor of another size; with at most F acceptors gone, a campaign
 wins in the end), whose controls (a switch before the recovered slots are held, a stored stale
-belief, an abandoned successor, a store released before the switch) fail. It changes the
+belief, an abandoned successor, a store released before the switch) failed. It changes the
 Matchmaker Paxos paper as paros built it, so its model comes first (`AGENTS.md`: a change to a
 paper needs a TLA+ check).
 
