@@ -3,9 +3,14 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# Reachability controls: `NoSkip` (a skip under `Skip = "owner"`), and
+# `NoChoice` (a value is chosen).
 reach_skip     violation  ci
 reach_choice   violation  ci
-# The owner rule with two ballots: every rule of the file (3 minutes).
+# The owner rule with two ballots: every rule of the file, `Inv` and `Monotone`.
+# Its control has no promise guard on `Prepare`: `Agreement` breaks.
 owner_two      pass       ci
 owner_noguard  violation  ci
+# The owner rule with three ballots, bounded at 40 minutes: no violation in 45
+# million distinct states, to depth 24 (the control broke at 11.6 million).
 owner          pass       long  40

@@ -3,42 +3,75 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# Three acceptors, two ballots, two slots, one command and `Noop`, unless a
+# comment says otherwise.
+#
+# Reachability controls: `NoChoice` (a value is chosen), and `NoNoopChosen` (a
+# gap fill is chosen below a chosen command).
 reach                 violation  ci
 reach_gap             violation  ci
+# The rules of the code, with `OwnRecords` and `RecordMoves`.
 majority              pass       ci
+# Three ballots, one slot, two commands: two reports of different ballots meet at
+# one slot. The control takes the lowest reported ballot in Phase 1: `Agreement`
+# breaks. The restart run: `a1` owns ballots 1 and 3 and restarts one time, and
+# the old leader campaigns again over its own durable log.
 three_ballots         pass       ci
 three_ballots_lowest  violation  ci
 three_ballots_restart pass       ci
+# `NoLearnRecord`, a reachability control: a node learned a slot that it never
+# voted for, so its record comes from the learn.
 learn_record          violation  ci
+# A 2 x 2 full grid, a slot chosen in any column, one slot, two commands.
 full_grid_any         pass       ci
+# Controls that break `Agreement`: fresh commands start at `from` (two commands);
+# an acceptor answers before its write is on disk (one restart); a wiped acceptor
+# votes again as the old one (one wipe).
 alloc_prefix          violation  ci
 durable_after         violation  ci
 wipe_revote           violation  ci
+# Liveness (`Ends`): the rules of the code; one of three acceptors down; one
+# restart of a node that is not the last leader. The controls: two of three
+# acceptors down, and no `Noop` for a gap.
 live                  pass       ci
 live_down             pass       ci
 live_restart          pass       ci
 lost                  violation  ci
 gap_skip              violation  ci
+# A 2 x 2 full grid. A Phase-1 quorum in one column breaks `Agreement`. One
+# acceptor down: its column cannot decide (`Ends` breaks). With a slot chosen in
+# any column, the other column decides (`Ends` passes): `move_round` restores this.
 full_grid_one_column  violation  ci
 full_grid_down        violation  ci
 full_grid_down_move   pass       ci
+# A 3 x 2 partitioned grid (F = 1), one acceptor down in each partition: `Ends`.
 partitions_down       pass       ci
+# One restart: the node keeps a prefix of what it learned (about 3 minutes).
 restart               pass       long
+# One wipe, the identity rule (about 2.5 minutes).
 wipe                  pass       long
+# Every node catches up: `Ends` and `Spreads` (about 15 minutes).
 spreads               pass       long
+# A 2 x 2 full grid, a slot chosen in any column (about 13 minutes, before the
+# learn record and the any-column quorums).
 full_grid             pass       long
+# A 3 x 2 partitioned grid, a slot chosen in any column. Bounded at 50 minutes:
+# no violation in 33 million distinct states, not a proof.
 partitions            pass       long  50
-# One wipe of a node that is not the last leader, the identity rule: the run
-# still ends. Two wipes leave no majority: the control.
+# One wipe and one restart, of nodes that are not the last leader, the identity
+# rule: the run still ends (about 13 minutes, 2 workers). Two wipes leave only
+# the last leader, no majority: the control.
 live_wipe             pass       long
 live_wipe_two         violation  ci
 # Inv is inductive (#1307 (inductive invariants, then proofs)): TLC draws
 # random states where Inv holds (`IndInit`, MC.tla) and checks Inv after one
 # step from each. The seed makes each run draw the same states. Its controls:
 # a prefix allocator and a Phase 1 that takes the lowest report break Inv in
-# one step.
+# one step. `inductive_three` (three ballots) is long: MultiPaxosProof.tla
+# proves Inv at every size, and the `proofs` jobs check that proof again
+# whenever a proved file changes (PROVED.sha256).
 inductive             pass       ci  seed=1
-inductive_three       pass       ci  seed=1
+inductive_three       pass       long  seed=1
 inductive_grid        pass       ci  seed=1
 inductive_prefix      violation  ci  seed=1
 inductive_lowest      violation  ci  seed=1

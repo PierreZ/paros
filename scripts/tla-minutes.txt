@@ -18,7 +18,7 @@ cell-control 5
 compartments 8.5
 config-register 18
 ctrl-grid 12
-decree 8.5
+decree 2
 experiments/stale-stopped/restart 13.5
 generations 18
 grid 0.5
@@ -30,9 +30,9 @@ journal-ids 6
 leader-handoff 15
 leader-handoff-elect 13
 matchmaker 6.5
-multi-paxos 20
+multi-paxos 18.5
 multi-paxos-roll 9.5
-node 12.5
+node 12
 proxy-leader 2
 read-replica 1
 reads 16

@@ -59,18 +59,26 @@ chain_gc_reads        pass  ci
 chain_gc_reads_carry  pass  ci
 handoff_gc_reads      pass  ci
 # A restart ends every campaign and leadership of the node: only the
-# incarnation that won b bypasses from b. The control keeps it leading.
+# incarnation that won b bypasses from b. The control keeps it leading:
+# `Agreement` breaks (propose at b, restart, bypass, the proposed slot is free
+# at b2, and a second value is chosen).
 restart_bypass      pass       ci
 restart_bypass_off  violation  ci
-# Two proposers that can both bypass (paros ballots, four ballots).
+# Two proposers that can both bypass (paros ballots, four ballots: `OwnerParos`,
+# 1 to 3 and 2 to 4), with GC, reads and the hold.
 owner_paros         pass       long
-# Two slots: the split of p212, a read fence above a non-zero fence, a GC with
-# one carried and one free slot, a handoff that carries a partial set.
+# Two slots. `gc_two_slots`: GC, reads and the hold, a read fence above a non-zero
+# fence, a GC with one carried and one free slot (about 3 minutes).
+# `handoff_two_slots`: a handoff that carries one pending and one free slot (about
+# 8 minutes). `chain_two_slots`: two bypasses, a carried slot and a free slot in
+# one leadership (the split of p212).
 gc_two_slots        pass       long
 handoff_two_slots   pass       long
 chain_two_slots     pass       ci
-# Liveness: after a journal move by a bypass, every proposed slot is acked.
-# The control: the old members leave after the first leadership, so the
+# Liveness (`AckEnds`): after a journal move by a bypass, every proposed slot is
+# acked. One proposer, ballot 1 on {a1, a2}, ballot 2 on {a3, a4}, two slots,
+# p212, the decision hold. `live`: every acceptor stays. The control
+# `live_old_gone`: a1, an old member, takes part in ballot 1 only (`Gone`), so the
 # fence Phase 1 and the decision hold wait for good.
 live                     pass       ci
 live_old_gone            violation  ci

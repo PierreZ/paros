@@ -3,25 +3,45 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# The two uses of a decree, each with three ballots and two values.
+#
+# The matchmaker handover: three matchmakers under a majority, `Phase1 = "quorum"`.
+# `handover_reach`: `NoChoice`, a reachability control. `handover_ignore`: the
+# proposer ignores the highest reported vote, and `Agreement` breaks. `handover`:
+# P2c. Liveness (`Ends`): two of three matchmakers down end nothing
+# (`handover_lost`), one of three down ends (`handover_live`).
 handover_reach   violation  ci
 handover_ignore  violation  ci
 handover         pass       ci
 handover_lost    violation  ci
 handover_live    pass       ci
-# A wiped matchmaker is refused at boot (amnesia): one wipe keeps agreement.
+# A wiped matchmaker is refused at boot (amnesia, `Refuse`): one wipe keeps agreement.
 # Its control is init_quorum: the wiped member answers Phase 1 again.
 handover_wipe    pass       ci
+# `cell init`: three listed members under a majority, wipes.
+# `init_reach`: `NoChoiceAfterWipe`, a reachability control: a ballot above the
+# first chooses after a wipe.
 init_reach       violation  ci
+# Phase 1 at a majority (`Phase1 = "quorum"`), one wipe: `Agreement` breaks.
 init_quorum      violation  ci
+# Phase 1 at every member (`Phase1 = "every"`): one wipe (`init`), two wipes of
+# three (`init_two`).
 init             pass       ci
 init_two         pass       ci
+# A wiped member votes again (`Identity = FALSE`): one wipe keeps `Agreement`,
+# two wipes of three break it.
 init_revote      pass       ci
 init_revote_two  violation  ci
+# Liveness (`Ends`): one member down and no wipe ends nothing (`init_down`); one
+# wipe and no member down ends (`init_live`).
 init_down        violation  ci
 init_live        pass       ci
-# Inv is inductive (#1307 (inductive invariants, then proofs)): TLC starts
+# Inv is inductive (#1307 (inductive invariants, then proofs)), two ballots: TLC starts
 # from every state where Inv holds and checks Inv after one step. Its
 # control: a proposer that ignores the reported votes breaks Inv in one step.
+# `inductive_three` (three ballots, about 7 minutes) is long: DecreeProof.tla
+# proves Inv at every size, and the `proofs` jobs check that proof again
+# whenever a proved file changes (PROVED.sha256).
 inductive        pass       ci
-inductive_three  pass       ci
+inductive_three  pass       long
 inductive_ignore violation  ci

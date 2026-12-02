@@ -5,10 +5,10 @@
 #             long       only `scripts/check-tla.sh --all` runs it
 # A pass checks every invariant of the model; a control or a reach checks one.
 #
-# The log of plain Multi-Paxos: two ballots and two slots, three ballots,
-# a restart, a 2 x 2 grid.
+# The log of plain Multi-Paxos: two ballots and two slots, a restart, a
+# 2 x 2 grid. Three ballots: `faults_three` below (with `Faults = 0` the
+# same run, so it needs no check of its own).
 log              pass       ci
-three_ballots    pass       ci
 restart          pass       ci
 grid             pass       ci
 reach            violation  ci
@@ -40,13 +40,13 @@ trim_any         violation  ci
 faults_three     pass       ci
 tally_none       violation  ci
 reach_blocked    violation  ci
-# The read replica (one ballot for the pass).
+# The read replica and the leaderless reads (one ballot for the pass).
 replica_nb1      pass       ci
 replica_one      violation  ci
 reach_serve      violation  ci
-# The leaderless reads of a node (one ballot for the pass). The read fence
-# is checked by reads/ (see `Fence` in Node.tla).
-reads_plain1     pass       ci
+# The leaderless reads of a node: `replica_nb1` above runs them (with no
+# replica it would be the same run). The read fence is checked by reads/
+# (see `Fence` in Node.tla).
 reads_watermark  violation  ci
 # The rounds of a proxy leader: a delegation, the fan-out, the `Commit`, a
 # close on a `Nack` or an eviction, a crash. Each control breaks one rule of
