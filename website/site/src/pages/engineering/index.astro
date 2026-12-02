@@ -1,6 +1,6 @@
 ---
 // The safety case (#1361 (a safety case for consensus and journal)): one row
-// per safety claim of paros-consensus and of the layered parosd (#1444
+// per safety claim of paros-consensus (#1444
 // (Engineering pages), part 1); the journal rows left with the journal of
 // design A (at the tag `journal-design-a`). Each row has the TLA+ model,
 // the trace spec, the walk and the mutants behind it. The open rows stay: the
@@ -161,42 +161,16 @@ const CONSENSUS: Claim[] = [
   },
 ];
 
-// The layers of parosd above the journal (#1409 (build the layered parosd)).
-// Each model adds its row in the pull request that merges the model; the code
-// is not built, so each row is model only and names the issue of its code.
-const PAROSD: Claim[] = [
-  {
-    claim: "One id names at most one journal, forever: a fold gives an id once, deletes included, and a host keeps records under an id only after the fold gave it. Every create ends.",
-    models: [{ dir: "journal-ids", inv: ["JournalIdOnce", "TenantIdOnce", "DiskOneJournal", "BookedAfterRecord", "GoneStays", "AllCreated"] }],
-    trace: [],
-    walk: "",
-    controls: ["book_first", "no_tombs", "no_tombs_disk", "journal_key", "counter"],
-    mutants: [],
-    state: "model",
-    issue: { n: 1419, name: "the tenancy wrapper and paros-names" },
-  },
-  {
-    claim: "An order of a deposed coordinator never takes effect, and a machine hosts each role once, only where its booking says. Once the faults stop, every coordinator stops sending and every role settles.",
-    models: [{ dir: "takeover", inv: ["NoLateEffect", "OnceEach", "EffectBooked", "Complete", "Settles", "Quiet"] }],
-    trace: [],
-    walk: "",
-    controls: ["two_writes", "two_writes_late", "no_idem", "keep_view", "fallback", "reg_nofence", "ref_in_booking", "nack_ignored", "gone_ignored"],
-    mutants: [],
-    state: "model",
-    issue: { n: 1422, name: "the takeover by a new controller" },
-  },
-];
-
 const LABEL: Record<State, { text: string; cls: string }> = {
   checked: { text: "checked", cls: "done" },
   model: { text: "model only", cls: "accent" },
   open: { text: "open", cls: "gap" },
 };
 const count = (rows: Claim[], s: State) => rows.filter((r) => r.state === s).length;
-const ALL = [...CONSENSUS, ...PAROSD];
+const ALL = CONSENSUS;
 ---
 <Doc title="Engineering" kicker="Engineering" section="engineering/" siblings={[]}
-  description="The safety case of paros-consensus and of the layered parosd: each claim, the TLA+ model that states it, the trace check and the walk that hold the code to it, and the mutants that must die. The open rows stay on the page.">
+  description="The safety case of paros-consensus: each claim, the TLA+ model that states it, the trace check and the walk that hold the code to it, and the mutants that must die. The open rows stay on the page.">
 
   <div class="strip" aria-label="The safety case in figures">
     <div><span class="k">Claims</span><span class="v">{ALL.length}</span></div>
@@ -224,7 +198,6 @@ const ALL = [...CONSENSUS, ...PAROSD];
 
   {[
     { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The sans-IO Paxos roles. Every walk runs the real ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
-    { id: "parosd", title: "The layered parosd", rows: PAROSD, intro: "The layers above the journal: the ids and the takeover. Each model of #1409 adds its row here when it merges. The code of these layers is not built yet, so each row is model only." },
   ].map((g) => (
     <>
       <h2 id={g.id}>{g.title}</h2>
@@ -261,7 +234,6 @@ const ALL = [...CONSENSUS, ...PAROSD];
       whose listed result is <code>violation</code>.</li>
     <li>The walks, oracles and mutants of the core: <a href={`${REPO}/tree/main/crates/sim/consensus-sim`}><code>consensus-sim</code></a> (<code>Flavor</code> and <code>Mutant</code> in <code>src/cluster/flavor.rs</code>, the oracles in <code>src/oracle/</code>).
       A walk name is a <code>Flavor</code>.</li>
-    <li>The models of the layered parosd, with the code that each waits on: the table of <a href={`${BLOB}/README.md`}><code>specs/tla/README.md</code></a>, and <a href={ISSUE(1409)}>#1409</a> (build the layered parosd).</li>
     <li>The flavor view of the core: <a href={url("consensus/proof/")}>How it is checked</a>.</li>
   </ul>
 

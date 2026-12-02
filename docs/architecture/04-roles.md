@@ -64,7 +64,9 @@ row of the old grid (decision 31, section 2.5).
 ```
 
 **Rule 1: seal the latest configuration** (decision 2; #1042 (retire fence rework); steps 1.6,
-2.2 to 2.5). **Not proved** until the TLA+ gate of phase 2 is green: the model `config-register`
+2.2 to 2.5). **Not planned for v1** (2026-12-02: the core is cut to a stable v1 with
+Matchmaker and Compartmentalized Paxos, and the models of this rule left the tree; they are at
+commit 3a02fe0f). **Not proved** until the TLA+ gate of phase 2 is green: the model `config-register`
 (Agreement with three ballots and a candidate that stops after any step, also with a partitioned
 layout, a full grid and a successor of another size; with at most F acceptors gone, a campaign
 wins in the end), whose controls (a switch before the recovered slots are held, a stored stale
@@ -94,7 +96,7 @@ open successor.** Each configuration has an epoch, the high part of its ballot.
 - **The switch is the last step of a move, never a step before Phase 2.** A successor becomes the
   configuration in force only when its leader holds every recovered slot at a Phase-2 quorum of
   it (FoundationDB's order). The other order is unsafe: the review of 2026-11-16 ran TLC on
-  `specs/tla/cas-register`, where the new configuration is written to the matchmakers before
+  `specs/tla/cas-register` (removed from the tree on 2026-12-02 with the cut of the core to a stable v1; it is at commit 3a02fe0f), where the new configuration is written to the matchmakers before
   Phase 2, and `Agreement` fails in 25 steps (ballot 1 chooses a value in A, ballot 2 writes B
   to the register and stops before Phase 2, ballot 3 reads B, sees no vote and chooses a second
   value). That check is `cas_long`, and its trace is the first control of `config-register`
@@ -280,8 +282,8 @@ These points are decided:
   service for clients, and the health and inspect calls. Every journal role, coordinator and
   controller is dynamic. A reference is not a credential: the right stays with the token at the
   frontend (section 3.5), and the fences stay with the terms and the ballots.
-- **The takeover by a new coordinator** (#1422 (the takeover by a new controller); TLC checks it in
-  `specs/tla/takeover/`). A coordinator that wins a term knows only its control journal and what
+- **The takeover by a new coordinator** (#1422 (the takeover by a new controller); TLC checked it in
+  `specs/tla/takeover/`, removed from the tree on 2026-12-02 with the cut of the core to a stable v1; it is at commit 3a02fe0f). A coordinator that wins a term knows only its control journal and what
   the machines tell it in that term, and it acts on that view (it frees, moves or heals a role).
   The pattern is FoundationDB's `moveKeysLock`. These rules hold together, and each has a control
   in the model:

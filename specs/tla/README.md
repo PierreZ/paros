@@ -188,7 +188,7 @@ shards): a change of a model changes what its trace specs accept.
 
 A module that several models share lives in its own folder and is linked into each folder that
 uses it by a symbolic link: `grid/Grid.tla`, the quorums of a grid, is linked into
-`config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, `node/` and
+`reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, `node/` and
 `proxy-leader/`.
 
 ## Experiments
@@ -220,24 +220,28 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The cooperative handoff of DPaxos | `node/handoff.rs` | `leader-handoff/`; `leader-handoff-elect/` for two of its safety checks | #1187 (rework 2.8), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records, the effective configuration and the chain of segments; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
-| Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
+| Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
 | `ColocatedNode` as one implementation model: the log, the handoff, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
-| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `reads-bypass/` for the bypass; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
-| Phase-1 bypass of Matchmaker MultiPaxos (§3.6), with GC, the handoff and two bypasses in a row | not built (#579 (zero-stall reconfiguration) is at the tag) | `zero-stall/` | #1018 (zero-stall model, more rules), done |
+| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
-| One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
-| The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
 | Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/`, `segment-join/` | the model, `segment-order/` for the order of the sets (D13), and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
 model.
+
+The models of designs that `paros-consensus` does not build left the tree on 2026-12-02, when
+the core was cut to a stable v1: `zero-stall/` and `reads-bypass/` (the Phase-1 bypass of #579
+(zero-stall reconfiguration)), `cas-register/` and `config-register/` (rule 1 of the rework, the
+register at the matchmakers), `cell-control/` (the control plane of a cell), `journal-ids/`
+(#1419 (the tenancy wrapper and paros-names)) and `takeover/` (#1422 (the takeover by a new
+controller)). They are in the tree at commit 3a02fe0f; copy one back from there.
 
 ## The long checks, run once for rework 1.6
 
@@ -246,7 +250,6 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 
 | Check | Result | Distinct states | Time |
 |---|---|---|---|
-| `cas-register/cas_long` | violation | 819 thousand | 32 s |
 | `abandoned-ballot/owner_noguard` | violation | 9.9 million | 5 min |
 | `reads/learner_strict` | pass | 4.2 million | 1.5 min |
 | `reads/learner_any` | pass | 4.2 million | 2 min |
@@ -258,132 +261,10 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `retire-fence/crash_majority` | pass | 7.8 million | 16 min |
 | `retire-fence/retired_abandon` | pass | 9.4 million | 15 min |
 | `retire-fence/retired_abandon_live` | pass | 17.7 million | 53 min |
-| `zero-stall/carry_check` | pass | 10.2 million | 6 min |
-| `zero-stall/p212_check` | pass | 10.1 million | 8 min |
-| `zero-stall/carry_paper` | pass | 32.4 million | 20 min |
-| `zero-stall/p212_paper` | pass | 19.7 million | 14 min |
-| `zero-stall/gc_p212_paper` | pass | 2.7 million | 3 min |
-| `zero-stall/gc_carry_paper` | pass | 2.8 million | 3 min |
-| `config-register/*` | see the table of the model | | |
-| `config-register/grid_long`, `reads/grid_partitions` | no violation in two bounded runs of 2 hours (2026-11-19, #1102 (rework 1.13)); see the tables of the models | | |
+| `reads/grid_partitions` | no violation in a bounded run of 2 hours (2026-11-19, #1102 (rework 1.13)); see the tables of the models | | |
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
-
-### `zero-stall/`: Phase-1 bypassing for #579 (zero-stall reconfiguration)
-
-The model is Matchmaker MultiPaxos (Whittaker et al., §3 and §4) with matchmakers, one
-configuration for each ballot, Phase 1 over every prior configuration, and a leader that moves
-from its ballot `b` to its next ballot `b2` with no Phase 1 for the free slots.
-
-Constants select the variant:
-
-| Constant | Values |
-|---|---|
-| `Owner` | `OwnerPaper3`: the paper's rounds `(r, id, s)`, a proposer owns two consecutive ballots. `OwnerParos3`: paros's `(round, node)`, a ballot of another proposer is between. |
-| `Check` | `TRUE`: bypass only if the matchmaker answers show no registration between `b` and `b2`. |
-| `Mode` | `carry`: the leader proposes its own values again at `b2`, with no Phase 1. `p212`: frankenpaxos `Phase212`, the slots below the frontier get a Phase 1 at `b2`. `none`: no bypass. |
-| `Gc` | `off`: no garbage collection. `chosen`: the leader of `b` asks the matchmakers to forget the ballots below `b` when each slot that it recovered or carried is chosen at `b` (the paper, §3.5) and, with `Hold`, when its Phase 1 is covered. `nofence`: a control, the leader of `b2` asks before its Phase 1 at `b2` (the fence Phase 1) ends. `early`: a control, the leader asks with no condition. |
-| `Reads` | `TRUE`: the leader acks the chosen slots, and the model has the leaderless reads of Compartmentalized Paxos (§3.4) with the rule of `quorum_read.rs`: a reader asks a quorum of the configuration of a leadership that won, abandons the read if an answer shows a higher ballot, and reads at the highest slot voted or at the fence. |
-| `Hold` | `TRUE`: the decision hold. A leader acks no slot before a quorum of each prior configuration promised its ballot. |
-| `ReadHold` | `TRUE`: the rule of #1270 (bypass read order). A read (`ReadReturn`) counts a slot in its chosen prefix only once the ballot that chose it is covered. `FALSE`: a control. |
-| `Handoff` | `TRUE`: the cooperative handoff of DPaxos (`relinquish_to`). The node that minted a ballot hands it on one time, with its proposals and its open slots, while it leads at the ballot. The successor leads with no Phase 1. |
-| `Relinquish` | `TRUE`: a node that handed its ballot on never bypasses from it (it drops its proactive matchmaking). `FALSE`: a control, the minter still bypasses after the handoff. |
-| `SuccessorBypass` | `FALSE`: a successor never bypasses from a ballot that it did not mint. `TRUE`: a control, the successor bypasses to its own next ballot. |
-| `HandoffCarry` | `TRUE`: the handoff carries the slots that wait for the fence Phase 1. `FALSE`: a control, the successor takes them as free. |
-| `ChainRule` | `TRUE`: a leader bypasses again only after the fence Phase 1 of its last bypass (each slot it recovered or carried is proposed at its ballot). `FALSE`: a control, the slots that wait for the fence Phase 1 do not count. |
-| `CfgChoices` | The configurations that the ballots can have: any (`CfgAny`), or a few fixed journal moves (`CfgMovePaper3`, `CfgWm3`, `CfgWm4`, `CfgChain3`, `CfgChain4`), which keep the GC, watermark and chain checks small. |
-| `Restarts` | How many restarts a run has. A restart forgets what the node proposed (`known`); the votes and the registrations stay. |
-| `RestartBypass` | `FALSE`: a restart ends every campaign and every leadership of the node, so only the incarnation that won `b` bypasses from `b`. `TRUE`: a control, the node still leads after the restart. |
-
-The invariants are `Agreement` (one value is chosen for each slot), `ReadSafe` (no leaderless
-read that starts now can miss a slot that is acked, or a slot that an earlier read returned) and `WmRedundant` (when the matchmaker answers
-of `b2` show no registration strictly between `b` and `b2`, their highest watermark is at most `b`).
-
-The model has three or four ballots, one or three matchmakers, two values, one or two slots and
-two configurations of two acceptors.
-
-Not in the model: matchmaker generations, lost durable state (a restart loses only volatile
-state), the committed prefix and the floor of a bypass leadership (Scenario 3 of the paper, §4.5;
-`truncation-reconfig/` has them for a reconfiguration with Phase 1), no liveness property, and a
-handoff message that is late or sent two times (`leader-handoff/` has them, with its control `two_hops`). A reader is abstract
-(a read can use the basis of any leadership that won); `reads/` has an explicit reader.
-
-The rules of #1018 (zero-stall model, more rules), each with its check and its control:
-
-| Rule | Check (`pass`) | Control (`violation`) |
-|---|---|---|
-| Bypass check, the registration half (rule 3) | `p212_check` | `p212_nocheck` |
-| Bypass check, the watermark half (rule 3) | see the finding below | none: the registration half implies it |
-| GC fence (I5): the leader at `b2` makes no floor effective before its fence Phase 1 ends | `gc_p212_paper`, `wm_nocheck_small` | `gc_nofence` (21 steps), `gc_early` |
-| Handoff (8.2): one hop, the open slots carried, the minter that handed on never bypasses, the successor never bypasses | `handoff` (with `HandOnOneHop`: a ballot moves once, from its minter, while it leads), `handoff_paros` | `handoff_drop`, `relinquish_off`, `successor_bypass`; two hops: `leader-handoff/two_hops` |
-| Chained bypass (8.3): a second bypass waits for the fence Phase 1 of the first | `chain_small`, `chain` (7.1 million states, 5 minutes, `long`) | `chain_open_small`, `chain_open` |
-| A reader's chosen prefix waits for the fence Phase 1 of the ballot that chose the slot (#1270 (bypass read order)) | `read_carry_hold` (343 thousand states), `read_p212_hold`, and every check with `Reads` | `read_carry_no_read_hold`, `read_p212_no_read_hold`: `ReadSafe` breaks in 13 states (ballot 1 in `{a1, a2}` bypasses to ballot 3 in `{a3, a4}`, which chooses slot 1, and a read on ballot 3 returns it; a read on ballot 1 asks `{a1, a2}` and misses it) |
-| Only the incarnation that won `b` bypasses from `b` (#1230 (rules no check tests)) | `restart_bypass` (489 thousand states) | `restart_bypass_off`: Agreement breaks in 16 states (propose at `b`, restart, bypass, the proposed slot is free at `b2`, a second value is chosen) |
-
-Findings of #1018 (2026-11-19). No design decision is refuted.
-
-- **The watermark half of the bypass check adds nothing to safety.** A matchmaker moves its
-  watermark to `w` only for a leader at `w`, and a leader at `w` registered at a matchmaker quorum.
-  That quorum meets the quorum of `b2` at a matchmaker that holds `w` (GC keeps the registrations
-  at or above the watermark) or that refused `w`. So when the answers show no registration between
-  `b` and `b2`, the highest watermark is at most `b` (`WmRedundant`). The registration half alone
-  is safe with GC on (`wm_nocheck_small`, 1.8 million states, complete). On four ballots and three
-  proposers, TLC found no violation in bounded runs (`wm_nocheck`: 34 million states in 25 minutes;
-  `wm_redundant_small`: 26.7 million states in 9 minutes) and did not end. The check is cheap, so
-  code can keep it as a defense; no control can fail for it. The model has no switch for it:
-  `WmRedundant` checks that the registration half implies it.
-- **A successor must not bypass.** `successor_bypass`: on the paper's ballots, the minter hands
-  ballot 1 on, the successor bypasses to its own ballot 3, and ballot 2 of the minter is between.
-  The paper's ballots have no check, so ballot 2 chooses a value that ballot 3 does not see. Only
-  the minter that still holds a ballot bypasses from it.
-- **The handoff carries the open slots.** `handoff_drop`: a successor that takes the slots that
-  wait for the fence Phase 1 as free proposes a second value for a slot that the minter chose at
-  the old ballot. A hand-on to the minter itself drops the open slots the same way, so the control
-  also fails with no successor.
-- **A minter that handed on drops its proactive matchmaking.** `relinquish_off`: the minter bypasses
-  with what it knew at the handoff, and misses a value that the successor chose after it.
-- **GC waits for the fence Phase 1.** `gc_nofence`: the leader at `b2` collects the old ballots
-  while a slot that it carried is still open; a rival at `b3` then runs Phase 1 only on the new
-  configuration and chooses a second value.
-
-The rules together and the larger shapes (#1230 (rules no check tests)), all `pass` and complete:
-
-| Check | What it adds | States |
-|---|---|---|
-| `chain_gc_reads`, `chain_gc_reads_carry` | two bypasses in a row with GC, reads and the hold, `p212` and `carry`, one matchmaker | 41 thousand, 113 thousand |
-| `handoff_gc_reads` | a handoff with GC, reads and the hold, one matchmaker | 149 thousand |
-| `owner_paros` (`long`) | two proposers that can both bypass (`OwnerParos`: 1 to 3, 2 to 4), GC, reads and the hold | 1.1 million |
-| `chain_two_slots` | two slots: two bypasses, a carried slot and a free slot in one leadership | 366 thousand |
-| `gc_two_slots` (`long`) | two slots with GC, reads and the hold: a read fence above a non-zero fence, a GC with one carried and one free slot | 2.2 million, 3 minutes |
-| `handoff_two_slots` (`long`) | two slots: a handoff that carries one pending and one free slot | 6.2 million, 8 minutes |
-
-Liveness (#1230 (rules no check tests)), with `LiveSpec`: every step of a campaign, a leadership
-and an ack is fair; a handoff, a GC request and a restart are not. `AckEnds`: each slot that a
-leader proposed is acked to its client in the end. The shape is a journal move by a bypass:
-one proposer, ballot 1 on `{a1, a2}`, ballot 2 on `{a3, a4}`, two slots, `p212`, the decision
-hold.
-
-| Check | Shape | Result |
-|---|---|---|
-| `live` | the move, every acceptor stays | `AckEnds` pass (2.8 thousand states) |
-| `live_old_gone` | `a1`, an old member, takes part in ballot 1 only (`Gone`) | `AckEnds` violation (341 states) |
-
-The trace of `live_old_gone`: ballot 1 proposes slot 1, and only `a1` votes. Ballot 2 bypasses:
-slot 1 waits for the fence Phase 1, and slot 2 is free. `{a3, a4}` choose slot 2 at ballot 2.
-The fence Phase 1 needs a Phase-1 quorum of `{a1, a2}` at ballot 2, and `a1` is gone, so slot 1
-waits for good, and the decision hold keeps slot 2 from its ack. A bypass thus needs a Phase-1
-quorum of the old configuration after the switch, as Phase 1 of an ordinary campaign does.
-
-- **With a grid column below quorum, the decision hold never acks** (#1258 (reshape with a
-  column below quorum), `degraded-reshape/` (at the git tag `journal-design-a`)): it waits for a Phase-1 quorum of the old grid,
-  which no longer exists. The hold that gates only the acks and the read basis also misorders
-  two reads on the old basis. A hold before Phase 2 on `F + 1` of one old column, or the
-  segment-record check, closes both and stays live. GC with no hold keeps `Agreement`
-  (`gc_carry_nohold`).
-
-Results are in `zero-stall/checks.txt` and in the design document of #579 (zero-stall
-reconfiguration).
 
 ### `retire-fence/`: when a removed node may shut down, for #1002 (retire fence gaps)
 
@@ -580,156 +461,6 @@ lowest registration of each configuration (`paros-consensus` `matchmaker.rs`, `h
 
 Not in the model: matchmaker generations, lost durable state, wipes, history pages.
 
-### `cas-register/`: the matchmakers as a compare-and-set register, for PR #1064 (gone-node gap)
-
-The model is the design of FoundationDB's coordinators (`LocalGenerationReg`, `DBCoreState`):
-the matchmakers hold one register. A candidate at ballot `b` reads it at a matchmaker majority
-(each matchmaker raises its read generation to `b`), takes the value of the highest write (the
-configuration in force), runs Phase 1 over that one configuration, writes its own configuration
-with a CAS (taken only where the read generation is at most `b` and the write generation below
-`b`), and then runs Phase 2. A campaign that stops before its write leaves nothing behind. A
-crash is allowed while every configuration a read could return, and every write in flight, keeps
-a live Phase-1 quorum (FoundationDB's kill policy).
-
-| Check | Rule | Result |
-|---|---|---|
-| `reach` | a value chosen after a reconfiguration and a crash | violation (12 thousand states) |
-| `nocheck` | the CAS with no read generation, two ballots | `Agreement` violation (480 thousand states) |
-| `cas` | the CAS, two ballots, one crash; any acceptor may vote in Phase 2 (a vote is for the value Phase 1 made safe) | pass: `Agreement`, `Electable` and `GenUp`, the generations of a matchmaker never go down (7.7 million states) |
-| `one` | one matchmaker, one configuration, three ballots, two crashes: the kill policy of `Crash` (#1345 (TLA+ guard survivors)) | pass: `Agreement`, `Electable` and `GenUp` (6.8 million states) |
-| `cas_long` | the same with three ballots, one matchmaker | `Agreement` violation (803 thousand states, a 25-state trace): ballot 1 chooses a value in A; ballot 2 writes B in force and stops before Phase 2; ballot 3 reads B, runs Phase 1 in B only, and chooses a second value. A one-slot register takes force before the new configuration holds the chosen values. `config-register/` is the corrected design |
-
-The comparison with paros's registrations (`retire-fence/`, `crash_all_tomb`): with a register,
-an abandoned campaign leaves no configuration in any later history, so `Electable` holds when
-each crash keeps the configurations in force live. With registrations, the same kind of guard
-breaks `Electable` (`crash_all_tomb`), because a stale registration names a configuration that
-is not in force. What the register would let paros delete:
-the retire fence's matchmaker records (`allTomb`, `MatchRefusal::Retired`, the `Rejoin` purpose)
-and the sixth leg of `may_retire`, because only the configuration in force can name a node; and
-the owner testimony of PR #1064, because no stale registration exists. What it costs: one more
-round trip to the matchmakers (the write) before Phase 2 of every election, and a different
-matchmaker protocol, which is a change to the paper (Matchmaker Paxos keeps every registration
-above the floor). That change is a proposal, not part of PR #1064.
-
-### `config-register/`: seal the latest configuration, for #1095 (rework 1.6)
-
-The model of rule 1 of the rework (`docs/architecture/04-roles.md`) and of the resize of rule 2.
-It starts from `cas-register/` and corrects the bug of `cas_long`. The matchmakers hold a
-register for each journal: the configuration in force `cur`, and at most one open successor
-`suc`. Each matchmaker has a read generation and a write generation, as FoundationDB's
-`LocalGenerationReg` (`fdbserver/coordinator/Coordination.cpp`). The write order is
-FoundationDB's recovery order (`fdbserver/ClusterRecovery.actor.cpp`): the new `DBCoreState` is
-written only after the new log system holds the recovered data.
-
-A candidate at ballot `b`, for one slot:
-
-1. It reads the register at a matchmaker majority (each matchmaker raises its read generation
-   to `b`) and takes the value of the highest write.
-2. It runs Phase 1 over a quorum of `cur`, and of `suc` when one is open. This seals the old
-   configuration.
-3. With no open successor, it stays in `cur` and writes nothing, or it starts a move to a live
-   configuration `c`: it announces `<<cur, c>>` at a majority (a compare-and-set at write
-   generation `2b`). With an open successor, it finishes that move, and it first announces the
-   successor again at a majority: a read can return a successor that only one matchmaker holds.
-4. It runs Phase 2 in the target only.
-5. After its value is chosen in the target, it switches the register to `<<target, none>>` at a
-   majority (a compare-and-set at `2b + 1`).
-
-A candidate can stop after any step. A machine releases its store for the journal once one
-switch is durable: a matchmaker majority holds the same write (one generation), with no
-successor, whose configuration does not name the machine. A move never names again, under the
-same id, a machine that left a configuration in force: a machine that comes back is a new id
-with a new store (rule 5). A crash is allowed while every configuration that a read can return
-keeps a live Phase-1 quorum (FoundationDB's kill policy). The quorum system and the sizes are
-constants: `resize` moves from three acceptors to five (rule 2), `partitioned` moves between
-two layouts of two partitions, where Phase 1 needs a majority of every partition and Phase 2 a
-majority of the first one (decision 15), and `grid` moves between two full grids of 2 x 2
-(#1102 (rework 1.13)). The grids come from `grid/Grid.tla`: the layout is row-major over the
-sorted members, as in the code, so the move of `grid` (`a5` replaces `a1`) also moves `a2`,
-`a3` and `a4` to other cells. Phase 2 takes a whole column, and any column may take the slot.
-
-Each control turns off one rule, and each one fails:
-
-| Check | Rule | Result |
-|---|---|---|
-| `reach` | a store released after a move, with a value chosen | violation (3 thousand states) |
-| `switch_before` | control: the one-slot register of `cas_long` (the target is in force before Phase 2), three ballots | `Agreement` violation (70 thousand states) |
-| `stale` | control: the compare-and-set ignores the read generation, so a belief that a later read passed is stored | `Agreement` violation (11 thousand states) |
-| `abandon` | control: a candidate drops an open successor that it read | `Agreement` violation (8 thousand states) |
-| `direct` | control: a candidate finishes a successor that it read with no announce of its own; three matchmakers, one crash, one value | `Electable` violation (1.3 million states) |
-| `rejoin` | control: a move names again, under the same id, a machine that left; one matchmaker, one crash, one value | `Electable` violation (59 thousand states; the same check with `Rejoin = FALSE` passes) |
-| `release_early` | control: a machine releases once a majority holds a successor that does not name it, before the switch | `Electable` violation (1 thousand states) |
-| `mixed` | control: a machine releases on a majority of different writes, each with no successor and not naming it; three matchmakers, one crash | `Electable` violation (19 million states, `long`) |
-| `live_mm_small` | control: one matchmaker on a machine that can die (the matchmakers survive no loss, the journal survives one) | `Wins` violation (40 thousand states) |
-| `live_mm_stay` | control: the same with one configuration: a read needs a live matchmaker (with the crash guard of `Read` off, the check passes) | `Wins` violation (10 thousand states) |
-| `agree` | the rule, three ballots, one matchmaker, stores released | pass: `Agreement`, `Electable` and `GenUp` (4.0 million states, 3.5 minutes) |
-| `agree_mm3_small` | the rule, three matchmakers, two ballots, no crash: a read or a write that skips a majority shows only with three matchmakers (#1345 (TLA+ guard survivors)) | pass: `Agreement`, `Electable` and `GenUp` (5.2 million states, 3.5 minutes) |
-| `resize` | the rule, a move from three acceptors to five, two ballots | pass (460 thousand states) |
-| `agree_mm3` | the rule, three matchmakers on three machines, one crash, two ballots | pass (26 million states, 20 minutes, `long`) |
-| `partitioned` | the rule, the partitioned layouts, seven acceptors, two ballots | pass (21 million states, 17 minutes, `long`) |
-| `grid_slack` | control: two full grids, Phase 2 takes one acceptor of a column and Phase 1 still one of each column, where it needs two | `Agreement` violation (7 thousand states) |
-| `grid` | the rule, a move between two full grids of 2 x 2, five acceptors, two ballots | pass (453 thousand states, 40 seconds) |
-| `grid_long` | `grid` with three ballots | no violation in 53.6 million distinct states, to depth 27 (a bounded run of 2 hours, 2 workers; `long`) |
-| `live` | `LiveSpec`: three matchmakers, one crash, no release; the top ballot wins | pass (15.5 million states, 17 minutes, `long`) |
-| `live_release` | `live` with stores released | pass (21 million states, 25 minutes, `long`) |
-| `agree_long` | `agree_mm3` with three ballots | no violation in 181 million distinct states, to depth 23 (a bounded run of 2 hours that filled the disk; `long`) |
-| `heal_partitioned_short` | control: the heal `J` to `K` of the journal grid 3 × 2 (`a7` replaces `a1`, so every member that stays changes its column), Phase 1 one acceptor short in every column | `Agreement` violation (417 thousand states, 4 minutes) |
-| `heal_partitioned` | the rule on that heal, seven acceptors, two ballots (#1258 (reshape with a column below quorum), T5) | pass: `Agreement` and `Electable` (32.8 million states, 59 minutes, `long`) |
-| `resize_long` | `resize` with three ballots | no violation in 109 million distinct states (a bounded run of 2 hours; `long`) |
-
-`agree` runs in CI because two ballots cannot show the bug of `switch_before`. The checks with
-three matchmakers are slow, so the control `direct` runs in CI with one value and the passes run
-as `long`. With one matchmaker each write is at a majority, so the bugs of `direct` and `mixed`
-need three. The bug of `rejoin` does not need three: it shows with one matchmaker, so its control
-is small. `Electable` does not read the value, so one value is enough for both controls. `live_mm_small` is the check of the survive numbers of plan step 1.6: when the
-matchmakers survive fewer losses than the journal, a loss stops every campaign.
-
-### `cell-control/`: the coarse control plane of a cell, for #1096 (rework 1.7)
-
-The model of rule 3 (a small authority, one writer) and of the cell parts of rules 4 and 5
-(`docs/architecture/03-3-coordinators-and-placement.md`, `03-2-machines.md`). It has no Paxos
-inside: a set has members, and it serves while a majority of them is up at a known address.
-It carries the TLA+ gates of phases 3, 4 and 5.
-
-- **The term** (decision 1) is one compare-and-set of the leader uuid on the cell control
-  journal. Any machine that serves the cell may campaign once no coordinator holds the term for
-  one lease (decision 7). The coordinator is the one writer of the journal.
-- **Orders.** The coordinator records each action before it does it, and each order carries its
-  term. The receiver keeps the highest term it saw on disk and refuses an order below it, so the
-  order of a deposed coordinator that is still in flight changes nothing.
-- **Duties.** Admit a machine with a new id; replace a member that is gone one for one, or
-  report "cannot place" when no machine can take its place; write `MachineGone` once the id is
-  in no set; apply a request of the tenant level once (its outcome record, by idempotency id).
-- **The operator** lowers the survive number and declares a machine gone (`remove-machine
-  --failed`, decision 24) only through records; the declaration has a safety check: the live
-  members of each set without the machine are a quorum.
-- **Faults.** One machine wiped for good, whose disk comes back as a new id (decision 4);
-  machines that stop and start at a new address; a receiver of orders that restarts.
-
-| Check | Rule | Result |
-|---|---|---|
-| `two_writers` | control: a coordinator writes with no uuid fence | `OneWriter` violation (63 states) |
-| `no_fence` | control: a receiver takes an order of any term | `NoRegress` violation (106 thousand states) |
-| `volatile` | control: a receiver forgets its highest term when it restarts | `NoRegress` violation (304 thousand states) |
-| `twice` | control: a coordinator looks only for an outcome of its own term | `ExactlyOnce` violation |
-| `shrink` | control: a change keeps only the members that answered (#846) | `SizeKept` violation |
-| `auto_lower` | control: the cell lowers the survive number when it cannot place | `SurviveKept` violation |
-| `gone_unchecked` | control: the operator declares a machine gone with no safety check | `QuorumKept` violation |
-| `bookings` | control: only a booked machine may campaign (the candidate rule of the old election journal, seed 2 of the election reds of 2026-11-10) | `CoordinatorServes` violation: the booked machine is wiped and no candidate is left |
-| `inplace` | control: a repair waits for the broken member to come back | `Heals` violation |
-| `address` | control: a new address is written by the coordinator | `CoordinatorServes` violation: a member of the control journal is wiped, another starts at a new address, and the journal cannot serve to record it |
-| `safety_small` | the rules, three machines, both sets on all three, a candidate that deposes a live coordinator | pass: every invariant (59 thousand states) |
-| `live` | `LiveSpec`, four machines and a new id: a coordinator serves again, each set heals or reports "cannot place", and the registry names no dead id | pass (129 thousand states) |
-| `safety` | the rules, four machines and a new id, three terms, a campaign only after the lease | pass: every invariant (129 thousand states) |
-| `wipe_two` | `safety_small` with two wipes: the kill policy of `Wipe` stops the second wipe in a set of three (#1345 (TLA+ guard survivors)) | pass: every invariant |
-
-`safety` with a candidate that deposes a live coordinator, on four machines, did not finish in 30
-minutes (28 million states, no violation); `safety_small` checks that case on three machines.
-What the model does not check: the old design's election journal as a second majority set. With
-one wipe, a second set of three keeps its quorum, so its cycle is its candidate rule, which
-`bookings` checks. The cell does not compute its survive number here; `SurviveKept` checks that
-only an operator record changes it.
-
 ### `handover-gc/`: the GC floor across a handover, for #1014 (model of the handover and the GC floor)
 
 The model is one handover of a matchmaker set, from the set `M0` to the set `M1`, with the GC
@@ -882,7 +613,7 @@ Phase 1, the decree that chooses the successor, lost matchmaker state and more t
 The model of rule 2 of the rework at the matchmakers: sets never shrink
 (`docs/architecture/04-roles.md`). It extends `handover-gc/`: the GC floor crosses the
 handover as there (with the `applied` collector, the rule that passed), and the register of
-`config-register/` crosses it too, also while a journal has an open successor. The steps are
+rule 1 of the rework crosses it too, also while a journal has an open successor. The steps are
 those of `matchmaker/reconfigurer.rs`:
 
 1. The coordinator names a target. The target has the size that the control journal records,
@@ -963,11 +694,11 @@ finish proposes `{Y, Z, W}`, which the frozen members keep.
 The trace of `noread`: a candidate reads at generation 2 at `{X, Y}`. `X` and `Z` freeze, and the
 stop closes on them with no read generation. `Y`, `Z` and `W` activate; `Z` and `W` are a
 serving quorum with read generation 0, so a compare-and-set at generation 1, below the
-completed read, can complete. This is the bug of `config-register/stale` across a handover.
+completed read, can complete. This is the bug of a stale read of the register, across a handover.
 The trace of `inforce`: write 1 (an open successor) completes at generation 0. `X` and `Y`
 freeze, and the stop closes on them with the configuration in force only. `Z` and `W` activate
 with `A` and no successor, so their quorum reports no open move, and a candidate can start a
-third configuration (the bug of `config-register/abandon`).
+third configuration (an abandoned successor).
 
 `live_noretarget`: `W` goes down after the coordinator named `{Y, Z, W}`. The bootstrap waits
 for `W` for good, because the first write needs every new member. Only a new target of the
@@ -1053,7 +784,8 @@ member's state, as a new ack does).
 
 ### `reads/`: leaderless reads, for #1016 (model of leaderless reads)
 
-The model is a copy of `zero-stall/Bypass.tla` with the acks to the clients and one leaderless
+The model started as a copy of the model of the Phase-1 bypass of #579 (zero-stall
+reconfiguration), removed with that design, with the acks to the clients and one leaderless
 read. A reader asks a read target of the configuration of its read basis for vote watermarks, and
 the read completes on a Phase-1 quorum of the answers. It serves the read at the maximum of the
 watermarks and the fence of the basis. The invariant is
@@ -1068,7 +800,7 @@ Constants select the rule:
 | `Laggers` | The acceptors whose pool can lag: such an acceptor can ignore the configuration of a ballot that it promises or accepts (`learn_config`), and its belief ballot stays where it was. Its promise moves all the same. |
 | `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers. A reader also forgets its read basis and its open read. |
 | `Refuse` | `TRUE`: an acceptor that did not hear answers no `PreRead` (`on_pre_read`, the code). |
-| `Hold` | `TRUE`: the decision hold of #579 (zero-stall reconfiguration). `zero-stall/` holds the full checks of the hold. |
+| `Hold` | `TRUE`: the decision hold of #579 (zero-stall reconfiguration). With `Mode`, it is the bypass that the core does not build. No check of the tree sets them now. |
 | `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
 | `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: the partitions ask the whole membership, the full grid asks one row (`row_of`). |
 | `Seal` | `quorum`: Phase 1 takes a Phase-1 quorum of each prior configuration (the code). `reads`: a candidate rule, not in the code: Phase 1 also takes one promise in each read target of each prior configuration, so each row of an old full grid hears of the campaign. |
@@ -1094,7 +826,7 @@ ballots and the reader `a1`, the member that leaves:
 
 Results (`reads/checks.txt`):
 
-The checks of the bypass (`bypass_no_hold`, `reads_bypass_hold` and the `reads_bypass_hold_again*` checks below, and `settled_chain`) run in their own folder, `reads-bypass/`, which links `Reads.tla` and `MC.tla`, so that each folder fits its CI job. `settled_chain` checks the bypass rule `Settled`: three ballots of one proposer, only ballot 1 runs a Phase 1 (`CONSTRAINT Phase1AtOne`), and without the rule a second bypass leaves ballot 3 a fence below a slot that ballot 1 acked.
+The checks of the bypass of #579 (`Mode # "none"`, `ReadHold`) ran in the folder `reads-bypass/`. They left the tree with the design on 2026-12-02 (commit 3a02fe0f has them).
 
 | Rule | Result |
 |---|---|
@@ -1105,20 +837,10 @@ The checks of the bypass (`bypass_no_hold`, `reads_bypass_hold` and the `reads_b
 | `reboot_belief_refuse`: the ack carries the belief ballot, `a1` and `a2` can restart, the refusal (`long`) | pass (2.5 million states, 1 minute) |
 | `reboot_promise_open`: the ack carries the promise, `a2` can lag and restart, no refusal | pass (2.6 million states, 1 minute) |
 | `reboot_promise_open_reader`: the same, and the reader `a1` can restart too (`long`) | pass (4.7 million states, 2 minutes) |
-| The bypass of #579 with no decision hold | violation |
 | The rules of `main` | pass |
 | `reads_lag_reader_belief`: the reader `a1` can lag, the reader is gated on its belief ballot | violation (114 thousand states): `a1` and `a2` promise ballot 2 and `a1` ignores its configuration; ballot 2 chooses slot 1 in `{a3, a4, a5}`; `a1` reads on ballot 1 with its own answer and the answer of `a3`, and serves index 0 |
 | `reads_lag_reader`: the same, the reader is gated on its promise (the code) | pass (557 thousand states) |
-| The bypass of #579 with the decision hold | pass |
 | `reads_plain_again`: the rules of `main`, and a second read | pass (897 thousand states) |
-| `reads_bypass_hold_again`: the bypass of #579 with the decision hold, and a second read, `ReadHold = "off"` | violation (1.6 million states, 21 steps): see below |
-| `reads_bypass_hold_again_p212`: the same, `Mode = "p212"` | violation (759 thousand states, 21 steps) |
-| `reads_bypass_hold_again_basis`: `ReadHold = "basis"` | violation (1.3 million states, 22 steps): see below |
-| `reads_bypass_hold_again_serve`: `ReadHold = "serve"` | violation (1.7 million states, 22 steps) |
-| `reads_bypass_hold_again_prefix`: `ReadHold = "prefix"`, the rule | pass (3.1 million states, 1.5 minutes) |
-| `reads_bypass_hold_again_prefix_p212`: the rule, `Mode = "p212"` | pass (2.1 million states, 2 minutes) |
-| `reads_bypass_hold_again_prefix_two_slots`: the rule, two slots (`long`) | no violation in 45.9 million distinct states (bounded: 30 minutes, 2 workers) |
-| `reads_bypass_hold_again_prefix_chain`: the rule, three ballots of one proposer, so two bypasses in a row (`long`) | no violation in 50.2 million distinct states (bounded: 30 minutes, 2 workers) |
 | `reads_two_slots`: `reads_plain` with two slots (`long`) | no violation in 30.7 million distinct states, to depth 24 (bounded: 50 minutes, 1 worker) |
 | `reads_three`: `reads_plain` with three ballots, `OwnerParos3`, so a reader can hold the basis of the middle leadership (`long`) | no violation in 33.4 million distinct states, to depth 25 (bounded: 50 minutes, 1 worker) |
 | #890, `strict` (the code before option (b)) | pass |
@@ -1180,28 +902,6 @@ with no refusal, because the promise is durable and the ack of a rebooted node c
 refusal only costs availability: a rebooted acceptor does not help a read until its membership
 probe answers. The code keeps it today. To remove it is a change of `on_pre_read` with this
 check as its model; it is not part of this step.
-
-Finding of #1230 (rules no check tests): the decision hold of the bypass does not order two
-reads (#1270 (bypass read order)). The trace of `reads_bypass_hold_again`: ballot 1 leads in
-`{a3, a4}` and bypasses to ballot 2 in `{a1, a2, a3}`. `a1` and `a2` accept slot 1 at ballot 2;
-the slot is chosen and not acked (the hold). `a1` takes the basis of ballot 2, asks `{a1, a2}`
-and is served at index 1, and its client gets the answer. Then `a3` takes the basis of ballot 1
-from a late beat, asks `{a3, a4}`, where no one promised ballot 2, and is served at index 0. The
-hold gates only the acks of the leader, and a reader serves on any chosen slot. The code of
-today has no bypass and passes (`reads_plain_again`).
-
-The rule for #579 (Pierre asked for its own check on 2026-11-20): **a reader's chosen prefix
-counts a slot only once the ballot that chose it is covered** (`ReadHold = "prefix"`). The leader
-of a bypass ballot sends no `Commit` before its fence Phase 1 has a Phase-1 quorum of each prior
-configuration, as it sends no ack. Then a read that returns the slot comes after the fence Phase
-1, and a later read on an old basis meets an acceptor that promised the bypass ballot, and ends.
-The two weaker candidates fail. A gate on the read basis (`basis`) does not help, because the
-first read need not use the bypass ballot: `a3` voted slot 1 at ballot 1, answers a read on the
-basis of ballot 1 with its watermark 1, and then `a3` and `a4` choose slot 1 at ballot 2. The
-read is served at index 1. A second read on ballot 1 asks `{a1, a2}`, which never heard of ballot
-2, and is served at index 0. A gate on the serve (`serve`) fails with the same trace. The rule
-must gate the chosen prefix, which every read uses. `zero-stall/` checks the same rule
-(`ReadHold`) with its abstract reader.
 
 Two more controls show that the model reaches the case of #890. `learner_stranded` finds a
 leader and a reader outside its configuration whose own abandoned campaign is above it.
@@ -1524,7 +1224,7 @@ The traces of the controls (ballot 1 is `a1`'s, ballot 2 is `a2`'s):
   `c1`: two values at one slot. With two ballots every report at
   one slot has the same ballot, so the rule "the highest reported ballot wins" needs three.
 
-Not in the model: matchmakers and reconfiguration (`zero-stall/`, `config-register/`), the
+Not in the model: matchmakers and reconfiguration (`matchmaker/`, `node/`), the
 cooperative handoff (`RecoveryPolicy::Inherited`), the CTRL tri-state of a rotted record and the
 repair probe, truncation and the trim-point jump (all three in `truncation/`), the paging of a promise, the proxy leader
 (`proxy-leader/`), and a leader that a restart keeps. Three ballots fit in CI with one slot
@@ -1725,9 +1425,8 @@ the model leaves `FenceResign` unfair.
 The model is single-decree Matchmaker Paxos as the paper gives it (Whittaker et al., §3) and as
 `paros-consensus` builds it (`matchmaking.rs`, `matchmaker.rs`, `collector.rs`). It is the base
 model of the matchmaker flavor: `retire-fence/` (how a node learns that it may retire),
-`handover-gc/` and the handover of #1097 (the matchmaker set itself), `abandoned-ballot/` (a
-candidate drops a registration) and `zero-stall/` (Phase-1 bypassing in Multi-Paxos) each extend
-one part of it.
+`handover-gc/` and the handover of #1097 (the matchmaker set itself)
+and `abandoned-ballot/` (a candidate drops a registration) each extend one part of it.
 
 Each ballot has one proposer, and the proposer selects one configuration for its ballot. A
 reconfiguration is only a ballot whose configuration is new. A ballot runs three phases:
@@ -1828,7 +1527,7 @@ matchmaker acks, and `a1` and `a2` retire. A new ballot that hears the two other
 `A` in its history, and `A` has one live acceptor.
 
 Not in the model: Multi-Paxos (more than one slot), the matchmaker generations and the handover
-(`handover-gc/`, `handover/`), Phase-1 bypassing (`zero-stall/`), scenario 3 of the GC (the chosen
+(`handover-gc/`, `handover/`), Phase-1 bypassing (not built), scenario 3 of the GC (the chosen
 value on replicas), the effective configuration and the membership probe, lost durable state,
 how a node learns that it may retire (`retire-fence/`), the owner testimony (`abandoned-ballot/`),
 and liveness.
@@ -1846,7 +1545,7 @@ layout. A configuration is the tuple of its members in sorted order, laid out ro
   completes on a Phase-1 quorum of the answers.
 
 The full grid of Compartmentalized Paxos is `acks = rows`. The partitions of #532 (acceptor
-partitions) are `rows = 2F + 1` and `acks = F + 1`. `config-register/`, `reads/` and `multi-paxos/` take their
+partitions) are `rows = 2F + 1` and `acks = F + 1`. `reads/` and `multi-paxos/` take their
 grids from this module; a later model of the journal's grids can take them too.
 
 `GridCheck.tla` checks the arithmetic of the code on every layout of one to nine members, each
@@ -2498,159 +2197,6 @@ chosen value.
 | `damage_drop` | ci | violation of `Agreement`: a scrub drops the damaged record, and the slot reads as a slot with no vote |
 | `repair_peer` | ci | violation of `Agreement`: the repair writes the value of a peer's vote under its own ballot, not a chosen value |
 | `drop_first` | ci | violation of `NoFillChosen`: the repair deletes the record, the node restarts before it writes the new one, and the slot reads as a slot with no vote |
-
-### `journal-ids/`: one id names at most one journal, forever, for #1419
-
-An id is an address, never an authority (§3.8 of `docs/architecture/`). A create call carries a
-name and a request id. The coordinator of the level draws the id, and the fold of the level
-checks it at apply and refuses an id in use: the fold of the universe for a `TenantId`, the fold
-of a tenant for a `JournalId`, unique inside its tenant. The model has two cells, whose cell
-tenants draw their ids at `cell init` before any universe and are recorded by `AddCell` (the
-directory half of `universe add-cell`), one user tenant created through the universe and placed
-in cell `cA`, and three journals on one host
-of `cA` (two of the cell tenant, one of the user tenant). Ids come from a small space, so draws
-collide. A coordinator restart loses the draws not yet recorded; a create resumes by its request
-id and reads back the id that the fold gave. A delete is final, and the host drops the records of
-a deleted journal later.
-
-| Constant | Values (first: the design that passes) |
-|---|---|
-| `Order` | `fold_first`: the host books slots only under an id that the fold gave. `book_first`: slots are booked under the id that the coordinator drew, before the fold checks it (the bug of the old resumed create). |
-| `Tombs` | `TRUE`: a deleted id stays used in the fold. `FALSE`: a delete frees the id. |
-| `Key` | `pair`: the host keys records by `(TenantId, JournalId)`. `journal`: by the `JournalId` alone. |
-| `CellMint` | `draw`: the cell tenant draws its id at `cell init`. `counter`: a counter of the cell gives it (the first id). |
-| `Fresh` | `TRUE` (liveness checks only): a `TenantId` draw never collides with another one, as a 64-bit random draw. `FALSE`: draws collide; safety never uses it. |
-| `Restarts` | the restarts of the coordinators, 1. |
-
-The rule, in four invariants: `JournalIdOnce` (a tenant fold gives a `JournalId` to at most one
-journal over the whole history, deletes included), `TenantIdOnce` (the universe fold gives a
-`TenantId` to at most one tenant), `DiskOneJournal` (on a host, one key holds the records of at most
-one journal) and `BookedAfterRecord` (a host holds records under a key only after the fold gave
-that key to the journal). Action properties: `GoneStays` (a delete is final) and `KeepLive` (the
-host drops only the records of a deleted journal). Liveness: `AllCreated` (each cell joins, each
-tenant and each journal gets its id) and `Dropped` (the host drops the records of a deleted
-journal and books none again).
-
-A draw never repeats an id that the fold refused for the same create: it stands for a 64-bit
-random draw, which finds a free id in a few draws. A refused `AddCell` is final, because the
-cell tenant's id is already on the cell's disks. So the liveness of the genesis rests on `Fresh`:
-without it, the universe can draw for a user tenant the id of a cell that has not joined yet, and
-that cell never joins (found while the model was written; the chance is about `2^-64` for each
-pair of draws).
-
-| Check | CI | Result |
-|---|---|---|
-| `ids` | ci | pass (9.0 million distinct states, about 2.5 minutes with 4 workers) |
-| `live` | ci | pass: `AllCreated` and `Dropped` with `Fresh` (1.7 million) |
-| `book_first` | ci | violation of `DiskOneJournal`: two journals of the tenant draw the same id and both book under it before the fold checks either (a create resumed after a lost draw is one more way to the same state) |
-| `no_tombs` | ci | violation of `JournalIdOnce`: a journal is deleted, and a second journal of the tenant gets its id |
-| `no_tombs_disk` | ci | violation of `DiskOneJournal`: the same, before the host drops the records of the deleted journal |
-| `journal_key` | ci | violation of `DiskOneJournal`: a journal of the cell tenant and a journal of the user tenant get the same `JournalId` on one host |
-| `counter` | ci | violation of `AllCreated`: both cell tenants get id 1, and the second `JoinFleet` is refused for good |
-| `reach_journal_refused`, `reach_tomb_refused`, `reach_tenant_refused`, `reach_join_refused`, `reach_draw_lost` | ci | violation: a tenant fold refuses a used `JournalId`, then a tombstone; the universe refuses a used `TenantId` for a user tenant, then for a `JoinFleet`; a restart loses the draw of a create (`lost`), and that create still gets its id |
-
-What is not in the model: the universe tenant's own id, drawn at `universe init`, and the id of a
-tenant's control journal, drawn with the tenant and recorded beside it, not in the tenant's fold
-(both are random draws, like the others, with the same `2^-64` chance of a collision); the names of `paros-names` (a name to an id, a pure fold), the delete
-of a tenant (the same tombstone rule in the fold of the universe), the move of a tenant between
-cells (its id does not change), a control journal rebuilt by recovery (§3.10, deferred; it forgets
-its tombstones, the case for a birth nonce in `Assign`), and a peer that forges ids (out of scope).
-
-### `takeover/`: the takeover by a new coordinator, for #1422 (the takeover by a new controller)
-
-This model checks what a coordinator knows and does when it wins a term after another
-coordinator (`docs/architecture/04-roles.md` §4.4, "The takeover by a new coordinator"). The term
-is the election over a journal (`election/`, at the git tag `journal-design-a`), taken here as one atomic step. The pattern is FoundationDB's
-`moveKeysLock`: a new holder fences the old one out of every machine, then builds its view again.
-
-The steps:
-
-- **Book.** A coordinator books a role for a request on a machine that its view shows. The booking
-  is a record of its control journal, written under its term, and names the machine by its
-  durable id. The journal refuses the write of a deposed coordinator, which then stops.
-- **Order.** A coordinator orders the machine of each booked request with `Assign(request, term)`
-  until an ack or a registration shows the role. A deposed coordinator does this too, with its old
-  term.
-- **Free.** A coordinator frees a booked request that it believes no machine hosts: the
-  registration in its view does not name the role, no ack of its term names it, and it sent no
-  order for it in its term. This is the step that trusts the view. It stands for every decision
-  that a coordinator takes from its view (a free, a move, a heal).
-- **Register.** A machine learns each new term from the journal and registers with its holder: its
-  incarnation and the roles that it hosts. A machine sends its registration again until the holder
-  acks it, so the model never loses a registration.
-- **Fence.** A machine refuses an order below the highest term on its disk, with a nack.
-- **Gone.** A message to an activation that is gone (an old term of a coordinator, an old
-  incarnation of a machine) does not reach the new activation. An order to a gone incarnation
-  comes back to its coordinator as `gone`. The coordinator then marks the machine as unknown and
-  asks the fixed directory of the machine ("which reference serves this id now", §4.4) for its
-  current registration. The reference of a machine changes at each incarnation because a dynamic
-  reference of moonpool RPC names one incarnation. The model takes this as given, not as a rule.
-
-The faults: a coordinator is deposed and keeps sending orders of its old term. A coordinator
-crashes, loses its memory and acts again only after it wins a new term. A message is late,
-reordered, sent two times or lost. A machine restarts as a new incarnation, and its disk stays.
-
-The properties:
-
-- `EffectBooked`: a role is hosted only on the machine that its booking names. So no role is
-  hosted that the journal freed: a role that a coordinator freed from a wrong view is a ghost that
-  no booking names.
-- `OnceEach`: no role is hosted two times for one request.
-- `NoLateEffect`: an order of an old term never takes effect after the machine wrote a newer term.
-- `Complete`: for each registration of the current incarnation in the holder's view, every role
-  that the machine hosts is in the registration, in an ack of the term or in an order of the term.
-  It is the invariant that makes `Free` safe.
-- `Settles`: once the faults stop, every request that is not freed is booked and hosted, and the
-  holder knows it.
-- `Quiet`: once the faults stop, the network is empty. So a deposed coordinator stops ordering.
-
-The rules are constants, and `TRUE` is the rule: `OneWrite` (the machine checks the term of an
-order and does its effect in one atomic write), `Idem` (`Assign` is idempotent by its request id),
-`ClearView` (a new term starts with an empty view), `CoordRef` (a coordinator has a new reference
-at each term), `IdInBooking` (a booking names the durable id; the reference of an order comes from
-the view of the term), `RegFence` (a registration with term `t` raises the machine's highest term
-to `t` in the same write), `NackStops` (a refused order stops its coordinator) and `GoneAsks` (a
-`gone` marks the machine as unknown and asks its directory for its current registration).
-
-| Check | Where | Result |
-|---|---|---|
-| `safety` | ci | pass: `EffectBooked`, `OnceEach`, `NoLateEffect` and `Complete`, two coordinators, one machine, one request, three terms, one crash, one restart and one loss |
-| `safety_dup` | ci | pass: the same, with one copy of a message and two terms |
-| `live` | ci | pass: `Settles` and `Quiet` under weak fairness, with the faults of `safety` and two terms |
-| `live_dup` | ci | pass: the same, with one copy, two terms, and no crash or loss |
-| `two_writes` | ci | violation of `EffectBooked`: the machine checks an order of the old term, registers with the new term, then does the effect. The registration does not name the role, and the new holder frees it |
-| `two_writes_late` | ci | violation of `NoLateEffect`: the same trace, judged at the effect |
-| `no_idem` | ci | violation of `OnceEach`: a copy of an order hosts the role two times |
-| `keep_view` | ci | violation of `EffectBooked`: a coordinator wins a term again and keeps its view of its first term. It frees the role from the kept view while an order of the term between is in flight, and the order then takes effect |
-| `fallback` | ci | violation of `EffectBooked`: a registration of an earlier term reaches the new term of the same coordinator through a fixed endpoint, does not name a role, and the coordinator frees it |
-| `ref_in_booking` | ci | violation of `Settles`: after a restart, the order goes to the reference in the booking, which is gone, again and again |
-| `reg_nofence` | ci | violation of `EffectBooked`: an order of the old term takes effect after the registration with the new term. The registration does not name the role, and the new holder frees it |
-| `nack_ignored` | ci | violation of `Quiet`: a deposed coordinator sends its refused order again for ever |
-| `gone_ignored` | ci | violation of `Quiet`: a coordinator whose view names a dead incarnation orders it for ever |
-| `safety_full` | long, 30 minutes | pass: the faults of `safety` and one copy, with three terms |
-| `live_full` | long, 30 minutes | pass: `live` with three terms |
-| `safety_two` | long, 30 minutes | pass: two machines and two requests |
-
-What the model found:
-
-- **A registration raises the fence in the same write** (`reg_nofence`). Without it, an order of
-  the old term that comes after the registration takes effect, and the new holder frees a role
-  that is hosted.
-- **A deposed coordinator must stop on a nack** (`nack_ignored`), **and a `gone` must ask the
-  directory of the machine** (`gone_ignored`). An order to a dead incarnation never meets the
-  fence of the machine, so the nack alone does not stop it.
-- **"The newest incarnation wins in a view" is not a rule.** A registration of an older
-  incarnation can replace a newer one with no harm, once a `gone` asks the directory: the order to
-  the dead incarnation comes back, and the answer of the directory names the live one. With that
-  rule off, `safety_dup` and `live` pass.
-
-What is not in the model: the election itself (`election/` at the git tag `journal-design-a`), Paxos inside the control journal,
-the placement of a role on another machine (`placement-port/` (at the git tag `journal-design-a`)), a machine that loses its disk (a
-new machine), a machine that reads the term of the journal late (it learns each term at once
-here), the ack of a registration (a registration is never lost), and the birth nonce of the key
-that `Assign` carries (#1419 (the tenancy wrapper and paros-names), `journal-ids/`). The model
-does not check a machine reference that survives a restart: the reference of moonpool RPC changes
-at each incarnation.
 
 ### `segment-roll/`: the `Roll` cut of a segment, for step 1 of the segments in the core
 

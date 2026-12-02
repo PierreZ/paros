@@ -10,10 +10,7 @@
 abandoned-ballot 2
 batcher 1
 campaign-discovery 1
-cas-register 4
-cell-control 2
 compartments 12
-config-register 8
 ctrl-grid 18
 decree 2
 generations 8
@@ -22,7 +19,6 @@ handover 5
 handover-chain 1
 handover-gc 1
 handover-scalars 2
-journal-ids 3
 leader-handoff 12
 leader-handoff-elect 0
 matchmaker 3
@@ -32,7 +28,6 @@ node 42
 proxy-leader 1
 read-replica 0
 reads 40
-reads-bypass 0
 reads-rows4 0
 retire-fence 18
 segment-cut 0
@@ -40,9 +35,7 @@ segment-join 0
 segment-move 14
 segment-order 1
 segment-roll 2
-takeover 3
 truncation 6
 truncation-reconfig 6
 truncation-retries 0
-zero-stall 17
 experiments/stale-stopped/restart 10

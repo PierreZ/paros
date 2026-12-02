@@ -61,8 +61,8 @@ the core) tracks the change.
   tenant (Pierre, 2026-11-22). A counter in the fold was refused: the tenant of a cell exists
   before the cell joins a universe, so no counter of the universe can give its id.
 - **The rule "one id names at most one journal, forever"** (#1419 (the tenancy wrapper and
-  paros-names); Pierre, 2026-11-22, who took the recommendations of the issue). The model is
-  `specs/tla/journal-ids/`. The rule has four parts. A tenant fold gives a `JournalId` to at most
+  paros-names); Pierre, 2026-11-22, who took the recommendations of the issue). The model was
+  `specs/tla/journal-ids/` (removed from the tree on 2026-12-02 with the cut of the core to a stable v1; it is at commit 3a02fe0f). The rule has four parts. A tenant fold gives a `JournalId` to at most
   one journal over the whole history, deletes included: a deleted id stays a tombstone. The
   universe fold gives a `TenantId` to at most one tenant. On a host, one key holds the records of
   at most one journal, because the host key is the pair `(TenantId, JournalId)`. A host holds

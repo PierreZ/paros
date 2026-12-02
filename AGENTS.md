@@ -73,7 +73,7 @@ flavor before its model. Done so far: single decree (`specs/tla/decree/`), plain
 commit and catch-up, restarts; #1185 (rework 1.14)), the cooperative leader handoff
 (`specs/tla/leader-handoff/`: one hop, the frontier guard, the durable frontier, the pending
 rounds proposed again, and the beat guard of `on_heartbeat` (#902 (node handler gaps)); #1187 (rework 2.8)), grid quorums
-(`specs/tla/grid/`, run by `config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
+(`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
 matchmaker set handover (`specs/tla/handover/`: a target that the caller names, a size that
@@ -97,19 +97,17 @@ GC of `node/gc.rs` forgets the old configuration only once a Phase-2 quorum of t
 the prefix up to the election fence, with a control that forgets it at the win and a control
 that counts an empty new member; #1218 (truncation model, part 3)), the retries of a write
 across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-point jump land on
-a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the Phase-1 bypass of a
-reconfiguration (`specs/tla/zero-stall/`: the bypass check, the decision hold and the read prefix that it gates (#1270 (bypass read order)), GC after the fence
-Phase 1, the handoff of a ballot that bypassed, two bypasses in a row; #1018 (zero-stall model,
-more rules)), the `Roll` cut of segments
+a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the `Roll` cut of segments
 (`specs/tla/segment-roll/`: one end for each segment, the route of a `Commit` on a known chosen
 prefix, a rule of the model that no code follows since the route is removed, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
 plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
 at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
-that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a machine that stays for the next set and joins nothing (it holds the old segment and votes in the new round), a machine of an old set that shuts down only once the GC forgot its sets and a `Truncate` released each slot that it holds, the same model with a leader of the new set that knows less than the log and cuts at any slot, more than once (`specs/tla/segment-cut/`), the same model with a join that counts answers of the old set that can be late (`specs/tla/segment-join/`), the order of the sets of machines in the log, where a `Roll` that names machines carries its round and the fold ignores one from an older round (`specs/tla/segment-order/`), a model whose cut the code follows (`node/roll.rs`) and whose other rules no code follows yet (the rework of segments, Pierre, 2026-11-30), and the boundaries of
-the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
-new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
-(`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag
-`journal-design-a`.
+that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a machine that stays for the next set and joins nothing (it holds the old segment and votes in the new round), a machine of an old set that shuts down only once the GC forgot its sets and a `Truncate` released each slot that it holds, the same model with a leader of the new set that knows less than the log and cuts at any slot, more than once (`specs/tla/segment-cut/`), the same model with a join that counts answers of the old set that can be late (`specs/tla/segment-join/`), the order of the sets of machines in the log, where a `Roll` that names machines carries its round and the fold ignores one from an older round (`specs/tla/segment-order/`), a model whose cut the code follows (`node/roll.rs`) and whose other rules no code follows yet (the rework of segments, Pierre, 2026-11-30). The models of the journal v1 of design A are at
+the git tag `journal-design-a`. The models of designs that the core does not build (the Phase-1
+bypass `zero-stall/` and `reads-bypass/`, the registers `cas-register/` and `config-register/`,
+and the service above the journal: `journal-ids/`, `takeover/`, `cell-control/`) left the tree
+on 2026-12-02, when the core was cut to a stable v1 (Matchmaker and Compartmentalized Paxos);
+they are at commit 3a02fe0f.
 `specs/tla/README.md` lists every flavor with its model. `decree/` and `multi-paxos/` also have an
 inductive invariant `Inv`, which TLC checks is kept by every step (`inductive*.cfg`; exhaustive for
 the decree, drawn states for Multi-Paxos; #1307 (inductive invariants, then proofs)). Both
