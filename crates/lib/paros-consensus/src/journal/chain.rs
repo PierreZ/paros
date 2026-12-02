@@ -36,8 +36,7 @@ pub struct Opening {
     /// of the segment before (D4).
     pub replicas: Option<ReplicaSet>,
     /// The boundary state: the journal state after the `Roll`, which the fold
-    /// of every slot below the start of the segment gives. A replica of the
-    /// segment starts from it (R6, `ReplicaNode::join_segment`). A function of
+    /// of every slot below the start of the segment gives. A function of
     /// the chosen log like every field of the record.
     pub boundary: JournalState,
 }
