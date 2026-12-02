@@ -10,7 +10,6 @@ mod acceptor;
 mod authority;
 mod boot;
 mod catch_up;
-mod chain;
 mod counters;
 mod election;
 mod feedback;
@@ -26,7 +25,6 @@ mod quorum_reads;
 pub mod ready;
 mod reconfigure;
 mod replication;
-mod roll;
 mod view;
 
 pub(crate) use self::quorum_reads::READ_TTL_TICKS;
@@ -41,7 +39,6 @@ pub use self::matchmaking::MatchStep;
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{ReconfigureRefusal, ReconfigureResult};
 pub use self::replication::HEARTBEAT_TICKS;
-pub use self::roll::{RollRefusal, RollResult};
 use crate::acceptor::Acceptor;
 use crate::belief::Belief;
 use crate::collector::Collector;
@@ -52,12 +49,11 @@ use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
-use crate::matchmaker::{GcRequest, MatchRequest, SegmentPublish};
+use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::matchmaking::{Matchmaking, MembershipProbe, RetireCheck};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem};
 use crate::proposer::{Proposer, Round};
-use crate::publisher::Publisher;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
 use crate::replica::Replica;
 use crate::types::{Ballot, NodeId, Slot};
@@ -468,17 +464,6 @@ pub struct ColocatedNode {
     /// Garbage-collection requests to send this batch (#123), drained via
     /// [`Ready::gc_requests`] over the same matchmaker wire.
     pending_gc_requests: Vec<(MatchmakerId, GcRequest)>,
-    /// The publishes of the chain of segments (R5 of §4.7) that no majority
-    /// of the believed matchmaker set acked yet: one for each `Roll` this
-    /// node's walk applied. `None` on plain Multi-Paxos, always.
-    publisher: Option<Publisher>,
-    /// The first slot whose `Roll`, once folded, the publisher has not
-    /// noted yet: every path that folds (the walk, a refold past a healed
-    /// hole, a trim-point jump, the boot) notes from here up to the fold.
-    rolls_noted: Slot,
-    /// Publishes to send this batch, drained via
-    /// [`Ready::segment_publishes`] over the matchmaker wire.
-    pending_segment_publishes: Vec<(MatchmakerId, SegmentPublish)>,
     /// The matchmaker set this node believes authoritative (#125): the
     /// bootstrap set at generation 0 on boot, moved forward by a refusal
     /// naming a successor, by a matchmaker-set reconfiguration this node
@@ -823,11 +808,6 @@ impl ColocatedNode {
     /// is judged and applied by every node when the slot enters its contiguous
     /// chosen prefix (see `ColocatedNode::advance_chosen_index`).
     ///
-    /// A [`Control`] cannot name a `Roll`: the cut is
-    /// [`Command::Roll`], proposed only by
-    /// [`ColocatedNode::roll`], which refuses it on a deployment with no
-    /// matchmakers.
-    ///
     /// # Panics
     ///
     /// If an internal invariant is broken (a programmer error, never an
@@ -868,9 +848,8 @@ impl ColocatedNode {
         self.propose_command_at(Command::Control(control), delegation)
     }
 
-    /// The leader half of [`ColocatedNode::propose_control_in`] and of
-    /// [`ColocatedNode::roll`]: open a round for a command that is not a
-    /// client write.
+    /// The leader half of [`ColocatedNode::propose_control_in`]: open a
+    /// round for a command that is not a client write.
     fn propose_command_at(&mut self, command: Command, delegation: Delegation) -> ProposeResult {
         assert!(
             command.write().is_none(),
@@ -1429,7 +1408,6 @@ impl ColocatedNode {
         self.pending_read_states.clear();
         self.pending_match_requests.clear();
         self.pending_gc_requests.clear();
-        self.pending_segment_publishes.clear();
         self.pending_recovery_batch = None;
         // An acknowledged batch leaves nothing to persist, send or apply.
         assert!(

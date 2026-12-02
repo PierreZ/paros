@@ -77,7 +77,6 @@ fn flavors() -> Vec<(String, Flavor)> {
         Flavor::retirement(),
         Flavor::handover(),
         Flavor::lagging_reads(),
-        Flavor::segments(),
         Flavor::healing(),
     ];
     let paged = [

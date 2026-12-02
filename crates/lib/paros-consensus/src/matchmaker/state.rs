@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::journal::Chain;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
 
@@ -102,7 +101,7 @@ impl Retirement {
 
 /// The journal's registry as a handover carries it: the watermark, every
 /// registration at or above it, the effective configuration, the retirement
-/// records and the chain of segments. A matchmaker serves one journal
+/// records. A matchmaker serves one journal
 /// (Pierre, 2026-11-22, #1430 (tenant catalog in the cell)), so a frozen
 /// member reports one registry and a successor is bootstrapped from one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -124,15 +123,11 @@ pub struct JournalRegistry {
     /// merge over the frozen quorum, see [`JournalScalars::retired`]).
     #[cfg_attr(feature = "serde", serde(default))]
     pub retired: BTreeMap<NodeId, Retirement>,
-    /// The chain of segments of the journal (for a reconstruction: the merge
-    /// over the frozen quorum, see [`JournalScalars::segments`]).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub segments: Chain,
 }
 
 impl JournalRegistry {
     /// Whether this registry says nothing: no floor, no record, no
-    /// effective configuration, no retirement and no segment. A fresh
+    /// effective configuration and no retirement. A fresh
     /// matchmaker reads exactly so.
     #[must_use]
     pub fn is_blank(&self) -> bool {
@@ -140,7 +135,6 @@ impl JournalRegistry {
             && self.history.is_empty()
             && self.effective.is_none()
             && self.retired.is_empty()
-            && self.segments.is_empty()
     }
 
     /// Whether every registration sits at or above the watermark: what a
@@ -172,13 +166,12 @@ pub struct PendingBootstrap {
     pub set: MatchmakerSet,
     /// The reconstructed registry: the maximum watermark, the union at or
     /// above it, the maximum effective configuration, and the merge of the
-    /// retirement records and of the chain over the frozen quorum.
+    /// retirement records over the frozen quorum.
     pub registry: JournalRegistry,
 }
 
 /// The journal's durable scalars at a matchmaker: its GC watermark, its
-/// effective configuration, the retirement records and the chain of
-/// segments. Persisted whole with the matchmaker's other scalars; a fresh
+/// effective configuration and the retirement records. Persisted whole with the matchmaker's other scalars; a fresh
 /// matchmaker holds the defaults (nothing collected, no reconfiguration).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -226,14 +219,6 @@ pub struct JournalScalars {
     /// later registration can make a Phase 1 need its promise.
     #[cfg_attr(feature = "serde", serde(default))]
     pub retired: BTreeMap<NodeId, Retirement>,
-    /// The chain of segments of the journal (R5 of §4.7,
-    /// [`crate::journal::chain`]): an add-only map that a node's
-    /// [`SegmentPublish`](super::SegmentPublish) grows by a merge. Written
-    /// before the ack, carried into every successor generation
-    /// ([`crate::journal::chain::merge_chain`] over the frozen quorum), and
-    /// never collected by the GC watermark.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub segments: Chain,
 }
 
 /// The small, persisted-whole durable scalars of a matchmaker set — the

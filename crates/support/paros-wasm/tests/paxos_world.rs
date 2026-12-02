@@ -13,7 +13,6 @@ use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, Config, Message, NodeId, Slot};
 use paros_wasm::paxos::action::Seam;
-use paros_wasm::paxos::view::ChainEntryView;
 use paros_wasm::paxos::world::matchmakers::MatchmakerProcess;
 use paros_wasm::paxos::world::{Disk, InFlight, NO_CHECK_QUORUM, Party, World};
 
@@ -118,7 +117,6 @@ fn applied_text(world: &World, node: u64) -> Vec<String> {
                 format!("{}:{}", slot.0, String::from_utf8_lossy(&entry.records[0]))
             }
             Command::Control(control) => format!("{}:{control:?}", slot.0),
-            Command::Roll(roll) => format!("{}:{roll:?}", slot.0),
         })
         .collect()
 }
@@ -2098,168 +2096,6 @@ fn a_refused_reconfiguration_is_narrated_with_its_reason() {
         .reconfigure(NodeId(1), &same)
         .expect_err("a follower redirects");
     assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NotLeader);
-}
-
-// ---- the roll ------------------------------------------------------------------
-
-/// The tail segment of `node`, as its view gives it: `(id, start)`.
-fn segment_of(world: &World, node: u64) -> Option<(u64, u64)> {
-    world
-        .view()
-        .nodes
-        .iter()
-        .find(|view| view.id == node)
-        .and_then(|view| view.segment)
-        .map(|segment| (segment.id, segment.start))
-}
-
-#[test]
-fn a_roll_is_refused_with_no_matchmakers_and_off_the_leader() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    let err = world
-        .roll(NodeId(0))
-        .expect_err("a plain deployment refuses a roll");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NoMatchmakers);
-    assert!(world.wire().is_empty(), "a refused roll sends nothing");
-    assert_eq!(
-        segment_of(&world, 0),
-        Some((0, 0)),
-        "the log stays in segment 0"
-    );
-
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    let err = world.roll(NodeId(1)).expect_err("a follower redirects");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NotLeader);
-}
-
-#[test]
-fn a_chosen_roll_opens_the_next_segment_on_every_node() {
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    world
-        .propose(NodeId(0), CLIENT, "alpha", None)
-        .expect("the leader takes alpha");
-    deliver_everything(&mut world);
-    world.clear_narration();
-    world.roll(NodeId(0)).expect("the leader takes the roll");
-    assert!(
-        said(&world, "proposes a Roll to segment 1 at slot 1"),
-        "{:?}",
-        world.narration()
-    );
-    assert_eq!(
-        segment_of(&world, 0),
-        Some((0, 0)),
-        "nothing moves before the Roll is chosen"
-    );
-    deliver_everything(&mut world);
-    for node in 0..3 {
-        assert_eq!(
-            segment_of(&world, node),
-            Some((1, 2)),
-            "node {node} applied the Roll"
-        );
-    }
-    // Each node publishes the end of segment 0 to the matchmakers, and stops
-    // once a majority of them holds it.
-    for matchmaker in &world.view().matchmakers {
-        assert!(
-            matchmaker.chain.contains(&ChainEntryView {
-                id: 0,
-                start: 0,
-                last: Some(1),
-            }),
-            "matchmaker {} holds segment 0 as slots 0 to 1: {:?}",
-            matchmaker.id,
-            matchmaker.chain
-        );
-    }
-    assert!(
-        said(
-            &world,
-            "matchmaker 0 writes in its chain that segment 0 holds slots 0 to 1, and that segment \
-             1 starts at slot 2. It answers after the write."
-        ),
-        "{:?}",
-        world.narration()
-    );
-    assert!(
-        said(
-            &world,
-            "A majority of the matchmakers now holds the end of segment 0, so node 0 stops \
-             sending it."
-        ),
-        "{:?}",
-        world.narration()
-    );
-    assert!(
-        said(
-            &world,
-            "matchmaker 0 already holds the end of segment 0 in its chain, so it writes nothing \
-             and answers at once."
-        ),
-        "a second publish of the same end writes nothing: {:?}",
-        world.narration()
-    );
-    assert!(
-        world.view().wire.is_empty(),
-        "no publish is left on the wire"
-    );
-}
-
-#[test]
-fn a_lost_publish_of_the_chain_goes_out_again_on_the_beat() {
-    use paros_wasm::paxos::world::Envelope;
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    world.roll(NodeId(0)).expect("the leader takes the roll");
-    // Deliver everything but the publishes to matchmaker 1, then lose them.
-    let to_matchmaker_1 = |entry: &InFlight| {
-        matches!(entry.envelope, Envelope::SegmentPublish(_))
-            && entry.to == Party::Matchmaker(MatchmakerId(1))
-    };
-    deliver_lowest(&mut world, |_, entry| !to_matchmaker_1(entry));
-    let lost: Vec<u64> = world
-        .wire()
-        .iter()
-        .filter(|entry| to_matchmaker_1(entry))
-        .map(|entry| entry.id)
-        .collect();
-    assert_eq!(
-        lost.len(),
-        3,
-        "each of the three nodes published to matchmaker 1"
-    );
-    for id in lost {
-        world.drop_message(id).expect("in flight");
-    }
-    assert!(world.wire().is_empty(), "nothing else is in flight");
-    let holds_segment_0 = |world: &World, matchmaker: u64| {
-        world.view().matchmakers.iter().any(|view| {
-            view.id == matchmaker
-                && view.chain.contains(&ChainEntryView {
-                    id: 0,
-                    start: 0,
-                    last: Some(0),
-                })
-        })
-    };
-    assert!(holds_segment_0(&world, 0), "matchmaker 0 took the end");
-    assert!(!holds_segment_0(&world, 1), "matchmaker 1 lost it");
-    // One of two matchmakers is not a majority: node 0's beat sends it again.
-    world.tick(NodeId(0)).expect("node 0 is up");
-    assert!(
-        world.wire().iter().any(to_matchmaker_1),
-        "the beat sends the publish to matchmaker 1 again: {:?}",
-        world.wire()
-    );
-    deliver_everything(&mut world);
-    assert!(holds_segment_0(&world, 1), "matchmaker 1 holds the end now");
 }
 
 #[test]

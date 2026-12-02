@@ -39,16 +39,13 @@ use paros_consensus::Limits;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
-    Command, Control, Entry, LeaderUuid, Outcome, ReplicaSet, Seq, command_fingerprint,
+    Command, Control, Entry, LeaderUuid, Outcome, Seq, command_fingerprint,
 };
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, SegmentAck,
-    SegmentPublish,
+    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
-use paros_consensus::node::{
-    BeliefSource, Delegation, ProposeResult, ReconfigureResult, RollResult,
-};
+use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::{
     Ballot, ColocatedNode, Config, MatchmakerReconfigurer, Message, NodeId, ProxyLeader,
@@ -79,21 +76,6 @@ pub mod reach {
     /// A node retired at its driver once the matchmakers checked it, with no
     /// further order of a controller.
     pub const CONTROL_RETIRED_CHECKED: &str = "cluster: a checked node retired at its own driver";
-    /// A party applied a valid `Roll`: the log entered a new segment.
-    pub const ROLLED: &str = "cluster: a party applied a valid Roll";
-    /// A leader admitted a `Roll` while an earlier one was still open: no
-    /// pause (R4a dropped).
-    pub const ROLL_PIPELINED: &str = "cluster: a leader rolled above an open Roll";
-    /// A node jumped to a trim point past a `Roll`: the jump carried the
-    /// tail segment.
-    pub const ROLL_JUMP: &str = "cluster: a node jumped to a trim point past a Roll";
-    /// A leader admitted a `Roll` while its bounded recovery still held
-    /// values to propose again (`Recovery::pending`), which its tail reads
-    /// (R4c).
-    pub const ROLL_IN_RECOVERY: &str = "cluster: a leader rolled during a paged recovery";
-    /// A majority of the matchmakers holds a node's publish of the end of a
-    /// segment (R5): the chain grows.
-    pub const CHAIN_PUBLISHED: &str = "cluster: a majority holds a published segment end";
     /// A durable quorum chose a slot.
     pub const CHOSEN: &str = "cluster: a durable quorum chose a slot";
     /// A second leadership was elected after the first.
@@ -234,10 +216,6 @@ pub enum Wire {
     Gc(GcRequest),
     /// A matchmaker's answer to it.
     GcAck(GcAck),
-    /// A node's publish of the chain of segments, to a matchmaker.
-    Publish(SegmentPublish),
-    /// A matchmaker's answer to it.
-    PublishAck(SegmentAck),
     /// A handover's request, to a matchmaker.
     Reconfigure(ReconfigureRequest),
     /// A matchmaker's answer to it, to the node whose reconfigurer asked.
@@ -315,9 +293,6 @@ pub struct Cluster {
     /// A compacting walk stepped a leader down after it compacted
     /// ([`Steer::Compacting`]).
     stepped_after_compaction: bool,
-    /// The nodes whose recovery pages the slow driver of
-    /// [`Steer::Rolling`] holds back until their next roll.
-    held_recovery: BTreeSet<NodeId>,
     /// The writing client of the journal.
     client: Client,
     /// The faults stopped (`Model::calm`): no steer drops a message.
@@ -419,12 +394,6 @@ impl Model for Cluster {
             {
                 self.reconfigure(cx);
             }
-            Action::Propose
-                if self.flavor.steer == Steer::Rolling
-                    && (self.held_leader().is_some() || cx.rng().chance(1, 4)) =>
-            {
-                self.roll(cx);
-            }
             Action::Propose => self.propose(cx),
             Action::Claim => self.claim(cx),
             Action::StepDown => self.step_down(cx),
@@ -477,13 +446,8 @@ impl Model for Cluster {
                     Wire::GcAck(ack) => {
                         let _ = node.on_gc_ack(&ack);
                     }
-                    Wire::PublishAck(ack) => {
-                        let completed = node.on_segment_ack(&ack);
-                        sometimes!(completed.is_some(), reach::CHAIN_PUBLISHED);
-                    }
                     Wire::Match(_)
                     | Wire::Gc(_)
-                    | Wire::Publish(_)
                     | Wire::Reconfigure(_)
                     | Wire::ReconfigureReply(_) => {
                         unreachable!("a node gets no matchmaker request")
@@ -508,9 +472,6 @@ impl Model for Cluster {
             }
             (Party::Matchmaker(id), Wire::Match(request)) => self.match_request(id, request, cx),
             (Party::Matchmaker(id), Wire::Gc(request)) => self.gc_request(id, &request, cx),
-            (Party::Matchmaker(id), Wire::Publish(request)) => {
-                self.publish_request(id, &request, cx);
-            }
             (Party::Matchmaker(id), Wire::Reconfigure(request)) => {
                 self.reconfigure_request(id, request, cx);
             }
@@ -790,7 +751,6 @@ impl Cluster {
             reads: Reads::default(),
             next_ctx: 1,
             stepped_after_compaction: false,
-            held_recovery: BTreeSet::new(),
             client: Client::default(),
             calmed: false,
             next_uuid: 0,
@@ -1173,7 +1133,6 @@ impl Cluster {
             let matchmaking = requests_of(ready.match_requests());
             let mut gc: Vec<(MatchmakerId, GcRequest)> = ready.gc_requests().to_vec();
             out.extend(to_matchmakers(ready.match_requests(), &gc));
-            out.extend(publishes_of(ready.segment_publishes()));
             // The batch flies until its persist below (`Cluster::land`).
             let flight = ready.release();
             self.fold_digest(digest);
@@ -1241,8 +1200,7 @@ impl Cluster {
                 self.reads
                     .answered(&format!("node {}", id.0), state.ctx, state.index);
             }
-            let hold = chaos && self.holds_recovery(id, more, cx);
-            if !self.after_batch(id, hold) {
+            if !self.after_batch(id) {
                 return;
             }
         }
@@ -1305,43 +1263,13 @@ impl Cluster {
         }
     }
 
-    /// Whether the slow driver of [`Steer::Rolling`] holds back the next
-    /// recovery page of node `id`, in the chaos phase: from a batch that
-    /// carried a `page`, for half the recoveries, it holds every page until
-    /// the next roll at that node, so
-    /// the leader rolls while its recovery still holds values to propose
-    /// again. The calm phase releases every hold.
-    fn holds_recovery(&mut self, id: NodeId, page: bool, cx: &mut Cx<'_, Self>) -> bool {
-        self.flavor.steer == Steer::Rolling
-            && (self.held_recovery.contains(&id)
-                || (page
-                    && self.recovers_values(id)
-                    && cx.rng().chance(1, 2)
-                    && self.held_recovery.insert(id)))
-    }
-
-    /// Whether node `id` leads with a recovery that still holds values to
-    /// propose again.
-    fn recovers_values(&self, id: NodeId) -> bool {
-        self.node(id).live.as_ref().is_some_and(|node| {
-            node.is_leader()
-                && node
-                    .proposer()
-                    .recovery()
-                    .is_some_and(|recovery| recovery.pending().next().is_some())
-        })
-    }
-
-    /// After a batch of node `id`: advance its recovery (unless the driver
-    /// `hold`s it back, which a later batch releases) and note the ballot of
-    /// a leader. Returns whether the node still runs.
-    fn after_batch(&mut self, id: NodeId, hold: bool) -> bool {
+    /// After a batch of node `id`: advance its recovery and note the
+    /// ballot of a leader. Returns whether the node still runs.
+    fn after_batch(&mut self, id: NodeId) -> bool {
         let Some(node) = self.node_mut(id).live.as_mut() else {
             return false;
         };
-        if !hold {
-            node.advance_recovery();
-        }
+        node.advance_recovery();
         if node.is_leader() {
             let ballot = node.ballot();
             sometimes!(
@@ -1456,10 +1384,7 @@ impl Cluster {
                     }
                 }
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
-                WriteOp::TrimmedTo { state, .. } => {
-                    sometimes!(true, reach::TRIM_JUMP);
-                    sometimes!(state.segment.id.0 > 0, reach::ROLL_JUMP);
-                }
+                WriteOp::TrimmedTo { .. } => sometimes!(true, reach::TRIM_JUMP),
                 _ => {}
             }
         }
@@ -1586,7 +1511,6 @@ impl Cluster {
             reach::TRUNCATE_MOVED
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);
-        sometimes!(matches!(outcome, Outcome::Rolled(_)), reach::ROLLED);
     }
 
     fn drain_proxy(&mut self, id: ProxyId, cx: &mut Cx<'_, Self>) {
@@ -1731,7 +1655,6 @@ impl Cluster {
                 if matchmaking {
                     node.resend_matchmaking();
                     node.resend_gc();
-                    node.resend_segment_publishes();
                 }
             }
             let taken = node.take_back_delegated(after);
@@ -1897,92 +1820,6 @@ impl Cluster {
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
         let _ = node.propose_control(Control::SetLeader { new, old });
         self.drain_node(leader, cx);
-    }
-
-    /// The operator cuts the log at a leader (`ColocatedNode::roll`): half
-    /// the rolls keep the replicas (`None`), half name two nodes of the pool.
-    /// A leader whose recovery the slow driver of [`Steer::Rolling`] holds
-    /// back, if one stands.
-    fn held_leader(&self) -> Option<NodeId> {
-        self.leaders()
-            .into_iter()
-            .find(|id| self.held_recovery.contains(id))
-    }
-
-    fn roll(&mut self, cx: &mut Cx<'_, Self>) {
-        // The operator rolls first at a leader whose recovery the slow
-        // driver holds back.
-        let Some(leader) = self.held_leader().or_else(|| self.pick_leader(cx)) else {
-            return;
-        };
-        let replicas = if cx.rng().chance(1, 2) {
-            let mut pool = self.pool.clone();
-            let first = pool.remove(Self::index(cx.rng().below(pool.len() as u64)));
-            let second = pool[Self::index(cx.rng().below(pool.len() as u64))];
-            Some(ReplicaSet::new([first, second]))
-        } else {
-            None
-        };
-        let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let open = node
-            .proposer()
-            .rounds()
-            .values()
-            .any(|round| matches!(round.command(), Command::Roll(_)));
-        let recovering = node
-            .proposer()
-            .recovery()
-            .is_some_and(|recovery| recovery.pending().next().is_some());
-        let boundary_base = node.replica().journal();
-        let boundary_replicas = boundary_base.replicas.clone();
-        let tail = boundary_base.segment;
-        let set = node.matchmaker_set().cloned();
-        let result = node.roll(replicas.clone());
-        let accepted = matches!(result, RollResult::Accepted { .. });
-        if self.flavor.mutant == Some(Mutant::EarlyPublish)
-            && let (RollResult::Accepted { slot, next }, Some(set)) = (&result, set)
-            && next.0 == tail.id.0 + 1
-        {
-            let publish = SegmentPublish {
-                from: leader,
-                generation: set.generation,
-                sealed: tail.id,
-                start: tail.start,
-                end: Slot(slot.0 + 1),
-                opening: paros_consensus::journal::Opening {
-                    // The mutant guesses the boundary from the leader's fold
-                    // at the proposal, before the Roll is chosen.
-                    boundary: paros_consensus::journal::JournalState {
-                        segment: paros_consensus::journal::Segment {
-                            id: *next,
-                            start: Slot(slot.0 + 1),
-                        },
-                        replicas: replicas.clone().or(boundary_replicas),
-                        ..boundary_base
-                    },
-                    replicas,
-                },
-            };
-            for to in set.members() {
-                cx.send(Envelope {
-                    to: Party::Matchmaker(*to),
-                    msg: Wire::Publish(publish.clone()),
-                });
-            }
-        }
-        sometimes!(open && accepted, reach::ROLL_PIPELINED);
-        sometimes!(recovering && accepted, reach::ROLL_IN_RECOVERY);
-        self.held_recovery.remove(&leader);
-        self.drain_node(leader, cx);
-        // Half the time the leader steps down as its `Roll` leaves: the next
-        // leader's Phase 1 recovers what it left open, and its recovery
-        // (which the slow driver may hold back) feeds its tail.
-        if accepted && cx.rng().chance(1, 2) {
-            if let Some(node) = self.node_mut(leader).live.as_mut() {
-                node.step_down();
-            }
-            self.drain_node(leader, cx);
-        }
     }
 
     fn truncate(&mut self, cx: &mut Cx<'_, Self>) {
@@ -2261,47 +2098,6 @@ impl Cluster {
         });
     }
 
-    /// A matchmaker merges a publish of the chain: judge the records that
-    /// the node published, persist, judge the chain the matchmaker now
-    /// holds, then ack. The publish is judged before the merge, so a record
-    /// that the chosen log does not give is red by the oracle and not by the
-    /// merge of the matchmaker, which also refuses two records that differ.
-    fn publish_request(
-        &mut self,
-        id: MatchmakerId,
-        request: &SegmentPublish,
-        cx: &mut Cx<'_, Self>,
-    ) {
-        self.ledger.chain_holds(
-            &format!("the publish of node {}", request.from.0),
-            &request.records(),
-        );
-        let site = self.matchmaker_mut(id);
-        let Some(ack) = site.publish(request) else {
-            return;
-        };
-        self.judge_chain(id);
-        cx.send(Envelope {
-            to: Party::Node(request.from),
-            msg: Wire::PublishAck(ack),
-        });
-    }
-
-    /// [`CHAIN_TRUE`](crate::oracle::ledger::CHAIN_TRUE): every record of
-    /// the chain that matchmaker `id` holds is the one the chosen log gives.
-    pub(super) fn judge_chain(&mut self, id: MatchmakerId) {
-        let Some(chain) = self
-            .matchmaker(id)
-            .live
-            .as_ref()
-            .and_then(|matchmaker| matchmaker.chain().cloned())
-        else {
-            return;
-        };
-        self.ledger
-            .chain_holds(&format!("matchmaker {}", id.0), &chain);
-    }
-
     /// Every configuration a matchmaker holds is bound to its ballot in
     /// the ledger, before any vote at that ballot is judged.
     fn bind_registrations(&mut self, id: MatchmakerId) {
@@ -2461,13 +2257,6 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
         (Some(Mutant::CorruptTrimJump), Message::TrimmedTo { state, .. }) => {
             state.next_seq = Seq(state.next_seq.0 + 1);
         }
-        // A tail one segment ahead, shaped as a real one: segment `k + 1`
-        // opened at the slot after the start of `k`, still below the point.
-        (Some(Mutant::CorruptTrimSegment), Message::TrimmedTo { point, state, .. })
-            if state.segment.start < *point =>
-        {
-            state.segment = state.segment.rolled_at(state.segment.start);
-        }
         _ => {}
     }
 }
@@ -2576,16 +2365,6 @@ fn plant_driver(mutant: Option<Mutant>, known: &Known, batch: &mut [(Audience, M
     }
 }
 
-/// The envelopes of a batch's publishes of the chain of segments.
-fn publishes_of(
-    publishes: &[(MatchmakerId, SegmentPublish)],
-) -> impl Iterator<Item = Envelope> + '_ {
-    publishes.iter().map(|(to, request)| Envelope {
-        to: Party::Matchmaker(*to),
-        msg: Wire::Publish(request.clone()),
-    })
-}
-
 /// The envelopes of a node's requests to the matchmakers.
 fn to_matchmakers<'a>(
     matches: &'a [(MatchmakerId, MatchRequest)],
@@ -2605,11 +2384,10 @@ fn to_matchmakers<'a>(
 /// The FNV-1a digest of the `Debug` text of `batch`: every field of every
 /// value the core put in it, in order.
 fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
-    // A journal state with no replica set digests as it did before the
-    // field existed, so the digests of the flavors with no replicas of a
-    // segment stay those of the code before it.
-    let text = format!("{batch:?}").replace(", replicas: None }", " }");
-    fnv1a(paros_consensus::types::FNV_OFFSET, text.as_bytes())
+    fnv1a(
+        paros_consensus::types::FNV_OFFSET,
+        format!("{batch:?}").as_bytes(),
+    )
 }
 
 /// The match requests of a batch, without their addressees.
@@ -2620,12 +2398,9 @@ fn requests_of(requests: &[(MatchmakerId, MatchRequest)]) -> Vec<MatchRequest> {
         .collect()
 }
 
-/// The digest of one batch of node `id` ([`digest_of`]). A batch with no
-/// publish of the chain digests as it did before the chain existed, so the
-/// recorded digests of every walk that rolls nothing prove that it behaves
-/// as before.
+/// The digest of one batch of node `id` ([`digest_of`]).
 fn node_digest(id: NodeId, ready: &paros_consensus::Ready<'_>) -> u64 {
-    let batch = (
+    digest_of(&(
         id,
         ready.writes(),
         ready.messages(),
@@ -2634,12 +2409,7 @@ fn node_digest(id: NodeId, ready: &paros_consensus::Ready<'_>) -> u64 {
         ready.recovery_batch(),
         ready.match_requests(),
         ready.gc_requests(),
-    );
-    if ready.segment_publishes().is_empty() {
-        digest_of(&batch)
-    } else {
-        digest_of(&(batch, ready.segment_publishes()))
-    }
+    ))
 }
 
 /// The envelopes of one batch: each audience resolved to parties. A

@@ -219,7 +219,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Plain Multi-Paxos, with the majority, the partitioned grid and the full grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | The cooperative handoff of DPaxos | `node/handoff.rs` | `leader-handoff/`; `leader-handoff-elect/` for two of its safety checks | #1187 (rework 2.8), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records, the effective configuration and the chain of segments; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
@@ -232,7 +232,6 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
-| Segments in the core: the `Roll` cut, the chain, the route of a `Commit` and the replicas of a segment (rules of the model only: the route and the replicas were built and are removed) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs` | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -782,7 +781,7 @@ configuration and the retirement records (`handover-scalars/`) and the size of t
 A matchmaker serves one journal, like the model. `handover/` (#1097
 (rework 1.8)) extends this model with the target, the size and the register.
 
-### `handover-scalars/`: the retirement records, the effective configuration and the chain of segments across a handover, for #1230 (rules no check tests)
+### `handover-scalars/`: the retirement records and the effective configuration across a handover, for #1230 (rules no check tests)
 
 `handover-gc/` carries the GC floor and the registrations across one handover of a matchmaker
 set. A journal's scalars (`JournalScalars`, `matchmaker/state.rs`) hold two more things that
@@ -801,14 +800,6 @@ of reports (`close_stop`), and a member of `M1` activates with that state merged
 - **The effective configuration**: the highest ballot of a reconfiguration registration that a
   matchmaker took. The GC floor drops registrations but never this scalar, and the close takes
   the maximum of the reports. Two ballots; ballot 1 reconfigures.
-- **The chain of segments** (R5 of §4.7 of `docs/architecture/`, step 4 of the segments plan): an
-  add-only map from a segment id to its record (a start, an end, a state that only grows). The
-  log chooses `NS` `Roll` commands in order; a node whose walk applied the `k`-th publishes one
-  write, segment `k` sealed at its end and `k + 1` open from there, to a matchmaker of one
-  generation, which merges it; a publish completes when a majority of one generation took it. The
-  close merges the chains of the stop quorum, and an activation merges the result into the
-  member's own chain. The start and the end stand for every field that the log gives (the
-  replicas too).
 
 | Constant | Values |
 |---|---|
@@ -816,20 +807,13 @@ of reports (`close_stop`), and a member of `M1` activates with that state merged
 | `Frozen` | `FALSE`: a frozen member answers no check (`generation_refusal`, the code). `TRUE`: it answers, after its report left. |
 | `Close` | `merge`: the records of every report of the stop quorum, merged (the code). `one`: the records of one report. |
 | `Eff` | `scalar`: the successor's effective configuration is the maximum of the reports' scalars (the code). `history`: it is the highest reconfiguration among the registrations carried above the floor. |
-| `Source` | `applied`: a node publishes the end of a segment only after its walk applied the chosen `Roll` (R3, the code). `proposed`: it publishes on a proposal, with an end the log may not choose. |
-| `Grow` | `max`: an activation merges the reconstructed chain into its own, field by field (the code). `overwrite`: it replaces its chain with the reconstruction. |
 
 The invariants: `RetireHeld` (a completed retirement of `i` is held by every member that serves
 its generation or a later one, unless a later incarnation came back), `RetireCarried` (the same,
 for the later generation only), `RejoinHeld` (after a completed rejoin of `j`, no serving member
 holds an earlier incarnation) and `EffCarried` (a reconfiguration registered at a majority is
 the effective configuration, or a later one, at each member of a later generation and at a
-member of each serving majority of its own generation). For the chain: `ChainTrue` (every
-record at every matchmaker is the one the chosen log gives, so a read, a merge over any
-matchmakers, is true, and a publish that only a minority took is already true), `ChainCarried`
-(a seal a majority of `g` took is in the chain of each member of a later generation and of a
-member of each serving majority of `g`) and `ChainGrows` (at each matchmaker a record never goes
-away and its state never falls). The `pass` checks also check
+member of each serving majority of its own generation). The `pass` checks also check
 `RegsAboveFloor`, `ActiveInSet` and `ChosenOnce`, which make each guard of the model necessary
 (#1345 (guards that survive mutation)).
 
@@ -845,12 +829,6 @@ Results (`handover-scalars/checks.txt`):
 | `reach_retire`, `reach_rejoin` | reachability: a retirement, then a rejoin, completes at generation 0 and every member of `M1` is active | violation (reached) |
 | `effective` | the code | `EffCarried` pass (246 thousand states) |
 | `eff_history` | the successor rebuilds the effective configuration from the registrations | `EffCarried` violation |
-| `chain` | the code, two rolls | `ChainTrue`, `ChainCarried`, `ChainGrows` pass (21 thousand states) |
-| `chain_proposed` | a node publishes on a proposal | `ChainTrue` violation |
-| `chain_one` | the close takes the chain of one report | `ChainCarried` violation |
-| `chain_frozen` | a frozen member takes a publish | `ChainCarried` violation |
-| `chain_overwrite` | an activation replaces its chain | `ChainGrows` violation |
-| `reach_minority`, `reach_chain` | reachability: a seal that only a minority took crosses the handover; two seals cross it | violation (reached) |
 | `reach_eff` | reachability: a report whose floor passed the matched reconfiguration | violation (reached) |
 
 What the model finds: no rule of the code is refuted. The record crosses the handover because
@@ -2406,7 +2384,7 @@ leader and an acceptor that votes for nothing.
 | `reach_jump` | ci | violation of `NoFloorJump`: an acceptor reached a floor above 0 with a jump |
 
 The model came from `held-floor/`, which had these checks beside the floor at a held segment
-and was removed with it (D11 of `docs/architecture/04-7-segments.md`). What is not in the
+and was removed with it (D11 of `docs/archive/segments/04-7-segments.md`). What is not in the
 model: a restart (the checks have `Restarts = 0`), two leaders, and two retries of one write.
 
 
@@ -2598,145 +2576,3 @@ here), the ack of a registration (a registration is never lost), and the birth n
 that `Assign` carries (#1419 (the tenancy wrapper and paros-names), `journal-ids/`). The model
 does not check a machine reference that survives a restart: the reference of moonpool RPC changes
 at each incarnation.
-
-### `segment-roll/`: the `Roll` cut of a segment, for step 1 of the segments in the core
-
-The route of this model (`Sent`, `Route`, R4a and R4d) is a rule that no code follows: the
-route of a `Commit` to the replicas of a segment was built and is removed (D11 of
-`docs/architecture/04-7-segments.md`). The cut, the fold of a chosen prefix (R3) and the tail
-segment of a new leader (R4c) are in the code. **Open** (the model of who learns a segment
-under the move, §4.7.5): whether this model keeps its route.
-
-The plan is `docs/archive/journal-design-a/prompt.md` (Pierre, 2026-11-24): segments come down
-into `paros-consensus` as an optional behaviour, and a segment ends at a decided command, the
-`Roll` (rules R2 to R5 of the prompt). The model is one Multi-Paxos log on one fixed set of three
-acceptors with majorities. A value is `0` (a `Noop`), `1` (a client command) or `k >= 2` (a
-`Roll` to segment `k`). A `Roll` to `k` is valid at the first slot of segment `k - 1` that holds
-one; it ends segment `k - 1` at its slot plus `Alpha`, and any other `Roll` changes nothing. Each
-segment has its own replicas (two in segment 1, so that two of them can disagree on an end). A
-replica applies the chosen prefix of its segment, a `Roll` sets its end, and a replica with an
-end writes the end and the next start into the chain (the add-only map of R5, here one map).
-
-Each proposal carries the segment that its leader believes for the slot (`k`), and the `Commit`
-of the slot goes to the replicas of that segment (`Sent`). The leader takes its belief from its
-chosen prefix and from its own proposals. It can be wrong: a later ballot can choose, below the
-slot, the `Roll` of an older ballot that the leader's Phase 1 did not see. TLC found this with
-three ballots, against the prediction of the prompt (the stop point of step 1): ballot 1 votes a
-`Roll` at slot 1 at one acceptor; ballot 2 does not see it, proposes commands at slots 1 and 2,
-and slot 2 is chosen and routed to segment 1; ballot 3 sees the vote of ballot 1 and chooses the
-`Roll` at slot 1, so slot 2 is in segment 2. No replica applies the wrong value (R3 holds), but a
-`Commit` goes to the wrong replicas.
-
-**The rule, `Route = "commit"`**: a leader sends the `Commit` of slot `s` only when it knows that
-every slot below `s + 1 - Alpha` is chosen (R3 for the leader; with `Alpha = 1`, every slot below
-`s`, and every check of the rule uses `Alpha = 1`). Its belief is then a fold of a chosen prefix,
-so it is the true segment by construction; the checks confirm it. The leader still pipelines its
-proposals; only the `Commit` waits.
-Two other candidates were compared (Pierre, 2026-11-24): the window of Paxos Made Simple §3
-(`Window`, a leader proposes at `s` only once the slots below `s + 1 - Alpha` are chosen; the
-`Roll` takes effect `Alpha` slots later), and a heal (a replica that holds its end answers
-"sealed" to a stray `Commit`, and the leader sends it again to the next segment). The window
-passes with `Alpha = 1`, which is no pipeline at all, and the check with `Alpha = 2` was too large
-to finish; the heal passed `Agreement`, `OneEnd`, `ReplicaTrue` and `ChainTrue` with 3 ballots
-(3.1 million states, on an earlier version of this model with a `Deliver` switch, not kept in the
-tree; the run is in PR #1540 (segment-roll)), but it adds a message and a repair. The rule at the
-`Commit` adds neither.
-
-**What the rule makes unneeded.** With `Route = "commit"`, the pause (R4a, `Barrier`) and the
-`Noop` of a hole (R4b, `HoleFill`) are no longer needed for routing, because the route is a fold
-of the chosen prefix whatever a leader proposes: `barrier_off_commit`, `hole_any_commit` and
-`barrier_off_full` pass, as the definition says they must. The tail segment of a new leader is
-still needed (R4c): it is the start of the fold, and `route_commit_base_chain` strays when it
-comes from the chain. R3 alone keeps `OneEnd`, `ReplicaTrue` and `ChainTrue` with every routing
-rule off (`safety_bare`). They stay as switches, and the controls
-`barrier_off` and `hole_any` show what they do under `Route = "propose"`. Pierre dropped the pause
-(R4a) on 2026-11-25 (`docs/architecture/04-7-segments.md` §4.7.3). R4b is the gap fill of the core today, so it
-stays.
-
-**The handoff** (DPaxos `relinquish_to`, Pierre 2026-11-24): the successor keeps the ballot and
-runs no Phase 1, so it recovers nothing. With `Route = "commit"`, the route is a fold of the
-chosen prefix that the leader knows, so a successor that learns the chosen slots of its ballot
-routes right without the pending `Roll`. A first control, where the successor forgets the pending
-`Roll` but keeps the knowledge of the chosen slots, failed only because the model kept the tail
-segment in a variable apart from that knowledge (found in the review of PR #1540): it tested the
-model, not the handoff, and it was removed. The handoff needs no step of its own here: the
-successor is the minter under another name.
-
-| Constant | Values (first: the design that passes) |
-|---|---|
-| `Route` | `"commit"`: the `Commit` waits for the chosen prefix below its slot. `"propose"`: it leaves when its slot is chosen at the ballot. |
-| `Window`, `Alpha` | `FALSE`: a leader proposes at any slot. `TRUE`: only inside the window of `Alpha` slots. `Alpha` is 1 but in `window_off_alpha2`. |
-| `ActOn` | `"chosen"`: a replica applies the chosen value at its next slot (R3). `"vote"`: any voted value. |
-| `Base` | `"prefix"`: a new leader takes its tail segment from its chosen prefix and its Phase 1 (R4c). `"chain"`: from the chain alone. |
-| `Barrier` | `TRUE`: a leader proposes nothing above its own pending `Roll` until it is chosen at its ballot (R4a). `FALSE`. |
-| `HoleFill` | `"noop"`: a hole below the frontier gets a `Noop` (R4b). `"any"`: any value. |
-
-Invariants: `Agreement`; `OneEnd` (two replicas of one segment never hold two ends);
-`ReplicaTrue` (a replica applies only chosen slots of its own segment, and its start and end are
-the true ones); `ChainTrue` (the chain says what the log decided); `NoStray` (a `Commit` goes to
-the replicas of the true segment of its slot); `RouteKnown` (under `Route = "commit"` the true
-segment exists when the `Commit` leaves). Action properties, checked by `safety_small`, `safety_bare` and the
-long passes: `ReplicaForward` (a replica keeps its start and never goes back) and `ChainAddOnly`
-(a start or an end of the chain, once written, never changes: the write is a merge, R5).
-
-| Check | CI | Result |
-|---|---|---|
-| `safety_small` | ci | pass: every invariant, every rule on, 2 slots, 2 ballots, 2 replicas in segment 1 (65,096 distinct states) |
-| `safety_bare` | ci | pass: `Agreement`, `OneEnd`, `ReplicaTrue` and `ChainTrue` with R3 alone: no pause, any value in a hole, the tail from the chain, `Route = "propose"` (112,233) |
-| `route_commit` | ci | pass: `NoStray` and `RouteKnown` with 3 ballots, the case that TLC found (1.0 million, about 2 minutes with 4 workers) |
-| `barrier_off_commit`, `hole_any_commit` | ci | pass: `NoStray` with `Route = "commit"` and no pause, or any value in a hole, 3 slots (0.73 and 0.72 million) |
-| `route_propose_nb2` | ci | pass: with two ballots the belief at the proposal is right (0.46 million) |
-| `window_alpha1` | ci | pass: `Route = "propose"` with the window of one slot (0.23 million) |
-| `route_propose` | ci | violation of `NoStray`: the case of three ballots above |
-| `route_commit_base_chain` | ci | violation of `NoStray`: a new leader takes its tail segment from the chain, which is behind the log by one `Roll` (R4c) |
-| `act_vote` | ci | violation of `OneEnd`: two replicas of segment 1 apply two voted `Roll`s at two slots (R3) |
-| `barrier_off`, `hole_any`, `base_chain` | ci | violation of `NoStray` under `Route = "propose"`: without the pause, with a command in a hole, with the tail segment from the chain |
-| `reach_two_rolls`, `reach_roll_again`, `reach_roll_lost`, `reach_seg2_apply`, `reach_route_seg2`, `reach_route_stale` | ci | violation: two segments end; a later ballot chooses again a `Roll` that an earlier ballot chose; a voted `Roll` loses to a `Noop`; a replica of segment 2 applies a slot; a `Commit` goes to segment 2; a belief at a proposal is stale, and under `Route = "commit"` no `Commit` carries it |
-| `safety_nb2` | long | pass: every invariant, 3 slots, 2 ballots (5.1 million, 23 minutes) |
-| `barrier_off_full` | long | pass: the same with no pause (7.4 million, 36 minutes) |
-| `safety` | long | pass: every invariant, 2 slots, 3 ballots (9.4 million, 43 minutes) |
-| `window_off_alpha2` | long | violation of `NoStray`: with `Alpha = 2` and no window, the stray of three ballots comes back |
-
-What is not in the model: a change of the acceptors (a grid change is a round change and cuts no
-segment, R9), a restart or a lost disk, the chain at a matchmaker quorum (step 4), and the replicas that a `Roll` names (the sets are
-fixed).
-
-### `multi-paxos-roll/`: the `Roll` on the Multi-Paxos model, for step 3 of the segments in the core
-
-Step 3 of `docs/archive/journal-design-a/prompt.md` puts the `Roll` on the model of plain
-Multi-Paxos before the code. `MultiPaxosRoll.tla` extends `MultiPaxos.tla` (a link to
-`multi-paxos/`) and changes no action of it: a `Roll` is a command, so Phase 1 recovers it, the
-gap fill gives a hole a `Noop` and never a `Roll` (R4b), and a learner learns it as any other value.
-The spec is `Spec` of `MultiPaxos`: there is no pause (R4a, dropped by Pierre on 2026-11-25), and
-`MultiPaxos.tla`, pinned in `PROVED.sha256`, does not change. The constant `RollTo` gives each
-command its target: 0 for a client command, `k >= 2` for a `Roll` to segment `k`.
-
-A node folds its segments from the prefix that it learned (R3, `SegFold`): a `Roll` to its
-segment plus one ends the segment at the next slot, and any other `Roll` changes nothing (R2).
-`SegsAgree` says that two nodes that learned a prefix fold the same segment at each slot of it,
-so each segment has one end. `Inv`, the inductive invariant of `multi-paxos/` that TLAPS proves
-for any set of commands, is checked on every reachable state too: the `Roll` changes no
-argument of the proof. The control `act_vote` folds the votes in place of the learned prefix
-(`VoteSegsAgree`), and two nodes fold two segments.
-
-| Check | CI | Result |
-|---|---|---|
-| `roll` | ci | pass: `TypeOK`, `Agreement`, `LearnedChosen`, `Inv` and `SegsAgree`; one client command and one `Roll` to segment 2, 2 slots, 2 ballots (2.27 million distinct states, about 5 minutes with 4 workers) |
-| `act_vote` | ci | violation of `VoteSegsAgree`: a fold of the votes, 2 ballots (R3) |
-| `reach_seg2`, `reach_seg2_both`, `reach_seg3`, `reach_recovered`, `reach_lost` | ci | violation: a node folds segment 2; two nodes fold segment 2; a node folds segment 3 (two `Roll`s, as `segs3`); a later ballot proposes again, below its frontier (so from its Phase 1, never from `Allocate`), a `Roll` that an earlier ballot proposed, and it is learned; a proposed `Roll` is lost, and its slot is learned as another value |
-| `segs3` | long | pass: `TypeOK`, `Agreement` and `SegsAgree` with two `Roll`s, to segments 2 and 3, and one client command (6.2 million, 13 minutes with 4 workers) |
-| `roll_restart` | long | pass: the invariants of `roll` with one restart: the node goes back to its disk and keeps a prefix of what it learned (11.1 million, 25 minutes with 4 workers) |
-
-Three ballots are not checked here: with one `Roll` alone, TLC passed 87 million distinct
-states in two hours with 34 million on the queue, and it was stopped. The argument for every
-number of ballots is the proof, not a bounded check. `Spec` and `Inv` are the text of
-`MultiPaxos.tla`, and `RollTo` adds only an `ASSUME` about a new constant, so the TLAPS theorems
-of `multi-paxos/` apply as written under their hypothesis `Hyp` (`InvApplies`, `Pick =
-"highest"`, `Alloc = "frontier"`, `QuorumFacts`; every configuration of this folder meets it):
-`Inv` holds in every reachable state and implies `Agreement` (`InvAgreement`). `LearnedChosen`
-follows from the `learned` clause of `NodeSlotOK` in `Inv` (not a theorem of its own), and
-`SegsAgree` follows from `Agreement` and `LearnedChosen`: two nodes that learned a prefix
-learned the same value at each slot of it, so they fold the same segments.
-
-What is not in this model: the replicas of a segment and the route of a `Commit` (they are in
-`segment-roll/`), the chain, and a grid.

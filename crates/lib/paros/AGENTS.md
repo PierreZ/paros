@@ -29,6 +29,6 @@ example joins the `checks` job of `.github/workflows/rust.yml`.
 The journal was removed twice: the layers of the old service on 2026-11-19 (git tag
 `v0.2.0-alpha.1`, `docs/archive/v0.2.0-alpha.1/README.md`), and the journal v1 of design A on
 2026-11-24 (git tag `journal-design-a`, `docs/archive/journal-design-a/README.md`). The journal
-is built again from scratch on the consensus core with segments (the plan is
-`docs/archive/journal-design-a/prompt.md`). `docs/architecture/` is the target design that new
+is built again from scratch on the consensus core, in a new plan after the shrink of the core
+(segments left the core on 2026-12-02, `docs/archive/segments/README.md`). `docs/architecture/` is the target design that new
 layers grow toward.
