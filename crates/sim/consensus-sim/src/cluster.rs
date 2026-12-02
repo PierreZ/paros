@@ -87,6 +87,8 @@ pub mod reach {
     /// A node jumped to a trim point past a `Roll`: the jump carried the
     /// tail segment.
     pub const ROLL_JUMP: &str = "cluster: a node jumped to a trim point past a Roll";
+    /// A node took its floor as a new member that joins (`JOIN_HELD`
+    /// judged the join).
     pub const JOINED: &str = "cluster: a new member joined past the cut of its set";
     /// A leader admitted a `Roll` while its bounded recovery still held
     /// values to propose again (`Recovery::pending`), which its tail reads
@@ -1501,10 +1503,6 @@ impl Cluster {
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
                 WriteOp::TrimmedTo { point, state } => {
                     let joined = self.ledger.floor_moved(id, *point, self.config.members());
-                    eprintln!(
-                        "DBG joined={joined} node={} point={} state={state:?}",
-                        id.0, point.0
-                    );
                     sometimes!(joined, reach::JOINED);
                     sometimes!(true, reach::TRIM_JUMP);
                     sometimes!(state.segment.id.0 > 0, reach::ROLL_JUMP);

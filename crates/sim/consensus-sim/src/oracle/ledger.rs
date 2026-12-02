@@ -61,7 +61,9 @@
 //!     joins (M3 of §4.7.5, D14 of §4.7.2). The floor is the slot after a
 //!     chosen `Roll` that names the node for the first time, and a majority
 //!     of the machines that kept the segment before that `Roll` each sent
-//!     the node the start of the new segment. A message that no keeper
+//!     the node the start of the new segment. The node keeps no older
+//!     segment: no set that names it wrote a segment below the cut that
+//!     the journal keeps and that the node voted in. A message that no keeper
 //!     sent counts for nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -420,6 +422,10 @@ impl Ledger {
         // segment before the slot `cut`.
         let mut before: Vec<NodeId> = first.to_vec();
         let mut named = None;
+        // The segments that end below the cut: the machines that kept each
+        // one, its slots, and the next position at its end.
+        let mut older: Vec<(Vec<NodeId>, Slot, Slot, u64)> = Vec::new();
+        let mut opened = Slot(0);
         for s in 0..=cut.0 {
             assert!(
                 lookup(Slot(s)).is_some(),
@@ -434,6 +440,9 @@ impl Ledger {
                 if s == cut.0 {
                     named = Some(keepers.set.members().to_vec());
                 } else {
+                    let end = journal.view_after(Slot(s), lookup).next_seq.0;
+                    older.push((before, opened, Slot(s), end));
+                    opened = Slot(s + 1);
                     before = keepers.set.members().to_vec();
                 }
             }
@@ -461,6 +470,23 @@ impl Ledger {
             node.0,
             point.0
         );
+        // A machine that left a set and comes back keeps the segment of that
+        // set: a join would drop it.
+        for (set, from, to, end) in &older {
+            let holds = self
+                .votes
+                .range((*from, Ballot::zero(), 0)..)
+                .take_while(|((slot, _, _), _)| slot <= to)
+                .any(|(_, voters)| voters.contains(&node));
+            assert!(
+                !(set.contains(&node) && *end > released.0 && holds),
+                "{JOIN_HELD}: node {} joined at slot {}, and it keeps the segment of slots {} to {} that {set:?} wrote",
+                node.0,
+                point.0,
+                from.0,
+                to.0
+            );
+        }
         let answered = self
             .starts
             .get(&(node, point))
@@ -768,5 +794,79 @@ mod tests {
         assert!(message.contains(PREFIX_SHRINKS), "{message}");
         let message = panics(|| ledger.disk_chosen("node 0", None));
         assert!(message.contains(PREFIX_SHRINKS), "{message}");
+    }
+
+    /// The chosen log of a move: a claim, a write, a cut to {3, 4, 5} and
+    /// a cut to {`back`, 3, 4}. Nodes 0 and 1 vote each slot.
+    fn moved_twice(back: u64) -> Ledger {
+        use paros_consensus::journal::{Control, Keepers, Roll};
+        let cut = |next: u64, round: u64, set: [u64; 3]| {
+            Command::Roll(Roll {
+                next: SegmentId(next),
+                replicas: Some(Keepers {
+                    set: ReplicaSet::new(set.map(NodeId)),
+                    round: ballot(round, 0),
+                }),
+            })
+        };
+        let log = [
+            Command::Control(Control::SetLeader {
+                new: LeaderUuid(1),
+                old: None,
+            }),
+            write(1),
+            cut(1, 1, [3, 4, 5]),
+            cut(2, 2, [back, 3, 4]),
+        ];
+        let mut ledger = ledger();
+        for (slot, command) in log.iter().enumerate() {
+            for node in [0, 1] {
+                ledger.voted(NodeId(node), Slot(slot as u64), ballot(1, 0), command);
+            }
+        }
+        ledger
+    }
+
+    #[test]
+    fn a_join_needs_a_majority_of_the_keepers_and_a_machine_that_never_kept() {
+        let first: Vec<NodeId> = (0..3).map(NodeId).collect();
+        // Node 6 is new: one answer of {3, 4, 5} is not enough, two are.
+        let mut ledger = moved_twice(6);
+        ledger.start_sent(NodeId(3), NodeId(6), Slot(4));
+        // An answer of a machine that did not keep the segment counts for
+        // nothing.
+        ledger.start_sent(NodeId(0), NodeId(6), Slot(4));
+        let red = panics(|| {
+            let _ = ledger.floor_moved(NodeId(6), Slot(4), &first);
+        });
+        assert!(
+            red.contains(JOIN_HELD) && red.contains("1 of the keepers"),
+            "{red}"
+        );
+        ledger.start_sent(NodeId(4), NodeId(6), Slot(4));
+        assert!(ledger.floor_moved(NodeId(6), Slot(4), &first));
+        // A floor at another slot is no join.
+        let red = panics(|| {
+            let _ = ledger.floor_moved(NodeId(6), Slot(2), &first);
+        });
+        assert!(red.contains("is no Roll that names machines"), "{red}");
+        // Node 0 kept the first segment and voted in it: it comes back, and
+        // a join would drop that segment.
+        let mut ledger = moved_twice(0);
+        ledger.start_sent(NodeId(3), NodeId(0), Slot(4));
+        ledger.start_sent(NodeId(4), NodeId(0), Slot(4));
+        let red = panics(|| {
+            let _ = ledger.floor_moved(NodeId(0), Slot(4), &first);
+        });
+        assert!(
+            red.contains("it keeps the segment of slots 0 to 2"),
+            "{red}"
+        );
+        // Node 2 kept the first segment and never voted in it: it holds
+        // nothing to drop.
+        let mut ledger = moved_twice(2);
+        ledger.start_sent(NodeId(3), NodeId(2), Slot(4));
+        ledger.start_sent(NodeId(4), NodeId(2), Slot(4));
+        assert!(ledger.floor_moved(NodeId(2), Slot(4), &first));
     }
 }

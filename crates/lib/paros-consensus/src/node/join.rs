@@ -258,9 +258,11 @@ impl ColocatedNode {
             );
             self.jump_to(join.start, join.state);
             assert!(self.join.is_none(), "a jump ends the join");
+            // The walk after the jump can apply a retained `Truncate` and
+            // compact above the start.
             assert!(
-                self.acceptor.first_slot() == start,
-                "a member that joined has its floor at the start of its segment"
+                self.acceptor.first_slot() >= start,
+                "a member that joined has its floor at or above the start of its segment"
             );
             return;
         }

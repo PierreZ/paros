@@ -3107,10 +3107,10 @@ only. Each guard mutant of `SegmentMove.tla` also runs the `ci` checks of this f
 
 D15 of §4.7.2. A member that joined a new set (D14) holds no record below its floor. Before D15
 the fold answered a retry of a write from its record (`Duplicate` when the records are the same,
-`Conflict` when they differ), so a node that joined could not give the answer that a node of
+`Refused` when they differ), so a node that joined could not give the answer that a node of
 the old set gives, and one slot had two outcomes. The model `SegmentRetry.tla` is the chosen log
 alone: three nodes fold a log of five slots (writes, retries with the same or other records,
-cuts and truncations), and a node can join one slot past a cut. `RetryRule` is the answer to a
+cuts, and rolls that name no machines), and a node can join one slot past a cut. `RetryRule` is the answer to a
 retry: `"moved"` (D15: the journal state keeps the position of the last move, and each node
 answers a retry below it "moved", with no read of a record), `"record"` (the rule before) and
 `"floor"` (only the node that does not hold the record answers "moved").
@@ -3125,7 +3125,9 @@ answers a retry below it "moved", with no read of a record), `"record"` (the rul
 Results (`segment-retry/checks.txt`; TLC 2.19, 2026-12-02): `safety` 20,037 distinct states,
 under a minute for the folder. The four guards of the model are each caught by a `ci` check
 (`scripts/mutate-tla.py`). What the model does not show: the messages, the ballots and the
-choice of a slot (the log is given), and the read of a record of an older segment by its caller.
+choice of a slot (the log is given), a `Truncate` (the code answers `Truncated` below `first_seq`
+before `Moved`, and keeps for the fold the writes from `compared_from`; unit tests and the
+oracle of the journal judge both), and the read of a record of an older segment by its caller.
 The code: `JournalState::moved_at`, `Outcome::Moved`, `JournalState::compared_from`.
 
 ### `segment-order/`: the sets of machines follow the order of the rounds
