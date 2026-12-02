@@ -388,9 +388,14 @@ of the configuration in force) with the mutant `NoCut`.
 - The liveness of a move: a join waits for `F + 1` holders of the old set, and a candidate waits
   for the held prefix. No check shows that a move ends, or that the old set learns the
   slots in flight that the new round chose.
-- How a candidate and a new member learn the held prefix: the model reads the stores of the old
-  set in one step. A candidate that knows a shorter prefix proposes more slots again; no check
-  judges that case when the old segment holds a command.
+- How a candidate learns the held prefix: the model reads the stores of the old set in one
+  step. A candidate that knows a shorter prefix proposes more slots again; no check judges that
+  case when the old segment holds a command. For a new member the question is closed in the
+  model: `specs/tla/segment-join/` is `segment-move/` where the join counts the last answer of
+  each machine of a majority of one older set (the prefix that it holds, whether it has no floor
+  or joined past its own cut, and where it learned the cut). An answer can be late (the machine
+  lost its disk, joined for its own first set or retired since), and every invariant holds. The
+  messages of the code are not decided.
 - What M5 needs from the code: the answer of a peer carries the ballot of each record, and a
   member knows the first ballot of its set.
 - The `Truncate` that releases an old set, the read of an old segment from its holders, a

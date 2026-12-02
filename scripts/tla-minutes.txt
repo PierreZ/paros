@@ -40,6 +40,7 @@ reads-bypass 11
 reads-rows4 9
 retire-fence 18.5
 segment-cut 5
+segment-join 3
 segment-move 14
 segment-order 6
 segment-roll 7.5
