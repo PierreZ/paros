@@ -151,6 +151,12 @@ fn a_stale_belief_of_another_node_holds_the_removed_member() {
     assert!(!n3.retirement_unchecked(w), "the check is done");
     assert!(!n3.may_retire(w));
     assert!(!n3.may_retire_heard());
+    assert_eq!(n3.gc_floor_heard(), Some(w));
+    assert_eq!(
+        n3.feedback().retirement_unchecked,
+        None,
+        "a checked node that may not retire asks for no check"
+    );
     // A later leader (node 3 still answers, so it can win) makes its floor
     // effective above the stale belief: the matchmakers collect it.
     let later = ballot(15, 0);

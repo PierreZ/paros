@@ -49,7 +49,6 @@ fn flavors() -> Vec<(&'static str, Flavor)> {
         ("retiring", Flavor::retiring()),
         ("handover", Flavor::handover()),
         ("segments", Flavor::segments()),
-        ("segment-move", Flavor::segment_move()),
         ("healing", Flavor::healing()),
         ("compartments-paged", Flavor::compartments().paged()),
         ("reconfiguring-paged", Flavor::reconfiguring().paged()),

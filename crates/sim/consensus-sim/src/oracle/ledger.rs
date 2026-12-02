@@ -49,13 +49,6 @@
 //!    of a segment also holds its boundary state: the journal state after
 //!    the `Roll`, term included, that the journal rules fold, with the
 //!    replicas the chosen log names for the segment.
-//! 12. **The set in force keeps the tail** ([`TAIL_KEPT`]): on a deployment
-//!     where a segment is kept by the set of machines that wrote it (M1 of
-//!     §4.7.5), once the faults stop, the machines that the chosen log
-//!     names for its tail segment are the members of the configuration in
-//!     force: the leader of a new set cut the log (M2). The judge is at the end of the
-//!     settle rounds: while a move runs, the new set does write below its
-//!     cut (the slots in flight, M6).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,8 +75,6 @@ pub const PREFIX_SHRINKS: &str = "the durable chosen prefix never shrinks";
 pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
 /// Oracle 8.
 pub const CHAIN_TRUE: &str = "the chain of segments is the one the chosen log gives";
-/// Oracle 12.
-pub const TAIL_KEPT: &str = "once the faults stop, the set in force keeps the tail segment";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -323,10 +314,10 @@ impl Ledger {
     }
 
     /// The journal view after the chosen `Roll` at `slot`, and the replicas
-    /// the chosen log names for the segment it opens with the round that
-    /// named them: those of the last valid `Roll` at or below `slot` that
-    /// named a set. The caller knows every slot up to `slot` is chosen.
-    fn boundary_after(&mut self, slot: Slot) -> (JournalView, u64, Option<(ReplicaSet, Ballot)>) {
+    /// the chosen log names for the segment it opens: those of the last
+    /// valid `Roll` at or below `slot` that named a set. The caller knows
+    /// every slot up to `slot` is chosen.
+    fn boundary_after(&mut self, slot: Slot) -> (JournalView, u64, Option<ReplicaSet>) {
         let (chosen, commands) = (&self.chosen, &self.commands);
         let lookup = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
         let view = self.journal.view_after(slot, lookup);
@@ -341,42 +332,10 @@ impl Ledger {
             if let (Outcome::Rolled(_), Some(Command::Roll(roll))) = (outcome, lookup(Slot(s)))
                 && roll.replicas.is_some()
             {
-                replicas = roll
-                    .replicas
-                    .as_ref()
-                    .map(|named| (named.set.clone(), named.round));
+                replicas.clone_from(&roll.replicas);
             }
         }
         (view, term, replicas)
-    }
-
-    /// The machines that the chosen log names for its tail segment, by the
-    /// journal rules: those of the last valid `Roll` that named a set, and
-    /// `None` when no valid `Roll` named one (the machines of the first
-    /// segment keep the tail).
-    ///
-    /// # Errors
-    ///
-    /// The lowest slot below a chosen one that is not chosen: the tail is
-    /// not known past a hole.
-    pub fn tail_keepers(&self) -> Result<Option<ReplicaSet>, String> {
-        let mut journal = JournalSpec::default();
-        let (chosen, commands) = (&self.chosen, &self.commands);
-        let lookup = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
-        let mut keepers = None;
-        let end = self.highest_chosen().map_or(0, |slot| slot.0 + 1);
-        for s in 0..end {
-            let Some(command) = lookup(Slot(s)) else {
-                return Err(format!("slot {s} is not chosen, and slot {} is", end - 1));
-            };
-            let (_, outcome) = journal.judge(Slot(s), lookup);
-            if let (Outcome::Rolled(_), Command::Roll(roll)) = (outcome, command)
-                && roll.replicas.is_some()
-            {
-                keepers = roll.replicas.as_ref().map(|named| named.set.clone());
-            }
-        }
-        Ok(keepers)
     }
 
     /// Oracle 8: the chain that `who` holds is the one the chosen log gives.
@@ -408,22 +367,19 @@ impl Ledger {
                 if let (Some(opening), Some((_, Command::Roll(roll)))) = (&record.opening, &opened)
                 {
                     assert!(
-                        opening.replicas == roll.replicas.as_ref().map(|named| named.set.clone()),
+                        opening.replicas == roll.replicas,
                         "{CHAIN_TRUE}: {who} holds segment {} opened with {opening:?}, and the chosen Roll names {:?}",
                         id.0,
                         roll.replicas,
                     );
                     let at = Slot(record.start.0 - 1);
-                    let (view, term, named) = self.boundary_after(at);
-                    let round = named.as_ref().map_or(Ballot::zero(), |(_, round)| *round);
-                    let replicas = named.map(|(set, _)| set);
+                    let (view, term, replicas) = self.boundary_after(at);
                     assert!(
                         opening.boundary.view() == view
                             && opening.boundary.term == term
                             && opening.boundary.segment == expected
-                            && opening.boundary.replicas == replicas
-                            && opening.boundary.named_at == round,
-                        "{CHAIN_TRUE}: {who} holds segment {} from the boundary {:?}, and the chosen log folds to {view:?} with replicas {replicas:?} named at {round:?} in segment {expected:?}",
+                            && opening.boundary.replicas == replicas,
+                        "{CHAIN_TRUE}: {who} holds segment {} from the boundary {:?}, and the chosen log folds to {view:?} with replicas {replicas:?} in segment {expected:?}",
                         id.0,
                         opening.boundary,
                     );

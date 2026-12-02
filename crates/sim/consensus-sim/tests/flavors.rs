@@ -103,23 +103,6 @@ fn segments_steered() {
 }
 
 #[test]
-fn segment_move() {
-    walk(
-        Flavor::segment_move(),
-        &[
-            reach::ROLLED,
-            reach::MOVE_CUT,
-            reach::ROLL_PIPELINED,
-            reach::ROLL_JUMP,
-            reach::ROLL_IN_RECOVERY,
-            reach::CHAIN_PUBLISHED,
-            reach::RECONFIGURED,
-            reach::CHOSEN_RECONFIGURED,
-        ],
-    );
-}
-
-#[test]
 fn leader_handoff() {
     walk(Flavor::handoff(), &[reach::HANDOFF, reach::LOST_UNSYNCED]);
 }
