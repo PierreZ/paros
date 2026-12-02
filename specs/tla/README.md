@@ -3094,7 +3094,10 @@ The limits. With `OrderRule = "on"` the claim follows from the fold and from `Ge
 goes back: `safety` and `order_only` check the arithmetic of the fold, and the evidence about
 Paxos is in the controls (`no_rule` finds the trace with a leader that jumps). The model takes
 as given that the set of a `Roll` is the configuration of its round (`Gen[b]`); a caller's
-`Roll` that names machines of its own choice has no counterpart here. `FrontierRule = "chosen"`
+`Roll` that names machines of its own choice has no counterpart here. A set never comes back
+(`Gen` never repeats a set), and the cut is optional: a round that has the machines of the tail
+writes no round into the log, so a `Roll` of an older move that a later leader recovers can still
+open after a move back that did not see it (Open in D13 of §4.7.2). `FrontierRule = "chosen"`
 holds every ballot above every chosen slot, also a leader that a newer ballot passed, which is
 stricter than the code for that leader. Paxos is abstract (no votes, no quorums, no
 configurations; `matchmaker/` and `segment-move/` have those), the sets are numbers, and the

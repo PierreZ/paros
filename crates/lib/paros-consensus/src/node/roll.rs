@@ -125,7 +125,7 @@ impl ColocatedNode {
         // (D13): a newer leader is in force, and the fold would ignore a
         // `Roll` that names machines from this round. A jump can teach it
         // with no move of the promise, so the role alone does not say it.
-        if replicas.is_some() && named_at > self.ballot {
+        if self.role == NodeRole::Leader && replicas.is_some() && named_at > self.ballot {
             return RollResult::NotLeader(None);
         }
         let next = known.successor();
