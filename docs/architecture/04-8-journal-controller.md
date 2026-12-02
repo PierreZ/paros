@@ -7,10 +7,10 @@
 
 - **Nothing new in the protocol.** No term at the matchmakers, no fence, no new matchmaker state,
   no departure from the papers. Two controllers at the same time are safe: they only waste work.
-- **Feedback as data.** Each sans-IO deployment of `paros-consensus` (`ColocatedNode`,
-  `ProxyLeader`, `ReplicaNode`, `Matchmaker`) has `feedback(&self)`. It returns plain data:
-  metrics (numbers that the role counts) and insights (facts that the role concluded itself).
-  Each role reports only what it does itself.
+- **Feedback as data.** The sans-IO deployments of `paros-consensus` that a rule reads
+  (`ColocatedNode`, `ProxyLeader`, `Matchmaker`) have `feedback(&self)`. It returns plain data:
+  only the fields that a rule of the controller reads. Each role reports only what it does
+  itself. The controller is its own crate, `paros-controller` (2026-12-02).
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.

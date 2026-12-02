@@ -326,6 +326,10 @@ fn configurations_in_force_drop_the_prior_ones_once_the_floor_is_effective() {
         vec![cfg(&[0, 1, 2])],
         "the feedback reports it"
     );
+    // Node 2 reports a configuration that leaves it outside.
+    let outside = nodes[2].feedback();
+    assert_eq!(outside.acceptors, cfg(&[0, 1]));
+    assert!(!outside.acceptors.contains(NodeId(2)));
     // A matchmaker reports the effective configuration of the journal.
     let mm = mms[0].feedback();
     assert_eq!(mm.id, mms[0].id());

@@ -28,8 +28,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# The mutated crates: the consensus core and its journal controller, which
-# left the core on 2026-12-02 and is judged by the same tests.
+# The mutated crates: the consensus core and its journal controller, judged
+# by the same tests.
 crates=(-p paros-consensus -p paros-controller)
 first=.cargo/mutants.toml
 second=.cargo/mutants-tlc.toml

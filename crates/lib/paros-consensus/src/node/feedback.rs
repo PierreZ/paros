@@ -1,6 +1,7 @@
 //! The node's **feedback** ([`NodeFeedback`]): one snapshot of what it
-//! believes and what it concluded, for a driver or a journal controller (#1564 (journal controller, version 1)). Read-only:
-//! every field comes from an accessor of the node.
+//! believes and what it concluded, for a driver or a journal controller
+//! (#1564 (journal controller, version 1)). Read-only: every field comes
+//! from an accessor of the node.
 
 use crate::contract::feedback::{LeaderFeedback, NodeFeedback};
 

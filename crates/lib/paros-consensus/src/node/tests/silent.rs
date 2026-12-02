@@ -1,6 +1,5 @@
-//! The observe-only evidence of a silent member and of a lost window: the
-//! missed `CheckQuorum` windows of each member, the `QuorumWindowLost` flag,
-//! and the `ticks` and `is_settled` accessors that a journal controller
+//! The observe-only evidence of a silent member: the missed `CheckQuorum`
+//! windows of each member, and the `ticks` and `is_settled` accessors that a journal controller
 //! reads (#1564 (journal controller, version 1)).
 
 use super::*;
