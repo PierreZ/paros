@@ -625,6 +625,13 @@ pub enum Mutant {
     /// [`TAIL_KEPT`](crate::oracle::ledger::TAIL_KEPT) at the end of the
     /// settle rounds.
     NoCut,
+    /// The network delivers each start of a segment (`SegmentStart`) once
+    /// more for each other machine that kept the segment before, as if that
+    /// machine had sent it: a new member joins on the answer of one keeper,
+    /// which a lost disk can take away (`told_one` of
+    /// `specs/tla/segment-join/`). Caught by
+    /// [`JOIN_HELD`](crate::oracle::ledger::JOIN_HELD).
+    JoinOnOne,
     /// The driver drops the faulty records from every `Promise` it sends:
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a

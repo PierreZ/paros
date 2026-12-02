@@ -104,18 +104,22 @@ fn segments_steered() {
 
 #[test]
 fn segment_move() {
-    walk(
+    walk_seeds(
         Flavor::segment_move(),
         &[
             reach::ROLLED,
             reach::MOVE_CUT,
             reach::ROLL_PIPELINED,
             reach::ROLL_JUMP,
+            reach::JOINED,
             reach::ROLL_IN_RECOVERY,
             reach::CHAIN_PUBLISHED,
             reach::RECONFIGURED,
             reach::CHOSEN_RECONFIGURED,
         ],
+        // A join is rare: a machine of the old set serves a new member the
+        // slots below the cut until its fold applies the cut.
+        300,
     );
 }
 

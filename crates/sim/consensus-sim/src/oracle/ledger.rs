@@ -56,6 +56,13 @@
 //!     force: the leader of a new set cut the log (M2). The judge is at the end of the
 //!     settle rounds: while a move runs, the new set does write below its
 //!     cut (the slots in flight, M6).
+//! 13. **A join is held** ([`JOIN_HELD`]): a node moves its floor over
+//!     slots that the journal did not release only as a new member that
+//!     joins (M3 of §4.7.5, D14 of §4.7.2). The floor is the slot after a
+//!     chosen `Roll` that names the node for the first time, and a majority
+//!     of the machines that kept the segment before that `Roll` each sent
+//!     the node the start of the new segment. A message that no keeper
+//!     sent counts for nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,6 +91,9 @@ pub const ONE_PROPOSAL: &str = "a ballot proposes one command per slot";
 pub const CHAIN_TRUE: &str = "the chain of segments is the one the chosen log gives";
 /// Oracle 12.
 pub const TAIL_KEPT: &str = "once the faults stop, the set in force keeps the tail segment";
+/// Oracle 13.
+pub const JOIN_HELD: &str =
+    "a new member joins only on the answers of a majority of the machines that kept the segment";
 
 /// The durable facts of one run.
 #[derive(Debug)]
@@ -112,6 +122,9 @@ pub struct Ledger {
     /// Per `(slot, ballot)`, the fingerprint of the command its first
     /// `Accept` carried, and the party that sent it. Never pruned.
     proposals: BTreeMap<(Slot, Ballot), (u64, String)>,
+    /// Per `(asker, start)`, the nodes that sent the asker a `SegmentStart`
+    /// with that start. Never pruned.
+    starts: BTreeMap<(NodeId, Slot), BTreeSet<NodeId>>,
 }
 
 impl Ledger {
@@ -129,6 +142,7 @@ impl Ledger {
             durable: BTreeMap::new(),
             journal: JournalSpec::default(),
             proposals: BTreeMap::new(),
+            starts: BTreeMap::new(),
         }
     }
 
@@ -377,6 +391,83 @@ impl Ledger {
             }
         }
         Ok(keepers)
+    }
+
+    /// Record that node `from` sent node `to` the start `start` of a
+    /// segment (a `SegmentStart`).
+    pub fn start_sent(&mut self, from: NodeId, to: NodeId, start: Slot) {
+        self.starts.entry((to, start)).or_default().insert(from);
+    }
+
+    /// Oracle 13: node `node` moved its floor to `point`. `first` is the
+    /// set of machines that keeps the first segment. Returns whether the
+    /// move is a join (the journal did not release the slots below
+    /// `point`).
+    ///
+    /// # Panics
+    ///
+    /// If a slot below `point` is not chosen, or the journal did not
+    /// release the slots below `point` and the move is not a join that a
+    /// majority of the keepers before the cut answered.
+    pub fn floor_moved(&self, node: NodeId, point: Slot, first: &[NodeId]) -> bool {
+        let Some(cut) = point.0.checked_sub(1).map(Slot) else {
+            return false;
+        };
+        let (chosen, commands) = (&self.chosen, &self.commands);
+        let lookup = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
+        let mut journal = JournalSpec::default();
+        // The positions below the floor, and the machines that kept the
+        // segment before the slot `cut`.
+        let mut before: Vec<NodeId> = first.to_vec();
+        let mut named = None;
+        for s in 0..=cut.0 {
+            assert!(
+                lookup(Slot(s)).is_some(),
+                "{JOIN_HELD}: node {} moved its floor to slot {}, and slot {s} below it is not chosen",
+                node.0,
+                point.0
+            );
+            let (_, outcome) = journal.judge(Slot(s), lookup);
+            if let (Outcome::Rolled(_), Some(Command::Roll(roll))) = (outcome, lookup(Slot(s)))
+                && let Some(keepers) = roll.replicas.as_ref()
+            {
+                if s == cut.0 {
+                    named = Some(keepers.set.members().to_vec());
+                } else {
+                    before = keepers.set.members().to_vec();
+                }
+            }
+        }
+        let below = journal.view_after(cut, lookup).next_seq;
+        // The first position that the whole chosen prefix keeps.
+        let end = (0..).find(|s| lookup(Slot(*s)).is_none()).expect("a hole");
+        let released = journal.view_after(Slot(end - 1), lookup).first_seq;
+        if released >= below {
+            return false;
+        }
+        let named = named.unwrap_or_else(|| {
+            panic!(
+                "{JOIN_HELD}: node {} moved its floor to slot {} over positions below {} that the journal keeps from {}, and slot {} is no Roll that names machines",
+                node.0, point.0, below.0, released.0, cut.0
+            )
+        });
+        assert!(
+            named.contains(&node) && !before.contains(&node),
+            "{JOIN_HELD}: node {} joined at slot {}: the cut names {named:?} after {before:?}",
+            node.0,
+            point.0
+        );
+        let answered = self
+            .starts
+            .get(&(node, point))
+            .map_or(0, |from| before.iter().filter(|k| from.contains(k)).count());
+        assert!(
+            2 * answered > before.len(),
+            "{JOIN_HELD}: node {} joined at slot {} on the answers of {answered} of the keepers {before:?}",
+            node.0,
+            point.0
+        );
+        true
     }
 
     /// Oracle 8: the chain that `who` holds is the one the chosen log gives.

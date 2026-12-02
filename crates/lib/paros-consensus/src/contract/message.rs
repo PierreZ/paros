@@ -433,6 +433,21 @@ pub enum Message {
         /// requester counts their answers.
         keepers: ReplicaSet,
     },
+    /// A machine that keeps an older segment → a machine that answered
+    /// it [`SegmentStart`](Message::SegmentStart): "send me the slots from
+    /// `from_slot`". A machine that left a set and comes back holds a
+    /// segment that a join would drop, so it refuses the join and takes
+    /// the slots between its prefix and the cut, as a
+    /// [`CatchUpRequest`](Message::CatchUpRequest) gets them on a
+    /// deployment with no move. The answer is a
+    /// [`CatchUpResponse`](Message::CatchUpResponse) or a
+    /// [`TrimmedTo`](Message::TrimmedTo), never a `SegmentStart`.
+    CatchUpKept {
+        /// Sender: the machine that refused the join.
+        from: NodeId,
+        /// The lowest slot the sender misses.
+        from_slot: Slot,
+    },
 
     // ---- Cooperative leader handoff (DPaxos "Leader Handoff") ----
     /// Outgoing leader → **one** successor: "I permanently give up the
@@ -656,6 +671,7 @@ impl Message {
             | Message::CatchUpResponse { from, .. }
             | Message::TrimmedTo { from, .. }
             | Message::SegmentStart { from, .. }
+            | Message::CatchUpKept { from, .. }
             | Message::Relinquish { from, .. }
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
@@ -686,6 +702,7 @@ impl Message {
             Message::CatchUpResponse { .. } => "CatchUpResponse",
             Message::TrimmedTo { .. } => "TrimmedTo",
             Message::SegmentStart { .. } => "SegmentStart",
+            Message::CatchUpKept { .. } => "CatchUpKept",
             Message::Relinquish { .. } => "Relinquish",
             Message::Heartbeat { .. } => "Heartbeat",
             Message::PreRead { .. } => "PreRead",

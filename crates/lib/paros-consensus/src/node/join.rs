@@ -38,7 +38,7 @@
 
 use std::collections::BTreeSet;
 
-use super::ColocatedNode;
+use super::{ColocatedNode, Message};
 use crate::journal::ReplicaSet;
 use crate::journal::state::JournalState;
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -180,6 +180,16 @@ impl ColocatedNode {
             probe!(
                 reachable,
                 "join: a machine that keeps an older segment refuses the join"
+            );
+            // It takes the slots below the cut from the machine that
+            // answered: no machine else is sure to hold them.
+            let from_slot = self.catch_up_need();
+            self.send(
+                from,
+                Message::CatchUpKept {
+                    from: me,
+                    from_slot,
+                },
             );
             return;
         }

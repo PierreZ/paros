@@ -323,6 +323,30 @@ fn a_machine_that_keeps_an_older_segment_refuses_the_join() {
     assert_eq!(n.acceptor.first_slot(), Slot(0));
     assert!(n.join.is_none());
     assert!(n.chosen_at(Slot(0)).is_some(), "it keeps its segment");
+    // It asks each machine that answered for the slots, and a machine
+    // that would answer a new member with the start of its segment sends
+    // it slots.
+    let need = n.catch_up_need();
+    let asks = drain(n);
+    for to in [0, 1, 3] {
+        assert!(asks.iter().any(|(at, m)| *at == NodeId(to)
+            && matches!(m, Message::CatchUpKept { from: NodeId(2), from_slot } if *from_slot == need)));
+    }
+    let server = &mut nodes[0];
+    assert!(server.segment_start_for(NodeId(3), Slot(0)).is_some());
+    let _ = drain(server);
+    server.step(Message::CatchUpKept {
+        from: NodeId(3),
+        from_slot: Slot(0),
+    });
+    let answers = drain(server);
+    assert!(
+        matches!(
+            answers.as_slice(),
+            [(NodeId(3), Message::CatchUpResponse { .. })]
+        ),
+        "{answers:?}"
+    );
 }
 
 /// A deployment that names no machines for its first segment sends no

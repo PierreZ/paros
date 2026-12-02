@@ -601,7 +601,12 @@ impl ColocatedNode {
                 slot,
                 command,
             } => self.on_commit(from, ballot, slot, &command),
-            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
+            Message::CatchUpRequest { from, from_slot } => {
+                self.on_catchup_request(from, from_slot);
+            }
+            Message::CatchUpKept { from, from_slot } => {
+                self.on_catchup_kept(from, from_slot);
+            }
             Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
             Message::SegmentStart {
@@ -1342,6 +1347,7 @@ impl ColocatedNode {
                 | Message::CatchUpResponse { from, .. }
                 | Message::TrimmedTo { from, .. }
                 | Message::SegmentStart { from, .. }
+                | Message::CatchUpKept { from, .. }
                 | Message::Relinquish { from, .. }
                 | Message::Heartbeat { from, .. }
                 | Message::HeartbeatAck { from, .. }

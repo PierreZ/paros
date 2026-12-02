@@ -4,6 +4,23 @@ use crate::journal::state::JournalState;
 use crate::contract::limits::CATCHUP_BATCH;
 
 impl ColocatedNode {
+    /// Serve the request of a machine that refused a join and keeps an
+    /// older segment: the decided slots, never the start of a segment.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, from_slot = from_slot.0)))]
+    pub(super) fn on_catchup_kept(&mut self, from: NodeId, from_slot: Slot) {
+        // Wire hygiene: as a catch-up request, and only a node of the pool
+        // on a deployment with the move keeps a segment.
+        if self.config.segment_replicas.is_none() || !self.in_pool(from) {
+            return;
+        }
+        let writes = self.pending_writes.len();
+        self.serve_slots(from, from_slot);
+        assert!(
+            self.pending_writes.len() == writes,
+            "serving catch-up writes nothing"
+        );
+    }
+
     /// Serve a lagging peer's catch-up request by replaying the decided range.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, from_slot = from_slot.0)))]
     pub(super) fn on_catchup_request(&mut self, from: NodeId, from_slot: Slot) {
@@ -37,15 +54,9 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, to = to.0, from_slot = from_slot.0)))]
     pub(super) fn serve_catchup(&mut self, to: NodeId, from_slot: Slot) {
         let me = self.config.id;
-        let Some(ci) = self.replica.chosen_index() else {
+        if self.replica.chosen_index().is_none() {
             return;
-        };
-        // Below our floor the decided entries have been trimmed away, so no
-        // contiguous `CatchUpResponse` can replay them. Tell the peer where
-        // the retained log starts (#186): it jumps to our trim point, takes
-        // the journal state our log folded to below it (#204), and asks again
-        // from there. No bytes (paros runs no application) and no ballot (the
-        // peer's promise does not move, #180).
+        }
         // A new member of a new set gets the first slot of its segment in
         // place of the slots of the segment before (M3 of §4.7.5).
         if let Some((start, state, keepers)) = self.segment_start_for(to, from_slot) {
@@ -64,6 +75,22 @@ impl ColocatedNode {
             );
             return;
         }
+        self.serve_slots(to, from_slot);
+    }
+
+    /// Answer `to` with the decided slots from `from_slot`, or with the
+    /// trim point when `from_slot` lies below the floor.
+    pub(super) fn serve_slots(&mut self, to: NodeId, from_slot: Slot) {
+        let me = self.config.id;
+        let Some(ci) = self.replica.chosen_index() else {
+            return;
+        };
+        // Below our floor the decided entries have been trimmed away, so no
+        // contiguous `CatchUpResponse` can replay them. Tell the peer where
+        // the retained log starts (#186): it jumps to our trim point, takes
+        // the journal state our log folded to below it (#204), and asks again
+        // from there. No bytes (paros runs no application) and no ballot (the
+        // peer's promise does not move, #180).
         let point = self.acceptor.first_slot();
         if from_slot < point {
             // The floor of a join is not a trim point: the machines of an

@@ -87,6 +87,7 @@ pub mod reach {
     /// A node jumped to a trim point past a `Roll`: the jump carried the
     /// tail segment.
     pub const ROLL_JUMP: &str = "cluster: a node jumped to a trim point past a Roll";
+    pub const JOINED: &str = "cluster: a new member joined past the cut of its set";
     /// A leader admitted a `Roll` while its bounded recovery still held
     /// values to propose again (`Recovery::pending`), which its tail reads
     /// (R4c).
@@ -472,7 +473,11 @@ impl Model for Cluster {
                 match wire {
                     Wire::Paxos(mut msg) => {
                         tamper(mutant, &mut msg, false);
+                        let echoes = echoes(mutant, &msg);
                         node.step(msg);
+                        for echo in echoes {
+                            node.step(echo);
+                        }
                     }
                     Wire::MatchReply(reply) => {
                         let _ = node.on_match_reply(reply);
@@ -1494,7 +1499,13 @@ impl Cluster {
                     }
                 }
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
-                WriteOp::TrimmedTo { state, .. } => {
+                WriteOp::TrimmedTo { point, state } => {
+                    let joined = self.ledger.floor_moved(id, *point, self.config.members());
+                    eprintln!(
+                        "DBG joined={joined} node={} point={} state={state:?}",
+                        id.0, point.0
+                    );
+                    sometimes!(joined, reach::JOINED);
                     sometimes!(true, reach::TRIM_JUMP);
                     sometimes!(state.segment.id.0 > 0, reach::ROLL_JUMP);
                 }
@@ -1543,6 +1554,11 @@ impl Cluster {
                 command,
                 ..
             } => self.ledger.proposed(who, *slot, *ballot, command),
+            Message::SegmentStart { from, start, .. } => {
+                if let Party::Node(to) = envelope.to {
+                    self.ledger.start_sent(*from, to, *start);
+                }
+            }
             _ => {}
         }
     }
@@ -2516,6 +2532,28 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
         }
         _ => {}
     }
+}
+
+/// The bug of [`Mutant::JoinOnOne`]: the network delivers the start of a
+/// segment once more for each other keeper it names, as if that keeper had
+/// sent it.
+fn echoes(mutant: Option<Mutant>, msg: &Message) -> Vec<Message> {
+    let (Some(Mutant::JoinOnOne), Message::SegmentStart { from, keepers, .. }) = (mutant, msg)
+    else {
+        return Vec::new();
+    };
+    keepers
+        .members()
+        .iter()
+        .filter(|keeper| *keeper != from)
+        .map(|keeper| {
+            let mut echo = msg.clone();
+            if let Message::SegmentStart { from, .. } = &mut echo {
+                *from = *keeper;
+            }
+            echo
+        })
+        .collect()
 }
 
 /// What the driver reads of a node before its batch: the tracer's view of
