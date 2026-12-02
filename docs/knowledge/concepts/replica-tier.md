@@ -112,7 +112,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 **Judges today:**
 
 - The model `specs/tla/compartments/` and the trace spec `specs/tla/node/CompartmentsTrace.tla`.
-- `consensus-sim`'s flavors `Flavor::replicas`, `Flavor::compartments` and
+- `consensus-sim`'s flavors `Flavor::compartments`, `Flavor::reconfigured_compartments` and
   `Flavor::compartments_compacting`, with the walk sites "cluster: a replica applied a slot" and
   "cluster: a replica answered a leaderless read"; `LEARNED_CHOSEN` judges what a replica learns
   (control: `Mutant::CorruptCommit`).

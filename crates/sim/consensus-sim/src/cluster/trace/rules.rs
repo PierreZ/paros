@@ -30,26 +30,26 @@ impl Rule {
     }
 }
 
+/// A rule that one kept event meets: an event that matches the pattern
+/// (and its guard).
+macro_rules! exists {
+    ($name:literal, $pattern:pat $(if $guard:expr)?) => {
+        Rule {
+            name: $name,
+            met: |events| events.iter().any(|e| matches!(e, $pattern $(if $guard)?)),
+        }
+    };
+}
+
 /// Every log spec: Phase 1 with a vote to recover, Phase 2, the learn, the
 /// frontier above slot 0, the `Noop` gap fill and the record of a learn.
 const LOG: &[Rule] = &[
-    Rule {
-        name: "a promise reports a vote",
-        met: |events| {
-            events.iter().any(|e| {
-                matches!(e, ClusterEvent::Promise { votes, .. } | ClusterEvent::Page { votes, .. }
-                    if !votes.is_empty())
-            })
-        },
-    },
-    Rule {
-        name: "a leader wins with a frontier above slot 0",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Win { frontier, .. } if frontier.0 > 0))
-        },
-    },
+    exists!(
+        "a promise reports a vote",
+        ClusterEvent::Promise { votes, .. } | ClusterEvent::Page { votes, .. }
+            if !votes.is_empty()
+    ),
+    exists!("a leader wins with a frontier above slot 0", ClusterEvent::Win { frontier, .. } if frontier.0 > 0),
     Rule {
         name: "three ballots win in one walk",
         met: |events| {
@@ -60,82 +60,38 @@ const LOG: &[Rule] = &[
                 >= 3
         },
     },
-    Rule {
-        name: "a leader fills a gap with a Noop",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Propose { cmd: Cmd::Noop, .. }))
-        },
-    },
-    Rule {
-        name: "an acceptor votes",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Accept { .. }))
-        },
-    },
-    Rule {
-        name: "a node learns a slot chosen",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Learn { .. }))
-        },
-    },
-    Rule {
-        name: "a learn records the chosen vote below the promise",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Record { .. }))
-        },
-    },
+    exists!(
+        "a leader fills a gap with a Noop",
+        ClusterEvent::Propose { cmd: Cmd::Noop, .. }
+    ),
+    exists!("an acceptor votes", ClusterEvent::Accept { .. }),
+    exists!("a node learns a slot chosen", ClusterEvent::Learn { .. }),
+    exists!(
+        "a learn records the chosen vote below the promise",
+        ClusterEvent::Record { .. }
+    ),
 ];
 
 /// The log specs that keep the restarts.
-const RESTART: Rule = Rule {
-    name: "a node boots again from its disk",
-    met: |events| {
-        events
-            .iter()
-            .any(|e| matches!(e, ClusterEvent::Restart { .. }))
-    },
-};
+const RESTART: Rule = exists!(
+    "a node boots again from its disk",
+    ClusterEvent::Restart { .. }
+);
 
 /// `LeaderHandoffTrace`: a handoff with a pending slot, and its install.
 const HANDOFF: &[Rule] = &[
-    Rule {
-        name: "a leader hands on a tail with a pending slot",
-        met: |events| {
-            events.iter().any(
-                |e| matches!(e, ClusterEvent::Relinquish { pending, .. } if !pending.is_empty()),
-            )
-        },
-    },
-    Rule {
-        name: "a successor installs the ballot it was handed",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Install { .. }))
-        },
-    },
+    exists!("a leader hands on a tail with a pending slot", ClusterEvent::Relinquish { pending, .. } if !pending.is_empty()),
+    exists!(
+        "a successor installs the ballot it was handed",
+        ClusterEvent::Install { .. }
+    ),
 ];
 
 /// `ProxyLeaderTrace`: a proxy's commit, a commit of a proxy that crashed
 /// before and lost its rounds, and a round a proxy closes on a `Nack` or an
 /// eviction.
 const PROXY: &[Rule] = &[
-    Rule {
-        name: "a proxy commits a round",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Commit { .. }))
-        },
-    },
+    exists!("a proxy commits a round", ClusterEvent::Commit { .. }),
     Rule {
         name: "a proxy commits a round after a crash",
         met: |events| {
@@ -150,14 +106,10 @@ const PROXY: &[Rule] = &[
             })
         },
     },
-    Rule {
-        name: "a proxy closes a round with no decision",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Close { .. }))
-        },
-    },
+    exists!(
+        "a proxy closes a round with no decision",
+        ClusterEvent::Close { .. }
+    ),
 ];
 
 /// `MatchmakerTrace`: a reconfiguration, Phase 1 over two configurations
@@ -177,14 +129,7 @@ const MATCHMAKER: &[Rule] = &[
                 >= 2
         },
     },
-    Rule {
-        name: "a candidate prepares over two configurations",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Prepare { prior, .. } if prior.len() >= 2))
-        },
-    },
+    exists!("a candidate prepares over two configurations", ClusterEvent::Prepare { prior, .. } if prior.len() >= 2),
     Rule {
         name: "a leader asks for GC above frontier 0",
         met: |events| {
@@ -203,14 +148,7 @@ const MATCHMAKER: &[Rule] = &[
             })
         },
     },
-    Rule {
-        name: "a matchmaker acks a GC request",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::GcAck { .. }))
-        },
-    },
+    exists!("a matchmaker acks a GC request", ClusterEvent::GcAck { .. }),
 ];
 
 /// `MatchmakerGridTrace`: a win on a Phase-1 quorum of a grid that is no
@@ -268,30 +206,15 @@ const GRID: &[Rule] = &[
 /// answer, a read that must see a completed write, and an answer whose
 /// read fence ends the read.
 const READS: &[Rule] = &[
-    Rule {
-        name: "a node learns its read basis from a beat",
-        met: |events| {
-            events.iter().any(
-                |e| matches!(e, ClusterEvent::Basis { node, ballot, .. } if *node != ballot.node),
-            )
-        },
-    },
-    Rule {
-        name: "a read basis carries a fence",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Basis { fence: Some(_), .. }))
-        },
-    },
-    Rule {
-        name: "a reader answers its own read",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::ReadStart { own: Some(_), .. }))
-        },
-    },
+    exists!("a node learns its read basis from a beat", ClusterEvent::Basis { node, ballot, .. } if *node != ballot.node),
+    exists!(
+        "a read basis carries a fence",
+        ClusterEvent::Basis { fence: Some(_), .. }
+    ),
+    exists!(
+        "a reader answers its own read",
+        ClusterEvent::ReadStart { own: Some(_), .. }
+    ),
     Rule {
         name: "a read after a completed write is served",
         met: |events| {
@@ -342,14 +265,7 @@ const READS: &[Rule] = &[
 
 /// The rules of the compaction floor of `truncation/`.
 const TRUNCATION: &[Rule] = &[
-    Rule {
-        name: "a node compacts its log",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Compact { .. }))
-        },
-    },
+    exists!("a node compacts its log", ClusterEvent::Compact { .. }),
     Rule {
         name: "a compaction keeps a record at or above first_seq",
         met: |events| {
@@ -368,14 +284,10 @@ const TRUNCATION: &[Rule] = &[
             })
         },
     },
-    Rule {
-        name: "a node jumps to the trim point of a peer",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Trim { .. }))
-        },
-    },
+    exists!(
+        "a node jumps to the trim point of a peer",
+        ClusterEvent::Trim { .. }
+    ),
     Rule {
         name: "an acceptor promises after it compacted",
         met: |events| {
@@ -394,38 +306,13 @@ const TRUNCATION: &[Rule] = &[
 
 /// The rules of the read replica of `compartments/`.
 const COMPARTMENTS: &[Rule] = &[
-    Rule {
-        name: "a replica learns a slot",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::ReplicaLearn { .. }))
-        },
-    },
-    Rule {
-        name: "a replica folds a slot",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::ReplicaApply { .. }))
-        },
-    },
-    Rule {
-        name: "a replica boots again and folds its prefix again",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::ReplicaBoot { from, .. } if from.0 > 0))
-        },
-    },
-    Rule {
-        name: "a replica moves its floor",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::ReplicaFloor { .. }))
-        },
-    },
+    exists!("a replica learns a slot", ClusterEvent::ReplicaLearn { .. }),
+    exists!("a replica folds a slot", ClusterEvent::ReplicaApply { .. }),
+    exists!("a replica boots again and folds its prefix again", ClusterEvent::ReplicaBoot { from, .. } if from.0 > 0),
+    exists!(
+        "a replica moves its floor",
+        ClusterEvent::ReplicaFloor { .. }
+    ),
     Rule {
         name: "a replica serves a read opened after a completed write",
         met: |events| {
@@ -446,26 +333,12 @@ const COMPARTMENTS: &[Rule] = &[
 
 /// The rules of the faulty entries of CTRL of `truncation/`.
 const FAULTS: &[Rule] = &[
-    Rule {
-        name: "a boot reads a faulty record",
-        met: |events| events.iter().any(|e| matches!(e, ClusterEvent::Rot { .. })),
-    },
-    Rule {
-        name: "a promise reports a faulty record",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Page { faulty, .. } if !faulty.is_empty()))
-        },
-    },
-    Rule {
-        name: "a promise comes in pages",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Page { next: Some(_), .. }))
-        },
-    },
+    exists!("a boot reads a faulty record", ClusterEvent::Rot { .. }),
+    exists!("a promise reports a faulty record", ClusterEvent::Page { faulty, .. } if !faulty.is_empty()),
+    exists!(
+        "a promise comes in pages",
+        ClusterEvent::Page { next: Some(_), .. }
+    ),
     Rule {
         name: "a leader wins over a faulty report",
         met: |events| {
@@ -486,22 +359,8 @@ const FAULTS: &[Rule] = &[
 
 /// The rules of `RetireTrace`.
 const RETIRE: &[Rule] = &[
-    Rule {
-        name: "a node retires",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Retire { .. }))
-        },
-    },
-    Rule {
-        name: "a retired node rejoins",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::Rejoin { .. }))
-        },
-    },
+    exists!("a node retires", ClusterEvent::Retire { .. }),
+    exists!("a retired node rejoins", ClusterEvent::Rejoin { .. }),
     Rule {
         name: "a node that rejoined promises",
         met: |events| {
@@ -520,38 +379,16 @@ const RETIRE: &[Rule] = &[
 
 /// The rules of `HandoverTrace`.
 const HANDOVER: &[Rule] = &[
-    Rule {
-        name: "a matchmaker freezes",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::MmStop { .. }))
-        },
-    },
-    Rule {
-        name: "a bootstrap carries a registration",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::MmBoot { registry, .. } if !registry.is_empty()))
-        },
-    },
-    Rule {
-        name: "a matchmaker votes in the successor decree",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::MmVote { .. }))
-        },
-    },
-    Rule {
-        name: "a matchmaker activates a later generation",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::MmActivate { .. }))
-        },
-    },
+    exists!("a matchmaker freezes", ClusterEvent::MmStop { .. }),
+    exists!("a bootstrap carries a registration", ClusterEvent::MmBoot { registry, .. } if !registry.is_empty()),
+    exists!(
+        "a matchmaker votes in the successor decree",
+        ClusterEvent::MmVote { .. }
+    ),
+    exists!(
+        "a matchmaker activates a later generation",
+        ClusterEvent::MmActivate { .. }
+    ),
     Rule {
         name: "a matchmaker registers after a handover",
         met: |events| {
@@ -566,14 +403,7 @@ const HANDOVER: &[Rule] = &[
             })
         },
     },
-    Rule {
-        name: "two handovers in one walk",
-        met: |events| {
-            events
-                .iter()
-                .any(|e| matches!(e, ClusterEvent::MmActivate { set, .. } if set.generation.0 >= 2))
-        },
-    },
+    exists!("two handovers in one walk", ClusterEvent::MmActivate { set, .. } if set.generation.0 >= 2),
 ];
 
 impl Spec {

@@ -23,8 +23,12 @@ Test only: `publish = false`, never a dependency of another crate.
   a test that agrees with `AcceptorConfig::has_phase2_quorum` on every subset of small systems.
 - **Every oracle has a control**: a `Mutant` planted in the driver or the disk, and a test in
   `tests/mutants.rs` that the oracle catches it. A new oracle gets its mutant in the same PR.
-- **Every flavor names the sites it must reach** (`reach::*`), and `campaign` fails when no seed
-  reaches one. A site name is at most 63 bytes: the assertion table keeps no more, and a cut
+- **One list of flavors.** `for_each_flavor!` (`cluster/flavor.rs`) names the constructor of
+  every flavor, once. `Flavor::all`, the walks of `tests/flavors.rs`, the coverage gate and the
+  differential check all read it, so a new flavor is one line there. A flavor that a second one
+  covers (the same parties, a subset of its moves) goes: merge its sites into the larger one.
+- **Every flavor names the sites it must reach** (`Flavor::reach`, from `reach::*`), and
+  `campaign` fails when no seed reaches one. A site name is at most 63 bytes: the assertion table keeps no more, and a cut
   name never matches (`campaign::try_campaign` refuses a longer one).
 - **The campaign owns the assertion table** (`src/campaign.rs`). moonpool-walk judges every
   sometimes site it sees, the core's `probe!`s too. The campaign installs the table itself, so
@@ -182,7 +186,8 @@ Test only: `publish = false`, never a dependency of another crate.
   reports) and each record a boot reads faulty (`Rot`); `handover.rs` the handover steps of a
   matchmaker (`MmStop`, `MmBoot`, `MmVote`, `MmActivate`), read from its durable state before
   and after it steps a request. `rules.rs` → `Rule`,
-  `Spec::rules`: the steps each spec's checked walks must take.
+  `Spec::rules`: the steps each spec's checked walks must take; `exists!` writes a rule that one
+  event meets. `tests/traces.rs` picks the walks that TLC checks with one search (`search`).
 - `decree.rs` → `DecreeModel`: single-decree Paxos (`paros_consensus::decree`), three acceptors
   and two proposers, for each `Phase1Rule`. `DecreeEvent` and `trace` are its steps for
   `specs/tla/decree/DecreeTrace.tla`.
@@ -196,35 +201,38 @@ Test only: `publish = false`, never a dependency of another crate.
 
 ## Tests and seeds
 
-- `tests/flavors.rs` → one walk for each flavor: single decree, Multi-Paxos on three and on five
-  (with truncation), the handoff, grid quorums, acceptor partitions, proxy leaders (on a majority
-  and on a grid), replicas, leaderless reads, every compartment, the batcher, matchmakers with
-  reconfiguration, matchmakers with every compartment, disk faults (on five and on three), retirement
-  and rejoin, the matchmaker set handover, and leaderless reads on matchmakers whose pools lag
-  (`lagging-reads`, #1228 (stale read by a lagging reader)), and Multi-Paxos on five steered
-  toward compactions (`compaction`, `Steer::Compacting`: a client claims an unclaimed journal
-  and often truncates, and the first leader that compacts steps down once), every compartment
-  steered the same way (`compartments-compaction`), and retirement steered toward retirements
-  (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the operator
-  retries the node it asked the matchmakers to check), and every compartment with matchmakers
-  steered toward reconfigurations (`reconfiguring`, `Steer::Reconfiguring`: a quarter of the
-  client moves are reconfigurations), and the journal controller (`healing`: matchmakers,
+- `tests/flavors.rs` → one walk for each flavor of `for_each_flavor!` (a test named as its
+  constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120), plus the single decree
+  and the batcher. The flavors: plain Multi-Paxos (`multi_paxos`), the handoff, acceptor
+  partitions (`partitions`), proxy leaders on a majority
+  (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
+  handoff, truncation), Multi-Paxos on five steered toward compactions (`compaction`,
+  `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first
+  leader that compacts steps down once), every compartment steered the same way
+  (`compartments_compacting`), disk faults (on five and on three), matchmakers with
+  reconfiguration, matchmakers with every compartment (`reconfigured_compartments`), and the
+  same steered toward reconfigurations (`reconfiguring`, `Steer::Reconfiguring`: a quarter of
+  the client moves are reconfigurations), retirement and rejoin, and the same steered toward
+  retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
+  operator retries the node it asked the matchmakers to check), leaderless reads on matchmakers
+  whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
+  handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
-  replace it and retire the spare that leaves; the operator makes no move). 60 seeds each in CI; `lagging-reads`
-  takes 120. The `lagging-reads` walk is steered (`Steer::LaggingReader`) and is the control of
-  #1228: with the reader gated on its belief ballot, seeds 67, 71 and 99 serve a stale read that
-  `READ_SEES_WRITES` catches.
+  replace it and retire the spare that leaves; the operator makes no move). The `lagging_reads`
+  walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
+  its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
   node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`.)
 - `tests/differential.rs` → the differential check of the core (#1101 (one Belief role, one
   copy of the retained log)): every flavor walks 12 fixed seeds, and the cluster folds every
   batch that a node, a proxy leader or a replica hands its driver into one FNV-1a digest
-  (`Cluster::ready_digest`). `tests/differential.txt` holds the digests. A change that says it
+  (`Cluster::ready_digest`), every flavor of `Flavor::all` and two with small pages.
+  `tests/differential.txt` holds the digests. A change that says it
   changes no behaviour of the core leaves the file as it is; a pull request that changes the
   core's behaviour or a walk on purpose writes it again (`DIFFERENTIAL_WRITE=1`) and names the
   change.
-- `tests/coverage.rs` → coverage-driven simulation (#1199): every flavor, and nine of them with
-  small pages, walk with exploration on (moonpool-walk's `Walk::explore`): a run that passes a
+- `tests/coverage.rs` → coverage-driven simulation (#1199): every flavor of `Flavor::all`, and
+  the nine of `PAGED` with small pages, walk with exploration on (moonpool-walk's `Walk::explore`): a run that passes a
   site for the first time, or covers a new edge of the core, is branched, and its children
   replay it up to that step and then draw a new schedule. The gate is the union over all walks:
   every core probe reached, every allowed move made. Its budget is its own (`SEEDS` = 300 root
@@ -247,7 +255,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
   `Mutant::KeepProxyRounds`); the handoff against `node/LeaderHandoffTrace` (control: a handoff
-  that rewinds the frontier, `Mutant::RewindHandoff`); every flavor without matchmakers against
+  that rewinds the frontier, `Mutant::RewindHandoff`); the flavors `multi_paxos`, `handoff`, `partitions`, `proxies`, `compartments` and `compaction` against
   `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);

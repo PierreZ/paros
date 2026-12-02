@@ -14,7 +14,7 @@
 //! checked cluster walk).
 
 use consensus_sim::batcher::{self, BatchEvent, BatchModel, BatchMutant};
-use consensus_sim::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Spec, Steer};
+use consensus_sim::cluster::{Cluster, ClusterEvent, Flavor, Mutant, Rule, Spec, Steer};
 use consensus_sim::decree::{self, DecreeEvent, DecreeModel, DecreeMutant};
 use consensus_sim::trace::{Trace, TraceCheck, Verdict, mutate, require_tlc, spec};
 use moonpool_walk::Walk;
@@ -31,6 +31,69 @@ fn knob(name: &str, default: u64) -> u64 {
 /// The first seeds of a cluster flavor that TLC always checks.
 fn seeds() -> u64 {
     knob("TRACE_SEEDS", 1)
+}
+
+/// The walks of a trace check: the seeds of `seeds` in order, each walked
+/// with `walk` into its kept events.
+///
+/// A walk of more than `max_events` events is skipped. The search picks
+/// each of the first `min` walks and each walk that meets a rule that no
+/// picked walk met before, hands it to `picked` with the number of rules
+/// met so far, and stops once every rule is met and `min` walks are picked.
+/// It returns the names of the rules that no picked walk met.
+fn search<E, R: Met<E>>(
+    rules: &[R],
+    seeds: std::ops::Range<u64>,
+    min: u64,
+    max_events: usize,
+    walk: impl Fn(u64) -> Vec<E>,
+    mut picked: impl FnMut(u64, Vec<E>, usize),
+) -> Vec<&'static str> {
+    let mut unmet: Vec<&R> = rules.iter().collect();
+    let mut checked = 0;
+    for seed in seeds {
+        if unmet.is_empty() && checked >= min {
+            break;
+        }
+        let events = walk(seed);
+        if events.len() > max_events {
+            continue;
+        }
+        let before = unmet.len();
+        unmet.retain(|rule| !rule.met(&events));
+        if unmet.len() == before && checked >= min {
+            continue;
+        }
+        checked += 1;
+        picked(seed, events, rules.len() - unmet.len());
+    }
+    unmet.iter().map(|rule| rule.name()).collect()
+}
+
+/// A rule of a trace spec that some checked walk must meet.
+trait Met<E> {
+    fn name(&self) -> &'static str;
+    fn met(&self, events: &[E]) -> bool;
+}
+
+impl Met<ClusterEvent> for Rule {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn met(&self, events: &[ClusterEvent]) -> bool {
+        Rule::met(self, events)
+    }
+}
+
+impl Met<BatchEvent> for BatchRule {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn met(&self, events: &[BatchEvent]) -> bool {
+        (self.1)(events)
+    }
 }
 
 /// The decree walks TLC checks for each Phase-1 rule.
@@ -160,55 +223,47 @@ fn accepts(spec: Spec, flavor: &Flavor) {
     let check = spec.check();
     require_tlc(&check);
     let rules = spec.rules();
-    let mut unmet: Vec<_> = rules.iter().collect();
     let first = knob("TRACE_FROM", 1);
     let chaos = knob("TRACE_CHAOS", 150);
-    let max_events = usize::try_from(knob("TRACE_MAX_EVENTS", 200)).expect("a size");
-    let mut checked = 0;
-    for seed in first..first + knob("TRACE_SEARCH", 300) {
-        if unmet.is_empty() && checked >= seeds() {
-            break;
-        }
+    let walk = |seed| {
         let run = cluster_walk_of(flavor.clone(), chaos)
             .replay(seed)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        let events = kept(spec, &run);
-        if events.len() > max_events {
-            continue;
-        }
-        let before = unmet.len();
-        unmet.retain(|rule| !rule.met(&events));
-        if unmet.len() == before && checked >= seeds() {
-            continue;
-        }
-        checked += 1;
-        let trace = spec.trace(flavor, &events);
-        eprintln!(
-            "{spec:?} {} seed {seed}: {} events, {} rules met",
-            flavor.name,
-            trace.len(),
-            rules.len() - unmet.len()
-        );
-        if std::env::var_os("TRACE_DUMP").is_some() {
-            for (i, event) in events.iter().enumerate() {
-                eprintln!("  {i}: {event:?}");
+        kept(spec, &run)
+    };
+    let unmet = search(
+        &rules,
+        first..first + knob("TRACE_SEARCH", 300),
+        seeds(),
+        usize::try_from(knob("TRACE_MAX_EVENTS", 200)).expect("a size"),
+        walk,
+        |seed, events, met| {
+            let trace = spec.trace(flavor, &events);
+            eprintln!(
+                "{spec:?} {} seed {seed}: {} events, {met} rules met",
+                flavor.name,
+                trace.len(),
+            );
+            if std::env::var_os("TRACE_DUMP").is_some() {
+                for (i, event) in events.iter().enumerate() {
+                    eprintln!("  {i}: {event:?}");
+                }
             }
-        }
-        match check.check(&trace).expect("TLC gives a verdict") {
-            Verdict::Accepted => {}
-            Verdict::Rejected(rejection) => panic!(
-                "{spec:?} {} seed {seed}: TLC refused event {} {:?}\n{}",
-                flavor.name, rejection.index, events[rejection.index], rejection.state
-            ),
-            other @ Verdict::InvariantViolated { .. } => {
-                panic!("{spec:?} {} seed {seed}: {other:?}", flavor.name)
+            match check.check(&trace).expect("TLC gives a verdict") {
+                Verdict::Accepted => {}
+                Verdict::Rejected(rejection) => panic!(
+                    "{spec:?} {} seed {seed}: TLC refused event {} {:?}\n{}",
+                    flavor.name, rejection.index, events[rejection.index], rejection.state
+                ),
+                other @ Verdict::InvariantViolated { .. } => {
+                    panic!("{spec:?} {} seed {seed}: {other:?}", flavor.name)
+                }
             }
-        }
-    }
-    let names: Vec<&str> = unmet.iter().map(|rule| rule.name).collect();
+        },
+    );
     assert!(
-        names.is_empty(),
-        "{spec:?} {}: no walk meets {names:?}",
+        unmet.is_empty(),
+        "{spec:?} {}: no walk meets {unmet:?}",
         flavor.name
     );
 }
@@ -216,16 +271,6 @@ fn accepts(spec: Spec, flavor: &Flavor) {
 #[test]
 fn tlc_accepts_the_multi_paxos_walks() {
     accepts(Spec::MultiPaxos, &Flavor::multi_paxos());
-}
-
-#[test]
-fn tlc_accepts_the_multi_paxos_walks_on_five_with_truncation() {
-    accepts(Spec::MultiPaxos, &Flavor::multi_paxos_five());
-}
-
-#[test]
-fn tlc_accepts_the_grid_walks() {
-    accepts(Spec::MultiPaxos, &Flavor::grid(2, 2));
 }
 
 #[test]
@@ -246,22 +291,6 @@ fn tlc_accepts_the_handoff_walks() {
 fn tlc_accepts_the_proxy_leader_walks() {
     accepts(Spec::MultiPaxos, &Flavor::proxies());
     accepts(Spec::ProxyLeader, &Flavor::proxies());
-}
-
-#[test]
-fn tlc_accepts_the_proxy_leader_walks_on_a_grid() {
-    accepts(Spec::MultiPaxos, &Flavor::proxies_on_grid());
-    accepts(Spec::ProxyLeader, &Flavor::proxies_on_grid());
-}
-
-#[test]
-fn tlc_accepts_the_replica_walks() {
-    accepts(Spec::MultiPaxos, &Flavor::replicas());
-}
-
-#[test]
-fn tlc_accepts_the_leaderless_read_walks() {
-    accepts(Spec::MultiPaxos, &Flavor::reads());
 }
 
 #[test]
@@ -295,6 +324,7 @@ fn tlc_accepts_the_lagging_read_walks() {
 
 #[test]
 fn tlc_accepts_the_truncation_walks() {
+    accepts(Spec::MultiPaxos, &Flavor::compaction());
     accepts(Spec::Truncation, &Flavor::compaction());
 }
 
@@ -804,46 +834,40 @@ const BATCHER_RULES: &[BatchRule] = &[
 fn tlc_accepts_the_batcher_walks() {
     let check = spec("batcher", "BatcherTrace");
     require_tlc(&check);
-    let max_events = usize::try_from(knob("TRACE_MAX_EVENTS", 200)).expect("a size");
-    let mut unmet: Vec<_> = BATCHER_RULES.iter().collect();
-    let mut checked = 0;
     let first = knob("TRACE_FROM", 1);
-    for seed in first..first + knob("TRACE_SEARCH", 300) {
-        if unmet.is_empty() && checked >= BATCHER_SEEDS {
-            break;
-        }
+    let walk = |seed| {
         let run = batcher_walk(BatchMutant::None)
             .replay(seed)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        let events: Vec<BatchEvent> = run.events().cloned().collect();
-        if events.len() > max_events {
-            continue;
-        }
-        let before = unmet.len();
-        unmet.retain(|(_, met)| !met(&events));
-        if unmet.len() == before && checked >= BATCHER_SEEDS {
-            continue;
-        }
-        checked += 1;
-        eprintln!(
-            "batcher seed {seed}: {} events, {} rules met",
-            events.len(),
-            BATCHER_RULES.len() - unmet.len()
-        );
-        match check
-            .check(&batcher::trace(&events))
-            .expect("TLC gives a verdict")
-        {
-            Verdict::Accepted => {}
-            Verdict::Rejected(rejection) => panic!(
-                "batcher seed {seed}: TLC refused event {} {:?}\n{}",
-                rejection.index, events[rejection.index], rejection.state
-            ),
-            other @ Verdict::InvariantViolated { .. } => panic!("batcher seed {seed}: {other:?}"),
-        }
-    }
-    let names: Vec<&str> = unmet.iter().map(|(name, _)| *name).collect();
-    assert!(names.is_empty(), "batcher: no walk meets {names:?}");
+        run.events().cloned().collect()
+    };
+    let unmet = search(
+        BATCHER_RULES,
+        first..first + knob("TRACE_SEARCH", 300),
+        BATCHER_SEEDS,
+        usize::try_from(knob("TRACE_MAX_EVENTS", 200)).expect("a size"),
+        walk,
+        |seed, events: Vec<BatchEvent>, met| {
+            eprintln!(
+                "batcher seed {seed}: {} events, {met} rules met",
+                events.len()
+            );
+            match check
+                .check(&batcher::trace(&events))
+                .expect("TLC gives a verdict")
+            {
+                Verdict::Accepted => {}
+                Verdict::Rejected(rejection) => panic!(
+                    "batcher seed {seed}: TLC refused event {} {:?}\n{}",
+                    rejection.index, events[rejection.index], rejection.state
+                ),
+                other @ Verdict::InvariantViolated { .. } => {
+                    panic!("batcher seed {seed}: {other:?}")
+                }
+            }
+        },
+    );
+    assert!(unmet.is_empty(), "batcher: no walk meets {unmet:?}");
 }
 
 /// The batcher sends a merged lane in the reverse of push order, each
@@ -877,26 +901,16 @@ fn tlc_refuses_a_lane_sent_out_of_push_order() {
 /// that meets a rule of the spec no trace before met.
 fn recorded(spec: Spec, flavor: &Flavor) -> Vec<Trace> {
     let rules = spec.rules();
-    let mut unmet: Vec<_> = rules.iter().collect();
-    let mut traces = Vec::new();
-    for seed in 1..=300 {
-        if unmet.is_empty() {
-            break;
-        }
+    let walk = |seed| {
         let run = cluster_walk_of(flavor.clone(), 150)
             .replay(seed)
             .unwrap_or_else(|failure| panic!("{failure}"));
-        let events = kept(spec, &run);
-        if events.len() > 200 {
-            continue;
-        }
-        let before = unmet.len();
-        unmet.retain(|rule| !rule.met(&events));
-        if unmet.len() == before && !traces.is_empty() {
-            continue;
-        }
+        kept(spec, &run)
+    };
+    let mut traces = Vec::new();
+    search(&rules, 1..301, 1, 200, walk, |_, events, _| {
         traces.push(spec.trace(flavor, &events));
-    }
+    });
     traces
 }
 
@@ -1005,7 +1019,7 @@ fn tlc_refuses_the_edited_batcher_traces() {
 
 #[test]
 fn tlc_refuses_the_edited_multi_paxos_traces() {
-    refuses_the_cluster_edits(Spec::MultiPaxos, &Flavor::multi_paxos_five());
+    refuses_the_cluster_edits(Spec::MultiPaxos, &Flavor::compaction());
 }
 
 #[test]
@@ -1123,7 +1137,7 @@ fn learn_needs_its_record(spec: Spec, flavor: &Flavor) {
 
 #[test]
 fn tlc_refuses_a_learn_with_no_record_on_multi_paxos() {
-    learn_needs_its_record(Spec::MultiPaxos, &Flavor::multi_paxos_five());
+    learn_needs_its_record(Spec::MultiPaxos, &Flavor::compaction());
 }
 
 #[test]

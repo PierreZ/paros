@@ -65,7 +65,7 @@ fn an_early_commit_is_caught_by_the_commit_oracle() {
 #[test]
 fn a_corrupt_commit_is_caught_by_the_learned_oracle() {
     caught(
-        Flavor::replicas(),
+        Flavor::compartments(),
         Mutant::CorruptCommit,
         20,
         LEARNED_CHOSEN,
@@ -75,7 +75,7 @@ fn a_corrupt_commit_is_caught_by_the_learned_oracle() {
 #[test]
 fn a_corrupt_trim_jump_is_caught_by_the_journal_rules() {
     caught(
-        Flavor::multi_paxos_five(),
+        Flavor::compaction(),
         Mutant::CorruptTrimJump,
         400,
         JOURNAL_FOLD,
@@ -84,7 +84,12 @@ fn a_corrupt_trim_jump_is_caught_by_the_journal_rules() {
 
 #[test]
 fn a_local_read_is_caught_by_the_read_oracle() {
-    caught(Flavor::replicas(), Mutant::LocalRead, 100, READ_SEES_WRITES);
+    caught(
+        Flavor::compartments(),
+        Mutant::LocalRead,
+        100,
+        READ_SEES_WRITES,
+    );
 }
 
 #[test]

@@ -172,7 +172,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   (`consensus-sim/src/oracle/reads.rs`); its control is `Mutant::LocalRead`.
   `Mutant::BeliefFence` and `Mutant::HideWatermark` pass the oracle on most seeds and are refused
   by the trace check (`specs/tla/node/ReadsTrace.tla`).
-- The model `specs/tla/reads/` and the flavors `Flavor::reads` and `Flavor::lagging_reads`, with
+- The model `specs/tla/reads/` and the flavors `Flavor::compartments` and `Flavor::lagging_reads`, with
   the walk sites "cluster: a node answered a leaderless read", "cluster: a replica answered a
   leaderless read" and "quorum read: a promise above the basis opens no read".
 - Core probes of `quorum_read.rs` and `node/quorum_reads.rs`.
