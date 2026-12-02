@@ -430,11 +430,6 @@ impl ReplicaNode {
                 }
             }
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
-            // A replica joins from the boundary state that its driver gives
-            // it (`join_segment`), never from the answer to a new member.
-            Message::SegmentStart { .. } | Message::CatchUpKept { .. } => {
-                self.counters.ignored += 1;
-            }
             // A replica is no acceptor: the floor a beat carries is for the
             // acceptors it retires, not for it.
             Message::Heartbeat {

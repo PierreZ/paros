@@ -396,7 +396,7 @@ fn a_deployment_with_no_move_never_joins() {
         from: NodeId(1),
         from_slot: Slot(0),
     });
-    assert!(drain(server).is_empty());
+    assert_eq!(drain(server).len(), 0);
 }
 
 /// Node 3 takes the slots from `from_slot` from node 0 as a machine that
@@ -424,7 +424,7 @@ fn a_request_for_the_slots_from_outside_the_pool_is_ignored() {
         from: NodeId(99),
         from_slot: Slot(0),
     });
-    assert!(drain(&mut nodes[0]).is_empty());
+    assert_eq!(drain(&mut nodes[0]).len(), 0);
 }
 
 /// A member that got the slots while its join was open drops the join: an

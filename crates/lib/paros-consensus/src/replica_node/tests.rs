@@ -1412,5 +1412,5 @@ fn a_replica_ignores_the_messages_of_a_join() {
         from_slot: Slot(0),
     });
     assert_eq!(replica.counters().ignored, 2);
-    assert!(sent(&mut replica).is_empty());
+    assert_eq!(sent(&mut replica).len(), 0);
 }
