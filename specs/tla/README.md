@@ -3069,9 +3069,12 @@ two machines of a set of three answered, one of them lost its disk, and the new 
 the two answers. `reach_late_join` finds a join with no majority of answers from machines that
 still have no floor (`JoinClean`): a machine answered and then joined for its own first set.
 `reach_late_retire` finds a join with no majority of answers from machines that still run
-(`JoinUp`): the join counts the answer of a machine that retired, before or after the answer. The
+(`JoinUp`): the join counts the answer of a machine that retired, before or after the answer.
+Such an answer covers only slots below the release, since a machine retires only once each slot
+that it holds is released; so this check shows that the case is reached, and no more. The
 control `told_one` counts the answer of one machine of the old set (`JoinRule = "told_one"`):
-that machine loses its disk, and a chosen value is lost (`Kept`). So the majority is needed.
+that machine answers and then loses its disk, the new member joins, and a chosen value is lost
+(`Durable`). So the majority is needed.
 Every invariant of `segment-move/` holds on the six shapes below.
 
 Results (`segment-join/checks.txt`; TLC 2.19, 2026-12-02, distinct states): `safety` 23,765;
@@ -3093,8 +3096,9 @@ What the checks do not show. The question of how a new member learns the held pr
   guard mutants do not run a `long` check.
 - The messages of the code are not decided, and the liveness of a join is not checked.
 
-`Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. Each guard
-mutant of `SegmentMove.tla` now also runs the `ci` checks of this folder.
+`Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. A machine that
+lost its disk or retired answers too, with the answer of an empty store; that adds behaviours
+only. Each guard mutant of `SegmentMove.tla` also runs the `ci` checks of this folder.
 
 ### `segment-order/`: the sets of machines follow the order of the rounds
 

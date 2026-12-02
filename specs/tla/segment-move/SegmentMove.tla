@@ -417,17 +417,19 @@ AnswerOf(a, g) ==
 \* answer of each machine. The answer can be late when j joins: a can lose
 \* its disk, join for its own first set or retire after it answered. A
 \* machine with no store answers that it holds each slot below the release
-\* and no other slot: those slots need no holder.
+\* and no other slot: those slots need no holder. A machine that lost its
+\* disk or retired answers too, with that same answer of an empty store:
+\* it adds behaviours only.
 Tell(a, j) ==
   /\ told' = [told EXCEPT ![j][a] = AnswerOf(a, FirstSet(j))]
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, fence, hist, wm, msgs, wiped,
                  base, sealed, trunc, heard, retired, gone, sunk>>
 
-\* What the join reads from the machine a of H for set g and floor t: the
-\* store of a in this step, or with `JoinRule = "told"` the last answer of
+\* What the join reads from the machine a of H for set g: the
+\* store of a in this step, or with a told rule (`TellRule`) the last answer of
 \* a that j keeps.
-Told == JoinRule \in {"told", "told_one"}
-Seen(j, a, g) == IF Told THEN told[j][a] ELSE AnswerOf(a, g)
+TellRule == JoinRule \in {"told", "told_one"}
+Seen(j, a, g) == IF TellRule THEN told[j][a] ELSE AnswerOf(a, g)
 
 \* A member j of set g joins at slot t (the first set has no older set, so
 \* its members never join): its floor goes to t, and it drops
@@ -520,7 +522,8 @@ Retire(a) ==
      /\ sealed' = sealed \ {a}
      /\ UNCHANGED <<wiped, base, phase, from, next, fence, hist, wm, msgs, trunc, heard, told>>
 
-\* Machine a loses its disk. It never takes a step again.
+\* Machine a loses its disk. It never takes a step again, but `Tell` can
+\* still read its empty store.
 Wipe(a) ==
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
@@ -534,9 +537,9 @@ Wipe(a) ==
 \* With `RetireRule = "off"`, nothing is released and no machine retires.
 Releases == IF RetireRule = "off" THEN {} ELSE 1..NS
 Retirers == IF RetireRule = "off" THEN {} ELSE Acceptors
-\* With `JoinRule = "told"`, each machine asks the machines of the sets
-\* before its first set.
-Askers == IF JoinRule \in {"told", "told_one"} THEN Acceptors ELSE {}
+\* With a told rule, each machine asks the machines of the sets before its
+\* first set.
+Askers == IF TellRule THEN Acceptors ELSE {}
 Older(j) == UNION {Sets[k] : k \in 1..(FirstSet(j) - 1)}
 
 Next ==
@@ -683,14 +686,16 @@ WipedStill ==
        <<vote'[a], learned'[a], prom'[a], floor'[a]>> = <<vote[a], learned[a], prom[a], floor[a]>>]_vars
 
 \* JoinLive: each join is one that the stores allow in the step of the
-\* join. A majority of one older set holds each slot below the new floor.
+\* join. A majority of one set older than the first set of j holds each
+\* slot below the new floor.
 \* With `JoinRule = "told"` it is not a claim: a join can count an answer
 \* of a machine that lost its disk since (the reach check `reach_late`).
 JoinLive ==
   [][\A j \in Acceptors :
-       floor'[j] > floor[j] => \E k \in Gens : Held(k, floor'[j])]_vars
+       floor'[j] > floor[j] => \E k \in 1..(FirstSet(j) - 1) : Held(k, floor'[j])]_vars
 
-\* The majorities of an older set whose answers let j join at t.
+\* The majorities of an older set whose answers let j join at t. For
+\* `JoinRule = "told"` only: `"told_one"` counts one machine.
 Counted(j, t) ==
   {H \in UNION {Maj(Sets[k]) : k \in 1..(FirstSet(j) - 1)} :
      \A a \in H : /\ told[j][a].pre >= t
@@ -707,8 +712,9 @@ JoinClean ==
          \E H \in Counted(j, floor'[j]) : \A a \in H : floor[a] = 0 \/ a \in sealed]_vars
 
 \* JoinUp: each join can count a majority of machines that did not retire.
-\* Not a claim with `JoinRule = "told"`: a machine can answer and then
-\* retire (the reach check `reach_late_retire`).
+\* Not a claim with `JoinRule = "told"`: a join can count the answer of a
+\* machine that retired (the reach check `reach_late_retire`). Such an
+\* answer covers only slots below the release.
 JoinUp ==
   [][\A j \in Acceptors :
        floor'[j] > floor[j] => \E H \in Counted(j, floor'[j]) : H \cap retired = {}]_vars

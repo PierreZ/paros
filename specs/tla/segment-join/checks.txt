@@ -23,10 +23,12 @@ reach_late            violation  ci
 # step of the join.
 reach_late_join       violation  ci
 # A join counts an answer of a machine that retired, before or after it
-# answered: no majority of machines that still run gave the answers.
+# answered: no majority of machines that still run gave the answers. Such
+# an answer covers only slots below the release, which need no holder.
 reach_late_retire     violation  ci
 # The control: with `JoinRule = "told_one"` a join counts the answer of one
-# machine of the old set, and a lost disk loses a chosen value (`Kept`).
+# machine of the old set. That machine then loses its disk, and a chosen
+# value is lost (`Durable`).
 told_one              violation  ci
 # The shapes of `segment-move/` with the same names. The pass checks of a
 # machine that joins or retires after its answer are `long` only.
