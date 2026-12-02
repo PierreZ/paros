@@ -535,7 +535,8 @@ impl ColocatedNode {
             self.probe_elapsed = 0;
             return;
         }
-        // A rejoin whose probe closed is asked again on its own clock,
+        // A staged rejoin with no open probe (its probe closed, or this
+        // clock or the driver staged it) is asked again on its own clock,
         // leader or not: a campaign naming this node is refused until every
         // matchmaker took it.
         let rejoin_alone = self.probe.is_none()
@@ -691,10 +692,11 @@ impl ColocatedNode {
     /// record, on a fresh tag; the tick asks again whoever did not take it.
     /// A rejoin open already stays as it is, unless a boot opened it and
     /// no probe staged it yet: it is staged here, at the incarnation the
-    /// boot chose. The node's own clock calls this for such a rejoin
-    /// while a leader's beats hold the election clock (`tick_probe`). A node that heard its belief on the wire campaigns with
-    /// no probe, and every matchmaker that holds it retired refuses that
-    /// campaign until the rejoin leaves. Returns whether a rejoin is open;
+    /// boot chose. The node's own clock calls this for such a rejoin while
+    /// a leader's beats hold the election clock (`tick_probe`). A node that
+    /// heard its belief on the wire campaigns with no probe, and every
+    /// matchmaker that holds it retired refuses that campaign until the
+    /// rejoin leaves. Returns whether a rejoin is open;
     /// plain Multi-Paxos never rejoins.
     ///
     /// # Panics
