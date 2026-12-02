@@ -17,7 +17,7 @@ cas-register 19
 cell-control 5
 compartments 8.5
 config-register 18
-ctrl-grid 12
+ctrl-grid 11.5
 decree 2
 experiments/stale-stopped/restart 13.5
 generations 18

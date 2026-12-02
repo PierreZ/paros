@@ -81,6 +81,8 @@ restart          pass       long
 # One command too, and every node catches up (about 32 minutes).
 full             pass       long
 # Three slots. A bounded run: it stops after 60 minutes with no violation, not a proof.
+# `three_slots`: bounded run: no violation in 31.8 million distinct states (60 minutes, 12.3 million
+#  states left on the queue).
 three_slots      pass       long  60
 # One fault on `a3`.
 ctrl             pass       long

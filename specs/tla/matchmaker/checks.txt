@@ -45,4 +45,6 @@ matchmaker       pass       ci
 # The rules, one matchmaker, three ballots (about 6.5 minutes).
 matchmaker_one   pass       long
 # The rules, three matchmakers, three ballots: a bounded run of 2 hours.
+# `matchmaker_long`: bounded run: no violation in 65.1 million distinct states, to depth 26 (2
+#  hours, 4 workers).
 matchmaker_long  pass       long  120

@@ -66,6 +66,8 @@ repair_none     pass       long
 live            pass       long
 # A grid of two columns of three, acks 2. A bounded run: no violation in 60 minutes, not a
 # proof.
+# `grid`: bounded run: no violation in 10.9 million distinct states, to depth 19 (60 minutes); not a
+#  proof.
 grid            pass       long   60
 # The majority control on the default grid. Breaks `NoFillChosen`.
 grid_majority   violation  long

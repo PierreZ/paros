@@ -26,5 +26,8 @@ chain              pass       ci
 two_writes         pass       ci
 # `chain` with the floor, and `chain` with two writes: bounded runs of
 # 30 minutes, with no violation.
+# `chain_floor`: bounded run: no violation in 14.2 million distinct states (30 minutes, 2 workers).
 chain_floor        pass       long  30
+# `chain_two_writes`: bounded run: no violation in 12.7 million distinct states (30 minutes, 2
+#  workers).
 chain_two_writes   pass       long  30

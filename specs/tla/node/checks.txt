@@ -6,8 +6,8 @@
 # A pass checks every invariant of the model; a control or a reach checks one.
 #
 # The log of plain Multi-Paxos: two ballots and two slots, a restart, a
-# 2 x 2 grid. Three ballots: `faults_three` below (with `Faults = 0` the
-# same run, so it needs no check of its own).
+# 2 x 2 grid. Three ballots: `faults_three` below (its runs include every
+# run with no fault, so that case needs no check of its own).
 log              pass       ci
 restart          pass       ci
 grid             pass       ci
@@ -44,8 +44,8 @@ reach_blocked    violation  ci
 replica_nb1      pass       ci
 replica_one      violation  ci
 reach_serve      violation  ci
-# The leaderless reads of a node: `replica_nb1` above runs them (with no
-# replica it would be the same run). The read fence is checked by reads/
+# The leaderless reads of a node: `replica_nb1` above runs them (its runs
+# include every run with no replica). The read fence is checked by reads/
 # (see `Fence` in Node.tla).
 reads_watermark  violation  ci
 # The rounds of a proxy leader: a delegation, the fan-out, the `Commit`, a

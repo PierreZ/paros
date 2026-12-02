@@ -32,12 +32,15 @@ cover_joined_fill  violation  long
 # The rules of the code; one slot (about 54 minutes).
 three_ballots      pass       long
 # The rules of the code; two ballots. A bounded run: no violation in 60 minutes, not a proof.
+# `two_slots`: bounded run: no violation in 43.8 million distinct states (63 minutes, 21.2 million
+#  states left on the queue).
 two_slots          pass       long  60
 # Three ballots and two slots under the code's rule, where a Noop can land on a
 # chosen slot: Learners = {a2}. reach_fill_gc shows that the GC fires there (`NoGc`).
 # `fill_code` is the smallest shape where the two `*_fill` controls find a `Noop` over a
 # chosen slot; a bounded run (50 minutes, 1 worker).
 reach_fill_gc      violation  ci
+# `fill_code`: bounded run: no violation in 8.2 million distinct states (50 minutes, 1 worker).
 fill_code          pass       long  50
 # A second reconfiguration (C1 to C2 to C3), each with new members:
 # `C1 = {a1, a2, a3}`, `C2 = {a2, a3, a4}`, `C3 = {a3, a4, a5}`; one slot.
@@ -46,6 +49,8 @@ reach_chain        violation  ci
 # Control: the same, a new member counts with no record. Breaks `Recoverable`.
 chain_joined       violation  ci
 # The rules of the code over the two reconfigurations; a bounded run (50 minutes, 1 worker).
+# `chain`: bounded run: no violation in 10.7 million distinct states, to depth 19 (50 minutes, 1
+#  worker).
 chain              pass       long  50
 # A wipe of a member that the GC counted. The rule: a wiped acceptor never
 # takes a step again. The control: it comes back empty as the same acceptor.

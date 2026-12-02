@@ -265,7 +265,7 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `zero-stall/gc_p212_paper` | pass | 2.7 million | 3 min |
 | `zero-stall/gc_carry_paper` | pass | 2.8 million | 3 min |
 | `config-register/*` | see the table of the model | | |
-| `config-register/grid_long`, `reads/grid_partitions` | no violation in two bounded runs of 2 hours (2026-11-19, #1102 (rework 1.13)); see the tables of the models | | |
+| `config-register/grid_long`, `reads/grid_partitions` | no violation in two bounded runs of 2 hours (2026-11-19, #1102 (rework 1.13)); the sizes are in the comments of their `checks.txt` | | |
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
@@ -347,8 +347,8 @@ Findings of #1018 (2026-11-19). No design decision is refuted.
   while a slot that it carried is still open; a rival at `b3` then runs Phase 1 only on the new
   configuration and chooses a second value.
 
-The rules together and the larger shapes (#1230 (rules no check tests)), all `pass` and complete,
-are in `zero-stall/checks.txt`; a comment above each line says what it shows.
+The rules together and the larger shapes (#1230 (rules no check tests)) are all `pass` and
+complete.
 
 Liveness (#1230 (rules no check tests)), with `LiveSpec`: every step of a campaign, a leadership
 and an ack is fair; a handoff, a GC request and a restart are not. `AckEnds`: each slot that a
@@ -356,8 +356,7 @@ leader proposed is acked to its client in the end. The shape is a journal move b
 one proposer, ballot 1 on `{a1, a2}`, ballot 2 on `{a3, a4}`, two slots, `p212`, the decision
 hold.
 
-`live` (every acceptor stays) and its control `live_old_gone` are in `zero-stall/checks.txt`; a
-comment above each line says what it shows.
+The check is `live` (every acceptor stays), and its control is `live_old_gone`.
 
 The trace of `live_old_gone`: ballot 1 proposes slot 1, and only `a1` votes. Ballot 2 bypasses:
 slot 1 waits for the fence Phase 1, and slot 2 is free. `{a3, a4}` choose slot 2 at ballot 2.

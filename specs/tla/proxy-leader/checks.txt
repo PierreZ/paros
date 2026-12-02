@@ -34,6 +34,9 @@ grid              pass       ci
 belief_any        violation  ci
 belief_any_agree  violation  ci
 # `Count = "short"`: a `Commit` one vote short of a quorum breaks `CommitAgree`.
+# (A run that breaks `CommitAgree` also shows the `Commit` that no quorum
+# backs, so one control is enough; `node/proxy_short` is the same control
+# on the model of the code.)
 short_agree       violation  ci
 # `LiveSpec`, `p1` down: the slot only goes to `p1` and the leader takes it
 # back (the code, `live`); no take-back, the slot reaches `p2` (`live_move`).
