@@ -433,7 +433,7 @@ pub enum Message {
         /// requester counts their answers.
         keepers: ReplicaSet,
     },
-    /// A machine that keeps an older segment → a machine that answered
+    /// A machine that keeps an older record → a machine that answered
     /// it [`SegmentStart`](Message::SegmentStart): "send me the slots from
     /// `from_slot`". A machine that left a set and comes back holds a
     /// segment that a join would drop, so it refuses the join and takes

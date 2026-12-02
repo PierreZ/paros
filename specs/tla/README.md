@@ -3096,7 +3096,8 @@ What the checks do not show. The question of how a new member learns the held pr
   guard mutants do not run a `long` check.
 - The messages of the code are decided (D14 of §4.7.2: `Message::SegmentStart`, a join one slot
   past the cut). The code does not send `pre` or `clean`: one slot past the cut, a machine whose
-  fold applied the cut holds each slot below it or joined past its own cut. The liveness of a
+  fold applied the cut holds each slot below it from its floor, and its floor is one of a join
+  past its own cut or of a `Truncate`. The liveness of a
   join is not checked.
 
 `Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. A machine that

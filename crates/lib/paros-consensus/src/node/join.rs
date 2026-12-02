@@ -25,8 +25,11 @@
 //! A machine that has not applied the cut answers with the slots, as
 //! before, so a move whose leader stops before the cut still ends. A
 //! machine that stays in the next set is not named anew, so it gets no such
-//! answer and joins nothing. A machine that left a set and comes back in a
-//! later one holds a part of a segment that it keeps: it refuses the join.
+//! answer and joins nothing. A machine that must keep a record below the
+//! start refuses the join (`ColocatedNode::keeps_below`): it left a set
+//! and comes back, or it holds a record of an older round at a slot that
+//! its fold has not reached, such as a vote for a slot that it never
+//! learned chosen. It asks for the slots ([`Message::CatchUpKept`]).
 //!
 //! The floor of a join is not a release: the machines of an older set keep
 //! the records below it. So a node does not answer [`Message::TrimmedTo`]
@@ -42,7 +45,7 @@ use super::{ColocatedNode, Message};
 use crate::journal::ReplicaSet;
 use crate::journal::state::JournalState;
 use crate::membership::{AcceptorConfig, QuorumSystem};
-use crate::types::{NodeId, Slot};
+use crate::types::{Ballot, NodeId, Slot};
 
 /// The answers that a new member counts toward its join: the answer that
 /// they agree on, and the machines that gave it.
@@ -122,15 +125,47 @@ impl ColocatedNode {
         self.replica.journal_base().next_seq <= self.replica.journal().first_seq
     }
 
-    /// Whether this node keeps a segment that starts below `start` and holds
-    /// a chosen slot below `start`: a floor at `start` would drop a part of
-    /// a segment that it keeps. The machines of the first set, the machines
-    /// that the base of this fold names, and the machines that a folded cut
-    /// below `start` named keep such a segment.
-    pub(super) fn keeps_below(&self, start: Slot) -> bool {
+    /// Whether a floor at `start` would drop a record that this node must
+    /// keep. `named_at` is the round that named the machines of the segment
+    /// that starts at `start`.
+    ///
+    /// The records that count are those below `start` from a round before
+    /// `named_at`. A record of `named_at` or of a later round is a slot in
+    /// flight of the move, and each machine that answered holds it: its
+    /// fold applied the cut above it. The node must keep such an older
+    /// record in two cases:
+    ///
+    /// - Its fold has not reached the slot of the record. The node does
+    ///   not know which set kept that slot, and the record can be a vote
+    ///   that a choice rests on (a vote for a slot that it never learned
+    ///   chosen is such a record).
+    /// - A set that names the node keeps a segment that starts below
+    ///   `start`: the first set, the set of the base of its fold, or the
+    ///   set of a cut that its fold applied.
+    ///
+    /// Any other older record is a copy of a slot that another set keeps.
+    pub(super) fn keeps_below(&self, start: Slot, named_at: Ballot) -> bool {
         let me = self.config.id;
-        if self.replica.chosen().range(..start).next().is_none() {
+        let folded = self.replica.folded();
+        let older: Vec<Slot> = self
+            .acceptor
+            .records()
+            .range(..start)
+            .map(|(slot, (ballot, _))| (*slot, *ballot))
+            .chain(
+                self.acceptor
+                    .faulty()
+                    .range(..start)
+                    .map(|(slot, ballot)| (*slot, *ballot)),
+            )
+            .filter(|(_, ballot)| *ballot < named_at)
+            .map(|(slot, _)| slot)
+            .collect();
+        if older.is_empty() {
             return false;
+        }
+        if older.iter().any(|slot| *slot >= folded) {
+            return true;
         }
         let names = |state: &JournalState| {
             state
@@ -149,6 +184,7 @@ impl ColocatedNode {
                     tail.start < start && names(&self.replica.journal_at(tail.start))
                 })
     }
+
     /// Step a message of the join: the start of a segment, or the request
     /// of a machine that refused a join.
     ///
@@ -198,10 +234,10 @@ impl ColocatedNode {
             }
             return;
         }
-        if self.keeps_below(start) {
+        if self.keeps_below(start, state.named_at) {
             probe!(
                 reachable,
-                "join: a machine that keeps an older segment refuses the join"
+                "join: a machine that keeps an older record refuses the join"
             );
             // It takes the slots below the cut from the machine that
             // answered: no machine else is sure to hold them.

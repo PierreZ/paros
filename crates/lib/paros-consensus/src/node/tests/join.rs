@@ -12,7 +12,7 @@ use crate::journal::{Control, LeaderUuid, Outcome, ReplicaSet, Segment, SegmentI
 /// node 0: a `SetLeader` at slot 0, a write at slot 1, the cut at slot 2
 /// and a write at slot 3.
 /// `reach` says which nodes the messages of the move reach.
-fn moved(new: &[u64], reach: impl Fn(NodeId) -> bool) -> Vec<ColocatedNode> {
+fn moved(new: &[u64], reach: impl Fn(NodeId, &Message) -> bool) -> Vec<ColocatedNode> {
     let mut nodes: Vec<ColocatedNode> = (0..5)
         .map(|id| ColocatedNode::new(&moving_storage(id), Limits::DEFAULT))
         .collect();
@@ -24,7 +24,7 @@ fn moved(new: &[u64], reach: impl Fn(NodeId) -> bool) -> Vec<ColocatedNode> {
     });
     let _ = nodes[0].propose(entry(1, 0, 1));
     let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, _| reach(to));
+    deliver_filtered(&mut nodes, q, &reach);
     assert!(matches!(
         nodes[0].reconfigure(&cfg(new)),
         ReconfigureResult::Started(_)
@@ -34,11 +34,11 @@ fn moved(new: &[u64], reach: impl Fn(NodeId) -> bool) -> Vec<ColocatedNode> {
         nodes[0].on_match_reply(reply);
     }
     let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, _| reach(to));
+    deliver_filtered(&mut nodes, q, &reach);
     assert!(nodes[0].is_leader(), "the round of the new set is won");
     let _ = nodes[0].propose(entry(1, 1, 2));
     let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |to, _| reach(to));
+    deliver_filtered(&mut nodes, q, &reach);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(3)));
     assert_eq!(
         nodes[0].replica().journal().segment,
@@ -91,7 +91,7 @@ fn first_set() -> ReplicaSet {
 /// It never holds a slot of the old segment.
 #[test]
 fn a_new_member_joins_one_slot_past_the_cut_on_a_majority_of_the_old_set() {
-    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
     let answers = ask(&mut nodes, 3, 0, 0);
     let (start, state, keepers) = start_of(&answers);
     assert_eq!(start, Slot(3), "one past the cut");
@@ -182,7 +182,7 @@ fn a_new_member_joins_one_slot_past_the_cut_on_a_majority_of_the_old_set() {
 /// alone, are not named anew: they get the slots, as before.
 #[test]
 fn a_machine_that_the_cut_did_not_name_anew_gets_the_slots() {
-    let mut nodes = moved(&[0, 1, 3], |_| true);
+    let mut nodes = moved(&[0, 1, 3], |_, _| true);
     for asker in [1, 2, 4] {
         let answers = ask(&mut nodes, asker, 0, 0);
         assert!(
@@ -199,7 +199,7 @@ fn a_machine_that_the_cut_did_not_name_anew_gets_the_slots() {
 #[test]
 fn only_a_keeper_that_applied_the_cut_answers_with_the_start() {
     // Node 2 holds slot 0 alone.
-    let mut nodes = moved(&[0, 1, 3], |to| to == NodeId(0) || to == NodeId(1));
+    let mut nodes = moved(&[0, 1, 3], |to, _| to == NodeId(0) || to == NodeId(1));
     let q = vec![(
         NodeId(2),
         Message::Commit {
@@ -217,7 +217,7 @@ fn only_a_keeper_that_applied_the_cut_answers_with_the_start() {
     );
 
     // {0, 1, 2} -> {0, 3, 4}: node 3 holds the whole log and kept nothing.
-    let mut nodes = moved(&[0, 3, 4], |to| to != NodeId(4));
+    let mut nodes = moved(&[0, 3, 4], |to, _| to != NodeId(4));
     let answers = ask(&mut nodes, 4, 3, 0);
     assert!(
         matches!(answers.as_slice(), [Message::CatchUpResponse { entries, .. }] if entries.len() == 4),
@@ -230,7 +230,7 @@ fn only_a_keeper_that_applied_the_cut_answers_with_the_start() {
 /// answer `TrimmedTo` below it, since an older set keeps those slots.
 #[test]
 fn a_member_that_joined_answers_no_trim_point_below_its_floor() {
-    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
     for server in [0, 1] {
         let answers = ask(&mut nodes, 3, server, 0);
         nodes[3].step(answers[0].clone());
@@ -249,7 +249,7 @@ fn a_member_that_joined_answers_no_trim_point_below_its_floor() {
 /// ask for makes it ask.
 #[test]
 fn a_new_member_counts_only_the_agreeing_answers_of_the_keepers() {
-    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
     let (start, state, keepers) = start_of(&ask(&mut nodes, 3, 0, 0));
     let answer = |from: u64, start: Slot, state: &JournalState, keepers: &ReplicaSet| {
         Message::SegmentStart {
@@ -299,7 +299,7 @@ fn a_new_member_counts_only_the_agreeing_answers_of_the_keepers() {
 /// join that would drop it: a machine that left a set and comes back.
 #[test]
 fn a_machine_that_keeps_an_older_segment_refuses_the_join() {
-    let mut nodes = moved(&[0, 1, 3], |_| true);
+    let mut nodes = moved(&[0, 1, 3], |_, _| true);
     // Node 2 kept the first segment and holds it. An answer says that a
     // later cut named it anew.
     let state = JournalState {
@@ -418,7 +418,7 @@ fn copy_slots(nodes: &mut [ColocatedNode], from_slot: u64) {
 /// the pool.
 #[test]
 fn a_request_for_the_slots_from_outside_the_pool_is_ignored() {
-    let mut nodes = moved(&[0, 1, 3], |_| true);
+    let mut nodes = moved(&[0, 1, 3], |_, _| true);
     let _ = drain(&mut nodes[0]);
     nodes[0].step(Message::CatchUpKept {
         from: NodeId(99),
@@ -431,7 +431,7 @@ fn a_request_for_the_slots_from_outside_the_pool_is_ignored() {
 /// answer for a start that it holds counts for nothing.
 #[test]
 fn a_member_that_holds_the_start_of_its_segment_drops_its_open_join() {
-    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
     let answers = ask(&mut nodes, 3, 0, 0);
     nodes[3].step(answers[0].clone());
     let _ = drain(&mut nodes[3]);
@@ -443,21 +443,83 @@ fn a_member_that_holds_the_start_of_its_segment_drops_its_open_join() {
     assert_eq!(nodes[3].acceptor.first_slot(), Slot(0));
 }
 
-/// A machine keeps a segment below a start when a cut that its log holds
-/// named it for a segment that starts below. The segment that starts at
-/// the start itself is not below it.
+/// A machine keeps an older record below a start when a set that names it
+/// keeps a segment that starts below the start, or when its fold has not
+/// reached the record. A copy of a slot that another set keeps, and a
+/// record of the round of the join, are not such records.
 #[test]
-fn a_machine_keeps_a_segment_that_a_cut_of_its_log_named_it_for() {
-    let mut nodes = moved(&[0, 1, 3], |to| to != NodeId(3));
-    assert!(
-        !nodes[3].keeps_below(Slot(3)),
-        "an empty store keeps nothing"
-    );
+fn a_machine_keeps_an_older_record_below_the_start() {
+    let later = Ballot {
+        round: u64::MAX,
+        node: NodeId(0),
+    };
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
+    assert!(!nodes[3].keeps_below(Slot(9), later), "an empty store");
     copy_slots(&mut nodes, 0);
     let n = &nodes[3];
-    assert!(n.chosen_at(Slot(2)).is_some(), "it holds the cut");
-    // The first set does not name node 3; the cut at slot 2 does, for the
-    // segment that starts at slot 3.
-    assert!(n.keeps_below(Slot(9)));
-    assert!(!n.keeps_below(Slot(3)));
+    assert!(n.replica.folded() >= Slot(3), "its fold applied the cut");
+    let first = n.acceptor.record(Slot(0)).expect("slot 0 is copied").0;
+    // The first set does not name node 3: the slots below the cut are
+    // copies. The cut at slot 2 names it for the segment from slot 3.
+    assert!(!n.keeps_below(Slot(3), later), "copies of another set");
+    assert!(n.keeps_below(Slot(9), later), "its own segment");
+    assert!(
+        !n.keeps_below(Slot(9), first),
+        "no record of a round before the first one"
+    );
+    // The same copies above a hole: the fold has not reached them.
+    let mut nodes = moved(&[0, 1, 3], |to, _| to != NodeId(3));
+    copy_slots(&mut nodes, 1);
+    let n = &nodes[3];
+    assert_eq!(n.replica.folded(), Slot(0));
+    assert!(n.acceptor.record(Slot(1)).is_some());
+    assert!(
+        n.keeps_below(Slot(3), later),
+        "the fold has not judged them"
+    );
+    assert!(!n.keeps_below(Slot(1), later), "no record below slot 1");
+}
+
+/// A machine of the first set voted and never learned a slot chosen. A
+/// later cut names it again. It refuses the join and keeps its votes: a
+/// chosen value can rest on them.
+#[test]
+fn a_machine_that_voted_and_learned_nothing_refuses_the_join() {
+    let mut nodes = moved(&[0, 1, 3], |to, msg| {
+        to != NodeId(3) && (to != NodeId(2) || matches!(msg, Message::Accept { .. }))
+    });
+    let n = &nodes[2];
+    assert!(n.replica.chosen().is_empty(), "it learned nothing");
+    assert!(n.acceptor.record(Slot(0)).is_some(), "it voted");
+    let state = JournalState {
+        segment: Segment {
+            id: SegmentId(2),
+            start: Slot(9),
+        },
+        named_at: Ballot {
+            round: u64::MAX,
+            node: NodeId(0),
+        },
+        ..nodes[0].replica().journal()
+    };
+    let keepers = ReplicaSet::new([NodeId(0), NodeId(1), NodeId(3)]);
+    let n = &mut nodes[2];
+    let _ = n.catch_up_request(Slot(0));
+    let _ = drain(n);
+    for from in [0, 1, 3] {
+        n.step(Message::SegmentStart {
+            from: NodeId(from),
+            start: Slot(9),
+            state: state.clone(),
+            keepers: keepers.clone(),
+        });
+    }
+    assert_eq!(n.acceptor.first_slot(), Slot(0));
+    assert!(n.acceptor.record(Slot(0)).is_some(), "it keeps its vote");
+    let asks = drain(n);
+    assert!(
+        asks.iter()
+            .any(|(_, m)| matches!(m, Message::CatchUpKept { .. })),
+        "{asks:?}"
+    );
 }
