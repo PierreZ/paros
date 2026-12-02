@@ -51,6 +51,12 @@ pub struct Flavor {
     /// configuration in force stops for good when the faults stop
     /// (`cluster/control.rs`).
     pub controllers: bool,
+    /// A segment is kept by the set of machines that wrote it (M1 of §4.7.5
+    /// of `docs/architecture/04-7-segments.md`): each node boots with the
+    /// bootstrap members as the machines of the first segment
+    /// (`Config::segment_replicas`), so the leader of a new set cuts the
+    /// log, and a roll of the operator names no replicas.
+    pub moving: bool,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -116,6 +122,7 @@ impl Flavor {
             limits: Limits::DEFAULT,
             mutant: None,
             controllers: false,
+            moving: false,
         }
     }
 
@@ -409,6 +416,24 @@ impl Flavor {
         }
     }
 
+    /// The move of the next segment to a new set of machines (§4.7.5): the
+    /// segments flavor where a segment is kept by the set that wrote it
+    /// ([`Flavor::moving`]). The leader of the round that a reconfiguration
+    /// to other machines opened cuts the log and names its members (M2), and
+    /// once the faults stop the set in force keeps the tail segment
+    /// ([`TAIL_KEPT`](crate::oracle::ledger::TAIL_KEPT)).
+    #[must_use]
+    pub fn segment_move() -> Self {
+        Self {
+            name: "segment-move",
+            moving: true,
+            // A leader that a handoff named can know less than the log: it
+            // judges the tail from the rounds that it inherited.
+            options: &[Action::Reconfigure, Action::Truncate, Action::Handoff],
+            ..Self::segments()
+        }
+    }
+
     /// The journal controller (#1564 (journal controller, version 1)):
     /// matchmakers, three acceptors and three spares, and two controllers,
     /// one with a view that lags. When the faults stop, a member of the
@@ -593,6 +618,13 @@ pub enum Mutant {
     /// a proposal (`Source = "proposed"` of `specs/tla/handover-scalars/`).
     /// Caught by [`CHAIN_TRUE`](crate::oracle::ledger::CHAIN_TRUE).
     EarlyPublish,
+    /// The driver boots each node of a flavor that moves
+    /// ([`Flavor::moving`]) with no machines named for the first segment: no
+    /// leader of a new set cuts the log, and the old set keeps the tail
+    /// segment while a new set writes it. Caught by
+    /// [`TAIL_KEPT`](crate::oracle::ledger::TAIL_KEPT) at the end of the
+    /// settle rounds.
+    NoCut,
     /// The driver drops the faulty records from every `Promise` it sends:
     /// a lost value reads as no vote (`Tally = "none"` of `truncation/`).
     /// A value is lost only when the candidate fills a chosen slot with a

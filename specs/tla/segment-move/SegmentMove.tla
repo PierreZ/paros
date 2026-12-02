@@ -44,6 +44,16 @@
 (* Constants (each rule has a control):                                    *)
 (*   RollBy   "new": the rule. "old": a control, a leader of set g - 1     *)
 (*            proposes `RollTo[g]` and pipelines above it.                 *)
+(*   CutRule  "first": a leader of a new set that knows the whole log. It  *)
+(*            cuts when it wins, and only when the cut is not in what it  *)
+(*            knows or recovered. "any": a leader of a new set that can    *)
+(*            know less than the log (a record that it cannot read, a     *)
+(*            leader that a handoff named). It cuts or not when it wins,  *)
+(*            whatever it knows, and it can cut again at any later slot,  *)
+(*            above commands of its own round. Its GC fence is its        *)
+(*            frontier at the win, below the cut, as in `node/gc.rs`.     *)
+(*            Then `RollTo[g]` can be chosen at more than one slot, and   *)
+(*            the first one ends the segment (`End`).                     *)
 (*   JoinRule "held": the rule. "one": a control, a member of set g joins  *)
 (*            on one holder of set g - 1.                                  *)
 (*   CampaignRule "held": a candidate of a new set campaigns only from at  *)
@@ -74,7 +84,7 @@
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Acceptors, Commands, Noop, NB, NS, NG, Owner, Sets, Gen, RollTo,
-          RollBy, JoinRule, CampaignRule, CatchRule, GcRule, ShareRule, RetireRule, HeldRule, Wipes
+          RollBy, CutRule, JoinRule, CampaignRule, CatchRule, GcRule, ShareRule, RetireRule, HeldRule, Wipes
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -84,6 +94,7 @@ Values == Commands \cup Rolls \cup {Noop}
 None == "none"
 
 ASSUME RollBy \in {"new", "old"}
+ASSUME CutRule \in {"first", "any"}
 ASSUME JoinRule \in {"held", "one"}
 ASSUME CampaignRule \in {"held", "any"}
 ASSUME CatchRule \in {"own", "any"}
@@ -291,7 +302,8 @@ Refill(S, b, s) ==
 \* The owner of ballot b wins Phase 1 on a quorum of each set of `H_b` and
 \* of its own. A leader of set g > 1 then proposes `RollTo[g]` at its
 \* frontier, as its first new command, unless it knows of one or recovered
-\* one.
+\* one. With `CutRule = "any"`, it cuts or not, whatever it knows, and its
+\* fence stays below its cut.
 Win(b) ==
   /\ phase[b] = "p1"
   /\ \E S \in PromiseSets(b) :
@@ -299,10 +311,13 @@ Win(b) ==
        /\ LET f == Frontier(S, from[b])
               g == Gen[b]
               seen == \E s \in from[b]..(f - 1) : Top(S, s).val = RollTo[g]
-              cut == /\ RollBy = "new" /\ g > 1 /\ f < NS
-                     /\ ~KnowsRoll(Owner[b], g) /\ ~seen
-          IN /\ next' = [next EXCEPT ![b] = IF cut THEN f + 1 ELSE f]
-             /\ fence' = [fence EXCEPT ![b] = IF cut THEN f + 1 ELSE f]
+              may == RollBy = "new" /\ g > 1 /\ f < NS
+              cuts == IF CutRule = "first"
+                      THEN {may /\ ~KnowsRoll(Owner[b], g) /\ ~seen}
+                      ELSE {FALSE} \cup {may}
+          IN \E cut \in cuts :
+             /\ next' = [next EXCEPT ![b] = IF cut THEN f + 1 ELSE f]
+             /\ fence' = [fence EXCEPT ![b] = IF cut /\ CutRule = "first" THEN f + 1 ELSE f]
              /\ SendAll({Refill(S, b, s) : s \in from[b]..(f - 1)}
                    \cup (IF cut THEN {[type |-> "2a", bal |-> b, slot |-> f, val |-> RollTo[Gen[b]]]}
                          ELSE {}))
@@ -311,11 +326,14 @@ Win(b) ==
 
 \* A leader proposes a command at its next slot. With the control
 \* `RollBy = "old"`, a leader of set g - 1 proposes `RollTo[g]` too, and
-\* nothing stops it from proposing above it.
+\* nothing stops it from proposing above it. With `CutRule = "any"`, a leader
+\* of set g proposes `RollTo[g]` at any slot, also a second time.
 Allocate(b, c) ==
   /\ phase[b] = "p2"
   /\ next[b] < NS
-  /\ c \in Rolls => RollBy = "old" /\ Gen[b] < NG /\ c = RollTo[Gen[b] + 1]
+  /\ c \in Rolls =>
+       \/ RollBy = "old" /\ Gen[b] < NG /\ c = RollTo[Gen[b] + 1]
+       \/ CutRule = "any" /\ RollBy = "new" /\ Gen[b] > 1 /\ c = RollTo[Gen[b]]
   /\ next' = [next EXCEPT ![b] = @ + 1]
   /\ Send([type |-> "2a", bal |-> b, slot |-> next[b], val |-> c])
   /\ UNCHANGED <<wiped, base, sealed, prom, vote, floor, learned, phase, from, fence, hist, wm, rvars>>
@@ -655,6 +673,16 @@ NoRecoveredBelow ==
        /\ \E b \in Ballots : Gen[b] = 2 /\ ChosenAt(b, s, v)
        /\ ~\E b \in Ballots : Gen[b] = 1 /\ ChosenAt(b, s, v)
        /\ Held(1, End(2) + 1) /\ \E j \in Sets[2] : floor[j] > 0)
+
+\* A late cut (`CutRule = "any"`): a command that only the new set proposed
+\* is chosen below the cut that ends the old segment, and a new member
+\* joined one past that cut. The command is in the old segment, the first
+\* set holds it as a learner, and the new member never needs it.
+NoLateCut ==
+  ~(End(2) < NS /\ \E s \in Slots, c \in Commands :
+       /\ s < End(2) /\ Chosen(s, c)
+       /\ ~\E m \in msgs : m.type = "2a" /\ m.slot = s /\ Gen[m.bal] = 1
+       /\ \E j \in New(2) \cap sealed : floor[j] = End(2) + 1)
 
 \* A member of the first set has lost its disk, a new member has a floor,
 \* and the first set is forgotten. The check does not order the wipe and the

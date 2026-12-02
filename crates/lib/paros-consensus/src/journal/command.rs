@@ -3,7 +3,7 @@
 use crate::types::{FNV_OFFSET, Fingerprint, Value, Weigh, fnv1a};
 
 use super::ids::{LeaderUuid, Seq};
-use super::segment::{ReplicaSet, Roll};
+use super::segment::Roll;
 
 /// A journal **`Write`** as it is decided into one slot (#204): the batch
 /// `records`, to be accepted at position `seq` iff `leader` is the
@@ -179,10 +179,16 @@ pub fn command_fingerprint(command: &Command) -> u64 {
             let hash = fnv1a(FNV_OFFSET, &[4]);
             let mut hash = fnv1a(hash, &next.0.to_le_bytes());
             // `None` and `Some` fold apart: the count of a set is never zero.
-            let members = replicas.as_ref().map_or(&[][..], ReplicaSet::members);
+            let members = replicas.as_ref().map_or(&[][..], |k| k.set.members());
             hash = fnv1a(hash, &(members.len() as u64).to_le_bytes());
             for member in members {
                 hash = fnv1a(hash, &member.0.to_le_bytes());
+            }
+            // The round is part of the value: two leaders that name the same
+            // machines propose two commands.
+            if let Some(keepers) = replicas {
+                hash = fnv1a(hash, &keepers.round.round.to_le_bytes());
+                hash = fnv1a(hash, &keepers.round.node.0.to_le_bytes());
             }
             hash
         }

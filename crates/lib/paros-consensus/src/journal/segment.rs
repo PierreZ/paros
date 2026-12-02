@@ -13,7 +13,7 @@
 //! A deployment with no matchmakers never chooses a `Roll` (R10, D5), so its
 //! log stays in the first segment for ever (R11).
 
-use crate::types::{NodeId, Slot};
+use crate::types::{Ballot, NodeId, Slot};
 
 /// The id of one segment of the log: `0` for the first, and one more at each
 /// valid `Roll`. Ids are dense, so the segment after `k` is `k + 1`.
@@ -81,10 +81,50 @@ impl SegmentId {
 pub struct Roll {
     /// The segment this `Roll` opens: valid only as the tail plus one.
     pub next: SegmentId,
-    /// Where `next` lives (D4): `None` keeps the replicas of the segment the
-    /// `Roll` ends, `Some` names new ones. The fold judges `next` alone and
-    /// keeps the replicas in the journal state.
-    pub replicas: Option<ReplicaSet>,
+    /// Where `next` lives (D4): `None` keeps the machines of the segment the
+    /// `Roll` ends, `Some` names new ones and the round that named them
+    /// ([`Keepers`]). The fold keeps them in the journal state.
+    pub replicas: Option<Keepers>,
+}
+
+impl Roll {
+    /// Whether this `Roll` opens a segment when the tail is `tail` and the
+    /// round that named the machines of the tail is `named_at`
+    /// ([`crate::journal::JournalState::named_at`]). Two rules, both judged
+    /// at apply. The number (R2): `next` is the tail plus one
+    /// ([`SegmentId::after`]). The order (D13): a `Roll` that names machines
+    /// comes from a round at or above `named_at`, so the sets of the segments
+    /// follow the order of the rounds, and a `Roll` that a leader of an
+    /// older round proposed changes nothing. The fold of the journal and the
+    /// leader's guess of the tail both ask it.
+    ///
+    /// # Panics
+    ///
+    /// If `tail` is `u64::MAX` (see [`SegmentId::successor`]).
+    #[must_use]
+    pub fn opens(&self, tail: SegmentId, named_at: Ballot) -> bool {
+        let numbered = tail.after(self) != tail;
+        let ordered = self
+            .replicas
+            .as_ref()
+            .is_none_or(|keepers| keepers.round >= named_at);
+        numbered && ordered
+    }
+}
+
+/// The machines that a `Roll` of a move gives its segment to, and the round
+/// whose leader named them (D13 of §4.7.2). A configuration is bound to a
+/// ballot, so the order of the rounds is the order of the sets of machines:
+/// the fold takes a set only from a round at or above the one that named the
+/// machines of the tail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Keepers {
+    /// The machines that keep the segment.
+    pub set: ReplicaSet,
+    /// The ballot of the round whose leader proposed the `Roll` first. A
+    /// later leader that proposes the `Roll` again in its recovery keeps it.
+    pub round: Ballot,
 }
 
 /// Where the tail segment of the log stands, as the fold of the chosen prefix

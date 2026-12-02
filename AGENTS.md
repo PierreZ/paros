@@ -62,7 +62,8 @@ the heals, `SetReplicas`, the held tally, `Hold` and the route to the replicas o
 `Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
 again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
 `specs/tla/segment-move/` its model. The order: the model (done), the docs (done), the removal (done), then
-the move. The lesson: before a design moves data, ask whether the data must move at all.
+the move. Step 1 of the move is built: the leader of a new set cuts the log (M2,
+`ColocatedNode::cut_for_new_set`, D12 of §4.7.2; the `Roll` of a move carries its round, and the sets follow the order of the rounds, D13). The lesson: before a design moves data, ask whether the data must move at all.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, leader handoff, matchmakers, grid quorums, proxy leaders,
@@ -104,7 +105,7 @@ more rules)), the `Roll` cut of segments
 prefix, a rule of the model that no code follows since the route is removed, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
 plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
 at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
-that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a machine that stays for the next set and joins nothing (it holds the old segment and votes in the new round), a machine of an old set that shuts down only once the GC forgot its sets and a `Truncate` released each slot that it holds, a model that no code follows yet (the rework of segments, Pierre, 2026-11-30), and the boundaries of
+that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a machine that stays for the next set and joins nothing (it holds the old segment and votes in the new round), a machine of an old set that shuts down only once the GC forgot its sets and a `Truncate` released each slot that it holds, the same model with a leader of the new set that knows less than the log and cuts at any slot, more than once (`specs/tla/segment-cut/`), the order of the sets of machines in the log, where a `Roll` that names machines carries its round and the fold ignores one from an older round (`specs/tla/segment-order/`), a model whose cut the code follows (`node/roll.rs`) and whose other rules no code follows yet (the rework of segments, Pierre, 2026-11-30), and the boundaries of
 the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
 new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
 (`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag
@@ -607,7 +608,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   again and nothing waiting for the rest. A boot that reads an unchecked mark above incarnation
   0 asks again at that incarnation: the mark is durable before the first `Rejoin` leaves, so a
   stop between the two would leave the node retired at every matchmaker (PR #1064 (gone-node
-  gap)). A journal booked again while it still runs there
+  gap)). The rejoin of a boot leaves with the first membership probe of the node, or on the
+  node's own clock while the beats of a leader hold the election clock (`tick_probe`): a
+  rejoin that waited for a probe never left under a leader that stands, and the node could
+  not be checked for a retirement again. A journal booked again while it still runs there
   (it lingered) rejoins the same way with no reboot
   (`ColocatedNode::rejoin`, called whether or not a check was asked); a check of an earlier
   incarnation is refused (`MatchRefusal::Rejoined`), and the later incarnation wins a handover.

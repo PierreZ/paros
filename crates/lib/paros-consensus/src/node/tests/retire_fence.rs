@@ -688,6 +688,70 @@ fn a_staged_rejoin_that_never_left_is_sent_again_at_boot() {
     ready.advance();
 }
 
+/// A rejoin that a boot opened leaves under a followed leader too. Node 2
+/// retired, and it boots again from the kept store. A beat of the leader
+/// reaches it before its election clock fires, and each later beat holds
+/// that clock, so no membership probe ever opens to carry the rejoin. The
+/// node's own clock stages the rejoin and asks every matchmaker. Without
+/// it the node stays retired at every matchmaker and can never be checked
+/// again: `check_retirement` waits for a rejoin that never leaves.
+#[test]
+fn a_boot_rejoin_under_a_followed_leader_leaves_on_the_clock() {
+    let mut mms = registries(3);
+    let mut storage = MemStorage::for_node(2, &[0, 1, 2]);
+    let (w, _, new, _) = retire_node_2(&mut mms, &mut storage);
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    n.set_election_timeout(3);
+    // Node 0 still leads at the ballot of its floor.
+    let lead = w;
+    hear_leader(&mut n, lead, new.clone(), Some(w));
+    assert_eq!(n.leader(), Some(NodeId(0)));
+    assert!(
+        n.check_retirement(w),
+        "the check waits for the rejoin of the boot"
+    );
+    assert_eq!(persist(&mut n, &mut storage), vec![], "nothing leaves yet");
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        n.tick();
+        asked.extend(persist(&mut n, &mut storage));
+        hear_leader(&mut n, lead, new.clone(), Some(w));
+    }
+    assert!(n.membership_probe().is_none(), "the beats hold the probe");
+    let staged = RetireMark {
+        incarnation: 1,
+        checked: false,
+    };
+    assert_eq!(storage.retire_mark, staged, "staged before the send");
+    let purposes: Vec<(MatchmakerId, MatchPurpose)> =
+        asked.iter().map(|(m, q)| (*m, q.purpose)).collect();
+    assert_eq!(
+        purposes,
+        (0..3)
+            .map(|m| (MatchmakerId(m), MatchPurpose::Rejoin { incarnation: 1 }))
+            .collect::<Vec<_>>(),
+        "every matchmaker is asked once"
+    );
+    for reply in matchmake(&mut mms, asked) {
+        let _ = n.on_match_reply(reply);
+        let _ = persist(&mut n, &mut storage);
+    }
+    assert!(n.rejoin.is_none(), "every matchmaker took the rejoin");
+    // The node is outside the configuration in force: a check at the new
+    // incarnation opens now.
+    assert!(n.check_retirement(w));
+    let check = persist(&mut n, &mut storage);
+    assert!(
+        check.iter().all(|(_, q)| q.purpose
+            == MatchPurpose::Retire {
+                watermark: w,
+                incarnation: 1
+            }),
+        "{check:?}"
+    );
+    assert_eq!(check.len(), 3);
+}
+
 /// A rejoin a matchmaker quorum took, with no leader to follow, asks the
 /// rest again on its own clock, ahead of an election clock that a
 /// campaign's `Prepare` restarted.

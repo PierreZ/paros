@@ -56,7 +56,7 @@ use paros_consensus::{
 };
 
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
-use crate::oracle::ledger::Ledger;
+use crate::oracle::ledger::{Ledger, TAIL_KEPT};
 use crate::oracle::quorum::Phase2Rule;
 use crate::oracle::reads::Reads;
 
@@ -129,6 +129,9 @@ pub mod reach {
     /// The core's probe: a reader whose promise rose above its read basis
     /// opened no read (#1228 (stale read by a lagging reader)).
     pub const LAGGING_READER_REFUSED: &str = "quorum read: a promise above the basis opens no read";
+    /// A party applied the valid `Roll` of a move: the one that the leader
+    /// of a new set proposed, with its members (M2 of §4.7.5).
+    pub const MOVE_CUT: &str = "cluster: a party applied the Roll of a new set";
     /// A leader started a reconfiguration.
     pub const RECONFIGURED: &str = "cluster: a leader started a reconfiguration";
     /// A slot was chosen under a configuration a reconfiguration named.
@@ -711,6 +714,7 @@ impl Model for Cluster {
                 ));
             }
         }
+        self.tail_kept()?;
         self.healed()
     }
 
@@ -966,6 +970,36 @@ impl Cluster {
         self.admitted.get(&id).cloned().unwrap_or_default()
     }
 
+    /// [`TAIL_KEPT`](crate::oracle::ledger::TAIL_KEPT): on a flavor that
+    /// moves, the machines that the ledger's own fold of the chosen log
+    /// names for the tail segment are the members of the leader's
+    /// configuration. The first segment is kept by the bootstrap members.
+    fn tail_kept(&self) -> Result<(), String> {
+        if !self.flavor.moving {
+            return Ok(());
+        }
+        let leaders = self.leaders();
+        let [leader] = leaders.as_slice() else {
+            return Err(format!("{TAIL_KEPT}: {} leaders", leaders.len()));
+        };
+        let node = self.node(*leader).live.as_ref().expect("a leader is up");
+        let members = node.acceptors().members();
+        let keepers = self
+            .ledger
+            .tail_keepers()
+            .map_err(|hole| format!("{TAIL_KEPT}: {hole}"))?;
+        let keepers = keepers
+            .as_ref()
+            .map_or(self.config.members(), ReplicaSet::members);
+        if keepers == members {
+            return Ok(());
+        }
+        Err(format!(
+            "{TAIL_KEPT}: nodes {keepers:?} keep the tail segment, and leader {} writes it with {members:?}",
+            leader.0
+        ))
+    }
+
     fn party_config(&self, id: NodeId) -> Config {
         let matchmakers = self.bootstrap_matchmakers();
         let late = self.late_ids();
@@ -987,6 +1021,10 @@ impl Cluster {
             matchmakers,
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
+            // A flavor that moves names the bootstrap members as the
+            // machines of the first segment. The mutant names none.
+            segment_replicas: (self.flavor.moving && self.flavor.mutant != Some(Mutant::NoCut))
+                .then(|| ReplicaSet::new(self.config.members().iter().copied())),
             ..Config::new(id, paros_consensus::journal::JournalIdentifier::UNSET)
         }
     }
@@ -1587,6 +1625,12 @@ impl Cluster {
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);
         sometimes!(matches!(outcome, Outcome::Rolled(_)), reach::ROLLED);
+        sometimes!(
+            self.flavor.moving
+                && matches!(outcome, Outcome::Rolled(_))
+                && matches!(command, Command::Roll(roll) if roll.replicas.is_some()),
+            reach::MOVE_CUT
+        );
     }
 
     fn drain_proxy(&mut self, id: ProxyId, cx: &mut Cx<'_, Self>) {
@@ -1915,7 +1959,9 @@ impl Cluster {
         let Some(leader) = self.held_leader().or_else(|| self.pick_leader(cx)) else {
             return;
         };
-        let replicas = if cx.rng().chance(1, 2) {
+        // Where a segment is kept by the set that wrote it, the leader of a
+        // new set names the machines, and the operator names none.
+        let replicas = if !self.flavor.moving && cx.rng().chance(1, 2) {
             let mut pool = self.pool.clone();
             let first = pool.remove(Self::index(cx.rng().below(pool.len() as u64)));
             let second = pool[Self::index(cx.rng().below(pool.len() as u64))];
@@ -2261,14 +2307,21 @@ impl Cluster {
         });
     }
 
-    /// A matchmaker merges a publish of the chain: persist, judge the chain
-    /// it now holds, then ack.
+    /// A matchmaker merges a publish of the chain: judge the records that
+    /// the node published, persist, judge the chain the matchmaker now
+    /// holds, then ack. The publish is judged before the merge, so a record
+    /// that the chosen log does not give is red by the oracle and not by the
+    /// merge of the matchmaker, which also refuses two records that differ.
     fn publish_request(
         &mut self,
         id: MatchmakerId,
         request: &SegmentPublish,
         cx: &mut Cx<'_, Self>,
     ) {
+        self.ledger.chain_holds(
+            &format!("the publish of node {}", request.from.0),
+            &request.records(),
+        );
         let site = self.matchmaker_mut(id);
         let Some(ack) = site.publish(request) else {
             return;
@@ -2598,10 +2651,13 @@ fn to_matchmakers<'a>(
 /// The FNV-1a digest of the `Debug` text of `batch`: every field of every
 /// value the core put in it, in order.
 fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
-    // A journal state with no replica set digests as it did before the
-    // field existed, so the digests of the flavors with no replicas of a
-    // segment stay those of the code before it.
-    let text = format!("{batch:?}").replace(", replicas: None }", " }");
+    // A journal state with no replica set, or with one that no round named,
+    // digests as it did before each field existed, so the digests of the
+    // flavors with no replicas of a segment stay those of the code before
+    // them.
+    let text = format!("{batch:?}")
+        .replace(", named_at: Ballot { round: 0, node: NodeId(0) } }", " }")
+        .replace(", replicas: None }", " }");
     fnv1a(paros_consensus::types::FNV_OFFSET, text.as_bytes())
 }
 

@@ -27,8 +27,12 @@
 //!   `TruncateRefused`.
 //! - Every refusal names the view it was judged against.
 //! - `Roll(next)` (§4.7 of `docs/architecture/04-7-segments.md`, R2) is
-//!   valid when `next` is the tail segment plus one: the tail becomes `next`
-//!   from the slot after the `Roll`, and the outcome names the new tail. Any
+//!   valid when `next` is the tail segment plus one, and, when it names the
+//!   machines of its segment, when the round that named them is not below the
+//!   round of every valid `Roll` before it that named machines (D13: the
+//!   sets of machines of a journal follow the order of the rounds). The tail
+//!   becomes `next` from the slot after the `Roll`, and the outcome names
+//!   the new tail. Any
 //!   other `Roll` moves nothing and names the tail it was judged against. A
 //!   `Roll` moves no position and no leader, under the same rule in both
 //!   writer modes. So every party that folds a slot to these outcomes ends
@@ -37,10 +41,10 @@
 
 use std::collections::BTreeMap;
 
-use paros_consensus::Slot;
 use paros_consensus::journal::{
-    Command, Control, Entry, JournalView, LeaderUuid, Outcome, Segment, SegmentId, Seq,
+    Command, Control, Entry, JournalView, LeaderUuid, Outcome, Roll, Segment, SegmentId, Seq,
 };
+use paros_consensus::{Ballot, Slot};
 
 /// The oracle: every party folds a slot to the outcome the journal rules
 /// give, whatever the core computes.
@@ -55,6 +59,8 @@ pub struct JournalSpec {
     /// The tail segment's id and its first slot.
     segment: u64,
     segment_start: u64,
+    /// The round of the last valid `Roll` that named machines.
+    named: Option<Ballot>,
     /// Every accepted write, by the position of its first record.
     accepted: BTreeMap<u64, Entry>,
     /// Per folded slot: the view before it and the outcome it gets.
@@ -120,7 +126,7 @@ impl JournalSpec {
     fn step(&mut self, slot: Slot, command: &Command) -> Outcome {
         match command {
             Command::Control(Control::Noop) => Outcome::Noop,
-            Command::Roll(roll) => self.roll(slot, roll.next),
+            Command::Roll(roll) => self.roll(slot, roll),
             Command::Write(entry) => self.write(entry),
             Command::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
             Command::Control(Control::Truncate { leader, up_to }) => self.truncate(*leader, *up_to),
@@ -172,11 +178,14 @@ impl JournalSpec {
         }
     }
 
-    fn roll(&mut self, slot: Slot, next: SegmentId) -> Outcome {
-        if next.0 != self.segment + 1 {
+    fn roll(&mut self, slot: Slot, roll: &Roll) -> Outcome {
+        let round = roll.replicas.as_ref().map(|named| named.round);
+        let late = round.is_some_and(|round| self.named.is_some_and(|named| round < named));
+        if roll.next.0 != self.segment + 1 || late {
             return Outcome::RollIgnored(self.tail());
         }
-        self.segment = next.0;
+        self.named = round.or(self.named);
+        self.segment = roll.next.0;
         self.segment_start = slot.0 + 1;
         Outcome::Rolled(self.tail())
     }
@@ -196,7 +205,8 @@ impl JournalSpec {
 #[cfg(test)]
 mod tests {
     use paros_consensus::Value;
-    use paros_consensus::journal::Roll;
+    use paros_consensus::journal::{Keepers, ReplicaSet};
+    use paros_consensus::{Ballot, NodeId};
 
     use super::*;
 
@@ -227,6 +237,40 @@ mod tests {
             next: SegmentId(next),
             replicas: None,
         })
+    }
+
+    fn roll_named(next: u64, round: u64) -> Command {
+        Command::Roll(Roll {
+            next: SegmentId(next),
+            replicas: Some(Keepers {
+                set: ReplicaSet::new([NodeId(0)]),
+                round: Ballot {
+                    round,
+                    node: NodeId(0),
+                },
+            }),
+        })
+    }
+
+    #[test]
+    fn a_roll_that_names_machines_from_an_older_round_moves_nothing() {
+        let outcomes = fold(&[
+            roll_named(1, 2),
+            roll_named(2, 1),
+            roll_named(2, 2),
+            roll(3),
+            roll_named(4, 1),
+            roll_named(4, 3),
+        ]);
+        assert!(matches!(outcomes[0], Outcome::Rolled(_)));
+        assert!(matches!(outcomes[1], Outcome::RollIgnored(_)), "older");
+        assert!(matches!(outcomes[2], Outcome::Rolled(_)), "same round");
+        assert!(matches!(outcomes[3], Outcome::Rolled(_)), "names nobody");
+        assert!(
+            matches!(outcomes[4], Outcome::RollIgnored(_)),
+            "still older"
+        );
+        assert!(matches!(outcomes[5], Outcome::Rolled(_)), "newer");
     }
 
     #[test]

@@ -1019,6 +1019,10 @@ impl ColocatedNode {
             // makes on the same cadence — see [`ColocatedNode::resend_pending`].
             self.broadcast_heartbeat();
             self.assert_invariants();
+            // The cut of a move is a standing duty of the leader of a new
+            // set (M2 of §4.7.5): the win proposes it, and a beat proposes
+            // it again when the fold ignored that `Roll` (`specs/tla/segment-cut/`).
+            self.cut_for_new_set();
             self.tick_check_quorum();
             // A leader its own reconfiguration removed from the acceptor set
             // (#122): it drives the change to completion — its inherited
