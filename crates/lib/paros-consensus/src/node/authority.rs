@@ -52,7 +52,6 @@ impl ColocatedNode {
             );
         } else {
             self.counters.quorum_lost_step_downs += 1;
-            self.quorum_window_lost = true;
             self.become_follower(None);
             // An emptied window resigns whole: no round, no fence survives.
             assert!(self.role == NodeRole::Follower, "an emptied window resigns");

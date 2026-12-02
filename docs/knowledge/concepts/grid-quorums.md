@@ -186,8 +186,8 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 - frankenpaxos, in its flexible mode, picks a random grid write quorum; paros uses `slot % cols`, so a successor or a
   restarted leader re-derives the same column.
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
-  express zone survival; the zone rule applies per partition instead
-  ([zone-rule.md](zone-rule.md)).
+  express zone survival. The core has no zones now (removed on 2026-12-02,
+  `docs/architecture/05-failure-model-and-zones.md` §5).
 
 ## 10. Pitfalls
 
@@ -213,11 +213,11 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   (#1209, check `grid_full_seal_others`; the unit test
   `a_phase1_seals_each_row_of_an_old_full_grid`).
 - **Columns in one zone.** A column inside one failure domain commits alone, and after its loss
-  it blocks every later reconfiguration. The zone rule refuses it per partition.
+  it blocks every later reconfiguration. The core does not see zones, so the caller that places
+  the members keeps each column out of one domain.
 
 ## 11. Relatives
 
-- [Zone rule](zone-rule.md): applied per partition.
 - [Proxy leaders](proxy-leaders.md): the other half of [SRSM §3]; a proxy fans a round out to its column.
 - [Leaderless quorum reads](leaderless-reads.md): a read addressed to one row.
 

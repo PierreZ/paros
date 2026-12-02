@@ -50,6 +50,7 @@ consensus core; a new plan for what comes above the core follows.
 | Path | What it is |
 |------|------------|
 | [`crates/lib/paros-consensus`](crates/lib/paros-consensus) | the sans-IO Paxos roles (proposer, acceptor, replica, matchmaker, proxy leader, quorum reads) and `ColocatedNode`; std-only, wasm-safe, zero deps with `default-features = false` |
+| [`crates/lib/paros-controller`](crates/lib/paros-controller) | the journal controller: a pure function over the feedback of the deployments of one journal that orders a spare in place of a silent acceptor, or the retirement of a node that left; wasm-safe |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
 | [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |

@@ -1,0 +1,28 @@
+# paros-controller
+
+The journal controller of paros: a pure function that reads the feedback of the deployments of
+one journal of `paros-consensus` and decides at most one order. It replaces a silent acceptor
+with a spare that the caller offers, or it retires a node that left every configuration. It has
+no I/O, no clock and no randomness, and it builds for wasm32.
+
+paros is a learning project. It is not for production. Releases go to crates.io as
+`paros-controller`, and through the `paros` facade as `paros::controller`.
+
+## How a driver uses it
+
+1. Read the `feedback()` of each `ColocatedNode`, `ProxyLeader` and `Matchmaker` of the journal,
+   and give it to a `View` (`observe_node`, `observe_proxy`, `observe_matchmaker`).
+2. At each tick of the controller, call `View::tick`, then `evaluate(&view, &spares, &policy)`.
+3. Carry the `Decision`:
+   - `Order::Reconfigure { leader, ballot, since, config }`: when the node `leader` still leads
+     at `ballot` with its configuration bound to `since`, call `ColocatedNode::reconfigure`.
+   - `Order::Retire { node, watermark }`: call `ColocatedNode::check_retirement`, then
+     `may_retire`, on that node.
+   - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
+
+Each order is a call that the consensus core judges again, so a late or wrong view costs work,
+never safety. Two controllers at the same time are safe (`specs/tla/retire-fence/`).
+
+`examples/heal.rs` walks through four rules: `cargo run -p paros-controller --example heal`.
+The rules are one ordered table, in the doc of `src/rules.rs`. The design is
+`docs/architecture/04-8-journal-controller.md` §4.8.

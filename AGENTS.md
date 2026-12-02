@@ -307,7 +307,7 @@ and name it in the PR description.
 
 **Releases** (Pierre, 2026-11-21: release-plz back on, publish more often; he decides when).
 `release-plz.toml` and `.github/workflows/release-plz.yml`. The public crates are
-`paros-consensus` and `paros`, at one version (`version_group`), one `v{version}` tag and one
+`paros-consensus`, `paros-controller` and `paros`, at one version (`version_group`), one `v{version}` tag and one
 draft GitHub release. release-plz creates and writes every changelog; none is written by hand.
 `consensus-sim`, `paros-wasm` and `paros-authz-biscuit` stay `publish = false`. A push to `main`
 only opens or updates the release pull request. **Nothing publishes by itself**: only Pierre
@@ -704,8 +704,12 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   (`src/models/`), the driver contract (`src/contract/`) and the two examples
   (`examples/`: `single_decree` on `Decree`, and `grow`, which drives the deployments as a driver
   does and grows one journal through every flavor) live in the crate. Its `README.md` is the entry point of a new user.
-- `crates/lib/paros` — the facade: each layer as a module (today
-  `paros::consensus`). A program depends on `paros` alone. Wasm-safe and provider-free
+- `crates/lib/paros-controller` — the journal controller of version 1 (§4.8 of
+  `docs/architecture/`): a pure function over the feedback of the deployments of one journal
+  (`evaluate`, `View`), layer 1 above `paros-consensus`, out of the core since 2026-12-02 so that
+  a change of a rule does not change the consensus core. Its example `heal` walks four rules.
+- `crates/lib/paros` — the facade: each layer as a module (`paros::consensus`,
+  `paros::controller`). A program depends on `paros` alone. Wasm-safe and provider-free
   with its default features; it is where moonpool's storage and network get bundled, behind a
   feature, once an adapter exists. Its example `consensus` (`examples/`) drives three
   `ColocatedNode`s of plain Multi-Paxos through `paros::` paths alone, persist before send.

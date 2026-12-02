@@ -16,10 +16,10 @@
 //! | 7 | No member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
-//! | 10 | No spare is fresh, outside `C`, not retired and, on a zoned `C`, of the domain of the silent member | Hold: [`HoldReason::NoSpare`] |
+//! | 10 | No spare is fresh, outside `C` and not retired | Hold: [`HoldReason::NoSpare`] |
 //! | 11 | No spare of rule 10 is in the pool of `L`, of each fresh member of `C` and of each fresh proxy leader, with `L` and each member of `C` in its own pool | Hold: [`HoldReason::SpareNotAdmitted`] |
-//! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system, counts and domains | An assertion, never a hold: such a `C'` is always well formed |
-//! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'`; or `C` keeps the zone rule and no such `C'` keeps it | Hold: [`HoldReason::NewConfigurationLost`]; [`HoldReason::ZoneRuleLost`] |
+//! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
+//! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
 //!
 //! Past rule 7 a member is **silent** on two witnesses: the leader missed it
@@ -35,7 +35,7 @@
 //! membership. So the spare takes the place of the silent member only when
 //! its id sorts there: otherwise the members between the two places move to
 //! other columns. Rule 13 judges `C'` as it is built, so a move that
-//! loses a column or the zone rule is a hold, never an order.
+//! loses a column is a hold, never an order.
 //!
 //! A spare that another controller (with an older view) started to retire
 //! may be recorded as retired at some matchmakers. The campaign of its
@@ -45,11 +45,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::contract::feedback::{LeaderFeedback, NodeFeedback, NodeInsight};
-use crate::membership::{AcceptorConfig, MatchmakerId, ShapeError, ZoneRule};
-use crate::types::{NodeId, Slot};
+use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+use paros_consensus::{NodeId, Slot};
 
-use super::{Decision, HoldReason, Order, Policy, Spare, View};
+use super::{Decision, HoldReason, Order, Policy, View};
 
 /// The fresh leader of the view: the fresh node feedback that leads, with
 /// the highest ballot.
@@ -177,9 +177,9 @@ fn retirable(
     policy: &Policy,
     config: &AcceptorConfig,
     leading: &LeaderFeedback,
-    spares: &[Spare],
+    spares: &[NodeId],
 ) -> Option<Order> {
-    let (watermark, _) = leading.gc_effective.as_ref()?;
+    let watermark = leading.gc_effective.as_ref()?;
     // One feedback is one snapshot of one leader, and a correct leader
     // makes a floor effective only once it forgot every prior
     // configuration (`node/gc.rs`), so this holds for each feedback of a
@@ -194,10 +194,8 @@ fn retirable(
         .map(|aged| &aged.feedback)
         .find(|node| {
             !config.contains(node.id)
-                && spares.iter().all(|spare| spare.node != node.id)
-                && node
-                    .insights
-                    .contains(&NodeInsight::RetirementUnchecked { floor: *watermark })
+                && !spares.contains(&node.id)
+                && node.retirement_unchecked == Some(*watermark)
         })
         .map(|node| Order::Retire {
             node: node.id,
@@ -207,7 +205,7 @@ fn retirable(
             if let Order::Retire { node, .. } = order {
                 assert!(!config.contains(*node), "a retired node is outside");
                 assert!(
-                    spares.iter().all(|spare| spare.node != *node),
+                    !spares.contains(node),
                     "a spare of the caller is never retired"
                 );
             }
@@ -255,7 +253,7 @@ fn silent_members(
 /// missed window.
 #[must_use]
 #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
-pub fn evaluate(view: &View, spares: &[Spare], policy: &Policy) -> Decision {
+pub fn evaluate(view: &View, spares: &[NodeId], policy: &Policy) -> Decision {
     assert!(
         policy.silent_windows > 0,
         "a member is silent for one window at least"
@@ -284,10 +282,6 @@ pub fn evaluate(view: &View, spares: &[Spare], policy: &Policy) -> Decision {
     }
     // Rule 6.
     if let Some(order) = retirable(view, policy, config, leading, spares) {
-        probe!(
-            reachable,
-            "controller: rule 6 orders a node outside the configuration to retire"
-        );
         return Decision::Order(order);
     }
     // Rule 7.
@@ -311,10 +305,6 @@ pub fn evaluate(view: &View, spares: &[Spare], policy: &Policy) -> Decision {
         match replacement(view, policy, leader, &fresh, node, spares) {
             Ok(next) => {
                 // Rule 14.
-                probe!(
-                    reachable,
-                    "controller: rule 14 orders a spare in place of a silent member"
-                );
                 assert!(!next.contains(node), "the silent member leaves");
                 assert!(
                     next != *config,
@@ -348,7 +338,7 @@ fn replacement(
     leader: &NodeFeedback,
     fresh: &BTreeSet<NodeId>,
     node: NodeId,
-    spares: &[Spare],
+    spares: &[NodeId],
 ) -> Result<AcceptorConfig, HoldReason> {
     let config = &leader.acceptors;
     // Rule 10.
@@ -357,69 +347,49 @@ fn replacement(
         return Err(HoldReason::NoSpare { node });
     }
     // Rule 11.
-    let admitted: Vec<&Spare> = candidates
+    let admitted: Vec<NodeId> = candidates
         .into_iter()
-        .filter(|spare| admitted(view, policy, leader, node, spare.node))
+        .filter(|spare| admitted(view, policy, leader, node, *spare))
         .collect();
     if admitted.is_empty() {
         return Err(HoldReason::SpareNotAdmitted { node });
     }
-    // Rule 12, and the first half of rule 13.
-    let live: Vec<AcceptorConfig> = admitted
+    // Rules 12 and 13: the first live `C'`, in the caller's order of the
+    // spares.
+    admitted
         .into_iter()
         .map(|spare| {
             let next = replaced(config, node, spare);
             assert!(!next.contains(node), "the silent member leaves");
-            assert!(next.contains(spare.node), "the spare joins");
+            assert!(next.contains(spare), "the spare joins");
             next
         })
-        .filter(|next| is_live(next, fresh))
-        .collect();
-    if live.is_empty() {
-        return Err(HoldReason::NewConfigurationLost { node });
-    }
-    // The second half of rule 13: a `C` that breaks the zone rule asks
-    // nothing of `C'`.
-    let zones_free = config.zone_rule() != ZoneRule::Holds;
-    let next = live
-        .into_iter()
-        .find(|next| zones_free || next.zone_rule() == ZoneRule::Holds)
-        .ok_or(HoldReason::ZoneRuleLost { node })?;
-    assert!(
-        zones_free || next.zone_rule() == ZoneRule::Holds,
-        "an order keeps the zone rule of the configuration in force"
-    );
-    Ok(next)
+        .find(|next| is_live(next, fresh))
+        .ok_or(HoldReason::NewConfigurationLost { node })
 }
 
 /// Rule 10: the spares, in the caller's order, that can replace `silent`:
-/// fresh, outside `config`, not retired, and on a zoned `config` of the
-/// domain of `silent`.
-fn candidate_spares<'s>(
+/// fresh, outside `config` and not retired.
+fn candidate_spares(
     view: &View,
     policy: &Policy,
     config: &AcceptorConfig,
     silent: NodeId,
-    spares: &'s [Spare],
-) -> Vec<&'s Spare> {
+    spares: &[NodeId],
+) -> Vec<NodeId> {
     assert!(config.contains(silent), "the silent member is a member");
-    let domain = config.domain_of(silent);
-    assert!(
-        domain.is_some() == config.is_zoned(),
-        "a member of a zoned configuration has a domain"
-    );
-    let candidates: Vec<&Spare> = spares
+    let candidates: Vec<NodeId> = spares
         .iter()
-        .filter(|spare| !config.contains(spare.node))
-        .filter(|spare| domain.is_none() || spare.domain.as_ref() == domain)
+        .copied()
+        .filter(|spare| !config.contains(*spare))
         .filter(|spare| {
-            view.nodes().get(&spare.node).is_some_and(|aged| {
+            view.nodes().get(spare).is_some_and(|aged| {
                 aged.age <= policy.max_age && !aged.feedback.retire_mark.checked
             })
         })
         .collect();
     assert!(
-        candidates.iter().all(|spare| spare.node != silent),
+        candidates.iter().all(|spare| *spare != silent),
         "the silent member is no spare of itself"
     );
     candidates
@@ -474,47 +444,23 @@ fn admitted(
 }
 
 /// Rule 12: `config` with `spare` in place of `silent`, with the same
-/// quorum system, the same counts of proxy leaders and replicas, and on a
-/// zoned `config` the domain of the spare, which rule 10 made the domain of
-/// `silent`.
+/// quorum system and the same counts of proxy leaders and replicas.
 ///
 /// # Panics
 ///
 /// If the new configuration cannot be built: a swap of one member keeps the
-/// size, so the quorum system still admits it, and rule 10 keeps only a
-/// spare whose domain is the well-formed domain of `silent`.
-fn replaced(config: &AcceptorConfig, silent: NodeId, spare: &Spare) -> AcceptorConfig {
+/// size, so the quorum system still admits it.
+fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorConfig {
     assert!(config.contains(silent), "the silent member is a member");
-    assert!(!config.contains(spare.node), "the spare is outside");
-    let built: Result<AcceptorConfig, ShapeError> = if config.is_zoned() {
-        let domain = spare
-            .domain
-            .clone()
-            .expect("rule 10 keeps a spare with a domain on a zoned configuration");
-        assert!(
-            config.domain_of(silent) == Some(&domain),
-            "rule 10 keeps a spare of the domain of the silent member"
-        );
-        let members = config
-            .members()
-            .iter()
-            .zip(config.domains())
-            .filter(|(id, _)| **id != silent)
-            .map(|(id, domain)| (*id, domain.clone()))
-            .chain(std::iter::once((spare.node, domain)))
-            .collect();
-        AcceptorConfig::try_zoned(members, config.quorum_system())
-    } else {
-        let members = config
-            .members()
-            .iter()
-            .copied()
-            .filter(|id| *id != silent)
-            .chain(std::iter::once(spare.node))
-            .collect();
-        AcceptorConfig::try_new(members, config.quorum_system())
-    };
-    let next = built
+    assert!(!config.contains(spare), "the spare is outside");
+    let members = config
+        .members()
+        .iter()
+        .copied()
+        .filter(|id| *id != silent)
+        .chain(std::iter::once(spare))
+        .collect();
+    let next = AcceptorConfig::try_new(members, config.quorum_system())
         .and_then(|next| next.try_with_counts(config.proxy_count(), config.replica_count()))
         .unwrap_or_else(|e| panic!("a swap of one member keeps the shape: {e}"));
     assert!(
@@ -524,10 +470,6 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: &Spare) -> AcceptorC
     assert!(
         next.quorum_system() == config.quorum_system(),
         "a replacement keeps the quorum system"
-    );
-    assert!(
-        next.is_zoned() == config.is_zoned(),
-        "a replacement keeps the labels"
     );
     next
 }

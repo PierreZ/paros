@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The jobs of the `mutants` job of `.github/workflows/mutants-nightly.yml`: one
-# job for each shard of each crate of the table below (today paros-consensus
-# only) whose `src/` main changed since <base>.
+# job for each shard of each crate of the table below (paros-consensus and
+# paros-controller) whose `src/` main changed since <base>.
 #
 #   scripts/mutants-plan.sh <base>
 #
@@ -34,7 +34,7 @@ base=${1:?usage: scripts/mutants-plan.sh <base>}
 
 entries=()
 # crate:lines:min
-for row in paros-consensus:125:2; do
+for row in paros-consensus:125:2 paros-controller:125:1; do
   IFS=: read -r crate per min <<< "$row"
   src=crates/lib/$crate/src
   if git diff --quiet "$base" HEAD -- "$src"; then

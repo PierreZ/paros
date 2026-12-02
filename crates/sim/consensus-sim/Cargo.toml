@@ -14,6 +14,8 @@ authors.workspace = true
 # probes in the walk's assertion table.
 [dependencies]
 paros-consensus = { workspace = true, features = ["assertions"] }
+# The journal controller of the `healing` flavor (`src/cluster/control.rs`).
+paros-controller.workspace = true
 # The seeded walk (moonpool #554). Pinned to the same moonpool rev as the
 # `moonpool-assertions` line of paros-consensus, so the workspace resolves one
 # copy of the assertion table.

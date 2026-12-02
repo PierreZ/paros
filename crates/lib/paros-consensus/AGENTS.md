@@ -14,7 +14,7 @@ The modules make three layers that point down only (#730 (paros-consensus rework
 - **Foundations**: `probe`, `types`, `membership`, `journal`, `contract`, `retained`. A
   foundation uses only foundations.
 - **Roles**: `acceptor`, `proposer`, `replica`, `belief`, `quorum_read`, `batcher`, `collector`,
-  `controller`, `decree`, `matchmaking`, `matchmaker`, `publisher`. A role uses foundations and roles, never a deployment.
+  `decree`, `matchmaking`, `matchmaker`, `publisher`. A role uses foundations and roles, never a deployment.
 - **Deployments**: `node`, `proxy_leader`, `replica_node`. A deployment wires roles and owns
   one `Ready`. It never uses another deployment.
 
@@ -33,7 +33,7 @@ Foundations:
 - `probe.rs` → `probe!(reachable, "..")` / `probe!(sometimes, cond, "..")` → coverage probes
   (#317) behind `assertions` (first in `lib.rs`: a textual-scope macro).
 - `types.rs` → the Paxos scalars: `NodeId`, `Slot`, `Ballot`, `Value` (its bytes are shared, `Arc<[u8]>`: a clone costs a count), `Fingerprint`, `Weigh` (the bytes a value holds: the unit of `Acceptor::retained_bytes`, which a driver reads through `ColocatedNode::retained_bytes` and `ReplicaNode::retained_bytes` to bound the memory of the retained log, #1153 (retained log memory)), and `fnv1a` with `FNV_OFFSET`, the one FNV-1a step every fingerprint and trace digest folds with.
-- `membership/` (`quorum_system.rs`, `acceptor_config.rs`, `ids.rs`, `matchmaker_set.rs`, `failure_domain.rs`, `zone_rule.rs`, `shape_error.rs`) → `ShapeError` (why a membership from the wire or an operator is refused), `AcceptorConfig` (labeled with `FailureDomain`s by `zoned`, #215 (zones); it names no cell: cells are the upper stack's, #1264 (remove the cell)), `ZoneRule` (`AcceptorConfig::zone_rule`: survives any one domain, no domain commits alone, through the quorum predicates), `MatchmakerSet`, `QuorumSystem::{Majority, Grid}` → the one quorum boundary, incl. column/row addressing; `Grid { rows, cols, acks }` is the acceptor partitions (#532): `acks` of one column decide, `rows - acks + 1` of every column elect, a row is a read quorum only when `acks = rows` (`QuorumSystem::grid`, `QuorumSystem::partitions`); a grid with `acks < rows` is admitted only when its Phase-1 quorums meet (`phase1_quorums_meet`, #1483 (read fence on a grid whose Phase-1 quorums do not meet)).
+- `membership/` (`quorum_system.rs`, `acceptor_config.rs`, `ids.rs`, `matchmaker_set.rs`, `shape_error.rs`) → `ShapeError` (why a membership from the wire or an operator is refused), `AcceptorConfig` (it names no cell and no zone: those are the upper stack's, #1264 (remove the cell); the zones left on 2026-12-02, `docs/architecture/05-failure-model-and-zones.md` §5), `MatchmakerSet`, `QuorumSystem::{Majority, Grid}` → the one quorum boundary, incl. column/row addressing; `Grid { rows, cols, acks }` is the acceptor partitions (#532): `acks` of one column decide, `rows - acks + 1` of every column elect, a row is a read quorum only when `acks = rows` (`QuorumSystem::grid`, `QuorumSystem::partitions`); a grid with `acks < rows` is admitted only when its Phase-1 quorums meet (`phase1_quorums_meet`, #1483 (read fence on a grid whose Phase-1 quorums do not meet)).
 - `journal.rs` + `journal/` → what the log carries, judged at apply (not Paxos):
   - `ids.rs` → `TenantId`, `JournalId`, `JournalIdentifier` (the identifier, #235), `LeaderUuid`, `Seq`.
   - `command.rs` → `Command`, `Control`, `Entry`, `command_fingerprint`.
@@ -46,7 +46,7 @@ Foundations:
   - `storage.rs` → `Storage`, the read-only recovery port.
   - `mem_storage.rs` → `MemStorage`: the in-memory `Storage` a driver writes with `apply` (tests, examples); `rot` damages a record into a faulty entry, and a later write at its slot heals it.
   - `hard_state.rs` → `HardState` (two scalars, `#[non_exhaustive]`); `config.rs` → `Config` (`proxy_count`, `replica_count`, `reply_owner`).
-  - `feedback.rs` → `NodeFeedback`, `LeaderFeedback`, `NodeInsight`, `ProxyFeedback`, `ProxyInsight`, `MatchmakerFeedback`, `ReplicaFeedback` → what each deployment reports about itself as plain data, through its `feedback()` (#1564 (journal controller, version 1)): metrics that the role counts and insights that it concluded. Not part of a `Ready`; reading it changes nothing.
+  - `feedback.rs` → `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`, `MatchmakerFeedback` → what `ColocatedNode`, `ProxyLeader` and `Matchmaker` report about themselves as plain data, through their `feedback()` (#1564 (journal controller, version 1)): only the fields that a rule of the journal controller (the crate `paros-controller`) reads; a count no rule reads stays in `counters()`. Not part of a `Ready`; reading it changes nothing.
   - `limits.rs` → `Limits` (the page sizes, the read window and the proxy leader's retention a deployment takes at construction), the ceilings (`RECOVERY_BATCH`, `PROMISE_BATCH`, `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE`, `CATCHUP_BATCH`) and the read-window floor `READ_TTL_TICKS` (crate-private: `Limits::kept_read_window` raises the driver's window to it).
 - `retained.rs` → `RetainedWindow` → a map with a floor under it.
 
@@ -66,7 +66,6 @@ Roles (pure tallies, no deployment knowledge):
 - `batcher.rs` → `Batcher`, `BatchLimits`, `Batch`, `Unbatcher` → the batcher's pure lanes (#145 (batchers)): one lane per journal, flushed at `flush_records`, before it would pass the limits, or at a tick; an empty or over-limit write goes alone; `Unbatcher::scatter` cuts a merged write's range into each write's own, densely and in order.
 - `publisher.rs` → `Publisher` → the node-side tally of the chain's publishes (R5): each `SegmentPublish` until a majority of one matchmaker generation acked it; reset at a new generation.
 - `collector.rs` → `Collector`, `GcStep` → the leader-side GC tally (#123): chosen-index reports, matchmaker acks, the effective floor. Its rule across a reconfiguration onto empty stores (`covered`: a Phase-2 quorum of `C_b` at or past the fence) has its TLA+ model in `specs/tla/truncation-reconfig/` (#1218 (truncation model, part 3)).
-- `controller.rs` + `controller/` → `View`, `evaluate`, `Policy`, `Spare`, `Decision`, `Order`, `HoldReason` → the journal controller of version 1 (#1564 (journal controller, version 1), §4.8): `view.rs` holds the last feedback of each deployment of one journal and its age in ticks of the holder; `rules.rs` is the ordered table of rules that `evaluate` reads from the top. It uses only the foundations, sends nothing and persists nothing; each order is a call a driver already makes.
 - `decree.rs` → `Decree<Id, V>`, `DecreePromise`, `AcceptFold`, `DECREE_SLOT` → single-decree Paxos over the shared `Proposer` and `Acceptor` at slot zero: the matchmaker handover's successor decree (`SuccessorDecree`), and any one-shot decision a caller above the core runs. Its TLA+ model is `specs/tla/decree/` (#1186 (rework 1.15)).
 - `matchmaking.rs` → `Matchmaking` → the candidate's matchmaking phase; `matchmaking/probe.rs` → `MembershipProbe` (#173: at boot; #270: re-probed from outside a heard belief; #278: against a matched fact or a won leadership, late answers folded).
 - `matchmaker.rs` → `Matchmaker` → the registry and its generations (re-exports the submodules below); a history page (`history_page`) leaves out a belief a later registration repeats (#570 (election duel outlasts the recovery tail)), but keeps each owner's lowest registration of each configuration (PR #1064 (gone-node gap)).
@@ -143,9 +142,9 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   the exit of every public mutating entry point; a new entry point calls it.
 - Hard `assert!` only, never `debug_assert!`; every public fn that can panic has `# Panics`
   (clippy pedantic enforces it).
-- `AcceptorConfig::try_new` / `try_zoned` / `try_with_counts` and `MatchmakerSet::try_new` are the
+- `AcceptorConfig::try_new` / `try_with_counts` and `MatchmakerSet::try_new` are the
   only constructors (deserialisation included, through `TryFrom`); they answer a malformed
-  membership with a `ShapeError`. `new`, `zoned` and `with_counts` panic on it, for values the
+  membership with a `ShapeError`. `new` and `with_counts` panic on it, for values the
   program builds itself. A configuration from the wire or an operator goes through `try_*`.
 - No tally compares a count against a threshold: every quorum question goes through `membership/`.
 - `ColocatedNode::adopt_configuration` (`node/helpers.rs`) is the one way the configuration in force moves.

@@ -12,10 +12,7 @@ pub mod storage;
 pub mod write;
 
 pub use config::Config;
-pub use feedback::{
-    LeaderFeedback, MatchmakerFeedback, NodeFeedback, NodeInsight, ProxyFeedback, ProxyInsight,
-    ReplicaFeedback,
-};
+pub use feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 pub use hard_state::HardState;
 pub use limits::Limits;
 pub use mem_storage::MemStorage;

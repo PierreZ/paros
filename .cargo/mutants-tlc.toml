@@ -11,7 +11,7 @@
 # (AGENTS.md, the absolute rule: no allow list).
 exclude_re = []
 
-test_package = ["paros-consensus", "consensus-sim"]
+test_package = ["paros-consensus", "paros-controller", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.

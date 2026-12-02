@@ -70,7 +70,7 @@
 
 mod common;
 
-use paros_consensus::contract::{MemStorage, NodeInsight, Party};
+use paros_consensus::contract::{MemStorage, Party};
 use paros_consensus::journal::{
     Command, Control, JournalIdentifier, LeaderUuid, Outcome, ReplicaSet, Segment, SegmentId, Seq,
 };
@@ -669,7 +669,7 @@ fn read_the_feedback(cluster: &mut Cluster) {
     let feedback = cluster.node(N1).feedback();
     let leading = feedback.leading.as_ref().expect("node 1 leads");
     assert!(leading.settled);
-    let (floor, _) = leading.gc_effective.clone().expect("an effective floor");
+    let floor = leading.gc_effective.expect("an effective floor");
     let windows = leading
         .missed
         .iter()
@@ -677,11 +677,6 @@ fn read_the_feedback(cluster: &mut Cluster) {
         .map(|(_, windows)| *windows)
         .expect("the leader counts the windows node 5 missed");
     assert!(windows >= 2);
-    assert!(
-        feedback
-            .insights
-            .contains(&NodeInsight::MemberSilent { node: N5, windows })
-    );
     println!("   node 1 leads, floor {floor}; node 5 missed {windows} windows in a row");
 
     // The matchmakers report the configuration in force; it is the
@@ -692,14 +687,12 @@ fn read_the_feedback(cluster: &mut Cluster) {
         reported.effective.map(|(_, config)| config).as_ref(),
         Some(&feedback.acceptors)
     );
-    // A proxy leader and a replica report what they did.
+    // A proxy leader reports the leadership it works for.
     let proxy = cluster.proxy(ProxyId(0)).feedback();
-    assert_eq!(proxy.open_rounds, 0);
-    let replica = cluster.replica(R10).feedback();
-    assert!(replica.learned > 0);
+    assert_eq!(proxy.ballot, feedback.ballot);
     println!(
-        "   matchmaker 1 reports the configuration of node 1; proxy 0 decided {}; replica 10 learned {}",
-        proxy.decided, replica.learned
+        "   matchmaker 1 reports the configuration of node 1; proxy 0 works for ballot {}",
+        proxy.ballot
     );
 
     // Node 5 is back: its next ack forgets the count.

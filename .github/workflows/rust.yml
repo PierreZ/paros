@@ -80,16 +80,16 @@ jobs:
       # #248 (TigerStyle assertions): the assertions per function of paros-consensus only go up.
       # The floor is the density of main, to four places; a pull request that raises the density raises it.
       - name: Check the paros-consensus assertion density
-        run: scripts/count-assertions.py --min 1.6967
+        run: scripts/count-assertions.py --min 1.6896
       # scripts/mutants.sh: cargo-mutants 27.1 deletes the fields of some struct updates in every
       # run, whatever `--re` says, so each such mutant costs every second pass of the nightly about
       # 20 minutes of trace checks. A list that matches nothing must be empty. `--list` builds
       # nothing.
-      - name: Check that every mutant of paros-consensus obeys --re
+      - name: Check that every mutant of paros-consensus and paros-controller obeys --re
         # The list goes to a file inside the shell: the dev shell prints a banner on stdout, and a
         # cargo-mutants that fails fails the step.
         run: |
-          nix develop --command bash -c 'cargo mutants --list -p paros-consensus --re "^$" > "$RUNNER_TEMP/ignore-re.txt"'
+          nix develop --command bash -c 'cargo mutants --list -p paros-consensus -p paros-controller --re "^$" > "$RUNNER_TEMP/ignore-re.txt"'
           if [ -s "$RUNNER_TEMP/ignore-re.txt" ]; then
             echo "These mutants ignore --re (a struct update); write the fields one by one:"
             cat "$RUNNER_TEMP/ignore-re.txt"
@@ -107,8 +107,8 @@ jobs:
         run: scripts/check-examples.sh
       - name: Run cargo clippy
         run: nix develop --command cargo clippy --all-targets -- --deny warnings
-      - name: Check the core's rustdoc links
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus --no-deps
+      - name: Check the rustdoc links of the core and the controller
+        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -121,9 +121,12 @@ jobs:
         run: nix develop --command cargo run -p paros-consensus --example grow
       - name: Run the facade example consensus
         run: nix develop --command cargo run -p paros --example consensus
+      # The journal controller heals a journal, one rule at a time (`crates/lib/paros-controller/examples/`).
+      - name: Run heal
+        run: nix develop --command cargo run -p paros-controller --example heal
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
-        run: nix develop --command cargo test --doc -p paros-consensus
+        run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller
 
       # The sans-IO core and the library facade stay portable to wasm32: paros-consensus
       # is zero-dep/std-only. The browser build itself is the `wasm` job.

@@ -1,10 +1,10 @@
 # The journal controller
 
-Group: Operations. Status: verified 2026-11-26.
+Group: Operations. Status: verified 2026-11-26; the crate and the feedback changed 2026-12-02.
 
 The **journal controller** reads the feedback of the roles of one journal and decides at most
 one order: replace a silent acceptor with a spare, or retire a node that left
-every configuration. It is a pure function, `controller::evaluate(view, spares, policy)`, and
+every configuration. It is a pure function, `paros_controller::evaluate(view, spares, policy)`, and
 each order is a call that a driver already makes. It adds no message, no term and no durable
 state to the protocol: the leader only counts, in volatile state, the windows that each member
 missed.
@@ -42,15 +42,15 @@ heal with no person in the loop (`docs/architecture/01-goal.md` §1.1).
 
 | Party | State | Durable? |
 |---|---|---|
-| Each deployment (`ColocatedNode`, `ProxyLeader`, `ReplicaNode`, `Matchmaker`) | `feedback()`: metrics and insights of what the role does itself (`contract/feedback.rs`) | no, computed on each call |
+| Each deployment (`ColocatedNode`, `ProxyLeader`, `Matchmaker`) | `feedback()`: what the role does itself, cut to the fields that a rule reads (`contract/feedback.rs` of `paros-consensus`) | no, computed on each call |
 | Leader | `Authority::missed`: for each member, the `CheckQuorum` windows in a row it missed | no, volatile |
 | Controller | `View`: the last feedback of each party and its age in ticks | no: a controller that restarts has an empty view |
-| Caller | the spares it offers (`Spare`: a node and an optional failure domain) and the `Policy` | the caller's choice |
+| Caller | the spares it offers (a list of `NodeId`) and the `Policy` | the caller's choice |
 
 Each role reports only what it does itself. The leader reports its quorum window
-(`LeaderFeedback::missed`, `NodeInsight::MemberSilent`), a proxy leader its Phase 2
-(`ProxyInsight::ColumnSilent`, `ProxyInsight::ColumnBlocked`), a node its retire mark and the
-floor it heard (`NodeInsight::RetirementUnchecked`, `NodeInsight::MayRetire`).
+(`LeaderFeedback::missed`), a proxy leader the leadership it works for and its pool, a
+matchmaker its set and the configuration in force, a node its retire mark and the floor at
+which it waits for the check of the matchmakers (`NodeFeedback::retirement_unchecked`).
 
 ## 4. Normal flow
 
@@ -71,7 +71,7 @@ sequenceDiagram
     D->>R: check_retirement(watermark), then may_retire(watermark)
 ```
 
-The rules are one ordered table (`controller/rules.rs`, rules 1 to 14); the first rule that
+The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14); the first rule that
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
 above the leader's), no Phase-1 quorum of fresh members. Rule 6 retires a
@@ -79,7 +79,7 @@ node outside each configuration in force once the leader made a GC floor effecti
 `Steady` when no member is silent. Rule 5 gives no hold by itself. Rules 8 to 11 and 13 hold
 when no replacement can start now: the leadership is not settled (8), a configuration other than
 the leader's is still in force (9), no spare fits or none is admitted (10, 11), or no new
-configuration is live at once or keeps the zone rule (13). Rule 12 is an assertion, and rule 14
+configuration is live at once (13). Rule 12 is an assertion, and rule 14
 orders the replacement.
 
 ## 5. Recovery flow
@@ -141,17 +141,18 @@ judges:
 
 ## 9. In paros
 
-- `controller.rs` (`Spare`, `Policy`, `Decision`, `Order`, `HoldReason`), `controller/view.rs`
-  (`View`), `controller/rules.rs` (`evaluate`, rules 1 to 14). A module of `paros-consensus`, in
-  the roles layer; it uses only `contract`, `membership` and `types` (§4.8.3).
-- `contract/feedback.rs`: `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`,
-  `MatchmakerFeedback`, `ReplicaFeedback`, `NodeInsight`, `ProxyInsight`. Each deployment has
+- The crate `paros-controller` (`crates/lib/paros-controller`, layer 1 of `scripts/layers.sh`):
+  `lib.rs` (`Policy`, `Decision`, `Order`, `HoldReason`), `view.rs` (`View`), `rules.rs`
+  (`evaluate`, rules 1 to 14), and the example `heal`. It reads only the feedback types, the
+  membership and the scalars of `paros-consensus` (§4.8.3). The facade re-exports it as
+  `paros::controller`.
+- `contract/feedback.rs` of `paros-consensus`: `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`,
+  `MatchmakerFeedback`. `ColocatedNode`, `ProxyLeader` and `Matchmaker` each have
   `feedback(&self)`.
 - `proposer/authority.rs`: `Authority::missed`, the windows in a row that each member missed.
 - `node/reconfigure.rs`: `ReconfigureRefusal::Unproven`.
-- Judges: the table tests of `controller/rules.rs`; the core probes "controller: rule 6 orders a
-  node outside the configuration to retire" and "controller: rule 14 orders a spare in place of
-  a silent member"; the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
+- Judges: the table tests of `rules.rs`; the reach points `CONTROL_RETIRE` and
+  `CONTROL_RECONFIGURE` of the walk (an order of rule 6 and of rule 14); the `healing` flavor of `consensus-sim` (`cluster/control.rs`), where a
   member stops for good when the faults stop and two controllers (one with a view 8 rounds late)
   heal the journal; the oracles `HEALED` and `NO_FALSE_SILENCE` (`oracle/healed.rs`) with the
   mutants `DropOrders`, `DropRetires` and `LateView`; the trace check of the walk against
@@ -178,9 +179,9 @@ judges:
   order leaves a checked node running. The node's driver keeps the order and calls `may_retire`
   until the node retires (`Controllers::retiring`, `cluster/control.rs`); `HEALED` requires that
   the node retires, and `Mutant::DropRetires` is its control.
-- **A grid moves members.** A spare of the same failure domain does not always keep the zone rule
-  of a grid, because a grid places members by their sorted position. Rule 13 checks the zone rule
-  of the new configuration (§4.8.2).
+- **A grid moves members.** A grid places members by their sorted position, so a spare whose id
+  does not sort in the place of the silent member moves other members to other columns. Rule 13
+  judges the new configuration as it is built (§4.8.2).
 
 ## 11. Relatives
 
@@ -189,7 +190,6 @@ judges:
 - [check-quorum](check-quorum.md): the windows that give the silent members and the proof of
   leadership.
 - [proxy-leaders](proxy-leaders.md): the columns that a proxy leader reports.
-- [zone-rule](zone-rule.md): the shape that a replacement keeps.
 
 ## 12. Sources
 
@@ -206,4 +206,4 @@ judges:
 - [AWS] Cell-based architecture, `docs/references/papers/aws-cell-based-architecture/transcript.md`
   §6.1 (control plane and data plane, static stability).
 - paros: `docs/architecture/04-8-journal-controller.md` §4.8, `specs/tla/retire-fence/`,
-  `crates/lib/paros-consensus/src/controller/rules.rs`.
+  `crates/lib/paros-controller/src/rules.rs`.

@@ -1,6 +1,6 @@
 [package]
 name = "paros"
-description = "Paxos in Rust: the library. One crate a program depends on; today it holds the sans-IO consensus core (`paros::consensus`)"
+description = "Paxos in Rust: the library. One crate a program depends on; it holds the sans-IO consensus core (`paros::consensus`) and its journal controller (`paros::controller`)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,11 +14,12 @@ readme = "../../../README.md"
 exclude = ["AGENTS.md", "CLAUDE.md"]
 
 # The facade: each layer is its own crate, and this crate re-exports each one
-# as a module: today the sans-IO consensus core. The
+# as a module: the sans-IO consensus core and its journal controller. The
 # journal layers of the old designs are at the tags `v0.2.0-alpha.1` and
 # `journal-design-a` (docs/archive/).
 [dependencies]
 paros-consensus = { workspace = true, features = ["tracing", "assertions", "serde"] }
+paros-controller = { workspace = true, features = ["tracing", "serde"] }
 
 [lints]
 workspace = true

@@ -104,7 +104,8 @@ jobs:
             --prefer '^(paros_consensu|consensus_sim|flavors|walks|mutants|traces|coverage)' \
             --avoid '^(java|cargo|rustc|nix|node|Runner\.|earlyoom)' \
             > earlyoom.log 2>&1 &
-      # `scripts/mutants.sh` runs paros-consensus, in two passes.
+      # `scripts/mutants.sh` runs the mutants of paros-consensus and paros-controller that the
+      # diff of this crate names, in two passes.
       - name: Run the mutants of the lines main changed
         env:
           BASE: ${{ needs.plan.outputs.base }}
