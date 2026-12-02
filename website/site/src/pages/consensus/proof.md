@@ -35,8 +35,8 @@ A walk is a `Flavor` of `consensus-sim` (`cluster/flavor.rs`), or its own walk w
 | Leader handoff | `leader-handoff/`, `node/` | `node/LeaderHandoffTrace.tla` | `handoff` |
 | Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `compartments` |
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
-| Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments`, `compartments_compacting` |
-| Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `compartments`, `lagging_reads` |
+| Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |
+| Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `lagging_reads` |
 | Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring` |
 | Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring` |
 | Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover` |

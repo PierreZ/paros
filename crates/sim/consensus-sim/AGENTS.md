@@ -269,7 +269,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
   `Mutant::KeepProxyRounds`); the handoff against `node/LeaderHandoffTrace` (control: a handoff
-  that rewinds the frontier, `Mutant::RewindHandoff`); every flavor without matchmakers against
+  that rewinds the frontier, `Mutant::RewindHandoff`); the flavors `multi_paxos`, `handoff`, `partitions`, `proxies`, `compartments` and `compaction` against
   `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);

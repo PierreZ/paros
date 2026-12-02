@@ -461,9 +461,9 @@ impl Flavor {
     /// that has not admitted it ignores a configuration that names it while
     /// it promises that configuration's ballot. Its belief stays below its
     /// promise, and a read it opens or holds on the older basis must end.
-    /// The walk is the control of #1228: with the reader gated on its belief
-    /// ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES`
-    /// catches, so it walks 120 seeds.
+    /// The walk is the control of #1228, so it walks 120 seeds: with the
+    /// reader gated on its belief ballot, `READ_SEES_WRITES` catches a stale
+    /// read within them.
     #[must_use]
     pub fn lagging_reads() -> Self {
         Self {
