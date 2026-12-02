@@ -98,7 +98,11 @@ Test only: `publish = false`, never a dependency of another crate.
     the one the chosen log gives: a start and an end each at the slot after a chosen `Roll` that
     the journal rules fold into the next segment, the replicas that `Roll` named, and the boundary
     state, term included, that the journal rules fold after it; judged after each publish and each
-    handover step at a matchmaker), `TAIL_KEPT` (on a flavor
+    handover step at a matchmaker), `JOIN_HELD` (a node takes a floor over positions that the
+    journal keeps only as a new member that joins: the slot before the floor is a chosen `Roll`
+    that names the node for the first time, and a majority of the machines that kept the segment
+    before each sent the node a `SegmentStart` with that start; M3 of §4.7.5, D14; judged at each
+    `WriteOp::TrimmedTo` that reaches a disk), `TAIL_KEPT` (on a flavor
     that moves, `Flavor::moving`: once the faults stop, the machines that the chosen log names
     for its tail segment, by the ledger's own fold, are the members of the leader's
     configuration; M2 of §4.7.5 of `docs/architecture/04-7-segments.md`; judged with the
@@ -233,7 +237,7 @@ Test only: `publish = false`, never a dependency of another crate.
   #1228: with the reader gated on its belief ballot, seeds 67, 71 and 99 serve a stale read that
   `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
-  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::NoCut`: the driver boots the nodes of the flavor `segment-move` with no machines named for the first segment, so no leader of a new set cuts the log, caught by `TAIL_KEPT`; `Mutant::EarlyPublish`: a leader's driver
+  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::NoCut`: the driver boots the nodes of the flavor `segment-move` with no machines named for the first segment, so no leader of a new set cuts the log, caught by `TAIL_KEPT`; `Mutant::JoinOnOne`: the network delivers each `SegmentStart` once more for each other machine that kept the segment, so a new member joins on one answer, caught by `JOIN_HELD`; `Mutant::EarlyPublish`: a leader's driver
   publishes the end of the tail segment as the leader admits a `Roll`, caught by `CHAIN_TRUE`;
   `Mutant::CorruptTrimSegment`: a trim jump
   that carries the next segment, caught by the journal rules, whose spec folds the `Roll`).

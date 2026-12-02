@@ -14,10 +14,15 @@ impl ColocatedNode {
             return;
         }
         let writes = self.pending_writes.len();
+        let promised = self.acceptor.promised();
         self.serve_slots(from, from_slot);
         assert!(
             self.pending_writes.len() == writes,
             "serving catch-up writes nothing"
+        );
+        assert!(
+            self.acceptor.promised() == promised,
+            "serving catch-up moves no promise"
         );
     }
 

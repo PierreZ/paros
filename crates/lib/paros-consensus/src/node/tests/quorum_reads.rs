@@ -571,13 +571,10 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
 fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_ignored() {
     let wide = [0, 1, 2, 3, 4];
     let lagging = [0, 1, 2];
-    let mut nodes = [
-        deployed_node(0, &[0, 1, 2], &wide, 1),
-        deployed_node(1, &[0, 1, 2], &lagging, 1),
-        deployed_node(2, &[0, 1, 2], &lagging, 1),
-        deployed_node(3, &[0, 1, 2], &wide, 1),
-        deployed_node(4, &[0, 1, 2], &wide, 1),
-    ];
+    let mut nodes: [ColocatedNode; 5] = std::array::from_fn(|i| {
+        let pool: &[u64] = if i == 1 || i == 2 { &lagging } else { &wide };
+        deployed_node(i as u64, &[0, 1, 2], pool, 1)
+    });
     let mut mms = registries(1);
 
     let b_old = settle_under_c_old(&mut nodes, &mut mms);
@@ -684,13 +681,10 @@ fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_
 fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
     let wide = [0, 1, 2, 3, 4];
     let lagging = [0, 1, 2];
-    let mut nodes = [
-        deployed_node(0, &[0, 1, 2], &wide, 1),
-        deployed_node(1, &[0, 1, 2], &lagging, 1),
-        deployed_node(2, &[0, 1, 2], &lagging, 1),
-        deployed_node(3, &[0, 1, 2], &wide, 1),
-        deployed_node(4, &[0, 1, 2], &wide, 1),
-    ];
+    let mut nodes: [ColocatedNode; 5] = std::array::from_fn(|i| {
+        let pool: &[u64] = if i == 1 || i == 2 { &lagging } else { &wide };
+        deployed_node(i as u64, &[0, 1, 2], pool, 1)
+    });
     let mut mms = registries(1);
     let b_old = settle_under_c_old(&mut nodes, &mut mms);
 

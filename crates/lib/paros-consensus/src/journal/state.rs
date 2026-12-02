@@ -356,6 +356,25 @@ impl JournalState {
         }
     }
 
+    /// The position of the last move: only a valid `Roll` that names
+    /// machines moves it, to the next position.
+    fn assert_moved(&self, before: &Self, outcome: &Outcome) {
+        if self.moved_at != before.moved_at {
+            assert!(
+                matches!(outcome, Outcome::Rolled(_)),
+                "only a valid Roll moves the position of the last move"
+            );
+            assert!(
+                self.replicas.is_some(),
+                "only a Roll that names machines moves the position of the last move"
+            );
+            assert!(
+                self.moved_at == self.next_seq,
+                "a move is recorded at the next position"
+            );
+        }
+    }
+
     /// The postconditions of one `apply`, from the state `before` it: each
     /// scalar is monotone, and each outcome moves exactly its own scalars.
     fn assert_transition(&self, before: &Self, slot: Slot, outcome: &Outcome) {
@@ -445,22 +464,7 @@ impl JournalState {
                 assert!(self.term == before.term, "a Roll keeps the term");
             }
         }
-        // The position of the last move: only a valid `Roll` that names
-        // machines moves it, to the next position.
-        if self.moved_at != before.moved_at {
-            assert!(
-                matches!(outcome, Outcome::Rolled(_)),
-                "only a valid Roll moves the position of the last move"
-            );
-            assert!(
-                self.replicas.is_some(),
-                "only a Roll that names machines moves the position of the last move"
-            );
-            assert!(
-                self.moved_at == self.next_seq,
-                "a move is recorded at the next position"
-            );
-        }
+        self.assert_moved(before, outcome);
         // The refusals name the view they were judged against.
         if let Outcome::Refused(judged)
         | Outcome::Truncated(judged)

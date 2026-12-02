@@ -233,7 +233,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/`, `segment-join/` | the model, `segment-order/` for the order of the sets (D13), and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
+| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the join one slot past the cut (M3, D14): `node/join.rs`; the retry below a move (D15): `journal/state.rs` (`moved_at`); M4, M5 and M8 are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/`, `segment-join/`, `segment-retry/` | the model, `segment-order/` for the order of the sets (D13), for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`), and for the join the unit tests of `node/tests/join.rs` and the oracle `JOIN_HELD` of that flavor; the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -3094,11 +3094,39 @@ What the checks do not show. The question of how a new member learns the held pr
 - A new member keeps one answer for each machine and asks only for its first set.
 - The results are for six bounded shapes, and the three largest are `long` checks. The weekly
   guard mutants do not run a `long` check.
-- The messages of the code are not decided, and the liveness of a join is not checked.
+- The messages of the code are decided (D14 of §4.7.2: `Message::SegmentStart`, a join one slot
+  past the cut). The code does not send `pre` or `clean`: one slot past the cut, a machine whose
+  fold applied the cut holds each slot below it or joined past its own cut. The liveness of a
+  join is not checked.
 
 `Tell` has no guard (`Next` chooses who asks whom), so no guard mutant judges it. A machine that
 lost its disk or retired answers too, with the answer of an empty store; that adds behaviours
 only. Each guard mutant of `SegmentMove.tla` also runs the `ci` checks of this folder.
+
+### `segment-retry/`: one answer to a retry of a write below a move
+
+D15 of §4.7.2. A member that joined a new set (D14) holds no record below its floor. Before D15
+the fold answered a retry of a write from its record (`Duplicate` when the records are the same,
+`Conflict` when they differ), so a node that joined could not give the answer that a node of
+the old set gives, and one slot had two outcomes. The model `SegmentRetry.tla` is the chosen log
+alone: three nodes fold a log of five slots (writes, retries with the same or other records,
+cuts and truncations), and a node can join one slot past a cut. `RetryRule` is the answer to a
+retry: `"moved"` (D15: the journal state keeps the position of the last move, and each node
+answers a retry below it "moved", with no read of a record), `"record"` (the rule before) and
+`"floor"` (only the node that does not hold the record answers "moved").
+
+| Check | Result |
+|---|---|
+| `safety` | pass: every node gives each slot the same answer (`OneAnswer`), and a fold reads only a record that its node holds (`ReadsHeld`) |
+| `by_record`, `by_floor` | violation: two answers for one slot, or a read of a record below a floor |
+| `join_any` | violation: with a join at any slot (step 3 of the move), a retry above the last move reads a record below the floor. D15 alone is not enough for a join before the cut |
+| `reach_moved`, `reach_duplicate`, `reach_moved_held` | violation (reach): a node that joined answers "moved"; it answers "duplicate" for a record of its own segment; a node answers "moved" for a record that it holds |
+
+Results (`segment-retry/checks.txt`; TLC 2.19, 2026-12-02): `safety` 20,037 distinct states,
+under a minute for the folder. The four guards of the model are each caught by a `ci` check
+(`scripts/mutate-tla.py`). What the model does not show: the messages, the ballots and the
+choice of a slot (the log is given), and the read of a record of an older segment by its caller.
+The code: `JournalState::moved_at`, `Outcome::Moved`, `JournalState::compared_from`.
 
 ### `segment-order/`: the sets of machines follow the order of the rounds
 

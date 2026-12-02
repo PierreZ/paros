@@ -440,8 +440,12 @@ impl Ledger {
         }
         let below = journal.view_after(cut, lookup).next_seq;
         // The first position that the whole chosen prefix keeps.
-        let end = (0..).find(|s| lookup(Slot(*s)).is_none()).expect("a hole");
-        let released = journal.view_after(Slot(end - 1), lookup).first_seq;
+        let top = self.highest_chosen().expect("the cut is chosen").0;
+        let last = (cut.0..=top)
+            .take_while(|s| lookup(Slot(*s)).is_some())
+            .last()
+            .expect("the cut is chosen");
+        let released = journal.view_after(Slot(last), lookup).first_seq;
         if released >= below {
             return false;
         }

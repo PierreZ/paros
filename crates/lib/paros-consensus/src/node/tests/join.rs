@@ -199,12 +199,7 @@ fn only_a_keeper_that_applied_the_cut_answers_with_the_start() {
         NodeId(2),
         Message::Commit {
             from: Party::Node(NodeId(0)),
-            ballot: nodes[0]
-                .acceptor
-                .record(Slot(0))
-                .expect("a record")
-                .0
-                .to_owned(),
+            ballot: nodes[0].acceptor.record(Slot(0)).expect("a record").0,
             slot: Slot(0),
             command: nodes[0].chosen_at(Slot(0)).expect("chosen").clone(),
         },

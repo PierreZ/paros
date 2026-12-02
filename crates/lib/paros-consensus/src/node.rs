@@ -432,7 +432,7 @@ pub struct ColocatedNode {
     catchup_asked: Option<Slot>,
     /// The answers that this node counts toward its join as a member of a
     /// new set (`node/join.rs`, M3 of §4.7.5). Volatile: a boot asks again.
-    join: Option<join::Join>,
+    join: Option<Box<join::Join>>,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -601,20 +601,12 @@ impl ColocatedNode {
                 slot,
                 command,
             } => self.on_commit(from, ballot, slot, &command),
-            Message::CatchUpRequest { from, from_slot } => {
-                self.on_catchup_request(from, from_slot);
-            }
-            Message::CatchUpKept { from, from_slot } => {
-                self.on_catchup_kept(from, from_slot);
-            }
+            Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
             Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
-            Message::SegmentStart {
-                from,
-                start,
-                state,
-                keepers,
-            } => self.on_segment_start(from, start, state, keepers),
+            msg @ (Message::SegmentStart { .. } | Message::CatchUpKept { .. }) => {
+                self.step_join(msg);
+            }
             Message::Relinquish {
                 from,
                 to,

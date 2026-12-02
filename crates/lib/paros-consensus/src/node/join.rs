@@ -97,6 +97,10 @@ impl ColocatedNode {
                 return None;
             }
             assert!(
+                tail.start.0 == slot.0 + 1,
+                "a segment starts one slot past its cut"
+            );
+            assert!(
                 tail.start > from_slot,
                 "the segment of a new member starts above the slot that it asked from"
             );
@@ -145,11 +149,29 @@ impl ColocatedNode {
                     tail.start < start && names(&self.replica.journal_at(tail.start))
                 })
     }
+    /// Step a message of the join: the start of a segment, or the request
+    /// of a machine that refused a join.
+    ///
+    /// # Panics
+    ///
+    /// If `msg` is no message of the join.
+    pub(super) fn step_join(&mut self, msg: Message) {
+        match msg {
+            Message::SegmentStart {
+                from,
+                start,
+                state,
+                keepers,
+            } => self.on_segment_start(from, start, state, keepers),
+            Message::CatchUpKept { from, from_slot } => self.on_catchup_kept(from, from_slot),
+            other => unreachable!("{} is no message of the join", other.kind()),
+        }
+    }
 
     /// Count the answer of `from` toward the join of this node at `start`,
     /// and join on a plain majority of `keepers`.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, start = start.0)))]
-    pub(super) fn on_segment_start(
+    fn on_segment_start(
         &mut self,
         from: NodeId,
         start: Slot,
@@ -210,7 +232,7 @@ impl ColocatedNode {
             join.start == start && join.state == state && join.keepers == keepers
         });
         let mut join = match self.join.take() {
-            Some(join) if same => join,
+            Some(join) if same => *join,
             _ => Join {
                 start,
                 state,
@@ -225,6 +247,10 @@ impl ColocatedNode {
                 "join: a new member takes its floor one slot past the cut"
             );
             assert!(
+                join.start > self.acceptor.first_slot(),
+                "a join moves the floor up"
+            );
+            assert!(
                 join.answered
                     .iter()
                     .all(|a| join.keepers.members().contains(a)),
@@ -232,6 +258,10 @@ impl ColocatedNode {
             );
             self.jump_to(join.start, join.state);
             assert!(self.join.is_none(), "a jump ends the join");
+            assert!(
+                self.acceptor.first_slot() == start,
+                "a member that joined has its floor at the start of its segment"
+            );
             return;
         }
         // The first answer, or one more answer of a machine already
@@ -255,6 +285,6 @@ impl ColocatedNode {
             join.start > self.acceptor.first_slot(),
             "an open join lies above the floor"
         );
-        self.join = Some(join);
+        self.join = Some(Box::new(join));
     }
 }

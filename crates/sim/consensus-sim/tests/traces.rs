@@ -299,6 +299,10 @@ fn tlc_accepts_the_segment_walks() {
 /// matchmaker spec follows it as an opaque fresh command of that ballot, so
 /// it checks that the cut is a proposal that a leader may make there. That
 /// the set in force keeps the tail is judged on these walks by `TAIL_KEPT`.
+/// The spec does not see the floor of a join (it follows no floor on these
+/// walks, and the node model has no segments): the join is judged by
+/// `JOIN_HELD`, and the spec checks the votes and the learns of a member
+/// that joined from its floor on.
 #[test]
 fn tlc_accepts_the_segment_move_walks() {
     accepts(Spec::Matchmaker, &Flavor::segment_move());

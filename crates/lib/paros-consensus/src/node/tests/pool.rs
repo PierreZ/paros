@@ -56,13 +56,8 @@ fn a_set_is_learned_only_once_the_matchmaker_pool_admits_its_members() {
 #[test]
 fn a_reconfiguration_names_a_node_only_once_the_pool_admits_it() {
     let pool = [0, 1, 2, 3, 4];
-    let mut nodes = [
-        deployed_node(0, &[0, 1, 2], &pool, 1),
-        deployed_node(1, &[0, 1, 2], &pool, 1),
-        deployed_node(2, &[0, 1, 2], &pool, 1),
-        deployed_node(3, &[0, 1, 2], &pool, 1),
-        deployed_node(4, &[0, 1, 2], &pool, 1),
-    ];
+    let mut nodes: [ColocatedNode; 5] =
+        std::array::from_fn(|i| deployed_node(i as u64, &[0, 1, 2], &pool, 1));
     let mut mms = registries(1);
     campaign(&mut nodes[0]);
     let requests = drain_match_requests(&mut nodes[0]);

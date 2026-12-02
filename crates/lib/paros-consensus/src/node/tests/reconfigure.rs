@@ -25,13 +25,8 @@ pub(super) fn deployed_cluster() -> ([ColocatedNode; 5], Vec<Matchmaker>) {
 /// [`deployed_cluster`] with `matchmakers` matchmakers in the set.
 pub(super) fn deployed_cluster_with(matchmakers: u64) -> ([ColocatedNode; 5], Vec<Matchmaker>) {
     let pool = [0, 1, 2, 3, 4];
-    let mut nodes = [
-        deployed_node(0, &[0, 1, 2], &pool, matchmakers),
-        deployed_node(1, &[0, 1, 2], &pool, matchmakers),
-        deployed_node(2, &[0, 1, 2], &pool, matchmakers),
-        deployed_node(3, &[0, 1, 2], &pool, matchmakers),
-        deployed_node(4, &[0, 1, 2], &pool, matchmakers),
-    ];
+    let mut nodes: [ColocatedNode; 5] =
+        std::array::from_fn(|i| deployed_node(i as u64, &[0, 1, 2], &pool, matchmakers));
     let mut mms = registries(matchmakers);
     campaign(&mut nodes[0]);
     let requests = drain_match_requests(&mut nodes[0]);
