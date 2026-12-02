@@ -81,7 +81,7 @@
 use crate::journal::{
     Command, Control, Entry, LeaderUuid, ReplicaSet, Roll, Segment, SegmentId, Seq,
 };
-use crate::types::{Ballot, Slot};
+use crate::types::Slot;
 
 /// Who may write a journal (`docs/architecture/02-data-plane.md` §2, decided on
 /// 2026-10-04): fixed when the journal is created, and never changed. The
@@ -123,22 +123,12 @@ pub struct JournalState {
     /// ever chosen in it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub segment: Segment,
-    /// The machines that keep the tail segment (R6, D4 of §4.7; M1 of
-    /// §4.7.5): the set that the last valid `Roll` naming one named. A `Roll`
-    /// with no set keeps the set of the segment before it. `None` until a
-    /// `Roll` named one: the machines of the first segment, which the
-    /// bootstrap configuration names
-    /// ([`crate::contract::Config::segment_replicas`]), keep every segment
-    /// until then. A function of the chosen prefix like the rest of the
+    /// The replicas of the tail segment that the last valid `Roll` naming a
+    /// set named (R6, D4 of §4.7): a `Roll` with no set keeps the set of the
+    /// segment before it. `None` until a `Roll` named one. A function of the chosen prefix like the rest of the
     /// state, so the floor seals it and a trim-point jump carries it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub replicas: Option<ReplicaSet>,
-    /// The round that named `replicas` ([`crate::journal::Keepers::round`]):
-    /// [`Ballot::zero`] until a `Roll` named a set. A `Roll` that names
-    /// machines opens a segment only from a round at or above it
-    /// ([`Roll::opens`], D13 of §4.7.2).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub named_at: Ballot,
 }
 
 /// What a client learns of a journal's state (#241): the [`JournalState`]
@@ -417,14 +407,6 @@ impl JournalState {
     /// ignored `Roll` names the tail it was judged against.
     fn assert_segment(&self, before: &Self, slot: Slot, outcome: &Outcome) {
         assert!(
-            self.named_at >= before.named_at,
-            "the round that named the machines of the tail never goes back"
-        );
-        assert!(
-            self.named_at == before.named_at || self.segment.id > before.segment.id,
-            "only a valid Roll names the machines of the tail"
-        );
-        assert!(
             self.segment.id >= before.segment.id,
             "a journal's tail segment never goes back"
         );
@@ -462,16 +444,19 @@ impl JournalState {
     /// same slot everywhere, and a segment has one end (R3; `SegsAgree` of
     /// `specs/tla/multi-paxos-roll/`).
     fn apply_roll(&mut self, slot: Slot, roll: &Roll) -> Outcome {
-        if !roll.opens(self.segment.id, self.named_at) {
+        let next = self.segment.id.after(roll);
+        if next == self.segment.id {
             return Outcome::RollIgnored(self.segment);
         }
-        let next = self.segment.id.after(roll);
         let before = self.segment;
         self.segment = before.rolled_at(slot);
         if let Some(named) = &roll.replicas {
-            self.replicas = Some(named.set.clone());
-            self.named_at = named.round;
+            self.replicas = Some(named.clone());
         }
+        assert!(
+            roll.replicas.is_none() || self.replicas == roll.replicas,
+            "a valid Roll that names replicas gives them to the segment it opens"
+        );
         assert!(
             self.segment.id == next,
             "a valid Roll opens the segment it names"
@@ -684,10 +669,6 @@ impl JournalState {
     /// does not fit its id (the first segment starts at slot 0, and segment
     /// `k` at slot `k` or later: each `Roll` before it took a slot).
     pub fn assert_invariants(&self) {
-        assert!(
-            self.replicas.is_some() || self.named_at == Ballot::zero(),
-            "a round named the machines of the tail only when a Roll named some"
-        );
         assert!(
             self.first_seq <= self.next_seq,
             "a journal's first position never passes its next one"

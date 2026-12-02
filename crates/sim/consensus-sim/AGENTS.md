@@ -98,11 +98,7 @@ Test only: `publish = false`, never a dependency of another crate.
     the one the chosen log gives: a start and an end each at the slot after a chosen `Roll` that
     the journal rules fold into the next segment, the replicas that `Roll` named, and the boundary
     state, term included, that the journal rules fold after it; judged after each publish and each
-    handover step at a matchmaker), `TAIL_KEPT` (on a flavor
-    that moves, `Flavor::moving`: once the faults stop, the machines that the chosen log names
-    for its tail segment, by the ledger's own fold, are the members of the leader's
-    configuration; M2 of §4.7.5 of `docs/architecture/04-7-segments.md`; judged with the
-    liveness judge).
+    handover step at a matchmaker).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     (`docs/journal/02-data-plane.md` §J2.1-§J2.3, §J2.6 (tag `journal-design-a`)) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -223,17 +219,14 @@ Test only: `publish = false`, never a dependency of another crate.
   have values to propose again, until the next roll, which goes to such a leader first; it must
   reach a valid `Roll`, two `Roll` rounds open at once, a trim jump past a `Roll`, and a `Roll`
   admitted while the recovery still holds values to propose again, and a publish of a segment's
-  end that a majority of the matchmakers holds), and the move of the next segment (`segment-move`:
-  the `segments` flavor where each node names the bootstrap members as the machines of the first
-  segment, so the leader of a new set cuts the log, and the operator's rolls name no replicas; it
-  must also reach the valid `Roll` of a new set), and the journal controller (`healing`: matchmakers,
+  end that a majority of the matchmakers holds), and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
   replace it and retire the spare that leaves; the operator makes no move). 60 seeds each in CI; `lagging-reads`
   takes 120. The `lagging-reads` walk is steered (`Steer::LaggingReader`) and is the control of
   #1228: with the reader gated on its belief ballot, seeds 67, 71 and 99 serve a stale read that
   `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
-  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::NoCut`: the driver boots the nodes of the flavor `segment-move` with no machines named for the first segment, so no leader of a new set cuts the log, caught by `TAIL_KEPT`; `Mutant::EarlyPublish`: a leader's driver
+  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::EarlyPublish`: a leader's driver
   publishes the end of the tail segment as the leader admits a `Roll`, caught by `CHAIN_TRUE`;
   `Mutant::CorruptTrimSegment`: a trim jump
   that carries the next segment, caught by the journal rules, whose spec folds the `Roll`).
@@ -269,7 +262,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
   `Mutant::KeepProxyRounds`); the handoff against `node/LeaderHandoffTrace` (control: a handoff
   that rewinds the frontier, `Mutant::RewindHandoff`); every flavor without matchmakers against
-  `node/MultiPaxosTrace`; the matchmakers and the flavors `healing`, `segments` and `segment-move` against `node/MatchmakerTrace`; the lagging reads
+  `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);
   every compartment against `node/CompartmentsTrace` (control: a replica read with no quorum);

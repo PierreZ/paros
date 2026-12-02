@@ -8,7 +8,7 @@ use consensus_sim::oracle::healed::{HEALED, NO_FALSE_SILENCE};
 use consensus_sim::oracle::journal::JOURNAL_FOLD;
 use consensus_sim::oracle::ledger::{
     CHAIN_TRUE, COMMIT_BACKED, LEARNED_CHOSEN, ONE_PROPOSAL, ONE_VALUE, PERSIST_BEFORE_SEND,
-    PREFIX_SHRINKS, TAIL_KEPT,
+    PREFIX_SHRINKS,
 };
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
 use moonpool_walk::Walk;
@@ -96,11 +96,6 @@ fn a_corrupt_segment_in_a_trim_jump_is_caught_by_the_journal_rules() {
 #[test]
 fn a_publish_on_a_proposal_is_caught_by_the_chain_oracle() {
     caught(Flavor::segments(), Mutant::EarlyPublish, 400, CHAIN_TRUE);
-}
-
-#[test]
-fn a_new_set_that_never_cuts_is_caught_by_the_tail_oracle() {
-    caught(Flavor::segment_move(), Mutant::NoCut, 400, TAIL_KEPT);
 }
 
 #[test]

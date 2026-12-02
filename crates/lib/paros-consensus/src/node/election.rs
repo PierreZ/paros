@@ -794,10 +794,6 @@ impl ColocatedNode {
         if self.config.has_matchmakers() {
             self.open_gc(&outcome.prior);
         }
-        // The cut of a move (M2 of §4.7.5): the rounds of the recovery are
-        // open or pending, and no new command is admitted yet, so the `Roll`
-        // of a new set takes the first slot above them.
-        self.cut_for_new_set();
     }
 
     /// Heal every faulty chosen slot below the chosen prefix's frontier from
