@@ -34,7 +34,7 @@
 //! of the new set that cuts at any slot, more than once). A reconfiguration
 //! is a round change, so the leader of the round that a reconfiguration
 //! opened is the one that cuts. A leader of an older set cuts nothing that
-//! counts (`roll_old` of `specs/tla/segment-move/` is the control): the
+//! counts (`specs/tla/segment-order/`; `no_rule` is the control): the
 //! `Roll` of a move carries its round, the fold ignores one from a round
 //! below the round that named the machines of the tail
 //! ([`Roll::opens`], D13 of §4.7.2), and a leader whose ballot is below
@@ -272,7 +272,7 @@ impl ColocatedNode {
                 .is_none_or(|top| *top < self.proposer.next_slot()),
             "the cut takes a slot above every chosen slot that its leader knows"
         );
-        let result = self.open_proposal(
+        let _ = self.open_proposal(
             None,
             Delegation::Auto,
             Command::Roll(Roll {
@@ -282,10 +282,6 @@ impl ColocatedNode {
                     round: self.ballot,
                 }),
             }),
-        );
-        assert!(
-            matches!(result, ProposeResult::Accepted(_)),
-            "a leader that no ballot passed admits its cut"
         );
         let (tail, keepers, named_at) = self.known_tail();
         assert!(

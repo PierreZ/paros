@@ -233,7 +233,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | One id names at most one journal, forever: the coordinator of a level draws a `TenantId` or a `JournalId`, the fold of the level checks it at apply and refuses an id in use (tombstones too), slots are booked only under an id that the fold gave, the host key is `(TenantId, JournalId)`, the cell tenant's id is drawn at `cell init` before any universe (§3.8 of `docs/architecture/`) | not built (the tenancy crate and `paros-names`, after journal v1) | `journal-ids/` | #1419 (the tenancy wrapper and paros-names) |
 | The takeover by a new coordinator: the view of a term from the registrations of that term, the order checked and done in one write, the registration that raises the fence, the booking by durable id, a new reference at each term, `Assign` idempotent by request id, the stop of a deposed coordinator, the directory asked after a `gone` (not a Paxos flavor: it runs above the election) | not built (`paros-cell` and `paros-machine`, after #1420 (paros-election)) | `takeover/` | #1422 (the takeover by a new controller) |
 | Segments in the core: the `Roll` cut, the replicas of a segment, the chain, the route of a `Commit` (a rule of the model only: the route was built and is removed, D11 of §4.7) | `node/roll.rs`, `journal/state.rs`, `node/chain.rs`, `replica.rs` (`bind_segment`) | `segment-roll/`, `multi-paxos-roll/` | step 1 of the segments in the core, done (PR #1540 (segment-roll)); step 3, the `Roll` on the Multi-Paxos model |
-| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/` | the model, and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
+| Segments in the core, the move with no copy: the next segment goes to a new set of machines by a reconfiguration, the cut is the first new command of the new round, a new member joins with its floor at a prefix that `F + 1` machines of an older set hold (one past the cut at most), and the old set keeps its segment | the cut (M2): `node/roll.rs` (`cut_for_new_set`); the other rules are not built (the rework of segments, 2026-11-30) | `segment-move/`, `segment-cut/` | the model, `segment-order/` for the order of the sets (D13), and for the cut the unit tests of `node/tests/roll.rs` and the flavor `segment-move` of consensus-sim (the oracle `TAIL_KEPT`); the copy is removed (the heals, `SetReplicas`, `Hold`, the held tally and the route) |
 | CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
@@ -3045,7 +3045,49 @@ check of 6 minutes: no chain shape runs in `ci`. `roll_old`, `reach_two_cuts` an
 find their states.
 
 The code ignores some `Roll`s at the fold: one whose number is not the tail plus one, and one that
-names machines from a round below the round that named the machines of the tail (D13
-of §4.7.2). For this model each is a plain command, which every leader can propose. `roll_old` is
-the control of that rule: it is the check of the same name of `segment-move/` with
-`CutRule = "any"`, a leader of the old set whose cut counts.
+names machines from a round below the round that named the machines of the tail (D13 of §4.7.2).
+For this model each is a plain command, which every leader can propose. `roll_old` is the check of
+the same name of `segment-move/` with `CutRule = "any"`: a leader of the old set that proposes the
+cut of the new set. It is not the control of D13; `segment-order/` is the model of that rule.
+
+### `segment-order/`: the sets of machines follow the order of the rounds
+
+`segment-move/` and `segment-cut/` have one cut value for each set and no round in it, so they
+cannot say which set the log names for the tail. This model is the log alone, with the `Roll` as
+the code has it: the segment that it opens, the set that it names and the round that named the
+set (D13 of §4.7.2, `Keepers`). Paxos is abstract: only the newest ballot that started gets a
+value chosen, a ballot that starts proposes again any value that an older ballot proposed at a
+slot that is not chosen, and no ballot proposes at a chosen slot. The model keeps what a leader
+knows: it folds a prefix of the chosen log that can lag and can jump ahead with no change of its
+ballot (the trim-point jump moves no promise), and above that prefix it counts only its own
+rounds (`ColocatedNode::known_tail`). A leader that a newer ballot passed still proposes, and a
+later ballot can recover what it proposed.
+
+The claim is `SetsFollowRounds`: along the chosen prefix, the set that keeps the tail never goes
+back to an older set. The rules are constants:
+
+| Constant | Values |
+|---|---|
+| `OrderRule` | `on`: the fold ignores a `Roll` that names machines from a round below the round that named the machines of the tail (`Roll::opens`). `off`: the number alone decides (R2) |
+| `GuardRule` | `on`: a leader does not cut when a round above its ballot named the machines of the tail that it knows (`cut_for_new_set`). `off`: it cuts when the machines differ |
+| `FrontierRule` | `chosen`: a new value goes above every chosen slot. `known`: above the slots that the leader knows only (a leader that knows less than its quorum held) |
+| `CallerRolls` | whether a caller's `Roll`, which names no machines, is proposed too |
+
+| Check | Where | Result |
+|---|---|---|
+| `safety` | ci | pass: both rules, `FrontierRule = "known"`, three ballots of three sets, three slots; 3,971,907 distinct states |
+| `order_only` | ci | pass: the fold rule alone; 4,153,929 distinct states |
+| `guard_only_frontier` | ci | pass: the guard alone, when each new value goes above every chosen slot; 3,420,107 distinct states |
+| `guard_only` | ci | violation: the guard alone, with a leader whose frontier is below a chosen slot. A leader of the third set that did not see a chosen `Roll` of the second set gets its cut chosen below it, and the number of the older `Roll` then fits |
+| `no_rule`, `no_rule_frontier` | ci | violation: no rule. The leader of the first ballot learns the state after the cut of the second set, cuts for its own set, and the third ballot recovers that `Roll` and gets it chosen |
+| `reach_ignored` | ci | violation of `NoIgnoredOld`, a reach check: the fold ignores, by the order alone, a chosen `Roll` with the right number |
+| `reach_chain` | ci | violation of `NoChain`, a reach check: the second set cuts, then the third |
+| `reach_second_cut` | ci | violation of `NoSecondCut`, a reach check: a leader cuts a second time after the fold ignored its first cut by the number |
+
+The result: the fold rule is the rule of safety, and it needs nothing from the leader. The guard
+of the leader is not a rule of safety (`order_only` passes): it stops a leader of an older set
+from proposing, at each beat, a `Roll` that opens nothing. Alone it is safe only under an
+allocator that the code does not promise to a leader that knows less than the log.
+
+The limits: Paxos is abstract (no votes, no quorums, no configurations; `matchmaker/` and
+`segment-move/` have those), the sets are numbers, and the model has no member that joins.

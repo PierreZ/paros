@@ -1,0 +1,30 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs> [<minutes>]
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The order of the sets of machines of a journal (D13 of §4.7.2 of
+# docs/architecture/04-7-segments.md): the set that the fold of the chosen
+# log names for the tail segment never goes back to an older set
+# (`SetsFollowRounds`). Three ballots, one set each, three slots.
+#
+# The rule of the code: the fold ignores a `Roll` that names machines from an
+# older round, and a leader below the naming round does not cut.
+safety                pass       ci
+# The fold rule alone is safe: the guard of the leader only stops a `Roll`
+# that would open nothing.
+order_only            pass       ci
+# The guard of the leader alone is safe only when each new value goes above
+# every chosen slot; a leader that knows less than its quorum held breaks it.
+guard_only_frontier   pass       ci
+guard_only            violation  ci
+# The controls: with no rule, a leader of an old set that learns the state of
+# a newer set cuts for itself, and a later ballot gets that `Roll` chosen.
+no_rule               violation  ci
+no_rule_frontier      violation  ci
+# The reach checks: the fold ignores a `Roll` by the order alone; each set of
+# the chain cuts in its turn; a leader cuts a second time.
+reach_ignored         violation  ci
+reach_chain           violation  ci
+reach_second_cut      violation  ci
