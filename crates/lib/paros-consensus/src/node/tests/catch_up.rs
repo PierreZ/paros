@@ -412,7 +412,6 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
             first_seq: Seq(2),
             segment: crate::journal::Segment::default(),
             replicas: None,
-            named_at: Ballot::zero(),
         },
     });
     assert_eq!(

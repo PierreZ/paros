@@ -1,9 +1,8 @@
 use super::{JournalState, Outcome, WriterMode};
-use crate::journal::Keepers;
 use crate::journal::{
     Command, Control, Entry, LeaderUuid, ReplicaSet, Roll, Segment, SegmentId, Seq,
 };
-use crate::types::{Ballot, NodeId, Slot, Value};
+use crate::types::{NodeId, Slot, Value};
 
 fn write(leader: u128, seq: u64, records: &[&[u8]]) -> Command {
     Command::Write(Entry {
@@ -312,13 +311,7 @@ fn a_roll_that_skips_or_repeats_a_segment_changes_nothing() {
 fn a_roll_is_judged_alike_under_both_writer_modes_and_with_new_replicas() {
     let named = Command::Roll(Roll {
         next: SegmentId(1),
-        replicas: Some(Keepers {
-            set: ReplicaSet::new([NodeId(4), NodeId(5)]),
-            round: Ballot {
-                round: 1,
-                node: NodeId(4),
-            },
-        }),
+        replicas: Some(ReplicaSet::new([NodeId(4), NodeId(5)])),
     });
     for mode in [WriterMode::Single, WriterMode::Multi] {
         let (state, outcomes) = fold_in(mode, std::slice::from_ref(&named));
@@ -392,17 +385,11 @@ fn a_state_out_of_order_is_not_well_formed() {
 /// valid changes no set.
 #[test]
 fn a_roll_names_or_keeps_the_replicas_of_the_tail() {
-    use crate::journal::segment::{Keepers, ReplicaSet, Roll, SegmentId};
-    let roll = |next: u64, replicas: Option<(ReplicaSet, u64)>| {
+    use crate::journal::segment::{ReplicaSet, Roll, SegmentId};
+    let roll = |next: u64, replicas: Option<ReplicaSet>| {
         Command::Roll(Roll {
             next: SegmentId(next),
-            replicas: replicas.map(|(set, round)| Keepers {
-                set,
-                round: Ballot {
-                    round,
-                    node: NodeId(0),
-                },
-            }),
+            replicas,
         })
     };
     let named = ReplicaSet::new([NodeId(3), NodeId(4)]);
@@ -412,7 +399,7 @@ fn a_roll_names_or_keeps_the_replicas_of_the_tail() {
     let _ = state.apply(
         WriterMode::Multi,
         Slot(0),
-        &roll(1, Some((named.clone(), 2))),
+        &roll(1, Some(named.clone())),
         |_| None,
     );
     assert_eq!(state.replicas.as_ref(), Some(&named));
@@ -422,33 +409,13 @@ fn a_roll_names_or_keeps_the_replicas_of_the_tail() {
         Some(&named),
         "a Roll with no set keeps it"
     );
-    let wrong_number = roll(2, Some((other.clone(), 3)));
-    let _ = state.apply(WriterMode::Multi, Slot(2), &wrong_number, |_| None);
+    let _ = state.apply(WriterMode::Multi, Slot(2), &roll(2, Some(other)), |_| None);
     assert_eq!(
         state.replicas.as_ref(),
         Some(&named),
         "an ignored Roll names nothing"
     );
     assert_eq!(state.segment.id, SegmentId(2));
-    // The order of the rounds (D13): a `Roll` with the right number that
-    // names machines from a round below the one that named the tail opens
-    // nothing.
-    let old = roll(3, Some((other.clone(), 1)));
-    let outcome = state.apply(WriterMode::Multi, Slot(3), &old, |_| None);
-    assert_eq!(outcome, Outcome::RollIgnored(state.segment));
-    assert_eq!(state.segment.id, SegmentId(2));
-    assert_eq!(state.replicas.as_ref(), Some(&named));
-    // The same round keeps the order of its slots, and a newer round opens.
-    let same = roll(3, Some((other.clone(), 2)));
-    let _ = state.apply(WriterMode::Multi, Slot(4), &same, |_| None);
-    assert_eq!(state.segment.id, SegmentId(3));
-    assert_eq!(state.replicas.as_ref(), Some(&other));
-    assert_eq!(state.named_at.round, 2);
-    let newer = roll(4, Some((named.clone(), 3)));
-    let _ = state.apply(WriterMode::Multi, Slot(5), &newer, |_| None);
-    assert_eq!(state.segment.id, SegmentId(4));
-    assert_eq!(state.replicas.as_ref(), Some(&named));
-    assert_eq!(state.named_at.round, 3);
 }
 
 /// The postconditions of `apply` hold against a state they did not come

@@ -1,7 +1,7 @@
 //! Static node configuration ([`Config`]).
 
+use crate::journal::JournalIdentifier;
 use crate::journal::state::WriterMode;
-use crate::journal::{JournalIdentifier, ReplicaSet};
 use crate::membership::{AcceptorConfig, FailureDomain, MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
@@ -77,21 +77,6 @@ pub struct Config {
     /// owner), and the format marker does not record it (#754).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub replica_count: usize,
-    /// The machines that keep the first segment (M1 of
-    /// `docs/architecture/04-7-segments.md` §4.7.5): the slots of the log from
-    /// slot 0 until a `Roll` names another set
-    /// ([`crate::journal::JournalState::replicas`]). **`None` is the plain
-    /// arm**: only a call of [`crate::ColocatedNode::roll`] cuts the log.
-    /// With `Some`, a segment is the range of slots that one set of machines
-    /// keeps (the slots in flight at a move are an open point of §4.7.5): the leader of a round whose configuration has other members
-    /// than the machines that keep the tail segment cuts the log and names
-    /// its members (the cut of a move, M2). So it names the members of the
-    /// bootstrap configuration; with another set, the first leader cuts at
-    /// once. Segments exist only with matchmakers (R10, D5). Fixed when the
-    /// journal is created and recorded in the format marker with the rest, so
-    /// a restart never changes it.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub segment_replicas: Option<ReplicaSet>,
     /// The journal this node serves, named with its tenant (#184, #235):
     /// carried for assertions and tracing, never read by a protocol decision
     /// — the driver routes a message to its journal before the core sees it,
@@ -139,7 +124,6 @@ impl Config {
             matchmaker_pool: Vec::new(),
             proxy_count: 0,
             replica_count: 0,
-            segment_replicas: None,
             journal,
             writer_mode: WriterMode::Single,
             peer_domains: Vec::new(),
@@ -313,10 +297,6 @@ impl Config {
     /// leaves its pool, labels that do not match the membership, or a
     /// bootstrap configuration that its quorum system does not admit.
     pub fn assert_valid(&self) {
-        assert!(
-            self.segment_replicas.is_none() || self.has_matchmakers(),
-            "Config::segment_replicas names a set on a deployment with no matchmakers: segments exist only with matchmakers"
-        );
         assert!(
             !self.peers.is_empty(),
             "Config::peers is empty: the bootstrap membership names at least one acceptor (Config::with_peers)"

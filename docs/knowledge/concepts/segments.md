@@ -130,24 +130,6 @@ asks the next segment, as a Delos client that gets a "sealed" error refetches th
 (`JournalState::replicas`), and the chain record holds the boundary state that a replica joins
 from (`Opening::boundary`).
 
-The cut of a move is built (M2 of §4.7.5 of the architecture; the model
-`specs/tla/segment-move/`). On a deployment that names the machines of its first segment
-(`Config::segment_replicas`), a segment is the range of slots that one set of machines wrote. The
-leader of a round whose configuration has other members than the machines that keep the tail
-segment proposes the `Roll` itself, and the `Roll` names its members
-(`ColocatedNode::cut_for_new_set`, `node/roll.rs`). The leader cuts at its win, before any new
-command; a leader that a handoff named cuts at its first beat. When the repair probe owned the slot of a `Roll` at the win, the fold can ignore that
-cut; a later beat then cuts again, after the commands that the round admitted in between. Those
-commands are in the old segment, as the slots in flight at a move are; the model
-`specs/tla/segment-cut/` checks a leader of the new set that cuts at any slot and more than once.
-The `Roll` of a move carries the ballot of the round that named its machines, and the fold ignores
-one from a round below the round that named the machines of the tail
-(`Roll::opens`, D13 of §4.7.2): the sets of machines follow the order of the rounds, so a leader of
-an older set cuts nothing. The reconfiguration is a round change as in
-[MMP §4.2]; the cut by the new round is a rule of paros, with the control `roll_old` of the model.
-The rest of the move (the join of a new member, the campaign and the catch-up that copy nothing,
-the retirement) is not built.
-
 Divergences from the sources (each a departure of §4.7.4, with its check):
 
 - The `Roll` is a new command (departure 1). [PMS §3] decides a configuration through the state

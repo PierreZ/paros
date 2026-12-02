@@ -304,14 +304,6 @@ impl World {
                      segments",
                 ));
             }
-            Some(RollResult::Refused(RollRefusal::NamesReplicas)) => {
-                self.narration.truncate(mark);
-                return Err(ActionError::new(
-                    ActionErrorCode::WrongWorld,
-                    "the roll is refused: on this deployment the leader of a new set of \
-                     machines names the replicas, never the caller",
-                ));
-            }
             None => format!("{} is not running.", who(id)),
         };
         // A roll is a client's ask, not a change of the acceptors: it cuts no
