@@ -33,17 +33,20 @@
 //! as the slots in flight at a move are (`specs/tla/segment-cut/`: a leader
 //! of the new set that cuts at any slot, more than once). A reconfiguration
 //! is a round change, so the leader of the round that a reconfiguration
-//! opened is the one that cuts. No `Roll` of the move by a leader of an older
-//! round is chosen (`roll_old` of `specs/tla/segment-move/` is the
-//! control): a quorum of its set promised the round of the move. A caller
-//! names no replicas there ([`RollRefusal::NamesReplicas`]).
+//! opened is the one that cuts. A leader of an older set cuts nothing that
+//! counts (`roll_old` of `specs/tla/segment-move/` is the control): the
+//! `Roll` of a move carries its round, the fold ignores one from a round
+//! below the round that named the machines of the tail
+//! ([`Roll::opens`], D13 of §4.7.2), and a leader whose ballot is below
+//! that round proposes none. A caller names no replicas there
+//! ([`RollRefusal::NamesReplicas`]).
 
 use std::collections::BTreeMap;
 
 use super::{ColocatedNode, Delegation, NodeRole, ProposeResult};
-use crate::journal::{Command, ReplicaSet, Roll, SegmentId};
+use crate::journal::{Command, Keepers, ReplicaSet, Roll, SegmentId};
 use crate::proposer::Recovery;
-use crate::types::{NodeId, Slot};
+use crate::types::{Ballot, NodeId, Slot};
 
 /// The answer to [`ColocatedNode::roll`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +121,11 @@ impl ColocatedNode {
         let next = self.tail_segment().successor();
         let tail = self.replica.journal().segment.id;
         assert!(next > tail, "a roll names a segment past the folded tail");
+        // The round of a leader that no ballot passed names the machines.
+        let replicas = replicas.map(|set| Keepers {
+            set,
+            round: self.ballot,
+        });
         let result =
             self.propose_command_at(Command::Roll(Roll { next, replicas }), Delegation::Auto);
         let answer = match result {
@@ -159,7 +167,7 @@ impl ColocatedNode {
     /// (D4), and before any, those of the first segment
     /// ([`crate::contract::Config::segment_replicas`]): `None` when neither
     /// names one.
-    fn known_tail(&self) -> (SegmentId, Option<ReplicaSet>) {
+    fn known_tail(&self) -> (SegmentId, Option<ReplicaSet>, Ballot) {
         let journal = self.replica.journal();
         let folded = journal.segment.id;
         let after = self.replica.folded();
@@ -192,13 +200,16 @@ impl ColocatedNode {
             .replicas
             .as_ref()
             .or(self.config.segment_replicas.as_ref());
+        let mut named_at = journal.named_at;
         for command in later.into_values() {
-            if let Command::Roll(roll) = command {
-                let next = tail.after(roll);
-                if next != tail && roll.replicas.is_some() {
-                    keepers = roll.replicas.as_ref();
+            if let Command::Roll(roll) = command
+                && roll.opens(tail, named_at)
+            {
+                tail = roll.next;
+                if let Some(named) = &roll.replicas {
+                    keepers = Some(&named.set);
+                    named_at = named.round;
                 }
-                tail = next;
             }
         }
         assert!(
@@ -209,7 +220,7 @@ impl ColocatedNode {
             usize::try_from(tail.0 - folded.0).is_ok_and(|rolls| rolls <= known),
             "each step of the known tail is one Roll the node knows above its fold"
         );
-        (tail, keepers.cloned())
+        (tail, keepers.cloned(), named_at)
     }
 
     /// **The cut of a move** (M2 of §4.7.5): on a leader whose configuration
@@ -234,10 +245,16 @@ impl ColocatedNode {
             return;
         }
         let members = self.belief.config().members();
-        let (tail, keepers) = self.known_tail();
+        let (tail, keepers, named_at) = self.known_tail();
         let keepers =
             keepers.expect("a deployment that names the first set knows the set of its tail");
         if keepers.members() == members {
+            return;
+        }
+        // The order of the sets is the order of the rounds (D13): a round
+        // above this one named the machines of the tail, so this leader is
+        // of an older set and its `Roll` would open nothing.
+        if named_at > self.ballot {
             return;
         }
         probe!(reachable, "move: the leader of a new set cuts the log");
@@ -260,14 +277,17 @@ impl ColocatedNode {
             Delegation::Auto,
             Command::Roll(Roll {
                 next,
-                replicas: Some(set),
+                replicas: Some(Keepers {
+                    set,
+                    round: self.ballot,
+                }),
             }),
         );
         assert!(
             matches!(result, ProposeResult::Accepted(_)),
             "a leader that no ballot passed admits its cut"
         );
-        let (tail, keepers) = self.known_tail();
+        let (tail, keepers, named_at) = self.known_tail();
         assert!(
             tail == next,
             "the cut opens the next segment of the known tail"
@@ -275,6 +295,10 @@ impl ColocatedNode {
         assert!(
             keepers.is_some_and(|k| k.members() == self.belief.config().members()),
             "after its cut, the tail that a leader knows is the segment of its set"
+        );
+        assert!(
+            named_at == self.ballot,
+            "the round of the cut is the round that names the machines of the tail"
         );
     }
 }

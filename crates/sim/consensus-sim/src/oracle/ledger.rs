@@ -323,10 +323,10 @@ impl Ledger {
     }
 
     /// The journal view after the chosen `Roll` at `slot`, and the replicas
-    /// the chosen log names for the segment it opens: those of the last
-    /// valid `Roll` at or below `slot` that named a set. The caller knows
-    /// every slot up to `slot` is chosen.
-    fn boundary_after(&mut self, slot: Slot) -> (JournalView, u64, Option<ReplicaSet>) {
+    /// the chosen log names for the segment it opens with the round that
+    /// named them: those of the last valid `Roll` at or below `slot` that
+    /// named a set. The caller knows every slot up to `slot` is chosen.
+    fn boundary_after(&mut self, slot: Slot) -> (JournalView, u64, Option<(ReplicaSet, Ballot)>) {
         let (chosen, commands) = (&self.chosen, &self.commands);
         let lookup = |s: Slot| chosen.get(&s).and_then(|(_, print)| commands.get(print));
         let view = self.journal.view_after(slot, lookup);
@@ -341,7 +341,10 @@ impl Ledger {
             if let (Outcome::Rolled(_), Some(Command::Roll(roll))) = (outcome, lookup(Slot(s)))
                 && roll.replicas.is_some()
             {
-                replicas.clone_from(&roll.replicas);
+                replicas = roll
+                    .replicas
+                    .as_ref()
+                    .map(|named| (named.set.clone(), named.round));
             }
         }
         (view, term, replicas)
@@ -370,7 +373,7 @@ impl Ledger {
             if let (Outcome::Rolled(_), Command::Roll(roll)) = (outcome, command)
                 && roll.replicas.is_some()
             {
-                keepers.clone_from(&roll.replicas);
+                keepers = roll.replicas.as_ref().map(|named| named.set.clone());
             }
         }
         Ok(keepers)
@@ -405,19 +408,22 @@ impl Ledger {
                 if let (Some(opening), Some((_, Command::Roll(roll)))) = (&record.opening, &opened)
                 {
                     assert!(
-                        opening.replicas == roll.replicas,
+                        opening.replicas == roll.replicas.as_ref().map(|named| named.set.clone()),
                         "{CHAIN_TRUE}: {who} holds segment {} opened with {opening:?}, and the chosen Roll names {:?}",
                         id.0,
                         roll.replicas,
                     );
                     let at = Slot(record.start.0 - 1);
-                    let (view, term, replicas) = self.boundary_after(at);
+                    let (view, term, named) = self.boundary_after(at);
+                    let round = named.as_ref().map_or(Ballot::zero(), |(_, round)| *round);
+                    let replicas = named.map(|(set, _)| set);
                     assert!(
                         opening.boundary.view() == view
                             && opening.boundary.term == term
                             && opening.boundary.segment == expected
-                            && opening.boundary.replicas == replicas,
-                        "{CHAIN_TRUE}: {who} holds segment {} from the boundary {:?}, and the chosen log folds to {view:?} with replicas {replicas:?} in segment {expected:?}",
+                            && opening.boundary.replicas == replicas
+                            && opening.boundary.named_at == round,
+                        "{CHAIN_TRUE}: {who} holds segment {} from the boundary {:?}, and the chosen log folds to {view:?} with replicas {replicas:?} named at {round:?} in segment {expected:?}",
                         id.0,
                         opening.boundary,
                     );

@@ -3039,4 +3039,13 @@ old segment, the old set learns it, and a new member joins past the cut without 
 Results (`segment-cut/checks.txt`; TLC 2.19, 2026-12-01, distinct states): `safety` 32,516;
 `wipe` 79,279; `one_two` 12,936; `late` 165,147; `share_three_wipe` 229,849; `retire_two` 769,418;
 `retire` 1,329,381; `three_one` 3,503,432; `pair_three_ballots` (a second ballot of the new set)
-6,497,879. `roll_old`, `reach_two_cuts` and `reach_late_cut` find their states.
+6,497,879; `share` (two sets that share a machine) 581,982. `chain_two_slots` (three sets in a
+chain, so a leader of the second set can cut after the cut of the third) passes too, as a `long`
+check of 6 minutes: no chain shape runs in `ci`. `roll_old`, `reach_two_cuts` and `reach_late_cut`
+find their states.
+
+The code ignores some `Roll`s at the fold: one whose number is not the tail plus one, and one that
+names machines from a round below the round that named the machines of the tail (D13
+of §4.7.2). For this model each is a plain command, which every leader can propose. `roll_old` is
+the control of that rule: it is the check of the same name of `segment-move/` with
+`CutRule = "any"`, a leader of the old set whose cut counts.

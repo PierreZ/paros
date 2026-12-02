@@ -139,7 +139,11 @@ segment proposes the `Roll` itself, and the `Roll` names its members
 command. When the repair probe owned the slot of a `Roll` at the win, the fold can ignore that
 cut; a later beat then cuts again, after the commands that the round admitted in between. Those
 commands are in the old segment, as the slots in flight at a move are; the model
-`specs/tla/segment-cut/` checks a leader of the new set that cuts at any slot and more than once. The reconfiguration is a round change as in
+`specs/tla/segment-cut/` checks a leader of the new set that cuts at any slot and more than once.
+The `Roll` of a move carries the ballot of the round that named its machines, and the fold ignores
+one from a round below the round that named the machines of the tail
+(`Roll::opens`, D13 of §4.7.2): the sets of machines follow the order of the rounds, so a leader of
+an older set cuts nothing. The reconfiguration is a round change as in
 [MMP §4.2]; the cut by the new round is a rule of paros, with the control `roll_old` of the model.
 The rest of the move (the join of a new member, the campaign and the catch-up that copy nothing,
 the retirement) is not built.

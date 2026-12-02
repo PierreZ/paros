@@ -59,7 +59,7 @@ impl ColocatedNode {
                 start,
                 end: tail.start,
                 opening: Opening {
-                    replicas: roll.replicas.clone(),
+                    replicas: roll.replicas.as_ref().map(|keepers| keepers.set.clone()),
                     boundary: self.replica.journal_at(tail.start),
                 },
             });

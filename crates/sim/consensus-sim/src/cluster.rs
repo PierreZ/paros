@@ -2307,14 +2307,21 @@ impl Cluster {
         });
     }
 
-    /// A matchmaker merges a publish of the chain: persist, judge the chain
-    /// it now holds, then ack.
+    /// A matchmaker merges a publish of the chain: judge the records that
+    /// the node published, persist, judge the chain the matchmaker now
+    /// holds, then ack. The publish is judged before the merge, so a record
+    /// that the chosen log does not give is red by the oracle and not by the
+    /// merge of the matchmaker, which also refuses two records that differ.
     fn publish_request(
         &mut self,
         id: MatchmakerId,
         request: &SegmentPublish,
         cx: &mut Cx<'_, Self>,
     ) {
+        self.ledger.chain_holds(
+            &format!("the publish of node {}", request.from.0),
+            &request.records(),
+        );
         let site = self.matchmaker_mut(id);
         let Some(ack) = site.publish(request) else {
             return;
@@ -2644,10 +2651,13 @@ fn to_matchmakers<'a>(
 /// The FNV-1a digest of the `Debug` text of `batch`: every field of every
 /// value the core put in it, in order.
 fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
-    // A journal state with no replica set digests as it did before the
-    // field existed, so the digests of the flavors with no replicas of a
-    // segment stay those of the code before it.
-    let text = format!("{batch:?}").replace(", replicas: None }", " }");
+    // A journal state with no replica set, or with one that no round named,
+    // digests as it did before each field existed, so the digests of the
+    // flavors with no replicas of a segment stay those of the code before
+    // them.
+    let text = format!("{batch:?}")
+        .replace(", named_at: Ballot { round: 0, node: NodeId(0) } }", " }")
+        .replace(", replicas: None }", " }");
     fnv1a(paros_consensus::types::FNV_OFFSET, text.as_bytes())
 }
 

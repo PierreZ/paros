@@ -5,7 +5,7 @@
 use super::reconfigure::deployed_cluster;
 use super::*;
 use crate::contract::limits::Limits;
-use crate::journal::{Command, Outcome, ReplicaSet, Roll, Segment, SegmentId};
+use crate::journal::{Command, Keepers, Outcome, ReplicaSet, Roll, Segment, SegmentId};
 use crate::node::{RollRefusal, RollResult};
 
 /// A plain deployment refuses a roll (D5), and a follower of a matchmaker
@@ -238,7 +238,10 @@ fn the_leader_of_a_new_set_cuts_before_its_first_new_command() {
     let set = ReplicaSet::new([NodeId(0), NodeId(1), NodeId(3)]);
     let cut = Roll {
         next: SegmentId(1),
-        replicas: Some(set.clone()),
+        replicas: Some(Keepers {
+            set: set.clone(),
+            round: nodes[0].ballot,
+        }),
     };
     assert_eq!(
         open_rolls(&nodes[0]),
@@ -333,7 +336,10 @@ fn a_beat_cuts_again_when_the_fold_ignored_the_cut_of_the_win() {
             Slot(3),
             Roll {
                 next: SegmentId(2),
-                replicas: Some(set.clone()),
+                replicas: Some(Keepers {
+                    set: set.clone(),
+                    round: nodes[1].ballot
+                }),
             }
         )]
     );
@@ -410,7 +416,10 @@ fn led_past_a_roll_that_the_probe_owns() -> (Vec<ColocatedNode>, ReplicaSet) {
                 Slot(2),
                 Roll {
                     next: SegmentId(2),
-                    replicas: Some(set.clone()),
+                    replicas: Some(Keepers {
+                        set: set.clone(),
+                        round: nodes[0].ballot
+                    }),
                 }
             ),
         ]
@@ -437,7 +446,10 @@ fn led_past_a_roll_that_the_probe_owns() -> (Vec<ColocatedNode>, ReplicaSet) {
     assert_eq!(nodes[1].blocked_repairs(), 1, "the probe owns slot 1");
     let ignored = Roll {
         next: SegmentId(1),
-        replicas: Some(set.clone()),
+        replicas: Some(Keepers {
+            set: set.clone(),
+            round: nodes[1].ballot,
+        }),
     };
     assert_eq!(
         nodes[1].acceptor().records().get(&Slot(2)).map(|r| &r.1),
@@ -487,4 +499,50 @@ fn a_first_set_with_no_matchmakers_is_refused_at_boot() {
     let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
     storage.config.segment_replicas = Some(ReplicaSet::new((0..3).map(NodeId)));
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// A leader of an older set that a trim-point jump teaches a tail of a newer
+/// set (the answer to a catch-up request of its campaign, which came late)
+/// proposes no `Roll`: the round that named the machines of the tail is
+/// above its own.
+#[test]
+fn a_leader_of_an_older_set_does_not_cut_after_a_jump() {
+    let mut nodes: Vec<ColocatedNode> = (0..5)
+        .map(|id| ColocatedNode::new(&moving_storage(id), Limits::DEFAULT))
+        .collect();
+    let mut mms = registries(1);
+    elect_first(&mut nodes, &mut mms, |_, m| {
+        matches!(m, Message::Prepare { .. } | Message::Promise { .. })
+    });
+    let _ = drain(&mut nodes[0]);
+    let newer = Ballot {
+        round: nodes[0].ballot.round + 1,
+        node: NodeId(1),
+    };
+    nodes[0].step(Message::TrimmedTo {
+        from: NodeId(1),
+        point: Slot(4),
+        state: crate::journal::JournalState {
+            segment: Segment {
+                id: SegmentId(1),
+                start: Slot(2),
+            },
+            replicas: Some(ReplicaSet::new([NodeId(0), NodeId(1), NodeId(3)])),
+            named_at: newer,
+            ..Default::default()
+        },
+    });
+    assert!(nodes[0].is_leader(), "still the leader of its ballot");
+    assert_eq!(
+        nodes[0].acceptor().promised(),
+        nodes[0].ballot,
+        "the jump moves no promise"
+    );
+    assert_eq!(nodes[0].tail_segment(), SegmentId(1));
+    nodes[0].tick();
+    assert_eq!(
+        open_rolls(&nodes[0]),
+        vec![],
+        "a leader of an older set names no machines"
+    );
 }

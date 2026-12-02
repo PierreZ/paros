@@ -13,7 +13,10 @@
 # its cut. The first chosen cut ends the old segment, so `OneCut` is not a
 # claim here. Every other invariant of `segment-move/` is.
 #
-# The control: a leader of the old set that cuts is still unsafe.
+# The control: a leader of the old set that cuts is still unsafe. It is the
+# check of the same name of `segment-move/` with `CutRule = "any"`, and it is
+# the control of D13 of §4.7.2: the code makes the `Roll` of a leader of an
+# older round a plain command (the fold ignores it), which this model permits.
 roll_old              violation  ci
 # The reach checks: the cut is chosen at two slots; a command of the new set
 # alone is chosen below the cut, and a new member joined past the cut.

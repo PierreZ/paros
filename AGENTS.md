@@ -63,7 +63,7 @@ the heals, `SetReplicas`, the held tally, `Hold` and the route to the replicas o
 again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
 `specs/tla/segment-move/` its model. The order: the model (done), the docs (done), the removal (done), then
 the move. Step 1 of the move is built: the leader of a new set cuts the log (M2,
-`ColocatedNode::cut_for_new_set`, D12 of §4.7.2). The lesson: before a design moves data, ask whether the data must move at all.
+`ColocatedNode::cut_for_new_set`, D12 of §4.7.2; the `Roll` of a move carries its round, and the sets follow the order of the rounds, D13). The lesson: before a design moves data, ask whether the data must move at all.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, leader handoff, matchmakers, grid quorums, proxy leaders,
