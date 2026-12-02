@@ -608,7 +608,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   again and nothing waiting for the rest. A boot that reads an unchecked mark above incarnation
   0 asks again at that incarnation: the mark is durable before the first `Rejoin` leaves, so a
   stop between the two would leave the node retired at every matchmaker (PR #1064 (gone-node
-  gap)). A journal booked again while it still runs there
+  gap)). The rejoin of a boot leaves with the first membership probe of the node, or on the
+  node's own clock while the beats of a leader hold the election clock (`tick_probe`): a
+  rejoin that waited for a probe never left under a leader that stands, and the node could
+  not be checked for a retirement again. A journal booked again while it still runs there
   (it lingered) rejoins the same way with no reboot
   (`ColocatedNode::rejoin`, called whether or not a check was asked); a check of an earlier
   incarnation is refused (`MatchRefusal::Rejoined`), and the later incarnation wins a handover.

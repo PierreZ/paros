@@ -527,7 +527,9 @@ impl ColocatedNode {
     /// (retire fence gaps)): the leader's beats hold the election clock, so
     /// a retirement check whose answers were lost would never be asked
     /// again. With no leader the election clock re-asks it
-    /// (`probe_membership`).
+    /// (`probe_membership`). A rejoin that a boot opened and that no probe
+    /// staged yet is staged here for the same reason
+    /// ([`ColocatedNode::rejoin`]).
     pub(super) fn tick_probe(&mut self) {
         if self.probe.is_none() && self.retire_check.is_none() && self.rejoin.is_none() {
             self.probe_elapsed = 0;
@@ -553,8 +555,21 @@ impl ColocatedNode {
             self.probe_elapsed = 0;
             if self.probe.is_some() {
                 self.queue_probe_requests(true);
-            } else if self.rejoin.is_some() {
-                self.queue_rejoin_requests();
+            } else if let Some(rejoin) = self.rejoin.as_ref() {
+                if rejoin.tag() == Ballot::zero() {
+                    // A rejoin that a boot opened waits for a probe to
+                    // carry it, and the beats of a followed leader hold
+                    // the election clock that opens a probe. This clock
+                    // stages it, so the node does not stay retired at the
+                    // matchmakers for as long as a leader stands.
+                    probe!(
+                        reachable,
+                        "rejoin: a boot's rejoin under a followed leader leaves on the clock"
+                    );
+                    let _ = self.rejoin();
+                } else {
+                    self.queue_rejoin_requests();
+                }
             } else {
                 self.queue_retire_requests();
             }
@@ -676,7 +691,8 @@ impl ColocatedNode {
     /// record, on a fresh tag; the tick asks again whoever did not take it.
     /// A rejoin open already stays as it is, unless a boot opened it and
     /// no probe staged it yet: it is staged here, at the incarnation the
-    /// boot chose. A node that heard its belief on the wire campaigns with
+    /// boot chose. The node's own clock calls this for such a rejoin
+    /// while a leader's beats hold the election clock (`tick_probe`). A node that heard its belief on the wire campaigns with
     /// no probe, and every matchmaker that holds it retired refuses that
     /// campaign until the rejoin leaves. Returns whether a rejoin is open;
     /// plain Multi-Paxos never rejoins.
