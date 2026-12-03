@@ -156,15 +156,10 @@ impl ColocatedNode {
             self.limits.resend_page <= crate::contract::limits::RESEND_BATCH,
             "a re-send page never exceeds its ceiling"
         );
-        // The apply page the replica walks is the node's, and the read
-        // window keeps its floor (#386).
+        // The apply page the replica walks is the node's.
         assert!(
             self.replica.apply_page() == self.limits.apply_page,
             "the driver's apply page is in force"
-        );
-        assert!(
-            self.limits.read_window >= super::READ_TTL_TICKS,
-            "a read window keeps its floor"
         );
         // The repair clock lives inside the probe it times, so closing a
         // probe — by a decision, a commit, a trim-point jump or an

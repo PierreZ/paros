@@ -259,17 +259,13 @@ impl ColocatedNode {
     /// at which this node was a member. Called from every assignment to
     /// `acceptors_since` ([`ColocatedNode::adopt_configuration`]), so
     /// [`ColocatedNode::may_retire`] never under-reports the membership it must
-    /// outlive.
+    /// outlive. The reads opened against the superseded configuration end
+    /// at the next serve, by the abandon rule
+    /// ([`ColocatedNode::fence_quorum_reads`]).
     fn record_membership(&mut self) {
         if self.is_acceptor() {
             self.last_member_ballot = self.last_member_ballot.max(self.belief.since());
         }
-        // The second thing every configuration move does (#143): a quorum
-        // read opened against the superseded configuration asked a row that
-        // need not intersect the successor's columns, so it may never
-        // complete — the driver times it out and the client retries under
-        // the configuration now believed.
-        self.quorum_reads.abandon_superseded(self.belief.since());
     }
 
     /// Queue `msg` to every node of the pool except this one — the learner

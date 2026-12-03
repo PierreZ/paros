@@ -1,9 +1,9 @@
 use super::{
-    APPLY_BATCH, Limits, PROMISE_BATCH, READ_TTL_TICKS, RECOVERY_BATCH, REGISTRY_PAGE, RESEND_BATCH,
+    APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE, RESEND_BATCH,
 };
 
-/// The default limits run every page at its ceiling and the read window at
-/// its floor. They pass their own check.
+/// The default limits run every page at its ceiling. They pass their own
+/// check.
 #[test]
 fn the_default_limits_are_the_ceilings() {
     let limits = Limits::default();
@@ -13,7 +13,6 @@ fn the_default_limits_are_the_ceilings() {
     assert_eq!(limits.resend_page, RESEND_BATCH);
     assert_eq!(limits.apply_page, APPLY_BATCH);
     assert_eq!(limits.registry_page, REGISTRY_PAGE);
-    assert_eq!(limits.read_window, READ_TTL_TICKS);
     assert_eq!(
         limits.proxy_retention,
         u64::MAX,
@@ -30,7 +29,6 @@ fn a_page_of_one_is_valid() {
         promise_page: 1,
         resend_page: 1,
         apply_page: 1,
-        read_window: 0,
         registry_page: 1,
         proxy_retention: 1,
     }
@@ -58,23 +56,6 @@ fn a_page_above_its_ceiling_is_refused() {
         ..Limits::DEFAULT
     }
     .assert_valid();
-}
-
-/// The core keeps a read at least as long as the driver waits, and never
-/// less than the floor.
-#[test]
-fn the_kept_read_window_is_never_below_the_floor() {
-    let kept = |read_window| {
-        Limits {
-            read_window,
-            ..Limits::DEFAULT
-        }
-        .kept_read_window()
-    };
-    assert_eq!(kept(0), READ_TTL_TICKS);
-    assert_eq!(kept(READ_TTL_TICKS - 1), READ_TTL_TICKS);
-    assert_eq!(kept(READ_TTL_TICKS + 5), READ_TTL_TICKS + 5);
-    assert_eq!(kept(u64::MAX), u64::MAX);
 }
 
 /// A retention of zero would evict a round before its first re-fan-out.

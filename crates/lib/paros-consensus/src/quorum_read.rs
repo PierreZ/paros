@@ -273,6 +273,12 @@ impl<Id: Copy + Ord> QuorumRead<Id> {
         confirmed
     }
 
+    /// Whether `fence` sits above the ballot the read's basis is bound to:
+    /// the one test of the abandon rule ([`QuorumReads::abandon_below`]).
+    fn is_below(&self, fence: Ballot) -> bool {
+        self.config_since < fence
+    }
+
     /// The maximum watermark over the answers so far — what the read index
     /// becomes the moment the row is whole.
     fn max_watermark(&self) -> Option<Slot> {
@@ -435,7 +441,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         {
             return PreReadFold::Ignored;
         }
-        if config_since.is_some_and(|since| since > self.reads[position].config_since) {
+        if config_since.is_some_and(|fence| self.reads[position].is_below(fence)) {
             self.reads.remove(position);
             probe!(
                 reachable,
@@ -456,37 +462,26 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         PreReadFold::Counted
     }
 
-    /// [`QuorumReads::abandon_superseded`] with a fence for each read's
-    /// configuration: drop every read whose ballot sits below
-    /// `fence(config)`. The reader's caller decides the fence of each
-    /// configuration; this tally only compares.
+    /// **The abandon rule**: drop every read whose basis ballot sits below
+    /// `fence(config)`, the reader's read fence for the read's
+    /// configuration. A fence above the basis means a newer leadership may
+    /// have chosen a write whose column the row asked need not meet, so the
+    /// read may never be served right. The reader's caller decides the
+    /// fence of each configuration (its promise and its belief ballot on a
+    /// node, its belief ballot on a replica); this tally only compares. The
+    /// fence that an answer carries ends a read by the same comparison
+    /// ([`QuorumReads::fold`]).
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     pub fn abandon_below(&mut self, fence: impl Fn(&AcceptorConfig<Id>) -> Ballot) {
-        self.reads.retain(|r| r.config_since >= fence(&r.config));
+        self.reads.retain(|r| !r.is_below(fence(&r.config)));
         assert!(
-            self.reads
-                .iter()
-                .all(|r| r.config_since >= fence(&r.config)),
+            self.reads.iter().all(|r| !r.is_below(fence(&r.config))),
             "no read below the fence of its configuration survives"
         );
-    }
-
-    /// Abandon every read opened against a configuration bound below
-    /// `config_since`: the reader learned a newer configuration, and a read
-    /// over the superseded one may never complete.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn abandon_superseded(&mut self, config_since: Ballot) {
-        let before = self.reads.len();
-        self.abandon_below(|_| config_since);
-        assert!(self.reads.len() <= before, "abandoning opens no read");
     }
 
     /// Advance every read: a tallying read whose row is whole (a Phase-1

@@ -191,9 +191,8 @@ pub struct ReplicaNode {
     /// The open quorum reads (§3.4): a row's watermarks, then this
     /// replica's own applied prefix.
     quorum_reads: QuorumReads<NodeId>,
-    /// The page sizes and the read window this replica runs under, fixed at
-    /// boot ([`ReplicaNode::new`]): an open quorum read waits at least
-    /// `READ_TTL_TICKS` (20 ticks) and the driver's window (#386).
+    /// The page sizes this replica runs under, fixed at boot
+    /// ([`ReplicaNode::new`]).
     limits: Limits,
     /// Logical time, for the reads' TTL.
     tick_count: u64,
@@ -216,8 +215,7 @@ impl ReplicaNode {
     /// order) are learned again rather than treated as in flight, and the
     /// walk runs once: the first batch may carry the prefix they complete.
     ///
-    /// The replica runs under `limits` for this incarnation: its apply page
-    /// and its read window, raised to the floor.
+    /// The replica runs under `limits` for this incarnation: its apply page.
     ///
     /// # Panics
     ///
@@ -230,10 +228,6 @@ impl ReplicaNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
     pub fn new<S: Storage>(storage: &S, limits: Limits) -> Self {
         limits.assert_valid();
-        let limits = Limits {
-            read_window: limits.kept_read_window(),
-            ..limits
-        };
         let (hard_state, config) = storage.initial_state();
         assert_replica_config_shape(&config);
         let floor = storage.first_slot();
@@ -410,9 +404,7 @@ impl ReplicaNode {
         self.assert_invariants();
     }
 
-    /// The page sizes and the read window this replica runs under, fixed
-    /// at boot. The read window is the one the core keeps: the driver's,
-    /// raised to its floor.
+    /// The page sizes this replica runs under, fixed at boot.
     #[must_use]
     pub fn limits(&self) -> Limits {
         self.limits
@@ -431,12 +423,7 @@ impl ReplicaNode {
         let marks = self.marks();
         let ticks = self.tick_count;
         self.tick_count += 1;
-        assert!(
-            self.limits.read_window >= READ_TTL_TICKS,
-            "a read window keeps its floor"
-        );
-        self.quorum_reads
-            .expire(self.tick_count, self.limits.read_window);
+        self.quorum_reads.expire(self.tick_count, READ_TTL_TICKS);
         self.serve_quorum_reads();
         let first_faulty = self.faulty.first().copied();
         if let Some(from_slot) = first_faulty {
@@ -627,15 +614,14 @@ impl ReplicaNode {
 
     /// Adopt `config` by the follower rule of the [`Belief`] (a matchmaker
     /// deployment, a ballot above the belief's, a configuration drawn from
-    /// the pool; a plain beat carries none), and abandon every read opened
-    /// against the superseded one: the row asked need not intersect the
-    /// successor's columns.
+    /// the pool; a plain beat carries none). The reads opened against the
+    /// superseded configuration end at the serve that closes the step, by
+    /// the abandon rule ([`ReplicaNode::serve_quorum_reads`]).
     fn learn_config(&mut self, ballot: Ballot, config: Option<AcceptorConfig>) {
         let since = self.belief.since();
         if self.belief.learn(ballot, config, self.config.pool()) != Judgement::Learn {
             return;
         }
-        self.quorum_reads.abandon_superseded(ballot);
         assert!(
             self.belief.since() > since,
             "a learned configuration is strictly newer"
@@ -664,8 +650,14 @@ impl ReplicaNode {
         let _ = self.quorum_reads.fold(ctx, from, watermark, config_since);
     }
 
-    /// Serve every confirmed read this replica's applied prefix covers.
+    /// Serve every confirmed read this replica's applied prefix covers,
+    /// after the abandon rule ([`QuorumReads::abandon_below`]): a replica
+    /// promises nothing, so its read fence is its belief ballot, and a read
+    /// opened against a configuration the belief has moved past ends here.
+    /// The row asked need not intersect the successor's columns.
     fn serve_quorum_reads(&mut self) {
+        let fence = self.belief.since();
+        self.quorum_reads.abandon_below(|_| fence);
         let replica = &self.replica;
         let served = self.quorum_reads.serve(|index| replica.covers(index));
         // The apply condition: this replica's own fold covers every read it

@@ -67,10 +67,6 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
     pub fn new<S: Storage>(storage: &S, limits: Limits) -> Self {
         limits.assert_valid();
-        let limits = Limits {
-            read_window: limits.kept_read_window(),
-            ..limits
-        };
         let (hard_state, config) = storage.initial_state();
         assert_node_config(&config);
         let acceptors = config.bootstrap();

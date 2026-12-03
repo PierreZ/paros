@@ -26,7 +26,6 @@ mod reconfigure;
 mod replication;
 mod view;
 
-pub(crate) use self::quorum_reads::READ_TTL_TICKS;
 use std::collections::BTreeMap;
 
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
@@ -384,11 +383,8 @@ pub struct ColocatedNode {
     /// [`Ready::advance`] clears it and [`ColocatedNode::advance_recovery`]
     /// schedules the next.
     pending_recovery_batch: Option<(usize, usize, usize)>,
-    /// The page sizes and the read window this node runs under (#330,
-    /// #338, #386), fixed at boot ([`ColocatedNode::new`]). The read window
-    /// is kept at least `READ_TTL_TICKS` (20 ticks) and at least the
-    /// driver's own, so the core never drops a read its driver still waits
-    /// on.
+    /// The page sizes this node runs under (#330, #338), fixed at boot
+    /// ([`ColocatedNode::new`]).
     limits: Limits,
 
     /// Logical clock, advanced by [`ColocatedNode::tick`].

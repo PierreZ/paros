@@ -147,7 +147,7 @@ fn a_newer_configuration_abandons_the_read() {
     assert!(reads.is_empty());
     let _ = reads.open(2, Some(0), basis(grid(), ballot(1)), 0, None);
     let _ = reads.open(3, Some(1), basis(grid(), ballot(3)), 0, None);
-    reads.abandon_superseded(ballot(3));
+    reads.abandon_below(|_| ballot(3));
     assert_eq!(reads.pending().len(), 1);
     assert_eq!(reads.pending()[0].ctx(), 3);
 }

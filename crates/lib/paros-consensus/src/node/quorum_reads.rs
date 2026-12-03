@@ -22,7 +22,7 @@ use crate::node::{Delegation, ProposeResult};
 use crate::quorum_read::{PreReadFold, ReadOpen};
 use crate::types::Ballot;
 
-pub(crate) use crate::contract::limits::READ_TTL_TICKS;
+use crate::contract::limits::READ_TTL_TICKS;
 
 impl ColocatedNode {
     /// **Leaderless read** entry point, on any node (#143, Compartmentalized
@@ -373,12 +373,12 @@ impl ColocatedNode {
         );
     }
 
-    /// Per-tick upkeep: drop the reads that outlived the node's read window
-    /// (at least [`READ_TTL_TICKS`], #386), then serve what the prefix may
-    /// have covered since.
+    /// Per-tick upkeep: drop the reads that outlived the read window
+    /// ([`READ_TTL_TICKS`]), then serve what the prefix may have covered
+    /// since.
     pub(super) fn tick_quorum_reads(&mut self) {
         let now = self.tick_count;
-        self.quorum_reads.expire(now, self.limits.read_window);
+        self.quorum_reads.expire(now, READ_TTL_TICKS);
         // A fill stopped at its page goes on, one page a tick, while a read
         // still waits on the watermark it counted.
         let waited = self
