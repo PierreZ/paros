@@ -316,8 +316,9 @@ Accept(a, b, s) ==
 \* learn writes what the leader learned already.
 Decide(b, s) ==
   LET o == Owner[b]
-  IN /\ phase[b] = "p2"
-     /\ \E v \in Values, Q \in Q2[Cfg[b]] :
+  \* No guard on the phase of b: a Phase-2 quorum of the votes of b chose
+  \* v, whatever b does now.
+  IN /\ \E v \in Values, Q \in Q2[Cfg[b]] :
           /\ \A a \in Q : [type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v] \in msgs
           /\ learned' = [learned EXCEPT ![o][s] = v]
      /\ UNCHANGED <<prom, vote, repairing, phase, next, blocked, faults, restarts, fixed, msgs>>

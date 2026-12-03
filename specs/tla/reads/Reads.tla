@@ -1,15 +1,15 @@
 -------------------------------- MODULE Reads --------------------------------
 (* Leaderless quorum reads on Matchmaker MultiPaxos, for #1016 (model of     *)
-(* leaderless reads). The base is `specs/tla/zero-stall/Bypass.tla`: the     *)
-(* matchmaking phase, Phase 1 over every prior configuration, Phase 2 and    *)
-(* the Phase-1 bypass of #579 (zero-stall reconfiguration). This module adds *)
-(* the acks to the clients and one leaderless read.                          *)
+(* leaderless reads): the matchmaking phase, Phase 1 over every prior       *)
+(* configuration, Phase 2, the acks to the clients and one leaderless read. *)
+(* The Phase-1 bypass of #579 (zero-stall reconfiguration), which the core  *)
+(* does not build, left the model with `zero-stall/` (at commit 3a02fe0f).  *)
 (*                                                                           *)
 (* A reader asks a Phase-1 quorum of the configuration of its read basis for *)
 (* vote watermarks. It serves the read at the maximum of the watermarks and  *)
 (* the fence of the basis (`paros-consensus`, `quorum_read.rs`).                  *)
 (*                                                                           *)
-(* Owner, Check, Mode : as in `Bypass.tla`.                                  *)
+(* Owner : the owner of each ballot.                                         *)
 (* Basis : "won"    = a node learns its read basis only from a leadership    *)
 (*                    that won its ballot (#260).                            *)
 (*         "belief" = the basis is the configuration of the ballot that the  *)
@@ -32,9 +32,6 @@
 (*         also forgets its read basis and its open read.                    *)
 (* Refuse : TRUE = an acceptor that did not hear answers no `PreRead`        *)
 (*         (`on_pre_read`, the code).                                        *)
-(* Hold  : TRUE  = the decision hold of #579 (rule 4): a leader acks a slot  *)
-(*                 only when each prior configuration has a Phase-1 quorum   *)
-(*                 of promises for its ballot.                               *)
 (* Learner : the options of #890 (learner above the leader). A reader can   *)
 (*           campaign with a stale belief: it promises its own ballot, the   *)
 (*           matchmakers refuse the campaign, and it sends no Prepare.       *)
@@ -76,21 +73,6 @@
 (* ReadAgain : TRUE = a client gets the answer of a served read, and a     *)
 (*         second read can start: `ReadSeesAcked` then also orders reads.    *)
 (*                                                                           *)
-(* ReadHold : the candidate rules of #1270 (bypass read order): what the   *)
-(*         decision hold also gates on the read side of a ballot b. Its      *)
-(*         fence Phase 1 is covered when each prior configuration has a      *)
-(*         Phase-1 quorum of promises for b (`Covered`). A ballot that won   *)
-(*         by a full Phase 1 is covered when it leads, thus a rule acts      *)
-(*         only on a ballot that a bypass opened.                            *)
-(*   "off"   = the hold gates only the acks of the leader: the finding of    *)
-(*             #1270, a control.                                             *)
-(*   "basis" = a reader takes no read basis at b before b is covered.        *)
-(*   "serve" = a reader can take the basis and open a read at b, but         *)
-(*             serves it only when b is covered.                             *)
-(*   "prefix" = the chosen prefix of a reader counts a slot only once the    *)
-(*             ballot that chose it is covered: a leader sends no `Commit`   *)
-(*             of a bypass ballot before its fence Phase 1.                  *)
-(*                                                                           *)
 (* Replicas : the readers that are read replicas (`replica_node.rs`), not   *)
 (*         acceptors. A replica has no promise: it learns its read basis     *)
 (*         only from the beat of a leadership that won, it may hear a late   *)
@@ -107,18 +89,16 @@
 (* acceptor that loses its disk.                                             *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner, Check, Mode,
-          Readers, Basis, Fence, Laggers, Restarters, Refuse, Hold, Learner, Q1s, Q2s,
-          Targets, Seal, ReaderGate, ReadAgain, ReadHold, LiveLeader, Replicas
+CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner,
+          Readers, Basis, Fence, Laggers, Restarters, Refuse, Learner, Q1s, Q2s,
+          Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas
 
 ASSUME Seal \in {"quorum", "reads", "others"}
-ASSUME Mode = "p212" => Cardinality(Slots) = 1
 ASSUME ReaderGate \in {"promise", "belief"}
 ASSUME Fence \in {"promise", "belief", "none"}
 ASSUME Laggers \cup Restarters \subseteq Acceptors
 ASSUME Refuse \in BOOLEAN
 ASSUME ReadAgain \in BOOLEAN
-ASSUME ReadHold \in {"off", "basis", "serve", "prefix"}
 ASSUME LiveLeader \in BOOLEAN
 \* A read replica is a reader and no acceptor, and learns its basis from a beat.
 ASSUME Replicas \subseteq Readers /\ Replicas \cap Acceptors = {}
@@ -132,9 +112,8 @@ ASSUME \A c \in Configs : \A T \in Targets[c] : \E P \in Q1s[c] : P \subseteq T
 
 Ballots == 1..NB
 Free    == "free"
-Pending == "pending"
 
-VARIABLES status,    \* ballot -> "matching" | "matched" | "leading" | "switched" | "abandoned"
+VARIABLES status,    \* ballot -> "matching" | "matched" | "leading" | "abandoned"
           cfgOf,     \* ballot -> its configuration
           reg,       \* matchmaker -> set of <<ballot, config>>
           replied,   \* ballot -> matchmakers that answered its registration
@@ -142,7 +121,7 @@ VARIABLES status,    \* ballot -> "matching" | "matched" | "leading" | "switched
           promised,  \* acceptor -> ballot
           votes,     \* set of <<acceptor, slot, ballot, value>>
           promises,  \* set of <<acceptor, ballot, votes of the acceptor then>>
-          safe,      \* ballot -> slot -> Free | Pending | the one value allowed
+          safe,      \* ballot -> slot -> Free | the one value allowed
           proposals, \* set of <<ballot, slot, value>>
           acked,     \* slots that a leader reported as decided to a client
           basis,     \* reader -> <<ballot, fence>> of its read basis (ballot 0: none)
@@ -182,9 +161,10 @@ Init == /\ status = [b \in Ballots |-> "matching"]
 
 \* Matchmaker m registers b if it holds no ballot at or above b, and answers
 \* with what it held.
+\* No guard on m \notin replied[b]: once m registered b, reg[m] holds b and
+\* the next guard fails.
 Register(b, m) ==
     /\ status[b] = "matching"
-    /\ m \notin replied[b]
     /\ \A r \in reg[m] : r[1] < b
     /\ reg' = [reg EXCEPT ![m] = @ \cup {<<b, cfgOf[b]>>}]
     /\ replied' = [replied EXCEPT ![b] = @ \cup {m}]
@@ -199,8 +179,6 @@ MatchDone(b) ==
 
 PriorCfgs(b) == {r[2] : r \in hist[b]}
 
-HasPending(b) == \E s \in Slots : safe[b][s] = Pending
-
 \* Acceptor a follows ballot b (a Prepare that it promised, an Accept that it
 \* took): it learns the configuration of b when b is above its belief
 \* (`learn_config`). A lagger can ignore that configuration, and its belief
@@ -213,7 +191,7 @@ Learn(a, b) ==
        /\ UNCHANGED <<since, heard, returned>>
 
 \* Acceptor a promises b and reports its votes. The owner of b sends a
-\* Prepare in a normal campaign, and after a bypass (the fence Phase 1 of #579).
+\* Prepare once its campaign matched (PromiseMatched).
 Promise(a, b) ==
     /\ status[b] \in {"matched", "leading"}
     /\ a \in UNION PriorCfgs(b)
@@ -263,9 +241,9 @@ Propose(b, s, v) ==
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked, basis, rd, own, since, heard, returned>>
 
 \* A second Accept of the same round adds no vote. It lets a lagging acceptor
-\* learn the configuration of b, as a resent Accept does.
+\* learn the configuration of b, as a resent Accept does. `Next` takes the
+\* round from `proposals`.
 Accept(a, b, s, v) ==
-    /\ <<b, s, v>> \in proposals
     /\ a \in cfgOf[b]
     /\ promised[a] <= b
     /\ promised' = [promised EXCEPT ![a] = b]
@@ -273,58 +251,16 @@ Accept(a, b, s, v) ==
     /\ Learn(a, b)
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promises, safe, proposals, acked, basis, rd, own, returned>>
 
-ProposedAt(b) == {p[2] : p \in {q \in proposals : q[1] = b}}
-ValAt(b, s)   == (CHOOSE p \in proposals : p[1] = b /\ p[2] = s)[3]
-
-\* The leader proposed each value that its Phase 1 recovered.
-Settled(b) == \A s \in Slots : safe[b][s] # Free => s \in ProposedAt(b)
-
-
-\* b2 is the next ballot of the owner of b.
-NextOwn(b, b2) ==
-    /\ b2 > b
-    /\ Owner[b2] = Owner[b]
-    /\ \A x \in Ballots : (x > b /\ x < b2) => Owner[x] # Owner[b]
-
-\* The switch: the leader at b moves to b2 with no Phase 1 for the free slots.
-Bypass(b, b2) ==
-    /\ Mode # "none"
-    /\ status[b] = "leading"
-    /\ status[b2] = "matched"
-    /\ NextOwn(b, b2)
-    /\ Settled(b)
-    /\ Check => \A r \in hist[b2] : ~ (r[1] > b /\ r[1] < b2)
-    \* No prefix rule for "p212": the model runs it with one slot only (an
-    \* ASSUME), where each set of proposals is a prefix. zero-stall/ checks
-    \* the rule with two slots.
-    /\ status' = [status EXCEPT ![b] = "switched", ![b2] = "leading"]
-    /\ safe' = [safe EXCEPT ![b2] =
-          [s \in Slots |->
-              IF s \in ProposedAt(b)
-              THEN (IF Mode = "carry" THEN ValAt(b, s) ELSE Pending)
-              ELSE Free]]
-    /\ UNCHANGED <<cfgOf, reg, replied, hist, promised, votes, promises, proposals, acked, basis, rd, own, since, heard, returned>>
-
-\* "p212" only: the Phase 1 at the new ballot for the slots below the frontier.
-Phase1Low(b) ==
-    /\ status[b] = "leading"
-    /\ HasPending(b)
-    /\ Covered(b)
-    /\ safe' = [safe EXCEPT ![b] =
-          [s \in Slots |-> IF safe[b][s] = Pending THEN SafeAt(b, s) ELSE safe[b][s]]]
-    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, proposals, acked, basis, rd, own, since, heard, returned>>
-
 \* ---------------------------------------------------------------------------
 \* The acks and the read.
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 
 \* Reader n campaigns at b with a stale belief. It promises b, the matchmakers
-\* refuse the campaign, and no acceptor gets a Prepare for b.
+\* refuse the campaign, and no acceptor gets a Prepare for b. `Next` bounds
+\* each reader to one such campaign, to keep the checks small.
 OwnCampaign(n, b) ==
-    /\ Learner # "off"
     /\ status[b] = "matching"
-    /\ own[n] = 0
     /\ promised[n] < b
     /\ status' = [status EXCEPT ![b] = "abandoned"]
     /\ promised' = [promised EXCEPT ![n] = b]
@@ -340,19 +276,18 @@ Below(n, b) ==
          \/ Learner = "any"
          \/ Learner = "own" /\ promised[n] = own[n] /\ n \notin cfgOf[b]
 
-\* The leader of b tells a client that slot s is decided.
-\* The leader of b may tell it late, after it switched: a Phase-2 quorum at b
-\* chose the slot.
+\* The leader of b tells a client that slot s is decided: a Phase-2 quorum
+\* at b chose the slot. It may tell it late, after a later ballot won. A
+\* second ack of s changes nothing. A ballot with votes won its Phase 1, so
+\* each prior configuration has a Phase-1 quorum of its promises.
 Ack(b, s) ==
-    /\ s \notin acked
     /\ \E v \in Values : \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
-    /\ Hold => Covered(b)
     /\ acked' = acked \cup {s}
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, basis, rd, own, since, heard, returned>>
 
 \* Everything that an earlier configuration chose is at or below the fence of
-\* b: the slots that the Phase 1 of b recovered, or that a bypass carried.
+\* b: the slots that the Phase 1 of b recovered.
 FenceOf(b) == Max({s \in Slots : safe[b][s] # Free} \cup {0})
 
 \* "won": reader n hears a leadership that won b (its beat can be late, thus
@@ -360,9 +295,8 @@ FenceOf(b) == Max({s \in Slots : safe[b][s] # Free} \cup {0})
 \* With Basis = "belief" nothing reads `basis`, so the step needs no guard
 \* on Basis.
 LearnBasis(n, b) ==
-    /\ status[b] \in {"leading", "switched"}
+    /\ status[b] = "leading"
     /\ Below(n, b)
-    /\ ReadHold = "basis" => Covered(b)
     /\ b > basis[n][1]
     /\ basis' = [basis EXCEPT ![n] = <<b, FenceOf(b)>>]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
@@ -424,13 +358,11 @@ ReadServe ==
     /\ rd.state = "open"
     /\ BasisOf(rd.node)[1] = rd.b
     /\ ReadGate(rd.node, rd.b)
-    /\ ReadHold = "serve" => Covered(rd.b)
     /\ \E Q \in Q1s[cfgOf[rd.b]] : Q \subseteq {x[1] : x \in rd.answers}
     /\ LET i == Max({x[2] : x \in rd.answers} \cup {rd.fence})
        IN  /\ \A s \in Slots : s <= i =>
                   \E v \in Values : \E b \in Ballots :
-                      /\ ReadHold = "prefix" => Covered(b)
-                      /\ \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
+                      \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
            /\ rd' = [rd EXCEPT !.state = "done", !.index = i]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, acked, basis, own, since, heard, returned>>
@@ -470,9 +402,9 @@ Probe(a) ==
 \* With ReadAgain, the client of a served read gets its answer: the slots at
 \* or below the index are what it observed, and the reader can open another
 \* read.
+\* No guard on a served read: an open read has index 0 and the slots start
+\* at 1, so closing it returns nothing and ends it, as ReadAbandon does.
 ReadClose ==
-    /\ ReadAgain
-    /\ rd.state = "done"
     /\ returned' = returned \cup {s \in Slots : s <= rd.index}
     /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
@@ -480,19 +412,20 @@ ReadClose ==
 
 Next ==
     \/ \E b \in Ballots, m \in Matchmakers : Register(b, m)
-    \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b) \/ Phase1Low(b)
+    \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b)
     \/ \E a \in Acceptors, b \in Ballots : Promise(a, b)
     \/ \E b \in Ballots, s \in Slots, v \in Values : Propose(b, s, v)
     \/ \E a \in Acceptors, p \in proposals : Accept(a, p[1], p[2], p[3])
-    \/ \E b, b2 \in Ballots : Bypass(b, b2)
     \/ \E b \in Ballots, s \in Slots : Ack(b, s)
     \/ \E n \in Readers, b \in Ballots : LearnBasis(n, b)
     \/ \E n \in Readers : ReadStart(n)
     \/ \E n \in Replicas : ReplicaRestart(n)
-    \/ \E n \in Readers, b \in Ballots : OwnCampaign(n, b)
+    \* The switches Learner and ReadAgain take or leave whole steps here.
+    \/ Learner # "off" /\ \E n \in Readers, b \in Ballots : own[n] = 0 /\ OwnCampaign(n, b)
     \/ \E a \in Acceptors : PreReadAck(a)
     \/ \E a \in Acceptors : Restart(a) \/ Probe(a)
-    \/ ReadAbandon \/ ReadServe \/ ReadClose
+    \/ ReadAbandon \/ ReadServe
+    \/ ReadAgain /\ ReadClose
 
 Spec == Init /\ [][Next]_vars
 
@@ -545,7 +478,35 @@ NoReadAbove == ~ (rd.state = "done" /\ rd.snap # {} /\ promised[rd.node] > rd.b)
 \* stale basis: a later leadership won and a client heard an ack of it.
 NoStaleReplicaRead ==
     ~ (/\ rd.state # "none" /\ rd.node \in Replicas /\ rd.snap # {}
-       /\ \E b \in Ballots : b > rd.b /\ status[b] \in {"leading", "switched"})
+       /\ \E b \in Ballots : b > rd.b /\ status[b] = "leading")
+
+\* An acceptor promises only a ballot whose campaign matched: its owner
+\* sends the Prepare after the matching phase.
+PromiseMatched == \A p \in promises : status[p[2]] \in {"matched", "leading"}
+
+\* A promise never goes down.
+PromGrows == [][\A a \in Acceptors : promised'[a] >= promised[a]]_vars
+
+\* A served read answers its client only once it is served, so each slot
+\* that a read returned is chosen.
+ReturnedChosen == \A s \in returned : \E v \in Values : Chosen(s, v)
+
+\* One answer of each acceptor in a read (`quorum_read.rs` keeps one).
+OneAnswer == \A x, y \in rd.answers : x[1] = y[1] => x = y
+
+\* A read that was served takes no more answers: it ends, or stays as it is.
+DoneFrozen == [][rd.state = "done" => rd' = rd \/ rd' = NoRead]_vars
+
+\* The rules of the reader in the code: it takes a read basis only below its
+\* promise (`read_basis`, `Below`), and it opens and serves a read only
+\* through its gate and on the basis it holds (`fence_quorum_reads`).
+ReaderRules ==
+    [][/\ \A n \in Readers :
+            basis'[n] # basis[n] /\ basis'[n][1] > 0 => Below(n, basis'[n][1])
+       /\ rd.state = "none" /\ rd'.state = "open" => ReadGate(rd'.node, rd'.b)
+       /\ rd.state = "open" /\ rd'.state = "done" =>
+            /\ ReadGate(rd.node, rd.b)
+            /\ BasisOf(rd.node)[1] = rd.b]_vars
 
 \* The registrations of a campaign end with its matching phase.
 MatchFrozen ==

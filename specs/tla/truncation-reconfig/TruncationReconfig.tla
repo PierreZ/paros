@@ -289,7 +289,9 @@ Accept(a, b, s) ==
   /\ s >= floor[a]
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ m.slot = s
-       /\ vote[a][s] # [bal |-> b, val |-> m.val]
+       \* No guard on a record at b already: the acceptor answers a repeated
+       \* `Accept` again, and a record that a learn wrote at b holds the value
+       \* chosen at b.
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
@@ -320,8 +322,10 @@ Decide(b, s) ==
 CatchUp(n, p) ==
   LET new == {s \in Slots : ~Holds(n, s) /\ learned[p][s] # None}
       top == Max({prom[n]} \cup {vote[p][s].bal : s \in new})
+  \* No guard on FirstUnchosen(n) >= floor[p]: below that floor the peer
+  \* answers `TrimmedTo` (TrimTo). A replay of the slots that p still holds
+  \* copies chosen values only (LearnedChosen), so the model lets it too.
   IN /\ Up(n)
-     /\ FirstUnchosen(n) >= floor[p]
      /\ learned' = [learned EXCEPT ![n] = [s \in Slots |->
                       IF s \in new THEN learned[p][s] ELSE @[s]]]
      /\ vote' = [vote EXCEPT ![n] = [s \in Slots |->
@@ -332,7 +336,6 @@ CatchUp(n, p) ==
 \* Node n asks peer p from below the floor of p. The peer answers
 \* `TrimmedTo`: n jumps to the floor of p. The promise does not move.
 TrimTo(n, p) ==
-  /\ n \in Learners
   /\ Up(n)
   /\ FirstUnchosen(n) < floor[p]
   /\ floor' = [floor EXCEPT ![n] = floor[p]]
@@ -342,11 +345,13 @@ TrimTo(n, p) ==
 
 \* Node a learned the truncation at slot t and every slot below it: it
 \* releases every record before t, so its floor goes to t + 1.
+\* No guard on Up(a): a wiped node learned nothing, and with Identity it
+\* learns nothing again. No guard on t + 1 > floor[a]: a node keeps no
+\* learned value below its floor (Released), so learned[a][t] is a cut only
+\* at or above it.
 Compact(a, t) ==
-  /\ Up(a)
   /\ learned[a][t] \in Cuts
   /\ \A s \in 0..t : Holds(a, s)
-  /\ t + 1 > floor[a]
   /\ floor' = [floor EXCEPT ![a] = t + 1]
   /\ vote' = [vote EXCEPT ![a] = DropVotes(a, t + 1)]
   /\ learned' = [learned EXCEPT ![a] = DropLearned(a, t + 1)]
@@ -362,9 +367,10 @@ Covers(a, b) ==
 
 \* The leader of ballot b raises the GC watermark to b: every later
 \* candidate forgets the configurations of the ballots below b.
+\* No guard on Up(Owner[b]): the request may leave before the disk of the
+\* leader is lost, and the fence rule alone keeps the GC safe.
 Gc(b) ==
   /\ phase[b] = "p2"
-  /\ Up(Owner[b])
   /\ wm < b
   /\ GcRule = "fence" =>
        \E Q \in Maj(Conf(b)) : \A a \in Q : Covers(a, b)
@@ -375,8 +381,9 @@ Gc(b) ==
 \* 0. With Identity it never takes a step again (`decree/` and
 \* `multi-paxos/` have the same rule); with the control it comes back as
 \* the same acceptor and answers with the empty store.
+\* No guard on Up(a): with Identity a wiped node never took a step, so a
+\* second wipe changes nothing.
 Wipe(a) ==
-  /\ Up(a)
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
   /\ prom' = [prom EXCEPT ![a] = 0]
@@ -392,7 +399,9 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots : Promise(a, b)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E b \in Ballots, s \in Slots : Decide(b, s)
-  \/ \E n, p \in Acceptors : CatchUp(n, p) \/ TrimTo(n, p)
+  \/ \E n, p \in Acceptors : CatchUp(n, p)
+  \* Learners bounds the nodes that jump, to keep the checks small.
+  \/ \E n \in Learners, p \in Acceptors : TrimTo(n, p)
   \/ \E a \in Acceptors, t \in Slots : Compact(a, t)
 
 Spec == Init /\ [][Next]_vars
@@ -425,6 +434,9 @@ FloorChosen == \A a \in Acceptors, s \in Slots : s < floor[a] => IsChosen(s)
 \* step writes one there again).
 Released == \A a \in Acceptors, s \in Slots :
     s < floor[a] => vote[a][s] = NoVote /\ learned[a][s] = None
+
+\* The GC watermark never goes down: a matchmaker keeps the highest floor.
+WmGrows == [][wm' >= wm]_vars
 
 \* With Identity, a wiped acceptor never takes a step again: its store does
 \* not change.

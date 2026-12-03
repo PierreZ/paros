@@ -220,8 +220,10 @@ Accept(a, b) ==
 \* A majority sent `Accepted` at the round of this decree: the node learns
 \* its own value. `Accepted` carries no value, so a vote for another value
 \* at this round counts too.
+\* No guard on phase = "p2": a vote at round exists only once the round
+\* reached Phase 2, a later round opens above it, and a second learn
+\* changes nothing.
 Learn ==
-  /\ phase = "p2"
   /\ \E Q \in Quorums : \A a \in Q : \E m \in msgs :
        m.type = "2b" /\ m.acc = a /\ m.bal = round
   /\ learned' = learned \cup {target}

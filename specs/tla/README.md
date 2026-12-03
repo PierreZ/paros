@@ -347,6 +347,7 @@ the floor past it.
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
 | `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
 | `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (true while no rejoin drops a record) | pass (`ci`, 43,500 states, 6 s) |
+| `rejoin_small` | `rejoin_tagged` with one matchmaker: `Nameable` needs the tagged ask, `IncBound` the bound on comebacks | pass (`ci`, about 2.5 min) |
 
 The trace of `crash_all_tomb`: `n0` shrinks `{n0,n1,n2}` to `{n0,n1}` at ballot 1 and its floor is
 effective. `n1` missed the change and its campaign registers the old configuration at ballot 2 at
@@ -726,12 +727,10 @@ Constants select the rule:
 | `Laggers` | The acceptors whose pool can lag: such an acceptor can ignore the configuration of a ballot that it promises or accepts (`learn_config`), and its belief ballot stays where it was. Its promise moves all the same. |
 | `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers. A reader also forgets its read basis and its open read. |
 | `Refuse` | `TRUE`: an acceptor that did not hear answers no `PreRead` (`on_pre_read`, the code). |
-| `Hold` | `TRUE`: the decision hold of #579 (zero-stall reconfiguration). Every check sets it: it gates the acks of the leader on `Covered(b)` whatever `Mode` is. `Mode # "none"`, the bypass that the core does not build, is set by no check now. |
 | `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
 | `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: the partitions ask the whole membership, the full grid asks one row (`row_of`). |
 | `Seal` | `quorum`: Phase 1 takes a Phase-1 quorum of each prior configuration (the code). `reads`: a candidate rule, not in the code: Phase 1 also takes one promise in each read target of each prior configuration, so each row of an old full grid hears of the campaign. |
 | `ReadAgain` | `TRUE`: a client gets the answer of a served read (`ReadClose`), and a second read can start. `ReadSeesAcked` then also orders reads: a served read covers each slot that an earlier read returned. |
-| `ReadHold` | The candidate rules of #1270 (bypass read order): what the decision hold also gates on the read side of a ballot. `off`: nothing, the hold gates only the acks of the leader (a control). `basis`: a reader takes no read basis at a ballot before its fence Phase 1 is covered. `serve`: a reader serves a read on a basis only when the ballot is covered. `prefix`: the chosen prefix of a reader counts a slot only once the ballot that chose it is covered, so a leader sends no `Commit` of a bypass ballot before its fence Phase 1. A ballot that won by a full Phase 1 is covered when it leads, so each rule acts only on a bypass ballot. |
 | `ReaderGate` | What gates the reader itself, to open, keep and serve a read (#1228 (stale read by a lagging reader)). `promise`: the rule of `Learner` on the promise of the reader (the code: `read_basis` and `fence_quorum_reads` use the read fence). `belief`: the belief ballot of the reader alone, and the reader counts its own answer with no fence (the code before #1228), a control. |
 
 The majority checks have four acceptors, the configurations `{a1, a2, a3}` and `{a3, a4}`, the
@@ -752,7 +751,9 @@ ballots and the reader `a1`, the member that leaves:
 
 `reads/checks.txt` lists the checks; a comment above each line says what it shows.
 
-The checks of the bypass of #579 (`Mode # "none"`, `ReadHold`) ran in the folder `reads-bypass/`. They left the tree with the design on 2026-12-02 (commit 3a02fe0f has them).
+The checks of the bypass of #579 (`Mode # "none"`, `ReadHold`) ran in the folder `reads-bypass/`. They left the tree with the design on 2026-12-02 (commit 3a02fe0f has them). The bypass steps, the constants `Mode`, `Check`, `Hold` and `ReadHold` and the status `switched` then left `Reads.tla` too (#1345 (TLA+ guard survivors)): no check set them.
+
+The code rules of the reader are checks of their own (#1345): `PromiseMatched`, `PromGrows`, `OneAnswer`, `DoneFrozen` and `ReaderRules` in `reads_plain` and `learner_own`, and `ReturnedChosen` in `reads_plain_again`.
 
 The trace of `grid_full` is the stale read that `quorum_read.rs` names (a row "wholly unaware of
 a completed successor"):
