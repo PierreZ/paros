@@ -94,7 +94,7 @@ Deployments (each wires roles and owns one `Ready`):
 Test-only:
 
 - `test_support.rs` → the shared builders (`MemStorage::for_node`, `from_node`).
-- `models.rs` + `models/` → the model checkers: `handover.rs` (the matchmaker handover of one journal), `proxy.rs` (the proxy leader), `support.rs` (the seeded RNG and lossy mailbox both share).
+- `models.rs` + `models/` → the model checker `handover.rs` (the matchmaker handover of one journal) and `support.rs` (its seeded RNG and lossy mailbox). The proxy leader has no Rust model: the `proxy-leaders` walk of `consensus-sim` judges it.
 
 ## Public surface
 
@@ -160,10 +160,9 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 
 ## Tests & gates
 
-- `cargo nextest run -p paros-consensus` — unit tests and both model checkers.
+- `cargo nextest run -p paros-consensus` — unit tests and the handover model checker.
 - Model-checker env vars (the only ones this crate reads): `HANDOVER_MODEL_SEEDS`,
-  `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`, `PROXY_MODEL_SEEDS`, `PROXY_MODEL_STEPS`,
-  `PROXY_MODEL_FROM`, `PROXY_MODEL_TRACE` (`models/support.rs`, `env_or`).
+  `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE` (`models/support.rs`, `env_or`).
 - `cargo run -p paros-consensus --example <name>` for each of the two examples, and
   `cargo test --doc -p paros-consensus` for the doc examples (CI `checks` job).
 - `cargo check --target wasm32-unknown-unknown -p paros-consensus` with and without

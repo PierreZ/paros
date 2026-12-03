@@ -4,9 +4,7 @@
 //!
 //! - `handover` — the matchmaker-set handover (#125): the reconfigurer and
 //!   the matchmakers.
-//! - `proxy` — the proxy leader (§3.1, #142).
-//! - `support` — the scaffolding both draw their schedules with.
+//! - `support` — the scaffolding it draws its schedules with.
 
 mod handover;
-mod proxy;
 mod support;

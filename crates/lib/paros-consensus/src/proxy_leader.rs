@@ -64,9 +64,8 @@
 //!   or one whose leadership is gone, because a proxy is not a learner and
 //!   no `Commit` reaches it: the re-sent `Accept` meets the acceptors'
 //!   idempotent re-accept (a redundant `Commit`, harmless) or their `Nack`
-//!   (relayed, round closed). The model checker found a round of each
-//!   kind held open forever before the beat existed (seeds 20 and 87 of
-//!   the first runs). Skipping a beat is always safe.
+//!   (relayed, round closed). Without the beat, a round of each kind stays
+//!   open forever. Skipping a beat is always safe.
 //! - **Bounded retention: [`Limits::proxy_retention`].** A round the beat
 //!   has re-fanned-out that many times without closing is **evicted**. The
 //!   re-send above closes a round only when the acceptors *answer* it, and
@@ -107,9 +106,8 @@
 //! them will ever reach a proxy, which is not a learner), and a delegation
 //! below that ballot is ignored (its leader is deposed or about to be; its
 //! take-back runs the round colocated and meets the `Nack` that deposes
-//! it). The model checker found the rule missing: a round of a dead
-//! leadership stayed open at a proxy forever, on seed 20 of the first run.
-//! Both directions are safe because a proxy decides nothing: closing or
+//! it). Without the rule, a round of a dead leadership stays open at a
+//! proxy forever. Both directions are safe because a proxy decides nothing: closing or
 //! refusing a round only stops this proxy folding it.
 //!
 //! The safety argument is single-configuration, as a round's is: a round
@@ -125,13 +123,11 @@
 //! configuration is the configuration for the proxy's whole life and every
 //! delegation carries `None`.
 //!
-//! Proven by the sans-IO model checker beside it (`models/proxy.rs`): real
+//! Checked by the `proxy-leaders` walk of `consensus-sim`: real
 //! [`ColocatedNode`](crate::ColocatedNode)s and real `ProxyLeader`s over a
-//! lossy, reordering, duplicating scheduler, proxies crashed and rebooted
-//! empty, the leader handed off mid-round and re-elected, asserting after
-//! every step that at most one value is chosen per slot and that every
-//! `Commit` a proxy emits is backed by a Phase-2 quorum of **durable**
-//! accepts at one ballot.
+//! lossy, reordering, duplicating network, proxies crashed and rebooted
+//! empty, with the safety oracles of the walk and the trace check of each
+//! run against its TLA+ model.
 
 mod feedback;
 pub mod ready;
