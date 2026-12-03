@@ -5,11 +5,13 @@
   "scripts": {
     "sync": "node scripts/sync-shared.mjs",
     "dev": "npm run sync && astro dev",
-    "build": "npm run sync && astro build && node scripts/flatten-redirects.mjs",
+    "build": "npm run sync && npm run test-unit && astro build && node scripts/flatten-redirects.mjs",
     "check-links": "node scripts/check-links.mjs",
-    "test": "playwright test"
+    "test": "playwright test",
+    "test-unit": "node --test src/lib/*.test.mjs"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "0.4.4",
     "astro": "7.4.0"
   },
   "devDependencies": {

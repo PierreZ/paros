@@ -37,6 +37,20 @@ These paths are judges. Read each change to them line by line.
 
 A stricter judge or a new one is not a finding.
 
+## When the diff touches the website
+
+The site states facts about the code, and a false sentence there is a bug
+(`website/site/AGENTS.md`, "Rules of the pages").
+
+- **Prove each sentence.** List each factual sentence that the diff adds or changes: a symbol,
+  a count, a behaviour, a default, a test or a check that it names. For each one, give the file
+  and the line that proves it. A sentence with no proof, or one that says more than the code
+  does ("always", "full", "every"), is a finding.
+- **A copy is a finding.** Code, a list or a count typed into a page, where a reader of
+  `website/site/src/lib/source.mjs` can take it from the repository, is a finding.
+- **The limits are said.** A page that shows what a part of paros does also says, in its
+  limits box, what it does not do.
+
 ## When the diff touches a format
 
 - `HardState`, `Message` or another type a driver persists or sends: the description says what an

@@ -4,6 +4,9 @@
 // each flavor; these pages show how the library builds it.
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
+import { examples } from "../../lib/source.mjs";
+// The examples of this crate, counted in the repository at build time.
+const OWN = examples().filter((e) => e.crate === "paros-consensus");
 const SRC = `${REPO}/blob/main/crates/lib/paros-consensus`;
 const TREE = `${REPO}/tree/main/crates/lib/paros-consensus`;
 const ex = (name: string) => `${SRC}/examples/${name}.rs`;
@@ -18,6 +21,10 @@ const FLAVORS = [
   { flavor: "Leaderless reads", types: ["quorum_read::QuorumReads"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
   { flavor: "Grid quorums", types: ["membership::QuorumSystem"], page: "quorums", examples: ["grow"], stages: "stage 4" },
 ];
+// Each example that a row names is a file of the crate: a missing one fails the build.
+for (const f of FLAVORS) for (const e of f.examples) {
+  if (!OWN.some((o) => o.name === e)) throw new Error(`consensus/: no example ${e} in crates/lib/paros-consensus/examples`);
+}
 const PAGE_NAMES: Record<string, string> = {
   "single-decree": "Single decree", "multi-paxos": "Multi-Paxos", "matchmaker": "Matchmaker",
   "compartmentalized": "Compartmentalized", "quorums": "Quorums",
@@ -28,8 +35,7 @@ const PAGE_NAMES: Record<string, string> = {
 
   <div class="strip" aria-label="paros-consensus in figures">
     <div><span class="k">I/O, clock, randomness</span><span class="v">none</span></div>
-    <div><span class="k">Deployments</span><span class="v">4</span></div>
-    <div><span class="k">Runnable examples</span><span class="v">11</span></div>
+    <div><span class="k">Runnable examples</span><span class="v">{OWN.length}</span></div>
   </div>
 
   <h2 id="what">What it is</h2>
@@ -108,6 +114,6 @@ const PAGE_NAMES: Record<string, string> = {
     <li><a href={`${SRC}/README.md`}><code>crates/lib/paros-consensus/README.md</code></a>: the entry point, with the driver loop and the examples.</li>
     <li><a href={`${SRC}/src/lib.rs`}><code>src/lib.rs</code></a>: the crate root. Its quick start is a doc test with three nodes.</li>
     <li><a href={`${SRC}/AGENTS.md`}><code>AGENTS.md</code></a>: the map of the modules and the rules for a change.</li>
-    <li><a href={`${TREE}/examples`}><code>examples/</code></a>: <code>single_decree</code> on <code>Decree</code>, and <code>grow</code>, which grows one journal through the deployments as a driver does.</li>
+    <li><a href={`${TREE}/examples`}><code>examples/</code></a>: {OWN.map((e, i) => <>{i > 0 && ", "}<a href={ex(e.name)}><code>{e.name}</code></a></>)}. The top comment of each says what it shows.</li>
   </ul>
 </Doc>

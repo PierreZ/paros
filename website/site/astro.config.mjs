@@ -2,6 +2,8 @@
 // Every page uses src/layouts/Base.astro and the shared design system in
 // website/shared/ (copied to public/shared/ by scripts/sync-shared.mjs).
 import { defineConfig } from "astro/config";
+import { satteri } from "@astrojs/markdown-satteri";
+import { repoSource } from "./src/lib/code-source.mjs";
 
 // Old URLs of the Zola site and of the mdbook before it. Each one points at
 // the page that now holds its subject.
@@ -79,6 +81,8 @@ export default defineConfig({
   trailingSlash: "always",
   redirects,
   markdown: {
+    // A code block with `source="…"` is read from the repository (src/lib/code-source.mjs).
+    processor: satteri({ mdastPlugins: [repoSource] }),
     shikiConfig: { theme: "css-variables" },
   },
 });
