@@ -40,7 +40,7 @@ closes when a Phase-2 quorum accepts it, whoever is in that quorum.
    once (`start_accept_round`). It does not wait for earlier rounds.
 2. The rounds close in any order, each with its own Phase-2 quorum (`try_decide`).
 3. On each beat, the driver calls `tick`, then `resend_pending` when `has_pending_accepts` is
-   true. `resend_pending` asks `Proposer::resend_page` for a fair bounded page of open rounds
+   true. `resend_pending` asks `Rounds::resend_page` for a fair bounded page of open rounds
    and sends each `Accept` again, at the round's own ballot, to the same column and the same
    proxy.
 4. An acceptor that already accepted the same `(slot, ballot, command)` accepts it again and
@@ -85,8 +85,8 @@ wraps around past the highest open round"`).
 
 Each slot is its own single-decree instance, so pipelining changes nothing per slot. A re-send
 carries the round's own `(slot, ballot, command)`: `resend_pending` asserts `"a re-sent Accept
-runs at the leader's ballot"`, and `Proposer::resend_page` asserts `"a re-send page carries open
-rounds at their ballots"`. One ballot proposes one command per slot ([PMMC §2] **C1**), so a
+runs at the leader's ballot"`, and `Rounds::resend_page` asserts `"a re-send page carries only
+open rounds"`. One ballot proposes one command per slot ([PMMC §2] **C1**), so a
 re-send never carries a second value.
 
 Skipping a re-send is safe because "a round that never gathers a quorum is simply *undecided*,
@@ -113,7 +113,7 @@ which is a state the protocol is built to survive" (the `resend_pending` doc).
 | What | Where |
 |---|---|
 | The re-send and the take-back | `paros-consensus/src/node/policy.rs`: `ColocatedNode::resend_pending`, `take_back_delegated` |
-| The open rounds and the fair page | `paros-consensus/src/proposer/rounds.rs`: `Rounds::resend_page`, `Proposer::resend_page` |
+| The open rounds and the fair page | `paros-consensus/src/proposer/rounds.rs`: `Rounds::resend_page` |
 | The gate the driver reads | `paros-consensus/src/node/view.rs`: `has_pending_accepts` |
 | The page ceiling | `paros-consensus/src/contract/limits.rs`: `RESEND_BATCH`, `Limits::resend_page` |
 | The driver's call | `paros-roles/src/node/shared.rs` (the beat) |

@@ -771,7 +771,8 @@ impl World {
             .as_ref()
             .expect("live");
         let frontier = leader.proposer().next_slot();
-        if !leader.delegated_rounds().is_empty() || !leader.proposer().rounds().is_empty() {
+        if !leader.delegated_rounds().is_empty() || !leader.proposer().rounds().by_slot().is_empty()
+        {
             return false;
         }
         if self
@@ -800,9 +801,12 @@ impl World {
                 site.live.is_some(),
                 site.live.as_ref().map(ColocatedNode::role),
                 site.live.as_ref().map(|n| n.proposer().next_slot()),
-                site.live
-                    .as_ref()
-                    .map(|n| n.proposer().rounds().keys().collect::<Vec<_>>()),
+                site.live.as_ref().map(|n| n
+                    .proposer()
+                    .rounds()
+                    .by_slot()
+                    .keys()
+                    .collect::<Vec<_>>()),
                 site.live.as_ref().map(ColocatedNode::delegated_rounds),
             );
         }

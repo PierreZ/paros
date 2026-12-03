@@ -671,7 +671,11 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   assert!(..)`); split compound conditions into one assertion each. Every assertion is an
   oracle for free in every test and every future simulation. `scripts/count-assertions.py`
   measures the density per module; the `checks` job fails when the density of the crate falls
-  below its floor (`--min`), and a pull request that raises the density raises the floor. The trust rule above still holds: what a correct peer or
+  below its floor (`--min`), and a pull request that raises the density raises the floor. An
+  assertion must be able to fail (Pierre, 2026-12-02, shrink of the core): a pull request may
+  remove an assertion that restates the line above it or a check already made in the callee,
+  names each one in its description, and sets the floor to the measured density; a floor that
+  goes down for any other reason is a loosened judge. The trust rule above still holds: what a correct peer or
   client can send is a result, never a panic. Reference: TigerBeetle's `TIGER_STYLE.md`.
 - **Coverage probes in `paros-consensus`** (decided on 2026-10-09, #317): a rare protocol branch a
   test or a simulation must reach is a `probe!(reachable, "..")` or `probe!(sometimes, cond, "..")` at the line

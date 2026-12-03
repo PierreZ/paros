@@ -513,7 +513,7 @@ impl ColocatedNode {
             "no campaign survives the clear"
         );
         assert!(
-            self.proposer.rounds().is_empty(),
+            self.proposer.rounds().by_slot().is_empty(),
             "no round survives the clear"
         );
         assert!(

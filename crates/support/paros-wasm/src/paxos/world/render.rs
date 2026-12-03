@@ -137,7 +137,13 @@ impl World {
                 elapsed: node.election_elapsed(),
                 held: timeout == NO_CHECK_QUORUM,
             }),
-            open_rounds: node.proposer().rounds().keys().map(|s| s.0).collect(),
+            open_rounds: node
+                .proposer()
+                .rounds()
+                .by_slot()
+                .keys()
+                .map(|s| s.0)
+                .collect(),
             pending_accepts: node.has_pending_accepts(),
             recovery_remaining: node.proposer().recovery_remaining(),
             acceptors: node.acceptors().members().iter().map(|n| n.0).collect(),

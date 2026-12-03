@@ -220,7 +220,7 @@ impl ColocatedNode {
             "catch-up: a trim-point jump resolves a repair probe's blocked slot"
         );
         self.proposer.probe_retain_from(point);
-        self.proposer.retain_rounds_from(point);
+        self.proposer.rounds_mut().retain_from(point);
         self.proposer.raise_next_slot(point);
         // Postconditions: the floor lands exactly on the point and never
         // regresses, the chosen index covers everything below it and never

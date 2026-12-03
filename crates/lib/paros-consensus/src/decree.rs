@@ -198,7 +198,11 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
     /// proposal, or the prior vote P2c made it adopt.
     #[must_use]
     pub fn value(&self) -> Option<&V> {
-        self.proposer.rounds().get(&DECREE_SLOT).map(Round::command)
+        self.proposer
+            .rounds()
+            .by_slot()
+            .get(&DECREE_SLOT)
+            .map(Round::command)
     }
 
     /// Whether Phase 1 adopted a prior vote instead of the caller's own
@@ -251,7 +255,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
 
     /// [`Decree::unanswered`] for a decree no promise has preempted.
     fn unanswered_live(&self) -> Vec<Id> {
-        match self.proposer.rounds().get(&DECREE_SLOT) {
+        match self.proposer.rounds().by_slot().get(&DECREE_SLOT) {
             None => self
                 .proposer
                 .election()
@@ -321,7 +325,8 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
             .map_or_else(|| self.proposal.clone(), |(_, v)| v.clone());
         // A decree's one slot is addressed to every acceptor, never a column.
         self.proposer
-            .open_round(DECREE_SLOT, self.ballot, value.clone(), None, None);
+            .rounds_mut()
+            .open(DECREE_SLOT, self.ballot, value.clone(), None, None);
         assert!(
             self.value() == Some(&value),
             "Phase 2 carries the selected value"
@@ -330,6 +335,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
             self.proposer.election().is_none(),
             "a won decree closes its Phase 1"
         );
+        self.proposer.assert_invariants();
         DecreePromise::Quorum(value)
     }
 
@@ -345,7 +351,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
         if !self.acceptors.contains(from) || self.preempted.is_some() {
             return AcceptFold::Ignored;
         }
-        let Some(round) = self.proposer.rounds().get(&DECREE_SLOT) else {
+        let Some(round) = self.proposer.rounds().by_slot().get(&DECREE_SLOT) else {
             return AcceptFold::Ignored;
         };
         // A duplicate is *not* progress, and the distinction is the caller's
@@ -363,11 +369,14 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
         let vhash = round.command().fingerprint();
         if !self
             .proposer
+            .rounds_mut()
             .fold_accepted(from, self.ballot, DECREE_SLOT, vhash)
         {
             return AcceptFold::Ignored;
         }
-        if let Some((ballot, value)) = self.proposer.decided(DECREE_SLOT, &self.acceptors) {
+        self.proposer.assert_invariants();
+        if let Some((ballot, value)) = self.proposer.rounds().decided(DECREE_SLOT, &self.acceptors)
+        {
             // A decree chooses its own Phase-2 value at its own ballot.
             assert!(ballot == self.ballot, "a decree is chosen at its ballot");
             assert!(
@@ -379,6 +388,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
         let accepted = self
             .proposer
             .rounds()
+            .by_slot()
             .get(&DECREE_SLOT)
             .map_or(0, |round| round.accepted_by().map_or(0, BTreeSet::len));
         // How many more accepts the decree still waits for — the one thing

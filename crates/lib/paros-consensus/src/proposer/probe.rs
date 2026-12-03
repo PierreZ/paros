@@ -219,15 +219,9 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// Advance the open probe's clock by one driver tick and report its new
     /// age; `None` when no probe is open. The caller owns the *policy* (how
     /// many ticks are too many); the probe only counts.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
     pub fn tick_probe(&mut self) -> Option<u64> {
         let probe = self.probe.as_mut()?;
         probe.elapsed = probe.elapsed.saturating_add(1);
-        assert!(probe.elapsed > 0, "a ticked probe has aged");
         Some(probe.elapsed)
     }
 
@@ -240,10 +234,6 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     #[must_use]
     pub fn probe_elapsed(&self) -> Option<u64> {
         let elapsed = self.probe.as_ref().map(|probe| probe.elapsed);
-        assert!(
-            elapsed.is_some() == self.probe.is_some(),
-            "only an open probe has an age"
-        );
         if elapsed.is_some() {
             assert!(
                 self.election.is_none(),

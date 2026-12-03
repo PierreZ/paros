@@ -173,20 +173,14 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     ///
     /// # Panics
     ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// If the pump would hand out a fill for a slot the repair probe owns.
     pub fn recovery_next(&mut self) -> Option<(Slot, RecoveryStep<V>)> {
         let recovery = self.recovery.as_mut()?;
         if recovery.cursor >= recovery.end {
             return None;
         }
         let slot = recovery.cursor;
-        assert!(
-            slot < recovery.end,
-            "the pump hands out only slots inside the range"
-        );
         recovery.cursor = Slot(recovery.cursor.0.saturating_add(1));
-        assert!(recovery.cursor > slot, "the recovery cursor only advances");
         let reported = recovery.recovered.remove(&slot);
         let step = if recovery.is_blocked(slot) {
             // A blocked slot (Case 3: wait) is the open repair probe's to
@@ -208,18 +202,9 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     }
 
     /// How many slots the open recovery has still to sweep (0 when none).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn recovery_remaining(&self) -> usize {
-        let remaining = self.recovery.as_ref().map_or(0, Recovery::<V>::remaining);
-        if self.recovery.is_none() {
-            assert!(remaining == 0, "no recovery has nothing left");
-        }
-        remaining
+        self.recovery.as_ref().map_or(0, Recovery::<V>::remaining)
     }
 
     /// Close the recovery once its cursor swept the whole range.

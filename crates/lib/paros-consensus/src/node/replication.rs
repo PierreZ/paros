@@ -40,7 +40,7 @@ impl ColocatedNode {
         );
         // The leadership's fence rides beside its configuration (#260), on a
         // matchmaker deployment only: the follower's read basis is both.
-        let fence = config.as_ref().and(self.proposer.fence());
+        let fence = config.as_ref().and(self.proposer.authority().fence());
         // The floor this leadership made effective rides beside them: a
         // removed member outside the configuration stops answering only on
         // that evidence (`may_retire`), and the beat is what reaches it.
@@ -256,7 +256,7 @@ impl ColocatedNode {
             self.proposer.election().is_none(),
             "a leader credits no campaign"
         );
-        self.proposer.credit_authority(from);
+        self.proposer.authority_mut().credit(from);
         // The GC fence tally (#123): a configured member's chosen index.
         self.note_peer_chosen(from, chosen);
     }

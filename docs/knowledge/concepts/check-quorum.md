@@ -46,7 +46,7 @@ embeds. It dies whole with the leadership (`Authority::clear`, through `Proposer
 ## 4. Normal flow
 
 1. At the win (`try_become_leader`), the node calls
-   `Proposer::open_authority(fence, own_vote)`. The window starts with the leader's own vote
+   `Authority::open(fence, own_vote)` on the proposer's authority. The window starts with the leader's own vote
    if it is a member of its configuration.
 2. Each tick, a leader broadcasts a `Heartbeat` (`ColocatedNode::tick`) and then runs
    `tick_check_quorum`.

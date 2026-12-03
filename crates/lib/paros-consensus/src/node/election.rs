@@ -702,12 +702,14 @@ impl ColocatedNode {
         // CheckQuorum: a fresh leadership starts a fresh ack window (self is
         // always reachable — when it is an acceptor at all).
         let fence = self.proposer.next_slot().0.checked_sub(1).map(Slot);
-        self.proposer
-            .open_authority(fence, self.is_acceptor().then_some(me));
+        let own_vote = self.is_acceptor().then_some(me);
+        self.proposer.authority_mut().open(fence, own_vote);
         // The promises that won are the first proof that a Phase-1 quorum of
         // each configuration of the campaign answers this leadership
         // (`ReconfigureRefusal::Unproven`).
-        self.proposer.prove_authority(outcome.promised_by.clone());
+        self.proposer
+            .authority_mut()
+            .prove(outcome.promised_by.clone());
         // The won ballot is a read basis (#260): its configuration, with the
         // fence standing for everything the earlier configurations chose.
         // Both are opened before any recovery runs: under `q2 = 1` the leader's own accept decides a re-proposed
@@ -940,7 +942,7 @@ impl ColocatedNode {
             .proposer
             .election()
             .is_some_and(|e| e.ballot() == ballot)
-            || self.proposer.is_round_open_at(slot, ballot);
+            || self.proposer.rounds().is_open_at(slot, ballot);
         let role_before = self.role;
         if self.proposer.supersedes(ballot, slot) {
             self.become_follower(None);
@@ -950,7 +952,7 @@ impl ColocatedNode {
                 "a Nack closes the campaign"
             );
             assert!(
-                self.proposer.rounds().is_empty(),
+                self.proposer.rounds().by_slot().is_empty(),
                 "a Nack abandons every round"
             );
         }

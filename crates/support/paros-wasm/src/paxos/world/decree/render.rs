@@ -98,7 +98,13 @@ impl DecreeWorld {
             attempt: Some(attempt),
             ballot: proposer.ballot.map(show_ballot),
             accepted: proposing.into_iter().collect(),
-            open_rounds: proposer.role.rounds().keys().map(|s| s.0).collect(),
+            open_rounds: proposer
+                .role
+                .rounds()
+                .by_slot()
+                .keys()
+                .map(|s| s.0)
+                .collect(),
             pending_accepts: !proposer.role.rounds().is_empty(),
             ..self.bare_node(proposer.id.0, NodeFlavour::Proposer)
         }
