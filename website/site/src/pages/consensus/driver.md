@@ -29,7 +29,8 @@ input, `ready()` gives one `Ready`, and the driver does its work in this order:
 | 4 | `read_states()` | serve the reads that wait on those slots |
 | 5 | `advance()` | release the batch, then ask for the next `Ready` |
 
-The loop of the README of the crate:
+The loop of the README (it serves no read; `advance_recovery` releases the next part of a
+recovery):
 
 ```rust source="crates/lib/paros-consensus/README.md" from="loop {" to="node.advance_recovery();" after="1"
 ```
@@ -44,15 +45,14 @@ the vote back, and two values can be chosen.
 
 ## Be the driver
 
-Three `ColocatedNode`s run in your browser. Give one node an input, and see each bucket of the
-real `Ready`. Press **timeout** on node 0: its promise is in bucket 1, marked SYNC, before the
+Three `ColocatedNode`s run in your browser: give one an input, and see the real `Ready`. Press **timeout** on node 0: its promise is in bucket 1, marked SYNC, before the
 `Prepare`s in bucket 2.
 
 <div data-widget="ready"><p class="aside">This demo needs JavaScript and paros-consensus compiled to wasm.</p></div>
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>It does not fsync, send or time out. The driver does, and a driver that sends before it persists breaks Paxos.</li>
+<li>It does not fsync, send or read a clock. The driver does.</li>
 <li>Leadership is not durable. A restarted node boots as a follower.</li>
 <li>It has no random numbers. The driver draws each election timeout (<code>set_election_timeout</code>).</li>
 </ul>

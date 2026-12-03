@@ -14,7 +14,7 @@ const ex = (name: string) => `${SRC}/examples/${name}.rs`;
 const FLAVORS = [
   { flavor: "Single-decree Paxos", types: ["decree::Decree"], page: "single-decree", examples: ["single_decree"] },
   { flavor: "Multi-Paxos", types: ["ColocatedNode"], page: "multi-paxos", examples: ["grow"], stages: "stages 1, 2" },
-  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], page: "matchmaker", examples: ["grow"], stages: "stages 3, 6, 7" },
+  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], page: "matchmaker", examples: ["grow"], stages: "stages 1, 3, 6, 7" },
   { flavor: "Proxy leaders", types: ["ProxyLeader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
   { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], page: "compartmentalized", examples: [] },
   { flavor: "Replicas", types: ["ReplicaNode"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
@@ -66,7 +66,7 @@ const PAGE_NAMES: Record<string, string> = {
   <h2 id="layers">Three layers</h2>
   <p>Each layer uses only the layers below it, and a deployment never uses another one
   (<code>scripts/check-core-layers.sh</code> in CI).</p>
-  <div class="arch" role="img" aria-label="Three layers. Deployments on top: ColocatedNode, ProxyLeader, ReplicaNode. Roles in the middle: proposer, acceptor, replica, quorum reads, decree, batcher, matchmaker. Foundations at the bottom: types, journal, contract.">
+  <div class="arch" role="img" aria-label="Three layers. Deployments on top: ColocatedNode, ProxyLeader, ReplicaNode. Roles in the middle: proposer, acceptor, replica, quorum reads, decree, batcher, matchmaker. Foundations at the bottom: types, journal, contract, membership.">
     <div class="row">
       <div class="box lead">deployments <small>ColocatedNode · ProxyLeader · ReplicaNode</small></div>
     </div>
@@ -83,8 +83,7 @@ const PAGE_NAMES: Record<string, string> = {
   quorum question goes through <code>membership</code>, so a new quorum system changes no tally.</p>
   <h2 id="journal">The log is a journal</h2>
   <p>The log carries <code>Write</code>, <code>SetLeader</code> and <code>Truncate</code>. Each
-  node judges a command when its slot is applied, in slot order, so each node gives the same
-  <code>Outcome</code>.</p>
+  node judges a command when its slot is applied, in slot order, so each node gives the same <code>Outcome</code>.</p>
   <aside class="callout" data-tag="What it does not do">
     <ul>
       <li>It does no I/O and places no machine. The driver and its caller do.</li>

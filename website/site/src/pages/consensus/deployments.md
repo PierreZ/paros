@@ -3,19 +3,18 @@ layout: ../../layouts/Doc.astro
 kicker: Consensus
 section: consensus/
 title: The deployments
-description: Three deployments and the matchmaker, each a state machine that a driver runs as one process. The configuration says which ones a journal uses.
+description: Three deployments and the matchmaker, each a state machine that a driver runs as one process.
 ---
 
 ## The problem
 
-The papers put each Paxos role on its own machine. A small system puts them all on one. A
-library must serve both, with one copy of the protocol.
+The papers put each Paxos role on its own machine, and a small system puts them all on one. A
+library must serve both.
 
 ## The technique
 
 `paros-consensus` wires its roles into three **deployments**. The driver runs each one, and the
-matchmaker, as one process, with [the driver loop](../driver/): `step`, then `ready`, then
-`advance`. The `Config` of a journal says which ones it uses. It is data, never a cargo feature.
+matchmaker, as one process with [the driver loop](../driver/). The `Config` of a journal, data and never a cargo feature, says which ones it uses.
 
 | State machine | Runs | On disk |
 |---|---|---|
@@ -27,7 +26,8 @@ matchmaker, as one process, with [the driver loop](../driver/): `step`, then `re
 ## ColocatedNode
 
 Each node is proposer, acceptor and replica. With no matchmakers in its `Config`, it runs plain
-Multi-Paxos and refuses `reconfigure`. Example: [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stages 1 and 2.
+Multi-Paxos and refuses `reconfigure` (examples: [`consensus`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros/examples/consensus.rs) of the facade,
+and [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stage 3).
 
 <div class="arch" role="img" aria-label="Three ColocatedNodes. Each one is proposer, acceptor and replica, with its own disk. The leader sends Accept to the others and they answer Accepted.">
   <div class="cellframe">
@@ -48,8 +48,9 @@ Multi-Paxos and refuses `reconfigure`. Example: [`grow`](https://github.com/Pier
 
 ## ProxyLeader
 
-The leader picks the slot. The proxy sends the `Accept`s, counts the answers and sends the
-`Commit`. It keeps nothing on disk: after a crash, the leader moves the round. Example: stage 5.
+The leader picks the slot, and the proxy sends the `Accept`s, counts the answers and sends the
+`Commit` (stage 5). It keeps nothing on disk: after a crash, the leader sends the round again,
+and takes it back if the proxy stays silent.
 
 <div class="arch" role="img" aria-label="The leader gives each slot to a proxy leader. The proxy leader sends Accept to the acceptors of the slot's column, counts the Accepted answers and sends Commit to the learners.">
   <div class="box lead">leader <small>picks the slot</small></div>
@@ -87,8 +88,8 @@ A replica learns the chosen log from the `Commit`s and serves reads (`read_log`,
 ## Matchmaker and MatchmakerReconfigurer
 
 A candidate registers its ballot and configuration at a majority of matchmakers before Phase 1.
-A change of acceptors is a new ballot. `MatchmakerReconfigurer` hands the set over to a new
-generation with a single decree. Example: stages 3, 6 and 7.
+A change of acceptors is a new ballot, and `MatchmakerReconfigurer` hands the set over to a new
+generation with a single decree (stages 1, 3, 6 and 7).
 
 <div class="arch" role="img" aria-label="A candidate node registers its ballot and configuration at a majority of matchmakers, then runs Phase 1 over every configuration they report. The MatchmakerReconfigurer moves the matchmaker set to a new generation with a single decree.">
   <div class="box lead">candidate <small>a ColocatedNode with matchmakers in its Config</small></div>
@@ -117,7 +118,7 @@ generation with a single decree. Example: stages 3, 6 and 7.
 
 - [`node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node.rs), [`proxy_leader.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/proxy_leader.rs),
   [`replica_node.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/replica_node.rs), [`matchmaker.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker.rs) and
-  [`matchmaker/reconfigurer.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker/reconfigurer.rs). The module doc of each
-  one states its contract.
+  [`matchmaker/reconfigurer.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/matchmaker/reconfigurer.rs). Each module doc states its
+  contract.
 - [`examples/common/cluster.rs`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/common/cluster.rs): a driver for nodes and
   matchmakers, with crashes and restarts.
