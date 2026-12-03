@@ -559,17 +559,21 @@ impl ColocatedNode {
     /// waits for all of them. A rejoin (#1037 (rejoin)) goes on in the
     /// background and nothing waits for it: a matchmaker quorum that took
     /// it lets a configuration name the node, and a retirement check takes
-    /// its place. A rejoin that no probe carried yet waits for the next one.
+    /// its place. A rejoin that no probe carried yet is staged by
+    /// [`ColocatedNode::rejoin`] first, never asked here.
     fn queue_check_requests(&mut self) {
         let Some(check) = self.query.check() else {
             return;
         };
+        assert!(
+            check.tag() != Ballot::zero(),
+            "a check is asked again only on a probe's tag"
+        );
         match check.purpose() {
             CheckPurpose::Retire { .. } => probe!(
                 reachable,
                 "gc: a retirement check asks the matchmakers that did not agree"
             ),
-            CheckPurpose::Rejoin if check.tag() == Ballot::zero() => return,
             CheckPurpose::Rejoin => probe!(
                 reachable,
                 "rejoin: a rejoin asks the matchmakers that did not take it"
