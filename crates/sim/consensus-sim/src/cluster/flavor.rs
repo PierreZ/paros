@@ -484,7 +484,9 @@ impl Flavor {
     /// replace it (goal 2, judged at the end of each seed by
     /// `Cluster::healed`). The driver offers the last spare to no
     /// controller (a machine that leaves the cell), so once a floor is
-    /// effective the controllers retire it. The operator makes no move:
+    /// effective the controllers retire it. In half the seeds a matchmaker
+    /// stops at the calm too, until the member is replaced, so no
+    /// retirement check ends before the replacement (#1589). The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
     #[must_use]
     pub fn healing() -> Self {
@@ -500,6 +502,7 @@ impl Flavor {
                 reach::CONTROL_RETIRE,
                 reach::CONTROL_RETIRED,
                 reach::CONTROL_RETIRED_CHECKED,
+                reach::CONTROL_HEAL_PAST_RETIRE,
                 reach::GC_ACKED,
             ],
             ..Self::matchmakers()
