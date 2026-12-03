@@ -30,7 +30,7 @@ replicas of `paros-consensus` run in this page and decide the rest.
 
 ## The rule
 
-**Only the leader gives out slots at its ballot. The other roles move work, not decisions.** A
+**Only the leader gives out slots at its ballot. The other roles move work, not decisions:** a
 proxy leader counts votes but casts none, and a replica learns but votes on nothing. In "Break
 the rule", a proxy leader sends a `Commit` after one vote, and the replicas learn a value that
 was never chosen.

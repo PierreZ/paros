@@ -89,7 +89,7 @@ const groups = [...new Set(entries.map((e) => e.group))];
     <section>
       <h2 id={`group-${g.toLowerCase().replace(/\s+/g, "-")}`}>{g}</h2>
       {entries.filter((e) => e.group === g).map((e) => (
-        <div class="concept" id={e.slug}>
+        <div class="concept" id={e.slug} data-from={`${CARDS}${e.slug}.md`}>
           <h3>{e.title}</h3>
           {e.lead.map((p) => <p set:html={p} />)}
           <p class="concept-links label">

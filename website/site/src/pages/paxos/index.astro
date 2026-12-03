@@ -93,15 +93,14 @@ const f = (n: number) => FLAVORS[n - 1];
 
   <h2 id="course">The course</h2>
   <p>{cap(lessonCount)} lessons, in order, on the Paxos flavors. Each lesson is a group of recorded runs on one page. A run tells
-  one idea per screen, and before some screens it asks what will happen. At the end of a run,
-  the page offers the next run of the lesson.</p>
+  one idea per screen, and before some screens it asks what will happen.</p>
   <a class="tour-entry" href={url("paxos/tour/")}>
     <span class="tour-entry-kicker label">Start here · {CHAPTERS.length} chapters · about {tourMinutes} min</span>
     <span class="tour-entry-title">▶ Watch the tour</span>
     <span class="tour-entry-text">One chapter for each lesson. Press Play and watch the recorded runs, with no question. Each chapter ends with its lesson and its first exercise.</span>
   </a>
   <p class="course-resume" data-course-resume hidden></p>
-  <ol class="course">
+  <ol class="course" data-from="website/site/src/course.ts">
     {lessons.map((l) => (
       <li class="lesson" data-lesson={l.id} data-page={l.page} data-runs={l.runs.join(" ")}>
         <span class="lesson-n label tnum">{String(l.n).padStart(2, "0")}</span>
@@ -134,7 +133,7 @@ const f = (n: number) => FLAVORS[n - 1];
 
   <h2 id="order">The flavors</h2>
   <p>Each flavor solves the problem in its line.</p>
-  <ol class="index-list flavor-order">
+  <ol class="index-list flavor-order" data-from="website/site/src/flavors.ts">
     {FLAVORS.map((x) => (
       <li><a href={url(x.path)}>{x.name}</a>
         <span class="desc"><b>Problem:</b> {x.problem} <b>Flavor:</b> {x.flavor}</span></li>
