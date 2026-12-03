@@ -108,6 +108,14 @@ re-exports only what a driver loop needs: the deployments (`ColocatedNode`, `Rea
 limits)`), and reads them back with `limits()`; `set_election_timeout` stays a method, because a
 driver draws a new timeout per election.
 
+An item inside a module is `pub` only when a crate outside `paros-consensus` uses it (a driver,
+`paros`, `paros-controller`, `paros-wasm`, `consensus-sim`, an example or a doc test), or when a
+`pub use` names it. Everything else is `pub(crate)`. An item that only the crate's own tests call
+stays `pub`, because a `pub(crate)` item with no caller outside the tests is dead code to the
+compiler. A new item starts `pub(crate)`; it becomes `pub` in the pull request that gives it its
+first user outside the crate. A public doc does not link to a `pub(crate)` item: it names the item
+as code text (`rustdoc::private_intra_doc_links` fails the doc gate).
+
 ## Developer experience
 
 A new user reads `README.md`, then the crate root's rustdoc (`src/lib.rs`: a quick start that
