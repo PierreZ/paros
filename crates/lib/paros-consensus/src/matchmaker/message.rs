@@ -380,6 +380,22 @@ pub enum MatchRefusal {
     },
 }
 
+impl MatchRefusal {
+    /// The later matchmaker set this refusal names, if any: the chosen
+    /// successor of a stopped generation, or the generation in force. A
+    /// node adopts it only when it is later than the set it believes.
+    #[must_use]
+    pub fn successor(&self) -> Option<&MatchmakerSet> {
+        match self {
+            Self::Stopped {
+                successor: Some(set),
+            }
+            | Self::Generation { current: set } => Some(set),
+            _ => None,
+        }
+    }
+}
+
 /// What a matchmaker answered a request with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

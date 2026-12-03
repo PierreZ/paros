@@ -20,6 +20,7 @@ mod learn;
 mod matchmaking;
 mod phase2;
 mod policy;
+mod query;
 mod quorum_reads;
 pub mod ready;
 mod reconfigure;
@@ -45,8 +46,7 @@ use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
-use crate::matchmaking::retire_check::RejoinCheck;
-use crate::matchmaking::{Matchmaking, MembershipProbe, RetireCheck};
+use crate::matchmaking::{Matchmaking, MembershipProbe};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem};
 use crate::proposer::{Proposer, Round};
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
@@ -257,16 +257,6 @@ pub struct ColocatedNode {
     /// the older reconfiguration that names it. At most `acceptors_since`;
     /// volatile.
     belief_fact: Ballot,
-    /// The tag of the last membership probe that **closed with this node
-    /// outside** its belief (#278), until a campaign, a probe or a new belief
-    /// replaces it: a matchmaker's answer at that tag arriving after the
-    /// quorum is still folded ([`ColocatedNode::on_match_reply`]), because a
-    /// quorum is a minimum, and the one answer a fixed latency always orders
-    /// last may be the only one that names this node. The first late answer
-    /// that moves the belief retires the tag, as any new belief does: a
-    /// later one waits for the next re-probe, a liveness cost only.
-    /// Volatile.
-    closed_probe: Option<Ballot>,
     /// The highest reconfiguration fact a campaign of this node refuted: a
     /// belief bound to it met `StaleConfiguration` with the configuration
     /// a leadership this node knows won ran, below it. A late probe answer
@@ -320,27 +310,11 @@ pub struct ColocatedNode {
     /// [`ColocatedNode::may_retire`] needs it to equal the watermark.
     /// Volatile: `None` at boot and on plain Multi-Paxos.
     registrations_checked: Option<Ballot>,
-    /// The open retirement check (#1002 (retire fence gaps), decided on
-    /// 2026-11-12): every matchmaker of the set is asked whether a
-    /// registration at or above the floor names this node, on the tag of
-    /// the probe [`ColocatedNode::check_retirement`] opened. Volatile; `None`
-    /// on plain Multi-Paxos.
-    retire_check: Option<RetireCheck>,
     /// The durable retire mark (#1037 (rejoin), [`WriteOp::RetireMark`]): this
     /// node's incarnation in the journal and whether every matchmaker agreed
     /// it may retire in it. Read back at boot; incarnation 0, unchecked, on
     /// plain Multi-Paxos.
     retire_mark: RetireMark,
-    /// The open rejoin (#1037 (rejoin)): a boot that read a checked retire mark is
-    /// a node back with its store after it retired, and it asks every
-    /// matchmaker to drop its retirement record before a reconfiguration
-    /// naming it can register. Its tag is zero until a probe carries it.
-    /// `None` on plain Multi-Paxos.
-    rejoin: Option<RejoinCheck>,
-    /// Ticks since an open membership probe was last asked while this node
-    /// follows a leader: its beats hold the election clock, so this is the
-    /// probe's own re-ask cadence (`tick_probe`, #1002 (retire fence gaps)).
-    probe_elapsed: u64,
     /// The highest GC floor a followed leadership's beat carried
     /// ([`Message::Heartbeat::gc_floor`]): evidence this node heard from a
     /// leader, never a belief of its own, for [`ColocatedNode::may_retire_heard`].
@@ -441,12 +415,18 @@ pub struct ColocatedNode {
     /// precedes `election`, and never coexists with it. `None` on a plain
     /// deployment, always.
     matchmaking: Option<Matchmaking>,
-    /// The open **membership probe** (#173, [`MembershipProbe`]): a
-    /// non-member whose belief is only the bootstrap default asking the
-    /// matchmakers which configuration is in force. Never coexists with a
-    /// campaign; `None` on a plain deployment, always. Boxed: it is rare and
-    /// the node is held inside the driver's future.
-    probe: Option<Box<MembershipProbe>>,
+    /// What this node asks the matchmakers outside a campaign
+    /// ([`query::MatchQuery`]): the **membership probe** (#173,
+    /// [`MembershipProbe`]) of a node whose belief is the bootstrap default
+    /// or leaves it outside, open or closed with its late answers still
+    /// folded (#278, [`ColocatedNode::on_match_reply`]); the **retirement
+    /// check** that [`ColocatedNode::check_retirement`] opens on a probe's
+    /// tag (#1002 (retire fence gaps)), or the **rejoin** of a node back with
+    /// its store after it retired (#1037 (rejoin); its tag is zero until a
+    /// probe carries it); and the clock that asks them again under a
+    /// leader. Never coexists with a campaign; idle on a plain deployment,
+    /// always.
+    query: query::MatchQuery,
     /// Matchmaking requests to send this batch, drained via
     /// [`Ready::match_requests`]. A separate wire from `pending_messages`:
     /// the matchmaker contract is its own RPC service, spoken only by a

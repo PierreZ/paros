@@ -114,7 +114,7 @@ use super::{Ballot, ColocatedNode, NodeId, NodeRole, Slot};
 use crate::collector::{Collector, GcStep};
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::matchmaker::{GcAck, GcRequest};
-use crate::matchmaking::RetireCheck;
+use crate::matchmaking::AgreementCheck;
 use crate::membership::{AcceptorConfig, MatchmakerId};
 
 impl ColocatedNode {
@@ -442,15 +442,15 @@ impl ColocatedNode {
     pub fn check_retirement(&mut self, watermark: Ballot) -> bool {
         self.assert_landed();
         if !self.config.has_matchmakers() {
-            assert!(self.probe.is_none(), "a plain deployment never probes");
+            assert!(!self.query.is_open(), "a plain deployment never probes");
             return false;
         }
         // A follower holds no matchmaking phase (`assert_invariants`).
         let idle = self.role == NodeRole::Follower;
         let asking = self
-            .retire_check
-            .as_ref()
-            .is_some_and(|check| check.watermark() == watermark);
+            .query
+            .retire()
+            .is_some_and(|check| check.watermark() == Some(watermark));
         // A node back with its store first makes its new incarnation durable
         // (#1037 (rejoin)): a check of the old one would be refused, and the
         // new one is staged when the rejoin's first probe leaves. After that
@@ -460,10 +460,10 @@ impl ColocatedNode {
         // (`rejoin_tagged` of `specs/tla/retire-fence`, Nameable judged per
         // matchmaker; Pierre, 2026-11-12).
         let rejoining = self
-            .rejoin
-            .as_ref()
+            .query
+            .rejoin()
             .is_some_and(|rejoin| rejoin.tag() == Ballot::zero());
-        if self.probe.is_none()
+        if !self.query.is_open()
             && idle
             && !asking
             && !rejoining
@@ -475,8 +475,7 @@ impl ColocatedNode {
             );
             // The check rides on a fresh probe's tag: its requests ask every
             // matchmaker whether this node may retire on `watermark`.
-            self.retire_check = None;
-            if let Some(rejoin) = self.rejoin.take() {
+            if let Some(rejoin) = self.query.rejoin() {
                 assert!(
                     rejoin.incarnation() == self.retire_mark.incarnation,
                     "a rejoin gives way only once its incarnation is staged"
@@ -486,19 +485,20 @@ impl ColocatedNode {
                     "rejoin: a retirement check takes a rejoin's place"
                 );
             }
+            self.query.set_check(None);
             self.probe_membership();
-            if let Some(probe) = self.probe.as_ref() {
-                self.retire_check = Some(RetireCheck::new(
-                    probe.ballot(),
+            if let Some(tag) = self.query.open_tag() {
+                self.query.set_check(Some(AgreementCheck::retire(
+                    tag,
                     watermark,
                     self.retire_mark.incarnation,
                     self.deployment_matchmakers().generation,
-                ));
+                )));
                 self.pending_match_requests
-                    .retain(|(_, request)| request.ballot != probe.ballot());
+                    .retain(|(_, request)| request.ballot != tag);
                 self.queue_probe_requests(false);
             }
-            self.probe_elapsed = 0;
+            self.query.reset_clock();
             self.assert_invariants();
         }
         // A probe or a check runs only on a follower. A rejoin a boot
@@ -507,10 +507,10 @@ impl ColocatedNode {
         // is open on a candidate too.
         assert!(
             self.role == NodeRole::Follower
-                || (self.probe.is_none() && self.retire_check.is_none()),
+                || (!self.query.is_open() && self.query.retire().is_none()),
             "a retirement check runs on a follower"
         );
-        self.probe.is_some() || self.retire_check.is_some() || rejoining
+        self.query.is_open() || self.query.retire().is_some() || rejoining
     }
 
     /// [`ColocatedNode::check_retirement`] at the floor a followed
@@ -550,8 +550,8 @@ impl ColocatedNode {
     #[must_use]
     pub fn retire_mark(&self) -> RetireMark {
         assert!(
-            self.rejoin
-                .as_ref()
+            self.query
+                .rejoin()
                 .is_none_or(|rejoin| rejoin.incarnation() >= self.retire_mark.incarnation),
             "an open rejoin never names an incarnation below the mark"
         );

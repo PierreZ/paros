@@ -15,7 +15,7 @@ use super::{
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
 use crate::contract::write::RetireMark;
-use crate::matchmaking::retire_check::RejoinCheck;
+use crate::matchmaking::AgreementCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
 
@@ -113,7 +113,6 @@ impl ColocatedNode {
             belief: Belief::new(acceptors, matchmakers.is_some()),
             belief_source: BeliefSource::Bootstrap,
             belief_fact: Ballot::zero(),
-            closed_probe: None,
             refuted_fact: Ballot::zero(),
             // The bootstrap configuration is bound to `Ballot::zero()`, so a
             // node that boots inside it was a member at exactly that ballot —
@@ -128,10 +127,7 @@ impl ColocatedNode {
             // below its durable promise: it prepares only at its own promise.
             phase1_opened: hard_state.max_promised_ballot,
             registrations_checked: None,
-            retire_check: None,
             retire_mark,
-            rejoin,
-            probe_elapsed: 0,
             gc_floor_heard: None,
             pool,
             acceptor: Acceptor::new(hard_state.max_promised_ballot, accepted, first_slot, faulty),
@@ -161,7 +157,7 @@ impl ColocatedNode {
                 proposer
             },
             matchmaking: None,
-            probe: None,
+            query: super::query::MatchQuery::boot(rejoin),
             pending_match_requests: Vec::new(),
             pending_gc_requests: Vec::new(),
             matchmakers,
@@ -233,7 +229,7 @@ fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
 /// A matchmaker that took it already ignores the repeat, and the staged
 /// incarnation needs no new write. Witness of the stall it fixes:
 /// `sim-paros-hunt replay-main 3069338247747008104` on 689e9ae.
-fn boot_rejoin(config: &Config, mark: RetireMark) -> Option<RejoinCheck> {
+fn boot_rejoin(config: &Config, mark: RetireMark) -> Option<AgreementCheck> {
     let incarnation = if mark.checked {
         Some(mark.incarnation + 1)
     } else if mark.incarnation > 0 {
@@ -243,7 +239,9 @@ fn boot_rejoin(config: &Config, mark: RetireMark) -> Option<RejoinCheck> {
     };
     let rejoin = incarnation
         .filter(|_| config.has_matchmakers())
-        .map(|incarnation| RejoinCheck::new(Ballot::zero(), incarnation, MatchmakerGeneration(0)));
+        .map(|incarnation| {
+            AgreementCheck::rejoin(Ballot::zero(), incarnation, MatchmakerGeneration(0))
+        });
     assert!(
         rejoin.is_none() || config.has_matchmakers(),
         "plain Multi-Paxos never rejoins"

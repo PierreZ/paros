@@ -124,11 +124,10 @@
 
 use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
 use crate::contract::{RetireMark, WriteOp};
-use crate::matchmaker::{
-    MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest, RegistrationKind,
+use crate::matchmaker::{MatchOutcome, MatchRefusal, MatchReply, MatchRequest, RegistrationKind};
+use crate::matchmaking::{
+    AgreementCheck, CheckPurpose, MatchFold, Matchmaking, MembershipProbe, RegisteredPage,
 };
-use crate::matchmaking::retire_check::RejoinCheck;
-use crate::matchmaking::{MatchFold, Matchmaking, MembershipProbe, RegisteredPage, RetireCheck};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
 /// What one matchmaker reply did to an open campaign, returned by
@@ -370,7 +369,7 @@ impl ColocatedNode {
     /// `Generation` refusal ([`ColocatedNode::on_match_reply`]). Nothing
     /// else such a matchmaker answers counts.
     pub(super) fn queue_probe_requests(&mut self, discover: bool) {
-        let Some(probe) = self.probe.as_ref() else {
+        let Some(probe) = self.query.open() else {
             return;
         };
         let matchmakers = self.deployment_matchmakers();
@@ -385,22 +384,15 @@ impl ColocatedNode {
             probe.believed().clone(),
             matchmakers.generation,
         );
-        // A probe a retirement check rides on asks whether this node may
-        // retire (#1002 (retire fence gaps)).
+        // A probe a check rides on asks the check's question: whether this
+        // node may retire (#1002 (retire fence gaps)), or, for a node back
+        // with its store, to drop its retirement record (#1037 (rejoin)).
         if let Some(check) = self
-            .retire_check
-            .as_ref()
+            .query
+            .check()
             .filter(|check| check.tag() == probe.ballot())
         {
-            request = request.retiring(check.watermark(), check.incarnation());
-        } else if let Some(rejoin) = self
-            .rejoin
-            .as_ref()
-            .filter(|rejoin| rejoin.tag() == probe.ballot())
-        {
-            // A node back with its store asks every matchmaker to drop its
-            // retirement record (#1037 (rejoin)).
-            request = request.rejoining(rejoin.incarnation());
+            request = check.ask(request);
         }
         let mut asked: Vec<MatchmakerId> = probe.unanswered(matchmakers);
         let members = asked.len();
@@ -464,7 +456,7 @@ impl ColocatedNode {
             self.role == NodeRole::Follower,
             "a probe opens only on a follower"
         );
-        if self.probe.is_some() {
+        if self.query.is_open() {
             // The clock is the probe's retry cadence, as it is a
             // matchmaking's: re-ask whoever has not answered, and the pool
             // outside the set (#858 (boot from the cached registry)).
@@ -475,39 +467,24 @@ impl ColocatedNode {
             return;
         };
         self.round_floor = self.round_floor.max(round);
+        let tag = Ballot { round, node: me };
         // A fresh probe supersedes the closed one's late answers (#278).
-        self.closed_probe = None;
-        self.probe = Some(Box::new(MembershipProbe::new(
-            Ballot { round, node: me },
-            self.belief.config().clone(),
-        )));
-        // An open retirement check moves to the fresh tag: the matchmakers
-        // that agreed hold the node as retired already and agree again.
-        if let Some(check) = self.retire_check.take() {
-            self.retire_check = Some(RetireCheck::new(
-                Ballot { round, node: me },
-                check.watermark(),
-                check.incarnation(),
-                check.generation(),
-            ));
-        }
-        // A pending rejoin moves to the fresh tag the same way; its new
-        // incarnation is durable before the first request leaves (persist
-        // before send, #1037 (rejoin)).
-        if let Some(rejoin) = self.rejoin.take() {
-            self.persist_incarnation(rejoin.incarnation());
-            self.rejoin = Some(RejoinCheck::new(
-                Ballot { round, node: me },
-                rejoin.incarnation(),
-                rejoin.generation(),
-            ));
+        self.query
+            .start(MembershipProbe::new(tag, self.belief.config().clone()));
+        // An open check moves to the fresh tag: the matchmakers that agreed
+        // to a retirement hold the node as retired already and agree again.
+        // A rejoin's new incarnation is durable before its first request
+        // leaves (persist before send, #1037 (rejoin)).
+        if let Some(check) = self.query.check().map(|check| check.retagged(tag)) {
+            if check.is_rejoin() {
+                self.persist_incarnation(check.incarnation());
+            }
+            self.query.set_check(Some(check));
         }
         // The tag that fences the probe's answers is its own fresh round
         // (#269): an earlier probe's late answers never count toward it.
         assert!(
-            self.probe
-                .as_ref()
-                .is_some_and(|p| p.ballot() == Ballot { round, node: me }),
+            self.query.open_tag() == Some(tag),
             "a probe is tagged by its own fresh round"
         );
         self.queue_probe_requests(false);
@@ -531,48 +508,43 @@ impl ColocatedNode {
     /// staged yet is staged here for the same reason
     /// ([`ColocatedNode::rejoin`]).
     pub(super) fn tick_probe(&mut self) {
-        if self.probe.is_none() && self.retire_check.is_none() && self.rejoin.is_none() {
-            self.probe_elapsed = 0;
+        let open = self.query.is_open();
+        if !open && self.query.check().is_none() {
+            self.query.reset_clock();
             return;
         }
         // A staged rejoin with no open probe (its probe closed, or this
         // clock or the driver staged it) is asked again on its own clock,
         // leader or not: a campaign naming this node is refused until every
         // matchmaker took it.
-        let rejoin_alone = self.probe.is_none()
-            && self
-                .rejoin
-                .as_ref()
-                .is_some_and(|r| r.tag() != Ballot::zero());
+        let unstaged = self
+            .query
+            .check()
+            .map(|check| check.tag() == Ballot::zero());
+        let rejoin_alone = !open && self.query.rejoin().is_some() && unstaged == Some(false);
         if self.leader.is_none() && !rejoin_alone {
             return;
         }
-        self.probe_elapsed = self.probe_elapsed.saturating_add(1);
-        if self.election_timeout != 0 && self.probe_elapsed >= self.election_timeout {
+        if self.query.tick_clock(self.election_timeout) {
             probe!(
                 reachable,
                 "matchmaking: a probe under a followed leader is asked again"
             );
-            self.probe_elapsed = 0;
-            if self.probe.is_some() {
+            if open {
                 self.queue_probe_requests(true);
-            } else if let Some(rejoin) = self.rejoin.as_ref() {
-                if rejoin.tag() == Ballot::zero() {
-                    // A rejoin that a boot opened waits for a probe to
-                    // carry it, and the beats of a followed leader hold
-                    // the election clock that opens a probe. This clock
-                    // stages it, so the node does not stay retired at the
-                    // matchmakers for as long as a leader stands.
-                    probe!(
-                        reachable,
-                        "rejoin: a boot's rejoin under a followed leader leaves on the clock"
-                    );
-                    let _ = self.rejoin();
-                } else {
-                    self.queue_rejoin_requests();
-                }
+            } else if self.query.rejoin().is_some() && unstaged == Some(true) {
+                // A rejoin that a boot opened waits for a probe to carry it,
+                // and the beats of a followed leader hold the election clock
+                // that opens a probe. This clock stages it, so the node does
+                // not stay retired at the matchmakers for as long as a
+                // leader stands.
+                probe!(
+                    reachable,
+                    "rejoin: a boot's rejoin under a followed leader leaves on the clock"
+                );
+                let _ = self.rejoin();
             } else {
-                self.queue_retire_requests();
+                self.queue_check_requests();
             }
         }
         assert!(
@@ -581,76 +553,39 @@ impl ColocatedNode {
         );
     }
 
-    /// Ask again every matchmaker of the set that has not agreed to an open
-    /// retirement check whose probe closed (#1002 (retire fence gaps)): the
-    /// probe needed a quorum, the check needs every matchmaker.
-    fn queue_retire_requests(&mut self) {
-        let Some(check) = self.retire_check.as_ref() else {
+    /// Ask again every matchmaker of the set that has not agreed to the open
+    /// check whose probe closed: the probe needed a quorum, the check needs
+    /// every matchmaker. A retirement check (#1002 (retire fence gaps))
+    /// waits for all of them. A rejoin (#1037 (rejoin)) goes on in the
+    /// background and nothing waits for it: a matchmaker quorum that took
+    /// it lets a configuration name the node, and a retirement check takes
+    /// its place. A rejoin that no probe carried yet waits for the next one.
+    fn queue_check_requests(&mut self) {
+        let Some(check) = self.query.check() else {
             return;
         };
+        match check.purpose() {
+            CheckPurpose::Retire { .. } => probe!(
+                reachable,
+                "gc: a retirement check asks the matchmakers that did not agree"
+            ),
+            CheckPurpose::Rejoin if check.tag() == Ballot::zero() => return,
+            CheckPurpose::Rejoin => probe!(
+                reachable,
+                "rejoin: a rejoin asks the matchmakers that did not take it"
+            ),
+        }
         let matchmakers = self.deployment_matchmakers();
-        let request = MatchRequest::probe(
+        let request = check.ask(MatchRequest::probe(
             self.config.id,
             check.tag(),
             self.belief.config().clone(),
             matchmakers.generation,
-        )
-        .retiring(check.watermark(), check.incarnation());
-        let asked = check.unanswered(matchmakers);
-        probe!(
-            reachable,
-            "gc: a retirement check asks the matchmakers that did not agree"
-        );
-        let queued = self.pending_match_requests.len();
-        for matchmaker in asked {
+        ));
+        for matchmaker in check.unanswered(matchmakers) {
             self.pending_match_requests
                 .push((matchmaker, request.clone()));
         }
-        assert!(
-            self.pending_match_requests[queued..]
-                .iter()
-                .all(|(_, r)| r.purpose.retire_watermark().is_some()),
-            "a re-asked retirement check asks to retire"
-        );
-    }
-
-    /// Ask again every matchmaker of the set that has not taken an open
-    /// rejoin whose probe closed (#1037 (rejoin)): the probe needed a quorum, and
-    /// the rejoin goes on asking every matchmaker in the background. Nothing
-    /// waits for it: a matchmaker quorum that took it lets a configuration
-    /// name the node, and a retirement check takes its place.
-    fn queue_rejoin_requests(&mut self) {
-        let Some(rejoin) = self.rejoin.as_ref() else {
-            return;
-        };
-        if rejoin.tag() == Ballot::zero() {
-            // No probe carried it yet: the next probe does.
-            return;
-        }
-        let matchmakers = self.deployment_matchmakers();
-        let request = MatchRequest::probe(
-            self.config.id,
-            rejoin.tag(),
-            self.belief.config().clone(),
-            matchmakers.generation,
-        )
-        .rejoining(rejoin.incarnation());
-        let asked = rejoin.unanswered(matchmakers);
-        probe!(
-            reachable,
-            "rejoin: a rejoin asks the matchmakers that did not take it"
-        );
-        let queued = self.pending_match_requests.len();
-        for matchmaker in asked {
-            self.pending_match_requests
-                .push((matchmaker, request.clone()));
-        }
-        assert!(
-            self.pending_match_requests[queued..]
-                .iter()
-                .all(|(_, r)| matches!(r.purpose, MatchPurpose::Rejoin { .. })),
-            "a re-asked rejoin asks to rejoin"
-        );
     }
 
     /// One matchmaker took this node's rejoin (#1037 (rejoin)): it dropped its
@@ -658,7 +593,7 @@ impl ColocatedNode {
     /// matchmaker of the set took it, the rejoin is done.
     fn fold_rejoin_answer(&mut self, matchmaker: MatchmakerId, tag: Ballot) {
         let matchmakers = self.deployment_matchmakers().clone();
-        let Some(rejoin) = self.rejoin.as_mut() else {
+        let Some(rejoin) = self.query.check_mut().filter(|check| check.is_rejoin()) else {
             return;
         };
         if rejoin.tag() != tag || !matchmakers.contains(matchmaker) {
@@ -670,7 +605,7 @@ impl ColocatedNode {
         }
         probe!(reachable, "rejoin: every matchmaker took the rejoin");
         let incarnation = rejoin.incarnation();
-        self.rejoin = None;
+        self.query.set_check(None);
         assert!(
             self.retire_mark.incarnation == incarnation,
             "a finished rejoin is at the durable incarnation"
@@ -708,19 +643,23 @@ impl ColocatedNode {
     pub fn rejoin(&mut self) -> bool {
         self.assert_landed();
         if !self.config.has_matchmakers() {
-            assert!(self.rejoin.is_none(), "plain Multi-Paxos never rejoins");
+            assert!(
+                self.query.check().is_none(),
+                "plain Multi-Paxos never rejoins"
+            );
             return false;
         }
+        let rejoining = self.query.rejoin().is_some();
         let unstaged = self
-            .rejoin
-            .as_ref()
+            .query
+            .rejoin()
             .filter(|rejoin| rejoin.tag() == Ballot::zero())
-            .map(RejoinCheck::incarnation);
-        if self.rejoin.is_some() && unstaged.is_none() {
+            .map(AgreementCheck::incarnation);
+        if rejoining && unstaged.is_none() {
             return true;
         }
         let Some(round) = self.next_campaign_round() else {
-            return self.rejoin.is_some();
+            return rejoining;
         };
         if unstaged.is_none() {
             probe!(reachable, "rejoin: a running journal booked again rejoins");
@@ -731,16 +670,16 @@ impl ColocatedNode {
         self.round_floor = self.round_floor.max(round);
         // The check of the earlier incarnation no longer lets this node
         // retire: a matchmaker that takes the rejoin forgets it.
-        self.retire_check = None;
         self.registrations_checked = None;
         // A boot's rejoin keeps the incarnation the boot chose: one above
         // a checked mark, or the one a stop left staged.
         let incarnation = unstaged.unwrap_or(self.retire_mark.incarnation + 1);
         self.persist_incarnation(incarnation);
         let generation = self.deployment_matchmakers().generation;
-        self.rejoin = Some(RejoinCheck::new(tag, incarnation, generation));
-        self.queue_rejoin_requests();
-        self.probe_elapsed = 0;
+        self.query
+            .set_check(Some(AgreementCheck::rejoin(tag, incarnation, generation)));
+        self.queue_check_requests();
+        self.query.reset_clock();
         assert!(
             self.retire_mark.incarnation == incarnation,
             "a rejoin stages its incarnation"
@@ -786,7 +725,7 @@ impl ColocatedNode {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn matchmaking_pending(&self) -> bool {
-        let pending = self.matchmaking.is_some() || self.probe.is_some();
+        let pending = self.matchmaking.is_some() || self.query.is_open();
         // The matchmaker plane is the opt-in: plain Multi-Paxos never waits on it.
         if pending {
             assert!(
@@ -872,24 +811,26 @@ impl ColocatedNode {
             return MatchStep::Ignored;
         }
         if !matchmakers.contains(matchmaker) {
-            return self.fold_outside_answer(matchmaker, ballot, answer);
+            let step = self.fold_late_successor(matchmaker, ballot, answer);
+            self.assert_invariants();
+            return step;
         }
         if generation != matchmakers.generation {
             return MatchStep::Ignored;
         }
-        if self.probe.is_none() && self.closed_probe == Some(ballot) {
+        if self.query.closed_tag() == Some(ballot) {
             let step = self.fold_closed_probe_answer(matchmaker, ballot, answer);
             self.assert_invariants();
             return step;
         }
-        if self.probe.as_ref().is_some_and(|p| p.ballot() == ballot) {
+        if self.query.open_tag() == Some(ballot) {
             let step = self.fold_open_probe_answer(matchmaker, ballot, answer);
             self.assert_invariants();
             return step;
         }
         // A rejoin's answer after its probe closed with this node inside,
         // or a re-ask's (#1037 (rejoin)).
-        if self.rejoin.as_ref().is_some_and(|r| r.tag() == ballot) {
+        if self.query.rejoin().is_some_and(|r| r.tag() == ballot) {
             if let Answer::Probed(_, named) = answer {
                 self.hear_named(named);
                 self.fold_rejoin_answer(matchmaker, ballot);
@@ -902,7 +843,7 @@ impl ColocatedNode {
             .as_ref()
             .is_none_or(|m| m.ballot() != ballot)
         {
-            let step = self.fold_late_refusal(answer);
+            let step = self.fold_late_successor(matchmaker, ballot, answer);
             self.assert_invariants();
             return step;
         }
@@ -947,7 +888,7 @@ impl ColocatedNode {
                     "a campaign that met an unknown member is closed"
                 );
                 assert!(
-                    self.probe.is_none(),
+                    !self.query.is_open(),
                     "a probe that met an unknown member is closed"
                 );
             }
@@ -1141,7 +1082,7 @@ impl ColocatedNode {
     ) -> MatchStep {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
-        let Some(probe) = self.probe.as_mut() else {
+        let Some(probe) = self.query.open_mut() else {
             return MatchStep::Ignored;
         };
         if !probe.fold(matchmaker, effective) {
@@ -1154,7 +1095,7 @@ impl ColocatedNode {
         let tag = probe.ballot();
         let answered_by = probe.answered_by();
         assert!(answered_by > 0, "a closed probe was answered by someone");
-        self.probe = None;
+        self.query.end_open();
         // The probe's twin of the campaign's guard (#189): an effective
         // configuration naming a node outside the pool is not adopted; the
         // belief stays the bootstrap default and the next election timeout
@@ -1187,19 +1128,19 @@ impl ColocatedNode {
         // Postconditions: the probe is spent, the belief is heard, and a
         // campaign opened exactly when the belief names this node; one that
         // closed outside keeps its tag for the late answers (#278).
-        assert!(self.probe.is_none(), "a closed probe leaves nothing open");
+        assert!(!self.query.is_open(), "a closed probe leaves nothing open");
         assert!(
             self.belief_source == BeliefSource::Heard,
             "a closed probe's belief is heard"
         );
         if member {
             // A node the probe found inside retires from nothing.
-            self.retire_check = None;
+            self.query.drop_retire();
         } else {
-            self.closed_probe = Some(tag);
+            self.query.close_outside(tag);
         }
         assert!(
-            self.closed_probe.is_some() != member,
+            self.query.closed_tag().is_some() != member,
             "a probe keeps its tag exactly when it closed outside"
         );
         MatchStep::ProbeClosed {
@@ -1220,11 +1161,11 @@ impl ColocatedNode {
     fn fold_retire_answer(&mut self, matchmaker: MatchmakerId, tag: Ballot, named: Option<Ballot>) {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
-        let Some(check) = self.retire_check.as_mut() else {
+        let Some(check) = self.query.check_mut().filter(|check| !check.is_rejoin()) else {
             return;
         };
         // `on_match_reply` hands an outsider's answer to
-        // `fold_outside_answer`: only a member of the set reaches here.
+        // `fold_late_successor`: only a member of the set reaches here.
         assert!(
             matchmakers.contains(matchmaker),
             "a retirement check folds only a member's answer"
@@ -1233,11 +1174,13 @@ impl ColocatedNode {
             return;
         }
         if named.is_some() {
-            self.retire_check = None;
+            self.query.set_check(None);
             return;
         }
         check.agree(matchmaker, matchmakers.generation);
-        let watermark = check.watermark();
+        let watermark = check
+            .watermark()
+            .expect("a retirement check names its floor");
         if !check.all_agreed(&matchmakers) {
             return;
         }
@@ -1266,7 +1209,7 @@ impl ColocatedNode {
             self.pending_writes
                 .push(WriteOp::RetireMark(self.retire_mark));
         }
-        self.retire_check = None;
+        self.query.set_check(None);
         assert!(
             self.registrations_checked
                 .is_none_or(|checked| checked <= self.belief.since()),
@@ -1325,7 +1268,7 @@ impl ColocatedNode {
         tag: Ballot,
         answer: Answer,
     ) -> MatchStep {
-        assert!(self.probe.is_none(), "a closed probe is no longer open");
+        assert!(!self.query.is_open(), "a closed probe is no longer open");
         match answer {
             Answer::Probed(effective, named) => {
                 self.hear_named(named);
@@ -1346,7 +1289,7 @@ impl ColocatedNode {
         answer: Answer,
     ) -> MatchStep {
         assert!(
-            self.probe.as_ref().is_some_and(|p| p.ballot() == tag),
+            self.query.open_tag() == Some(tag),
             "the answer is at the open probe's tag"
         );
         match answer {
@@ -1360,11 +1303,11 @@ impl ColocatedNode {
             Answer::Refused(MatchRefusal::Rejoined { .. }) => {
                 // A retirement check of an incarnation older than the
                 // matchmaker's record: it ends, and the probe goes on.
-                self.retire_check = None;
+                self.query.drop_retire();
                 MatchStep::Ignored
             }
             Answer::Refused(refusal) => {
-                self.probe = None;
+                self.query.end_open();
                 self.fold_refusal(refusal)
             }
             // A registration's page at a probe's tag: not an answer to
@@ -1394,7 +1337,7 @@ impl ColocatedNode {
         // and an adopted belief each drop it (`assert_fact_invariants`). So
         // only the answer itself decides here.
         assert!(
-            self.closed_probe.is_some() && self.role == NodeRole::Follower,
+            self.query.closed_tag().is_some() && self.role == NodeRole::Follower,
             "a late probe answer reaches an idle follower"
         );
         let floor = self.probe_floor();
@@ -1523,45 +1466,79 @@ impl ColocatedNode {
         floor
     }
 
-    /// An answer from `matchmaker`, a matchmaker of the pool outside the
-    /// believed set, at tag `ballot` ([`ColocatedNode::on_match_reply`]):
-    /// a probe's or a campaign's re-ask asked it (#858 (boot from the
-    /// cached registry)).
-    /// Only its naming of a later generation counts, adopted as a member's
-    /// would be; anything else it says is ignored.
-    fn fold_outside_answer(
+    /// A refusal that names a later matchmaker set, heard where no open
+    /// tally counts it ([`ColocatedNode::on_match_reply`]). Only that naming
+    /// counts; anything else is ignored. Two senders reach here:
+    ///
+    /// - A matchmaker of the pool **outside** the believed set, which a
+    ///   probe's or a campaign's re-ask asked (#858 (boot from the cached
+    ///   registry)). Its `Generation` refusal counts while the probe or the
+    ///   campaign it answers is open, as a member's refusal would: the open
+    ///   query ends, and the node adopts the set. A later set that names a
+    ///   matchmaker outside this node's pool is one it cannot reach yet: its
+    ///   pool grows from the registry fold, and a later re-ask counts it
+    ///   then.
+    /// - A **member** of the believed set, after the campaign it answers
+    ///   was abandoned: the first refusal of a quorum abandons the campaign,
+    ///   so a second one that names a chosen successor (`Stopped` or
+    ///   `Generation`) would otherwise be lost. It counts while the node is
+    ///   a follower with no probe open. Without it, a member of the believed
+    ///   set that is not yet active (`Inactive`) or stopped with no
+    ///   successor known (`Stopped { successor: None }`) can answer first on
+    ///   every campaign, and the one member that moved on is never heard:
+    ///   the node campaigns at a frozen set forever.
+    fn fold_late_successor(
         &mut self,
         matchmaker: MatchmakerId,
         ballot: Ballot,
         answer: Answer,
     ) -> MatchStep {
+        let Answer::Refused(refusal) = answer else {
+            return MatchStep::Ignored;
+        };
+        let Some(successor) = refusal.successor().cloned() else {
+            return MatchStep::Ignored;
+        };
         let believed = self.deployment_matchmakers().generation;
-        assert!(
-            !self.deployment_matchmakers().contains(matchmaker),
-            "an outside answer comes from outside the believed set"
-        );
-        // A later set that names a matchmaker outside this node's pool is
-        // one it cannot reach yet: its pool grows from the registry fold,
-        // and a later re-ask counts it then (replay-main 31302854879226878
-        // on 585df13).
-        let later = matches!(
-            &answer,
-            Answer::Refused(MatchRefusal::Generation { current })
-                if current.generation > believed
-                    && current
-                        .members()
-                        .iter()
-                        .all(|m| self.matchmaker_pool.binary_search(m).is_ok())
-        );
-        let probing = self.probe.as_ref().is_some_and(|p| p.ballot() == ballot);
+        if self.deployment_matchmakers().contains(matchmaker) {
+            // A follower holds no matchmaking phase and no election
+            // (`assert_role_invariants`).
+            if self.role != NodeRole::Follower || self.query.is_open() {
+                return MatchStep::Ignored;
+            }
+            if !self.learn_matchmakers(&successor) {
+                return MatchStep::Ignored;
+            }
+            probe!(
+                reachable,
+                "node: a late refusal moves the matchmaker belief"
+            );
+            assert!(
+                self.deployment_matchmakers().generation > believed,
+                "a late refusal moves the belief forward"
+            );
+            assert!(
+                self.role == NodeRole::Follower,
+                "a late refusal leaves a follower"
+            );
+            assert!(
+                self.matchmaking.is_none(),
+                "a late refusal opens no campaign"
+            );
+            return MatchStep::Superseded { set: successor };
+        }
+        let later = matches!(refusal, MatchRefusal::Generation { .. })
+            && successor.generation > believed
+            && successor
+                .members()
+                .iter()
+                .all(|m| self.matchmaker_pool.binary_search(m).is_ok());
+        let probing = self.query.open_tag() == Some(ballot);
         let campaigning = self
             .matchmaking
             .as_ref()
             .is_some_and(|m| m.ballot() == ballot);
         let pooled = self.matchmaker_pool.binary_search(&matchmaker).is_ok();
-        let Answer::Refused(refusal) = answer else {
-            return MatchStep::Ignored;
-        };
         if !(later && (probing || campaigning) && pooled) {
             return MatchStep::Ignored;
         }
@@ -1576,67 +1553,13 @@ impl ColocatedNode {
                 "node: a campaign learns a later set from outside its set"
             );
         }
-        self.probe = None;
+        self.query.end_open();
         let step = self.fold_refusal(refusal);
         assert!(
             matches!(step, MatchStep::Superseded { .. }),
             "a later generation from the pool moves the belief"
         );
-        self.assert_invariants();
         step
-    }
-
-    /// A refusal that reaches a campaign this node already abandoned
-    /// ([`ColocatedNode::on_match_reply`]): the first refusal of a quorum
-    /// abandons the campaign, so a second one that names a chosen successor
-    /// set would otherwise be lost. Only that naming counts, adopted as the
-    /// first refusal's would be, and only while the node is a follower with
-    /// no campaign or probe open; anything else is ignored. Without it, a
-    /// member of the believed set that is not yet active (`Inactive`) or
-    /// stopped with no successor known (`Stopped { successor: None }`) can
-    /// answer first on every campaign, and the one member that moved on
-    /// (`Generation`) is never heard: the node campaigns at a frozen set
-    /// forever (replay-recipe 9659811566879741864
-    /// 314278:14017104087104089761 on b0ccf25).
-    fn fold_late_refusal(&mut self, answer: Answer) -> MatchStep {
-        // A follower holds no matchmaking phase and no election
-        // (`assert_role_invariants`).
-        let idle = self.role == NodeRole::Follower && self.probe.is_none();
-        let Answer::Refused(refusal) = answer else {
-            return MatchStep::Ignored;
-        };
-        if !idle {
-            return MatchStep::Ignored;
-        }
-        let believed = self.deployment_matchmakers().generation;
-        // `learn_matchmakers` takes only a set later than the believed one.
-        let (MatchRefusal::Stopped {
-            successor: Some(successor),
-        }
-        | MatchRefusal::Generation { current: successor }) = refusal
-        else {
-            return MatchStep::Ignored;
-        };
-        if !self.learn_matchmakers(&successor) {
-            return MatchStep::Ignored;
-        }
-        probe!(
-            reachable,
-            "node: a late refusal moves the matchmaker belief"
-        );
-        assert!(
-            self.deployment_matchmakers().generation > believed,
-            "a late refusal moves the belief forward"
-        );
-        assert!(
-            self.role == NodeRole::Follower,
-            "a late refusal leaves a follower"
-        );
-        assert!(
-            self.matchmaking.is_none(),
-            "a late refusal opens no campaign"
-        );
-        MatchStep::Superseded { set: successor }
     }
 
     /// A refusal that names a node a matchmaker let retire.
@@ -1730,13 +1653,7 @@ impl ColocatedNode {
             | MatchRefusal::Rejoined { .. } => {}
         }
         // `learn_matchmakers` takes only a set later than the believed one.
-        let successor = match &refusal {
-            MatchRefusal::Stopped {
-                successor: Some(set),
-            }
-            | MatchRefusal::Generation { current: set } => Some(set.clone()),
-            _ => None,
-        };
+        let successor = refusal.successor().cloned();
         self.become_follower(None);
         // A refusal abandons the campaign whole.
         assert!(
@@ -1822,7 +1739,7 @@ impl ColocatedNode {
         self.matchmakers = Some(set.clone());
         // A membership probe tallies one generation's answers: the next
         // election timeout asks the new set afresh.
-        self.probe = None;
+        self.query.end_open();
         if self.matchmaking.is_some() {
             // The registrations collected so far were for a replaced
             // generation; a stopped quorum will never complete them.

@@ -65,7 +65,7 @@
 pub mod probe;
 pub use probe::MembershipProbe;
 pub mod retire_check;
-pub use retire_check::RetireCheck;
+pub use retire_check::{AgreementCheck, CheckPurpose};
 
 use std::collections::{BTreeMap, BTreeSet};
 
