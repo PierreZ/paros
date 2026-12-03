@@ -3,11 +3,11 @@ use crate::contract::config::Config;
 use crate::contract::storage::Storage;
 use crate::contract::write::{AcceptorWrite, WriteOp};
 use crate::journal::state::JournalState;
-use crate::journal::{Command, Control, JournalIdentifier};
+use crate::journal::{Command, Control, JournalId};
 use crate::types::{Ballot, NodeId, Slot};
 
 fn store(slots: u64) -> MemStorage {
-    let config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([NodeId(1)]);
+    let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
     let mut disk = MemStorage::new(config);
     let ballot = Ballot {
         round: 1,

@@ -81,7 +81,7 @@ jobs:
       # except in a pull request that removes asserted code (Pierre, 2026-12-02).
       # The floor is the density of main, to four places; a pull request that raises the density raises it.
       - name: Check the paros-consensus assertion density
-        run: scripts/count-assertions.py --min 1.6590
+        run: scripts/count-assertions.py --min 1.6677
       # scripts/mutants.sh: cargo-mutants 27.1 deletes the fields of some struct updates in every
       # run, whatever `--re` says, so each such mutant costs every second pass of the nightly about
       # 20 minutes of trace checks. A list that matches nothing must be empty. `--list` builds

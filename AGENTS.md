@@ -67,7 +67,8 @@ models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is
 then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
-leader handoff. The rejoin and the tenant id come next.
+leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
+rejoin comes next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders,
@@ -515,11 +516,10 @@ design always has matchmakers, decided on 2026-11-16, decision 15). Before touch
 - A reconfiguration request on a deployment without matchmakers is **refused**, never honored.
 - The quorum systems are the majority and the grid (flexible quorums are deleted, decision 27,
   step 0.12 of the rework). Grids, matchmakers, proxies and replicas are **configuration data**,
-  never implied by code being present. Every peer and client message carries a `JournalIdentifier`
-  `(TenantId, JournalId)`; under that identifier the plain deployment exchanges the same
-  messages and persists the same scalars. The tenant leaves the core (Pierre, 2026-11-22): a crate
-  that wraps the core adds it, and the core will carry one journal id (#1402 (remove the tenant
-  from the core)); the code still carries the pair until then.
+  never implied by code being present. The core knows no tenant (Pierre, 2026-11-22; #1402
+  (remove the tenant from the core)): a `Config` names one `JournalId`, and a crate that wraps
+  the core and serves many owners adds the owner to its own key. Under that id the plain
+  deployment exchanges the same messages and persists the same scalars.
 
 **The core is a library for everyone** (decided by Pierre on 2026-11-20,
 `docs/architecture/04-roles.md` §4.3). `paros-consensus` stays usable by other people for plain

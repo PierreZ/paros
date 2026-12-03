@@ -192,7 +192,7 @@ impl ReadyLab {
                 let mut disk = Disk::new(Config {
                     peers: peers.clone(),
                     quorum_system: QuorumSystem::Majority,
-                    ..Config::new(*id, paros_consensus::journal::JournalIdentifier::UNSET)
+                    ..Config::new(*id, paros_consensus::journal::JournalId::UNSET)
                 });
                 disk.provision_owner(CLIENT);
                 disk

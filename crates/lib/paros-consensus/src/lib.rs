@@ -16,14 +16,14 @@
 //! use std::collections::VecDeque;
 //!
 //! use paros_consensus::contract::MemStorage;
-//! use paros_consensus::journal::{Control, Entry, JournalIdentifier, LeaderUuid, Outcome, Seq};
+//! use paros_consensus::journal::{Control, Entry, JournalId, LeaderUuid, Outcome, Seq};
 //! use paros_consensus::node::ProposeResult;
 //! use paros_consensus::{ColocatedNode, Config, Limits, Message, NodeId, Value};
 //!
 //! let ids = [NodeId(1), NodeId(2), NodeId(3)];
 //! let mut disks: Vec<MemStorage> = ids
 //!     .iter()
-//!     .map(|id| MemStorage::new(Config::new(*id, JournalIdentifier::UNSET).with_peers(ids)))
+//!     .map(|id| MemStorage::new(Config::new(*id, JournalId::UNSET).with_peers(ids)))
 //!     .collect();
 //! let mut nodes: Vec<ColocatedNode> = disks
 //!     .iter()

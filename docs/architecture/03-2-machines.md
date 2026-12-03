@@ -245,7 +245,7 @@ there it calls `Resolve` (section 3.5).
 
 - **No journal is found by convention** (decided on 2026-10-04, section 3.8): there is no
   well-known tenant or journal id. Every machine of a formed cell answers `Inspect` (and
-  `Resolve`) with its `cell_id` and the control `JournalIdentifier`s, read from its durable
+  `Resolve`) with its `cell_id` and the control journal id pairs, read from its durable
   cell plan and its registry. **An `Inspect` names its journal or asks for the node alone**
   (decided on 2026-10-05, #243); one that names no journal without asking for the node alone is
   refused (`unset`).

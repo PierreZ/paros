@@ -944,7 +944,7 @@ impl Cluster {
             matchmakers,
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
-            ..Config::new(id, paros_consensus::journal::JournalIdentifier::UNSET)
+            ..Config::new(id, paros_consensus::journal::JournalId::UNSET)
         }
     }
 
