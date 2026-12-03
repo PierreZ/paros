@@ -1,7 +1,7 @@
 //! The **journal controller** of version 1 (#1564 (journal controller,
 //! version 1), `docs/architecture/04-8-journal-controller.md` §4.8): a
 //! pure function that reads the feedback of the deployments of one journal
-//! and decides at most one order.
+//! of `paros-consensus` and decides at most one order.
 //!
 //! - [`View`] holds the last feedback of each node, proxy leader and
 //!   matchmaker of the journal, and its age in ticks of the holder of the
@@ -20,9 +20,25 @@
 //! controller sends nothing and persists nothing: a controller that
 //! restarts has an empty view, and rule 1 holds until feedback arrives.
 //!
-//! It uses only the foundations: the feedback types of
-//! [`crate::contract::feedback`] and the quorum predicates of
-//! [`crate::membership`].
+//! It is a crate of its own so that a change of a rule does not change the
+//! consensus core. It reads only the foundations of `paros-consensus`: the
+//! feedback types of [`paros_consensus::contract::feedback`], which each
+//! deployment writes, and the quorum predicates of
+//! [`paros_consensus::membership`]. The caller gives the spares: the nodes
+//! it offers to replace a silent member. The controller does not choose
+//! machines.
+//!
+//! ```
+//! use paros_controller::{Decision, HoldReason, Policy, View, evaluate};
+//!
+//! let policy = Policy { max_age: 4, silent_windows: 2 };
+//! // A controller that starts knows nothing, so it holds.
+//! let view = View::new();
+//! assert_eq!(
+//!     evaluate(&view, &[], &policy),
+//!     Decision::Hold(HoldReason::NoLeader)
+//! );
+//! ```
 
 pub mod rules;
 pub mod view;
@@ -30,22 +46,8 @@ pub mod view;
 pub use self::rules::evaluate;
 pub use self::view::View;
 
-use crate::membership::{AcceptorConfig, FailureDomain};
-use crate::types::{Ballot, NodeId};
-
-/// A node that the caller offers to replace a silent member. On a zoned
-/// configuration ([`AcceptorConfig::is_zoned`]) a spare replaces only a
-/// member of its own domain, so the new configuration keeps the count of
-/// each domain (§4.8.2). On a configuration with no zones the domain is not
-/// read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Spare {
-    /// The node.
-    pub node: NodeId,
-    /// Its failure domain, if the caller knows it.
-    pub domain: Option<FailureDomain>,
-}
+use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::{Ballot, NodeId};
 
 /// The thresholds of the rules. Both are counts of the controller's
 /// inputs, never of time.
@@ -128,8 +130,7 @@ pub enum HoldReason {
     /// third one to each Phase 1.
     GcNotEffective,
     /// Rule 10: no spare can replace the silent member `node`: none is
-    /// fresh, outside the configuration, not retired and, on a zoned
-    /// configuration, of the domain of `node`.
+    /// fresh, outside the configuration and not retired.
     NoSpare {
         /// The silent member.
         node: NodeId,
@@ -149,14 +150,6 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 13: the configuration in force keeps the zone rule, and no new
-    /// configuration that is live at once keeps it: on a grid, the swap moved
-    /// members to other columns, and a domain would lose a quorum or commit
-    /// alone.
-    ZoneRuleLost {
-        /// The silent member.
-        node: NodeId,
-    },
 }
 
 impl HoldReason {
@@ -167,8 +160,7 @@ impl HoldReason {
         match self {
             HoldReason::NoSpare { node }
             | HoldReason::SpareNotAdmitted { node }
-            | HoldReason::NewConfigurationLost { node }
-            | HoldReason::ZoneRuleLost { node } => Some(*node),
+            | HoldReason::NewConfigurationLost { node } => Some(*node),
             HoldReason::NoLeader
             | HoldReason::LeadershipMoves
             | HoldReason::Matchmakers

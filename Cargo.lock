@@ -130,6 +130,7 @@ dependencies = [
  "moonpool-tla",
  "moonpool-walk",
  "paros-consensus",
+ "paros-controller",
 ]
 
 [[package]]
@@ -499,6 +500,7 @@ name = "paros"
 version = "0.2.0"
 dependencies = [
  "paros-consensus",
+ "paros-controller",
 ]
 
 [[package]]
@@ -516,6 +518,15 @@ name = "paros-consensus"
 version = "0.2.0"
 dependencies = [
  "moonpool-assertions",
+ "serde",
+ "tracing",
+]
+
+[[package]]
+name = "paros-controller"
+version = "0.2.0"
+dependencies = [
+ "paros-consensus",
  "serde",
  "tracing",
 ]

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 #[cfg(doc)]
 use super::MatchmakerSet;
 use super::quorum_system::counted;
-use super::{FailureDomain, MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
+use super::{MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
 use crate::types::{NodeId, Slot};
 
 /// An acceptor configuration as registered with a matchmaker: a membership
@@ -18,8 +18,7 @@ use crate::types::{NodeId, Slot};
 /// `AcceptorConfig<MatchmakerId>`. Nothing here depends on what an identity
 /// *is*, only that it sorts.
 ///
-/// **Every field is private and [`AcceptorConfig::new`] (or its labeled
-/// form, [`AcceptorConfig::zoned`]) is the only way to
+/// **Every field is private and [`AcceptorConfig::new`] is the only way to
 /// build one**, deserialisation included (see `SerdeAcceptorConfig`). The
 /// membership is a sorted, deduplicated [`Vec`] that
 /// [`AcceptorConfig::contains`] and every quorum predicate binary-search:
@@ -45,10 +44,6 @@ pub struct AcceptorConfig<Id = NodeId> {
     members: Vec<Id>,
     /// The quorum system election and decide consult over `members`.
     quorum_system: QuorumSystem,
-    /// Each member's failure domain, parallel to `members` (#215 (zones)):
-    /// empty is the plain arm, an unlabeled configuration. No tally reads
-    /// it; [`AcceptorConfig::zone_rule`] does.
-    domains: Vec<FailureDomain>,
     /// How many **proxy leaders** this configuration's leader delegates
     /// Phase 2 to (#142, Compartmentalized Paxos §3.1): `ProxyId(0..proxies)`.
     /// Zero runs every Phase 2 on the leader, the plain arm. Bound to the
@@ -72,8 +67,6 @@ struct SerdeAcceptorConfig<Id> {
     members: Vec<Id>,
     quorum_system: QuorumSystem,
     #[serde(default)]
-    domains: Vec<FailureDomain>,
-    #[serde(default)]
     proxies: usize,
     #[serde(default)]
     replicas: usize,
@@ -86,18 +79,8 @@ impl<Id: Copy + Ord> TryFrom<SerdeAcceptorConfig<Id>> for AcceptorConfig<Id> {
     /// A configuration off the wire is an input: a malformed one is refused
     /// with a decode error, never a panic.
     fn try_from(wire: SerdeAcceptorConfig<Id>) -> Result<Self, ShapeError> {
-        let config = if wire.domains.is_empty() {
-            Self::try_new(wire.members, wire.quorum_system)?
-        } else {
-            if wire.domains.len() != wire.members.len() {
-                return Err(ShapeError::UnlabeledMember);
-            }
-            Self::try_zoned(
-                wire.members.into_iter().zip(wire.domains).collect(),
-                wire.quorum_system,
-            )?
-        };
-        config.try_with_counts(wire.proxies, wire.replicas)
+        Self::try_new(wire.members, wire.quorum_system)?
+            .try_with_counts(wire.proxies, wire.replicas)
     }
 }
 
@@ -133,76 +116,18 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     pub fn try_new(mut members: Vec<Id>, quorum_system: QuorumSystem) -> Result<Self, ShapeError> {
         members.sort_unstable();
         members.dedup();
-        Self::build(members, Vec::new(), quorum_system)
-    }
-
-    /// A **labeled** configuration (#215 (zones)): each member with its
-    /// failure domain, sorted by member and deduplicated here, under
-    /// `quorum_system`. The labels are bound to the configuration like the
-    /// membership: two configurations that differ only in a label are two
-    /// configurations. [`AcceptorConfig::try_zoned`] for a value the program
-    /// builds itself.
-    ///
-    /// # Panics
-    ///
-    /// If [`AcceptorConfig::try_zoned`] refuses it. The panic text is the
-    /// [`ShapeError`]'s rule.
-    #[must_use]
-    pub fn zoned(members: Vec<(Id, FailureDomain)>, quorum_system: QuorumSystem) -> Self {
-        Self::try_zoned(members, quorum_system).unwrap_or_else(|e| panic!("{e}"))
-    }
-
-    /// The labeled form of [`AcceptorConfig::try_new`].
-    ///
-    /// # Errors
-    ///
-    /// As [`AcceptorConfig::try_new`]; also [`ShapeError::TwoDomains`] if one
-    /// member is named twice with two domains, and
-    /// [`ShapeError::DomainTooLong`] if a domain is not well formed
-    /// ([`FailureDomain::is_well_formed`]).
-    ///
-    /// # Panics
-    ///
-    /// If a built configuration breaks a postcondition (a programmer error).
-    pub fn try_zoned(
-        mut members: Vec<(Id, FailureDomain)>,
-        quorum_system: QuorumSystem,
-    ) -> Result<Self, ShapeError> {
-        members.sort_by_key(|a| a.0);
-        if members
-            .windows(2)
-            .any(|pair| pair[0].0 == pair[1].0 && pair[0].1 != pair[1].1)
-        {
-            return Err(ShapeError::TwoDomains);
-        }
-        members.dedup_by(|a, b| a.0 == b.0);
-        let (members, domains): (Vec<Id>, Vec<FailureDomain>) = members.into_iter().unzip();
-        if !domains.iter().all(FailureDomain::is_well_formed) {
-            return Err(ShapeError::DomainTooLong);
-        }
-        let config = Self::build(members, domains, quorum_system)?;
-        assert!(config.is_zoned(), "a labeled configuration stays labeled");
-        Ok(config)
+        Self::build(members, quorum_system)
     }
 
     /// The one place a configuration is assembled, from a sorted and
-    /// deduplicated membership and its labels (empty, or one per member).
-    fn build(
-        members: Vec<Id>,
-        domains: Vec<FailureDomain>,
-        quorum_system: QuorumSystem,
-    ) -> Result<Self, ShapeError> {
+    /// deduplicated membership.
+    fn build(members: Vec<Id>, quorum_system: QuorumSystem) -> Result<Self, ShapeError> {
         if members.is_empty() {
             return Err(ShapeError::NoMember);
         }
-        assert!(
-            domains.is_empty() || domains.len() == members.len(),
-            "a configuration labels every member or none"
-        );
         let config = Self {
             members,
             quorum_system,
-            domains,
             proxies: 0,
             replicas: 0,
         };
@@ -247,9 +172,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         let n = self.members.len();
-        self.quorum_system.admits(n)
-            && self.members.windows(2).all(|w| w[0] < w[1])
-            && (self.domains.is_empty() || self.domains.len() == n)
+        self.quorum_system.admits(n) && self.members.windows(2).all(|w| w[0] < w[1])
     }
 
     /// Whether `voters` hold a **Phase-1** quorum of this configuration —
@@ -514,23 +437,6 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         &self.members
     }
 
-    /// Each member's failure domain, in the order of
-    /// [`AcceptorConfig::members`]; empty for an unlabeled configuration
-    /// (#215 (zones)).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn domains(&self) -> &[FailureDomain] {
-        assert!(
-            self.domains.is_empty() || self.domains.len() == self.members.len(),
-            "a configuration labels every member or none"
-        );
-        &self.domains
-    }
-
     /// This configuration with `proxies` proxy leaders and `replicas`
     /// replicas, every other field unchanged (#754 (counts off the format
     /// marker)). Two configurations that differ only in a count are two
@@ -612,30 +518,6 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             "a slot has a reply owner iff replicas run"
         );
         owner
-    }
-
-    /// Whether this configuration carries failure domains.
-    #[must_use]
-    pub fn is_zoned(&self) -> bool {
-        !self.domains.is_empty()
-    }
-
-    /// The failure domain of `node`: `None` when it is no member or the
-    /// configuration is unlabeled.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn domain_of(&self, node: Id) -> Option<&FailureDomain> {
-        let index = self.members.binary_search(&node).ok()?;
-        let domain = self.domains.get(index);
-        assert!(
-            domain.is_some() == self.is_zoned(),
-            "a member of a labeled configuration has a domain"
-        );
-        domain
     }
 
     /// The quorum system this configuration's tallies are judged under.

@@ -1,7 +1,7 @@
 use super::Config;
 use crate::journal::JournalId;
 use crate::journal::state::WriterMode;
-use crate::membership::{FailureDomain, MatchmakerId, QuorumSystem};
+use crate::membership::{MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
 fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
@@ -15,7 +15,7 @@ fn three_peers() -> Config {
 }
 
 /// A plain bootstrap is the peers under the quorum system, sorted, with
-/// the role counts of the configuration. It has no labels.
+/// the role counts of the configuration.
 #[test]
 fn a_plain_bootstrap_carries_the_peers_and_counts() {
     let mut config = three_peers();
@@ -27,49 +27,6 @@ fn a_plain_bootstrap_carries_the_peers_and_counts() {
     assert_eq!(bootstrap.quorum_system(), QuorumSystem::grid(1, 3));
     assert_eq!(bootstrap.proxy_count(), 2);
     assert_eq!(bootstrap.replica_count(), 3);
-    assert!(!bootstrap.is_zoned());
-    assert_eq!(bootstrap.domain_of(NodeId(1)), None);
-}
-
-/// A labeled bootstrap gives each peer the label at its own position in
-/// `peer_domains`. The sort of the members does not move a label to
-/// another peer.
-#[test]
-fn a_labeled_bootstrap_keeps_each_peer_with_its_label() {
-    let mut config = three_peers();
-    config.peer_domains = vec![
-        FailureDomain::new("", "c"),
-        FailureDomain::new("", "a"),
-        FailureDomain::new("", "b"),
-    ];
-    config.proxy_count = 1;
-    let bootstrap = config.bootstrap();
-    assert!(bootstrap.is_zoned());
-    assert_eq!(bootstrap.members(), nodes([1, 2, 3]));
-    assert_eq!(
-        bootstrap.domain_of(NodeId(3)),
-        Some(&FailureDomain::new("", "c"))
-    );
-    assert_eq!(
-        bootstrap.domain_of(NodeId(1)),
-        Some(&FailureDomain::new("", "a"))
-    );
-    assert_eq!(
-        bootstrap.domain_of(NodeId(2)),
-        Some(&FailureDomain::new("", "b"))
-    );
-    assert_eq!(bootstrap.proxy_count(), 1);
-    assert_eq!(bootstrap.replica_count(), 0);
-}
-
-/// A configuration labels all its bootstrap peers or none of them. A label
-/// list of a different length is refused.
-#[test]
-#[should_panic(expected = "a configuration labels every bootstrap member or none")]
-fn a_bootstrap_with_a_missing_label_is_refused() {
-    let mut config = three_peers();
-    config.peer_domains = vec![FailureDomain::new("", "a")];
-    let _ = config.bootstrap();
 }
 
 /// The format marker records no role count. All other fields stay the
@@ -163,14 +120,6 @@ fn assert_valid_refuses_an_unsorted_pool() {
 fn assert_valid_refuses_peers_outside_the_pool() {
     let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1, 9].map(NodeId));
     config.nodes = nodes([1, 2]);
-    config.assert_valid();
-}
-
-#[test]
-#[should_panic(expected = "a configuration labels every bootstrap member or none")]
-fn assert_valid_refuses_a_missing_label() {
-    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1, 2].map(NodeId));
-    config.peer_domains = vec![FailureDomain::new("", "a")];
     config.assert_valid();
 }
 

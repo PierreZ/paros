@@ -5,10 +5,10 @@
 //! The judge takes the decision of the controller as the thing it judges,
 //! and the facts of the cluster as the driver counted them: which members
 //! of the configuration in force are down, and whether a node could replace
-//! one. It never calls the rules of `paros_consensus::controller`.
+//! one. It never calls the rules of `paros_controller`.
 
 use paros_consensus::NodeId;
-use paros_consensus::controller::{Decision, HoldReason, Order};
+use paros_controller::{Decision, HoldReason, Order};
 
 /// Oracle 10: the journal heals, or its controller holds for a true reason.
 pub const HEALED: &str = "the journal is whole again, or its controller holds for a true reason";

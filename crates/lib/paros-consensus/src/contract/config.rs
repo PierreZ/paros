@@ -2,7 +2,7 @@
 
 use crate::journal::JournalId;
 use crate::journal::state::WriterMode;
-use crate::membership::{AcceptorConfig, FailureDomain, MatchmakerId, QuorumSystem};
+use crate::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
 /// Static, immutable-for-this-instance configuration: who *I* am, the
@@ -93,13 +93,6 @@ pub struct Config {
     /// decode: a store formatted before this field is not migrated.
     #[cfg_attr(feature = "serde", serde(default))]
     pub writer_mode: WriterMode,
-    /// The failure domain of each of `peers`, in the same order (#215
-    /// (zones)): the labels of the bootstrap configuration
-    /// ([`Config::bootstrap`]). **Empty is the plain arm**, an unlabeled
-    /// configuration. Recorded in the format marker with the rest, so a
-    /// restart never changes a label.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub peer_domains: Vec<FailureDomain>,
 }
 
 impl Config {
@@ -126,7 +119,6 @@ impl Config {
             replica_count: 0,
             journal,
             writer_mode: WriterMode::Single,
-            peer_domains: Vec::new(),
         };
         // A fresh configuration is the plain deployment: every opt-in is off.
         assert!(
@@ -172,34 +164,15 @@ impl Config {
     }
 
     /// The bootstrap acceptor configuration: `peers` under `quorum_system`,
-    /// each labeled with its failure domain when `peer_domains` names them
-    /// (#215 (zones)).
+    /// with the role counts of this configuration.
     ///
     /// # Panics
     ///
-    /// If `peer_domains` is neither empty nor one label per peer, or as
-    /// [`AcceptorConfig::new`].
+    /// As [`AcceptorConfig::new`] and [`AcceptorConfig::with_counts`].
     #[must_use]
     pub fn bootstrap(&self) -> AcceptorConfig {
-        if self.peer_domains.is_empty() {
-            return AcceptorConfig::new(self.peers.clone(), self.quorum_system)
-                .with_counts(self.proxy_count, self.replica_count);
-        }
-        assert_eq!(
-            self.peer_domains.len(),
-            self.peers.len(),
-            "a configuration labels every bootstrap member or none"
-        );
-        let config = AcceptorConfig::zoned(
-            self.peers
-                .iter()
-                .copied()
-                .zip(self.peer_domains.iter().cloned())
-                .collect(),
-            self.quorum_system,
-        );
-        assert!(config.is_zoned(), "a labeled bootstrap stays labeled");
-        config.with_counts(self.proxy_count, self.replica_count)
+        AcceptorConfig::new(self.peers.clone(), self.quorum_system)
+            .with_counts(self.proxy_count, self.replica_count)
     }
 
     /// This configuration as the format marker records it (#754 (counts off
@@ -328,10 +301,6 @@ impl Config {
                 .iter()
                 .all(|m| self.matchmaker_pool().binary_search(m).is_ok()),
             "the bootstrap matchmaker set is drawn from the matchmaker pool"
-        );
-        assert!(
-            self.peer_domains.is_empty() || self.peer_domains.len() == self.peers.len(),
-            "a configuration labels every bootstrap member or none"
         );
         assert!(
             AcceptorConfig::try_new(self.peers.clone(), self.quorum_system).is_ok(),

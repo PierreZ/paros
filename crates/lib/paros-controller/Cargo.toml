@@ -1,0 +1,34 @@
+[package]
+name = "paros-controller"
+description = "The journal controller of paros: a pure function that reads the feedback of the deployments of one Paxos journal and decides at most one order to heal it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of the published crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# The controller is pure, like the core it reads: no I/O, no clock, no
+# randomness, and no dependency but `paros-consensus` with
+# `default-features = false`. Its features only observe: `serde` adds derives,
+# `tracing` adds spans.
+[features]
+default = ["tracing"]
+serde = ["dep:serde", "paros-consensus/serde"]
+tracing = ["dep:tracing", "paros-consensus/tracing"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+paros-consensus.workspace = true
+serde = { version = "1", features = ["derive"], optional = true }
+tracing = { version = "0.1", optional = true }
+
+[lints]
+workspace = true

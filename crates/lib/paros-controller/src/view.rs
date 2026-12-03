@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
-use crate::membership::{MatchmakerId, ProxyId};
-use crate::types::NodeId;
+use paros_consensus::NodeId;
+use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
+use paros_consensus::membership::{MatchmakerId, ProxyId};
 
 /// A feedback and its age, in ticks of the holder of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mutation testing of paros-consensus, in two passes (`.cargo/mutants.toml`).
+# Mutation testing of paros-consensus and paros-controller, in two passes
+# (`.cargo/mutants.toml`).
 #
 #   scripts/mutants.sh [ARGS...]
 #
@@ -7,7 +8,7 @@
 # `--shard 3/48 --sharding round-robin`, `--in-diff pr.diff` or `-f <file>`.
 #
 # 1. The first pass runs every mutant against the fast tests: the tests of
-#    paros-consensus and of consensus-sim, without the coverage gate and the
+#    paros-consensus, paros-controller and consensus-sim, without the coverage gate and the
 #    trace checks (`.cargo/mutants.toml`). Its outcomes are kept in
 #    `mutants.first/`.
 # 2. The second pass runs only the mutants that the first pass missed, against
@@ -27,19 +28,21 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-crate=paros-consensus
+# The mutated crates: the consensus core and its journal controller, judged
+# by the same tests.
+crates=(-p paros-consensus -p paros-controller)
 first=.cargo/mutants.toml
 second=.cargo/mutants-tlc.toml
 # The packages of the trace checks of the second pass, run once on the
 # unmutated tree. Their filter is read from the second pass's config below, so
 # the baseline runs every test that the second pass runs.
-baseline_args=(--features paros-consensus/serde -p paros-consensus -p consensus-sim)
+baseline_args=(--features paros-consensus/serde -p paros-consensus -p paros-controller -p consensus-sim)
 
 # cargo-mutants exits with 2 when a mutant is missed and 3 on a timeout; both
 # are results, not errors.
 run() {
   local rc=0
-  cargo mutants -p "$crate" "$@" || rc=$?
+  cargo mutants "${crates[@]}" "$@" || rc=$?
   case "$rc" in
     0 | 2 | 3) ;;
     *) exit "$rc" ;;

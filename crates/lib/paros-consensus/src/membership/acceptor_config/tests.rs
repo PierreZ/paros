@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{AcceptorConfig, FailureDomain, MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
+use super::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
 use crate::types::{NodeId, Slot};
 
 fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
@@ -165,63 +165,6 @@ fn well_formedness_is_judged_over_the_deduplicated_membership() {
     assert!(config.is_well_formed());
 }
 
-fn domain(az: &str) -> FailureDomain {
-    FailureDomain::new("", az)
-}
-
-/// A domain whose zone name is one byte past the cap: what a wire decode or
-/// a caller that fills the public fields can hand the core.
-fn long_domain() -> FailureDomain {
-    FailureDomain {
-        region: String::new(),
-        az: "x".repeat(super::super::MAX_FAILURE_DOMAIN_BYTES + 1),
-    }
-}
-
-/// A labeled configuration gives each member the label it was named with.
-/// A stranger has no label, and an unlabeled configuration has no labels.
-#[test]
-fn a_member_keeps_its_own_failure_domain() {
-    let zoned = AcceptorConfig::zoned(
-        vec![
-            (NodeId(3), domain("c")),
-            (NodeId(1), domain("a")),
-            (NodeId(2), domain("b")),
-        ],
-        QuorumSystem::Majority,
-    );
-    assert!(zoned.is_zoned());
-    assert_eq!(zoned.members(), nodes([1, 2, 3]));
-    assert_eq!(zoned.domains(), [domain("a"), domain("b"), domain("c")]);
-    assert_eq!(zoned.domain_of(NodeId(1)), Some(&domain("a")));
-    assert_eq!(zoned.domain_of(NodeId(3)), Some(&domain("c")));
-    assert_eq!(zoned.domain_of(NodeId(9)), None);
-    let plain = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority);
-    assert!(!plain.is_zoned());
-    assert_eq!(plain.domain_of(NodeId(1)), None);
-}
-
-/// A member named twice with the same label is one member.
-#[test]
-fn a_member_named_twice_with_one_label_is_one_member() {
-    let config = AcceptorConfig::zoned(
-        vec![(NodeId(1), domain("a")), (NodeId(1), domain("a"))],
-        QuorumSystem::Majority,
-    );
-    assert_eq!(config.members(), nodes([1]));
-    assert_eq!(config.domain_of(NodeId(1)), Some(&domain("a")));
-}
-
-/// A member named with two labels is refused.
-#[test]
-#[should_panic(expected = "a member of a configuration has one failure domain")]
-fn a_member_with_two_failure_domains_is_refused() {
-    let _ = AcceptorConfig::zoned(
-        vec![(NodeId(1), domain("a")), (NodeId(1), domain("b"))],
-        QuorumSystem::Majority,
-    );
-}
-
 /// The role counts are part of the configuration. Two configurations that
 /// differ only in a count are not equal, so a change of a count is a change
 /// of round.
@@ -255,38 +198,27 @@ fn a_role_count_above_the_cap_is_refused() {
 }
 
 /// A configuration read from the wire goes through the constructor. Its
-/// members are sorted and deduplicated, each member keeps its label, and
-/// the counts stay.
+/// members are sorted and deduplicated, and the counts stay.
 #[cfg(feature = "serde")]
 #[test]
 fn a_wire_configuration_is_normalized_like_a_built_one() {
     use super::SerdeAcceptorConfig;
 
-    let zoned = AcceptorConfig::try_from(SerdeAcceptorConfig {
+    let counted = AcceptorConfig::try_from(SerdeAcceptorConfig {
         members: nodes([3, 1, 2]),
         quorum_system: QuorumSystem::Majority,
-        domains: vec![domain("c"), domain("a"), domain("b")],
         proxies: 1,
         replicas: 2,
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
-        zoned,
-        AcceptorConfig::zoned(
-            vec![
-                (NodeId(1), domain("a")),
-                (NodeId(2), domain("b")),
-                (NodeId(3), domain("c")),
-            ],
-            QuorumSystem::Majority,
-        )
-        .with_counts(1, 2)
+        counted,
+        AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority).with_counts(1, 2)
     );
 
     let plain = AcceptorConfig::try_from(SerdeAcceptorConfig {
         members: nodes([2, 1, 2]),
         quorum_system: QuorumSystem::Majority,
-        domains: Vec::new(),
         proxies: 0,
         replicas: 0,
     })
@@ -297,24 +229,21 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
     );
 }
 
-/// Only a sorted, deduplicated membership that the quorum system admits,
-/// with a domain for each member or none, is well formed. The constructor
-/// normalizes, so the bad shapes are built by hand here.
+/// Only a sorted, deduplicated membership that the quorum system admits is
+/// well formed. The constructor normalizes, so the bad shapes are built by
+/// hand here.
 #[test]
 fn only_a_normalized_configuration_is_well_formed() {
-    let raw = |members: &[u64], domains: usize| AcceptorConfig {
+    let raw = |members: &[u64]| AcceptorConfig {
         members: nodes(members.iter().copied()),
         quorum_system: QuorumSystem::Majority,
-        domains: vec![FailureDomain::new("", "a"); domains],
         proxies: 0,
         replicas: 0,
     };
-    assert!(raw(&[1, 2, 3], 0).is_well_formed());
-    assert!(raw(&[1, 2, 3], 3).is_well_formed());
-    assert!(!raw(&[1, 1, 2], 0).is_well_formed(), "duplicated");
-    assert!(!raw(&[2, 1, 3], 0).is_well_formed(), "unsorted");
-    assert!(!raw(&[1, 2, 3], 2).is_well_formed(), "a domain short");
-    assert!(!raw(&[], 0).is_well_formed(), "empty");
+    assert!(raw(&[1, 2, 3]).is_well_formed());
+    assert!(!raw(&[1, 1, 2]).is_well_formed(), "duplicated");
+    assert!(!raw(&[2, 1, 3]).is_well_formed(), "unsorted");
+    assert!(!raw(&[]).is_well_formed(), "empty");
 }
 
 /// A malformed configuration from the wire is refused with the rule it
@@ -324,47 +253,24 @@ fn only_a_normalized_configuration_is_well_formed() {
 fn a_malformed_wire_configuration_is_refused() {
     use super::SerdeAcceptorConfig;
 
-    let wire = |members: Vec<NodeId>, quorum_system, domains: Vec<FailureDomain>, proxies| {
+    let wire = |members: Vec<NodeId>, quorum_system, proxies| {
         AcceptorConfig::try_from(SerdeAcceptorConfig {
             members,
             quorum_system,
-            domains,
             proxies,
             replicas: 0,
         })
     };
     assert_eq!(
-        wire(Vec::new(), QuorumSystem::Majority, Vec::new(), 0),
+        wire(Vec::new(), QuorumSystem::Majority, 0),
         Err(ShapeError::NoMember)
     );
     assert_eq!(
-        wire(nodes(1..=5), QuorumSystem::grid(2, 3), Vec::new(), 0),
+        wire(nodes(1..=5), QuorumSystem::grid(2, 3), 0),
         Err(ShapeError::QuorumNotAdmitted)
     );
     assert_eq!(
-        wire(
-            nodes([1, 1]),
-            QuorumSystem::Majority,
-            vec![domain("a"), domain("b")],
-            0
-        ),
-        Err(ShapeError::TwoDomains)
-    );
-    assert_eq!(
-        wire(nodes([1, 2]), QuorumSystem::Majority, vec![domain("a")], 0),
-        Err(ShapeError::UnlabeledMember)
-    );
-    assert_eq!(
-        wire(nodes([1]), QuorumSystem::Majority, vec![long_domain()], 0),
-        Err(ShapeError::DomainTooLong)
-    );
-    assert_eq!(
-        wire(
-            nodes(1..=3),
-            QuorumSystem::Majority,
-            Vec::new(),
-            MAX_ROLE_COUNT + 1
-        ),
+        wire(nodes(1..=3), QuorumSystem::Majority, MAX_ROLE_COUNT + 1),
         Err(ShapeError::RoleCountOverCap)
     );
 }
@@ -384,22 +290,6 @@ fn the_fallible_constructors_match_the_panicking_ones() {
     assert_eq!(
         AcceptorConfig::try_new(nodes([3, 1, 2, 1]), QuorumSystem::Majority),
         Ok(AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority))
-    );
-    assert_eq!(
-        AcceptorConfig::try_zoned(
-            vec![(NodeId(1), domain("a")), (NodeId(1), domain("b"))],
-            QuorumSystem::Majority,
-        ),
-        Err(ShapeError::TwoDomains)
-    );
-    assert_eq!(
-        AcceptorConfig::try_zoned(vec![(NodeId(1), long_domain())], QuorumSystem::Majority,),
-        Err(ShapeError::DomainTooLong)
-    );
-    let labeled = vec![(NodeId(2), domain("b")), (NodeId(1), domain("a"))];
-    assert_eq!(
-        AcceptorConfig::try_zoned(labeled.clone(), QuorumSystem::Majority),
-        Ok(AcceptorConfig::zoned(labeled, QuorumSystem::Majority))
     );
     let base = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority);
     assert_eq!(

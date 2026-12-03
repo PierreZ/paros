@@ -1,7 +1,7 @@
 //! The journal controllers of a walk (#1564 (journal controller, version
 //! 1), step 6): the driver gathers the feedback of every party that runs,
 //! two controllers fold it into their views, decide with
-//! `paros_consensus::controller::evaluate`, and the driver carries each
+//! `paros_controller::evaluate`, and the driver carries each
 //! order with the calls of today (`ColocatedNode::reconfigure`,
 //! `check_retirement`, `may_retire`).
 //!
@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
-use paros_consensus::controller::{Decision, Order, Policy, Spare, View, evaluate};
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
+use paros_controller::{Decision, Order, Policy, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, reach};
 use crate::oracle::healed::{Facts, HEALED, judge, judge_order};
@@ -163,18 +163,17 @@ impl Cluster {
     /// stop for good and that does not leave the cell, in the order of the
     /// pool. A node that was a member is no spare: rule 6 retires it once a
     /// floor is effective, as it retires the node that leaves.
-    fn spares(&self) -> Vec<Spare> {
-        let spares: Vec<Spare> = self
+    fn spares(&self) -> Vec<NodeId> {
+        let spares: Vec<NodeId> = self
             .pool
             .iter()
             .copied()
             .filter(|id| Some(*id) != self.leaving())
             .filter(|id| !self.control.members.contains(id))
             .filter(|id| !self.retired.contains(id) && self.control.dead != Some(*id))
-            .map(|node| Spare { node, domain: None })
             .collect();
         assert!(
-            spares.iter().all(|s| self.pool.contains(&s.node)),
+            spares.iter().all(|s| self.pool.contains(s)),
             "a spare is a node of the pool"
         );
         spares

@@ -466,9 +466,7 @@ impl Matchmaker {
             id: self.id(),
             set: self.set().clone(),
             active: self.phase() == MatchmakerPhase::Active,
-            gc_watermark: self.gc_watermark(),
             effective: self.effective().cloned(),
-            highest: self.highest(),
         };
         if feedback.active {
             assert!(

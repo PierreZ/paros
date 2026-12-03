@@ -1,10 +1,8 @@
-//! The observe-only evidence of a silent member and of a lost window: the
-//! missed `CheckQuorum` windows of each member, the `QuorumWindowLost` flag,
-//! and the `ticks` and `is_settled` accessors that a journal controller
+//! The observe-only evidence of a silent member: the missed `CheckQuorum`
+//! windows of each member, and the `ticks` and `is_settled` accessors that a journal controller
 //! reads (#1564 (journal controller, version 1)).
 
 use super::*;
-use crate::contract::feedback::NodeInsight;
 
 /// Tick the leader `nodes[0]` once and deliver its beats to every node but
 /// `cut`, so the window closes held without the ack of `cut`.
@@ -62,10 +60,10 @@ fn a_leader_counts_the_windows_a_silent_member_missed() {
 }
 
 #[test]
-fn a_leader_that_loses_its_window_says_so_until_it_leads_again() {
+fn a_leader_that_loses_its_window_steps_down_and_counts_it() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    assert!(!nodes[0].quorum_window_lost());
+    assert_eq!(nodes[0].counters().quorum_lost_step_downs, 0);
     nodes[0].set_election_timeout(3);
     for _ in 0..10 {
         nodes[0].tick();
@@ -75,15 +73,21 @@ fn a_leader_that_loses_its_window_says_so_until_it_leads_again() {
         }
     }
     assert!(!nodes[0].is_leader(), "an isolated leader steps down");
-    assert!(nodes[0].quorum_window_lost(), "it reports the lost window");
+    assert_eq!(
+        nodes[0].counters().quorum_lost_step_downs,
+        1,
+        "it counts the lost window"
+    );
     assert!(
         nodes[0].missed_windows().is_empty(),
         "the count died with it"
     );
-    assert!(!nodes[1].quorum_window_lost(), "a follower lost no window");
-    // It wins again: the flag is cleared.
-    make_leader(&mut nodes, 0);
-    assert!(!nodes[0].quorum_window_lost(), "a new leadership clears it");
+    assert!(nodes[0].feedback().leading.is_none());
+    assert_eq!(
+        nodes[1].counters().quorum_lost_step_downs,
+        0,
+        "a follower lost no window"
+    );
 }
 
 #[test]
@@ -100,9 +104,10 @@ fn a_leader_that_steps_down_for_another_reason_lost_no_window() {
     );
     nodes[0].step_down();
     assert!(!nodes[0].is_leader(), "the leader stepped down");
-    assert!(
-        !nodes[0].quorum_window_lost(),
-        "a step-down that no lost window caused sets no flag"
+    assert_eq!(
+        nodes[0].counters().quorum_lost_step_downs,
+        0,
+        "a step-down that no lost window caused is not counted"
     );
     // A new leadership starts with no count: the count died with the old.
     make_leader(&mut nodes, 0);
@@ -134,21 +139,15 @@ fn the_feedback_of_a_leader_reports_its_leadership_and_its_silent_member() {
         beat_without(&mut nodes, Some(NodeId(2)));
     }
     let feedback = nodes[0].feedback();
-    assert!(
-        !feedback.heard,
-        "a node with no matchmakers keeps its bootstrap belief"
-    );
     assert_eq!(feedback.id, NodeId(0));
-    assert_eq!(feedback.leader, Some(NodeId(0)));
     assert_eq!(feedback.ballot, nodes[0].ballot());
     assert_eq!(feedback.acceptors, *nodes[0].acceptors());
     assert_eq!(feedback.since, nodes[0].acceptors_since());
-    assert_eq!(feedback.tick, nodes[0].ticks());
+    assert_eq!(feedback.pool, nodes[0].pool());
     assert_eq!(
-        feedback.quorum_windows_held,
-        nodes[0].counters().quorum_windows_held
+        feedback.retirement_unchecked, None,
+        "a member does not retire"
     );
-    assert_eq!(feedback.retained_bytes, nodes[0].retained_bytes());
     let leading = feedback
         .leading
         .as_ref()
@@ -160,34 +159,16 @@ fn the_feedback_of_a_leader_reports_its_leadership_and_its_silent_member() {
         "plain Multi-Paxos collects nothing"
     );
     assert_eq!(leading.missed, nodes[0].missed_windows());
-    let windows = leading.missed[0].1;
     assert!(
-        feedback.insights.contains(&NodeInsight::MemberSilent {
-            node: NodeId(2),
-            windows,
-        }),
-        "the leader concludes node 2 is silent: {:?}",
-        feedback.insights
+        leading
+            .missed
+            .iter()
+            .any(|(id, windows)| *id == NodeId(2) && *windows >= 1),
+        "the leader counts the windows node 2 missed: {:?}",
+        leading.missed
     );
-    assert!(!feedback.insights.contains(&NodeInsight::Outside));
-    // A follower reports no leadership, and the leader it follows.
+    // A follower reports no leadership.
     let follower = nodes[1].feedback();
     assert!(follower.leading.is_none());
-    assert_eq!(follower.leader, Some(NodeId(0)));
-    assert!(follower.insights.is_empty(), "{:?}", follower.insights);
-}
-
-#[test]
-fn the_feedback_of_a_deposed_leader_reports_the_lost_window() {
-    let mut nodes = cluster::<3>();
-    make_leader(&mut nodes, 0);
-    nodes[0].set_election_timeout(3);
-    for _ in 0..10 {
-        nodes[0].tick();
-        let _ = drain(&mut nodes[0]);
-    }
-    let feedback = nodes[0].feedback();
-    assert!(feedback.leading.is_none());
-    assert_eq!(feedback.quorum_lost_step_downs, 1);
-    assert!(feedback.insights.contains(&NodeInsight::QuorumWindowLost));
+    assert_eq!(follower.ballot, feedback.ballot);
 }

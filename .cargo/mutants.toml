@@ -31,7 +31,7 @@ exclude_re = []
 # on four cores. The first pass takes about 10 s for a mutant that survives.
 # The second pass (`.cargo/mutants-tlc.toml`) runs only the trace checks, only
 # on the mutants that the first pass missed.
-test_package = ["paros-consensus", "consensus-sim"]
+test_package = ["paros-consensus", "paros-controller", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.

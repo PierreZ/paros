@@ -113,7 +113,7 @@ Test only: `publish = false`, never a dependency of another crate.
     named or that leaves the cell, retired once the leader made a floor effective),
     `NO_FALSE_SILENCE` (once the faults stop, an order of
     the fresh controller removes no member that runs). It never calls the rules of
-    `paros_consensus::controller`.
+    `paros_controller`.
 - `cluster.rs` + `cluster/` → `Cluster`, the model of a deployment of `ColocatedNode`s, and its driver
   loop. `Flavor` (`cluster/flavor.rs`) says what the cluster holds (acceptors, quorum system, proxy
   leaders, replicas, matchmakers, spares, late spares, matchmaker spares), which optional moves
@@ -149,7 +149,7 @@ Test only: `publish = false`, never a dependency of another crate.
   - `cluster/control.rs` → the two journal controllers of a flavor with `controllers` (#1564):
     each tick the driver gathers the `feedback()` of every party that runs (in the chaos, one
     feedback in four is lost), the fresh controller observes each round at once and the stale
-    one `LAG` rounds late, both decide with `controller::evaluate` under `POLICY`, and the driver
+    one `LAG` rounds late, both decide with `paros_controller::evaluate` under `POLICY`, and the driver
     carries each order with `reconfigure`, `check_retirement` and `may_retire`. Rule 6 orders no
     more once the matchmakers checked a node at the floor in force (a check at an earlier
     floor does not count: the check binds to the belief of its floor), so the driver keeps each `Retire` it carried and

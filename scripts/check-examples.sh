@@ -23,11 +23,12 @@ for manifest in crates/lib/*/Cargo.toml; do
   libs+=("$(basename "$(dirname "$manifest")")")
 done
 
-# Prints the names of the [dependencies] of a manifest (not dev or build).
+# Prints the names of the [dependencies] of a manifest (not dev or build),
+# in the inline form (`name = ..`) and the dotted form (`name.workspace = true`).
 normal_deps() {
   awk '
     /^\[/ { inside = ($0 == "[dependencies]") ; next }
-    inside && /^[A-Za-z0-9_-]+[[:space:]]*=/ { sub(/[[:space:]]*=.*/, ""); print }
+    inside && /^[A-Za-z0-9_-]+(\.[A-Za-z]+)?[[:space:]]*=/ { sub(/[.[:space:]=].*/, ""); print }
   ' "$1"
 }
 

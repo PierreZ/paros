@@ -1,11 +1,11 @@
 //! The node's **feedback** ([`NodeFeedback`]): one snapshot of what it
-//! believes, what it counted and what it concluded, for a driver or a
-//! journal controller (#1564 (journal controller, version 1)). Read-only:
-//! every field comes from an accessor of the node.
+//! believes and what it concluded, for a driver or a journal controller
+//! (#1564 (journal controller, version 1)). Read-only: every field comes
+//! from an accessor of the node.
 
-use crate::contract::feedback::{LeaderFeedback, NodeFeedback, NodeInsight};
+use crate::contract::feedback::{LeaderFeedback, NodeFeedback};
 
-use super::{BeliefSource, ColocatedNode, NodeRole};
+use super::{ColocatedNode, NodeRole};
 
 impl ColocatedNode {
     /// What this node reports about itself, as plain data
@@ -31,44 +31,18 @@ impl ColocatedNode {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn feedback(&self) -> NodeFeedback {
-        let counters = self.counters();
-        let leading = self.leader_feedback();
-        let mut insights = Vec::new();
-        if self.quorum_window_lost() {
-            insights.push(NodeInsight::QuorumWindowLost);
-        }
-        if let Some(leading) = &leading {
-            for &(node, windows) in &leading.missed {
-                insights.push(NodeInsight::MemberSilent { node, windows });
-            }
-        }
-        if !self.is_acceptor() {
-            insights.push(NodeInsight::Outside);
-        }
-        if let Some(floor) = self.gc_floor_heard() {
-            if self.may_retire(floor) {
-                insights.push(NodeInsight::MayRetire { floor });
-            } else if self.retirement_unchecked(floor) {
-                insights.push(NodeInsight::RetirementUnchecked { floor });
-            }
-        }
+        let retirement_unchecked = self
+            .gc_floor_heard()
+            .filter(|floor| !self.may_retire(*floor) && self.retirement_unchecked(*floor));
         let feedback = NodeFeedback {
             id: self.config.id,
             ballot: self.ballot(),
-            leader: self.leader(),
             acceptors: self.acceptors().clone(),
             since: self.acceptors_since(),
-            heard: self.belief_source() == BeliefSource::Heard,
             pool: self.pool().to_vec(),
             retire_mark: self.retire_mark(),
-            gc_floor_heard: self.gc_floor_heard(),
-            leading,
-            tick: self.ticks(),
-            quorum_windows_held: counters.quorum_windows_held,
-            quorum_lost_step_downs: counters.quorum_lost_step_downs,
-            matchmaking_timeouts: counters.matchmaking_timeouts,
-            retained_bytes: self.retained_bytes(),
-            insights,
+            retirement_unchecked,
+            leading: self.leader_feedback(),
         };
         assert!(
             feedback.leading.is_some() == (self.role == NodeRole::Leader),
@@ -97,9 +71,7 @@ impl ColocatedNode {
         Some(LeaderFeedback {
             settled: self.is_settled(),
             prior,
-            gc_effective: self
-                .gc_effective()
-                .map(|(floor, retired)| (floor, retired.to_vec())),
+            gc_effective: self.gc_effective().map(|(floor, _)| floor),
             missed,
         })
     }

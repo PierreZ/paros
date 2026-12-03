@@ -2,15 +2,14 @@
 //! grid.
 
 use super::*;
-use crate::contract::feedback::{
-    LeaderFeedback, MatchmakerFeedback, NodeFeedback, NodeInsight, ProxyFeedback,
+use paros_consensus::contract::feedback::{
+    LeaderFeedback, MatchmakerFeedback, NodeFeedback, ProxyFeedback,
 };
-use crate::contract::write::RetireMark;
-use crate::membership::{
-    AcceptorConfig, FailureDomain, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
-    QuorumSystem,
+use paros_consensus::contract::write::RetireMark;
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
 };
-use crate::types::{Ballot, NodeId};
+use paros_consensus::{Ballot, NodeId};
 
 const POLICY: Policy = Policy {
     max_age: 3,
@@ -53,20 +52,12 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
     NodeFeedback {
         id: NodeId(id),
         ballot: LEADS,
-        leader: Some(NodeId(1)),
         acceptors: config.clone(),
         since: SINCE,
-        heard: true,
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
         retire_mark: RetireMark::default(),
-        gc_floor_heard: None,
+        retirement_unchecked: None,
         leading: None,
-        tick: 0,
-        quorum_windows_held: 0,
-        quorum_lost_step_downs: 0,
-        matchmaking_timeouts: 0,
-        retained_bytes: 0,
-        insights: Vec::new(),
     }
 }
 
@@ -91,9 +82,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
             vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         ),
         active: true,
-        gc_watermark: Ballot::zero(),
         effective: Some((SINCE, config.clone())),
-        highest: Some(LEADS),
     }
 }
 
@@ -165,11 +154,6 @@ fn rule_2_holds_when_a_node_or_a_proxy_reports_a_higher_ballot() {
         id: ProxyId(0),
         ballot: ballot(6, 2),
         pool: ids(&[1, 2, 3]),
-        open_rounds: 0,
-        decided: 0,
-        expired: 0,
-        relayed_nacks: 0,
-        insights: Vec::new(),
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
 }
@@ -198,11 +182,6 @@ fn proxy(ballot: Ballot) -> ProxyFeedback {
         id: ProxyId(0),
         ballot,
         pool: ids(&[1, 2, 3]),
-        open_rounds: 0,
-        decided: 0,
-        expired: 0,
-        relayed_nacks: 0,
-        insights: Vec::new(),
     }
 }
 
@@ -444,13 +423,15 @@ fn rule_5_a_lost_column_alone_does_not_hold() {
 
 fn with_floor(view: &mut View, config: &AcceptorConfig, floor: Ballot) {
     let mut leader = leader(config, &[]);
-    leader.leading.as_mut().expect("a leader").gc_effective = Some((floor, ids(&[4])));
+    leader.leading.as_mut().expect("a leader").gc_effective = Some(floor);
     view.observe_node(leader);
 }
 
-fn outside(id: u64, config: &AcceptorConfig, insights: Vec<NodeInsight>) -> NodeFeedback {
+/// Node `id` outside `config`, which reports the floor it may retire at
+/// once the matchmakers check it.
+fn outside(id: u64, config: &AcceptorConfig, unchecked: Option<Ballot>) -> NodeFeedback {
     NodeFeedback {
-        insights,
+        retirement_unchecked: unchecked,
         ..follower(id, config)
     }
 }
@@ -460,14 +441,7 @@ fn rule_6_orders_the_retirement_of_a_node_outside_at_the_effective_floor() {
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     with_floor(&mut view, &config, LEADS);
-    view.observe_node(outside(
-        4,
-        &config,
-        vec![
-            NodeInsight::Outside,
-            NodeInsight::RetirementUnchecked { floor: LEADS },
-        ],
-    ));
+    view.observe_node(outside(4, &config, Some(LEADS)));
     assert_eq!(
         decide(&view),
         Decision::Order(Order::Retire {
@@ -490,14 +464,7 @@ fn rule_6_orders_a_new_check_of_a_node_checked_on_an_earlier_floor() {
             incarnation: 0,
             checked: true,
         },
-        ..outside(
-            4,
-            &config,
-            vec![
-                NodeInsight::Outside,
-                NodeInsight::RetirementUnchecked { floor: LEADS },
-            ],
-        )
+        ..outside(4, &config, Some(LEADS))
     });
     assert_eq!(
         decide(&view),
@@ -512,18 +479,15 @@ fn rule_6_orders_a_new_check_of_a_node_checked_on_an_earlier_floor() {
 #[test]
 fn rule_6_orders_nothing_without_an_effective_floor_or_on_another_floor() {
     let config = majority(&[1, 2, 3]);
-    let unchecked = vec![
-        NodeInsight::Outside,
-        NodeInsight::RetirementUnchecked { floor: LEADS },
-    ];
+    let unchecked = Some(LEADS);
     // No effective floor.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
-    view.observe_node(outside(4, &config, unchecked.clone()));
+    view.observe_node(outside(4, &config, unchecked));
     assert_eq!(decide(&view), Decision::Steady);
     // The node heard another floor.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     with_floor(&mut view, &config, ballot(6, 1));
-    view.observe_node(outside(4, &config, unchecked.clone()));
+    view.observe_node(outside(4, &config, unchecked));
     assert_eq!(decide(&view), Decision::Steady);
     // The node is checked at the floor already: its driver reads
     // `may_retire`.
@@ -534,14 +498,7 @@ fn rule_6_orders_nothing_without_an_effective_floor_or_on_another_floor() {
             incarnation: 0,
             checked: true,
         },
-        ..outside(
-            4,
-            &config,
-            vec![
-                NodeInsight::Outside,
-                NodeInsight::MayRetire { floor: LEADS },
-            ],
-        )
+        ..outside(4, &config, None)
     });
     assert_eq!(decide(&view), Decision::Steady);
     // The node is stale.
@@ -593,11 +550,8 @@ fn rule_7_names_a_member_silent_on_both_witnesses() {
 
 // ---- rules 8 to 14 ---------------------------------------------------------
 
-fn spare(id: u64) -> Spare {
-    Spare {
-        node: NodeId(id),
-        domain: None,
-    }
+fn spare(id: u64) -> NodeId {
+    NodeId(id)
 }
 
 /// The view of [`view_of`] on a majority `{1, 2, 3}` where node 3 is silent
@@ -706,67 +660,6 @@ fn rule_10_holds_without_a_spare_that_can_replace() {
     assert_eq!(evaluate(&view, &[spare(4)], &POLICY), no_spare, "retired");
 }
 
-fn zone(az: &str) -> FailureDomain {
-    FailureDomain::new("r", az)
-}
-
-fn zoned() -> AcceptorConfig {
-    AcceptorConfig::zoned(
-        vec![
-            (NodeId(1), zone("a")),
-            (NodeId(2), zone("b")),
-            (NodeId(3), zone("c")),
-        ],
-        QuorumSystem::Majority,
-    )
-}
-
-#[test]
-fn rule_10_on_a_zoned_configuration_keeps_a_spare_of_the_same_domain() {
-    let config = zoned();
-    let mut view = view_of(&config, &[(3, 2)], &[1, 2]);
-    view.observe_node(follower(4, &config));
-    view.observe_node(follower(5, &config));
-    let wrong = Spare {
-        node: NodeId(4),
-        domain: Some(zone("a")),
-    };
-    let unknown = spare(4);
-    let right = Spare {
-        node: NodeId(5),
-        domain: Some(zone("c")),
-    };
-    assert_eq!(
-        evaluate(&view, &[wrong.clone(), unknown], &POLICY),
-        Decision::Hold(HoldReason::NoSpare { node: NodeId(3) }),
-        "a spare of another domain or of no domain does not replace"
-    );
-    assert_eq!(
-        evaluate(&view, &[wrong, right], &POLICY),
-        reconfigure_to(AcceptorConfig::zoned(
-            vec![
-                (NodeId(1), zone("a")),
-                (NodeId(2), zone("b")),
-                (NodeId(5), zone("c")),
-            ],
-            QuorumSystem::Majority,
-        ))
-    );
-}
-
-#[test]
-fn rule_10_on_a_configuration_with_no_zones_does_not_read_the_domain() {
-    let (_, view) = silent_three(&[4]);
-    let with_domain = Spare {
-        node: NodeId(4),
-        domain: Some(zone("z")),
-    };
-    assert_eq!(
-        evaluate(&view, &[with_domain], &POLICY),
-        reconfigure_to(majority(&[1, 2, 4]))
-    );
-}
-
 #[test]
 fn rule_11_holds_when_a_role_cannot_address_the_spare() {
     let not_admitted = Decision::Hold(HoldReason::SpareNotAdmitted { node: NodeId(3) });
@@ -794,11 +687,6 @@ fn rule_11_holds_when_a_role_cannot_address_the_spare() {
         id: ProxyId(0),
         ballot: LEADS,
         pool: ids(&[1, 2, 3]),
-        open_rounds: 0,
-        decided: 0,
-        expired: 0,
-        relayed_nacks: 0,
-        insights: Vec::new(),
     });
     assert_eq!(evaluate(&view, &[spare(4)], &POLICY), not_admitted, "proxy");
 }
@@ -925,58 +813,6 @@ fn wide_view(config: &AcceptorConfig, silent: u64, fresh: &[u64], pool: u64) -> 
     view
 }
 
-/// Nodes 1 to 6 on a grid of three rows and two columns (`acks = 2`),
-/// with the domains `a, c, b, a, c, b`: its columns are `{1:a, 3:b, 5:c}`
-/// and `{2:c, 4:a, 6:b}`.
-fn zoned_grid() -> AcceptorConfig {
-    let domains = ["a", "c", "b", "a", "c", "b"];
-    AcceptorConfig::zoned(
-        (1..=6)
-            .zip(domains)
-            .map(|(id, az)| (NodeId(id), zone(az)))
-            .collect(),
-        QuorumSystem::partitions(1, 2),
-    )
-}
-
-#[test]
-fn rule_13_holds_when_the_swap_breaks_the_zone_rule_of_a_grid() {
-    // Node 2 (c) is silent, and spare 7 (c) sorts last. So the new grid is
-    // {1, 3, 4, 5, 6, 7}, with the columns {1:a, 4:a, 6:b} and
-    // {3:b, 5:c, 7:c}: domain a holds a Phase-2 quorum of a column alone.
-    let config = zoned_grid();
-    assert_eq!(config.zone_rule(), ZoneRule::Holds);
-    let view = wide_view(&config, 2, &[1, 3, 4, 5, 6, 7], 7);
-    let spare = Spare {
-        node: NodeId(7),
-        domain: Some(zone("c")),
-    };
-    assert_eq!(
-        evaluate(&view, &[spare], &POLICY),
-        Decision::Hold(HoldReason::ZoneRuleLost { node: NodeId(2) })
-    );
-}
-
-#[test]
-fn rule_14_on_a_zoned_grid_orders_a_swap_that_keeps_the_zone_rule() {
-    // Node 6 (b) is silent, and spare 7 (b) sorts into its place.
-    let config = zoned_grid();
-    let view = wide_view(&config, 6, &[1, 2, 3, 4, 5, 7], 7);
-    let spare = Spare {
-        node: NodeId(7),
-        domain: Some(zone("b")),
-    };
-    let next = AcceptorConfig::zoned(
-        [(1, "a"), (2, "c"), (3, "b"), (4, "a"), (5, "c"), (7, "b")]
-            .into_iter()
-            .map(|(id, az)| (NodeId(id), zone(az)))
-            .collect(),
-        QuorumSystem::partitions(1, 2),
-    );
-    assert_eq!(next.zone_rule(), ZoneRule::Holds);
-    assert_eq!(evaluate(&view, &[spare], &POLICY), reconfigure_to(next));
-}
-
 #[test]
 fn rule_13_holds_when_the_swap_moves_two_missing_members_into_one_column() {
     // Nodes 1 to 15 on a grid of five rows and three columns (`acks = 2`):
@@ -1008,11 +844,7 @@ fn rule_6_never_retires_a_spare_of_the_caller() {
     let floor = ballot(4, 1);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     with_floor(&mut view, &config, floor);
-    view.observe_node(outside(
-        4,
-        &config,
-        vec![NodeInsight::RetirementUnchecked { floor }],
-    ));
+    view.observe_node(outside(4, &config, Some(floor)));
     assert_eq!(
         evaluate(&view, &[], &POLICY),
         Decision::Order(Order::Retire {
@@ -1091,7 +923,6 @@ fn rule_13_takes_the_first_spare_whose_new_grid_is_live() {
         if id != 10 {
             view.observe_node(NodeFeedback {
                 pool: pool.clone(),
-                leader: Some(NodeId(10)),
                 ..follower(id, &config)
             });
         }
@@ -1121,33 +952,22 @@ fn rule_13_takes_the_first_spare_whose_new_grid_is_live() {
 
 #[test]
 fn rules_10_to_13_replace_a_higher_silent_member_when_the_lowest_has_no_spare() {
-    // A zoned majority of five, with the domains a, b, c, a, b. Nodes 2 (b)
-    // and 3 (c) are silent; the one spare, 6, is of domain c.
-    let domains = ["a", "b", "c", "a", "b"];
-    let config = AcceptorConfig::zoned(
-        (1..=5)
-            .zip(domains)
-            .map(|(id, az)| (NodeId(id), zone(az)))
-            .collect(),
-        QuorumSystem::Majority,
-    );
+    // A majority of five. Nodes 2 and 3 are silent; the one spare, 6, has
+    // no node 3 in its pool. So it would not vote with node 3 in place of
+    // node 2 (rule 11), but it can take the place of node 3.
+    let config = majority(&[1, 2, 3, 4, 5]);
     let mut view = view_of(&config, &[(2, 2), (3, 2)], &[1, 4, 5]);
-    view.observe_node(follower(6, &config));
-    let spare = Spare {
-        node: NodeId(6),
-        domain: Some(zone("c")),
-    };
+    view.observe_node(NodeFeedback {
+        pool: ids(&[1, 2, 4, 5, 6]),
+        ..follower(6, &config)
+    });
     assert_eq!(
         evaluate(&view, &[], &POLICY),
         Decision::Hold(HoldReason::NoSpare { node: NodeId(2) }),
         "with no spare, the hold names the lowest silent member"
     );
-    let next = AcceptorConfig::zoned(
-        [(1, "a"), (2, "b"), (4, "a"), (5, "b"), (6, "c")]
-            .into_iter()
-            .map(|(id, az)| (NodeId(id), zone(az)))
-            .collect(),
-        QuorumSystem::Majority,
+    assert_eq!(
+        evaluate(&view, &[spare(6)], &POLICY),
+        reconfigure_to(majority(&[1, 2, 4, 5, 6]))
     );
-    assert_eq!(evaluate(&view, &[spare], &POLICY), reconfigure_to(next));
 }

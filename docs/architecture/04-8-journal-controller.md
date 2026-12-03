@@ -7,10 +7,10 @@
 
 - **Nothing new in the protocol.** No term at the matchmakers, no fence, no new matchmaker state,
   no departure from the papers. Two controllers at the same time are safe: they only waste work.
-- **Feedback as data.** Each sans-IO deployment of `paros-consensus` (`ColocatedNode`,
-  `ProxyLeader`, `ReplicaNode`, `Matchmaker`) has `feedback(&self)`. It returns plain data:
-  metrics (numbers that the role counts) and insights (facts that the role concluded itself).
-  Each role reports only what it does itself.
+- **Feedback as data.** The sans-IO deployments of `paros-consensus` that a rule reads
+  (`ColocatedNode`, `ProxyLeader`, `Matchmaker`) have `feedback(&self)`. It returns plain data:
+  only the fields that a rule of the controller reads. Each role reports only what it does
+  itself. The controller is its own crate, `paros-controller` (2026-12-02).
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
@@ -57,37 +57,33 @@ is every matchmaker, so they do not tell a retire check at every matchmaker (`al
 matchmakers, a restart and two ballots. No check has three ballots, three matchmakers and a
 restart together: a first run with three matchmakers and three ballots did not finish in the time of one session, and it was stopped.
 
-#### 4.8.2 Zones: a spare carries its failure domain
+#### 4.8.2 Zones: none in version 1
 
-Open point 3 of #1564. **Decided (2026-11-26, step 0):** a spare that the caller gives is a node
-and an optional failure domain. On a zoned configuration (`AcceptorConfig::is_zoned`), the
-controller replaces a silent member only with a spare of the same domain. The new configuration
-then has the same number of members in each domain. On a majority, that keeps the zone rule of
-the old one (`AcceptorConfig::zone_rule`, §5). On a grid it does not always: a grid places each
-member in a column by its position in the sorted membership, so a spare whose id sorts at another
-position moves other members to other columns, and a domain can then lose a quorum or commit
-alone in a column. So the controller also
-checks the zone rule of the new configuration: when the old one keeps it and no new one does,
-the decision is `Hold: zone rule lost` (rule 13). With no spare of that domain, the decision is
-`Hold: no spare`. On a configuration with no zones, the domain of a spare is not read.
+Open point 3 of #1564. Decided on 2026-11-26 (step 0): a spare carried an optional failure
+domain, and on a zoned configuration the controller replaced a silent member only with a spare
+of its domain and held (`ZoneRuleLost`) when no new configuration kept the zone rule.
+**Overturned (Pierre, 2026-12-02, the shrink of `paros-consensus`):** the zones left the core
+(§5), because no walk, no oracle and no driver used them. A spare is a `NodeId`, and rules 10 and
+13 read no domain. The zones come back in `paros-controller`, with a walk and a model, when
+parosd needs them.
 
-This keeps the controller out of placement: the caller chooses which machines are spares and
-where they are; the controller only keeps the shape. The other choice, to refuse every zoned
-configuration, would leave a zoned journal with no heal.
+The controller stays out of placement: the caller chooses which machines are spares and where
+they are; the controller only keeps the shape (the size, the quorum system and the counts).
 
-#### 4.8.3 A module of the core
+#### 4.8.3 A crate of its own
 
-Open point 4 of #1564. **Decided (2026-11-26, step 0):** the controller of version 1 is a module
-of `paros-consensus`, `controller.rs` (with `controller/view.rs` and `controller/rules.rs`), in
-the roles layer of `scripts/check-core-layers.sh`. It uses only `membership`, `contract` and
-`types`. The feedback types are a foundation, `contract/feedback.rs`, because every deployment
-writes them.
+Open point 4 of #1564. Decided on 2026-11-26 (step 0): the controller was a module of
+`paros-consensus`. **Overturned (Pierre, 2026-12-02, step F1 of the shrink of
+`paros-consensus`):** the controller is the crate `paros-controller`
+(`crates/lib/paros-controller`: `lib.rs`, `view.rs`, `rules.rs`), layer 1 of
+`scripts/layers.sh`, above `paros-consensus`. The facade re-exports it as `paros::controller`.
 
-The reason: the controller of version 1 is a pure function over the feedback types of the core
-and its quorum predicates. A crate of its own would depend on `paros-consensus` for each of them,
-and would hold one function. Goal 7 holds: a program that is not paros uses it from
-`paros-consensus` alone. When the controller becomes a role with a term and a `Ready` (the larger
-design of #1564), this choice is asked again.
+The reason: the controller is policy, not consensus. It sends nothing and persists nothing. A
+change of a rule must not change the version of the consensus core. The feedback stays in the
+core (`contract/feedback.rs`), because each deployment writes it and reading it only observes.
+The feedback holds only the fields that a rule reads; a count that no rule reads stays in the
+`counters()` of its deployment. Goal 7 holds: a program that is not paros uses the controller
+with `paros-consensus` alone.
 
 #### 4.8.4 What the steps built
 
@@ -95,19 +91,19 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
 
 - **Missed windows (step 1, PR #1567 (missed quorum windows)).** The leader counts, for each
   member of its configuration, the `CheckQuorum` windows in a row that the member missed
-  (`Authority::missed`). The count only observes: no rule of the protocol reads it. A leadership
-  that ends on a window with no Phase-2 quorum leaves `NodeInsight::QuorumWindowLost`. The plain
+  (`Authority::missed`). The count only observes: no rule of the protocol reads it. The plain
   arm does not change.
-- **Feedback (step 2, PR #1569 (feedback on the four deployments)).** `ColocatedNode`,
-  `ProxyLeader`, `ReplicaNode` and `Matchmaker` each have `feedback(&self)`, with the types of
-  `contract/feedback.rs`. A node reports its ballot, the configuration it believes, its pool and its retire mark; a leader adds
-  `LeaderFeedback` (settled, the prior configurations in force, the effective GC floor, the
-  missed windows); a proxy leader reports a column that is silent or blocked; a matchmaker reports
-  the set it serves, whether it is active, the GC watermark and the highest reconfiguration it
-  holds. A replica reports only metrics, which no rule of version 1 reads. No role reports a fact about
-  another role that it did not see itself.
+- **Feedback (step 2, PR #1569 (feedback on the four deployments); cut on 2026-12-02 to what
+  the rules read).** `ColocatedNode`, `ProxyLeader` and `Matchmaker` each have
+  `feedback(&self)`, with the types of `contract/feedback.rs`. A node reports its ballot, the
+  configuration it believes, its pool, its retire mark and the floor at which it waits for the
+  check of the matchmakers; a leader adds `LeaderFeedback` (settled, the prior configurations in
+  force, the effective GC floor, the missed windows); a proxy leader reports the ballot it works
+  for and its pool; a matchmaker reports the set it serves, whether it is active, and the highest
+  reconfiguration it holds. A replica reports nothing, since no rule reads it. No role reports a
+  fact about another role that it did not see itself.
 - **The rules (steps 3 and 4, PRs #1573 (controller view and rules 1 to 7) and #1574 (replace a
-  silent acceptor)).** One ordered table of 14 rules, in the doc of `controller/rules.rs`. The
+  silent acceptor)).** One ordered table of 14 rules, in the doc of `rules.rs` of `paros-controller`. The
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a

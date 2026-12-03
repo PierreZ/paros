@@ -1,0 +1,186 @@
+//! The journal controller heals one journal.
+//!
+//! A driver reads the `feedback()` of each deployment of a journal and gives
+//! it to the controller's [`View`]. At each of its ticks the controller ages
+//! the view and calls [`evaluate`], which gives at most one order. The driver
+//! carries the order with the calls of `paros-consensus` that it already
+//! makes (`ColocatedNode::reconfigure`, `check_retirement`, `may_retire`).
+//!
+//! Here the feedback is written by hand, as it arrives from the wire, so
+//! that each step shows one rule:
+//!
+//! 1. Nodes 1, 2 and 3 run the journal, node 1 leads, and three matchmakers
+//!    agree: the controller is `Steady`.
+//! 2. Node 3 stops. The leader misses it in two `CheckQuorum` windows and
+//!    node 3 sends no feedback, so it is silent. With no spare, the
+//!    controller holds.
+//! 3. The driver offers node 4. The controller orders the leader to
+//!    reconfigure to `{1, 2, 4}`.
+//! 4. The leader made a GC floor effective on `{1, 2, 4}`. Node 3 runs again
+//!    outside it and waits for the check of the matchmakers: the controller
+//!    orders its retirement.
+//!
+//! Run it with `cargo run -p paros-controller --example heal`.
+
+use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
+use paros_consensus::contract::write::RetireMark;
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+};
+use paros_consensus::{Ballot, NodeId};
+use paros_controller::{Decision, HoldReason, Order, Policy, View, evaluate};
+
+/// A feedback is fresh for 4 ticks of the controller, and a member is silent
+/// after 2 missed windows. The caller chooses them: the core has no default.
+const POLICY: Policy = Policy {
+    max_age: 4,
+    silent_windows: 2,
+};
+
+/// The ballot of node 1's leadership, and the ballot its configuration is
+/// bound to.
+const LEADS: Ballot = Ballot {
+    round: 5,
+    node: NodeId(1),
+};
+const SINCE: Ballot = Ballot {
+    round: 4,
+    node: NodeId(1),
+};
+
+fn majority(members: &[u64]) -> AcceptorConfig {
+    AcceptorConfig::new(
+        members.iter().copied().map(NodeId).collect(),
+        QuorumSystem::Majority,
+    )
+}
+
+/// What node `id` reports while it follows node 1 on `config`.
+fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
+    NodeFeedback {
+        id: NodeId(id),
+        ballot: LEADS,
+        acceptors: config.clone(),
+        since: SINCE,
+        pool: (1..=4).map(NodeId).collect(),
+        retire_mark: RetireMark::default(),
+        retirement_unchecked: None,
+        leading: None,
+    }
+}
+
+/// What node 1 reports while it leads `config`.
+fn leader(config: &AcceptorConfig, missed: &[(u64, u64)], floor: Option<Ballot>) -> NodeFeedback {
+    NodeFeedback {
+        leading: Some(LeaderFeedback {
+            settled: true,
+            prior: Vec::new(),
+            gc_effective: floor,
+            missed: missed.iter().map(|(id, w)| (NodeId(*id), *w)).collect(),
+        }),
+        ..node(1, config)
+    }
+}
+
+/// What matchmaker `id` reports: it serves the set `{0, 1, 2}` and holds
+/// `config` as the configuration in force.
+fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeedback {
+    MatchmakerFeedback {
+        id: MatchmakerId(id),
+        set: MatchmakerSet::new(MatchmakerGeneration(0), (0..3).map(MatchmakerId).collect()),
+        active: true,
+        effective: Some((since, config.clone())),
+    }
+}
+
+fn main() {
+    let first = majority(&[1, 2, 3]);
+    let mut view = View::new();
+
+    println!("== 1. the journal is whole");
+    view.observe_node(leader(&first, &[], None));
+    view.observe_node(node(2, &first));
+    view.observe_node(node(3, &first));
+    for id in 0..3 {
+        view.observe_matchmaker(matchmaker(id, &first, SINCE));
+    }
+    assert_eq!(evaluate(&view, &[], &POLICY), Decision::Steady);
+    println!("   steady");
+
+    println!("== 2. node 3 stops, and no spare is offered");
+    // Node 3 sends no more feedback. Its last one gets older at each tick,
+    // while the leader, node 2 and the matchmakers keep reporting.
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+        view.observe_node(leader(&first, &[(3, 2)], None));
+        view.observe_node(node(2, &first));
+        for id in 0..3 {
+            view.observe_matchmaker(matchmaker(id, &first, SINCE));
+        }
+    }
+    let hold = evaluate(&view, &[], &POLICY);
+    assert_eq!(
+        hold,
+        Decision::Hold(HoldReason::NoSpare { node: NodeId(3) })
+    );
+    println!("   {hold:?}");
+
+    println!("== 3. the driver offers node 4");
+    view.observe_node(node(4, &first));
+    let spares = [NodeId(4)];
+    let Decision::Order(Order::Reconfigure {
+        leader: who,
+        ballot,
+        since,
+        config,
+    }) = evaluate(&view, &spares, &POLICY)
+    else {
+        panic!("the controller orders a reconfiguration");
+    };
+    // The driver carries the order only to the leadership that the view
+    // saw: it compares the three with the node before it calls
+    // `ColocatedNode::reconfigure(&config)`.
+    assert_eq!((who, ballot, since), (NodeId(1), LEADS, SINCE));
+    assert_eq!(config, majority(&[1, 2, 4]));
+    println!("   node {who} reconfigures to {:?}", config.members());
+
+    println!("== 4. the new configuration is in force, and node 3 is back outside it");
+    let next = config;
+    let bound = Ballot {
+        round: 6,
+        node: NodeId(1),
+    };
+    let floor = bound;
+    view.observe_node(NodeFeedback {
+        since: bound,
+        ballot: bound,
+        ..leader(&next, &[], Some(floor))
+    });
+    for id in [2, 4] {
+        view.observe_node(NodeFeedback {
+            since: bound,
+            ballot: bound,
+            ..node(id, &next)
+        });
+    }
+    for id in 0..3 {
+        view.observe_matchmaker(matchmaker(id, &next, bound));
+    }
+    // Node 3 restarts, hears the floor in a beat of node 1, and may retire
+    // once the matchmakers check that no registration names it.
+    view.observe_node(NodeFeedback {
+        ballot: bound,
+        since: bound,
+        retirement_unchecked: Some(floor),
+        ..node(3, &next)
+    });
+    let order = evaluate(&view, &spares, &POLICY);
+    assert_eq!(
+        order,
+        Decision::Order(Order::Retire {
+            node: NodeId(3),
+            watermark: floor,
+        })
+    );
+    println!("   {order:?}: its driver calls check_retirement, then may_retire");
+}

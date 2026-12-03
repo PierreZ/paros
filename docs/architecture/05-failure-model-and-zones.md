@@ -260,26 +260,15 @@ the cell from paros-consensus)).
 The rule is valid for `Majority` and `Grid` alike (flexible quorums are deleted, decision 27). It is one pure function in
 `membership/`, shared by the cell's placement predicate (section 3.3) and the simulation's composer.
 
-**As built** (2026-10-16, #215 (zones)). `paros_consensus::FailureDomain { region, az }` and
-`AcceptorConfig::zoned` carry the labels; `AcceptorConfig::zone_rule` is the rule, answered
-`Unlabeled`, `Holds`, `LosesQuorum(d)` or `CommitsAlone(d)`. The labels were in the wire's
-`paros.common.v1.AcceptorConfig` and in the stores' format version 5 at the tag
-`v0.2.0-alpha.1`. The configuration carried a `cell` beside them until 2026-11-20, when #1264
-(remove the cell from paros-consensus) removed it from the core. The registry's
-`failure_domain` is the `az`; the core gives the `region` no meaning, and the upper stack leaves
-it empty until multi-region cells (#253). Under acceptor
-partitions the rule applies per partition (#532 (acceptor partitions)), because the grid's own
-predicates do. The placement predicate labels the planned members from the registry and owns the
-configuration with its cell, for a create and for every step of the routine of rule 4. **Where
-the rule binds** (decision 21): the journal's typed words say it, never the cell's shape. The
-rule binds when a person typed `zones=1` (or `regions=1`); with no such word the cell promises
-no zone or region survival. A journal that asks for zone survival where the cell cannot give it
-is refused with the typed reason (rule 7, section 3.4). Where it
-binds, a plan that breaks it is planned again under another tie-break draw, up to
-`placement::ZONE_DRAWS` (8), and the create is recorded `Unplaceable` when none holds (a
-four-member majority over three zones, 2/1/1, is one). Not yet built: the rule on a move's
-replacement (the degraded trap above), the leader that follows its writer (#581), and the
-zone-pair latency model.
+**Not in the code now** (Pierre, 2026-12-02, the shrink of `paros-consensus` to a stable
+version). The core built the labels and the rule from 2026-10-16 to 2026-12-02 (#215 (zones)):
+`FailureDomain { region, az }`, `AcceptorConfig::zoned`, `AcceptorConfig::zone_rule` and the
+zone path of rules 10 and 13 of the journal controller. No walk, no oracle and no driver used
+them, so they left the core. The design above stays the target. The zones come back in the
+`paros-controller` crate, with a walk and a model, when parosd needs them. The code is in the
+history of `main` before the commit that removed it; the placement side of the rule
+(`placement::zone_rule_binds`, `ZONE_DRAWS`, the `Unplaceable` create) is at the tag
+`v0.2.0-alpha.1`.
 
 **The shape of a regional cell.** A regional cell spans at least three zones (section 3.7). Its
 minimum production shape is two `storage` machines and one `stateless` machine per zone, nine
