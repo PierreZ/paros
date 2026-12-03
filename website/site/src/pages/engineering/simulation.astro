@@ -12,12 +12,12 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 
   <h2 id="problem">The problem</h2>
   <p>A model checks the model, not the code. A unit test checks the case that its author thought
-  of. The bugs are in between: a correct rule that the code builds a little wrong, on an order of
-  events that nobody wrote down.</p>
+  of. The bugs are in between: a correct rule that the code builds wrong, in an order
+  of events that nobody wrote.</p>
 
   <h2 id="walks">Walks on the code that ships</h2>
   <p><a href={SIM}><code>consensus-sim</code></a> runs a seeded random walk over the real roles
-  of <code>paros-consensus</code>, through their public API only. A seed is a run, so a red seed
+  of <code>paros-consensus</code>. A seed is a run, so a red seed
   replays. The walk drops, repeats and reorders messages, crashes a party and restarts it from
   its disk, and loses the writes that no fsync covered.</p>
   <p>Oracles judge the run. An oracle shares no code with the core: it reads what the driver saw
@@ -45,6 +45,4 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
     </ul>
   </aside>
 
-  <p class="aside">The rule with no exception is at the top of
-  <a href={`${REPO}/blob/main/AGENTS.md#absolute-rule-no-exception-in-simulation`}><code>AGENTS.md</code></a>.</p>
 </Doc>

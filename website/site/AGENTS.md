@@ -39,7 +39,13 @@ The lessons of the restart of the moonpool site, taken for paros
 - **One question per page.** A page answers one question, and its title says it. A page is named
   for its question or its technique, never for an example or a crate.
 - **Few words.** A reading page has at most 300 words of prose and no paragraph of more than
-  three sentences. Tables, code, drawings and widgets do not count. What does not fit is in
+  three sentences (a paragraph, a list item or a quote). Tables, code, drawings and widgets do
+  not count, nor a definition list (a table of terms), the links of a `<nav>`, or text that the
+  page builds from a file of the repository and marks with `data-from="<path>"`. `npm run
+  build` ends with `scripts/check-words.mjs`, which measures the `<main>` of every page
+  (`src/lib/words.mjs`, with its tests), fails on a page over the budget, and fails when the
+  text of a `data-from` element is not in its file (then it is prose); there is no list of
+  pages that may pass it. What does not fit is in
   `docs/` or in the rustdoc: link to it, do not copy it. Do not move the text of an old page
   into a new page; write the page for its question.
 - **One idea per drawing or animation.** A drawing shows an idea and does not claim to be a

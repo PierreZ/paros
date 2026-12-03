@@ -7,7 +7,6 @@ import { REPO, url } from "../../nav";
 import { LESSONS, TLC_RUN, pathOf } from "../../course";
 import { CHAPTERS, played } from "../../tour";
 import { FLAVORS } from "../../flavors";
-const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
 const WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const lessonCount = WORD[LESSONS.length] ?? String(LESSONS.length);
 
@@ -51,7 +50,7 @@ const f = (n: number) => FLAVORS[n - 1];
 
   <h2 id="map">The map</h2>
   <p>One journal, from a write to the log. Each tag names the flavor that does the
-  work at that place. Click a tag to open its page.</p>
+  work at that place.</p>
 
   <div class="arch flavor-map" role="img" aria-label="A journal. Single-decree Paxos chooses the next matchmaker set. A client write goes to a batcher, then to the leader. The leader holds a ballot of Multi-Paxos and gives each write a slot. Proxy leaders send Phase 2 to the acceptors. The quorum system says which acceptors must answer. Matchmakers keep the configuration of each ballot. The chosen slots form the log, and replicas apply the log.">
     <div class="cellframe">
@@ -92,13 +91,12 @@ const f = (n: number) => FLAVORS[n - 1];
   </div>
 
   <h2 id="course">The course</h2>
-  <p>{cap(lessonCount)} lessons, in order, on the Paxos flavors. Each lesson is a group of recorded runs on one page. A run tells
-  one idea per screen, and before some screens it asks what will happen. At the end of a run,
-  the page offers the next run of the lesson.</p>
+  <p>Each lesson is a group of recorded runs on one page. A run tells one idea per screen, and
+  before some screens it asks what will happen.</p>
   <a class="tour-entry" href={url("paxos/tour/")}>
     <span class="tour-entry-kicker label">Start here · {CHAPTERS.length} chapters · about {tourMinutes} min</span>
     <span class="tour-entry-title">▶ Watch the tour</span>
-    <span class="tour-entry-text">One chapter for each lesson. Press Play and watch the recorded runs, with no question. Each chapter ends with its lesson and its first exercise.</span>
+    <span class="tour-entry-text">One chapter for each lesson, with no question.</span>
   </a>
   <p class="course-resume" data-course-resume hidden></p>
   <ol class="course">
@@ -107,9 +105,9 @@ const f = (n: number) => FLAVORS[n - 1];
         <span class="lesson-n label tnum">{String(l.n).padStart(2, "0")}</span>
         <span class="lesson-body">
           <a class="lesson-title" href={l.href}>{l.title}</a>
-          <span class="lesson-goal">After it, you can {l.goal}</span>
+          <span class="lesson-goal">After it, you can <span data-from="website/site/src/course.ts">{l.goal}</span></span>
           <span class="lesson-tlc">
-            <span class="tnum">{l.tlc.states.toLocaleString("en-US")}</span> states: TLC checked that {l.tlc.checks}{" "}
+            <span class="tnum">{l.tlc.states.toLocaleString("en-US")}</span> states: TLC checked that <span data-from="website/site/src/course.ts">{l.tlc.checks}</span>{" "}
             (<a href={`${REPO}/blob/main/specs/tla/${l.tlc.model}/${l.tlc.config}.cfg`}><code>{l.tlc.model}/{l.tlc.config}</code></a>{l.tlc.date ? `, run on ${l.tlc.date}` : ""}).
           </span>
           <span class="lesson-meta label">
@@ -124,17 +122,15 @@ const f = (n: number) => FLAVORS[n - 1];
       </li>
     ))}
   </ol>
-  <p class="aside">Each lesson has a model in <a href={`${REPO}/tree/main/specs/tla`}><code>specs/tla/</code></a>,
-  and the figure is the count of distinct states that {TLC_RUN.tool} found in one run of it on
-  {TLC_RUN.date} (or on the day that the lesson names), with no error.</p>
+  <p class="aside">A figure is the count of distinct states that {TLC_RUN.tool} found, with no
+  error, in one run of the lesson's model in <a href={`${REPO}/tree/main/specs/tla`}><code>specs/tla/</code></a> on {TLC_RUN.date} (or on the day that the lesson names).</p>
   <p class="aside">Your progress stays in this browser only.
   <button type="button" class="linkish" data-course-forget hidden>Forget my progress</button></p>
   <p>Then the <a href={url("paxos/concepts/")}>concepts</a>: one short entry for each idea that
-  paros uses, such as catch-up, the writer fence and boot safety.</p>
+  paros uses.</p>
 
   <h2 id="order">The flavors</h2>
-  <p>Each flavor solves the problem in its line.</p>
-  <ol class="index-list flavor-order">
+  <ol class="index-list flavor-order" data-from="website/site/src/flavors.ts">
     {FLAVORS.map((x) => (
       <li><a href={url(x.path)}>{x.name}</a>
         <span class="desc"><b>Problem:</b> {x.problem} <b>Flavor:</b> {x.flavor}</span></li>
@@ -142,7 +138,6 @@ const f = (n: number) => FLAVORS[n - 1];
   </ol>
 
   <h2 id="words">Words</h2>
-  <p>Each flavor page links here the first time it uses one of these words.</p>
   <dl class="words">
     {WORDS.map((w) => (<><dt id={w.id}>{w.word}</dt><dd>{w.text}</dd></>))}
   </dl>

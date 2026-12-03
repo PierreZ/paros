@@ -81,7 +81,7 @@ const groups = [...new Set(entries.map((e) => e.group))];
 <Doc title="Concepts" kicker="Paxos" section="paxos/"
   description="Each idea that paros uses, in a few sentences. Each entry comes from a card of the knowledge base, and links to the page that shows it and to the full card with its sources.">
   <p>The words of the <a href={url("paxos/#words")}>Paxos flavors</a> page are used here
-  with the same meaning.</p>
+  with the same meaning. A code path is in <code>paros-consensus/src/</code> unless it names a crate.</p>
   <nav class="concept-toc label" aria-label="Groups">
     {groups.map((g) => <a href={`#group-${g.toLowerCase().replace(/\s+/g, "-")}`}>{g}</a>)}
   </nav>
@@ -91,12 +91,12 @@ const groups = [...new Set(entries.map((e) => e.group))];
       {entries.filter((e) => e.group === g).map((e) => (
         <div class="concept" id={e.slug}>
           <h3>{e.title}</h3>
-          {e.lead.map((p) => <p set:html={p} />)}
-          <p class="concept-links label">
+          <div class="concept-lead" data-from={`${CARDS}${e.slug}.md`}>{e.lead.map((p) => <p set:html={p} />)}</div>
+          <nav class="concept-links label" aria-label={`${e.title}: links`}>
             <a href={url(e.shown[1])}>See it: {e.shown[0]}</a>
             <a href={`${REPO}/blob/main/${CARDS}${e.slug}.md`}>The card and its sources</a>
-          </p>
-          <p class="concept-code">Code (in <code>paros-consensus/src/</code> unless it names a crate): <span set:html={inline(e.code)} /></p>
+          </nav>
+          <p class="concept-code">Code: <span data-from="docs/knowledge/concepts.md" set:html={inline(e.code)} /></p>
         </div>
       ))}
     </section>
