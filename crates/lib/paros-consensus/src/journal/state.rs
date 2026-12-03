@@ -28,7 +28,7 @@
 //!   fenced like a `Write`: it is accepted iff `leader_uuid` is current, and
 //!   then raises `first_seq` to `up_to_seq`, clamped to `next_seq`. Monotone.
 //!   A superseded or foreign caller is refused ([`Outcome::TruncateRefused`])
-//!   and nothing moves: anyone holding the tenant could otherwise truncate to
+//!   and nothing moves: any caller of the journal could otherwise truncate to
 //!   a position that is not the leader's checkpoint.
 //!
 //! A journal has one of two **writer modes** ([`WriterMode`]), fixed when it

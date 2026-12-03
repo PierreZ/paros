@@ -43,7 +43,7 @@ authorization.
 keeps them between requests:
 
 - The universe directory, when the cell serves it. A `READY` `users` tenant resolves to its
-  `TenantId`, its control `JournalIdentifier` and its cell, with the `universe_id`. Refusals:
+  `TenantId`, the pair `(TenantId, JournalId)` of its control journal and its cell, with the `universe_id`. Refusals:
   `unknown_tenant`, `not_ready`, `internal` (no user name), `other_cell` (the answer names the
   tenant's cell, for M12), `no_universe` (the cell serves no universe directory yet) and
   `unavailable` (a fold could not be read to its tail, so ask another machine).

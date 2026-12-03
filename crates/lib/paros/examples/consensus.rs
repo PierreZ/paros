@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use paros::consensus::contract::MemStorage;
-use paros::consensus::journal::{Control, Entry, JournalIdentifier, LeaderUuid, Outcome, Seq};
+use paros::consensus::journal::{Control, Entry, JournalId, LeaderUuid, Outcome, Seq};
 use paros::consensus::node::ProposeResult;
 use paros::consensus::replica::LogRead;
 use paros::consensus::{ColocatedNode, Config, Limits, Message, NodeId, Slot, Value};
@@ -45,7 +45,7 @@ impl Cluster {
             learned: BTreeMap::new(),
         };
         for id in NODES {
-            let config = Config::new(id, JournalIdentifier::UNSET).with_peers(NODES);
+            let config = Config::new(id, JournalId::UNSET).with_peers(NODES);
             cluster.disks.insert(id, MemStorage::new(config));
             cluster.restart(id);
         }

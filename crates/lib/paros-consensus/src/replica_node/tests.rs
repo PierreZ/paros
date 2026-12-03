@@ -25,7 +25,7 @@ fn config(id: u64) -> Config {
     Config {
         peers: ACCEPTORS.iter().copied().map(NodeId).collect(),
         replica_count: REPLICAS.len(),
-        ..Config::new(NodeId(id), crate::journal::JournalIdentifier::UNSET)
+        ..Config::new(NodeId(id), crate::journal::JournalId::UNSET)
     }
 }
 

@@ -31,10 +31,7 @@ fn plain(config: &AcceptorConfig) -> Config {
     Config {
         peers: config.members().to_vec(),
         quorum_system: config.quorum_system(),
-        ..Config::new(
-            config.members()[0],
-            crate::journal::JournalIdentifier::UNSET,
-        )
+        ..Config::new(config.members()[0], crate::journal::JournalId::UNSET)
     }
 }
 

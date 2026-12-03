@@ -21,10 +21,10 @@ use crate::types::{Ballot, Slot};
 ///
 /// ```
 /// use paros_consensus::contract::{AcceptorWrite, MemStorage};
-/// use paros_consensus::journal::JournalIdentifier;
+/// use paros_consensus::journal::JournalId;
 /// use paros_consensus::{Ballot, Config, NodeId, WriteOp};
 ///
-/// let config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([NodeId(1)]);
+/// let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
 /// let mut disk = MemStorage::new(config);
 /// let ballot = Ballot { round: 3, node: NodeId(1) };
 /// // A driver passes `ready.writes()` here; this is one write by hand.

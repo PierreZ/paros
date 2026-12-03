@@ -91,8 +91,9 @@ from registrations. No safety rests on it: a refused reference makes the caller 
 ## In paros
 
 The kit of one shape (the term, renewals, the recovery pass, a fold with a checkpoint, request
-and outcome records) and one crate for each level are in #1409 (build the layered parosd). The
-model `cell-control` proves rules 3 and 4; they are **not proved** until its gate is green
+and outcome records) and one crate for each level are in #1409 (build the layered parosd). Rules 3
+and 4 are **not proved**: their model, `cell-control`, left the tree with the cut of the core
+to a stable v1 (2026-12-02)
 ([§1.1](https://github.com/PierreZ/paros/blob/main/docs/architecture/01-goal.md#11-the-goals-and-the-root-rules)).
 Who sits on which level: [Machines](../machines/) for the cell, [The universe](../universe/) for
 the directory.

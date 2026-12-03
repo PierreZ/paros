@@ -1,6 +1,6 @@
 use super::Config;
+use crate::journal::JournalId;
 use crate::journal::state::WriterMode;
-use crate::journal::{JournalId, JournalIdentifier, TenantId};
 use crate::membership::{MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
 
@@ -9,7 +9,7 @@ fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
 }
 
 fn three_peers() -> Config {
-    let mut config = Config::new(NodeId(1), JournalIdentifier::UNSET);
+    let mut config = Config::new(NodeId(1), JournalId::UNSET);
     config.peers = nodes([3, 1, 2]);
     config
 }
@@ -33,7 +33,7 @@ fn a_plain_bootstrap_carries_the_peers_and_counts() {
 /// same, so that a change of a count does not refuse a restart.
 #[test]
 fn the_recorded_configuration_drops_only_the_counts() {
-    let mut config = Config::new(NodeId(2), JournalIdentifier::new(TenantId(5), JournalId(6)));
+    let mut config = Config::new(NodeId(2), JournalId(6));
     config.peers = nodes([1, 2, 3]);
     config.nodes = nodes([1, 2, 3, 4]);
     config.writer_mode = WriterMode::Multi;
@@ -62,10 +62,9 @@ fn the_recorded_configuration_drops_only_the_counts() {
 /// `with_peers` sorts and deduplicates, and changes no other field.
 #[test]
 fn with_peers_sorts_and_deduplicates() {
-    let mut expected = Config::new(NodeId(1), JournalIdentifier::UNSET);
+    let mut expected = Config::new(NodeId(1), JournalId::UNSET);
     expected.peers = nodes([1, 2, 3]);
-    let config =
-        Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers(nodes([3, 1, 2, 3, 1]));
+    let config = Config::new(NodeId(1), JournalId::UNSET).with_peers(nodes([3, 1, 2, 3, 1]));
     assert_eq!(config, expected);
     // A second call replaces the membership.
     assert_eq!(config.with_peers(nodes([9])).peers, nodes([9]));
@@ -88,10 +87,10 @@ fn proxies_and_replicas_run_from_a_count_of_one() {
 /// shape is refused by the assertion that names its field.
 #[test]
 fn assert_valid_accepts_a_built_configuration() {
-    Config::new(NodeId(1), JournalIdentifier::UNSET)
+    Config::new(NodeId(1), JournalId::UNSET)
         .with_peers([3, 1, 2].map(NodeId))
         .assert_valid();
-    let mut grid = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers((1..=6).map(NodeId));
+    let mut grid = Config::new(NodeId(1), JournalId::UNSET).with_peers((1..=6).map(NodeId));
     grid.quorum_system = QuorumSystem::grid(2, 3);
     grid.assert_valid();
 }
@@ -99,7 +98,7 @@ fn assert_valid_accepts_a_built_configuration() {
 #[test]
 #[should_panic(expected = "Config::peers is empty")]
 fn assert_valid_refuses_a_configuration_with_no_peer() {
-    Config::new(NodeId(1), JournalIdentifier::UNSET).assert_valid();
+    Config::new(NodeId(1), JournalId::UNSET).assert_valid();
 }
 
 #[test]
@@ -111,7 +110,7 @@ fn assert_valid_refuses_unsorted_peers() {
 #[test]
 #[should_panic(expected = "Config::nodes is not sorted and deduplicated")]
 fn assert_valid_refuses_an_unsorted_pool() {
-    let mut config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([1].map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1].map(NodeId));
     config.nodes = nodes([2, 1]);
     config.assert_valid();
 }
@@ -119,8 +118,7 @@ fn assert_valid_refuses_an_unsorted_pool() {
 #[test]
 #[should_panic(expected = "the bootstrap membership is drawn from the node pool")]
 fn assert_valid_refuses_peers_outside_the_pool() {
-    let mut config =
-        Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([1, 9].map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1, 9].map(NodeId));
     config.nodes = nodes([1, 2]);
     config.assert_valid();
 }
@@ -128,8 +126,7 @@ fn assert_valid_refuses_peers_outside_the_pool() {
 #[test]
 #[should_panic(expected = "Config::quorum_system does not admit Config::peers")]
 fn assert_valid_refuses_a_grid_that_does_not_tile() {
-    let mut config =
-        Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers((1..=5).map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers((1..=5).map(NodeId));
     config.quorum_system = QuorumSystem::grid(2, 3);
     config.assert_valid();
 }
@@ -137,7 +134,7 @@ fn assert_valid_refuses_a_grid_that_does_not_tile() {
 #[test]
 #[should_panic(expected = "Config::matchmakers is not sorted and deduplicated")]
 fn assert_valid_refuses_unsorted_matchmakers() {
-    let mut config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([1].map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1].map(NodeId));
     config.matchmakers = vec![MatchmakerId(2), MatchmakerId(1)];
     config.assert_valid();
 }
@@ -145,7 +142,7 @@ fn assert_valid_refuses_unsorted_matchmakers() {
 #[test]
 #[should_panic(expected = "Config::matchmaker_pool is not sorted and deduplicated")]
 fn assert_valid_refuses_an_unsorted_matchmaker_pool() {
-    let mut config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([1].map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1].map(NodeId));
     config.matchmakers = vec![MatchmakerId(1)];
     config.matchmaker_pool = vec![MatchmakerId(2), MatchmakerId(1)];
     config.assert_valid();
@@ -154,7 +151,7 @@ fn assert_valid_refuses_an_unsorted_matchmaker_pool() {
 #[test]
 #[should_panic(expected = "the bootstrap matchmaker set is drawn from the matchmaker pool")]
 fn assert_valid_refuses_matchmakers_outside_their_pool() {
-    let mut config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([1].map(NodeId));
+    let mut config = Config::new(NodeId(1), JournalId::UNSET).with_peers([1].map(NodeId));
     config.matchmakers = vec![MatchmakerId(3)];
     config.matchmaker_pool = vec![MatchmakerId(1), MatchmakerId(2)];
     config.assert_valid();

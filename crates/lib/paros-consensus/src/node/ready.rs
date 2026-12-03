@@ -3,7 +3,7 @@
 
 use crate::contract::message::{Audience, Message};
 use crate::contract::write::{AcceptorWrite, WriteOp};
-use crate::journal::{Command, JournalIdentifier};
+use crate::journal::{Command, JournalId};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::membership::MatchmakerId;
 use crate::node::ColocatedNode;
@@ -241,10 +241,10 @@ impl<'a> Ready<'a> {
     ///
     /// ```
     /// use paros_consensus::contract::MemStorage;
-    /// use paros_consensus::journal::JournalIdentifier;
+    /// use paros_consensus::journal::JournalId;
     /// use paros_consensus::{ColocatedNode, Config, Limits, NodeId};
     ///
-    /// let config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([NodeId(1)]);
+    /// let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
     /// let mut disk = MemStorage::new(config);
     /// let mut node = ColocatedNode::new(&disk, Limits::DEFAULT);
     /// node.campaign();
@@ -313,6 +313,6 @@ impl<'a> Ready<'a> {
 #[must_use = "a Flight must be given back to ColocatedNode::durable once its batch is durable; the node takes no input until then"]
 pub struct Flight {
     pub(crate) node: NodeId,
-    pub(crate) journal: JournalIdentifier,
+    pub(crate) journal: JournalId,
     pub(crate) batch: u64,
 }

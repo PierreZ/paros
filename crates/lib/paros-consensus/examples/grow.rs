@@ -67,7 +67,7 @@
 mod common;
 
 use paros_consensus::contract::{MemStorage, Party};
-use paros_consensus::journal::{Command, Control, JournalIdentifier, LeaderUuid, Outcome, Seq};
+use paros_consensus::journal::{Command, Control, JournalId, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{MatchmakerPhase, ReconfigurerStep};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem, ReplicaId,
@@ -111,7 +111,7 @@ const GRID: QuorumSystem = QuorumSystem::grid(2, 3);
 /// configuration, `nodes` the pool that later ones draw from. The
 /// matchmakers turn the deployment into Matchmaker Paxos; `m3` is a spare.
 fn config(id: NodeId) -> Config {
-    let mut config = Config::new(id, JournalIdentifier::UNSET).with_peers([N1, N2, N3]);
+    let mut config = Config::new(id, JournalId::UNSET).with_peers([N1, N2, N3]);
     config.nodes = NODES.to_vec();
     config.matchmakers = vec![M0, M1, M2];
     config.matchmaker_pool = vec![M0, M1, M2, M3];
@@ -296,7 +296,7 @@ fn survive_a_crash(cluster: &mut Cluster) -> NodeId {
 fn grow_to_five(cluster: &mut Cluster, leader: NodeId) {
     println!("\n== 3. the journal grows to five acceptors, and node 3 leaves");
     // A plain deployment refuses: it has no matchmakers to register at.
-    let plain = Config::new(N1, JournalIdentifier::UNSET).with_peers([N1]);
+    let plain = Config::new(N1, JournalId::UNSET).with_peers([N1]);
     let mut alone = ColocatedNode::new(&MemStorage::new(plain), Limits::DEFAULT);
     // Only a leader reconfigures; a node alone is its own majority.
     alone.campaign();

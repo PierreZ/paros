@@ -1,6 +1,6 @@
 //! Static node configuration ([`Config`]).
 
-use crate::journal::JournalIdentifier;
+use crate::journal::JournalId;
 use crate::journal::state::WriterMode;
 use crate::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 use crate::types::NodeId;
@@ -77,14 +77,14 @@ pub struct Config {
     /// owner), and the format marker does not record it (#754).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub replica_count: usize,
-    /// The journal this node serves, named with its tenant (#184, #235):
+    /// The journal this node serves (#184; the core knows no tenant, #1402):
     /// carried for assertions and tracing, never read by a protocol decision
     /// — the driver routes a message to its journal before the core sees it,
     /// and a client call naming any other journal is refused at the wire.
     /// A deployment draws one for every journal it serves (no id is fixed
     /// and none has a default, `docs/architecture/03-8-identifiers-checkpoints-recovery-security.md` §3.8); a node alone
-    /// that routes nothing is given [`JournalIdentifier::UNSET`].
-    pub journal: JournalIdentifier,
+    /// that routes nothing is given [`JournalId::UNSET`].
+    pub journal: JournalId,
     /// Who may write the journal (#241, `docs/architecture/02-data-plane.md` §2): fixed
     /// when the journal is created and recorded with the rest of this
     /// configuration in the format marker, so a restart never changes it.
@@ -98,16 +98,16 @@ pub struct Config {
 impl Config {
     /// Node `id` serving the journal `journal`, alone: no peers, a
     /// majority, nothing opt-in. There is no `Config::default`: a node and
-    /// its identifier are always named (no id has a default,
+    /// its journal id are always named (no id has a default,
     /// `docs/architecture/03-8-identifiers-checkpoints-recovery-security.md` §3.8); a sans-IO caller that routes nothing
-    /// names [`JournalIdentifier::UNSET`] outright.
+    /// names [`JournalId::UNSET`] outright.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn new(id: NodeId, journal: JournalIdentifier) -> Self {
+    pub fn new(id: NodeId, journal: JournalId) -> Self {
         let config = Self {
             id,
             peers: Vec::new(),
@@ -139,10 +139,10 @@ impl Config {
     /// name the members in any order.
     ///
     /// ```
-    /// use paros_consensus::journal::JournalIdentifier;
+    /// use paros_consensus::journal::JournalId;
     /// use paros_consensus::{Config, NodeId};
     ///
-    /// let config = Config::new(NodeId(2), JournalIdentifier::UNSET)
+    /// let config = Config::new(NodeId(2), JournalId::UNSET)
     ///     .with_peers([NodeId(3), NodeId(1), NodeId(2), NodeId(1)]);
     /// assert_eq!(config.peers, [NodeId(1), NodeId(2), NodeId(3)]);
     /// ```
