@@ -65,7 +65,7 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   `docs/architecture/05-failure-model-and-zones.md` §5's zone rules.
 - [`papers/dpaxos/`](papers/dpaxos/): Nawab, Agrawal, El Abbadi. Zones, delegate quorums and
   leader zones that keep data close to users; pairs with
-  [`../analysis/consensus/dpaxos-leader-handoff.md`](../analysis/consensus/dpaxos-leader-handoff.md).
+  [`../archive/handoff/dpaxos-leader-handoff.md`](../archive/handoff/dpaxos-leader-handoff.md) (the handoff left the core on 2026-12-02).
 
 ### Storage faults & recovery
 - [`papers/protocol-aware-recovery/`](papers/protocol-aware-recovery/) — Alagappan, Ganesan et al.

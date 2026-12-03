@@ -32,7 +32,7 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
 
 **Where paros is now (2026-11-25).** The repository holds the consensus core and its proofs:
 `paros-consensus` (the sans-IO Paxos roles and their tests), the `paros` facade, the TLA+ models of `specs/tla/`, the Paxos and Consensus pages
-of the website and their wasm engine. Three removals came before:
+of the website and their wasm engine. Five removals came before:
 
 - The journal service that sat above the core (`parosd`, `parosctl`, `paros-bench`, the library
   layers, the simulation `paros-sim`) was removed on 2026-11-19. It is at the git tag
@@ -46,34 +46,36 @@ of the website and their wasm engine. Three removals came before:
 - The pure host of actors `paros-host` and its two TLA+ models (`flight-rule/`,
   `recorded-inputs/`) were removed on 2026-11-25 (Pierre: the layering above the core is
   dropped from the plan). `docs/archive/paros-host/README.md` says what it held and where it is.
+- Segments (the `Roll` cut, the chain at the matchmakers, the replica of a segment and the move
+  of a segment) were removed on 2026-12-02 (Pierre: one stable core, next paragraph).
+  `docs/archive/segments/README.md` says what was removed, and its `04-7-segments.md` was §4.7
+  of `docs/architecture/`. The code is at commit `3a02fe0` of main.
+- The cooperative leader handoff of DPaxos (`relinquish_to`, `Message::Relinquish`, the models
+  `leader-handoff/` and `leader-handoff-elect/`) was removed on 2026-12-02, after the segments.
+  `docs/archive/handoff/README.md` says what was removed. The code is at commit `80909f6` of
+  main.
 
-Read the recap before you copy an idea back. **The work now** is the plan of
-`docs/archive/journal-design-a/prompt.md`: segments come down into `paros-consensus` as an
-optional behaviour, with the `Roll` cut (a segment ends at a decided command), a TLA+ model
-first, and then the acceptors become pure voters (#1271 (pure voters), step 8 of the plan). The
-new journal and the layering above the core are dropped from this plan (Pierre, 2026-11-25); a
-new plan comes after this work. The desired state of segments, with its decisions, rules and
-departures, is `docs/architecture/04-7-segments.md` (§4.7).
+Read the recap before you copy an idea back.
 
-**The rework of segments (Pierre, 2026-11-30).** A segment stays on the machines that wrote it,
-and the next segment goes to a new set of machines by a reconfiguration and then the `Roll`. No
-machine copies a sealed segment. The copy that steps 5 to 7 of the plan built is removed:
-the heals, `SetReplicas`, the held tally, `Hold` and the route to the replicas of a segment; the
-`Roll` and the chain at the matchmakers stay. Pure voters (#1271 (pure voters)) are open
-again: under this shape the acceptors of a set hold its segment. §4.7.5 is the desired state and
-`specs/tla/segment-move/` its model. The order: the model (done), the docs (done), the removal (done), then
-the move. Step 1 of the move is built: the leader of a new set cuts the log (M2,
-`ColocatedNode::cut_for_new_set`, D12 of §4.7.2; the `Roll` of a move carries its round, and the sets follow the order of the rounds, D13). The lesson: before a design moves data, ask whether the data must move at all.
+**The shrink of the core (Pierre, 2026-12-02).** The goal is one stable version of
+`paros-consensus`: Matchmaker Paxos and Compartmentalized Paxos stay; segments, the leader
+handoff, the rejoin of a retired node, the tenant id and the TLA+ models with no code leave the
+tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
+"The work in order"). The tree before the first removal is commit `3a02fe0` of main. The move
+of a segment to a new set of machines (the cut of D12 and D13, `Config::segment_replicas`, the
+models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first,
+then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
+the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
+models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
+leader handoff. The rejoin and the tenant id come next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
-(single decree, Multi-Paxos, leader handoff, matchmakers, grid quorums, proxy leaders,
+(single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders,
 replicas, leaderless reads), and a full understanding of each paper. No code is built on a
 flavor before its model. Done so far: single decree (`specs/tla/decree/`), plain Multi-Paxos
 (`specs/tla/multi-paxos/`: Phase 1 recovery, the allocator frontier, the `Noop` gap fill,
-commit and catch-up, restarts; #1185 (rework 1.14)), the cooperative leader handoff
-(`specs/tla/leader-handoff/`: one hop, the frontier guard, the durable frontier, the pending
-rounds proposed again, and the beat guard of `on_heartbeat` (#902 (node handler gaps)); #1187 (rework 2.8)), grid quorums
-(`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
+commit and catch-up, restarts; #1185 (rework 1.14)), grid quorums
+(`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
 matchmaker set handover (`specs/tla/handover/`: a target that the caller names, a size that
@@ -82,7 +84,7 @@ only a resize record changes, the floor and the register across the handover; #1
 and the two fences of the state transfer; `specs/tla/handover-scalars/`: the retirement records
 and the effective configuration across a handover; #1230 (rules no check tests)), the batcher, the replica and the read replica (`specs/tla/compartments/`: each write of a
 batch gets one range, the walk in slot order, the refold at boot, the read replica's leaderless
-read, the held answers of a deposed leader (#1232 (held writes)), the replicas of a segment (a join from the boundary state, a stop at the end, the "sealed" answer); #1190 (rework 6.10)), the proxy leader (`specs/tla/proxy-leader/`: a `Commit` only on a
+read, the held answers of a deposed leader (#1232 (held writes)); #1190 (rework 6.10)), the proxy leader (`specs/tla/proxy-leader/`: a `Commit` only on a
 Phase-2 quorum of the configuration that the round's `Accept` carried, a round that moves to
 another proxy when its proxy is gone; #1188 (rework 2.9)), leaderless reads
 (`specs/tla/reads/`: the read basis of a leadership that won, the fence of a `PreReadAck` on the
@@ -97,17 +99,12 @@ GC of `node/gc.rs` forgets the old configuration only once a Phase-2 quorum of t
 the prefix up to the election fence, with a control that forgets it at the win and a control
 that counts an empty new member; #1218 (truncation model, part 3)), the retries of a write
 across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-point jump land on
-a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the `Roll` cut of segments
-(`specs/tla/segment-roll/`: one end for each segment, the route of a `Commit` on a known chosen
-prefix, a rule of the model that no code follows since the route is removed, the tail segment from the chosen prefix; PR #1540 (segment-roll); and the `Roll` as a
-plain command of the Multi-Paxos model, `specs/tla/multi-paxos-roll/`), the chain of segments
-at the matchmakers (`specs/tla/handover-scalars/`: an add-only map read by a quorum, a publish
-that only a minority took is already true, the map across a handover), and the move of the next segment to a new set of machines with no copy of the old one, `specs/tla/segment-move/`: the cut as the first new command of the new round, the join of a new member at a prefix that `F + 1` machines of an older set hold (one past the cut at most), a candidate of the move that starts from the longest prefix that an older set holds and a catch-up that takes only what a new round proposed, so that the new set gets only the slots at or above that longest prefix, the GC of `node/gc.rs` with no change, a machine that stays for the next set and joins nothing (it holds the old segment and votes in the new round), a machine of an old set that shuts down only once the GC forgot its sets and a `Truncate` released each slot that it holds, the same model with a leader of the new set that knows less than the log and cuts at any slot, more than once (`specs/tla/segment-cut/`), the same model with a join that counts answers of the old set that can be late (`specs/tla/segment-join/`), the order of the sets of machines in the log, where a `Roll` that names machines carries its round and the fold ignores one from an older round (`specs/tla/segment-order/`), a model whose cut the code follows (`node/roll.rs`) and whose other rules no code follows yet (the rework of segments, Pierre, 2026-11-30). The models of the journal v1 of design A are at
-the git tag `journal-design-a`. The models of designs that the core does not build (the Phase-1
-bypass `zero-stall/` and `reads-bypass/`, the registers `cas-register/` and `config-register/`,
-and the service above the journal: `journal-ids/`, `takeover/`, `cell-control/`) left the tree
-on 2026-12-02, when the core was cut to a stable v1 (Matchmaker and Compartmentalized Paxos);
-they are at commit 3a02fe0f.
+a floor that keeps the record that each retry above it reads; #1565 (compact clamp)). The
+models of the journal v1 of design A are at the git tag `journal-design-a`. The models of
+designs that the core does not build (the Phase-1 bypass `zero-stall/` and `reads-bypass/`, the
+registers `cas-register/` and `config-register/`, and the service above the journal:
+`journal-ids/`, `takeover/`, `cell-control/`) left the tree on 2026-12-02, when the core was cut
+to a stable v1 (Matchmaker and Compartmentalized Paxos); they are at commit 3a02fe0f.
 `specs/tla/README.md` lists every flavor with its model. `decree/` and `multi-paxos/` also have an
 inductive invariant `Inv`, which TLC checks is kept by every step (`inductive*.cfg`; exhaustive for
 the decree, drawn states for Multi-Paxos; #1307 (inductive invariants, then proofs)). Both
@@ -131,10 +128,10 @@ trace spec extends a model that TLC checks and defines no step of its own (#1306
 extend the checked model)): `decree/`; `node/`, the implementation model of `ColocatedNode` (the
 log, matchmaking, the GC and the retirement, grids, the compaction floor and the trim jump, the
 faulty entries of CTRL with the tri-state tally, the read replica, the leaderless reads, the
-rounds of the proxy leaders and the cooperative handoff; #1343 (merge proxy and handoff into the
-node model)), which ten trace specs extend; `generations/` (the chain of matchmaker set
-handovers); and `batcher/`. `proxy-leader/` and `leader-handoff/` stay as design models with
-their own checks, the liveness checks too. Each trace spec names the steps its checked walks must take (a `Noop` gap
+rounds of the proxy leaders and the leadership; #1343 (merge proxy and handoff into the
+node model)), which nine trace specs extend; `generations/` (the chain of matchmaker set
+handovers); and `batcher/`. `proxy-leader/` stays as a design model with its own checks, the
+liveness checks too. Each trace spec names the steps its checked walks must take (a `Noop` gap
 fill, a reconfiguration, GC above frontier 0, a compaction that keeps a record, a promise that
 reports a faulty record, a node that retires and rejoins, and more; #1231 (traced walks reach the
 rules)). The trace checks are tested too: each trace spec must refuse about 20 named edits of
@@ -646,10 +643,9 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   2026-10-09): a reinstated uuid wins (`docs/architecture/02-data-plane.md`).
 - **A trim-point jump** (`Message::TrimmedTo`) recovers a below-floor node: it carries a floor
   and the journal state, no bytes and **no ballot**; the promise never moves.
-- **Cooperative handoff** (`DPaxos`, `relinquish_to`): abdication is synchronous with the
-  decision, the successor is named inside the payload, and only the elected minter of a ballot
-  may hand it on (one hop). A failed handoff costs availability, never safety
-  (`docs/analysis/consensus/dpaxos-leader-handoff.md`).
+- **One ballot, one leader**: only the node that a ballot names leads at it, so a leader moves
+  only by an election (the cooperative handoff left the core on 2026-12-02,
+  `docs/archive/handoff/`).
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every
   unreported slot below its frontier with a `Noop`, because pipelining can strand a slot no one
   would ever propose again, freezing the chosen prefix cluster-wide.

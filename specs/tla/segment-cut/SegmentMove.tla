@@ -1,1 +1,0 @@
-../segment-move/SegmentMove.tla

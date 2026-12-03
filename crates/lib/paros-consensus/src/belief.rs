@@ -25,7 +25,7 @@
 //!   ignored whole.
 //!
 //! A deployment can also move its belief for a reason of its own (a node's
-//! won election, a handoff install, an adopted effective configuration):
+//! won election, an adopted effective configuration):
 //! [`Belief::bind`] binds a configuration with no rule, and the deployment
 //! owns the reason.
 //!
@@ -199,7 +199,7 @@ impl Belief {
     }
 
     /// Bind `config` to `since` with no rule: the deployment owns the
-    /// reason (a won election, a handoff install, an adopted effective
+    /// reason (a won election, an adopted effective
     /// configuration). `since` may be below the ballot the belief is bound
     /// to: a node that adopts an effective configuration binds it to its
     /// registration ballot.

@@ -4,7 +4,7 @@ Design note for the three closing steps of the Matchmaker milestone (#22): confi
 garbage collection (#123, M4.5), reconfiguration under the full fault matrix (#124, M4.6)
 and matchmaker-set reconfiguration (#125, M4.7), against "Matchmaker Paxos: A
 Reconfigurable Consensus Protocol" (Whittaker et al., 2021), §3.4–§3.5, §4.5, §5 and
-Appendices A, B and D. It sits beside `dpaxos-leader-handoff.md` and follows its shape:
+Appendices A, B and D. It follows the shape of `docs/archive/handoff/dpaxos-leader-handoff.md`:
 what the paper says, what paros actually has, and the rule that survives the translation.
 
 Code: `crates/lib/paros-core/src/node/gc.rs` (the leader's GC decision),
@@ -62,8 +62,7 @@ snapshot machinery's, and nothing new is added to make GC possible. The rule liv
 `ColocatedNode::gc_covered`; the derivation is the module doc of `node/gc.rs`.
 
 Two more preconditions keep the "Region 2 is decided" half honest: GC waits while any
-Phase-1-shaped work is open (`leader_recovery`, the CTRL `repair_probe`; the `app_repair` gate went with the application in #186), the
-same gates that refuse a handoff.
+Phase-1-shaped work is open (`leader_recovery`, the CTRL `repair_probe`; the `app_repair` gate went with the application in #186).
 
 ### The protocol
 

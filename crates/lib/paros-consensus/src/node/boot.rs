@@ -9,15 +9,14 @@
 //! read back rather than persisted beside it.
 
 use super::{
-    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, Counters,
-    HandoffCounters, LeadershipOrigin, NodeRole, Proposer, Replica, Slot, Storage,
+    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, Counters, NodeRole,
+    Proposer, Replica, Slot, Storage,
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
 use crate::contract::write::RetireMark;
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
-use crate::publisher::Publisher;
 use crate::quorum_read::QuorumReads;
 
 impl ColocatedNode {
@@ -166,17 +165,11 @@ impl ColocatedNode {
             probe: None,
             pending_match_requests: Vec::new(),
             pending_gc_requests: Vec::new(),
-            publisher: Publisher::for_set(matchmakers.as_ref()),
-            rolls_noted: Slot(0),
-            pending_segment_publishes: Vec::new(),
             matchmakers,
             matchmaker_pool,
             gc: None,
             round_floor: 0,
             unprepared_campaign: None,
-            leadership_origin: LeadershipOrigin::Elected,
-            handoff_fence_elapsed: 0,
-            handoff: HandoffCounters::default(),
             flight: None,
             flights: 0,
         };
@@ -184,8 +177,8 @@ impl ColocatedNode {
         node
     }
 
-    /// The last steps of a boot, once every field is read back: note the
-    /// `Roll`s the retained fold holds, then check the invariants.
+    /// The last step of a boot, once every field is read back: check the
+    /// invariants.
     fn finish_boot(&mut self) {
         if self.replica.fold_hole().is_some() {
             // A faulty record under the durable chosen index (#343): the fold
@@ -195,15 +188,6 @@ impl ColocatedNode {
                 "boot: the fold stops at a hole under the chosen prefix"
             );
         }
-        self.note_rolls_at_boot();
-        assert!(
-            self.rolls_noted == self.replica.folded(),
-            "the boot notes every Roll of the retained fold"
-        );
-        assert!(
-            self.publisher.is_some() == self.config.has_matchmakers(),
-            "only a matchmaker deployment boots a publisher"
-        );
         self.assert_invariants();
     }
 }

@@ -48,12 +48,7 @@
 //!    idempotently by a member that already activated it;
 //! 9. **every reply is backed by the disk that answered it** — the freeze,
 //!    the pending bootstrap, the promise, the vote, the activation and the
-//!    registration are durable at the seam the reply leaves through;
-//! 10. **the chain of segments crosses a generation boundary** (R5 of §4.7)
-//!     — every seal that a majority of `M_g` durably holds is sealed in the
-//!     chain the successor activates, and on every disk the chain only
-//!     grows: no record and no end ever goes away (`ChainCarried` and
-//!     `ChainGrows` of `specs/tla/handover-scalars/`).
+//!    registration are durable at the seam the reply leaves through.
 //!
 //! A matchmaker serves one journal (Pierre, 2026-11-22, #1430 (tenant
 //! catalog in the cell)), so the model runs one registry per matchmaker.
@@ -75,12 +70,11 @@ use std::fmt::Write as _;
 
 use super::support::{Mailbox, Rng, env_or};
 use crate::contract::limits::Limits;
-use crate::journal::{Opening, SegmentId};
 use crate::matchmaker::{
     MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
     ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Registration,
-    RegistrationKind, SegmentPublish,
+    RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -91,10 +85,6 @@ use crate::types::{Ballot, NodeId};
 /// `HANDOVER_MODEL_SEEDS=5000 cargo nextest run -p paros-consensus models::handover`).
 const SEEDS: u64 = 400;
 
-/// The segments a node publishes the end of: segment `k` ends at slot
-/// `2 * (k + 1)`, a chain every publisher agrees on (each field of a record
-/// is a function of the chosen log).
-const SEGMENTS: u64 = 4;
 /// Chaotic steps per seed.
 const CHAOS_STEPS: usize = 700;
 /// Quiet steps per seed after the faults stop (run twice: once to settle,
@@ -277,11 +267,6 @@ enum Envelope {
         to: NodeId,
         reply: MatchReply,
     },
-    /// A node's publish of the chain of segments, modelled as a direct call.
-    Publish {
-        to: MatchmakerId,
-        request: SegmentPublish,
-    },
     /// A leader's GC request, modelled as a direct call.
     Gc {
         to: MatchmakerId,
@@ -323,9 +308,6 @@ struct Reach {
     /// A generation was activated carrying an effective configuration
     /// inherited from the one it replaced (review finding P1).
     inherited_effective: u64,
-    /// A generation was activated carrying a sealed segment of the chain
-    /// inherited from the one it replaced.
-    inherited_chain: u64,
     /// A `finish` closed its freeze with fewer members than the generation
     /// it replaces — the ratchet review finding P5 is about, now bounded by
     /// the driver's cadence instead of by the quorum-completing ack.
@@ -388,7 +370,6 @@ impl Reach {
             ("killed_deciding", self.killed_deciding),
             ("pruned_losing_bootstrap", self.pruned_losing_bootstrap),
             ("inherited_effective", self.inherited_effective),
-            ("inherited_chain", self.inherited_chain),
             ("finish_shrank_the_set", self.finish_shrank_the_set),
             ("crash_torn_prefix", self.crash_torn_prefix),
             (
@@ -440,9 +421,6 @@ struct Ledger {
     /// generation's, and by whom (the scalar the GC watermark never
     /// collects).
     effectives: BTreeMap<MatchmakerGeneration, BTreeMap<Ballot, BTreeSet<MatchmakerId>>>,
-    /// Per generation: every sealed segment of the chain durably held as
-    /// that generation's, and by whom.
-    seals: BTreeMap<MatchmakerGeneration, BTreeMap<SegmentId, BTreeSet<MatchmakerId>>>,
 }
 
 impl Ledger {
@@ -528,39 +506,6 @@ impl Ledger {
             successor.members(),
             by_ballot
         );
-    }
-
-    /// Claim 10: every seal of the chain that a majority of
-    /// `M_generation` durably holds is sealed in the chain the successor
-    /// activated: the stop quorum meets that majority, and the
-    /// reconstruction merges the chains it reports.
-    fn assert_chain_preserved(
-        &self,
-        generation: MatchmakerGeneration,
-        activated: Option<&crate::journal::Chain>,
-    ) {
-        let old = self
-            .members_of(generation)
-            .expect("a succeeded generation was authoritative");
-        let Some(held) = self.seals.get(&generation) else {
-            return;
-        };
-        for (segment, holders) in held {
-            let held_by_members = holders.iter().filter(|m| old.contains(**m)).count();
-            if held_by_members < old.quorum_size() {
-                continue;
-            }
-            assert!(
-                activated
-                    .and_then(|chain| chain.get(segment))
-                    .is_some_and(crate::journal::SegmentRecord::is_sealed),
-                "an activated generation inherits the chain: generation {} sealed segment {} held by {:?}, activated {:?}",
-                generation.0,
-                segment.0,
-                holders,
-                activated
-            );
-        }
     }
 
     /// Invariant: **the effective configuration crosses a generation
@@ -714,11 +659,6 @@ impl World {
         self.site(id).disk.hard_state().effective().map(|(b, _)| *b)
     }
 
-    /// The chain on `id`'s disk.
-    fn chain_on_disk(&mut self, id: MatchmakerId) -> crate::journal::Chain {
-        self.site(id).disk.hard_state().journal.segments.clone()
-    }
-
     fn node(&mut self, id: NodeId) -> &mut Node {
         &mut self.nodes[usize::try_from(id.0).expect("index")]
     }
@@ -775,9 +715,7 @@ impl World {
                 _ => false,
             };
             let effective_before = self.effective_ballot_on_disk(id);
-            let chain_before = self.chain_on_disk(id);
             self.site(id).disk.apply(op);
-            self.check_chain_grows(id, &chain_before, op);
             // Claim 5, the disk half: the effective configuration is a
             // monotone scalar — a GC raise, a freeze, a vote, an activation
             // (which takes the maximum of the local and the reconstructed
@@ -830,7 +768,6 @@ impl World {
                     );
                     self.ledger
                         .assert_effective_preserved(succeeded, scalars.effective());
-                    self.check_activated_chain(succeeded, scalars);
                     if scalars.effective().is_some() {
                         self.reach.inherited_effective += 1;
                     }
@@ -843,41 +780,6 @@ impl World {
         self.check_disk(id);
     }
 
-    /// Claim 10 at an activation of the successor of `succeeded` with
-    /// `scalars`: the chain inherits every seal a majority held.
-    fn check_activated_chain(
-        &mut self,
-        succeeded: MatchmakerGeneration,
-        scalars: &MatchmakerHardState,
-    ) {
-        let chain = &scalars.journal.segments;
-        self.ledger.assert_chain_preserved(succeeded, Some(chain));
-        if chain.values().any(crate::journal::SegmentRecord::is_sealed) {
-            self.reach.inherited_chain += 1;
-        }
-    }
-
-    /// Claim 10, the disk half, after one write `op` at `id`: the chain only
-    /// grows, and no record and no end goes away.
-    fn check_chain_grows(
-        &mut self,
-        id: MatchmakerId,
-        before: &crate::journal::Chain,
-        op: &MatchmakerWriteOp,
-    ) {
-        let chain_after = self.chain_on_disk(id);
-        for (segment, record) in before {
-            let after = chain_after.get(segment);
-            assert!(
-                after.is_some_and(|after| after.end >= record.end
-                    && (record.opening.is_none() || after.opening.is_some())),
-                "the chain never loses a record on a disk: mm{} segment {} held {record:?}, {op:?} left {after:?}",
-                id.0,
-                segment.0,
-            );
-        }
-    }
-
     /// Invariants 1 and 2 over one disk as it stands.
     fn check_disk(&mut self, id: MatchmakerId) {
         let site = self.site(id);
@@ -885,24 +787,6 @@ impl World {
         let phase = site.disk_phase();
         let successor = site.disk.hard_state().successor.clone();
         let effective = site.disk.hard_state().effective().map(|(b, _)| *b);
-        let seals: Vec<SegmentId> = site
-            .disk
-            .hard_state()
-            .journal
-            .segments
-            .iter()
-            .filter(|(_, record)| record.is_sealed())
-            .map(|(segment, _)| *segment)
-            .collect();
-        for segment in seals {
-            self.ledger
-                .seals
-                .entry(set.generation)
-                .or_default()
-                .entry(segment)
-                .or_default()
-                .insert(id);
-        }
         if let Some(ballot) = effective {
             self.ledger
                 .effectives
@@ -1009,15 +893,6 @@ impl World {
                             })
                             .collect()
                     },
-                );
-            }
-            Envelope::Publish { to, request } => {
-                self.at_matchmaker(
-                    to,
-                    |mm| {
-                        mm.publish_segment(&request);
-                    },
-                    |_| Vec::new(),
                 );
             }
             Envelope::Gc {
@@ -1193,10 +1068,7 @@ impl World {
                 }
                 ReconfigureReply::Nacked { .. } | ReconfigureReply::Refused { .. } => {}
             },
-            Envelope::Reconfigure { .. }
-            | Envelope::Register { .. }
-            | Envelope::Publish { .. }
-            | Envelope::Gc { .. } => {
+            Envelope::Reconfigure { .. } | Envelope::Register { .. } | Envelope::Gc { .. } => {
                 unreachable!("a matchmaker sends replies only")
             }
         }
@@ -1640,34 +1512,6 @@ impl World {
         }
     }
 
-    /// A node publishes the end of one segment to every
-    /// member of the set it believes in force (`SegmentPublish`): the same
-    /// record whoever publishes it.
-    fn publish(&mut self, node: NodeId) {
-        let (generation, members) = {
-            let n = self.node(node);
-            (n.believed.generation, n.believed.members().to_vec())
-        };
-        let k = self.rng.below(SEGMENTS);
-        let request = SegmentPublish {
-            from: node,
-            generation,
-            sealed: SegmentId(k),
-            start: crate::types::Slot(if k == 0 { 0 } else { 2 * k }),
-            end: crate::types::Slot(2 * (k + 1)),
-            opening: Opening {
-                replicas: None,
-                boundary: crate::journal::JournalState::default(),
-            },
-        };
-        for m in members {
-            self.send(Envelope::Publish {
-                to: m,
-                request: request.clone(),
-            });
-        }
-    }
-
     fn gc(&mut self, node: NodeId) {
         let (generation, next_round, members) = {
             let n = self.node(node);
@@ -1763,12 +1607,11 @@ impl World {
     fn chaos_step(&mut self) {
         let node = NodeId(self.rng.below(NODES));
         match self.rng.below(100) {
-            0..=57 => {
+            0..=59 => {
                 for _ in 0..3 {
                     self.deliver_random();
                 }
             }
-            58..=59 => self.publish(node),
             60..=64 => self.start_handover(node),
             65..=72 => self.register(node),
             73..=74 => self.gc(node),
@@ -2154,7 +1997,6 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.killed_deciding += reach.killed_deciding;
         total.pruned_losing_bootstrap += reach.pruned_losing_bootstrap;
         total.inherited_effective += reach.inherited_effective;
-        total.inherited_chain += reach.inherited_chain;
         total.finish_shrank_the_set += reach.finish_shrank_the_set;
         total.crash_torn_prefix += reach.crash_torn_prefix;
         total.activated_with_local_floor += reach.activated_with_local_floor;

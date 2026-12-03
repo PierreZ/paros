@@ -1,4 +1,4 @@
-[← 04-5-old-duties.md](04-5-old-duties.md) · [Index](README.md) · [04-7-segments.md →](04-7-segments.md)
+[← 04-5-old-duties.md](04-5-old-duties.md) · [Index](README.md) · [04-8-journal-controller.md →](04-8-journal-controller.md)
 
 ### 4.6 The features of the tag and their home
 

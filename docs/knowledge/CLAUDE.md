@@ -36,13 +36,15 @@ is the **subject** of a card, never its only source.
 
 1. Kernel: single-decree Paxos, the Multi-Paxos log, persist before send, pipelining, catch-up.
 2. Leader: [election](concepts/election.md), [paging a campaign](concepts/paging-a-campaign.md),
-   [CheckQuorum](concepts/check-quorum.md), [leader handoff](concepts/leader-handoff.md).
+   [CheckQuorum](concepts/check-quorum.md). (The leader handoff left the core on 2026-12-02;
+   its card is `../archive/handoff/card.md`.)
 3. Quorums: grid quorums, the zone rule.
 4. Compartmentalization: proxy leaders, batchers, the replica tier.
 5. Reads: leaderless quorum reads.
 6. Reconfiguration: matchmaking, reconfiguration as a round change, GC, matchmaker generations.
 7. Storage: corrupted storage recovery, truncation and the trim point, boot safety.
-8. On the log: the writer fence, [segments in the core](concepts/segments.md).
+8. On the log: the writer fence. (Segments left the core on 2026-12-02; their card is
+   `../archive/segments/card.md`.)
 9. Operations: the [journal controller](concepts/journal-controller.md).
 
 `concepts.md` marks each card verified or planned, group by group. A card that waits for a source

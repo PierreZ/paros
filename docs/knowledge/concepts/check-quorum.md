@@ -45,7 +45,7 @@ embeds. It dies whole with the leadership (`Authority::clear`, through `Proposer
 
 ## 4. Normal flow
 
-1. At the win (`try_become_leader`) or at a handoff install (`on_relinquish`), the node calls
+1. At the win (`try_become_leader`), the node calls
    `Proposer::open_authority(fence, own_vote)`. The window starts with the leader's own vote
    if it is a member of its configuration.
 2. Each tick, a leader broadcasts a `Heartbeat` (`ColocatedNode::tick`) and then runs
@@ -101,7 +101,7 @@ quorum (`Authority::holds`):
 The **fence** is a separate claim: everything a previous leader could have acked sits at or
 below `next_slot - 1`, because the promise quorum reported it (and an acceptor that truncated
 the range `Nack`s instead of under-reporting). The GC campaign and the read basis read the
-fence; a handoff leader that cannot cover its inherited fence resigns (see the handoff card).
+fence.
 
 ## 7. Liveness
 
@@ -131,7 +131,7 @@ fence; a handoff leader that cannot cover its inherited fence resigns (see the h
 | The policy: how long a window runs and that an empty one resigns | `paros-consensus/src/node/authority.rs`: `ColocatedNode::tick_check_quorum` |
 | The credits | `node/replication.rs`: `on_heartbeat_ack`; `node/phase2.rs`: `on_accepted` |
 | The call site | `paros-consensus/src/node.rs`: `ColocatedNode::tick`, leader branch |
-| Where the fence opens | `node/election.rs`: `try_become_leader`; `node/handoff.rs`: `on_relinquish` |
+| Where the fence opens | `node/election.rs`: `try_become_leader` |
 
 The rule is stated in the doc comments of `tick_check_quorum` (why it exists, why the window
 length) and of `Authority::holds` (why Phase 2).
@@ -194,8 +194,6 @@ length) and of `Authority::holds` (why Phase 2).
 
 - [Election, P2c merge and gap fill](election.md): the win that opens the authority and its
   fence.
-- [Leader handoff](leader-handoff.md): an install opens a fresh window and an inherited fence,
-  with a deadline to cover it.
 - [Grid quorums](grid-quorums.md): why the window asks for a Phase-2 quorum.
 - [Leaderless quorum reads](leaderless-reads.md): why paros needs no lease.
 - [Configuration GC and retirement](configuration-gc.md): it counts chosen indices past the fence.

@@ -194,7 +194,7 @@ To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/04
 
 **`paros-consensus` stays usable by other people** (decided by Pierre on 2026-11-20). Anyone can
 use it to run plain Multi-Paxos, single-decree Paxos or any other flavor that it builds
-(leader handoff, grid quorums, matchmakers, proxy leaders, replicas, leaderless reads), with no
+(grid quorums, matchmakers, proxy leaders, replicas, leaderless reads), with no
 part of the paros service. What paros needs comes from **optional behaviour and software
 composition**: a role or a policy that a caller opts into, or a layer above the core that
 composes the roles. The core never takes a concept of the service, such as a cell, a tenant

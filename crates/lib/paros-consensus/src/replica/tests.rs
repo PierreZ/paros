@@ -50,9 +50,7 @@ fn replica(commands: &[Command]) -> Held {
 fn page(read: LogRead) -> super::LogPage {
     match read {
         LogRead::Page(page) => page,
-        LogRead::Truncated(_) | LogRead::NotHeld | LogRead::Sealed { .. } => {
-            panic!("expected a page")
-        }
+        LogRead::Truncated(_) | LogRead::NotHeld => panic!("expected a page"),
     }
 }
 
@@ -78,9 +76,6 @@ fn a_jumped_fold_behind_its_truncation_does_not_hold_the_base_records() {
         term: 1,
         next_seq: Seq(1),
         first_seq: Seq(0),
-        segment: crate::journal::Segment::default(),
-        replicas: None,
-        named_at: Ballot::zero(),
     };
     assert_eq!(r.trim_to(Slot(2), base.clone()), base);
     r.learn(Slot(2), &commands[2]);
@@ -196,9 +191,6 @@ fn a_truncation_below_a_jumped_floor_keeps_the_floor() {
         term: 1,
         next_seq: Seq(2),
         first_seq: Seq(0),
-        segment: crate::journal::Segment::default(),
-        replicas: None,
-        named_at: Ballot::zero(),
     };
     let commands = [
         claim(),
@@ -456,9 +448,6 @@ fn a_trim_point_below_the_fold_keeps_the_own_state() {
         term: 7,
         next_seq: Seq(50),
         first_seq: Seq(40),
-        segment: crate::journal::Segment::default(),
-        replicas: None,
-        named_at: Ballot::zero(),
     };
     let base = r.trim_to(Slot(2), peer);
     assert_eq!(
@@ -605,115 +594,4 @@ fn a_chosen_slot_with_no_record_fails_its_read() {
     let r = replica(&[claim(), write(0, &[b"a"])]);
     let log = records(&[claim()]);
     let _ = r.replica.chosen_at(&log, Slot(1));
-}
-
-/// A trim-point jump past a `Roll` carries the tail segment in its state,
-/// so the jumped fold judges the next `Roll` as a node that walked the
-/// whole log does: the same end for each segment.
-#[test]
-fn a_jump_past_a_roll_carries_the_tail_segment() {
-    use crate::journal::{Outcome, Roll, Segment, SegmentId};
-    let roll = |next| {
-        Command::Roll(Roll {
-            next: SegmentId(next),
-            replicas: None,
-        })
-    };
-    let commands = [claim(), roll(1), write(0, &[b"a"]), roll(2), roll(2)];
-    let walked = replica(&commands);
-    let at_three = replica(&commands[..3]).journal();
-    assert_eq!(
-        at_three.segment,
-        Segment {
-            id: SegmentId(1),
-            start: Slot(2),
-        }
-    );
-    let mut r = replica(&commands[..1]);
-    assert_eq!(r.trim_to(Slot(3), at_three.clone()), at_three);
-    r.learn(Slot(3), &commands[3]);
-    r.learn(Slot(4), &commands[4]);
-    r.advance(&mut Vec::new());
-    let two = Segment {
-        id: SegmentId(2),
-        start: Slot(4),
-    };
-    assert_eq!(r.outcome_at(Slot(3)), Some(&Outcome::Rolled(two)));
-    assert_eq!(r.outcome_at(Slot(4)), Some(&Outcome::RollIgnored(two)));
-    assert_eq!(r.journal(), walked.journal());
-}
-
-fn roll_to(next: u64) -> Command {
-    Command::Roll(crate::journal::Roll {
-        next: crate::journal::SegmentId(next),
-        replicas: None,
-    })
-}
-
-/// A replica sealed after the `Roll` at slot 1 that ends segment 0.
-fn sealed() -> Held {
-    let mut r = replica(&[claim(), roll_to(1)]);
-    r.bind_segment();
-    assert!(r.is_sealed());
-    r.assert_invariants(Slot(0));
-    r
-}
-
-/// A bound replica whose base left the segment it keeps fails its
-/// invariants: the base is where the kept segment is read from.
-#[test]
-#[should_panic(expected = "a bound replica's base lies in the segment it keeps")]
-fn a_bound_replica_with_a_foreign_base_fails_the_invariants() {
-    let mut r = replica(&[claim()]);
-    r.bind_segment();
-    r.replica.bound = Some(crate::journal::SegmentId(5));
-    r.assert_invariants(Slot(0));
-}
-
-/// A bound fold two segments past its base walked past the end of the
-/// segment it keeps.
-#[test]
-#[should_panic(expected = "a bound fold never passes the end of its segment")]
-fn a_bound_fold_past_two_rolls_fails_the_invariants() {
-    let mut r = replica(&[claim(), roll_to(1), roll_to(2)]);
-    r.replica.bound = Some(crate::journal::SegmentId(0));
-    r.assert_invariants(Slot(0));
-}
-
-/// A sealed replica that holds a chosen slot past its end kept a slot
-/// that is not its own.
-#[test]
-#[should_panic(expected = "a sealed replica holds no chosen slot past its end")]
-fn a_sealed_replica_with_a_slot_past_its_end_fails_the_invariants() {
-    let mut r = sealed();
-    r.replica.chosen.insert(Slot(5));
-    r.assert_invariants(Slot(0));
-}
-
-/// A sealed fold behind the chosen prefix did not stop at the `Roll`.
-#[test]
-#[should_panic(expected = "a sealed fold ends at the first unchosen slot")]
-fn a_sealed_fold_behind_the_prefix_fails_the_invariants() {
-    let mut r = sealed();
-    r.replica.chosen_index = Some(Slot(2));
-    r.assert_invariants(Slot(0));
-}
-
-/// A fresh replica unbinds to keep the whole log again; one that holds a
-/// chosen slot never does.
-#[test]
-fn a_fresh_replica_unbinds_and_a_held_one_does_not() {
-    let mut fresh = replica(&[]);
-    fresh.bind_segment();
-    assert_eq!(fresh.segment_bound(), Some(crate::journal::SegmentId(0)));
-    fresh.replica.unbind_segment();
-    assert_eq!(fresh.segment_bound(), None);
-}
-
-#[test]
-#[should_panic(expected = "only a fresh replica unbinds")]
-fn a_replica_that_holds_a_slot_does_not_unbind() {
-    let mut r = replica(&[claim()]);
-    r.bind_segment();
-    r.replica.unbind_segment();
 }

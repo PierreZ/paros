@@ -119,7 +119,7 @@ Zones:
   `docs/references/papers/wpaxos/transcript.md`.
 - Nawab, Agrawal, El Abbadi, "DPaxos: Managing Data Closer to Users for Low-Latency and Mobile
   Applications", SIGMOD 2018, <https://www.nawab.me/Uploads/Nawab_DPaxos_SIGMOD2018.pdf>: leader
-  handoff, adopted in a stricter form (`docs/analysis/consensus/dpaxos-leader-handoff.md`);
+  handoff, adopted in a stricter form and removed on 2026-12-02 (`docs/archive/handoff/`);
   expanding quorums, which Matchmaker Paxos already provides with the intent made durable at the
   matchmakers before Phase 1 (the matchmakers' watermark is the intent's GC); delegate and
   leader-zone quorums, rejected (section 11). Transcript:

@@ -138,7 +138,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 **Judges today:**
 
 - The model `specs/tla/proxy-leader/` and the trace spec `specs/tla/node/ProxyLeaderTrace.tla`.
-- `consensus-sim`'s flavors `Flavor::proxies` and `Flavor::proxies_on_grid`, with the walk sites
+- `consensus-sim`'s flavors `Flavor::proxies` and `Flavor::compartments` (proxies on a grid), with the walk sites
   "cluster: a proxy leader committed a slot", "cluster: a leader took back a delegated round" and
   "cluster: a proxy crashed with rounds open".
 - `COMMIT_BACKED` and `ONE_PROPOSAL` (`oracle/ledger.rs`). `Mutant::KeepProxyRounds` (a crashed
@@ -185,7 +185,6 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 - [Pipelining and resend](pipelining-and-resend.md): re-delegation and take-back.
 - [Grid quorums](grid-quorums.md): a proxy fans out to one column.
 - [Batchers and unbatchers](batchers.md): the other leader bottleneck.
-- [Leader handoff](leader-handoff.md): a successor re-delegates inherited rounds.
 
 ## 12. Sources
 

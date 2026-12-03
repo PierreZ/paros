@@ -35,7 +35,7 @@ The full text is at the top of
 [`consensus-sim`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim) runs a
 seeded random walk (moonpool-walk) over the real roles of `paros-consensus`, through their public
 API only. A seed is a run, so a red seed replays. One walk for each flavor (a `Flavor`): Multi-Paxos
-on a majority, a grid and partitions, the leader handoff, proxy leaders, replicas, leaderless
+on a majority, a grid and partitions, proxy leaders, replicas, leaderless
 reads, matchmakers and reconfiguration, retirement, the matchmaker set handover, compaction and
 disk faults, plus the walks of the single decree and the batcher.
 
@@ -86,5 +86,5 @@ their union. A nightly run walks new seeds.
 ## What is not there yet
 
 - A moonpool-sim run of the whole journal, with its driver, many journals in one process, machine
-  and zone loss. The journal is designed again on the core with segments.
+  and zone loss. The journal is designed again on the core, in a new plan.
 - Coverage of the model's states, not only of the code's branches (moonpool #553).

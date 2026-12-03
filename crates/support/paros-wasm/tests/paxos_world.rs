@@ -13,7 +13,6 @@ use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, Config, Message, NodeId, Slot};
 use paros_wasm::paxos::action::Seam;
-use paros_wasm::paxos::view::ChainEntryView;
 use paros_wasm::paxos::world::matchmakers::MatchmakerProcess;
 use paros_wasm::paxos::world::{Disk, InFlight, NO_CHECK_QUORUM, Party, World};
 
@@ -118,7 +117,6 @@ fn applied_text(world: &World, node: u64) -> Vec<String> {
                 format!("{}:{}", slot.0, String::from_utf8_lossy(&entry.records[0]))
             }
             Command::Control(control) => format!("{}:{control:?}", slot.0),
-            Command::Roll(roll) => format!("{}:{roll:?}", slot.0),
         })
         .collect()
 }
@@ -1060,81 +1058,6 @@ fn a_quorum_read_waits_until_the_replica_covers_the_watermark() {
     assert_eq!(world.served_reads().len(), 1, "covered, and served");
 }
 
-// ---- Act IV: the cooperative handoff ---------------------------------------
-
-#[test]
-fn a_handoff_moves_the_authority_without_a_second_phase_one() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world
-        .propose(NodeId(0), CLIENT, "alpha", None)
-        .expect("admitted");
-    deliver_all(&mut world);
-    let ballot = world.node(NodeId(0)).expect("running").ballot();
-    world
-        .relinquish(NodeId(0), NodeId(1))
-        .expect("a settled leader may hand its authority on");
-    // The abdication is synchronous with the decision.
-    assert!(
-        !world.node(NodeId(0)).expect("running").is_leader(),
-        "the outgoing leader stopped leading in the same call"
-    );
-    deliver_all(&mut world);
-    let successor = world.node(NodeId(1)).expect("running");
-    assert!(
-        successor.is_leader(),
-        "the successor installed the authority"
-    );
-    assert_eq!(
-        successor.ballot(),
-        ballot,
-        "under the same ballot: no second Phase 1"
-    );
-    assert!(
-        world
-            .wire()
-            .iter()
-            .chain(std::iter::empty())
-            .all(|entry| !matches!(entry.message(), Some(Message::Prepare { .. }))),
-        "no Prepare was ever sent"
-    );
-    // And it can lead: a command decided under the inherited ballot.
-    world
-        .propose(NodeId(1), CLIENT, "bravo", None)
-        .expect("the successor admits a proposal");
-    deliver_all(&mut world);
-    assert_eq!(
-        applied_text(&world, 1),
-        vec!["0:alpha".to_string(), "1:bravo".to_string()]
-    );
-}
-
-#[test]
-fn an_authority_is_handed_on_only_once() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world
-        .relinquish(NodeId(0), NodeId(1))
-        .expect("the minter may hand its ballot on");
-    deliver_all(&mut world);
-    let reason = world
-        .handoff_refusal(NodeId(1))
-        .expect("a successor may not hand an inherited authority on");
-    assert!(
-        reason.contains("moves") || reason.contains("once"),
-        "the reason is the one-hop rule: {reason}"
-    );
-    let err = world
-        .relinquish(NodeId(1), NodeId(2))
-        .expect_err("one hop only");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::HandoffRefused);
-    // A follower is refused too, with its own reason.
-    let err = world
-        .relinquish(NodeId(2), NodeId(0))
-        .expect_err("a follower has no authority to give");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::HandoffRefused);
-}
-
 // ---- Act IV: a faulty record -----------------------------------------------
 
 #[test]
@@ -1969,41 +1892,6 @@ fn a_shorter_election_timeout_makes_that_node_campaign_first() {
 }
 
 #[test]
-fn a_handoff_is_refused_for_a_crashed_node_and_a_long_tail() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world.crash(NodeId(2)).expect("a live node crashes");
-    assert_eq!(
-        world.handoff_refusal(NodeId(2)).as_deref(),
-        Some("node 2 is not running")
-    );
-    assert_eq!(
-        world.handoff_refusal(NodeId(1)).as_deref(),
-        Some("node 1 is not the leader")
-    );
-    // Leave more proposals in flight than one hand-off can carry.
-    for n in 0..=paros_consensus::node::HANDOFF_BATCH {
-        world
-            .propose(NodeId(0), CLIENT, &format!("v{n}"), None)
-            .expect("admitted");
-    }
-    let reason = world
-        .handoff_refusal(NodeId(0))
-        .expect("the tail is too long to hand on");
-    assert!(reason.contains("tail is"), "the tail rule: {reason}");
-}
-
-#[test]
-fn a_single_node_leader_has_nobody_to_hand_on_to() {
-    let mut world = cluster(1);
-    elect(&mut world, 0);
-    assert_eq!(
-        world.handoff_refusal(NodeId(0)).as_deref(),
-        Some("node 0 has nobody to hand its leadership to")
-    );
-}
-
-#[test]
 fn a_resent_registration_replaces_the_dropped_ones() {
     let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
     world.start_election(NodeId(0)).expect("node 0 campaigns");
@@ -2098,168 +1986,6 @@ fn a_refused_reconfiguration_is_narrated_with_its_reason() {
         .reconfigure(NodeId(1), &same)
         .expect_err("a follower redirects");
     assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NotLeader);
-}
-
-// ---- the roll ------------------------------------------------------------------
-
-/// The tail segment of `node`, as its view gives it: `(id, start)`.
-fn segment_of(world: &World, node: u64) -> Option<(u64, u64)> {
-    world
-        .view()
-        .nodes
-        .iter()
-        .find(|view| view.id == node)
-        .and_then(|view| view.segment)
-        .map(|segment| (segment.id, segment.start))
-}
-
-#[test]
-fn a_roll_is_refused_with_no_matchmakers_and_off_the_leader() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    let err = world
-        .roll(NodeId(0))
-        .expect_err("a plain deployment refuses a roll");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NoMatchmakers);
-    assert!(world.wire().is_empty(), "a refused roll sends nothing");
-    assert_eq!(
-        segment_of(&world, 0),
-        Some((0, 0)),
-        "the log stays in segment 0"
-    );
-
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    let err = world.roll(NodeId(1)).expect_err("a follower redirects");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NotLeader);
-}
-
-#[test]
-fn a_chosen_roll_opens_the_next_segment_on_every_node() {
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    world
-        .propose(NodeId(0), CLIENT, "alpha", None)
-        .expect("the leader takes alpha");
-    deliver_everything(&mut world);
-    world.clear_narration();
-    world.roll(NodeId(0)).expect("the leader takes the roll");
-    assert!(
-        said(&world, "proposes a Roll to segment 1 at slot 1"),
-        "{:?}",
-        world.narration()
-    );
-    assert_eq!(
-        segment_of(&world, 0),
-        Some((0, 0)),
-        "nothing moves before the Roll is chosen"
-    );
-    deliver_everything(&mut world);
-    for node in 0..3 {
-        assert_eq!(
-            segment_of(&world, node),
-            Some((1, 2)),
-            "node {node} applied the Roll"
-        );
-    }
-    // Each node publishes the end of segment 0 to the matchmakers, and stops
-    // once a majority of them holds it.
-    for matchmaker in &world.view().matchmakers {
-        assert!(
-            matchmaker.chain.contains(&ChainEntryView {
-                id: 0,
-                start: 0,
-                last: Some(1),
-            }),
-            "matchmaker {} holds segment 0 as slots 0 to 1: {:?}",
-            matchmaker.id,
-            matchmaker.chain
-        );
-    }
-    assert!(
-        said(
-            &world,
-            "matchmaker 0 writes in its chain that segment 0 holds slots 0 to 1, and that segment \
-             1 starts at slot 2. It answers after the write."
-        ),
-        "{:?}",
-        world.narration()
-    );
-    assert!(
-        said(
-            &world,
-            "A majority of the matchmakers now holds the end of segment 0, so node 0 stops \
-             sending it."
-        ),
-        "{:?}",
-        world.narration()
-    );
-    assert!(
-        said(
-            &world,
-            "matchmaker 0 already holds the end of segment 0 in its chain, so it writes nothing \
-             and answers at once."
-        ),
-        "a second publish of the same end writes nothing: {:?}",
-        world.narration()
-    );
-    assert!(
-        world.view().wire.is_empty(),
-        "no publish is left on the wire"
-    );
-}
-
-#[test]
-fn a_lost_publish_of_the_chain_goes_out_again_on_the_beat() {
-    use paros_wasm::paxos::world::Envelope;
-    let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1], &[]);
-    world.start_election(NodeId(0)).expect("node 0 campaigns");
-    deliver_everything(&mut world);
-    world.roll(NodeId(0)).expect("the leader takes the roll");
-    // Deliver everything but the publishes to matchmaker 1, then lose them.
-    let to_matchmaker_1 = |entry: &InFlight| {
-        matches!(entry.envelope, Envelope::SegmentPublish(_))
-            && entry.to == Party::Matchmaker(MatchmakerId(1))
-    };
-    deliver_lowest(&mut world, |_, entry| !to_matchmaker_1(entry));
-    let lost: Vec<u64> = world
-        .wire()
-        .iter()
-        .filter(|entry| to_matchmaker_1(entry))
-        .map(|entry| entry.id)
-        .collect();
-    assert_eq!(
-        lost.len(),
-        3,
-        "each of the three nodes published to matchmaker 1"
-    );
-    for id in lost {
-        world.drop_message(id).expect("in flight");
-    }
-    assert!(world.wire().is_empty(), "nothing else is in flight");
-    let holds_segment_0 = |world: &World, matchmaker: u64| {
-        world.view().matchmakers.iter().any(|view| {
-            view.id == matchmaker
-                && view.chain.contains(&ChainEntryView {
-                    id: 0,
-                    start: 0,
-                    last: Some(0),
-                })
-        })
-    };
-    assert!(holds_segment_0(&world, 0), "matchmaker 0 took the end");
-    assert!(!holds_segment_0(&world, 1), "matchmaker 1 lost it");
-    // One of two matchmakers is not a majority: node 0's beat sends it again.
-    world.tick(NodeId(0)).expect("node 0 is up");
-    assert!(
-        world.wire().iter().any(to_matchmaker_1),
-        "the beat sends the publish to matchmaker 1 again: {:?}",
-        world.wire()
-    );
-    deliver_everything(&mut world);
-    assert!(holds_segment_0(&world, 1), "matchmaker 1 holds the end now");
 }
 
 #[test]

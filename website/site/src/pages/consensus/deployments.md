@@ -51,9 +51,8 @@ the journal in slot order.
 </div>
 
 With no matchmakers in its `Config`, the node runs plain Multi-Paxos on a fixed membership: it
-steps no matchmaker message, writes no matchmaker state and refuses `reconfigure`. A leader can
-hand its ballot to a successor with no election (`relinquish_to`). Example:
-[`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stages 1, 2 and 7.
+steps no matchmaker message, writes no matchmaker state and refuses `reconfigure`. Example:
+[`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stages 1 and 2.
 Flavor: [Multi-Paxos](../../paxos/multi-paxos/).
 
 ## ProxyLeader
@@ -137,7 +136,7 @@ gives the answers back with `on_match_reply` and `on_gc_ack`. The matchmaker set
 new generation with `MatchmakerReconfigurer`: it stops the old set, starts the new one, and
 chooses it with a single decree (`Decree`) over the old set. Matchmaker quorums are majorities.
 Example:
-[`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stages 3 to 6, 8 and 9.
+[`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs), stages 3 to 8.
 Flavor: [Matchmaker Paxos](../../paxos/matchmaker/).
 
 ## In paros

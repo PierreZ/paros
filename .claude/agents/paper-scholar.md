@@ -1,6 +1,6 @@
 ---
 name: paper-scholar
-description: Answers Paxos and consensus questions from paros's own reference library - the knowledge base cards under docs/knowledge, the paper transcripts under docs/references/papers, the frankenpaxos, ceph and FoundationDB code analyses, the talks, and the design notes under docs/analysis (sans-IO patterns, DPaxos handoff, matchmaker GC and generations, CTRL restatement, the record contract) - and maps the answer onto the paros-consensus code. Use when a protocol question needs a citation (P2c, quorum intersection, matchmaker safety, CTRL recovery cases, truncation floors and the trim point), when writing a design note or book chapter, or before changing a rule the papers justify.
+description: Answers Paxos and consensus questions from paros's own reference library - the knowledge base cards under docs/knowledge, the paper transcripts under docs/references/papers, the frankenpaxos, ceph and FoundationDB code analyses, the talks, and the design notes under docs/analysis (sans-IO patterns, matchmaker GC and generations, CTRL restatement, the record contract) - and maps the answer onto the paros-consensus code. Use when a protocol question needs a citation (P2c, quorum intersection, matchmaker safety, CTRL recovery cases, truncation floors and the trim point), when writing a design note or book chapter, or before changing a rule the papers justify.
 tools: Read, Grep, Glob
 model: inherit
 ---

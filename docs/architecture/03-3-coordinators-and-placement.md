@@ -148,8 +148,8 @@ place that waits for the broken member, fails.
   switch, release. B can have another size (rule 2). The differences between a drain, a repair,
   a balance move, a `configure` and a move between cells are data: which journal, which target,
   whether to warm, whether to retire. The warm step is where a joiner restores a checkpoint
-  (#1068), and the leader hands its leadership to a member of B when it sits on a machine that
-  leaves (the cooperative handoff, `relinquish_to`), so a move costs no election.
+  (#1068), and the leader steps down when it sits on a machine that leaves, so a member of B
+  wins the next election (the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`).
 - **A step that fails ends the pass, and the pass starts again**; nothing waits on a broken
   member.
 - **Duties run on events, in parallel under a budget for each machine** (step 4.4, #981), and the
@@ -221,7 +221,8 @@ rule 4. The vocabulary is **balance**: the actor is the balancer, its view is `C
   gap. When every zone is within it, it compares the busiest and the least busy machine of a
   zone: a gap of `balance_busy_spread` busyness steps or more (default 5) is a gap. A gap must
   hold for `balance_rounds` rounds in a row (the hysteresis). On a balanced cell it also
-  balances the leaders, with the cooperative handoff.
+  balances the leaders. **Open**: how a leader moves with no handoff (the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`) is decided with the
+  balance of leaders.
 - **Repair comes first.** No balance move starts while a machine is draining, slow, down or gone,
   or while a role sits on a machine that leaves. One balance move runs at a time.
 - **Its state is in the registry.** `SetBalance` pauses or resumes it, `BalanceStarted` records

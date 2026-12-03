@@ -1,1 +1,0 @@
-../leader-handoff/LeaderHandoff.tla

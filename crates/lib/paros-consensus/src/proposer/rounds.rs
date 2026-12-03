@@ -371,7 +371,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// Open the round for `slot` at `ballot` against `column` **delegated**
     /// to `proxy` (#142): the proxy fans the `Accept` out and folds the
     /// `Accepted`s, and this tally only remembers the round exists — so the
-    /// allocator, the handoff tiling and the re-send page keep seeing it —
+    /// allocator and the re-send page keep seeing it —
     /// until the proxy's `Commit` closes it or the opener takes it back.
     ///
     /// # Panics
@@ -711,9 +711,8 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     // ---- the slot allocator -------------------------------------------------
 
     /// The next slot a fresh proposal is allocated at — the **allocator
-    /// frontier**. Two nodes can only ever propose different commands at one
-    /// `(slot, ballot)` if a successor rewinds it, which is why a handoff
-    /// carries it explicitly and a receiver refuses one that moves it back.
+    /// frontier**. It only moves forward within one leadership: a frontier that
+    /// moved back would open a second round at a `(slot, ballot)`.
     #[must_use]
     pub fn next_slot(&self) -> Slot {
         self.next_slot
@@ -737,7 +736,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     }
 
     /// Install the frontier a fresh leadership starts allocating from: what a
-    /// won Phase 1 derived from its quorum report, or what a handoff carried.
+    /// won Phase 1 derived from its quorum report.
     ///
     /// # Panics
     ///
