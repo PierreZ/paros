@@ -10,43 +10,38 @@ description: Change the acceptors of a journal while it takes writes. A reconfig
 
 ## The problem
 
-Machines fail and get replaced, and a tenant can ask for more durability. The acceptors of a
-journal must change while writes go on, with no stop and no external configuration store.
+Machines fail and get replaced. The acceptors of a journal must change while writes go on, with
+no stop and no external configuration store.
 
 ## Step through
 
-**Matchmakers** (`mm`) keep, for each [ballot](../#ballot), the acceptors that the ballot uses. A leader
-registers its [configuration](../#configuration) with the matchmakers (`MatchRequest`) before its Phase 1. The
-answer names the configurations of the lower ballots. A `GcRequest` lets the matchmakers
-forget the configurations that no longer hold a chosen slot.
+**Matchmakers** (`mm`) keep, for each [ballot](../#ballot), the acceptors that it uses. A leader registers its
+[configuration](../#configuration) with them (`MatchRequest`) before its Phase 1, and the answer names the
+configurations of the lower ballots.
 
 <div data-steps><p class="aside">The step-through diagram needs JavaScript.</p></div>
 
 ## Your turn
 
-Now you are the network. Deliver or drop each message, and reach the goal.
-`paros-consensus` runs in this page and decides everything else.
+You are the network: deliver or drop each message. `paros-consensus` runs in this page and
+decides the rest.
 
 <div data-lab="old-set"><p class="aside">The exercises need JavaScript.</p></div>
 
 ## The rule
 
-**Phase 1 asks a quorum of every configuration that the matchmakers report for a lower
-ballot, and Phase 2 writes only to the new one.** So Phase 1 finds any value that an old
-configuration chose, and writes do not stop during the change.
+**Phase 1 asks a quorum of every configuration that the matchmakers report for a lower ballot,
+and Phase 2 writes only to the new one.** So Phase 1 finds any value that an old configuration
+chose, and writes do not stop during the change.
+
+<aside class="callout" data-tag="What it does not do">
+<ul>
+<li>It does not choose the machines. The caller names the new configuration.</li>
+<li>A removed acceptor does not stop at once. It retires only when every matchmaker of the set agrees that no registration at or above the effective GC floor names it (<code>ColocatedNode::may_retire</code>).</li>
+</ul>
+</aside>
 
 ## In paros
 
-- `paros-consensus`: `Matchmaker` ([`matchmaker/`](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/matchmaker)) and the matchmaking phase
-  ([`matchmaking/`](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/matchmaking)).
-- The matchmaker set itself is chosen by single-decree Paxos, and moves to a new set by a
-  generation handover.
-- A removed acceptor is not shut down at once. It retires only when the GC floor is
-  effective and every matchmaker of the set says that no registration above the floor names
-  it (`ColocatedNode::may_retire`). Until then, a later Phase 1 may need its promise. Each
-  matchmaker that agrees records the node as retired, durably, and refuses every later
-  registration that names it (`MatchRefusal::Retired`). A handover carries these records to
-  the successor set. When placement books the node on that journal again, the node first
-  rejoins: at a new incarnation, it asks every matchmaker to drop its record.
-- Example: [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs): stages 3 to 6 reconfigure and hand over the matchmakers, and in stage 8 a node learns the new matchmaker set from the refusal of the old one.
-- Consensus: [the deployments](../../consensus/deployments/#matchmaker-and-matchmakerreconfigurer) show how a node and its matchmakers are driven together.
+- [`Matchmaker`](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/matchmaker) and the [matchmaking phase](https://github.com/PierreZ/paros/tree/main/crates/lib/paros-consensus/src/matchmaking). The matchmaker set moves to a new set by a handover, chosen by single decree.
+- Example [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/examples/grow.rs): stage 3 changes the acceptors, and stage 6 hands the matchmaker set over.
