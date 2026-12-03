@@ -250,41 +250,6 @@ fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
     assert_eq!(nodes[0].ballot(), ballot, "no election was needed");
 }
 
-/// A handoff successor re-delegates every inherited pending round with
-/// `leader` naming itself.
-#[test]
-fn a_handoff_successor_redelegates_its_inherited_rounds() {
-    let mut nodes = proxied_cluster(2);
-    let ballot = nodes[0].ballot();
-    let _ = nodes[0].propose(entry(1, 1, 1));
-    let _ = raw(&mut nodes[0]); // the delegation is lost
-    let receipt = nodes[0].relinquish_to(NodeId(1)).expect("handoff admitted");
-    assert_eq!(receipt.pending, 1, "the delegated round travels as pending");
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
-    assert!(nodes[1].is_leader());
-    assert_eq!(nodes[1].delegated_rounds(), vec![(Slot(0), ProxyId(0))]);
-    nodes[1].resend_pending();
-    let out = raw(&mut nodes[1]);
-    assert!(
-        matches!(
-            out.as_slice(),
-            [(
-                Audience::Proxy(ProxyId(0)),
-                Message::Accept {
-                    reply_to: Party::Proxy(ProxyId(0)),
-                    leader: NodeId(1),
-                    ..
-                }
-            )]
-        ),
-        "the re-delegation names the successor as the leader hint"
-    );
-    if let [(_, Message::Accept { ballot: b, .. })] = out.as_slice() {
-        assert_eq!(*b, ballot, "under the same ballot, no second Phase 1");
-    }
-}
-
 /// An election's recovery and its gap fills are never proxied: the
 /// successor holds the delegated round's record from the proxy's fan-out,
 /// its Phase 1 reports it, and the P2c re-proposal runs colocated.
@@ -336,7 +301,7 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
     for n in &nodes {
         assert_eq!(n.chosen_at(Slot(0)), Some(&ucmd(1, 1, 1)));
     }
-    assert!(nodes[1].ballot() > ballot, "a fresh ballot, not a handoff");
+    assert!(nodes[1].ballot() > ballot, "a fresh ballot");
 }
 
 /// A `Nack` a proxy relays deposes the leader by the ordinary rule.

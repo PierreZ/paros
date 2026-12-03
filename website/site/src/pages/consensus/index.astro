@@ -11,8 +11,7 @@ const ex = (name: string) => `${SRC}/examples/${name}.rs`;
 const FLAVORS = [
   { flavor: "Single-decree Paxos", types: ["decree::Decree"], page: "single-decree", examples: ["single_decree"] },
   { flavor: "Multi-Paxos", types: ["ColocatedNode"], page: "multi-paxos", examples: ["grow"], stages: "stages 1, 2" },
-  { flavor: "Leader handoff", types: ["ColocatedNode::relinquish_to"], page: "multi-paxos", examples: ["grow"], stages: "stage 7" },
-  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], page: "matchmaker", examples: ["grow"], stages: "stages 3 to 6, 8 and 9" },
+  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], page: "matchmaker", examples: ["grow"], stages: "stages 3 to 8" },
   { flavor: "Proxy leaders", types: ["ProxyLeader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
   { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], page: "compartmentalized", examples: [] },
   { flavor: "Replicas", types: ["ReplicaNode"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },

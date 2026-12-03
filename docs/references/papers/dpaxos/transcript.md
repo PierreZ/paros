@@ -444,8 +444,8 @@ performance gains over Multi-Paxos and leaderless alternatives for spatially-loc
   place. `docs/architecture/05-failure-model-and-zones.md` §5 reaches the WPaxos-adjacent conclusion for the same reason:
   shrinking Phase-1 at the expense of zone survival is a trade paros's single-region,
   multi-AZ deployment doesn't need to make.
-- **Leader Handoff (§4.4) maps directly onto `ColocatedNode::relinquish_to`**, restated in
-  `docs/analysis/consensus/dpaxos-leader-handoff.md`. The paper's exact rules line up one for one
+- **Leader Handoff (§4.4) mapped directly onto `ColocatedNode::relinquish_to`** (removed on
+  2026-12-02), restated in `docs/archive/handoff/dpaxos-leader-handoff.md`. The paper's exact rules line up one for one
   with that note's structural safety argument: "a leader sends `relinquish()` at most once for any
   slot, and refrains from acting as leader for those slots afterward" is the note's "the old
   leader relinquishes each authority at most once, and once it has, it never exercises that

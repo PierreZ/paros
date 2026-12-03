@@ -55,7 +55,7 @@ Roles (pure tallies, no deployment knowledge):
 - `proposer.rs` → `Proposer` → the leader-side tallies; embeds the next five. Its two Phase-1 rules are public functions, so a Phase-1 tally outside the core applies them: `merge_report` (the P2c merge) and `qualifying_answers` / `slot_decidable` (the CTRL tri-state tally). Its paging half, `PromiseTally` (the ballot, the first slot, a cursor for each sender mid-suffix and the senders that answered completely; `accepts`, `close_page`, `answered`, `cursor`), is public too, so that such a tally pages its promises by the same rule.
 - `proposer/election.rs` → Phase 1 → per-configuration completion, the P2c merge.
 - `proposer/probe.rs` → the CTRL repair probe (Stage 8) for slots a won election could not decide. The tri-state tally (`slot_decidable`) and the probe have their TLA+ model in `specs/tla/truncation/` (#1216 (truncation model, part 2)).
-- `proposer/recovery.rs` → `RecoveryPolicy::{Phase1Backed, Inherited}` → the bounded recovery a fresh leadership drains.
+- `proposer/recovery.rs` → `Recovery` → the bounded recovery a won Phase 1 drains.
 - `proposer/rounds.rs` → `proposer::Rounds`, `Custody` → the one Phase-2 tally (#142); a proxy runs it alone.
 - `proposer/authority.rs` → `proposer::Authority` → the leadership fence, the `CheckQuorum` window, and the windows in a row each member missed (`missed`, observe-only, #1564 (journal controller, version 1)).
 - `replica.rs` → `Replica`, `LogRead`, `LogPage`, `ChosenLog` → chosen prefix, apply walk, journal fold (`journal`, `outcome_at`, `accepted_at`, `fold_hole`, `chosen_gap`, `covers`). The replica holds the set of chosen slots, never their commands: it reads each chosen command through the `ChosenLog` port from the one copy its deployment holds (the acceptor's records on a node, the learned records on a `ReplicaNode`; #1101 (one copy of the retained log)). The deployment writes the record before `Replica::learn`, which asserts it. `ColocatedNode::chosen_at` / `chosen_commands` and the same on `ReplicaNode` read it for a driver or an oracle.
@@ -79,7 +79,7 @@ Deployments (each wires roles and owns one `Ready`):
 - `node/counters.rs` → the private `Counters`, `RepairCounters`, `MembershipCounters` and the `NodeCounters` snapshot (`ColocatedNode::counters`).
 - `node/{election,phase2,learn,replication,catch_up}.rs` → campaign (a paging campaign re-sends its `Prepare` to the peers that answered on every tick, #428 (paging livelock), asked from one past the highest slot the tally merged (`Election::keep_alive_from`), so an answered peer re-affirms with an empty page, never its whole suffix again), Phase-2 open/delegate/decide (`record_own_round`), learner, catch-up + trim-point jump (taken only as the answer to a `CatchUpRequest` the node sent below the point, `catchup_asked`; an unasked one makes the node ask); a follower pulls a gap from the beat's sender, and from the whole pool once its pulls at one chosen index outlast an election timeout (`PULL_FALLBACK_BEATS` at least, #349: a dead lane to a renamed leader).
 - `node/{authority,quorum_reads}.rs` → `CheckQuorum`; the read path (`PreRead` wiring, `serve_quorum_reads`/`tick_quorum_reads`).
-- `node/{handoff,gc,matchmaking,reconfigure}.rs` → `DPaxos` handoff, GC wiring, matchmaking wiring, online reconfiguration (`relinquish_to`, `reconfigure`, `quorum_read`).
+- `node/{gc,matchmaking,reconfigure}.rs` → GC wiring, matchmaking wiring, online reconfiguration (`reconfigure`, `quorum_read`).
 - `node/{boot,acceptor,helpers,invariants}.rs` → boot path, acceptor wiring, `adopt_configuration`, `assert_invariants`.
 - `node/tests.rs` + `node/tests/*.rs` → unit tests, one file per concern.
 - `proxy_leader.rs` → `ProxyLeader` → the second deployment (#142): fan-out, fold, `Commit`, `Nack` relay, and the beat `tick` (re-send page and bounded retention, both from its `Limits`); `proxy_leader/ready.rs` → `ProxyReady`. Its TLA+ model is `specs/tla/proxy-leader/` (#1188 (rework 2.9)): a `Commit` only on a Phase-2 quorum of the round's own configuration. `ProxyLeader::new(id, &Config, limits)` reads the bootstrap configuration, the pool and the matchmakers from the deployment's `Config`; a delegation whose configuration it cannot run (outside its pool, or none after a restart) is ignored, and the leader moves the round.
@@ -178,7 +178,6 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 - `probe!` observes only and compiles to nothing with the `assertions` feature off. Never
   reword a probe's message (the slot is its hash).
 - Constants: the page ceilings and the read-window floor are in `contract::limits`;
-  `HANDOFF_BATCH` (`Limits::DEFAULT.promise_page`), `HANDOFF_FENCE_ELECTIONS`,
   `HEARTBEAT_TICKS` and `REPAIR_TIMEOUT_ELECTIONS` are in `node`.
 - The crate is public, published with `paros` at one version (root `AGENTS.md`, "Releases").
   release-plz creates and writes its `CHANGELOG.md`; never edit a changelog by hand.

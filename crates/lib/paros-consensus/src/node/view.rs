@@ -5,8 +5,8 @@ use crate::types::Weigh;
 
 use super::{
     Acceptor, AcceptorConfig, Ballot, BeliefSource, ColocatedNode, Command, Config, HardState,
-    LeadershipOrigin, Limits, MatchmakerId, MembershipProbe, NodeId, NodeRole, Proposer, ProxyId,
-    QuorumReads, ReadBasis, Replica, Seq, Slot,
+    Limits, MatchmakerId, MembershipProbe, NodeId, NodeRole, Proposer, ProxyId, QuorumReads,
+    ReadBasis, Replica, Seq, Slot,
 };
 
 impl ColocatedNode {
@@ -570,8 +570,8 @@ impl ColocatedNode {
 
     /// Whether this node leads a **settled** leadership: it is the leader,
     /// and no Phase-1-shaped work is open (no election recovery, no repair
-    /// probe). A reconfiguration, a GC floor and a handoff start only from
-    /// a settled leadership.
+    /// probe). A reconfiguration and a GC floor start only from a settled
+    /// leadership.
     ///
     /// # Panics
     ///
@@ -749,25 +749,5 @@ impl ColocatedNode {
     #[must_use]
     pub fn needs_election_timeout(&self) -> bool {
         self.needs_election_timeout
-    }
-
-    /// How this node came to hold its current leadership: won by ordinary
-    /// Phase 1, or installed from a predecessor's cooperative handoff.
-    /// [`LeadershipOrigin::Elected`] on any non-leader.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn leadership_origin(&self) -> LeadershipOrigin {
-        if let LeadershipOrigin::Handoff { from } = self.leadership_origin {
-            assert!(
-                self.role == NodeRole::Leader,
-                "only a leader carries a handoff origin"
-            );
-            assert!(from != self.config.id, "a handoff comes from another node");
-        }
-        self.leadership_origin
     }
 }

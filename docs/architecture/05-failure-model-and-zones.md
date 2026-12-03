@@ -229,7 +229,7 @@ the WPaxos read (section 10) established for one region with several availabilit
   zone-surviving default.
 - What is adopted (decided on 2026-10-07, #215), detailed below: failure domains inside
   `AcceptorConfig`, a placement rule judged through `QuorumSystem` and never a count, the leader
-  following its writer through `relinquish_to` (WPaxos's steal without a Phase 1, section 3.4),
+  following its writer (WPaxos's steal, section 3.4; it used `relinquish_to`, and the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`),
   zone-spread matchmaker sets, and in the simulation a zone-kill attrition mode and a zone-aware
   copy budget, without which it cannot prove zone survival (section 6).
 
@@ -335,7 +335,7 @@ new capacity and moves wait.
                 replica r1             replica r2
  tenant T       matchmaker m1          matchmaker m2          matchmaker m3    majority 2 of 3
  cell tenant    registry acceptor      registry acceptor      registry acceptor
- * the leader follows its writer's zone (relinquish_to, with hysteresis)
+ * the leader follows its writer's zone (with hysteresis, #581)
  zone c lost: 4 of 5 acceptors, 2 of 3 matchmakers, serves
  zone a lost: 3 of 5, zero slack, serves; cannot place, never re-placed into two zones
 ```
@@ -361,15 +361,15 @@ acceptors, a majority of five), a later mode.
   slot booked, not a node without bytes. Any `ColocatedNode` may campaign, so keeping the leader
   out of the witness region is a driver placement policy (an election backoff by placement),
   never the core's.
-- **The leader moves cheaply.** It holds no durable leadership state, so it moves as cheaply as
-  DSQL's adjudicator: one `Relinquish` with its pending rounds (section 3.4).
+- **The leader moves by an election.** It holds no durable leadership state. The one-message
+  move of DSQL's adjudicator (a `Relinquish` with its pending rounds, section 3.4) is gone: the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`.
 - **A partition through the witness.** When regions W and C cannot reach each other and both
   reach the witness N, writers commit through N, and the far side's readers stay live and catch
   up from N through ordinary peer catch-up (the 2025 reconstruction's third region that forwards,
   with no relay code). The hazard: both sides can form three of five through N's acceptor, so
   elections can duel across the partition with the witness as tiebreaker. It needs a simulation
   shape and a liveness oracle, leadership settling after the chaos window (section 6); the
-  election backoff and the handoff hysteresis are its knobs.
+  election backoff is its knob.
 - **Control journals** of a multi-region cell (the cell tenant's, the universe's and the
   tenant control journals) follow 2/2/1, the witness holding one acceptor, and the coordinators
   live in the two full regions. A matchmaker quorum, two of three, needs one remote matchmaker

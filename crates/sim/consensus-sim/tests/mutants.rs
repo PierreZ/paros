@@ -12,17 +12,25 @@ use consensus_sim::oracle::ledger::{
 use consensus_sim::oracle::reads::READ_SEES_WRITES;
 use moonpool_walk::Walk;
 
-/// Run `flavor` with `mutant` over at most `seeds` seeds, and expect a
+/// The seeds that every control walks, from seed 1: one bound for all, so
+/// no control names a seed of its own. A walk change moves the seed at
+/// which a mutant shows; a control only asks that its oracle fires on one
+/// walk within the bound, and the walk stops at the first failure. A
+/// control that finds none gets a steer of the walk, never a bound of its
+/// own.
+const SEEDS: u64 = 100;
+
+/// Run `flavor` with `mutant` over at most [`SEEDS`] seeds, and expect a
 /// failure that names `oracle`.
-fn caught(flavor: Flavor, mutant: Mutant, seeds: u64, oracle: &str) {
+fn caught(flavor: Flavor, mutant: Mutant, oracle: &str) {
     let flavor = flavor.with(mutant);
     let walk = Walk::<Cluster>::new()
-        .seeds(seeds)
+        .seeds(SEEDS)
         .env_prefix(None)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
     match try_campaign(&walk, &[]) {
         Ok(coverage) => panic!(
-            "{mutant:?} survived {seeds} seeds; {oracle} did not fire\n{}",
+            "{mutant:?} survived {SEEDS} seeds; {oracle} did not fire\n{}",
             coverage.report
         ),
         Err(failure) => assert!(
@@ -37,14 +45,13 @@ fn skipping_the_persist_is_caught_by_persist_before_send() {
     caught(
         Flavor::multi_paxos(),
         Mutant::SkipPersist,
-        5,
         PERSIST_BEFORE_SEND,
     );
 }
 
 #[test]
 fn forgetting_votes_is_caught_by_one_value_per_slot() {
-    caught(Flavor::multi_paxos(), Mutant::ForgetVotes, 400, ONE_VALUE);
+    caught(Flavor::multi_paxos(), Mutant::ForgetVotes, ONE_VALUE);
 }
 
 #[test]
@@ -52,14 +59,13 @@ fn a_lost_chosen_index_is_caught_by_the_prefix_oracle() {
     caught(
         Flavor::multi_paxos(),
         Mutant::LoseChosenIndex,
-        50,
         PREFIX_SHRINKS,
     );
 }
 
 #[test]
 fn an_early_commit_is_caught_by_the_commit_oracle() {
-    caught(Flavor::multi_paxos(), Mutant::EarlyCommit, 5, COMMIT_BACKED);
+    caught(Flavor::multi_paxos(), Mutant::EarlyCommit, COMMIT_BACKED);
 }
 
 #[test]
@@ -67,29 +73,18 @@ fn a_corrupt_commit_is_caught_by_the_learned_oracle() {
     caught(
         Flavor::compartments(),
         Mutant::CorruptCommit,
-        20,
         LEARNED_CHOSEN,
     );
 }
 
 #[test]
 fn a_corrupt_trim_jump_is_caught_by_the_journal_rules() {
-    caught(
-        Flavor::compaction(),
-        Mutant::CorruptTrimJump,
-        400,
-        JOURNAL_FOLD,
-    );
+    caught(Flavor::compaction(), Mutant::CorruptTrimJump, JOURNAL_FOLD);
 }
 
 #[test]
 fn a_local_read_is_caught_by_the_read_oracle() {
-    caught(
-        Flavor::compartments(),
-        Mutant::LocalRead,
-        100,
-        READ_SEES_WRITES,
-    );
+    caught(Flavor::compartments(), Mutant::LocalRead, READ_SEES_WRITES);
 }
 
 #[test]
@@ -97,7 +92,6 @@ fn no_resend_is_caught_by_the_liveness_judge() {
     caught(
         Flavor::multi_paxos(),
         Mutant::NoResend,
-        100,
         "the model did not converge",
     );
 }
@@ -107,7 +101,7 @@ fn a_decree_acceptor_that_forgets_its_promise_is_caught_by_one_value() {
     use consensus_sim::decree::{DecreeModel, DecreeMutant};
     use paros_consensus::decree::Phase1Rule;
     let walk = Walk::<DecreeModel>::new()
-        .seeds(3_000)
+        .seeds(SEEDS)
         .crash_weights(12, 12)
         .env_prefix(None)
         .model(|_| DecreeModel::build(Phase1Rule::Quorum, DecreeMutant::ForgetPromise));
@@ -125,21 +119,21 @@ fn a_site_longer_than_the_table_keeps_is_refused() {
 }
 
 #[test]
-fn a_rewound_handoff_is_caught_by_one_proposal_per_ballot() {
-    caught(Flavor::handoff(), Mutant::RewindHandoff, 400, ONE_PROPOSAL);
+fn a_torn_fanout_is_caught_by_one_proposal_per_ballot() {
+    caught(Flavor::multi_paxos(), Mutant::TornFanout, ONE_PROPOSAL);
 }
 
 #[test]
 fn dropped_controller_orders_are_caught_by_goal_2() {
-    caught(Flavor::healing(), Mutant::DropOrders, 5, HEALED);
+    caught(Flavor::healing(), Mutant::DropOrders, HEALED);
 }
 
 #[test]
 fn dropped_retire_orders_are_caught_by_goal_2() {
-    caught(Flavor::healing(), Mutant::DropRetires, 5, HEALED);
+    caught(Flavor::healing(), Mutant::DropRetires, HEALED);
 }
 
 #[test]
 fn a_controller_with_a_late_view_is_caught_by_no_false_silence() {
-    caught(Flavor::healing(), Mutant::LateView, 60, NO_FALSE_SILENCE);
+    caught(Flavor::healing(), Mutant::LateView, NO_FALSE_SILENCE);
 }

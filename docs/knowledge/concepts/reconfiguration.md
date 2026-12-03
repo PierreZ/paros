@@ -173,9 +173,6 @@ The rows that name `paros-client`, `paros-coordinator` point to code at the git 
   module doc).
 - [MMP] has no notion of a belief or a probe: a proposer always knows its configuration. paros
   nodes reboot to the bootstrap, so the probe is paros's own.
-- The cooperative handoff is never used across a configuration change: a handoff continues the
-  same ballot with no Phase 1, which a configuration change must not do
-  ([leader handoff](leader-handoff.md)).
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a
   transitional one.
 

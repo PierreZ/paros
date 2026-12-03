@@ -409,7 +409,7 @@ pub struct MessageView {
     /// A one-line description for the wire list.
     pub summary: String,
     /// The render family: `prepare`, `promise`, `accept`, `accepted`, `nack`,
-    /// `commit`, `heartbeat`, `catchup`, `read`, `handoff`,
+    /// `commit`, `heartbeat`, `catchup`, `read`,
     /// `match`, `gc`, `reconfigure`.
     pub phase: String,
     /// Whether this message **answers** one (a `Promise`, an `Accepted`, a
@@ -776,7 +776,7 @@ fn phase_shape(message: &paros_consensus::Message) -> Option<Shape> {
     })
 }
 
-/// The shape of a catch-up, handoff, heartbeat or read message.
+/// The shape of a catch-up, heartbeat or read message.
 fn other_shape(message: &paros_consensus::Message) -> Shape {
     use paros_consensus::Message as M;
     match message {
@@ -800,19 +800,6 @@ fn other_shape(message: &paros_consensus::Message) -> Shape {
             None,
             Some(*point),
             format!("My log starts at slot {}", point.0),
-        ),
-        M::Relinquish {
-            ballot, next_slot, ..
-        } => (
-            "Relinquish",
-            "handoff",
-            Some(*ballot),
-            Some(*next_slot),
-            format!(
-                "Relinquish {} with the frontier at {}",
-                show_ballot(*ballot),
-                next_slot.0
-            ),
         ),
         M::Heartbeat { ballot, commit, .. } => (
             "Heartbeat",

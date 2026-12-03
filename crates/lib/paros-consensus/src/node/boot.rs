@@ -9,8 +9,8 @@
 //! read back rather than persisted beside it.
 
 use super::{
-    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, Counters,
-    HandoffCounters, LeadershipOrigin, NodeRole, Proposer, Replica, Slot, Storage,
+    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, Counters, NodeRole,
+    Proposer, Replica, Slot, Storage,
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
@@ -170,9 +170,6 @@ impl ColocatedNode {
             gc: None,
             round_floor: 0,
             unprepared_campaign: None,
-            leadership_origin: LeadershipOrigin::Elected,
-            handoff_fence_elapsed: 0,
-            handoff: HandoffCounters::default(),
             flight: None,
             flights: 0,
         };

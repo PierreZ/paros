@@ -78,10 +78,9 @@ impl ColocatedNode {
     /// [`ColocatedNode::resend_pending`], with its own budget: how many
     /// re-delegations a proxy may swallow is driver policy (a tunable, born
     /// buggified), not a constant of the state machine, exactly as the
-    /// handoff-fence and repair budgets are. Liveness under a dead proxy is
-    /// the leader's, and this is the whole of it: the fallback is always
-    /// today's colocated Phase 2, as a failed handoff's fallback is an
-    /// election. **Skipping a call is always safe** — a delegated round
+    /// repair budget is. Liveness under a dead proxy is the leader's, and
+    /// this is the whole of it: the fallback is always today's colocated
+    /// Phase 2. **Skipping a call is always safe** — a delegated round
     /// nobody takes back is simply undecided until its proxy answers or the
     /// next leadership recovers it — and so is taking a round back early:
     /// the proxy may still decide it behind this call, and two fan-outs of

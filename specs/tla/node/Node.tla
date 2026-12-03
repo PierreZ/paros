@@ -45,20 +45,11 @@
 (*     a `Nack` (relayed to the leader) or on an eviction (`expire_stale`),*)
 (*     a proxy crash, and the leader's own `Accept` of a round it runs     *)
 (*     itself or takes back (`Direct`);                                    *)
-(*   - the cooperative handoff (`node/handoff.rs`): a leadership is a state *)
-(*     of a node (`leads`, `origin`, `nxt`), the elected leader hands its  *)
-(*     ballot on with its tail and steps down in the same step, the named  *)
-(*     successor installs it behind the promise guard and the frontier     *)
-(*     guard, and proposes the pending slots again. A leader records every *)
-(*     round it opens as its own vote (`record_own_round`), so a restart   *)
-(*     reads its frontier from its disk; a leader steps down for any cause *)
-(*     (`StepDown`: a higher promise, `CheckQuorum`, a beat, the fence     *)
-(*     resignation of `tick_handoff_fence`, a relayed `Nack`).             *)
-(*                                                                         *)
-(* The beat guard and the fence resignation are rules of liveness: a step  *)
-(* down at any time keeps every invariant here, so `leader-handoff/` keeps *)
-(* their liveness checks. The pending rounds a successor proposes again    *)
-(* (`Pending` of `leader-handoff/`) are a rule of liveness too.            *)
+(*   - the leadership: a leadership is a state of a node (`leads`,       *)
+(*     `nxt`). A leader records every round it opens as its own vote       *)
+(*     (`record_own_round`), so a restart reads its frontier from its      *)
+(*     disk; a leader steps down for any cause (`StepDown`: a higher       *)
+(*     promise, `CheckQuorum`, a beat, a relayed `Nack`).                  *)
 (*                                                                         *)
 (* A message is never lost from `msgs`. A vote is a 2b message, so a       *)
 (* restart, a compaction or a rotten record never unchooses a value.       *)
@@ -103,23 +94,6 @@
 (*               configuration that a move left behind: no instance of     *)
 (*               this model that ends within the time of a CI job reaches  *)
 (*               it, so `reads/` checks the rule (`ack_no_ballot`).        *)
-(*   KeepHigher  TRUE: a record of a chosen value never lowers the         *)
-(*               recorded ballot (`mark_chosen`). FALSE: it may.           *)
-(* The rules of the handoff (`leader-handoff/` has the same controls):     *)
-(*   OneHop      TRUE: only an elected leader hands its ballot on. FALSE:  *)
-(*               a successor hands it on again.                            *)
-(*   FrontierGuard TRUE: a successor refuses a payload below its frontier. *)
-(*               FALSE: a replayed payload rewinds it.                     *)
-(*   DurableFrontier TRUE: a leader records each round it opens. FALSE: a  *)
-(*               restart forgets the frontier.                             *)
-(*   PromiseGuard TRUE: a successor refuses a payload below its promise.   *)
-(*               FALSE: it installs it, and keeps the higher promise.      *)
-(*   RecordAll   TRUE: a leader records each round, in a grid column it is *)
-(*               not in too. FALSE: only in a column that holds it.        *)
-(*   Abdicate    TRUE: the leader steps down as it sends the payload.      *)
-(*               FALSE: it keeps leading.                                  *)
-(*   Named       TRUE: only the successor the payload names installs it.   *)
-(*               FALSE: any node does.                                     *)
 (* A proxy decides a round over the configuration it believes:             *)
 (* the one of the highest ballot it heard (`learn_config`).                *)
 (* The rules of a proxy (`proxy-leader/` has the same controls):           *)
@@ -136,8 +110,8 @@
 (* restarts; `Faults`, the rotten records; `MaxPos`, the positions of the  *)
 (* fold; `Paged`, TRUE when a promise may come in pages; `Floors`, TRUE    *)
 (* when nodes compact and jump; `Proxies`, the proxy leaders, and         *)
-(* `Crashes`, their crashes; `Handoff`, TRUE when a leader may step down  *)
-(* and hand its ballot on; `Reads`, TRUE when nodes learn read bases and   *)
+(* `Crashes`, their crashes; `StepDowns`, TRUE when a leader may step     *)
+(* down; `Reads`, TRUE when nodes learn read bases and                     *)
 (* parties apply writes.                                                   *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences
@@ -146,11 +120,10 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Matchmaking, Static, Configs, Matchmakers,
           P1Quorums(_), P2Quorums(_),
           Replicas, Ctxs,
-          Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, Handoff, Reads,
+          Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, StepDowns, Reads,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
           FloorGuard, CompactWhen, Release, TrimPoint, Watermark, Tally, RecordAt,
-          RepRead, Fence, KeepHigher,
-          OneHop, FrontierGuard, DurableFrontier, PromiseGuard, RecordAll, Abdicate, Named,
+          RepRead, Fence,
           Hear, Count, CloseBelow
 
 Ballots == 1..NB
@@ -162,10 +135,9 @@ Lost == "lost"
 ASSUME Noop \notin Commands /\ Lost \notin Values /\ None \notin Values
 ASSUME Owner \in [Ballots -> Acceptors] /\ Learners \subseteq Acceptors
 ASSUME Matchmaking \in BOOLEAN /\ Paged \in BOOLEAN /\ MatchCheck \in BOOLEAN
-ASSUME Floors \in BOOLEAN /\ Handoff \in BOOLEAN /\ Reads \in BOOLEAN
+ASSUME Floors \in BOOLEAN /\ StepDowns \in BOOLEAN /\ Reads \in BOOLEAN
 ASSUME Crashes \in Nat
-ASSUME {KeepHigher, OneHop, FrontierGuard, DurableFrontier, PromiseGuard} \subseteq BOOLEAN
-ASSUME {RecordAll, Abdicate, Named, CloseBelow} \subseteq BOOLEAN
+ASSUME CloseBelow \in BOOLEAN
 ASSUME Static \subseteq Acceptors /\ \A c \in Configs : c # {} /\ c \subseteq Acceptors
 ASSUME Alloc \in {"frontier", "prefix"}
 ASSUME Pick \in {"highest", "lowest"}
@@ -206,11 +178,10 @@ VARIABLES
   phase,    \* ballot: "idle", "p1", "p2" (won) or "dead"
   front,    \* ballot: the frontier its Phase 1 derived
   won,      \* the ballots whose Phase 1 won
-  msgs,     \* every message sent: 1a, 1b, 2a, 2b, ga, gb, del, commit, rel
+  msgs,     \* every message sent: 1a, 1b, 2a, 2b, ga, gb, del, commit
   restarts, \* how many restarts happened
-  \* Leadership and the handoff.
+  \* Leadership.
   leads,    \* node: the ballot it exercises as leader (0: none)
-  origin,   \* node: how it came to lead, "elected" or "handoff"
   nxt,      \* node: its allocator frontier, kept on a step down
   \* The proxy leaders.
   pbal,     \* proxy: the highest ballot it was handed
@@ -244,7 +215,7 @@ VARIABLES
   acked     \* the highest slot whose write completed (-1: none)
 
 logVars == <<prom, vote, learned, phase, front, won, msgs, restarts>>
-leadVars == <<leads, origin, nxt>>
+leadVars == <<leads, nxt>>
 proxyVars == <<pbal, pcfg, round, done, crashes>>
 mmVars == <<cfg, reg, wm, answers, matched, hist, retired>>
 floorVars == <<floor, fold, rotted, hole, faults>>
@@ -263,7 +234,6 @@ TypeOK ==
   /\ won \subseteq Ballots
   /\ restarts \in 0..Restarts
   /\ leads \in [Acceptors -> 0..NB]
-  /\ origin \in [Acceptors -> {"elected", "handoff"}]
   /\ nxt \in [Acceptors -> 0..NS]
   /\ pbal \in [Proxies -> 0..NB]
   /\ pcfg \in [Proxies -> 0..NB]
@@ -296,7 +266,6 @@ Init ==
   /\ msgs = {}
   /\ restarts = 0
   /\ leads = [a \in Acceptors |-> 0]
-  /\ origin = [a \in Acceptors |-> "elected"]
   /\ nxt = [a \in Acceptors |-> 0]
   /\ pbal = [p \in Proxies |-> 0]
   /\ pcfg = [p \in Proxies |-> 0]
@@ -436,7 +405,6 @@ Prepare(b) ==
      /\ prom' = [prom EXCEPT ![o] = b]
      /\ msgs' = msgs \cup {[type |-> "1a", bal |-> b, from |-> f], PromiseMsg(o, b, f)}
      /\ leads' = [leads EXCEPT ![o] = 0]
-     /\ origin' = [origin EXCEPT ![o] = "elected"]
      /\ UNCHANGED <<vote, learned, front, won, restarts, nxt, proxyVars, cfg, reg, wm, answers,
                     retired, floorVars, repVars, readVars>>
 
@@ -530,27 +498,21 @@ Win(b) ==
   /\ phase' = [phase EXCEPT ![b] = "p2"]
   /\ won' = won \cup {b}
   /\ leads' = [leads EXCEPT ![Owner[b]] = b]
-  /\ origin' = [origin EXCEPT ![Owner[b]] = "elected"]
   /\ UNCHANGED <<prom, vote, learned, restarts, proxyVars, mmVars, floorVars, repVars, readVars>>
 
 -----------------------------------------------------------------------------
 (* Phase 2 *)
 
-\* Node n holds a Phase-2 quorum of ballot b at a slot: on a grid, a column
-\* that holds it.
-InColumn(n, b) == \E Q \in P2Quorums(cfg[b]) : n \in Q
-
 \* The leader n records the round (b, v) that it opens at slot s as its own
-\* vote (`record_own_round`), in the same write as the round: when its
+\* vote (`record_own_round`), in the same write as the round, when its
 \* promise p is still b (a leader that a higher promise passed records
-\* nothing), with `DurableFrontier`, and in a column that holds it or, with
-\* `RecordAll`, in any column. The result is the vote of slot s and the
-\* messages, as a record [v, m].
+\* nothing). It records the round in any column, and outside the
+\* configuration of b too (`record_outside`): the code asserts the record
+\* (`assert_leader_invariants`, `OwnRecorded`). The result is the vote of
+\* slot s and the messages, as a record [v, m].
 OwnRound(n, b, s, v, p) ==
-  IF /\ DurableFrontier
-     /\ p = b
+  IF /\ p = b
      /\ s >= floor[n]
-     /\ RecordAll \/ InColumn(n, b)
   THEN [v |-> [bal |-> b, val |-> v],
         m |-> {[type |-> "2b", acc |-> n, bal |-> b, slot |-> s, val |-> v]}]
   ELSE [v |-> vote[n][s], m |-> {}]
@@ -567,7 +529,7 @@ Allocate(n, s, v) ==
      /\ nxt' = [nxt EXCEPT ![n] = s + 1]
      /\ vote' = [vote EXCEPT ![n][s] = own.v]
      /\ msgs' = msgs \cup {[type |-> "2a", bal |-> b, slot |-> s, val |-> v]} \cup own.m
-     /\ UNCHANGED <<prom, learned, phase, front, won, restarts, leads, origin, proxyVars, mmVars,
+     /\ UNCHANGED <<prom, learned, phase, front, won, restarts, leads, proxyVars, mmVars,
                     floorVars, repVars, readVars>>
 
 \* The repair probe of ballot b decides slot s below the frontier that the
@@ -584,8 +546,8 @@ Probe(b, s, v) ==
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
-\* Node a writes the record (b, v) at slot s. A member of `C_b`, or a
-\* leader of b that records its own round (`record_own_round`), votes: the
+\* Node a writes the record (b, v) at slot s. A member of `C_b`, or the
+\* owner of b, which records its own round (`record_own_round`), votes: the
 \* `Accept` is in `msgs`, the promise rises to b and a 2b goes out. A node
 \* that `C_b` does not name writes the record only for a value chosen at b
 \* or below (`mark_chosen` from a `Commit` of b): no vote, no 2b. A slot
@@ -597,7 +559,7 @@ Accept(a, b, s, v) ==
   /\ prom[a] <= b
   /\ vote[a][s] # r
   /\ vote' = [vote EXCEPT ![a][s] = r]
-  /\ IF a \in cfg[b] \/ a = Owner[b] \/ leads[a] = b
+  /\ IF a \in cfg[b] \/ a = Owner[b]
      THEN /\ [type |-> "2a", bal |-> b, slot |-> s, val |-> v] \in msgs
           /\ prom' = [prom EXCEPT ![a] = b]
           /\ msgs' = msgs \cup {[type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v]}
@@ -615,14 +577,14 @@ Accept(a, b, s, v) ==
 \* catch-up that taught it the value). The value is chosen at b or below:
 \* a later leader proposes the chosen value again at its own ballot, so a
 \* node can learn it at that ballot before a quorum votes there. It is no
-\* vote: it sends no 2b. With `KeepHigher` a recorded ballot never falls
-\* (`mark_chosen` keeps a held record of v at b or above).
+\* vote: it sends no 2b. The code also never lowers a recorded ballot
+\* (`mark_chosen` keeps a held record of v at b or above); no check here
+\* needs that rule, so the model leaves it out.
 Record(n, b, s, v) ==
   /\ n \in Learners
   /\ Live(n)
   /\ s >= floor[n]
   /\ b < prom[n]
-  /\ KeepHigher => vote[n][s].bal <= b
   /\ vote[n][s] # [bal |-> b, val |-> v]
   /\ RecordAt = "chosen" => \E c \in 1..b : ChosenAt(c, s, v)
   /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> v]]
@@ -631,8 +593,7 @@ Record(n, b, s, v) ==
 
 \* Node n learns that v is chosen at slot s: a `Commit` or a catch-up
 \* taught it, and its chosen prefix grows by s; or n leads a ballot that a
-\* Phase-2 quorum chose v at, above its prefix (the proposer's own tally,
-\* which a handoff payload carries as a decided slot). A slot below its
+\* Phase-2 quorum chose v at, above its prefix (the proposer's own tally). A slot below its
 \* floor is not learned. It holds v as its record already: the record of a
 \* learn reaches the disk in the same batch, before the learn
 \* (`mark_chosen`).
@@ -663,8 +624,7 @@ BootFrontier(n, kept) ==
 \* are durable before any answer. The chosen index is a relaxed write
 \* (`MustSync::Relaxed`): a crash may lose a part of the learned prefix, so
 \* the node keeps the slots below `upto`, and it held each of them. Its
-\* campaigns die, it leads no ballot (a ballot it handed on lives on at its
-\* successor), and its frontier comes from its disk. Its fold has no hole
+\* campaigns die, it leads no ballot, and its frontier comes from its disk. Its fold has no hole
 \* until a boot reads a record faulty again, and its read basis and its
 \* open reads end.
 Restart(n, upto) ==
@@ -676,7 +636,6 @@ Restart(n, upto) ==
   /\ learned' = [learned EXCEPT ![n] = kept]
   /\ phase' = [b \in Ballots |-> IF Owner[b] = n /\ phase[b] = "p1" THEN "dead" ELSE phase[b]]
   /\ leads' = [leads EXCEPT ![n] = 0]
-  /\ origin' = [origin EXCEPT ![n] = "elected"]
   /\ nxt' = [nxt EXCEPT ![n] = BootFrontier(n, kept)]
   /\ rotted' = [rotted EXCEPT ![n] = {}]
   /\ hole' = [hole EXCEPT ![n] = -1]
@@ -686,18 +645,16 @@ Restart(n, upto) ==
   /\ UNCHANGED <<prom, vote, front, won, msgs, proxyVars, mmVars, floor, fold, faults, repVars,
                  racks, acked>>
 
-\* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, the fence
-\* resignation of a handoff leader (`tick_handoff_fence`), a `Nack` that a
-\* proxy relayed, or its driver (`step_down`). It keeps its frontier.
+\* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, a `Nack`
+\* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
 StepDown(n) ==
-  /\ Handoff
+  /\ StepDowns
   /\ leads[n] # 0
   /\ leads' = [leads EXCEPT ![n] = 0]
-  /\ origin' = [origin EXCEPT ![n] = "elected"]
   /\ UNCHANGED <<logVars, nxt, proxyVars, mmVars, floorVars, repVars, readVars>>
 
 -----------------------------------------------------------------------------
-(* The handoff *)
+(* The leadership *)
 
 \* The value ballot b proposed at slot s, or None.
 Proposed(b, s) ==
@@ -710,79 +667,6 @@ Led(b) == \E n \in Acceptors : leads[n] = b
 
 \* Leader n can exercise its ballot: no higher promise passed it.
 Exercises(n) == leads[n] # 0 /\ prom[n] = leads[n]
-
-\* The tail of leader n: from its first slot not held to its frontier.
-HandTail(n) == {s \in Slots : FirstUnheld(n) <= s /\ s < nxt[n]}
-
-\* The leader n hands its ballot to node t (`relinquish_to`): with `OneHop`
-\* only an elected leader does. Each slot of its tail is learned (decided)
-\* or has an open round (pending); the payload carries both and the
-\* frontier. With `Abdicate` it steps down in the same step.
-Relinquish(n, t) ==
-  LET b == leads[n] IN
-  /\ Handoff
-  /\ Live(n)
-  /\ Exercises(n)
-  /\ OneHop => origin[n] = "elected"
-  /\ t # n
-  /\ (\A s \in HandTail(n) : learned[n][s] # None \/ Proposed(b, s) # None) = TRUE
-  /\ msgs' = msgs \cup
-       {[type |-> "rel", from |-> n, to |-> t, bal |-> b, lo |-> FirstUnheld(n), nxt |-> nxt[n],
-         dec |-> [s \in Slots |-> IF s \in HandTail(n) THEN learned[n][s] ELSE None],
-         pen |-> [s \in Slots |-> IF s \in HandTail(n) /\ learned[n][s] = None
-                                  THEN Proposed(b, s) ELSE None]]}
-  /\ IF Abdicate
-     THEN /\ leads' = [leads EXCEPT ![n] = 0]
-          /\ origin' = [origin EXCEPT ![n] = "elected"]
-     ELSE UNCHANGED <<leads, origin, proxyVars>>
-  /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, nxt, proxyVars, mmVars,
-                 floorVars, repVars, readVars>>
-
-\* Node t installs the ballot that a payload hands it (`on_relinquish`).
-\* With `Named` only the node the payload names does; with `PromiseGuard`
-\* it refuses a payload below its promise; with `FrontierGuard` one below
-\* its frontier; and always one at the ballot it leads, or whose frontier
-\* is below its first slot not held. It learns the decided slots, each a
-\* record at the payload's ballot unless it holds the value at that ballot
-\* or above, takes the promise and the frontier, and proposes each pending
-\* slot from its first slot not held again, with the same value, recorded
-\* as its own vote. It fills no gap with a `Noop`.
-Install(t) ==
-  \E m \in msgs :
-    LET D == {s \in Slots : m.type = "rel" /\ s >= floor[t] /\ learned[t][s] = None
-                            /\ m.dec[s] # None}
-        L == [s \in Slots |-> IF s \in D THEN m.dec[s] ELSE learned[t][s]]
-        Held(s) == s < floor[t] \/ L[s] # None
-        cursor == IF \A s \in Slots : s < m.lo \/ Held(s) THEN NS
-                  ELSE CHOOSE s \in Slots : s >= m.lo /\ ~Held(s)
-                                           /\ \A u \in Slots : m.lo <= u /\ u < s => Held(u)
-        R == {s \in Slots : s >= cursor /\ ~Held(s) /\ m.pen[s] # None}
-        Keeps(s) == vote[t][s].val = m.dec[s] /\ vote[t][s].bal >= m.bal
-        p == IF prom[t] > m.bal THEN prom[t] ELSE m.bal
-        own == [s \in R |-> OwnRound(t, m.bal, s, m.pen[s], p)]
-    IN /\ m.type = "rel"
-       /\ Handoff
-       /\ t \in Learners
-       /\ Live(t)
-       /\ Named => m.to = t
-       /\ PromiseGuard => m.bal >= prom[t]
-       /\ leads[t] # m.bal
-       /\ FrontierGuard => m.nxt >= nxt[t]
-       /\ m.nxt >= FirstUnheld(t)
-       /\ learned' = [learned EXCEPT ![t] = L]
-       /\ prom' = [prom EXCEPT ![t] = p]
-       /\ vote' = [vote EXCEPT ![t] =
-                     [s \in Slots |->
-                        IF s \in R THEN own[s].v
-                        ELSE IF s \in D /\ ~Keeps(s) THEN [bal |-> m.bal, val |-> m.dec[s]]
-                        ELSE @[s]]]
-       /\ msgs' = msgs \cup {[type |-> "2a", bal |-> m.bal, slot |-> s, val |-> m.pen[s]] : s \in R}
-                       \cup UNION {own[s].m : s \in R}
-       /\ leads' = [leads EXCEPT ![t] = m.bal]
-       /\ origin' = [origin EXCEPT ![t] = "handoff"]
-       /\ nxt' = [nxt EXCEPT ![t] = m.nxt]
-       /\ UNCHANGED <<phase, front, won, restarts, proxyVars, mmVars, floorVars, repVars,
-                      readVars>>
 
 -----------------------------------------------------------------------------
 (* GC and retirement *)
@@ -855,7 +739,7 @@ Direct(b, s, v) ==
 
 \* The leader of ballot b delegates its round at slot s to proxy p (an
 \* `Accept` with `reply_to = Party::Proxy`). A driver may name any proxy,
-\* and a handoff successor delegates the rounds it inherits again.
+\* and the leader delegates a round again on each re-send.
 Delegate(b, s, p) ==
   /\ Proxies # {}
   /\ Led(b)
@@ -1216,8 +1100,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v) \/ Record(a, b, s, v)
   \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
   \/ \E a \in Acceptors, upto \in 0..NS : Restart(a, upto)
-  \/ \E n \in Acceptors : StepDown(n) \/ Install(n)
-  \/ \E n, t \in Acceptors : Relinquish(n, t)
+  \/ \E n \in Acceptors : StepDown(n)
   \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
   \/ \E p \in Proxies, b \in Ballots, s \in Slots, v \in Values : Fanout(p, b, s, v)
   \/ \E p \in Proxies, b \in Ballots : Hears(p, b)
@@ -1312,19 +1195,14 @@ OneHolder == \A n, p \in Acceptors : n # p /\ leads[n] # 0 => leads[n] # leads[p
 LeaderFrontier == \A n \in Acceptors : Exercises(n) => FirstUnheld(n) <= nxt[n]
 
 \* Each open round that a leader that can exercise its ballot opened itself
-\* (from its Phase-1 frontier when it won, the pending slots of its payload
-\* and from the payload's frontier when it installed) is recorded in its own log (`assert_leader_invariants`),
+\* (from its Phase-1 frontier when it won) is recorded in its own log (`assert_leader_invariants`),
 \* or a boot read the record faulty.
 OwnRecorded ==
-  DurableFrontier /\ RecordAll =>
-    \A n \in Acceptors, s \in Slots :
+  \A n \in Acceptors, s \in Slots :
       LET b == leads[n] IN
       (/\ Exercises(n)
        /\ s < nxt[n] /\ ~Holds(n, s)
-       /\ origin[n] = "elected" => s >= front[b]
-       /\ origin[n] = "handoff" =>
-            \E m \in msgs : /\ m.type = "rel" /\ m.to = n /\ m.bal = b
-                           /\ (m.pen[s] # None \/ s >= m.nxt)
+       /\ s >= front[b]
        /\ Proposed(b, s) # None)
         => vote[n][s] \in {[bal |-> b, val |-> Proposed(b, s)], [bal |-> b, val |-> Lost]}
 
@@ -1335,6 +1213,11 @@ ReplicaChosen ==
 \* Reachability controls: each must be violated.
 NoChoice == ~\E s \in Slots, v \in Values : Chosen(s, v)
 NoCompaction == \A a \in Acceptors : floor[a] = 0
+\* A leader holds its own round at a ballot whose configuration leaves it out.
+NoOwnRecordOutside == ~\E n \in Acceptors, s \in Slots :
+                        /\ vote[n][s].bal > 0
+                        /\ n = Owner[vote[n][s].bal]
+                        /\ n \notin cfg[vote[n][s].bal]
 NoRecordAbove == ~\E n \in Acceptors, s \in Slots :
                    /\ vote[n][s].bal > 0
                    /\ ~ChosenAt(vote[n][s].bal, s, vote[n][s].val)
@@ -1342,12 +1225,6 @@ NoRecordAbove == ~\E n \in Acceptors, s \in Slots :
 NoServe == \A c \in Ctxs : rds[c].state # "done" /\ rrds[c].state # "done"
 NoRetire == retired = {}
 NoNoopChosen == ~\E s \in Slots : Chosen(s, Noop)
-\* A handoff leader learns a slot that its payload named pending.
-NoHandoffLearns ==
-  ~\E n \in Acceptors, s \in Slots :
-     /\ origin[n] = "handoff" /\ leads[n] # 0
-     /\ learned[n][s] # None
-     /\ \E m \in msgs : m.type = "rel" /\ m.to = n /\ m.bal = leads[n] /\ m.pen[s] # None
 \* A proxy commits a round.
 NoProxyCommit == ~\E m \in msgs : m.type = "commit"
 NoBlockedFill == ~\E s \in Slots, n \in Acceptors : Faulty(vote[n][s]) /\ IsChosen(s)

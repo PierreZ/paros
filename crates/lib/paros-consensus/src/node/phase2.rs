@@ -16,9 +16,7 @@
 //! *never* delegated is Phase-1-shaped work — an election's recovery
 //! re-proposals, its gap fills, a repair probe's decisions — so a fresh
 //! leadership's recovery depends on no proxy (Compartmentalized Paxos §3.1
-//! moves Phase 2b only; frankenpaxos's proxy adopts no round). A handoff
-//! successor's inherited rounds *are* re-delegated, with `leader` naming the
-//! successor, so `Accept.leader` never goes stale at a proxy. Liveness
+//! moves Phase 2b only; frankenpaxos's proxy adopts no round). Liveness
 //! under a dead proxy is the leader's: a round re-delegated too often
 //! without a decision is **taken back** and run colocated
 //! ([`ColocatedNode::take_back_delegated`]); the fallback is always today's
@@ -127,8 +125,8 @@ impl ColocatedNode {
     ) {
         // The column this slot's Phase 2 is addressed to: a pure function of
         // the slot under the active configuration (a grid's `slot % cols`,
-        // nothing under a majority), so a handoff
-        // successor re-proposing this slot and a restarted leader's re-send
+        // nothing under a majority), so a new leader re-proposing this slot and
+        // a leader's re-send
         // derive the same column without carrying it.
         let column = self.belief.config().column_of(slot);
         // A grid addresses every slot to one column; a majority to the whole membership (#269).
@@ -236,30 +234,20 @@ impl ColocatedNode {
     /// durably, whenever its promise allows; whether it did.
     ///
     /// **The allocator frontier is durable by construction.** A leader's
-    /// `next_slot` is rederived from its accepted log at every boot, and the
-    /// handoff's replay guard (`on_relinquish` refuses an authority that
-    /// would rewind the allocator) rests on that derivation being the
-    /// frontier the leader really had. So every round a leader opens leaves
-    /// a record at the leader — a colocated one, a delegated one whose votes
-    /// a proxy folds, one in a grid column this node is not in, one under a
-    /// configuration that removed this node — before its `Accept` leaves:
-    /// the record rides the same batch, and persist-before-send seals it.
-    /// The record outside the round's column is the "stray copy" the grid
-    /// already admits: a member's vote that does not count, and an honest
-    /// answer to the next Phase 1 (only this ballot's proposer proposed
-    /// there). The proxy model checker found the rule load-bearing (seed
-    /// 756 of its first long run): a delegated round left no record, the
-    /// handoff successor crashed, rebooted with its frontier rewound, and a
-    /// *duplicated* `Relinquish` re-installed the authority and allocated
-    /// the slot a second time at the same ballot — two commands at one
-    /// `(slot, ballot)`. A grid leader proposing outside its own column
-    /// had the same hole before delegation existed.
+    /// `next_slot` is rederived from its accepted log at every boot, so every
+    /// round a leader opens leaves a record at the leader — a colocated one,
+    /// a delegated one whose votes a proxy folds, one in a grid column this
+    /// node is not in, one under a configuration that removed this node —
+    /// before its `Accept` leaves: the record rides the same batch, and
+    /// persist-before-send seals it. The record outside the round's column
+    /// is the "stray copy" the grid already admits: a member's vote that does
+    /// not count, and an honest answer to the next Phase 1 (only this
+    /// ballot's proposer proposed there).
     ///
     /// Never lower our promise: if a competing higher `Prepare` raised it
     /// since we became leader, nothing is recorded (the round relies on
     /// peers, cannot be chosen — every Phase-2 quorum meets the promise
-    /// quorum that deposed us — and we step down on the `Nack`; a replayed
-    /// `Relinquish` is then refused by the promise guard instead).
+    /// quorum that deposed us — and we step down on the `Nack`).
     fn record_own_round(&mut self, slot: Slot, ballot: Ballot, command: &Command) -> bool {
         if ballot < self.acceptor.promised() {
             probe!(

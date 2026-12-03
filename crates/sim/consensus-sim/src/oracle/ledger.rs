@@ -35,9 +35,7 @@
 //!    same command. Paxos safety at Phase 2 rests on one proposer per
 //!    ballot; the acceptors' own check (an accept at or below a recorded
 //!    ballot carries the recorded command) is a second line that a vote on
-//!    a fresh acceptor does not have. A ballot handed on by a `Relinquish`
-//!    keeps this rule across the handoff, a restart of the successor and a
-//!    duplicated payload (#1292 (duplicated Relinquish)).
+//!    a fresh acceptor does not have.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -305,6 +303,30 @@ impl Ledger {
             slot.0,
         );
         *before
+    }
+
+    /// Oracle 5 at a trim-point jump: `who` wrote `state` as the journal
+    /// state before `point`. It is the view that the rules give the chosen
+    /// log below `point`, so a jump never carries a state that no fold of
+    /// the slots it skips gives.
+    ///
+    /// # Panics
+    ///
+    /// If a slot below `point` was never chosen, or the view of `state` is
+    /// not the one the rules give.
+    pub fn jumped(&mut self, who: &str, point: Slot, state: JournalView) {
+        let Some(last) = point.0.checked_sub(1) else {
+            return;
+        };
+        let (chosen, commands) = (&self.chosen, &self.commands);
+        let expected = self.journal.view_after(Slot(last), |s| {
+            chosen.get(&s).and_then(|(_, print)| commands.get(print))
+        });
+        assert!(
+            expected == state,
+            "{JOURNAL_FOLD}: {who} jumped to slot {} with {state:?}, the rules give {expected:?}",
+            point.0,
+        );
     }
 
     /// The disk named `disk` took an fsync while it held `index` as its

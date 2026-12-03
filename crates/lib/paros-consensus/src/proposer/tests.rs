@@ -426,20 +426,14 @@ fn rounds_decide_on_a_configuration_quorum() {
     assert!(p.rounds().is_empty());
 }
 
-/// The recovery pump fills undescribed slots only under a Phase-1-backed
-/// policy.
+/// The recovery pump fills an unreported slot and re-proposes a reported
+/// one.
 #[test]
-fn recovery_policy_decides_the_fill() {
+fn recovery_fills_what_no_promise_reported() {
     let mut p: Proposer<NodeId, Command> = Proposer::new();
     let mut recovered = BTreeMap::new();
     recovered.insert(Slot(1), cmd(1));
-    p.open_recovery(
-        recovered.clone(),
-        BTreeSet::new(),
-        Slot(0),
-        Slot(2),
-        RecoveryPolicy::Phase1Backed,
-    );
+    p.open_recovery(recovered, BTreeSet::new(), Slot(0), Slot(2));
     assert_eq!(p.recovery_next(), Some((Slot(0), RecoveryStep::Fill)));
     assert_eq!(
         p.recovery_next(),
@@ -447,24 +441,6 @@ fn recovery_policy_decides_the_fill() {
     );
     assert_eq!(p.recovery_next(), None);
     assert_eq!(p.recovery_remaining(), 0);
-    p.close_drained_recovery();
-    assert!(p.recovery().is_none());
-
-    p.open_recovery(
-        recovered,
-        BTreeSet::new(),
-        Slot(0),
-        Slot(2),
-        RecoveryPolicy::Inherited,
-    );
-    assert_eq!(
-        p.recovery_next(),
-        Some((Slot(0), RecoveryStep::Undescribed))
-    );
-    assert_eq!(
-        p.recovery_next(),
-        Some((Slot(1), RecoveryStep::Recovered(cmd(1))))
-    );
     p.close_drained_recovery();
     assert!(p.recovery().is_none());
 }
@@ -852,13 +828,7 @@ fn a_candidate_with_a_repair_probe_breaks_the_check() {
 #[test]
 fn a_recovery_cursor_starts_where_it_was_opened() {
     let mut p: Proposer<NodeId, Command> = Proposer::new();
-    p.open_recovery(
-        BTreeMap::new(),
-        BTreeSet::new(),
-        Slot(3),
-        Slot(5),
-        RecoveryPolicy::Phase1Backed,
-    );
+    p.open_recovery(BTreeMap::new(), BTreeSet::new(), Slot(3), Slot(5));
     assert_eq!(p.recovery().map(Recovery::cursor), Some(Slot(3)));
     let _ = p.recovery_next();
     assert_eq!(p.recovery().map(Recovery::cursor), Some(Slot(4)));
@@ -895,13 +865,7 @@ fn the_recovery_pump_hands_out_a_blocked_slot_as_blocked() {
     let mut p: Proposer<NodeId, Command> = Proposer::new();
     let recovered: BTreeMap<Slot, Command> = [(Slot(0), cmd(5))].into_iter().collect();
     let blocked: BTreeSet<Slot> = [Slot(0), Slot(1)].into_iter().collect();
-    p.open_recovery(
-        recovered,
-        blocked,
-        Slot(0),
-        Slot(3),
-        RecoveryPolicy::Phase1Backed,
-    );
+    p.open_recovery(recovered, blocked, Slot(0), Slot(3));
     assert_eq!(p.recovery_next(), Some((Slot(0), RecoveryStep::Blocked)));
     assert_eq!(p.recovery_next(), Some((Slot(1), RecoveryStep::Blocked)));
     assert_eq!(p.recovery_next(), Some((Slot(2), RecoveryStep::Fill)));

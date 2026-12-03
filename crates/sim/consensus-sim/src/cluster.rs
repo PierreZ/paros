@@ -94,8 +94,6 @@ pub mod reach {
     pub const COMPACTED: &str = "cluster: a node's disk dropped a truncated prefix";
     /// A node jumped to a peer's trim point.
     pub const TRIM_JUMP: &str = "cluster: a node jumped to a trim point";
-    /// A leader handed its authority to a peer with rounds still open.
-    pub const HANDOFF: &str = "cluster: a leader handed off with rounds in flight";
     /// A proxy leader committed a slot.
     pub const PROXY_COMMIT: &str = "cluster: a proxy leader committed a slot";
     /// A leader took back a round it delegated to a proxy.
@@ -237,8 +235,6 @@ pub enum Action {
     Read,
     /// A leader steps down.
     StepDown,
-    /// A leader hands its authority to a peer.
-    Handoff,
     /// A leader moves the journal to another acceptor configuration.
     Reconfigure,
     /// A leader moves a stuck round to another column of its grid.
@@ -267,7 +263,6 @@ const ACTIONS: &[Action] = &[
     Action::Truncate,
     Action::Read,
     Action::StepDown,
-    Action::Handoff,
     Action::MoveRound,
     Action::Rot,
     Action::Retire,
@@ -356,7 +351,6 @@ impl Model for Cluster {
             Action::Tick => [18, 12, 1],
             Action::Propose => [17, 4, 0],
             Action::Read => [4, 3, 0],
-            Action::Handoff => [3, 0, 0],
             Action::Claim
             | Action::Truncate
             | Action::Reconfigure
@@ -400,7 +394,6 @@ impl Model for Cluster {
             Action::Usurp => self.usurp(cx),
             Action::Truncate => self.truncate(cx),
             Action::Read => self.read(cx),
-            Action::Handoff => self.handoff(cx),
             Action::Reconfigure => self.reconfigure(cx),
             Action::MoveRound => self.move_round(cx),
             Action::Rot => self.rot(cx),
@@ -434,16 +427,19 @@ impl Model for Cluster {
                 {
                     cx.record(event);
                 }
-                let node = self.node_mut(id).live.as_mut().expect("a live node");
                 match wire {
                     Wire::Paxos(mut msg) => {
                         tamper(mutant, &mut msg, false);
+                        self.judge_jump(id, &msg);
+                        let node = self.node_mut(id).live.as_mut().expect("a live node");
                         node.step(msg);
                     }
                     Wire::MatchReply(reply) => {
+                        let node = self.node_mut(id).live.as_mut().expect("a live node");
                         let _ = node.on_match_reply(reply);
                     }
                     Wire::GcAck(ack) => {
+                        let node = self.node_mut(id).live.as_mut().expect("a live node");
                         let _ = node.on_gc_ack(&ack);
                     }
                     Wire::Match(_)
@@ -464,6 +460,7 @@ impl Model for Cluster {
             }
             (Party::Replica(id), Wire::Paxos(mut msg)) => {
                 tamper(self.flavor.mutant, &mut msg, true);
+                self.judge_jump_at(&format!("replica {}", id.0), &msg);
                 let Some(replica) = self.replica_mut(id).live.as_mut() else {
                     return;
                 };
@@ -1152,6 +1149,9 @@ impl Cluster {
             if mutant == Some(Mutant::EarlyCommit) {
                 out.extend(early_commits(&out, id, &pool, &replicas));
             }
+            if mutant == Some(Mutant::TornFanout) {
+                tear_fanouts(&mut out);
+            }
             if crash_before && !writes.is_empty() {
                 sometimes!(true, reach::CRASH_BEFORE_PERSIST);
                 self.crash_node(id, cx);
@@ -1243,7 +1243,7 @@ impl Cluster {
         gc: &mut Vec<(MatchmakerId, GcRequest)>,
         out: &mut Vec<Envelope>,
     ) {
-        let (Some((ballot, _, _)), Some(set)) = (seen.leading, seen.set.as_ref()) else {
+        let (Some((ballot, _)), Some(set)) = (seen.leading, seen.set.as_ref()) else {
             return;
         };
         if !self.early_gc.insert(ballot) {
@@ -1362,6 +1362,23 @@ impl Cluster {
         }
     }
 
+    /// Oracle 5 on a trim-point jump that reaches node `id`, before the
+    /// node steps it.
+    fn judge_jump(&mut self, id: NodeId, msg: &Message) {
+        self.judge_jump_at(&format!("node {}", id.0), msg);
+    }
+
+    /// Oracle 5 on a trim-point jump in flight to `who`: the journal state
+    /// it carries is the one the rules give the chosen slots below its
+    /// point. The check runs before the receiver steps the message, so a
+    /// wrong state is named by the journal rules and not by a later
+    /// assertion of the receiver.
+    fn judge_jump_at(&mut self, who: &str, msg: &Message) {
+        if let Message::TrimmedTo { point, state, .. } = msg {
+            self.ledger.jumped(who, *point, state.view());
+        }
+    }
+
     /// Persist `writes` on node `id`'s disk and feed the ledger.
     fn persist_node(&mut self, id: NodeId, writes: &[WriteOp]) {
         let name = format!("node {}", id.0);
@@ -1384,7 +1401,10 @@ impl Cluster {
                     }
                 }
                 WriteOp::Truncate { .. } => sometimes!(true, reach::COMPACTED),
-                WriteOp::TrimmedTo { .. } => sometimes!(true, reach::TRIM_JUMP),
+                WriteOp::TrimmedTo { point, state } => {
+                    sometimes!(true, reach::TRIM_JUMP);
+                    self.ledger.jumped(&name, *point, state.view());
+                }
                 _ => {}
             }
         }
@@ -1674,8 +1694,8 @@ impl Cluster {
     /// A leader the client reaches, and the journal as that leader folds it.
     /// Whether the network loses `msg` on its way to node `id`, a steer of
     /// the chaos: a leader misses every message that would depose it
-    /// (a `Prepare`, an `Accept`, a `Heartbeat`, a `Nack` or a `Relinquish`
-    /// above its ballot), but hears every `Commit`. So a leader learns a
+    /// (a `Prepare`, an `Accept`, a `Heartbeat` or a `Nack` above its
+    /// ballot), but hears every `Commit`. So a leader learns a
     /// slot chosen above its ballot while it still leads, the window that
     /// [`Cluster::pick_leader`] meets. A lost message is a fault the contract
     /// allows; once the faults stop, nothing is lost.
@@ -1693,8 +1713,7 @@ impl Cluster {
             Message::Prepare { ballot, .. }
             | Message::Accept { ballot, .. }
             | Message::Heartbeat { ballot, .. }
-            | Message::Nack { ballot, .. }
-            | Message::Relinquish { ballot, .. } => *ballot,
+            | Message::Nack { ballot, .. } => *ballot,
             _ => return false,
         };
         let deaf = ballot > node.ballot();
@@ -2149,21 +2168,6 @@ impl Cluster {
         sometimes!(moved, reach::MOVED_ROUND);
         self.drain_node(leader, cx);
     }
-
-    fn handoff(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(leader) = self.pick_leader(cx) else {
-            return;
-        };
-        let node = self.node(leader).live.as_ref().expect("a leader is up");
-        let candidates = node.handoff_candidates();
-        let Some(&target) = cx.rng().pick(&candidates) else {
-            return;
-        };
-        let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let receipt = node.relinquish_to(target);
-        sometimes!(receipt.is_some_and(|r| r.pending > 0), reach::HANDOFF);
-        self.drain_node(leader, cx);
-    }
 }
 
 /// The client that writes the journal, as a pipelined writer does
@@ -2264,10 +2268,9 @@ fn tamper(mutant: Option<Mutant>, msg: &mut Message, to_replica: bool) {
 /// What the driver reads of a node before its batch: the tracer's view of
 /// its leadership and campaign, and where a GC request goes.
 struct Seen {
-    /// The ballot it leads, its frontier, and whether a handoff installed
-    /// it. A new leader's frontier is one past the fence it opened its
+    /// The ballot it leads and its frontier. A new leader's frontier is one past the fence it opened its
     /// authority at (`try_become_leader`), before any allocation.
-    leading: Option<(paros_consensus::Ballot, Slot, bool)>,
+    leading: Option<(paros_consensus::Ballot, Slot)>,
     /// The slots a leader knows chosen below its frontier: its recovery
     /// skips them.
     known: Vec<(Slot, Cmd)>,
@@ -2281,13 +2284,9 @@ impl Seen {
     fn of(node: &ColocatedNode) -> Self {
         let leading = node.is_leader().then(|| {
             let frontier = node.proposer().fence().map_or(0, |s| s.0 + 1);
-            let handoff = matches!(
-                node.leadership_origin(),
-                paros_consensus::node::LeadershipOrigin::Handoff { .. }
-            );
-            (node.ballot(), Slot(frontier), handoff)
+            (node.ballot(), Slot(frontier))
         });
-        let known = leading.map_or_else(Vec::new, |(_, frontier, _)| {
+        let known = leading.map_or_else(Vec::new, |(_, frontier)| {
             node.chosen_commands()
                 .take_while(|(s, _)| *s < frontier)
                 .map(|(s, command)| (s, Cmd::of(command)))
@@ -2335,7 +2334,6 @@ impl Traced<'_> {
 fn plant(mutant: Option<Mutant>, batch: &mut [(Audience, Message)]) {
     match mutant {
         Some(Mutant::HideVotes) => hide_votes(batch),
-        Some(Mutant::RewindHandoff) => rewind_handoffs(batch),
         Some(Mutant::HideWatermark) => hide_watermarks(batch),
         Some(Mutant::HideFaulty) => hide_faulty(batch),
         _ => {}
@@ -2525,21 +2523,20 @@ fn belief_fences(belief: Ballot, batch: &mut [(Audience, Message)]) {
     }
 }
 
-/// The [`Mutant::RewindHandoff`] bug: every `Relinquish` hands on an
-/// empty tail, its frontier at its first slot.
-fn rewind_handoffs(batch: &mut [(Audience, Message)]) {
-    for (_, message) in batch {
-        if let Message::Relinquish {
-            from_slot,
-            next_slot,
-            decided,
-            pending,
+/// The [`Mutant::TornFanout`] bug: each copy of an `Accept` after the
+/// first carries a `Noop` in place of its command.
+fn tear_fanouts(out: &mut [Envelope]) {
+    let mut sent = BTreeSet::new();
+    for envelope in out {
+        if let Wire::Paxos(Message::Accept {
+            ballot,
+            slot,
+            command,
             ..
-        } = message
+        }) = &mut envelope.msg
+            && !sent.insert((*slot, *ballot))
         {
-            *next_slot = *from_slot;
-            decided.clear();
-            pending.clear();
+            *command = Command::Control(Control::Noop);
         }
     }
 }

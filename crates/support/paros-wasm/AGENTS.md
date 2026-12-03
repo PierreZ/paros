@@ -39,7 +39,7 @@ calls the core (a core `assert!` in wasm is an abort): every refusal a script ca
 - `src/paxos/world/decree.rs` → `DecreeWorld` → Act I: bare `Proposer` + `Acceptor` at slot 0; phase *reach* is the network.
 - `src/paxos/world/decree/render.rs` → the Act I view (acceptor and proposer share one `NodeView`).
 - `src/paxos/world.rs` → `World`, `Party`, `Envelope`, `InFlight` → Act II on: constructors, `observe`, `settle`.
-- `src/paxos/world/verbs.rs` → wire, clock, client and handoff verbs (`propose(.., column)`, `relinquish`).
+- `src/paxos/world/verbs.rs` → wire, clock and client verbs (`propose(.., column)`, `compact`).
 - `src/paxos/world/history.rs` → the client's record and linearizability judge.
 - `src/paxos/world/lifecycle.rs` → crash, the two seams, restart, wipe (boot refused, narrated), corrupt.
 - `src/paxos/world/forge.rs` → `World::skip_phase1` (`Action::SkipPhase1`): the fault of the
@@ -82,8 +82,7 @@ calls the core (a core `assert!` in wasm is an abort): every refusal a script ca
 - `src/paxos/trace/compart.rs` → the compartmentalized page (#943 (compartmentalized
   diagram)): the game colocates every role, so this page has its own small driver. Three `ColocatedNode`s, two
   `ProxyLeader`s, two `ReplicaNode`s and a `Batcher`; the driver only moves messages, and
-  every state line and quorum answer is read off those roles. The handoff run stays a
-  `Recorder` run on its level, with its own lanes. Its "Break the rule" run has a `Commit`
+  every state line and quorum answer is read off those roles. Its "Break the rule" run has a `Commit`
   that the driver writes (`Run::forge_commit`): a proxy leader that commits after one vote.
   Its tour run, `tour` (chapter "Split the leader"), is one world: node 0 first writes alone
   (`Delegation::Colocated`; the replicas do not run yet, so no message goes to them), then

@@ -149,10 +149,6 @@ struct Reach {
     /// A proxy's `Commit` arrived at a leader that had already taken the
     /// round back (the two verdicts agreed).
     commit_after_take_back: u64,
-    /// A handoff successor re-delegated an inherited round.
-    handoff_redelegated: u64,
-    /// A proxy refreshed a round's leader hint on a re-delegation.
-    leader_hint_refreshed: u64,
     /// A proxy crashed with rounds open.
     proxy_crashed_open: u64,
     /// A proxy evicted an unanswered round on its retention budget.
@@ -187,8 +183,6 @@ impl Reach {
             ("taken_back", self.taken_back),
             ("decided_after_take_back", self.decided_after_take_back),
             ("commit_after_take_back", self.commit_after_take_back),
-            ("handoff_redelegated", self.handoff_redelegated),
-            ("leader_hint_refreshed", self.leader_hint_refreshed),
             ("proxy_crashed_open", self.proxy_crashed_open),
             ("round_expired", self.round_expired),
             ("nack_relayed", self.nack_relayed),
@@ -541,18 +535,7 @@ impl World {
                 let Some(proxy) = self.proxy(id).live.as_mut() else {
                     return;
                 };
-                let delegator_before = match &envelope.msg {
-                    Message::Accept { slot, .. } => proxy.delegator(*slot),
-                    _ => None,
-                };
                 proxy.step(envelope.msg.clone());
-                if let (Some(before), Message::Accept { slot, leader, .. }) =
-                    (delegator_before, &envelope.msg)
-                    && proxy.delegator(*slot) == Some(*leader)
-                    && before != *leader
-                {
-                    self.reach.leader_hint_refreshed += 1;
-                }
                 self.drain_proxy(id);
             }
         }
@@ -659,12 +642,6 @@ impl World {
             }
         }
         self.drain_node(leader);
-        // Now and then the leader hands off with this very round in flight:
-        // the successor inherits it and re-delegates it, which is the case
-        // the proxy's leader-hint refresh exists for.
-        if self.chaos && self.rng.chance(1, 5) {
-            self.handoff();
-        }
     }
 
     // ---- faults -----------------------------------------------------------
@@ -706,40 +683,14 @@ impl World {
                     self.boot_node(id);
                 }
             }
-            95..=96 => {
+            _ => {
                 let leaders = self.leaders();
                 if let Some(&leader) = self.rng.pick(&leaders) {
                     self.site(leader).live.as_mut().expect("live").step_down();
                     self.drain_node(leader);
                 }
             }
-            _ => self.handoff(),
         }
-    }
-
-    /// A leader hands its authority to a random peer; the successor's
-    /// inherited rounds are re-delegated.
-    fn handoff(&mut self) {
-        let leaders = self.leaders();
-        let Some(&leader) = self.rng.pick(&leaders) else {
-            return;
-        };
-        let node = self.site(leader).live.as_mut().expect("live");
-        let candidates = node.handoff_candidates();
-        let Some(&target) = self.rng.pick(&candidates) else {
-            return;
-        };
-        let node = self.site(leader).live.as_mut().expect("live");
-        let receipt = node.relinquish_to(target);
-        if self.trace {
-            eprintln!("  handoff {} -> {}: {receipt:?}", leader.0, target.0);
-        }
-        if let Some(receipt) = receipt
-            && receipt.pending > 0
-        {
-            self.reach.handoff_redelegated += 1;
-        }
-        self.drain_node(leader);
     }
 
     // ---- checks -------------------------------------------------------------
@@ -947,8 +898,6 @@ fn proxy_leaders_are_safe_under_chaos_and_live_after_it() {
         total.taken_back += reach.taken_back;
         total.decided_after_take_back += reach.decided_after_take_back;
         total.commit_after_take_back += reach.commit_after_take_back;
-        total.handoff_redelegated += reach.handoff_redelegated;
-        total.leader_hint_refreshed += reach.leader_hint_refreshed;
         total.proxy_crashed_open += reach.proxy_crashed_open;
         total.round_expired += reach.round_expired;
         total.nack_relayed += reach.nack_relayed;

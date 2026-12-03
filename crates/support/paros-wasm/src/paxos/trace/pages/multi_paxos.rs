@@ -100,8 +100,6 @@ pub(super) fn multi_paxos() -> Trace {
             stale_promise(),
             recovery_crash(),
             trimmed(),
-            handoff(),
-            handoff_lost(),
             read_waits(),
             break_the_rule(),
             tour::the_log(),
@@ -175,8 +173,6 @@ fn base() -> Scenario {
     .choice("An old leader gets a Prepare", "stale-promise", 0)
     .choice("The new leader crashes too", "recovery-crash", 0)
     .choice("A node misses a truncation", "trimmed", 0)
-    .choice("Hand the leadership on", "handoff", 0)
-    .choice("The handoff is lost", "handoff-lost", 0)
     .choice("A read waits for a slot", "read-waits", 0)
     .choice("Break the rule: skip Phase 1", "break-the-rule", 0);
     run.finish("base", "No fault", log_outcome)
@@ -670,66 +666,6 @@ fn trimmed() -> Scenario {
         "What if a node misses a truncation?",
         log_outcome,
     )
-}
-
-/// The leader hands its leadership to node 1 with the same ballot and no
-/// Phase 1.
-fn handoff() -> Scenario {
-    let mut run = Recorder::new("act4/the-handoff");
-    lead(&mut run);
-    run.beat(
-        "Node 0 hands the leadership to node 1. It stops leading first, and the Relinquish \
-         names node 1 and carries the ballot.",
-    )
-    .play(
-        Action::Relinquish { node: 0, to: 1 },
-        "node 0 hands the leadership to node 1",
-    )
-    .settle(any);
-    run.beat("Node 1 leads with the same ballot. It writes bravo with no Phase 1.")
-        .play(propose(1, "bravo"), "the client writes bravo")
-        .settle(any);
-    back(
-        &mut run,
-        "Only the node that won a ballot can hand it on, and only once.",
-    );
-    run.finish("handoff", "Move the leader with no election", log_outcome)
-}
-
-/// The Relinquish is lost: no node leads until an election.
-fn handoff_lost() -> Scenario {
-    let mut run = Recorder::new("act4/the-handoff");
-    lead(&mut run);
-    run.beat("Node 0 stops leading and sends the Relinquish to node 1. It is lost.")
-        .play(
-            Action::Relinquish { node: 0, to: 1 },
-            "node 0 hands the leadership to node 1",
-        )
-        .drop_all(kind("Relinquish"));
-    run.beat("No node leads now. The clock of node 1 runs until its election timeout.")
-        .ask(
-            "The Relinquish is lost. Node 0 already stopped leading. What happens next?",
-            &[
-                "Node 0 leads again",
-                "No node leads until an election timeout",
-                "Node 1 leads with the old ballot",
-            ],
-            1,
-            "Node 0 gave up its ballot before it sent the Relinquish, so it cannot take it \
-             back. A lost handoff costs one election, never a value.",
-        )
-        .holds(no_leader, "no node leads");
-    for _ in 0..5 {
-        run.play(Action::Tick { node: 1 }, "the clock of node 1 ticks")
-            .settle(|message| message.kind != "Promise");
-    }
-    run.beat("Node 1 gets its promises and leads with a new ballot.")
-        .settle(any);
-    back(
-        &mut run,
-        "A failed handoff costs time, never a value: the next election takes over.",
-    );
-    run.finish("handoff-lost", "What if the handoff is lost?", log_outcome)
 }
 
 /// A read waits: a quorum says that slot 1 has votes, and node 1 answers

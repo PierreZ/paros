@@ -10,14 +10,13 @@
 (* nothing to guess. The other fields of an event are what the code        *)
 (* observed, and the binding asks that they are the model's: the report of *)
 (* a promise, the frontier of a win and the slots it knew learned, the     *)
-(* read fence of a basis, the index of a served read, the payload of a     *)
-(* handoff. Four events are no step when the model already holds what they *)
-(* say: a `propose` of a slot whose `Accept` a win, a probe or an install  *)
-(* sent, an `accept` of the leader's own round that the model recorded     *)
-(* when the round opened (`Allocate`, `Install`), a `learn` of a slot the  *)
-(* node learned (the prefix reaches a slot that a handoff payload named),  *)
-(* and a `rejoin` of a node that never retired (it lingered). A `direct`   *)
-(* is the check `Direct`. This module defines no step of its own.          *)
+(* read fence of a basis, the index of a served read. Four events are no   *)
+(* step when the model already holds what they say: a `propose` of a slot  *)
+(* whose `Accept` a win or a probe sent, an `accept` of the leader's own    *)
+(* round that the model recorded when the round opened (`Allocate`), a     *)
+(* `learn` of a slot the node learned, and a `rejoin` of a node that       *)
+(* never retired (it lingered). A `direct` is the check `Direct`. This     *)
+(* module defines no step of its own.                                      *)
 (*                                                                         *)
 (* Each trace spec of this folder extends this module, and its             *)
 (* configuration names the invariants its walk must keep. The walk writes  *)
@@ -44,7 +43,7 @@ RunFaults == Cardinality(Events("rot"))
 RunPaged == \E i \in Events("promise") : "upto" \in DOMAIN Trace[i]
 RunFloors == Events("compact") \cup Events("trim") \cup Events("fold") # {}
 RunCrashes == Cardinality(Events("crash"))
-RunHandoff == Events("relinquish") \cup Events("stepdown") # {}
+RunStepDowns == Events("stepdown") # {}
 RunMaxPos ==
   LET P == {Trace[i].high : i \in Events("fold")} \cup {Trace[i].first : i \in Events("fold")}
   IN IF P = {} THEN 0 ELSE Max(P)
@@ -160,9 +159,6 @@ TAccept ==
 
 \* A win, with the frontier of the owner and the slots below it that the
 \* owner knows chosen, each chosen with that value.
-AsRounds(m) ==
-  [s \in Slots |-> IF \E r \in m : r.slot = s THEN (CHOOSE r \in m : r.slot = s).val ELSE None]
-
 TWin ==
   /\ e.event = "win" /\ IsBallot /\ Has("front")
   /\ Win(e.bal)
@@ -170,15 +166,6 @@ TWin ==
   /\ front'[e.bal] = e.front
   /\ Has("known") =>
        (\A k \in e.known : k.slot \in Slots /\ k.val \in Values /\ Chosen(k.slot, k.val)) = TRUE
-
-\* A handoff, with the payload the code sent.
-TRelinquish ==
-  /\ e.event = "relinquish" /\ IsNode("from") /\ IsNode("to") /\ IsBallot
-  /\ Has("lo") /\ Has("nxt") /\ Has("dec") /\ Has("pen")
-  /\ leads[e.from] = e.bal
-  /\ Relinquish(e.from, e.to)
-  /\ [type |-> "rel", from |-> e.from, to |-> e.to, bal |-> e.bal, lo |-> e.lo,
-      nxt |-> e.nxt, dec |-> AsRounds(e.dec), pen |-> AsRounds(e.pen)] \in msgs'
 
 TRejoin ==
   /\ e.event = "rejoin" /\ IsNode("node")
@@ -225,8 +212,6 @@ Step ==
        /\ Has("led") /\ e.led = leads[e.node]
        /\ Restart(e.node, e.upto)
   \/ e.event = "stepdown" /\ IsNode("node") /\ StepDown(e.node)
-  \/ TRelinquish
-  \/ e.event = "install" /\ IsNode("node") /\ IsBallot /\ Install(e.node) /\ leads'[e.node] = e.bal
   \/ e.event = "direct" /\ IsBallot /\ IsSlot /\ IsValue /\ Direct(e.bal, e.slot, e.val)
   \/ e.event = "delegate" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
        /\ Proposed(e.bal, e.slot) = e.val

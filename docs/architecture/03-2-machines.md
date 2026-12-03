@@ -149,7 +149,7 @@ election part until the TLA+ gate of phase 6 (the `election` model with pre-vote
 - **A timer that fires twice with no reset is a panic** in the simulation (moonpool).
 - **Pre-vote** (#580, step 6.7): a candidate first asks whether it could win, so a healed
   partition does not depose a live leader. The stickiness test uses the same clock as the
-  election timer, and a handoff successor must pass it.
+  election timer.
 - **Cell policy is one record** in the cell control journal (step 6.4, #364). The environment of
   a process keeps node-local pacing only.
 
@@ -160,12 +160,12 @@ while it stops:
 
 1. **Stop accepting.** A `Write`, `SetLeader`, `Truncate` or `Read` that arrives is refused at
    once, `stopping: true` in its ack, with no verdict: retry elsewhere. Peer traffic goes on,
-   because the handoffs need it.
+   because the elections need it.
 2. **Finish the work in flight.** Every held call is answered from the slot it waits on, and
    every read waits out its own bound.
-3. **Hand the leaderships on**, at the same time as step 2. Each journal the node leads hands its
-   Phase-2 authority to a member (`relinquish_to`, the cooperative handoff). The stop waits for
-   the successor's first beat at that ballot. A coordinator that runs on the machine stops
+3. **Step down from the leaderships**, at the same time as step 2. Each journal the node leads
+   steps down (`step_down`), and a member wins the next election (the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`). The stop waits for the
+   first beat of the new leader. A coordinator that runs on the machine stops
    writing; the next candidate wins the term with `SetLeader` after one lease (section 3.3).
 4. **Flush.** Every batch whose flush flies lands.
 5. **Exit.** The loop returns, `parosd` logs `parosd_stopped` and exits 0.
@@ -213,7 +213,7 @@ disk full fails with `ENOSPC` before any byte lands, and the store answers
 - It re-opens **read-only**: a state of the live journal, not a longer quarantine. The decision
   is a new state, so the node keeps its Phase-1 promises and its reads. A read-only journal votes
   in Phase 1 and serves reads. It refuses every Phase-2 vote (`Accept`), the records of a
-  catch-up and a handoff to it, as lost messages, and it never campaigns. The reason is typed:
+  catch-up, as lost messages, and it never campaigns. The reason is typed:
   `reason = "disk_full"` on `journal_read_only` and `phase2_refused`.
 - `read_only_ticks` (30 s in the shipped profile, floor 1) after the fault, it is writable
   again. The time counts from the fault, not the re-open, so a full disk holds a journal

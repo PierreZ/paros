@@ -32,7 +32,6 @@ A walk is a `Flavor` of `consensus-sim` (`cluster/flavor.rs`), or its own walk w
 |---|---|---|---|
 | Single decree | `decree/` | `decree/DecreeTrace.tla` | the decree walk (`src/decree.rs`) |
 | Multi-Paxos on a majority, a grid, partitions | `multi-paxos/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `partitions` |
-| Leader handoff | `leader-handoff/`, `node/` | `node/LeaderHandoffTrace.tla` | `handoff` |
 | Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `compartments` |
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |

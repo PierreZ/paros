@@ -198,14 +198,6 @@ pub enum Action {
         #[serde(default)]
         client: Option<u64>,
     },
-    /// A leader hands its Phase-2 authority to a peer, under the same ballot
-    /// and with no Phase 1 of its own.
-    Relinquish {
-        /// The leader that gives the authority up.
-        node: u64,
-        /// The peer that is offered it.
-        to: u64,
-    },
     /// Rot one accepted record on `node`'s disk: its value is lost and its
     /// identity survives. The node reads it back at its next boot.
     Corrupt {
@@ -376,9 +368,6 @@ impl Action {
                 Some(client) => format!("ask node {node} for a quorum read for client {client}"),
                 None => format!("ask node {node} for a quorum read"),
             },
-            Action::Relinquish { node, to } => {
-                format!("tell node {node} to hand its leadership to node {to}")
-            }
             Action::Corrupt { node, slot } => {
                 format!("rot the record of node {node} for slot {slot}")
             }
@@ -455,9 +444,6 @@ pub enum ActionErrorCode {
     NotLeader,
     /// The action names a column the configuration in force does not have.
     BadColumn,
-    /// The node is not in a state a cooperative handoff may leave from, or
-    /// the peer named cannot take one.
-    HandoffRefused,
     /// This deployment names no matchmakers, so it has no matchmaker set to
     /// change and no reconfiguration to honour.
     NoMatchmakers,
@@ -582,10 +568,6 @@ mod tests {
                     client: None,
                 },
                 "ask node 1 for a quorum read",
-            ),
-            (
-                Action::Relinquish { node: 1, to: 2 },
-                "tell node 1 to hand its leadership to node 2",
             ),
             (
                 Action::Corrupt { node: 1, slot: 5 },
