@@ -7,6 +7,9 @@ import { REPO, url } from "../../nav";
 import { LESSONS, TLC_RUN, pathOf } from "../../course";
 import { CHAPTERS, played } from "../../tour";
 import { FLAVORS } from "../../flavors";
+const cap = (x: string) => x[0].toUpperCase() + x.slice(1);
+const WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+const lessonCount = WORD[LESSONS.length] ?? String(LESSONS.length);
 
 const traces = import.meta.glob("../../traces/*.json", { eager: true, import: "default" }) as Record<string, { scenarios: { id: string; beats?: unknown[] }[] }>;
 const traceOf = (page: string) => Object.entries(traces).find(([p]) => p.endsWith(`/${page}.json`))![1];
@@ -44,17 +47,17 @@ const WORDS = [
 const f = (n: number) => FLAVORS[n - 1];
 ---
 <Doc title="The Paxos course" kicker="Paxos" section="paxos/" siblings={[]}
-  description="A course in seven lessons, from one value to a journal that changes its acceptors. Every run on these pages is recorded from the real paros-consensus.">
+  description={`A course in ${lessonCount} lessons, from one value to a journal that changes its acceptors. Every run on these pages is recorded from the real paros-consensus.`}>
 
   <h2 id="map">The map</h2>
-  <p>One journal of a cell, from a write to the log. Each tag names the flavor that does the
+  <p>One journal, from a write to the log. Each tag names the flavor that does the
   work at that place. Click a tag to open its page.</p>
 
-  <div class="arch flavor-map" role="img" aria-label="A journal. Single-decree Paxos forms the cell and the matchmaker set. A client write goes to a batcher, then to the leader. The leader holds a ballot of Multi-Paxos and gives each write a slot. Proxy leaders send Phase 2 to the acceptors. The quorum system says which acceptors must answer. Matchmakers keep the configuration of each ballot. The chosen slots form the log, and replicas apply the log.">
+  <div class="arch flavor-map" role="img" aria-label="A journal. Single-decree Paxos chooses the next matchmaker set. A client write goes to a batcher, then to the leader. The leader holds a ballot of Multi-Paxos and gives each write a slot. Proxy leaders send Phase 2 to the acceptors. The quorum system says which acceptors must answer. Matchmakers keep the configuration of each ballot. The chosen slots form the log, and replicas apply the log.">
     <div class="cellframe">
       <span class="cellname">one journal</span>
       <div class="row">
-        <div class="box side">cell init · matchmaker set <small>the plan of the cell, chosen once</small>
+        <div class="box side">matchmaker set <small>the next set, chosen at each handover</small>
           <a class="ftag" href={url(f(1).path)}>1 · {f(1).name}</a></div>
       </div>
       <div class="arrow">▼</div>
@@ -89,13 +92,13 @@ const f = (n: number) => FLAVORS[n - 1];
   </div>
 
   <h2 id="course">The course</h2>
-  <p>Seven lessons, in order, one on each Paxos flavor. Each lesson is a group of recorded runs on one page. A run tells
+  <p>{cap(lessonCount)} lessons, in order, on the Paxos flavors. Each lesson is a group of recorded runs on one page. A run tells
   one idea per screen, and before some screens it asks what will happen. At the end of a run,
   the page offers the next run of the lesson.</p>
   <a class="tour-entry" href={url("paxos/tour/")}>
     <span class="tour-entry-kicker label">Start here · {CHAPTERS.length} chapters · about {tourMinutes} min</span>
     <span class="tour-entry-title">▶ Watch the tour</span>
-    <span class="tour-entry-text">One chapter for each of lessons 1 to 7. Press Play and watch the recorded runs, with no question. Each chapter ends with its lesson and its first exercise.</span>
+    <span class="tour-entry-text">One chapter for each lesson. Press Play and watch the recorded runs, with no question. Each chapter ends with its lesson and its first exercise.</span>
   </a>
   <p class="course-resume" data-course-resume hidden></p>
   <ol class="course">

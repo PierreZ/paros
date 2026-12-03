@@ -25,7 +25,7 @@ export const FLAVORS: Flavor[] = [
     flavor: "Matchmakers keep the acceptors of each ballot. A change of acceptors is a new ballot." },
   { n: 4, name: "Compartmentalized Paxos", page: "compartmentalized", path: "paxos/compartmentalized/",
     problem: "One leader does all the work, so one machine sets the throughput.",
-    flavor: "The leader splits into roles that scale alone. The leader moves with no election." },
+    flavor: "The leader splits into roles that scale alone. Only the leader gives out slots." },
   { n: 5, name: "Quorums", page: "quorums", path: "paxos/quorums/",
     problem: "Every write touches a majority of the acceptors.",
     flavor: "The quorum system says which acceptors must answer each phase." },

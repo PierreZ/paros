@@ -17,7 +17,7 @@ const tour = { chapters: played(byPage, url), all: true };
 const json = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c");
 ---
 <Doc title="The tour" kicker="Paxos" section="paxos/" siblings={[]}
-  description="The Paxos flavors in seven short chapters of recorded runs. Press Play and watch: each run is recorded from the real paros-consensus.">
+  description={`The Paxos flavors in ${tour.chapters.length} short chapters of recorded runs. Press Play and watch: each run is recorded from the real paros-consensus.`}>
   <div data-steps hidden></div>
   <noscript><p>The tour needs JavaScript. Each chapter is also a lesson of the <a href={url("paxos/#course")}>course</a>.</p></noscript>
   <script is:inline type="application/json" id="trace" data-tour="on" data-source="paros-consensus" set:html={json(trace)} />
