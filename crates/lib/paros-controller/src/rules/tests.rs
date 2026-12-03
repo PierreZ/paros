@@ -518,6 +518,48 @@ fn rule_6_orders_nothing_without_an_effective_floor_or_on_another_floor() {
     assert_eq!(decide(&view), Decision::Steady);
 }
 
+/// The view of [`silent_three`] with the floor [`LEADS`] effective and node
+/// 5 outside, waiting for the matchmakers' check at that floor: a check
+/// that never ends while a matchmaker of the set does not answer.
+fn silent_three_and_unchecked(spares: &[u64]) -> (AcceptorConfig, View) {
+    let (config, mut view) = silent_three(spares);
+    relead(&mut view, &config, |leading| {
+        leading.gc_effective = Some(LEADS);
+    });
+    view.observe_node(outside(5, &config, Some(LEADS)));
+    (config, view)
+}
+
+#[test]
+fn rule_6_yields_to_the_replacement_of_a_silent_member() {
+    // A check that never ends keeps rule 6 true in each round; rule 14
+    // still replaces the silent member.
+    let (_, view) = silent_three_and_unchecked(&[4]);
+    assert_eq!(
+        evaluate(&view, &[spare(4)], &POLICY),
+        reconfigure_to(majority(&[1, 2, 4])),
+        "a replacement does not wait for a retirement"
+    );
+}
+
+#[test]
+fn rule_6_takes_the_place_of_a_hold_of_rules_7_to_13() {
+    let retire = Decision::Order(Order::Retire {
+        node: NodeId(5),
+        watermark: LEADS,
+    });
+    // Rule 10: no spare can replace the silent member.
+    let (_, view) = silent_three_and_unchecked(&[]);
+    assert_eq!(evaluate(&view, &[], &POLICY), retire);
+    // Rule 8: the leadership is not settled.
+    let (config, mut view) = silent_three_and_unchecked(&[4]);
+    relead(&mut view, &config, |leading| {
+        leading.gc_effective = Some(LEADS);
+        leading.settled = false;
+    });
+    assert_eq!(evaluate(&view, &[spare(4)], &POLICY), retire);
+}
+
 // ---- rule 7 ---------------------------------------------------------------
 
 #[test]

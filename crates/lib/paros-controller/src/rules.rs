@@ -12,7 +12,7 @@
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
-//! | 6 | `L` made the GC floor `w` effective, and a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w` | Order: [`Order::Retire`] |
+//! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
 //! | 7 | No member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
@@ -21,6 +21,16 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
+//!
+//! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
+//! never ends hides a silent member)): a `Retire` takes the place of a
+//! `Steady` or of a hold of rules 7 to 13, never of the `Reconfigure` of
+//! rule 14. A retirement check needs each matchmaker of the set in force,
+//! so while one of them does not answer, the node reports the same
+//! unchecked floor in each round: a rule 6 read first would order the same
+//! `Retire` in each round and never let the controller replace a silent
+//! member. A replacement does not wait for a retirement; a retirement
+//! waits at most for one replacement, and the next round orders it again.
 //!
 //! Past rule 7 a member is **silent** on two witnesses: the leader missed it
 //! for [`Policy::silent_windows`] windows in a row, and the member itself
@@ -280,12 +290,31 @@ pub fn evaluate(view: &View, spares: &[NodeId], policy: &Policy) -> Decision {
     if !config.has_phase1_quorum(&fresh) {
         return Decision::Hold(HoldReason::Phase1Lost);
     }
-    // Rule 6.
-    if let Some(order) = retirable(view, policy, config, leading, spares) {
-        return Decision::Order(order);
+    // Rules 7 to 14, then rule 6: a `Retire` never takes the place of a
+    // `Reconfigure`.
+    let healing = heal(view, policy, leader, leading, &fresh, spares);
+    if matches!(healing, Decision::Order(Order::Reconfigure { .. })) {
+        return healing;
     }
+    match retirable(view, policy, config, leading, spares) {
+        Some(order) => Decision::Order(order),
+        None => healing,
+    }
+}
+
+/// Rules 7 to 14: replace the lowest silent member of `C` that a spare can
+/// replace, or say why none is replaced.
+fn heal(
+    view: &View,
+    policy: &Policy,
+    leader: &NodeFeedback,
+    leading: &LeaderFeedback,
+    fresh: &BTreeSet<NodeId>,
+    spares: &[NodeId],
+) -> Decision {
+    let config = &leader.acceptors;
     // Rule 7.
-    let silent = silent_members(config, leading, &fresh, policy);
+    let silent = silent_members(config, leading, fresh, policy);
     let Some(&lowest) = silent.first() else {
         return Decision::Steady;
     };
@@ -302,7 +331,7 @@ pub fn evaluate(view: &View, spares: &[NodeId], policy: &Policy) -> Decision {
     // lowest one when none can be replaced.
     let mut first_hold = None;
     for &node in &silent {
-        match replacement(view, policy, leader, &fresh, node, spares) {
+        match replacement(view, policy, leader, fresh, node, spares) {
             Ok(next) => {
                 // Rule 14.
                 assert!(!next.contains(node), "the silent member leaves");

@@ -75,7 +75,10 @@ The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
 above the leader's), no Phase-1 quorum of fresh members. Rule 6 retires a
-node outside each configuration in force once the leader made a GC floor effective. Rule 7 is
+node outside each configuration in force once the leader made a GC floor effective. Rule 6 is
+read after rules 7 to 14: a `Retire` takes the place of their `Steady` or hold, never of the
+`Reconfigure` of rule 14, so a retirement check that waits for a matchmaker never hides a silent
+member (#1589 (a retirement check that never ends hides a silent member)). Rule 7 is
 `Steady` when no member is silent. Rule 5 gives no hold by itself. Rules 8 to 11 and 13 hold
 when no replacement can start now: the leadership is not settled (8), a configuration other than
 the leader's is still in force (9), no spare fits or none is admitted (10, 11), or no new
@@ -179,6 +182,13 @@ judges:
   order leaves a checked node running. The node's driver keeps the order and calls `may_retire`
   until the node retires (`Controllers::retiring`, `cluster/control.rs`); `HEALED` requires that
   the node retires, and `Mutant::DropRetires` is its control.
+- **A retirement check that never ends** (#1589 (a retirement check that never ends hides a
+  silent member)). A check needs each matchmaker of the set in force, so while one of them does
+  not answer, the node reports the same unchecked floor in each round. A rule 6 read first
+  orders the same `Retire` in each round, and the controller never replaces a silent member, so
+  rule 6 yields to rule 14. In half the seeds of the `healing` walk a matchmaker stops at the
+  calm and comes back only once the member is replaced (or no node can replace it); a rule 6
+  read first fails `HEALED` there, and `CONTROL_HEAL_PAST_RETIRE` is reached.
 - **A grid moves members.** A grid places members by their sorted position, so a spare whose id
   does not sort in the place of the silent member moves other members to other columns. Rule 13
   judges the new configuration as it is built (§4.8.2).

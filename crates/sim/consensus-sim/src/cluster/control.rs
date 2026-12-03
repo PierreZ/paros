@@ -12,7 +12,11 @@
 //!   the same time make safe (§4.8.1 of `docs/architecture/`).
 //!
 //! When the faults stop, one member of the configuration in force stops for
-//! good ([`Cluster::calm`](moonpool_walk::Model::calm)). Goal 2 is the
+//! good ([`Cluster::calm`](moonpool_walk::Model::calm)). In half the seeds a
+//! matchmaker stops with it and comes back only once that member is
+//! replaced, or once no node can replace it: until then no retirement check
+//! ends, and the controller must replace the member all the same (#1589 (a
+//! retirement check that never ends hides a silent member)). Goal 2 is the
 //! oracle ([`Cluster::healed`]): once the faults stop, within the settle
 //! rounds of the walk, each member of the configuration in force runs and
 //! the fresh controller is `Steady`, or it holds for a reason that the
@@ -22,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
+use paros_consensus::membership::MatchmakerId;
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Order, Policy, View, evaluate};
@@ -68,6 +73,10 @@ pub(super) struct Controllers {
     members: BTreeSet<NodeId>,
     /// The member that stopped for good when the faults stopped.
     pub(super) dead: Option<NodeId>,
+    /// The matchmaker that stopped with it. It stays down until that
+    /// member left the configuration in force, or until no node runs that
+    /// could replace it.
+    pub(super) held: Option<MatchmakerId>,
     /// Each node that the driver started to retire, with the watermarks of
     /// its `Retire` orders. Rule 6 orders no more once the matchmakers
     /// checked the node at the floor in force, so the node's own driver
@@ -84,6 +93,7 @@ impl Cluster {
             return;
         }
         let chaos = cx.phase() == Phase::Chaos;
+        self.release_held();
         self.finish_retirements(cx);
         let round = self.gather();
         let lost: Vec<bool> =
@@ -120,6 +130,11 @@ impl Cluster {
         sometimes!(
             matches!(stale, Decision::Order(_)),
             reach::CONTROL_STALE_ORDER
+        );
+        sometimes!(
+            matches!(fresh, Decision::Order(Order::Reconfigure { .. }))
+                && round_waits(&self.control.behind, &spares),
+            reach::CONTROL_HEAL_PAST_RETIRE
         );
         if !chaos && let Decision::Order(order @ Order::Reconfigure { leader, .. }) = &fresh {
             let members = self.members_of(*leader);
@@ -306,6 +321,60 @@ impl Cluster {
             self.crash_node(id, cx);
             cx.crashed(&super::Party::Node(id));
         }
+        // Half the seeds: a matchmaker that runs stops too, so that each
+        // retirement check waits for it.
+        if cx.rng().chance(1, 2) {
+            let running: Vec<MatchmakerId> = self
+                .matchmakers
+                .iter()
+                .filter(|site| site.live.is_some())
+                .map(|site| site.id)
+                .collect();
+            if let Some(&matchmaker) = cx.rng().pick(&running) {
+                self.control.held = Some(matchmaker);
+                let party = super::Party::Matchmaker(matchmaker);
+                moonpool_walk::Model::crash(self, &party, cx);
+                cx.crashed(&party);
+            }
+        }
+    }
+
+    /// Bring back the matchmaker held down since the calm, once the member
+    /// that stopped for good left the configuration of the leader, or once
+    /// no node runs that could replace it.
+    fn release_held(&mut self) {
+        let Some(id) = self.control.held else { return };
+        let leaders = self.leaders();
+        let [leader] = leaders.as_slice() else { return };
+        let Some(node) = self.node(*leader).live.as_ref() else {
+            return;
+        };
+        let members = node.acceptors().members().to_vec();
+        let replaced = self
+            .control
+            .dead
+            .is_none_or(|dead| !members.contains(&dead));
+        if replaced || !self.spare_runs(&members) {
+            self.control.held = None;
+            self.matchmaker_mut(id).boot();
+            assert!(
+                self.matchmaker(id).live.is_some(),
+                "a released matchmaker runs"
+            );
+        }
+    }
+
+    /// The driver's own count: whether a node of the pool runs outside
+    /// `members`, is not retired, was never a member and does not leave the
+    /// cell, so that it could replace a member.
+    fn spare_runs(&self, members: &[NodeId]) -> bool {
+        self.pool.iter().any(|id| {
+            !members.contains(id)
+                && Some(*id) != self.leaving()
+                && self.node(*id).live.is_some()
+                && !self.retired.contains(id)
+                && !self.control.members.contains(id)
+        })
     }
 
     /// Goal 2, judged once the faults stop: each member of the
@@ -329,13 +398,7 @@ impl Cluster {
             .filter(|id| self.node(*id).live.is_none())
             .collect();
         // The driver's own count of a node that could replace one.
-        let spare_runs = self.pool.iter().any(|id| {
-            !members.contains(id)
-                && Some(*id) != self.leaving()
-                && self.node(*id).live.is_some()
-                && !self.retired.contains(id)
-                && !self.control.members.contains(id)
-        });
+        let spare_runs = self.spare_runs(members);
         // A node that runs outside the configuration in force, and that a
         // configuration named or that leaves the cell, retires once the
         // leader made a floor effective: rule 6 orders it, and its driver
@@ -391,4 +454,15 @@ fn observe(view: &mut View, round: &Round, lost: &[bool]) {
             view.observe_matchmaker(feedback.clone());
         }
     }
+}
+
+/// Whether the newest round of `behind` holds a node, not a spare, that
+/// waits for the matchmakers' check of its retirement.
+fn round_waits(behind: &VecDeque<Round>, spares: &[NodeId]) -> bool {
+    behind.back().is_some_and(|round| {
+        round
+            .nodes
+            .iter()
+            .any(|node| node.retirement_unchecked.is_some() && !spares.contains(&node.id))
+    })
 }

@@ -76,6 +76,12 @@ pub mod reach {
     /// A node retired at its driver once the matchmakers checked it, with no
     /// further order of a controller.
     pub const CONTROL_RETIRED_CHECKED: &str = "cluster: a checked node retired at its own driver";
+    /// The fresh controller ordered the replacement of a silent member
+    /// while a node outside the configuration waited for the matchmakers'
+    /// check of its retirement (#1589 (a retirement check that never ends
+    /// hides a silent member)).
+    pub const CONTROL_HEAL_PAST_RETIRE: &str =
+        "cluster: a member replaced while a retirement waited";
     /// A durable quorum chose a slot.
     pub const CHOSEN: &str = "cluster: a durable quorum chose a slot";
     /// A second leadership was elected after the first.
@@ -573,7 +579,13 @@ impl Model for Cluster {
                     self.drain_replica(id, cx);
                 }
             }
-            Party::Matchmaker(id) => self.matchmaker_mut(id).boot(),
+            // A matchmaker that the controllers' walk holds down stays
+            // down until the member that stopped for good is replaced.
+            Party::Matchmaker(id) => {
+                if self.control.held != Some(id) {
+                    self.matchmaker_mut(id).boot();
+                }
+            }
         }
     }
 
