@@ -18,6 +18,7 @@ use crate::contract::write::RetireMark;
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
+use crate::replica::catch_up::CatchUp;
 
 impl ColocatedNode {
     /// Construct from a read-only [`Storage`] by reading durable state back in.
@@ -134,7 +135,6 @@ impl ColocatedNode {
             replica,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
-            pending_read_states: Vec::new(),
             quorum_reads: QuorumReads::new(),
             pending_recovery_batch: None,
             limits,
@@ -145,7 +145,7 @@ impl ColocatedNode {
             election_elapsed: 0,
             pull_index: None,
             pull_beats: 0,
-            catchup_asked: None,
+            catch_up: CatchUp::default(),
             election_timeout: 0,
             needs_election_timeout: true,
             counters: NodeCounters::default(),

@@ -334,27 +334,14 @@ impl ColocatedNode {
         need
     }
 
-    /// The open catch-up request of this node (`catchup_asked`), if it still
-    /// asks for a slot the node misses. A request below
-    /// [`Self::catch_up_need`] is answered and dropped here.
-    pub(super) fn open_catch_up(&mut self) -> Option<Slot> {
-        let need = self.catch_up_need();
-        if self.catchup_asked.is_some_and(|asked| asked < need) {
-            self.catchup_asked = None;
-        }
-        assert!(
-            self.catchup_asked.is_none_or(|asked| asked >= need),
-            "an open request asks for a slot the node misses"
-        );
-        self.catchup_asked
-    }
-
     /// A `CatchUpRequest` from this node for the decided range from
-    /// `from_slot`. It records the lowest open slot asked (`catchup_asked`):
-    /// a `TrimmedTo` is taken only as an answer to an open request.
+    /// `from_slot`. It records the lowest open slot asked ([`CatchUp`]): a
+    /// `TrimmedTo` is taken only as an answer to an open request.
+    ///
+    /// [`CatchUp`]: crate::replica::catch_up::CatchUp
     pub(super) fn catch_up_request(&mut self, from_slot: Slot) -> Message {
-        let open = self.open_catch_up();
-        self.catchup_asked = Some(open.map_or(from_slot, |a| a.min(from_slot)));
+        let need = self.catch_up_need();
+        self.catch_up.ask(need, from_slot);
         Message::CatchUpRequest {
             from: self.config.id,
             from_slot,
@@ -407,8 +394,7 @@ impl ColocatedNode {
     /// deposed one does.
     ///
     /// The fence and the ack window die with the leadership (inside
-    /// [`Proposer::abandon`]); quorum reads and already-served
-    /// `pending_read_states` stay — a quorum read touches no leader state,
+    /// [`Proposer::abandon`]); open and served quorum reads stay — a quorum read touches no leader state,
     /// and the driver drains the served ones this same batch.
     pub(super) fn clear_leadership_state(&mut self) {
         self.proposer.abandon();

@@ -77,7 +77,7 @@ impl ReplicaReady<'_> {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn read_states(&self) -> &[ReadState] {
-        let reads = &self.node.pending_read_states;
+        let reads = self.node.quorum_reads.served();
         assert!(
             reads.iter().all(|r| self.node.replica.covers(r.index)),
             "a surfaced read is covered by this replica's fold"

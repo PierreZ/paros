@@ -52,6 +52,8 @@
 //!
 //! Hard `assert!`s throughout (AGENTS.md, *Assertion doctrine*).
 
+pub(crate) mod catch_up;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::write::WriteOp;

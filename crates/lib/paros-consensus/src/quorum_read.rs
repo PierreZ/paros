@@ -85,7 +85,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::membership::AcceptorConfig;
+use crate::membership::{AcceptorConfig, QuorumSystem};
 use crate::types::{Ballot, Slot};
 
 /// The **read basis** (#260): the configuration a node's quorum reads are
@@ -291,16 +291,26 @@ impl<Id: Copy + Ord> QuorumRead<Id> {
     }
 }
 
-/// Every quorum read a node has open, in creation order (see the module
-/// doc). Generic over the acceptor identity like every tally in the crate.
+/// The **reader** of one deployment: every quorum read it has open, in
+/// creation order, and the reads it served since the driver last took them
+/// (see the module doc). A node and a replica each hold one and feed it the
+/// same way; only the reader's own vote and its fence differ, and the
+/// deployment hands those in. Generic over the acceptor identity like every
+/// tally in the crate.
 #[derive(Clone, Debug)]
 pub struct QuorumReads<Id> {
     reads: Vec<QuorumRead<Id>>,
+    /// The reads served and not yet taken by the driver
+    /// ([`QuorumReads::served`], cleared by [`QuorumReads::clear_served`]).
+    served: Vec<ReadState>,
 }
 
 impl<Id> Default for QuorumReads<Id> {
     fn default() -> Self {
-        Self { reads: Vec::new() }
+        Self {
+            reads: Vec::new(),
+            served: Vec::new(),
+        }
     }
 }
 
@@ -336,11 +346,14 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         self.reads.is_empty()
     }
 
-    /// Open a read at `ctx` against `row` of `config` (bound to the reader
-    /// at `config_since`) — the row [`AcceptorConfig::row_of`] derives for
-    /// `ctx`, or one the caller chose ([`AcceptorConfig::read_row`]) — seeded
-    /// with the reader's own watermark when it is itself an addressee of
-    /// that row (`own: Some((me, watermark))`). Returns the addressees the
+    /// Open a read at `ctx` over the basis's configuration (bound to the
+    /// reader at the basis ballot). The read asks one row: the one the
+    /// caller chose, or the default [`AcceptorConfig::row_of`] derives for
+    /// `ctx` when the configuration lacks it ([`AcceptorConfig::read_row`]);
+    /// a grid with full columns reads one row, any other system the whole
+    /// membership. A reader that votes names itself and its own watermark
+    /// (`own: Some((me, watermark))`): when it is an addressee of the row,
+    /// its watermark is its own first answer. Returns the addressees the
     /// caller sends `PreRead` to — the row minus the reader itself.
     ///
     /// `None`, with nothing changed, when a read is already open at `ctx`
@@ -348,8 +361,8 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     ///
     /// # Panics
     ///
-    /// If `row` is not a row of `config`'s quorum system (a row under a
-    /// majority, or one past a grid's last).
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
     pub fn open(
         &mut self,
         ctx: u64,
@@ -366,17 +379,15 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             since: config_since,
             fence,
         } = basis;
+        let row = config.read_row(ctx, row);
         assert!(
-            config.admits_read_row(row),
-            "a quorum read is opened against a row of its configuration"
+            row.is_some()
+                == matches!(config.quorum_system(), QuorumSystem::Grid { rows, acks, .. } if acks == rows),
+            "a read names a row exactly under a grid with full columns"
         );
         let mut watermarks = BTreeMap::new();
         let mut addressees = config.phase1_addressees(row);
-        if let Some((me, watermark)) = own {
-            assert!(
-                config.is_phase1_addressee(me, row),
-                "a reader seeds its own watermark only as an addressee of the row"
-            );
+        if let Some((me, watermark)) = own.filter(|(me, _)| config.is_phase1_addressee(*me, row)) {
             watermarks.insert(me, watermark);
             addressees.retain(|id| *id != me);
         }
@@ -488,8 +499,8 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// quorum of its configuration **in its row**) confirms at the maximum
     /// watermark, and a confirmed read whose index — that maximum, raised to
     /// its basis's fence — `covered` (the replica's answer, "applied at or
-    /// past this index") is served. Returns the served `(ctx, index)` pairs
-    /// in creation order and drops them.
+    /// past this index") is served: it leaves the open reads and joins
+    /// [`QuorumReads::served`], in creation order.
     ///
     /// # Panics
     ///
@@ -497,7 +508,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// [`QuorumReads::fold`]'s row guard refuses any other sender, restated
     /// here so the quorum predicate is never fed an id that is not one of
     /// the row's.
-    pub fn serve(&mut self, covered: impl Fn(Option<Slot>) -> bool) -> Vec<(u64, Option<Slot>)> {
+    pub fn serve(&mut self, covered: impl Fn(Option<Slot>) -> bool) {
         let mut served = Vec::new();
         self.reads.retain_mut(|read| {
             if read.stage == Stage::Tallying {
@@ -533,17 +544,32 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
             if !covered(index) {
                 return true;
             }
-            served.push((read.ctx, index));
+            served.push(ReadState {
+                ctx: read.ctx,
+                index,
+            });
             false
         });
         // A served read leaves the tally: it surfaces exactly once.
         assert!(
             served
                 .iter()
-                .all(|(ctx, _)| self.reads.iter().all(|r| r.ctx != *ctx)),
+                .all(|r| self.reads.iter().all(|open| open.ctx != r.ctx)),
             "a served read is no longer pending"
         );
-        served
+        self.served.extend(served);
+    }
+
+    /// The reads served since the last [`QuorumReads::clear_served`], in
+    /// the order they were served: what a deployment's `Ready` surfaces.
+    #[must_use]
+    pub fn served(&self) -> &[ReadState] {
+        &self.served
+    }
+
+    /// Forget the served reads: the driver took them with its batch.
+    pub fn clear_served(&mut self) {
+        self.served.clear();
     }
 
     /// Drop every read older than `ttl` ticks at `now` (a row that never

@@ -1,6 +1,4 @@
-use super::{
-    APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE, RESEND_BATCH,
-};
+use super::{APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE, RESEND_BATCH};
 
 /// The default limits run every page at its ceiling. They pass their own
 /// check.

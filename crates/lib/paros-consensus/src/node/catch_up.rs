@@ -191,12 +191,12 @@ impl ColocatedNode {
             return;
         }
         // A jump is taken only as the answer to an open request of this node
-        // that asked below the point (`open_catch_up`): a request whose range
+        // that asked below the point (`CatchUp::takes_trim`): a request whose range
         // the node already holds is answered and closed. A peer also sends a
         // trim point unasked, when it pushes a decided prefix to a node whose
         // beat is behind; such a node asks the peer from the first slot it
         // misses, and takes the answer.
-        if self.open_catch_up().is_none_or(|asked| asked >= point) {
+        if !self.catch_up.takes_trim(self.catch_up_need(), point) {
             let request = self.catch_up_request(self.catch_up_need());
             self.send(from, request);
             return;
@@ -208,7 +208,7 @@ impl ColocatedNode {
         self.acceptor
             .trim_to(point, sealed, &mut self.pending_writes);
         // The jump answers every request open below the point.
-        self.catchup_asked = None;
+        self.catch_up.answered();
         // A probe blocked below the point is resolved by the jump as well:
         // the slot is chosen and gone cluster-wide (#409, the split-floor
         // outage reaches it).
