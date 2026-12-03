@@ -21,7 +21,8 @@ export function sourceOf(meta, read = repoFile) {
   const m = metaPairs(meta);
   if (!m.source) return null;
   if (!m.from || !m.to) throw new Error(`a code block from ${m.source} names no from and to`);
-  return excerpt(read(m.source), m.from, m.to, Number(m.after ?? 0));
+  const after = m.after === undefined ? 0 : /^\d+$/.test(m.after) ? Number(m.after) : NaN;
+  return excerpt(read(m.source), m.from, m.to, after);
 }
 
 /**

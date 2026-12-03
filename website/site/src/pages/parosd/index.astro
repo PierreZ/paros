@@ -8,7 +8,7 @@ import { goals, spelled } from "../../lib/source.mjs";
 // The goals, read from the table of §1.1 of docs/architecture/01-goal.md.
 const GOALS = goals();
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-// `code` spans of the table, as HTML.
+// `code` spans of the table, as HTML (goals() refuses any other Markdown).
 const md = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/`([^`]+)`/g, "<code>$1</code>");
 const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
 const A = `${REPO}/blob/main/docs/architecture`;
@@ -29,7 +29,7 @@ const A = `${REPO}/blob/main/docs/architecture`;
   <p>{cap(spelled(GOALS.length))} goals say what paros is for and how it is built. Each rule of the design is a
   consequence of one of them (<a href={`${REPO}/blob/main/docs/architecture/01-goal.md`}><code>docs/architecture/01-goal.md</code></a>, §1.1).</p>
   <ol>
-    {GOALS.map((g) => <li><strong>{g.goal}.</strong> <Fragment set:html={md(g.short)} /></li>)}
+    {GOALS.map((g) => <li><strong>{g.goal.replace(/\.$/, "")}.</strong> <Fragment set:html={md(g.short)} /></li>)}
   </ol>
   <p>The features of the first version stay. Its structure changes: the service becomes a stack
   of layers on the journal v1, and each layer is a crate with its own model and its own

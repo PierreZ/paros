@@ -24,15 +24,18 @@ export function repoFile(path) {
 
 /**
  * The lines of `text` from the first line with `from` to the next line with
- * `to`, both included, and `after` more lines, with their common indent taken
- * off. Throws when one is missing, so a page never shows code that is gone.
+ * `to` (after the `from` line), both included, and `after` more lines, with
+ * their common indent taken off. Throws when a marker is missing or when the
+ * file ends before the `after` lines, so a page never shows code that is gone.
  */
 export function excerpt(text, from, to, after = 0) {
+  if (!Number.isInteger(after) || after < 0) throw new Error(`after must be a count of lines, not ${after}`);
   const lines = text.split("\n");
   const a = lines.findIndex((l) => l.includes(from));
   if (a < 0) throw new Error(`no line with ${from}`);
-  const b = lines.findIndex((l, i) => i >= a && l.includes(to));
+  const b = lines.findIndex((l, i) => i > a && l.includes(to));
   if (b < 0) throw new Error(`no line with ${to} after ${from}`);
+  if (b + after >= lines.length) throw new Error(`the file ends before ${after} lines after ${to}`);
   const part = lines.slice(a, b + 1 + after);
   const indent = Math.min(...part.filter((l) => l.trim()).map((l) => l.match(/^ */)[0].length));
   return part.map((l) => l.slice(indent)).join("\n");
@@ -73,8 +76,18 @@ export function goals(text = repoFile("docs/architecture/01-goal.md")) {
   const start = text.indexOf("### 1.1 ");
   if (start < 0) throw new Error("01-goal.md has no section 1.1");
   const end = text.indexOf("\n#", start + 1);
-  const rows = [...text.slice(start, end < 0 ? undefined : end).matchAll(/^\| (\d+) \| \*\*(.+?)\*\* \| (.+?) \|$/gm)];
-  if (!rows.length) throw new Error("section 1.1 of 01-goal.md has no table of goals");
+  const lines = text.slice(start, end < 0 ? undefined : end).split("\n");
+  // The first table of the section: every line of it is the header, the rule or a goal.
+  const first = lines.findIndex((l) => l.startsWith("|"));
+  if (first < 0) throw new Error("section 1.1 of 01-goal.md has no table of goals");
+  const after = lines.findIndex((l, i) => i > first && !l.startsWith("|"));
+  const table = lines.slice(first, after < 0 ? lines.length : after);
+  const rows = table.slice(2).map((l) => {
+    const m = /^\| (\d+) \| \*\*([^*]+)\*\* \| ([^|*[\]]+?) \|$/.exec(l);
+    if (!m) throw new Error(`01-goal.md §1.1: a row of the table of goals that the site cannot read: ${l}`);
+    return m;
+  });
+  if (!rows.length) throw new Error("section 1.1 of 01-goal.md has no goal");
   return rows.map((m, i) => {
     if (Number(m[1]) !== i + 1) throw new Error(`goal ${m[1]} is at row ${i + 1}`);
     return { n: Number(m[1]), goal: m[2], short: m[3] };

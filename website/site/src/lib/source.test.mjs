@@ -10,6 +10,9 @@ test("excerpt takes the lines between two markers, and fails when one is gone", 
   assert.equal(excerpt(text, "fn x", "y();", 1), "fn x() {\n    y();\n}");
   assert.throws(() => excerpt(text, "fn gone", "y();"), /no line with fn gone/);
   assert.throws(() => excerpt(text, "fn x", "gone"), /no line with gone after fn x/);
+  assert.throws(() => excerpt(text, "fn x", "fn x"), /no line with fn x after fn x/);
+  assert.throws(() => excerpt(text, "fn x", "y();", 3), /file ends before 3 lines/);
+  assert.throws(() => excerpt(text, "fn x", "y();", NaN), /count of lines/);
 });
 
 test("lineWith finds one line, and fails when none has the needle", () => {
@@ -30,7 +33,11 @@ test("goals reads the table of §1.1, in order", () => {
   g.forEach((row, i) => assert.equal(row.n, i + 1));
   assert.equal(g[0].goal, "A journal service for tenants");
   assert.throws(() => goals("# no section"), /no section 1.1/);
-  assert.throws(() => goals("### 1.1 Goals\n| 2 | **B** | b |\n"), /goal 2 is at row 1/);
+  const head = "### 1.1 Goals\n\n| # | Goal | In short |\n|---|---|---|\n";
+  assert.throws(() => goals(head + "| 2 | **B** | b |\n"), /goal 2 is at row 1/);
+  assert.throws(() => goals(head + "| 1 | **A** | a |\n| 2 | **B** | b | \n"), /cannot read/);
+  assert.throws(() => goals(head + "| 1 | **A** | a [link](x) |\n"), /cannot read/);
+  assert.equal(goals(head + "| 1 | **A** | a `b` |\n\nAfter.\n")[0].short, "a `b`");
 });
 
 test("spelled writes a count in words", () => {
@@ -44,6 +51,7 @@ test("a code block with source= is read from the repository", () => {
   assert.equal(sourceOf("title=x"), null);
   assert.equal(sourceOf('source="f" from="b" to="c"', () => "a\nb\nc\nd"), "b\nc");
   assert.throws(() => sourceOf('source="f"', () => ""), /names no from and to/);
+  assert.throws(() => sourceOf('source="f" from="b" to="c" after="x"', () => "b\nc\nd"), /count of lines/);
   const loop = sourceOf('source="crates/lib/paros-consensus/README.md" from="loop {" to="node.advance_recovery();" after="1"');
   assert.match(loop, /^loop \{\n[\s\S]*ready\.advance\(\);[\s\S]*\n\}$/);
 });
