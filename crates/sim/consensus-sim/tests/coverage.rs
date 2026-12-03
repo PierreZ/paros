@@ -56,48 +56,40 @@ const SAVE_VAR: &str = "COVERAGE_SAVE";
 /// The directory that the judge reads the saved walks of every shard from.
 const FROM_VAR: &str = "COVERAGE_FROM";
 
-/// Every flavor of the cluster, with its own pages and with the smallest
-/// pages, each with the name its report prints.
+/// The flavors that also walk with every page at its floor: the ones whose
+/// parties page their promises, recoveries, re-sends, apply walks and
+/// registry answers.
+const PAGED: &[&str] = &[
+    "compaction",
+    "compartments",
+    "matchmakers",
+    "reconfigured-compartments",
+    "disk-faults",
+    "disk-faults-3",
+    "retirement",
+    "handover",
+    "lagging-reads",
+];
+
+/// Every flavor of the cluster ([`Flavor::all`]) with its own pages, and the
+/// flavors of [`PAGED`] with the smallest pages, each with the name its
+/// report prints.
 fn flavors() -> Vec<(String, Flavor)> {
-    let full = vec![
-        Flavor::multi_paxos(),
-        Flavor::multi_paxos_five(),
-        Flavor::handoff(),
-        Flavor::grid(2, 2),
-        Flavor::partitions(),
-        Flavor::proxies(),
-        Flavor::proxies_on_grid(),
-        Flavor::replicas(),
-        Flavor::reads(),
-        Flavor::compartments(),
-        Flavor::matchmakers(),
-        Flavor::reconfigured_compartments(),
-        Flavor::disk_faults(),
-        Flavor::disk_faults_three(),
-        Flavor::retirement(),
-        Flavor::handover(),
-        Flavor::lagging_reads(),
-        Flavor::segments(),
-        Flavor::segment_move(),
-        Flavor::healing(),
-    ];
-    let paged = [
-        Flavor::multi_paxos_five(),
-        Flavor::compartments(),
-        Flavor::matchmakers(),
-        Flavor::reconfigured_compartments(),
-        Flavor::disk_faults(),
-        Flavor::disk_faults_three(),
-        Flavor::retirement(),
-        Flavor::handover(),
-        Flavor::lagging_reads(),
-    ]
-    .map(Flavor::paged);
-    let full = full.into_iter().map(|f| (f.name.to_owned(), f));
-    let paged = paged
-        .into_iter()
-        .map(|f| (format!("{} (paged)", f.name), f));
-    full.chain(paged).collect()
+    let all = Flavor::all();
+    let paged: Vec<(String, Flavor)> = PAGED
+        .iter()
+        .map(|name| {
+            let flavor = all
+                .iter()
+                .find(|f| f.name == *name)
+                .unwrap_or_else(|| panic!("{name} is a flavor"));
+            (format!("{name} (paged)"), flavor.clone().paged())
+        })
+        .collect();
+    all.into_iter()
+        .map(|f| (f.name.to_owned(), f))
+        .chain(paged)
+        .collect()
 }
 
 /// The decree walks, one for each `Phase1Rule`, and the batcher.

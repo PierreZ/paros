@@ -45,7 +45,7 @@ pub struct Authority<Id> {
     /// The acceptors that last proved they answer this leadership: the
     /// promises of the election it won ([`Authority::prove`]), then the acks
     /// of each window that closed ([`Authority::close`]). `None` until one
-    /// of the two, as on a leadership that a handoff installed.
+    /// of the two.
     #[expect(
         clippy::box_collection,
         reason = "one pointer in place of a set keeps a ColocatedNode small enough that a test holds five on the stack"
@@ -81,11 +81,9 @@ impl<Id: Copy + Ord> Authority<Id> {
     // ---- the fence ----------------------------------------------------------
 
     /// The fresh-leader fence: the highest slot the winning prepare quorum
-    /// reported (`next_slot - 1` at election, the inherited frontier after a
-    /// handoff). Everything a previous leader may have acked sits at or below
-    /// it (quorum intersection + the `Prepare` floor guard). The GC campaign
-    /// counts chosen indices past it, and a handoff-installed leadership that
-    /// cannot cover it resigns to an ordinary Phase 1.
+    /// reported (`next_slot - 1` at election). Everything a previous leader may have
+    /// acked sits at or below it (quorum intersection + the `Prepare` floor
+    /// guard). The GC campaign counts chosen indices past it.
     #[must_use]
     pub fn fence(&self) -> Option<Slot> {
         self.fence

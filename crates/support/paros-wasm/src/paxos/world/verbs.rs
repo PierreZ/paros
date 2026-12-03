@@ -2,18 +2,16 @@
 //!
 //! The wire (deliver, drop, duplicate), the clock (tick, the election
 //! timeout), the client (propose, compact, the leaderless verbs of
-//! Act IV) and the operator's hand-off. An
-//! accessor lives beside the verb that fills it: `compacts()` beside
-//! `compact`, `handoffs()` and `handoff_refusal()` beside `relinquish`.
+//! Act IV). An accessor lives beside the verb that fills it: `compacts()`
+//! beside `compact`.
 
 use paros_consensus::journal::{Control, Entry, Seq};
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
-use paros_consensus::node::{HANDOFF_BATCH, LeadershipOrigin, ProposeResult};
-use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, Value};
+use paros_consensus::node::ProposeResult;
+use paros_consensus::{ColocatedNode, NodeId, Slot, Value};
 
 use crate::paxos::action::{ActionError, ActionErrorCode};
-use crate::paxos::narration::{NarrationKind, many, say, who};
-use crate::paxos::view::show_ballot;
+use crate::paxos::narration::{NarrationKind, say, who};
 use crate::paxos::world::disk::Disk;
 use crate::paxos::world::history::Proposal;
 use crate::paxos::world::{
@@ -35,30 +33,6 @@ pub struct CompactOutcome {
     pub requested: Seq,
     /// Whether a `Truncate` was proposed.
     pub accepted: bool,
-}
-
-/// One cooperative handoff that went through: what the successor was handed.
-///
-/// A **refused** handoff is not here. It is an [`ActionError`] with the reason
-/// in it, because the refusal is about the state the leader is in, and the
-/// state is what a goal reads back (see [`World::handoff_refusal`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HandoffOutcome {
-    /// The leader that gave the authority up.
-    pub from: NodeId,
-    /// The peer that was offered it.
-    pub to: NodeId,
-    /// The ballot that travelled — the successor runs Phase 2 under this very
-    /// ballot, with no Phase 1 of its own.
-    pub ballot: Ballot,
-    /// The allocator frontier that travelled with it: the first slot the
-    /// successor hands out, and the fence its reads sit behind until its own
-    /// prefix reaches it.
-    pub next_slot: Slot,
-    /// Tail slots handed over as already chosen.
-    pub decided: usize,
-    /// Tail slots handed over as still-open Phase-2 rounds.
-    pub pending: usize,
 }
 
 impl World {
@@ -222,15 +196,6 @@ impl World {
     fn tick_node(&mut self, id: NodeId, index: usize) {
         self.narrate_tick(id, index);
         self.drive(id, index, ColocatedNode::tick);
-        // A publish of the chain that still waits for a majority of acks goes
-        // out again on each beat: a lost publish or a matchmaker that was down
-        // delays the chain, and the beat brings it back up to the log.
-        if self.nodes[index]
-            .as_ref()
-            .is_some_and(ColocatedNode::segment_publish_pending)
-        {
-            self.drive(id, index, ColocatedNode::resend_segment_publishes);
-        }
         // A tick is the driver's beat, and the handover is driver policy: the
         // stall clock advances, a freeze whose quorum answered is closed, and
         // a phase that has stopped moving is given up.
@@ -588,145 +553,6 @@ impl World {
         Ok(())
     }
 
-    /// A leader hands its Phase-2 authority to `to`, under the **same ballot**
-    /// and with no Phase 1.
-    ///
-    /// The abdication happens inside the core's own call, before the message
-    /// exists, so this world never holds a state where two nodes own one
-    /// ballot. Every refusal is checked first ([`World::handoff_refusal`]) so
-    /// the player reads a reason rather than watching nothing happen.
-    ///
-    /// # Errors
-    ///
-    /// An [`ActionError`] naming why the move was not available; see
-    /// [`ActionErrorCode`].
-    pub fn relinquish(&mut self, id: NodeId, to: NodeId) -> Result<(), ActionError> {
-        let index = self.require_live(id)?;
-        if self.index_of(to).is_none() {
-            return Err(unknown_node(to));
-        }
-        if let Some(reason) = self.handoff_refusal(id) {
-            return Err(ActionError::new(ActionErrorCode::HandoffRefused, reason));
-        }
-        let candidates = self
-            .node(id)
-            .map_or_default(ColocatedNode::handoff_candidates);
-        if !candidates.contains(&to) {
-            return Err(ActionError::new(
-                ActionErrorCode::HandoffRefused,
-                format!(
-                    "node {} cannot take the authority: a hand-off goes to another member of the \
-                     configuration in force.",
-                    to.0
-                ),
-            ));
-        }
-        let mark = self.narration.len();
-        let receipt = self
-            .drive(id, index, move |node| node.relinquish_to(to))
-            .flatten();
-        let Some(receipt) = receipt else {
-            self.narration.truncate(mark);
-            return Err(ActionError::new(
-                ActionErrorCode::HandoffRefused,
-                format!("node {} did not hand its leadership over", id.0),
-            ));
-        };
-        self.handoffs.push(HandoffOutcome {
-            from: id,
-            to,
-            ballot: receipt.ballot,
-            next_slot: receipt.next_slot,
-            decided: receipt.decided,
-            pending: receipt.pending,
-        });
-        let opening = say(
-            NarrationKind::Election,
-            format!(
-                "{} hands ballot {} to {}, and it stops leading inside the same call, before the \
-                 message exists. It sends the frontier: slot {} is the next free slot. It also \
-                 sends the tail below the frontier: {} already chosen, {} still in flight. The \
-                 two parts cover the whole range. The successor can therefore skip Phase 1 and \
-                 still know every slot below the frontier.",
-                who(id),
-                show_ballot(receipt.ballot),
-                who(to),
-                receipt.next_slot.0,
-                many(receipt.decided, "slot"),
-                many(receipt.pending, "slot")
-            ),
-        );
-        self.narration.insert(mark, opening);
-        Ok(())
-    }
-
-    /// Why `id` may not hand its leadership on, or `None` when it may.
-    ///
-    /// Every reason is read off the node itself — the role, where the
-    /// leadership came from, what Phase-1-shaped work is open, how long the
-    /// tail is — and the last word is the core's own
-    /// [`ColocatedNode::can_relinquish`]. Both the refusal a player sees and
-    /// the goal that watches for one read this.
-    #[must_use]
-    pub fn handoff_refusal(&self, id: NodeId) -> Option<String> {
-        let Some(node) = self.node(id) else {
-            return Some(format!("node {} is not running", id.0));
-        };
-        if node.can_relinquish() {
-            return None;
-        }
-        if !node.is_leader() {
-            return Some(format!("node {} is not the leader", id.0));
-        }
-        if let LeadershipOrigin::Handoff { from } = node.leadership_origin() {
-            return Some(format!(
-                "node {} did not create ballot {}; node {} handed it over. An authority moves \
-                 once: only the node that created a ballot may pass it on. A replayed hand-off \
-                 would otherwise install that authority at a node that had already given it up, \
-                 beside the node that exercises it now. Hold an election instead.",
-                id.0,
-                show_ballot(node.ballot()),
-                from.0
-            ));
-        }
-        if node.proposer().recovery().is_some()
-            || node.proposer().probe().is_some()
-            || node.proposer().election().is_some()
-            || !node.acceptor().faulty().is_empty()
-        {
-            return Some(format!(
-                "node {} still has work that only a promise quorum can finish. It must settle \
-                 an inherited slot or repair a damaged record. \
-                 A successor runs no Phase 1, so it cannot finish that work. An election can \
-                 finish it.",
-                id.0
-            ));
-        }
-        let tail = node
-            .proposer()
-            .next_slot()
-            .0
-            .saturating_sub(node.replica().first_unchosen().0);
-        if tail > u64::try_from(HANDOFF_BATCH).unwrap_or(u64::MAX) {
-            return Some(format!(
-                "node {}'s tail is {tail} slots long, and a hand-off carries at most {}. The \
-                 successor must learn every slot below the frontier. A slot it does not learn \
-                 about is a slot nobody proposes again.",
-                id.0, HANDOFF_BATCH
-            ));
-        }
-        if node.acceptors().members().len() <= 1 {
-            return Some(format!(
-                "node {} has nobody to hand its leadership to",
-                id.0
-            ));
-        }
-        Some(format!(
-            "node {} is not in a state a hand-off may leave from",
-            id.0
-        ))
-    }
-
     /// Every node's compaction floor, in pool order.
     #[must_use]
     pub fn floors(&self) -> Vec<(NodeId, Slot)> {
@@ -742,12 +568,6 @@ impl World {
     #[must_use]
     pub fn compacts(&self) -> &[CompactOutcome] {
         &self.compacts
-    }
-
-    /// Every cooperative handoff that went through, in order.
-    #[must_use]
-    pub fn handoffs(&self) -> &[HandoffOutcome] {
-        &self.handoffs
     }
 
     /// Whether some live node's chosen prefix sits **below** another node's

@@ -64,19 +64,7 @@ proxies2         pass       long
 proxy_short      violation  ci
 proxy_belief     violation  ci
 proxy_noclose    violation  ci
-# The cooperative handoff: one hop, the frontier guard, the frontier that a
-# leader records as it opens each round, the promise guard, the record of a
-# round outside every quorum of the ballot, the step down with the payload,
-# the named successor, and a record that never lowers a leader's own round.
-# Each control turns one rule off.
-handoff            pass       ci
-handoff_long       pass       long
-reach_handoff      violation  ci
-two_hops           violation  ci
-replay             violation  ci
-volatile_frontier  violation  ci
-promise_guard_off  violation  ci
-record_outside     violation  ci
-keep_leading       violation  ci
-any_target         violation  ci
-keep_lower         violation  ci
+# A leader records each round it opens, also outside the configuration of
+# its ballot (OwnRecorded: the code asserts it).
+record_outside   pass       ci
+reach_record_outside  violation  ci

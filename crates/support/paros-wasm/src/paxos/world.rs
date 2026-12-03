@@ -59,8 +59,7 @@ mod verbs;
 
 use paros_consensus::journal::Command;
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, SegmentAck,
-    SegmentPublish,
+    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
 use paros_consensus::{
@@ -77,7 +76,7 @@ use crate::paxos::world::matchmakers::plane_view;
 pub use disk::Disk;
 pub use history::HistoryOp;
 pub use matchmakers::{MatchmakerProcess, RegistryDisk};
-pub use verbs::{CompactOutcome, HandoffOutcome};
+pub use verbs::CompactOutcome;
 
 /// The election timeout a hand-stepped leader holds.
 ///
@@ -120,10 +119,6 @@ pub enum Envelope {
     Gc(GcRequest),
     /// A matchmaker's answer to a garbage-collection request.
     GcAck(GcAck),
-    /// A node publishes the end of a segment its walk applied (R5 of §4.7).
-    SegmentPublish(SegmentPublish),
-    /// A matchmaker's answer to a publish.
-    SegmentAck(SegmentAck),
     /// One step of a matchmaker-set handover.
     Reconfigure(ReconfigureRequest),
     /// A matchmaker's answer to a handover step.
@@ -224,8 +219,6 @@ pub struct World {
     seams_fired: Vec<(NodeId, Seam)>,
     /// Every `Compact` the player asked for and what the leader answered.
     compacts: Vec<CompactOutcome>,
-    /// Every cooperative handoff that went through, in order.
-    handoffs: Vec<HandoffOutcome>,
     /// How many `Heartbeat`s any leader has broadcast. A leaderless read is
     /// judged partly by this staying at zero, so it is counted where the beat
     /// is queued rather than looked for on a wire it has already left.
@@ -345,7 +338,6 @@ impl World {
             promise_watermarks: vec![Ballot::zero(); count],
             seams_fired: Vec::new(),
             compacts: Vec::new(),
-            handoffs: Vec::new(),
             beats_broadcast: 0,
             refused_boots: Vec::new(),
             matchmakers: Vec::new(),

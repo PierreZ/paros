@@ -74,8 +74,7 @@ impl fmt::Display for Party {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Audience {
-    /// One node, by id: every reply, every targeted request, the single
-    /// successor of a handoff.
+    /// One node, by id: every reply and every targeted request.
     Node(NodeId),
     /// One proxy leader, by id (#142): the delegated `Accept` a leader hands
     /// it, and the `Accepted` or `Nack` an acceptor answers it with. The
@@ -271,20 +270,16 @@ pub enum Message {
     /// **delegation** — the proxy fans exactly this message out to the
     /// column, folds the `Accepted`s the acceptors send to `reply_to`, and
     /// emits the `Commit`. A duplicate at a proxy's open round re-fans-out
-    /// (P2b-idempotent); the leader re-delegates on every re-send, and a
-    /// handoff successor re-delegates every inherited round with `leader`
-    /// naming itself.
+    /// (P2b-idempotent); the leader re-delegates on every re-send.
     Accept {
         /// Where the `Accepted` (or `Nack`) is addressed. The **reply
         /// party** alone: the leader on a colocated round, the proxy on a
         /// delegated one.
         reply_to: Party,
         /// The node exercising `ballot`'s Phase-2 authority — the **leader
-        /// hint** an acceptor adopts and a client is redirected to. It is
-        /// deliberately not [`Ballot::node`](crate::Ballot::node): after a
-        /// cooperative handoff the ballot keeps naming the node that won it
-        /// while a different node drives Phase 2 (so `leader != ballot.node`
-        /// already happens). It is also deliberately not `reply_to`: on a
+        /// hint** an acceptor adopts and a client is redirected to. It equals
+        /// [`Ballot::node`](crate::Ballot::node): only the node that won a
+        /// ballot drives its Phase 2. It is deliberately not `reply_to`: on a
         /// delegated round the reply party is the proxy collecting the
         /// `Accepted`s while this field still names the leader an acceptor
         /// adopts — proxy leaders are the reason the two are separate
@@ -402,99 +397,6 @@ pub enum Message {
         /// journal fold would restart from nothing and judge every later write
         /// against the wrong writer and the wrong next position.
         state: JournalState,
-    },
-
-    // ---- Cooperative leader handoff (DPaxos "Leader Handoff") ----
-    /// Outgoing leader → **one** successor: "I permanently give up the
-    /// Phase-2 authority of `ballot` for every slot at or after `next_slot`,
-    /// together with the unfinished business below it; you may continue
-    /// Phase 2 under `ballot` without running another Phase 1."
-    ///
-    /// This is the cooperative counterpart of an election. An election
-    /// *destroys* the sitting leader's authority and makes the successor
-    /// rediscover the log through Phase 1; a handoff *moves* the existing
-    /// logical authority to another physical node, which is why the ballot
-    /// carried here keeps naming the **relinquishing** node
-    /// ([`Ballot::node`](crate::Ballot::node) is the ballot's owner, not the
-    /// sender of a given message).
-    ///
-    /// # The safety rule
-    ///
-    /// An authority is relinquished **at most once** and never exercised
-    /// again by the node that gave it up. In paros that rule needs no durable
-    /// fence: leadership is entirely volatile state
-    /// ([`ColocatedNode::new`](crate::ColocatedNode::new) always boots a Follower, and
-    /// `on_check_leader` only ever campaigns at a strictly higher round), so a
-    /// crash is itself an abdication — and
-    /// [`ColocatedNode::relinquish_to`](crate::ColocatedNode::relinquish_to) abdicates
-    /// *synchronously, in the same call that queues this message*, before it
-    /// can possibly reach the transport. See that method's `# Safety` section
-    /// for the full argument.
-    ///
-    /// # Failure is an availability problem, never a safety one
-    ///
-    /// This message is fire-and-forget: no ack, no retry, no two-phase
-    /// commit. If it is lost, the old leader has already stopped and the new
-    /// one never started, so the cluster simply has no leader until an
-    /// ordinary Phase 1 elects one. That is the intended trade.
-    Relinquish {
-        /// The node giving the authority up. Always `ballot.node`: only the
-        /// node that minted a ballot may hand it on (one hop —
-        /// `ColocatedNode::can_relinquish` requires `LeadershipOrigin::Elected`),
-        /// so a successor never relinquishes what it inherited and every
-        /// `Relinquish` on the wire is sent by its ballot's minter.
-        from: NodeId,
-        /// The **single intended successor**. A receiver whose own id differs
-        /// ignores the message whole: authority uniqueness must not depend on
-        /// the transport delivering to exactly one address, so the intended
-        /// target travels *inside* the payload where a duplicate, a misroute,
-        /// or a replay cannot change it.
-        to: NodeId,
-        /// The logical Phase-2 authority being transferred.
-        ballot: Ballot,
-        /// First slot the transferred tail describes: the relinquishing
-        /// leader's own first unchosen slot.
-        from_slot: Slot,
-        /// The **allocator frontier**: the successor must allocate fresh
-        /// proposals at or above this slot, exactly as the relinquishing
-        /// leader would have. This is the field that makes authority
-        /// uniqueness structural — two nodes can only ever propose different
-        /// commands at one `(slot, ballot)` if the successor rewinds the
-        /// allocator, and it never does.
-        next_slot: Slot,
-        /// Slots in `[from_slot, next_slot)` the relinquishing leader knows
-        /// are **chosen**, with the ballot each was decided under. Exactly the
-        /// claim a [`Message::Commit`] or a
-        /// [`Message::CatchUpResponse`] makes, batched.
-        decided: BTreeMap<Slot, (Ballot, Command)>,
-        /// Slots in `[from_slot, next_slot)` with an **open Phase-2 round at
-        /// `ballot`**: the accepted-but-unchosen work the successor inherits
-        /// and re-proposes verbatim under the same ballot (re-proposing an
-        /// identical command at an identical `(slot, ballot)` is a no-op for
-        /// P2b, and it is what keeps the contiguous chosen prefix from
-        /// freezing at the first inherited hole).
-        ///
-        /// Every command here runs at `ballot` by construction — a leader's
-        /// in-flight rounds all run at its own ballot — so no per-slot ballot
-        /// is carried. Together with `decided` this **exactly tiles**
-        /// `[from_slot, next_slot)`; a payload that does not is rejected
-        /// whole, and the cluster falls back to an ordinary election.
-        pending: BTreeMap<Slot, Command>,
-        /// The acceptor configuration `ballot` was registered with — the
-        /// authority's Phase-2 membership, transferred verbatim so the
-        /// successor counts its quorums over exactly the registered
-        /// configuration. **`None` on plain Multi-Paxos**; a matchmaker
-        /// deployment refuses a transfer that carries none.
-        #[cfg_attr(feature = "serde", serde(default))]
-        config: Option<AcceptorConfig>,
-        /// The other configurations the minter still declares in force: the
-        /// configurations of its `H_b` besides `config`, while its GC floor
-        /// is not effective ([`ColocatedNode::configs_in_force`](crate::ColocatedNode::configs_in_force)).
-        /// The successor opens its collector over them, so it keeps the old
-        /// configurations' copies needed until a floor is effective. **Empty
-        /// on plain Multi-Paxos**, and once the minter's floor is effective.
-        #[cfg_attr(feature = "serde", serde(default))]
-        prior: Vec<AcceptorConfig>,
     },
 
     // ---- Liveness ----
@@ -625,7 +527,6 @@ impl Message {
             | Message::CatchUpRequest { from, .. }
             | Message::CatchUpResponse { from, .. }
             | Message::TrimmedTo { from, .. }
-            | Message::Relinquish { from, .. }
             | Message::Heartbeat { from, .. }
             | Message::PreReadAck { from, .. }
             | Message::HeartbeatAck { from, .. } => Party::Node(*from),
@@ -654,7 +555,6 @@ impl Message {
             Message::CatchUpRequest { .. } => "CatchUpRequest",
             Message::CatchUpResponse { .. } => "CatchUpResponse",
             Message::TrimmedTo { .. } => "TrimmedTo",
-            Message::Relinquish { .. } => "Relinquish",
             Message::Heartbeat { .. } => "Heartbeat",
             Message::PreRead { .. } => "PreRead",
             Message::PreReadAck { .. } => "PreReadAck",

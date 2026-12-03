@@ -1,6 +1,6 @@
 //! The node's **learner wiring**: how a chosen value — decided by this
 //! node's own tally, by a peer's `Commit`, by a proxy leader's `Commit`
-//! (#142), by a catch-up replay or by a handoff's decided tail — reaches the
+//! (#142) or by a catch-up replay — reaches the
 //! [`Acceptor`](crate::acceptor::Acceptor) (its authoritative record) and
 //! the [`Replica`](crate::replica::Replica) (the contiguous prefix), and how
 //! the prefix walk's consequences (a decided truncation, the reads waiting
@@ -86,8 +86,7 @@ impl ColocatedNode {
         }
         if let Some(known) = self.replica.chosen_at(&self.acceptor, slot) {
             // Agreement, locally: a slot is chosen once. Relearning it (a
-            // duplicated `Commit`, a catch-up replay, a handoff's decided
-            // tail) must bring the same value back; a different one is the
+            // duplicated `Commit`, a catch-up replay) must bring the same value back; a different one is the
             // two-values-for-one-slot violation, caught where it lands. The
             // trust rule (decision 30): a correct peer teaches only a value
             // that a quorum chose, and Paxos chooses one value per slot, so a
@@ -106,8 +105,7 @@ impl ColocatedNode {
             return;
         }
         // A decision at the ballot of this node's own open round must be the
-        // round's command: one proposer per ballot (P2b), and a handoff
-        // successor re-proposes its inherited rounds verbatim.
+        // round's command: one proposer per ballot (P2b).
         if let Some(round) = self.proposer.rounds().get(&slot)
             && round.ballot() == ballot
         {
@@ -217,7 +215,6 @@ impl ColocatedNode {
         let truncate_up_to = self
             .replica
             .advance(&self.acceptor, &mut self.pending_writes);
-        self.note_rolls();
         if let Some(up_to) = truncate_up_to {
             self.compact(up_to);
         }

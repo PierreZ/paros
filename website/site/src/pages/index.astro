@@ -49,8 +49,8 @@ const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
 
     <Panel num="03" title="The journal" meta="to be designed again">
       <p>One ordered, durable log for each journal id, with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and <code>SetLeader</code>.
-        The journal is built again on the consensus core, once the core has segments: a segment
-        ends at a decided command, and the acceptors keep one log.</p>
+        The journal is built again on the consensus core, in a new plan once the core is one
+        stable version.</p>
       <p class="aside">The first design of the journal is at the tag <code>journal-design-a</code>. The service around it, <a href={url("parosd/")}><code>parosd</code></a>, is being rebuilt; the version before the
         rewrite is at the tag <a href={TAG}><code>v0.2.0-alpha.1</code></a>.</p>
     </Panel>

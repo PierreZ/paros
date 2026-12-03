@@ -1,5 +1,5 @@
-//! The setups that change who counts: four acceptors, a grid, partitions, a
-//! cooperative handoff, and the matchmaker plane (a reconfiguration, the
+//! The setups that change who counts: four acceptors, a grid, partitions,
+//! and the matchmaker plane (a reconfiguration, the
 //! garbage collection of old configurations, a matchmaker-set handover).
 
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
@@ -18,7 +18,6 @@ pub fn levels() -> Vec<&'static Level> {
         &FOUR_ACCEPTORS_LEVEL,
         &THE_GRID,
         &PARTITIONS,
-        &THE_HANDOFF,
         // The matchmaker plane.
         &RECONFIGURE,
         &GARBAGE_COLLECTION,
@@ -128,14 +127,6 @@ pub static THE_GRID: Level = Level {
 pub static PARTITIONS: Level = Level {
     id: "act4/partitions",
     setup: || fresh(6, QuorumSystem::partitions(1, 2), &[CLIENT]),
-};
-
-// ---- the handoff -------------------------------------------------------------
-
-/// `act4/the-handoff`.
-pub static THE_HANDOFF: Level = Level {
-    id: "act4/the-handoff",
-    setup: || fresh(3, QuorumSystem::Majority, &[CLIENT]),
 };
 
 // ---- reconfigure -------------------------------------------------------------

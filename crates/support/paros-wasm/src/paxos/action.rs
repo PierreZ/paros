@@ -198,14 +198,6 @@ pub enum Action {
         #[serde(default)]
         client: Option<u64>,
     },
-    /// A leader hands its Phase-2 authority to a peer, under the same ballot
-    /// and with no Phase 1 of its own.
-    Relinquish {
-        /// The leader that gives the authority up.
-        node: u64,
-        /// The peer that is offered it.
-        to: u64,
-    },
     /// Rot one accepted record on `node`'s disk: its value is lost and its
     /// identity survives. The node reads it back at its next boot.
     Corrupt {
@@ -256,14 +248,6 @@ pub enum Action {
         /// is what every deployment runs unless it says otherwise.
         #[serde(default)]
         quorum: Option<QuorumSpec>,
-    },
-    /// A client asks the leader at `node` to cut the log: a `Roll` to the
-    /// next segment, which keeps the replicas of the segment it ends
-    /// (`ColocatedNode::roll(None)`, `docs/architecture/04-7-segments.md`
-    /// §4.7, D4).
-    Roll {
-        /// The node the client asks (must be the leader).
-        node: u64,
     },
     /// An operator asks `target` to shut down for good, showing the effective
     /// garbage-collection watermark read from `node`'s report.
@@ -384,9 +368,6 @@ impl Action {
                 Some(client) => format!("ask node {node} for a quorum read for client {client}"),
                 None => format!("ask node {node} for a quorum read"),
             },
-            Action::Relinquish { node, to } => {
-                format!("tell node {node} to hand its leadership to node {to}")
-            }
             Action::Corrupt { node, slot } => {
                 format!("rot the record of node {node} for slot {slot}")
             }
@@ -399,7 +380,6 @@ impl Action {
             Action::Reconfigure { node, members, .. } => {
                 format!("ask node {node} to make {members:?} the acceptors")
             }
-            Action::Roll { node } => format!("ask node {node} to cut the log"),
             Action::Retire {
                 target,
                 gc_watermark,
@@ -464,9 +444,6 @@ pub enum ActionErrorCode {
     NotLeader,
     /// The action names a column the configuration in force does not have.
     BadColumn,
-    /// The node is not in a state a cooperative handoff may leave from, or
-    /// the peer named cannot take one.
-    HandoffRefused,
     /// This deployment names no matchmakers, so it has no matchmaker set to
     /// change and no reconfiguration to honour.
     NoMatchmakers,
@@ -593,10 +570,6 @@ mod tests {
                 "ask node 1 for a quorum read",
             ),
             (
-                Action::Relinquish { node: 1, to: 2 },
-                "tell node 1 to hand its leadership to node 2",
-            ),
-            (
                 Action::Corrupt { node: 1, slot: 5 },
                 "rot the record of node 1 for slot 5",
             ),
@@ -668,7 +641,6 @@ mod tests {
                 },
                 "ask node 1 to make [1, 2, 3] the acceptors",
             ),
-            (Action::Roll { node: 1 }, "ask node 1 to cut the log"),
             (
                 Action::Retire {
                     node: 1,

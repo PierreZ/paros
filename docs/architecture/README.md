@@ -34,7 +34,7 @@ of design A had its own map, `docs/journal/`, which held the journal rules of §
 §5.1 and the journal part of §4.3 (#1332 (journal architecture docs), 2026-11-20). It was removed
 with the journal crates; it is at the git tag `journal-design-a`. Each of those sections keeps its
 heading here, says "to be designed again" and names where design A had it. The journal comes back
-on the consensus core once the core has segments.
+on the consensus core in a new plan, after the shrink of the core (Pierre, 2026-12-02).
 These files keep the service around the journal: cells, tenants, machines, coordinators,
 placement, the frontend, the resolver and the universe.
 
@@ -59,13 +59,12 @@ stays valid: find its file in the section map.
 12. [04-roles.md](04-roles.md): §4 Roles; §4.2 The journal's sans-IO contract (a link); §4.3 The consensus core is a library for everyone; §4.4 The layers of the service
 13. [04-5-old-duties.md](04-5-old-duties.md): §4.5 The duty table of the old coordinator and machine
 14. [04-6-parity.md](04-6-parity.md): §4.6 The features of the tag and their home
-15. [04-7-segments.md](04-7-segments.md): §4.7 Segments in the core
-16. [04-8-journal-controller.md](04-8-journal-controller.md): §4.8 The journal controller, version 1
-17. [05-failure-model-and-zones.md](05-failure-model-and-zones.md): §5 Failure model and zones; §5.1 Journal health (a link)
-18. [06-verification.md](06-verification.md): §6 Verification
-19. [07-changes-milestones-done.md](07-changes-milestones-done.md): §7 The rework: phases and steps; §8 Milestones; §9 The toy, done means
-20. [10-sources.md](10-sources.md): §10 Sources
-21. [11-alternatives.md](11-alternatives.md): §11 Alternatives considered
+15. [04-8-journal-controller.md](04-8-journal-controller.md): §4.8 The journal controller, version 1
+16. [05-failure-model-and-zones.md](05-failure-model-and-zones.md): §5 Failure model and zones; §5.1 Journal health (a link)
+17. [06-verification.md](06-verification.md): §6 Verification
+18. [07-changes-milestones-done.md](07-changes-milestones-done.md): §7 The rework: phases and steps; §8 Milestones; §9 The toy, done means
+19. [10-sources.md](10-sources.md): §10 Sources
+20. [11-alternatives.md](11-alternatives.md): §11 Alternatives considered
 
 ## Section map
 
@@ -109,7 +108,7 @@ stays valid: find its file in the section map.
 | §4.4 | The layers of the service | [04-roles.md](04-roles.md) |
 | §4.5 | The duty table of the old coordinator and machine | [04-5-old-duties.md](04-5-old-duties.md) |
 | §4.6 | The features of the tag and their home | [04-6-parity.md](04-6-parity.md) |
-| §4.7 | Segments in the core | [04-7-segments.md](04-7-segments.md) |
+| §4.7 | Segments in the core (removed on 2026-12-02) | [archive/segments](../archive/segments/README.md) |
 | §4.8 | The journal controller, version 1 | [04-8-journal-controller.md](04-8-journal-controller.md) |
 | §5 | Failure model and zones | [05-failure-model-and-zones.md](05-failure-model-and-zones.md) |
 | §5.1 | Journal health (moved to journal §J6.2) | [05-failure-model-and-zones.md](05-failure-model-and-zones.md) |

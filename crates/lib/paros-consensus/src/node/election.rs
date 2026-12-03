@@ -9,14 +9,14 @@
 use std::collections::BTreeSet;
 
 use super::{
-    BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Control, Delegation, LeadershipOrigin,
-    Message, NodeId, NodeRole, Slot,
+    BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Control, Delegation, Message, NodeId,
+    NodeRole, Slot,
 };
 use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::RegistrationKind;
 use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
-use crate::proposer::{Campaign, PromiseFold, Recovery, RecoveryPolicy, RecoveryStep};
+use crate::proposer::{Campaign, PromiseFold, RecoveryStep};
 
 impl ColocatedNode {
     // ---- election / leadership --------------------------------------------
@@ -711,8 +711,7 @@ impl ColocatedNode {
         self.proposer.prove_authority(outcome.promised_by.clone());
         // The won ballot is a read basis (#260): its configuration, with the
         // fence standing for everything the earlier configurations chose.
-        // Both are opened before any recovery runs, as the handoff install
-        // does: under `q2 = 1` the leader's own accept decides a re-proposed
+        // Both are opened before any recovery runs: under `q2 = 1` the leader's own accept decides a re-proposed
         // slot inside the pump below, a decided `Truncate` compacts, and
         // `compact` asserts a leader's invariants, its read basis at its own
         // ballot among them. Opened after the pump, a leader re-elected over
@@ -743,7 +742,6 @@ impl ColocatedNode {
         // reported, so nothing is chosen there and the slot is genuinely free.
         // `specs/tla/truncation/` checks it, with floors that differ, as
         // `NoFillChosen`.
-        // That licence is the recovery's `RecoveryPolicy::Phase1Backed`.
         //
         // Faulty **chosen** slots — holes below the contiguous prefix — are
         // healed from the quorum's merged reports rather than re-proposed: a
@@ -761,14 +759,12 @@ impl ColocatedNode {
             .map(|(slot, (_ballot, command))| (slot, command))
             .collect();
         self.counters.election_gap_fills = 0;
-        self.leadership_origin = LeadershipOrigin::Elected;
         // An election *is* the quorum report that licenses no-op filling.
         self.proposer.open_recovery(
             recovered,
             outcome.blocked,
             recovery_start,
             self.proposer.next_slot(),
-            RecoveryPolicy::Phase1Backed,
         );
         self.pump_leader_recovery();
         // Fresh-leader postconditions (#67/#88): the win condition demanded
@@ -794,10 +790,6 @@ impl ColocatedNode {
         if self.config.has_matchmakers() {
             self.open_gc(&outcome.prior);
         }
-        // The cut of a move (M2 of §4.7.5): the rounds of the recovery are
-        // open or pending, and no new command is admitted yet, so the `Roll`
-        // of a new set takes the first slot above them.
-        self.cut_for_new_set();
     }
 
     /// Heal every faulty chosen slot below the chosen prefix's frontier from
@@ -842,14 +834,7 @@ impl ColocatedNode {
         }
         // An election's recovery — the P2c re-proposals and the gap fills —
         // is never proxied: a fresh leadership's recovery depends on no
-        // proxy. A handoff's inherited rounds are the opposite case: they
-        // are the predecessor's settled Phase-2 work, and the successor
-        // **re-delegates** them with `leader` naming itself, so a proxy the
-        // predecessor used never keeps a stale leader hint (#142).
-        let delegation = match self.proposer.recovery().map(Recovery::policy) {
-            Some(RecoveryPolicy::Inherited) => Delegation::Auto,
-            Some(RecoveryPolicy::Phase1Backed) | None => Delegation::Colocated,
-        };
+        // proxy.
         let mut processed = 0_usize;
         let mut started = 0_usize;
         let mut gap_fills = 0_usize;
@@ -861,9 +846,6 @@ impl ColocatedNode {
             let planned = match step {
                 RecoveryStep::Recovered(command) => Some((command, false)),
                 RecoveryStep::Fill => Some((Command::Control(Control::Noop), true)),
-                // A slot the predecessor did not describe: an inherited
-                // recovery skips it (see `RecoveryPolicy::Inherited`).
-                RecoveryStep::Undescribed => continue,
                 // A blocked slot (Case 3: wait) is the open repair probe's.
                 RecoveryStep::Blocked => None,
             };
@@ -882,14 +864,12 @@ impl ColocatedNode {
                 continue;
             };
             if is_gap {
-                // Only a Phase-1-backed recovery may invent a value: the
-                // promise quorum's silence is the licence. A handoff-installed
-                // leadership ran no Phase 1 (its policy is `Inherited`), and
-                // the fill never reaches into the chosen prefix — the cursor
-                // starts at its frontier and a slot the prefix absorbed since
-                // is skipped as chosen above.
+                // The promise quorum's silence is the licence, and the fill
+                // never reaches into the chosen prefix: the cursor starts at
+                // its frontier and a slot the prefix absorbed since is
+                // skipped as chosen above.
                 assert!(
-                    matches!(self.leadership_origin, LeadershipOrigin::Elected),
+                    self.ballot.node == self.config.id,
                     "only an elected leader gap-fills a slot its promise quorum never reported"
                 );
                 assert!(
@@ -900,7 +880,7 @@ impl ColocatedNode {
                 self.counters.election_gap_fills =
                     self.counters.election_gap_fills.saturating_add(1);
             }
-            self.start_accept_round(slot, command, delegation);
+            self.start_accept_round(slot, command, Delegation::Colocated);
             started += 1;
         }
 
@@ -921,11 +901,11 @@ impl ColocatedNode {
         let remaining = self.proposer.recovery_remaining();
         if remaining == 0 {
             // Closure postconditions live in the component: a recovery only
-            // closes once its cursor swept the whole inherited range, leaving
+            // closes once its cursor swept the whole recovered range, leaving
             // nothing at or past the cursor unvisited.
             self.proposer.close_drained_recovery();
             // A leadership with a recovery open never settles: no
-            // reconfiguration, GC, handoff or delegation runs (#269).
+            // reconfiguration, GC or delegation runs (#269).
             assert!(
                 self.proposer.recovery().is_none(),
                 "a drained recovery closes in the page that drains it"

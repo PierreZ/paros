@@ -61,7 +61,7 @@ pub(super) fn write(
     trace.event(name, fields);
 }
 
-/// The steps of a leader: Phase 1, the proposals and the handoff.
+/// The steps of a leader: Phase 1 and the proposals.
 fn leader(
     bal: &impl Fn(Ballot) -> Value,
     ranks: &Ranks,
@@ -137,32 +137,6 @@ fn leader(
             )
         }
         ClusterEvent::StepDown { node: id } => ("stepdown", vec![("node", node(*id))]),
-        ClusterEvent::Relinquish {
-            from,
-            to,
-            ballot,
-            lo,
-            next,
-            decided,
-            pending,
-        } => {
-            sizes.bound(*next);
-            (
-                "relinquish",
-                vec![
-                    ("from", node(*from)),
-                    ("to", node(*to)),
-                    ("bal", bal(*ballot)),
-                    ("lo", slot(*lo)),
-                    ("nxt", slot(*next)),
-                    ("dec", rounds(sizes, decided)),
-                    ("pen", rounds(sizes, pending)),
-                ],
-            )
-        }
-        ClusterEvent::Install { node: id, ballot } => {
-            ("install", vec![("node", node(*id)), ("bal", bal(*ballot))])
-        }
         _ => return None,
     })
 }

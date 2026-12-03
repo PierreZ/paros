@@ -217,10 +217,10 @@ target then runs an ordinary election at a **higher term**, with `force` set so 
 does not block it. If the target does not win within one election timeout, the old leader
 aborts the transfer and keeps leading (§2).
 
-**(c) maps to paros.** paros's handoff (`ColocatedNode::relinquish_to`,
-`paros-consensus/src/node/handoff.rs`) is the opposite design: the successor continues **the same
-ballot** with no Phase 1, and the old leader abdicates in the same call, so there is no abort
-path. See `docs/knowledge/concepts/leader-handoff.md` for the comparison.
+**(c) maps to paros.** paros has no leader transfer today. Its cooperative handoff was the
+opposite design: the successor continued **the same ballot** with no Phase 1, and the old leader
+abdicated in the same call, so there was no abort path. It left the core on 2026-12-02; see
+`docs/archive/handoff/card.md` for the comparison.
 
 ---
 

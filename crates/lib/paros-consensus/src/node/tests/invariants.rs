@@ -339,14 +339,6 @@ fn a_leader_that_names_another_fails_the_invariants() {
     nodes[0].assert_invariants();
 }
 
-#[test]
-#[should_panic(expected = "only a leader carries an inherited leadership origin")]
-fn a_follower_with_an_inherited_origin_fails_the_invariants() {
-    let mut n = node(0, &[0, 1, 2]);
-    n.leadership_origin = LeadershipOrigin::Handoff { from: NodeId(1) };
-    n.assert_invariants();
-}
-
 /// The marks of one node, read back on a node with a lower promise.
 #[test]
 #[should_panic(expected = "a node's promise never decreases")]
@@ -517,15 +509,6 @@ fn a_chosen_slot_with_no_record_breaks_the_check() {
 fn a_plain_node_with_a_heard_floor_breaks_the_check() {
     let mut n = node(0, &[0, 1, 2]);
     n.gc_floor_heard = Some(ballot(1, 1));
-    n.assert_invariants();
-}
-
-/// Only a handoff successor ages an inherited fence.
-#[test]
-#[should_panic(expected = "only a handoff successor ages an inherited fence")]
-fn a_follower_aging_an_inherited_fence_breaks_the_check() {
-    let mut n = node(0, &[0, 1, 2]);
-    n.handoff_fence_elapsed = 1;
     n.assert_invariants();
 }
 

@@ -127,8 +127,9 @@ every other role of its journal alive; the cell says where, through the placemen
    belongs to the client (§J6). The Paxos leader moves by the cooperative handoff, as the end
    of its release: the grid controller releases the leader on the machine that leaves and names
    the successor, and the leader role hands its ballot on and then stops (a release is ended by
-   the role, §4.4). A handoff that fails costs availability, never safety
-   (`specs/tla/leader-handoff/`). The balance of leaders stays as a feature, after v1: the cell
+   the role, §4.4). A handoff that fails costs availability, never safety.
+   (The cooperative handoff and its model `specs/tla/leader-handoff/` left the tree on
+   2026-12-02, `docs/archive/handoff/`; the leader of the target design moves by an election.) The balance of leaders stays as a feature, after v1: the cell
    decides it, as it decides the balance of acceptors, and gives it as a "must leave" answer of
    the port; the same handoff runs it. v1 takes no action from load (§J6).
 3. **The stateless roles of a journal and the grid controller itself** (C18). The grid

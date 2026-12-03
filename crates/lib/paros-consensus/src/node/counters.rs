@@ -2,13 +2,12 @@
 //! public snapshot [`NodeCounters`] and the getters behind
 //! [`ColocatedNode::counters`].
 
-use super::{ColocatedNode, HandoffCounters, NodeRole};
+use super::{ColocatedNode, NodeRole};
 
 /// The node's **observability counters**: monotone per incarnation, read by
 /// the driver's audit report and by the examples, and never a decision —
 /// deleting every one of them leaves the state machine unchanged. Each
 /// names a path the simulation proves reached rather than merely present.
-/// The handoff's own live in [`HandoffCounters`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Counters {
     /// `CheckQuorum` step-downs: full election-timeout windows without an
@@ -95,8 +94,6 @@ pub struct NodeCounters {
     pub repair: RepairCounters,
     /// The campaign-membership counters (#122, #260).
     pub membership: MembershipCounters,
-    /// The cooperative-handoff counters.
-    pub handoff: HandoffCounters,
     /// Undecided holes filled with a [`crate::journal::Control::Noop`] when this node won
     /// its *current* leadership: 0 on a node that has never led, and re-set
     /// at each election it wins.
@@ -224,15 +221,6 @@ impl ColocatedNode {
         self.counters.quorum_lost_step_downs
     }
 
-    /// Monotone cooperative-handoff counters this incarnation (see
-    /// [`HandoffCounters`]). The driver reports the delta through its audit
-    /// port, so a simulation can prove each handoff and refusal path is
-    /// genuinely reached.
-    #[must_use]
-    pub(super) fn handoff_counters(&self) -> HandoffCounters {
-        self.handoff
-    }
-
     /// How many blocked slots the leader's open repair probe still holds (0
     /// when no probe is open): faulty slots the promise quorum resolved neither
     /// as Case 1 (`have`) nor Case 2 (a full Q1 of `none`), still waiting on
@@ -264,7 +252,6 @@ impl ColocatedNode {
         NodeCounters {
             repair: self.repair_counters(),
             membership: self.membership_counters(),
-            handoff: self.handoff_counters(),
             election_gap_fills: self.election_gap_fills(),
             watermark_fills: self.watermark_fills(),
             quorum_lost_step_downs: self.quorum_lost_step_downs(),

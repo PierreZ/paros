@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paros_consensus::journal::Command;
 use paros_consensus::membership::QuorumSystem;
-use paros_consensus::node::{LeadershipOrigin, NodeRole};
+use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, ColocatedNode, Message, NodeId, Slot, proposer::Round};
 use serde::{Deserialize, Serialize};
 
@@ -217,10 +217,6 @@ pub(crate) struct NodeSnapshot {
     votes: BTreeMap<Slot, usize>,
     gap: Option<(Slot, Slot)>,
     recovery_remaining: usize,
-    /// Where this node's leadership came from: won at its own ballot, or
-    /// handed over by the node that minted one. The two produce very
-    /// different sentences, and only the node knows which it is.
-    origin: LeadershipOrigin,
 }
 
 impl NodeSnapshot {
@@ -255,7 +251,6 @@ impl NodeSnapshot {
                 .collect(),
             gap: node.replica().chosen_gap(),
             recovery_remaining: node.proposer().recovery_remaining(),
-            origin: node.leadership_origin(),
         }
     }
 
@@ -395,10 +390,9 @@ fn phase2_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> Optio
     })
 }
 
-/// The receipt of a heartbeat, catch-up, handoff or read message.
+/// The receipt of a heartbeat, catch-up or read message.
 fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String {
     let node = who(to);
-    let p = show_ballot(before.promised);
     match message {
         Message::Heartbeat {
             from,
@@ -435,23 +429,6 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
              below it is chosen and gone. {node}'s own floor is slot {}.",
             from.0, point.0, before.floor.0
         ),
-        Message::Relinquish {
-            from,
-            ballot,
-            next_slot,
-            decided,
-            pending,
-            ..
-        } => format!(
-            "{node} receives a hand-off from node {}. It carries ballot {}, the frontier at slot \
-             {}, and the tail below the frontier: {} already chosen and {} still in flight. Its \
-             own promise was {p}.",
-            from.0,
-            show_ballot(*ballot),
-            next_slot.0,
-            many(decided.len(), "slot"),
-            many(pending.len(), "slot")
-        ),
         Message::PreRead { reply_to, ctx } => format!(
             "{node} receives one question from node {} for read #{ctx}: what is the highest slot \
              you have voted in? An answer writes nothing down and moves no promise.",
@@ -476,8 +453,8 @@ fn other_receipt(to: NodeId, message: &Message, before: &NodeSnapshot) -> String
 /// Every message a batch put on the wire, as the narration reads them.
 pub(crate) type Sent = [(NodeId, Message)];
 
-/// What a change of role means: a candidate, a leader (elected, licensed by
-/// the matchmakers, or handed the ballot), or a follower again.
+/// What a change of role means: a candidate, a leader (elected, or licensed
+/// by the matchmakers), or a follower again.
 fn role_change(
     node: &str,
     before: &NodeSnapshot,
@@ -500,52 +477,30 @@ fn role_change(
             NarrationKind::Election,
             format!("{node} becomes a candidate at ballot {b}: it wants the whole log suffix."),
         ),
-        NodeRole::Leader => match after.origin {
-            LeadershipOrigin::Handoff { from } => say(
-                NarrationKind::Leader,
-                format!(
-                    "{node} takes ballot {b} over from node {}. It runs no Phase 1 of its \
-                     own. Node {} already holds the promises for {b}, and it told {node} \
-                     where the frontier is and what sits below it. That is the gain: a \
-                     leader change without a round trip.",
-                    from.0, from.0
-                ),
+        NodeRole::Leader if prepared_now => say(
+            NarrationKind::Leader,
+            format!(
+                "{node} is the leader at ballot {b} before any Promise arrives. The \
+                 matchmakers reported no earlier configuration, so no earlier ballot \
+                 could choose a value. Phase 1 has nothing to recover, and {node} may \
+                 run Phase 2 now. Its Prepare still goes out, so the acceptors fence \
+                 out every ballot below {b}."
             ),
-            LeadershipOrigin::Elected if prepared_now => say(
-                NarrationKind::Leader,
-                format!(
-                    "{node} is the leader at ballot {b} before any Promise arrives. The \
-                     matchmakers reported no earlier configuration, so no earlier ballot \
-                     could choose a value. Phase 1 has nothing to recover, and {node} may \
-                     run Phase 2 now. Its Prepare still goes out, so the acceptors fence \
-                     out every ballot below {b}."
-                ),
+        ),
+        NodeRole::Leader => say(
+            NarrationKind::Leader,
+            format!(
+                "{node} is the leader at ballot {b}. A promise quorum answered its \
+                 Prepare. No ballot below {b} can decide anything now, and {node} may \
+                 run Phase 2 alone."
             ),
-            LeadershipOrigin::Elected => say(
-                NarrationKind::Leader,
-                format!(
-                    "{node} is the leader at ballot {b}. A promise quorum answered its \
-                     Prepare. No ballot below {b} can decide anything now, and {node} may \
-                     run Phase 2 alone."
-                ),
-            ),
-        },
+        ),
         NodeRole::Follower => say(
             NarrationKind::Election,
-            match before.origin {
-                LeadershipOrigin::Handoff { .. } if before.role == Some(NodeRole::Leader) => {
-                    format!(
-                        "{node} gives up the leadership it was handed. It skipped Phase 1, \
-                         so it never recovered the slots below the frontier it inherited. It \
-                         waited long enough for those slots to arrive by ordinary \
-                         replication. An election runs Phase 1, and that is the fallback."
-                    )
-                }
-                _ => format!(
-                    "{node} becomes a follower again. Its rounds are volatile, so they go \
-                     with the leadership. Nobody re-sends what it had in flight."
-                ),
-            },
+            format!(
+                "{node} becomes a follower again. Its rounds are volatile, so they go \
+                 with the leadership. Nobody re-sends what it had in flight."
+            ),
         ),
     })
 }

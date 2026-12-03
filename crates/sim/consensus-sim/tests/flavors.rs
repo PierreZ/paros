@@ -5,8 +5,8 @@ use consensus_sim::campaign::campaign;
 use consensus_sim::cluster::{Cluster, Flavor, reach};
 use moonpool_walk::Walk;
 
-/// Seeds per flavor: a seed takes a few milliseconds in a debug build.
-const SEEDS: u64 = 60;
+/// Seeds of the decree and batcher walks.
+const SEEDS: u64 = 2 * consensus_sim::cluster::SEEDS;
 
 /// The sites every flavor of the cluster reaches.
 const COMMON: &[&str] = &[
@@ -22,185 +22,30 @@ const COMMON: &[&str] = &[
     reach::FENCED,
 ];
 
-/// Walk `flavor`; every site of [`COMMON`] and of `extra` must pass.
-fn walk(flavor: Flavor, extra: &[&str]) {
-    walk_seeds(flavor, extra, SEEDS);
-}
-
-/// [`walk`] over `seeds` seeds.
-fn walk_seeds(flavor: Flavor, extra: &[&str], seeds: u64) {
+/// Walk `flavor` over its seeds; every site of [`COMMON`] and of the
+/// flavor's own `reach` must pass.
+fn walk(flavor: Flavor) {
+    let seeds = flavor.seeds;
+    let expected: Vec<&str> = COMMON.iter().chain(flavor.reach).copied().collect();
     let walk = Walk::<Cluster>::new()
         .seeds(seeds)
         .model(move |cx| Cluster::build(flavor.clone(), cx));
-    let expected: Vec<&str> = COMMON.iter().chain(extra).copied().collect();
     campaign(&walk, &expected);
 }
 
-#[test]
-fn multi_paxos() {
-    walk(Flavor::multi_paxos(), &[reach::LOST_UNSYNCED]);
+/// One test for each flavor of the cluster, named as its constructor.
+macro_rules! walks {
+    ($($flavor:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $flavor() {
+                walk(Flavor::$flavor());
+            }
+        )*
+    };
 }
 
-#[test]
-fn multi_paxos_on_five_with_truncation() {
-    walk(
-        Flavor::multi_paxos_five(),
-        &[
-            reach::COMPACTED,
-            reach::TRUNCATE_MOVED,
-            reach::RETRY,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
-
-#[test]
-fn compaction_steered() {
-    walk(
-        Flavor::compaction(),
-        &[reach::SET_LEADER, reach::COMPACTED, reach::TRIM_JUMP],
-    );
-}
-
-#[test]
-fn compartments_steered() {
-    walk(
-        Flavor::compartments_compacting(),
-        &[
-            reach::COMPACTED,
-            reach::REPLICA_APPLIED,
-            reach::REPLICA_READ,
-        ],
-    );
-}
-
-#[test]
-fn retirement_steered() {
-    walk(
-        Flavor::retiring(),
-        &[
-            reach::RECONFIGURED,
-            reach::GC_ACKED,
-            reach::RETIRED,
-            reach::REBOOKED,
-        ],
-    );
-}
-
-#[test]
-fn segments_steered() {
-    walk(
-        Flavor::segments(),
-        &[
-            reach::ROLLED,
-            reach::ROLL_PIPELINED,
-            reach::ROLL_JUMP,
-            reach::ROLL_IN_RECOVERY,
-            reach::CHAIN_PUBLISHED,
-            reach::RECONFIGURED,
-        ],
-    );
-}
-
-#[test]
-fn segment_move() {
-    walk(
-        Flavor::segment_move(),
-        &[
-            reach::ROLLED,
-            reach::MOVE_CUT,
-            reach::ROLL_PIPELINED,
-            reach::ROLL_JUMP,
-            reach::ROLL_IN_RECOVERY,
-            reach::CHAIN_PUBLISHED,
-            reach::RECONFIGURED,
-            reach::CHOSEN_RECONFIGURED,
-        ],
-    );
-}
-
-#[test]
-fn leader_handoff() {
-    walk(Flavor::handoff(), &[reach::HANDOFF, reach::LOST_UNSYNCED]);
-}
-
-#[test]
-fn grid_quorums() {
-    walk(
-        Flavor::grid(2, 2),
-        &[reach::NAMED_COLUMN, reach::NODE_READ, reach::LOST_UNSYNCED],
-    );
-}
-
-#[test]
-fn grid_partitions() {
-    walk(
-        Flavor::partitions(),
-        &[
-            reach::NAMED_COLUMN,
-            reach::MOVED_ROUND,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
-
-#[test]
-fn proxy_leaders() {
-    walk(
-        Flavor::proxies(),
-        &[
-            reach::PROXY_COMMIT,
-            reach::TAKE_BACK,
-            reach::PROXY_CRASH,
-            reach::HANDOFF,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
-
-#[test]
-fn proxy_leaders_on_a_grid() {
-    walk(
-        Flavor::proxies_on_grid(),
-        &[reach::PROXY_COMMIT, reach::TAKE_BACK, reach::NAMED_COLUMN],
-    );
-}
-
-#[test]
-fn replicas() {
-    walk(
-        Flavor::replicas(),
-        &[
-            reach::REPLICA_APPLIED,
-            reach::REPLICA_READ,
-            reach::COMPACTED,
-            reach::TRUNCATE_MOVED,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
-
-#[test]
-fn leaderless_reads() {
-    walk(Flavor::reads(), &[reach::NODE_READ, reach::LOST_UNSYNCED]);
-}
-
-#[test]
-fn compartments() {
-    walk(
-        Flavor::compartments(),
-        &[
-            reach::PROXY_COMMIT,
-            reach::REPLICA_APPLIED,
-            reach::REPLICA_READ,
-            reach::NODE_READ,
-            reach::HANDOFF,
-            reach::COMPACTED,
-            reach::TRUNCATE_MOVED,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
+consensus_sim::for_each_flavor!(walks);
 
 #[test]
 fn single_decree() {
@@ -208,7 +53,7 @@ fn single_decree() {
     use paros_consensus::decree::Phase1Rule;
     for rule in [Phase1Rule::Quorum, Phase1Rule::EveryAcceptor] {
         let walk = Walk::<DecreeModel>::new()
-            .seeds(SEEDS * 2)
+            .seeds(SEEDS)
             .model(move |_| DecreeModel::build(rule, DecreeMutant::None));
         campaign(
             &walk,
@@ -225,138 +70,9 @@ fn single_decree() {
 #[test]
 fn batcher() {
     use consensus_sim::batcher::{BatchModel, reach as batch};
-    let walk = Walk::<BatchModel>::new().seeds(SEEDS * 2);
+    let walk = Walk::<BatchModel>::new().seeds(SEEDS);
     campaign(
         &walk,
         &[batch::MERGED, batch::SCATTERED, batch::ALONE, batch::TWICE],
-    );
-}
-
-#[test]
-fn matchmakers_and_reconfiguration() {
-    walk(
-        Flavor::matchmakers(),
-        &[
-            reach::RECONFIGURED,
-            reach::CHOSEN_RECONFIGURED,
-            reach::GC_ACKED,
-        ],
-    );
-}
-
-#[test]
-fn reconfigured_compartments() {
-    walk(
-        Flavor::reconfigured_compartments(),
-        &[
-            reach::RECONFIGURED,
-            reach::CHOSEN_RECONFIGURED,
-            reach::PROXY_COMMIT,
-            reach::REPLICA_APPLIED,
-            reach::NODE_READ,
-            reach::ADMITTED,
-            reach::REPLICA_ADMITTED,
-            reach::PROXY_ADMITTED,
-        ],
-    );
-}
-
-#[test]
-fn reconfiguration_steered() {
-    walk(
-        Flavor::reconfiguring(),
-        &[
-            reach::RECONFIGURED,
-            reach::CHOSEN_RECONFIGURED,
-            reach::PROXY_COMMIT,
-        ],
-    );
-}
-
-#[test]
-fn disk_faults() {
-    walk(
-        Flavor::disk_faults(),
-        &[
-            reach::ROT_CHOSEN,
-            reach::SCRUBBED,
-            reach::COMPACTED,
-            reach::LOST_UNSYNCED,
-        ],
-    );
-}
-
-#[test]
-fn disk_faults_on_three() {
-    walk(
-        Flavor::disk_faults_three(),
-        &[
-            reach::ROT_CHOSEN,
-            reach::ROT_SPLIT_FLOOR,
-            reach::SCRUBBED,
-            reach::COMPACTED,
-        ],
-    );
-}
-
-#[test]
-fn retirement_and_rejoin() {
-    walk(
-        Flavor::retirement(),
-        &[
-            reach::RECONFIGURED,
-            reach::GC_ACKED,
-            reach::RETIRED,
-            reach::REBOOKED,
-            reach::ADMITTED,
-        ],
-    );
-}
-
-#[test]
-fn matchmaker_set_handover() {
-    walk(
-        Flavor::handover(),
-        &[reach::RECONFIGURED, reach::GC_ACKED, reach::HANDED_OVER],
-    );
-}
-
-/// Seeds of the lagging-reads walk. The walk is the control of #1228
-/// (stale read by a lagging reader): with the reader gated on its belief
-/// ballot (the code before #1228), seeds 67, 71 and 99 serve a stale read
-/// and `READ_SEES_WRITES` fails.
-const LAGGING_SEEDS: u64 = 120;
-
-#[test]
-fn reads_on_lagging_pools() {
-    walk_seeds(
-        Flavor::lagging_reads(),
-        &[
-            reach::RECONFIGURED,
-            reach::ADMITTED,
-            reach::NODE_READ,
-            reach::LAGGING_READER_REFUSED,
-        ],
-        LAGGING_SEEDS,
-    );
-}
-
-/// The journal controller (#1564 (journal controller, version 1)): a member
-/// stops for good when the faults stop, and two controllers, one with a view
-/// that lags, replace it. Goal 2 judges each seed at the end
-/// (`Cluster::healed`).
-#[test]
-fn healing() {
-    walk(
-        Flavor::healing(),
-        &[
-            reach::CONTROL_RECONFIGURE,
-            reach::CONTROL_STARTED,
-            reach::CONTROL_STALE_ORDER,
-            reach::CONTROL_RETIRE,
-            reach::CONTROL_RETIRED,
-            reach::CONTROL_RETIRED_CHECKED,
-            reach::GC_ACKED,
-        ],
     );
 }

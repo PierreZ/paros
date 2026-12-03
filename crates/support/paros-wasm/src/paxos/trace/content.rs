@@ -50,36 +50,6 @@ pub fn content(entry: &InFlight, log: bool) -> Content {
             ),
         },
         Envelope::GcAck(ack) => gc_ack(ack),
-        Envelope::SegmentPublish(publish) => Content {
-            fields: vec![
-                field("segment", publish.sealed.0.to_string()),
-                field(
-                    "slots",
-                    format!("{} to {}", publish.start.0, publish.end.0 - 1),
-                ),
-            ],
-            voice: format!(
-                "My log applied the Roll at slot {}. Segment {} holds slots {} to {}, and \
-                 segment {} starts at slot {}. Write it in the chain.",
-                publish.end.0 - 1,
-                publish.sealed.0,
-                publish.start.0,
-                publish.end.0 - 1,
-                publish.sealed.0 + 1,
-                publish.end.0
-            ),
-        },
-        Envelope::SegmentAck(ack) => Content {
-            fields: vec![
-                field("answer", if ack.applied { "done" } else { "refused" }),
-                field("segment", ack.sealed.0.to_string()),
-            ],
-            voice: if ack.applied {
-                format!("Done. Segment {} is in my chain.", ack.sealed.0)
-            } else {
-                "No. I am not active for that generation.".to_string()
-            },
-        },
         Envelope::Reconfigure(request) => reconfigure(request),
         Envelope::ReconfigureReply(answer) => reconfigure_reply(answer),
     }
@@ -390,7 +360,7 @@ fn phase2_message(message: &Message, log: bool) -> Option<Content> {
     })
 }
 
-/// The content of a catch-up, handoff, heartbeat or read message.
+/// The content of a catch-up, heartbeat or read message.
 fn other_message(message: &Message) -> Content {
     match message {
         Message::CatchUpRequest { from_slot, .. } => Content {
@@ -419,28 +389,6 @@ fn other_message(message: &Message) -> Content {
             voice: format!(
                 "I removed the slots below {}. Get them from a snapshot.",
                 point.0
-            ),
-        },
-        Message::Relinquish {
-            ballot,
-            to,
-            next_slot,
-            decided,
-            pending,
-            ..
-        } => Content {
-            fields: vec![
-                field("ballot", ballot_text(*ballot)),
-                field("next leader", format!("node {}", to.0)),
-                field("next slot", next_slot.0.to_string()),
-                field("decided", decided.len().to_string()),
-                field("not decided", pending.len().to_string()),
-            ],
-            voice: format!(
-                "I stop being the leader. Take my ballot {} and go on from slot {}. \
-                 You do not need Phase 1.",
-                show_ballot(*ballot),
-                next_slot.0
             ),
         },
         Message::Heartbeat { ballot, commit, .. } => {
@@ -1030,41 +978,6 @@ mod tests {
         assert_eq!(
             trimmed.voice,
             "I removed the slots below 5. Get them from a snapshot."
-        );
-    }
-
-    #[test]
-    fn a_relinquish_hands_on_the_ballot() {
-        let mut decided = BTreeMap::new();
-        decided.insert(Slot(0), (ballot(1, 0), write("alpha")));
-        let content = node_message(
-            &Message::Relinquish {
-                from: NodeId(0),
-                to: NodeId(2),
-                ballot: ballot(1, 0),
-                from_slot: Slot(0),
-                next_slot: Slot(2),
-                decided,
-                pending: BTreeMap::new(),
-                config: None,
-                prior: Vec::new(),
-            },
-            true,
-        );
-        assert_eq!(
-            content.fields,
-            vec![
-                field("ballot", "1.0 (round 1, node 0)"),
-                field("next leader", "node 2"),
-                field("next slot", "2"),
-                field("decided", "1"),
-                field("not decided", "0"),
-            ]
-        );
-        assert_eq!(
-            content.voice,
-            "I stop being the leader. Take my ballot 1.0 and go on from slot 2. \
-             You do not need Phase 1."
         );
     }
 
