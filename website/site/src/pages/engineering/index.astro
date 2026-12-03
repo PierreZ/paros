@@ -149,7 +149,7 @@ const CONSENSUS: Claim[] = [
     state: "checked",
   },
   {
-    claim: "Each claim above holds at every size, not only on the bounded instances that TLC explores.",
+    claim: "One value is chosen per slot at every size, for the single decree and plain Multi-Paxos.",
     models: [{ dir: "decree", inv: ["Inv"] }, { dir: "multi-paxos", inv: ["Inv"] }],
     trace: [],
     walk: "",
@@ -180,24 +180,11 @@ const ALL = CONSENSUS;
   </div>
 
   <h2 id="read">How to read it</h2>
-  <p>Each row is one safety claim. A claim is <b>checked</b> when three judges hold the code that
-  ships to it: TLC checks a <a href={url("engineering/tla/")}>TLA+ model</a> that states the
-  claim as an invariant; a seeded <a href={url("engineering/simulation/")}>walk</a> runs the real
-  state machines with faults on, and an oracle with no code of its own judges it; TLC checks the
-  trace of each walk against the model. A claim is <b>model only</b> when its model is checked
-  and its code is not built yet. A claim is <b>open</b> when something is not proved; its issue
-  says what.</p>
-  <p>Each judge is tested too. A control is a TLC check that must fail without the rule. A <a href={url("engineering/mutants/")}>mutant</a> is a bug planted in the driver of a walk,
-  and its oracle or its trace check must fail. A mutant marked <i>(trace)</i> passes every oracle,
-  and only the trace check refuses it.</p>
-  <div class="callout">
-    <p><b>Mostly bounded.</b> TLC explores small instances of each model completely. Only the
-    single decree has a proof that holds at every size (TLAPS); the other claims do not have
-    one yet: that is the last row of the table (<a href={ISSUE(1307)}>#1307</a>).</p>
-  </div>
+  <p>Each row is one safety claim. A <b>checked</b> claim has three judges on the code: TLC on a <a href={url("engineering/tla/")}>TLA+ model</a>, a seeded <a href={url("engineering/simulation/")}>walk</a> with an oracle, and TLC on the trace of each walk. A <b>model only</b> claim has no code yet. An <b>open</b> claim names its issue.</p>
+  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, and a <a href={url("engineering/mutants/")}>mutant</a> planted in a walk. A mutant marked <i>(trace)</i> passes every oracle, and only the trace check refuses it.</p>
 
   {[
-    { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The sans-IO Paxos roles. Every walk runs the real ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
+    { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The walks run the ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
   ].map((g) => (
     <>
       <h2 id={g.id}>{g.title}</h2>
@@ -230,19 +217,23 @@ const ALL = CONSENSUS;
 
   <h2 id="sources">Where each row comes from</h2>
   <ul>
-    <li>The models and their checks: <a href={`${TLA}`}><code>specs/tla/</code></a>, with <code>checks.txt</code> in each folder. A name under <i>TLC</i> is a check of that file
-      whose listed result is <code>violation</code>.</li>
-    <li>The walks, oracles and mutants of the core: <a href={`${REPO}/tree/main/crates/sim/consensus-sim`}><code>consensus-sim</code></a> (<code>Flavor</code> and <code>Mutant</code> in <code>src/cluster/flavor.rs</code>, the oracles in <code>src/oracle/</code>).
-      A walk name is a <code>Flavor</code>.</li>
-    <li>The flavor view of the core: <a href={url("consensus/proof/")}>How it is checked</a>.</li>
+    <li>A name under <i>TLC</i> is a line of a folder's <code>checks.txt</code> in <a href={`${TLA}`}><code>specs/tla/</code></a> whose result is <code>violation</code>.</li>
+    <li>A walk is a <code>Flavor</code>, and a walk mutant a <code>Mutant</code>, of <a href={`${REPO}/tree/main/crates/sim/consensus-sim`}><code>consensus-sim</code></a> (<code>src/cluster/flavor.rs</code>).</li>
   </ul>
+
+  <aside class="callout" data-tag="What it does not do">
+    <ul>
+      <li>TLC checks small instances. Only the last row holds at every size.</li>
+      <li>The table is written by hand. The build does not read it from <code>checks.txt</code>.</li>
+      <li>It judges the core only. The service above the core is not built.</li>
+    </ul>
+  </aside>
 
   <h2 id="pages">The techniques</h2>
   <ol class="index-list">
-    <li><a href={url("engineering/tla/")}>TLA+ models</a><span class="desc">No code before its model. TLC checks each rule, each rule has a control, and each guard of a model is mutated.</span></li>
-    <li><a href={url("engineering/simulation/")}>Simulation</a><span class="desc">Seeded walks with faults on the code that ships, each walk checked against its model, every probe reached. No exception.</span></li>
-    <li><a href={url("engineering/mutants/")}>Mutants and assertions</a><span class="desc">cargo-mutants on the core, the score of a dated run, and the hard assertions that stop a broken state.</span></li>
-    <li><a href={url("engineering/grid-quorums/")}>Grid quorums</a><span class="desc">Partitions of acceptors: a write touches one, an election touches all. Stop acceptors and see what still works.</span></li>
+    <li><a href={url("engineering/tla/")}>TLA+ models</a><span class="desc">No code before its model, a control for each rule, and mutated guards.</span></li>
+    <li><a href={url("engineering/simulation/")}>Simulation</a><span class="desc">Seeded walks with faults on the core, each checked against its model.</span></li>
+    <li><a href={url("engineering/mutants/")}>Mutants and assertions</a><span class="desc">cargo-mutants on the core, and hard assertions in release.</span></li>
+    <li><a href={url("engineering/grid-quorums/")}>Grid quorums</a><span class="desc">Stop acceptors of a grid and see what still works.</span></li>
   </ol>
-  <p>The sans-IO core and its driver loop are in <a href={url("consensus/driver/")}>Consensus</a>.</p>
 </Doc>

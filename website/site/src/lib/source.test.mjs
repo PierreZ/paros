@@ -2,7 +2,7 @@
 // repository and on small texts. `npm run test-unit` (node --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { examples, excerpt, goals, lineWith, repoFile, spelled } from "./source.mjs";
+import { examples, excerpt, goals, lineWith, oracles, repoFile, spelled } from "./source.mjs";
 import { metaPairs, sourceOf } from "./code-source.mjs";
 
 test("excerpt takes the lines between two markers, and fails when one is gone", () => {
@@ -38,6 +38,14 @@ test("goals reads the table of §1.1, in order", () => {
   assert.throws(() => goals(head + "| 1 | **A** | a |\n| 2 | **B** | b | \n"), /cannot read/);
   assert.throws(() => goals(head + "| 1 | **A** | a [link](x) |\n"), /cannot read/);
   assert.equal(goals(head + "| 1 | **A** | a `b` |\n\nAfter.\n")[0].short, "a `b`");
+});
+
+test("oracles reads each constant of the oracle files, on one line or two", () => {
+  const all = oracles();
+  const names = all.map((o) => o.name);
+  for (const n of ["ONE_VALUE", "PERSIST_BEFORE_SEND", "READ_SEES_WRITES", "NO_FALSE_SILENCE"]) assert.ok(names.includes(n), n);
+  assert.equal(new Set(names).size, names.length);
+  for (const o of all) assert.ok(repoFile(o.file).includes(`pub const ${o.name}`), o.name);
 });
 
 test("spelled writes a count in words", () => {
