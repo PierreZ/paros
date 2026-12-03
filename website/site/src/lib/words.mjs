@@ -60,7 +60,9 @@ export function sources(html) {
 /** Words and the longest paragraph (in sentences) of a prose fragment. */
 export function measure(body) {
   const words = text(body).split(" ").filter((w) => /[A-Za-z0-9]/.test(w)).length;
-  const paragraphs = [...body.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+  // A code span is one word: its dots and marks end no sentence.
+  const paragraphs = [...body.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/g)]
+    .map((m) => text(m[1].replace(/<code\b[^>]*>[\s\S]*?<\/code>/g, " code ")));
   const sentences = (p) => p.split(/[.!?](?:\s|$)/).filter((s) => /[A-Za-z0-9]/.test(s)).length;
   const longest = paragraphs.reduce((best, p) => (sentences(p) > best.n ? { n: sentences(p), p } : best), { n: 0, p: "" });
   return { words, longest };

@@ -32,4 +32,5 @@ test("the longest paragraph is counted in sentences", () => {
   const { longest } = measure(prose(page("<p>One. Two! Three? Four.</p><p>Short.</p>")));
   assert.equal(longest.n, 4);
   assert.equal(measure(prose(page("<p>A `x.y` call, at version 1.5, and more.</p>"))).longest.n, 1);
+  assert.equal(measure(prose(page("<p>A <code>probe!</code> at its line. Two.</p>"))).longest.n, 2);
 });
