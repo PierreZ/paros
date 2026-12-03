@@ -58,7 +58,7 @@ impl ColocatedNode {
     ///
     /// # Panics
     ///
-    /// If `limits` breaks `Limits::assert_valid`, the configuration is
+    /// If `limits` breaks [`Limits::assert_valid`], the configuration is
     /// malformed (membership not sorted/deduplicated,
     /// or missing this node's own id) or the durable state violates the write
     /// ordering contract (a floor past the chosen prefix). A broken invariant

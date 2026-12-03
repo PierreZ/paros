@@ -230,7 +230,7 @@ impl ColocatedNode {
     /// effective.
     ///
     /// **The driver is expected to call this on a steady cadence** while
-    /// `ColocatedNode::gc_pending` reports one, and **skipping a call is always
+    /// [`ColocatedNode::gc_pending`] reports one, and **skipping a call is always
     /// safe**: a floor that is never raised costs unbounded histories and
     /// un-retirable acceptors, never safety.
     ///
@@ -256,7 +256,7 @@ impl ColocatedNode {
     /// Whether a GC request is out and not yet acked by a quorum — the
     /// driver's cue to pace [`ColocatedNode::resend_gc`].
     #[must_use]
-    pub(crate) fn gc_pending(&self) -> bool {
+    pub fn gc_pending(&self) -> bool {
         self.role == NodeRole::Leader
             && self
                 .gc

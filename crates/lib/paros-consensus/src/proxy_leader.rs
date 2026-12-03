@@ -225,7 +225,7 @@ impl ProxyLeader {
     ///
     /// # Panics
     ///
-    /// If `limits` breaks `Limits::assert_valid`, or the bootstrap
+    /// If `limits` breaks [`Limits::assert_valid`], or the bootstrap
     /// configuration names a node outside the pool.
     #[must_use]
     pub fn new(id: ProxyId, config: &Config, limits: Limits) -> Self {

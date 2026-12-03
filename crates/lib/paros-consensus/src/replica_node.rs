@@ -131,15 +131,15 @@ use crate::types::{Ballot, NodeId, Slot, Weigh};
 pub struct ReplicaCounters {
     /// Slots learned chosen for the first time here (a `Commit`, a
     /// catch-up replay).
-    pub(crate) learned: u64,
+    pub learned: u64,
     /// Learned slots that were already known with the same value.
-    pub(crate) relearned: u64,
+    pub relearned: u64,
     /// `CatchUpRequest`s sent.
-    pub(crate) catch_up_requests: u64,
+    pub catch_up_requests: u64,
     /// Trim-point jumps taken (#186).
-    pub(crate) trim_jumps: u64,
+    pub trim_jumps: u64,
     /// Quorum reads opened here (#143 on a replica, §3.4).
-    pub(crate) quorum_reads: u64,
+    pub quorum_reads: u64,
     /// Quorum reads not opened for want of a read basis (#260): no beat
     /// heard yet this incarnation, on a matchmaker deployment.
     pub reads_without_basis: u64,
@@ -216,7 +216,7 @@ impl ReplicaNode {
     ///
     /// # Panics
     ///
-    /// If `limits` breaks `Limits::assert_valid`, the configuration is
+    /// If `limits` breaks [`Limits::assert_valid`], the configuration is
     /// malformed (an unsorted or duplicated pool, a
     /// bootstrap membership outside it, or a replica id *inside* it — a
     /// replica is never a member of anything) or the durable state breaks

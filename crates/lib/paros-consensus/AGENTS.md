@@ -71,7 +71,7 @@ Roles (pure tallies, no deployment knowledge):
 
 Deployments (each wires roles and owns one `Ready`):
 
-- `node.rs` → `ColocatedNode`, `Delegation` → the protocol entry points (`new`, `step`, `tick`, `propose*`, `compact`, `repair_record`, `ready`). Its plain Multi-Paxos path (Phase 1 recovery, the allocator frontier, the `Noop` gap fill, commit and catch-up, restarts, the majority and the grid) has its TLA+ model in `specs/tla/multi-paxos/` (#1185 (rework 1.14)).
+- `node.rs` → `ColocatedNode`, `Delegation` → the protocol entry points (`new`, `step`, `tick`, `propose*`, `repair_record`, `ready`). Its plain Multi-Paxos path (Phase 1 recovery, the allocator frontier, the `Noop` gap fill, commit and catch-up, restarts, the majority and the grid) has its TLA+ model in `specs/tla/multi-paxos/` (#1185 (rework 1.14)).
 - `node/ready.rs` → `Ready<'a>` (second `ready()` before `advance()` is a compile error) and `Flight` (#1100): an async driver calls `Ready::release` to keep the batch's token across its fsync, and gives it back with `ColocatedNode::durable`; until then `step`, `tick` and `ready` panic.
 - `node/policy.rs` → the driver-policy methods (`resend_pending`, `take_back_delegated`, `move_round`, `step_down`, `campaign`, `campaign_above`, `advance_recovery`, `set_election_timeout`, `extend_pool`).
 - `node/view.rs` → the read-only accessors (`config`, `limits`, `pool`, `acceptors`, `read_basis`, `hard_state`, `role`, `leader`, `read_log`, …).
@@ -109,8 +109,11 @@ limits)`), and reads them back with `limits()`; `set_election_timeout` stays a m
 driver draws a new timeout per election.
 
 An item inside a module is `pub` only when a crate outside `paros-consensus` uses it (a driver,
-`paros`, `paros-controller`, `paros-wasm`, `consensus-sim`, an example or a doc test), or when a
-`pub use` names it. Everything else is `pub(crate)`. An item that only the crate's own tests call
+`paros`, `paros-controller`, `paros-wasm`, `consensus-sim`, an example or a doc test), when a
+`pub use` names it, or when a public doc tells a driver to use it: the checks a driver runs on
+what it built (`Config::assert_valid`, `Limits::assert_valid`), the ceilings and the read window
+of `Limits`, the cues of its cadence (`ColocatedNode::gc_pending`) and the counter fields of each
+snapshot (`counters()`), which a driver exports. Everything else is `pub(crate)`. An item that only the crate's own tests call
 stays `pub`, because a `pub(crate)` item with no caller outside the tests is dead code to the
 compiler. A new item starts `pub(crate)`; it becomes `pub` in the pull request that gives it its
 first user outside the crate. A public doc does not link to a `pub(crate)` item: it names the item

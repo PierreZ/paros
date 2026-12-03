@@ -313,7 +313,7 @@ impl Matchmaker {
     ///
     /// # Panics
     ///
-    /// If `limits` breaks `Limits::assert_valid`, or the durable state
+    /// If `limits` breaks [`Limits::assert_valid`], or the durable state
     /// violates the registry contract — a ballot the walk names twice or
     /// out of order, a registration below the watermark, a malformed
     /// configuration. That means corrupted storage that

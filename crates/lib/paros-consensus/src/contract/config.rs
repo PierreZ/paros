@@ -269,7 +269,7 @@ impl Config {
     /// duplicated membership, a bootstrap membership or matchmaker set that
     /// leaves its pool, labels that do not match the membership, or a
     /// bootstrap configuration that its quorum system does not admit.
-    pub(crate) fn assert_valid(&self) {
+    pub fn assert_valid(&self) {
         assert!(
             !self.peers.is_empty(),
             "Config::peers is empty: the bootstrap membership names at least one acceptor (Config::with_peers)"

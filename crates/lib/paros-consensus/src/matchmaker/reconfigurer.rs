@@ -360,7 +360,7 @@ pub struct Reconstruction {
     /// generation holds one record per ballot), and this counts what was
     /// dropped so the audit can judge the claim instead of the union
     /// silently narrowing the ledger, durably, forever.
-    pub(crate) disagreements: u64,
+    pub disagreements: u64,
 }
 
 /// The reconfigurer handle: one running handover at most, its outbound

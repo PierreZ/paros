@@ -17,20 +17,20 @@ const _: () = assert!(PROMISE_BATCH > 0);
 
 /// Maximum recovered or gap-fill Phase-2 rounds one leader-recovery pump
 /// starts — the bound the bounded recovery this role holds is drained by.
-pub(crate) const RECOVERY_BATCH: usize = 64;
+pub const RECOVERY_BATCH: usize = 64;
 
 /// Maximum in-flight rounds one fair re-send page carries — the bound this
-/// role enforces in [`crate::proposer::Rounds::resend_page`].
-pub(crate) const RESEND_BATCH: usize = 64;
+/// role enforces in `proposer::Rounds::resend_page`.
+pub const RESEND_BATCH: usize = 64;
 
 // A page bound of zero would stall the recovery and the re-send for good.
 const _: () = assert!(RECOVERY_BATCH > 0);
 const _: () = assert!(RESEND_BATCH > 0);
 
 /// Maximum slots the contiguous apply walk releases in one batch — the
-/// ceiling of the page [`crate::replica::Replica::advance`] walks ([`Limits::apply_page`],
+/// ceiling of the page `replica::Replica::advance` walks ([`Limits::apply_page`],
 /// #338), so one `Ready` never hands the driver an unbounded run.
-pub(crate) const APPLY_BATCH: usize = 64;
+pub const APPLY_BATCH: usize = 64;
 
 // A walk that releases nothing per batch would never apply a slot.
 const _: () = assert!(APPLY_BATCH > 0);
@@ -40,7 +40,7 @@ const _: () = assert!(APPLY_BATCH > 0);
 /// several pages, never one unbounded message. The server cuts each page at
 /// this bound, and a receiver ignores a longer page: a correct peer never
 /// sends one (decision 30, the trust rule).
-pub(crate) const CATCHUP_BATCH: usize = 64;
+pub const CATCHUP_BATCH: usize = 64;
 
 // A replay page that carries nothing could never heal a laggard.
 const _: () = assert!(CATCHUP_BATCH > 0);
@@ -53,7 +53,7 @@ const _: () = assert!(CATCHUP_BATCH > 0);
 /// answers first, inside this window). A watermark raised by an accept
 /// that never decided needs the next leader's gap fill to be covered, which
 /// is why the window is not shorter than an election.
-pub(crate) const READ_TTL_TICKS: u64 = 20;
+pub const READ_TTL_TICKS: u64 = 20;
 
 // A read must outlive the tick it opened in, or no row could ever answer it.
 const _: () = assert!(READ_TTL_TICKS > 0);
@@ -119,7 +119,7 @@ impl Limits {
     ///
     /// If a page is zero or above its ceiling: a programmer error, never an
     /// operating condition (a driver clamps an operator's override first).
-    pub(crate) fn assert_valid(&self) {
+    pub fn assert_valid(&self) {
         assert!(
             self.recovery_page > 0,
             "a recovery page visits at least one slot"
