@@ -203,7 +203,10 @@ Test only: `publish = false`, never a dependency of another crate.
 
 - `tests/flavors.rs` → one walk for each flavor of `for_each_flavor!` (a test named as its
   constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120), plus the single decree
-  and the batcher. The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
+  and the batcher. The `proxy-leaders` walk is the judge of the proxy leader: besides its
+  commits, take-backs and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
+  again, ignore a delegation, close a superseded round and evict an unanswered one
+  (`reach::PROXY_*`, read from `ProxyLeader::counters`). The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
   partitions (`partitions`), proxy leaders on a majority
   (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
   truncation), Multi-Paxos on five steered toward compactions (`compaction`,

@@ -26,8 +26,7 @@ impl ColocatedNode {
     /// journal fold are rebuilt from the durable `accepted` log, the
     /// `chosen_index` and the sealed journal state at the floor.
     ///
-    /// The node runs under `limits` for this incarnation: its page sizes,
-    /// and its read window raised to the floor.
+    /// The node runs under `limits` for this incarnation: its page sizes.
     ///
     /// A restart reads back what the driver persisted, and the node boots
     /// as a follower:

@@ -105,7 +105,7 @@ cargo check -p paros-consensus --features serde
 RUSTDOCFLAGS="-D warnings" cargo doc -p paros-consensus --no-deps
 cargo run -p paros-consensus --example single_decree   # also grow
 cargo test --doc -p paros-consensus                    # the doc examples; nextest runs none
-cargo nextest run -p paros-consensus                   # incl. the handover and proxy model checkers
+cargo nextest run -p paros-consensus                   # incl. the handover model checker
 ```
 
 Every core change needs unit tests that pin each mechanism locally, and a

@@ -98,6 +98,17 @@ pub mod reach {
     pub const PROXY_COMMIT: &str = "cluster: a proxy leader committed a slot";
     /// A leader took back a round it delegated to a proxy.
     pub const TAKE_BACK: &str = "cluster: a leader took back a delegated round";
+    /// A proxy leader relayed a `Nack` to the leader that delegated the
+    /// round.
+    pub const PROXY_NACK: &str = "cluster: a proxy leader relayed a Nack";
+    /// A proxy leader fanned a round out again on a re-delegation.
+    pub const PROXY_REFAN: &str = "cluster: a proxy leader re-fanned a re-delegated round";
+    /// A proxy leader ignored a delegation (a closed round, a lower ballot).
+    pub const PROXY_IGNORED: &str = "cluster: a proxy leader ignored a delegation";
+    /// A proxy leader closed a lower ballot's rounds on a higher delegation.
+    pub const PROXY_SUPERSEDED: &str = "cluster: a proxy leader closed a superseded round";
+    /// A proxy leader evicted a round on its retention budget.
+    pub const PROXY_EXPIRED: &str = "cluster: a proxy leader evicted an unanswered round";
     /// A proxy crashed with rounds open.
     pub const PROXY_CRASH: &str = "cluster: a proxy crashed with rounds open";
     /// A replica applied a slot.
@@ -1547,6 +1558,12 @@ impl Cluster {
         let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
             return;
         };
+        let counters = proxy.counters();
+        sometimes!(counters.relayed_nacks > 0, reach::PROXY_NACK);
+        sometimes!(counters.refanned > 0, reach::PROXY_REFAN);
+        sometimes!(counters.ignored > 0, reach::PROXY_IGNORED);
+        sometimes!(counters.superseded > 0, reach::PROXY_SUPERSEDED);
+        sometimes!(counters.expired > 0, reach::PROXY_EXPIRED);
         let ready = proxy.ready();
         let messages = ready.messages().to_vec();
         ready.advance();
