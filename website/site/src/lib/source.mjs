@@ -94,6 +94,27 @@ export function goals(text = repoFile("docs/architecture/01-goal.md")) {
   });
 }
 
+/**
+ * The safety oracles of the walks: each `pub const NAME: &str = "…";` of
+ * `crates/sim/consensus-sim/src/oracle/*.rs`, with the sentence that a failing
+ * run prints. A walk names an oracle by this constant.
+ * @returns {{ name: string, says: string, file: string }[]}
+ */
+export function oracles() {
+  const dir = "crates/sim/consensus-sim/src/oracle";
+  const out = [];
+  for (const file of readdirSync(ROOT + dir).sort()) {
+    if (!file.endsWith(".rs")) continue;
+    const text = repoFile(`${dir}/${file}`);
+    const found = [...text.matchAll(/^pub const ([A-Z][A-Z_]+): &str =\s*"([^"\\]+)";/gm)];
+    const consts = text.match(/^pub(\([a-z]+\))? const \w+: &(\'static )?str\b/gm) ?? [];
+    if (found.length !== consts.length) throw new Error(`cannot read the oracles of ${dir}/${file}: ${consts.length} str constants, ${found.length} read`);
+    for (const m of found) out.push({ name: m[1], says: m[2], file: `${dir}/${file}` });
+  }
+  if (!out.length) throw new Error(`no oracle in ${dir}`);
+  return out;
+}
+
 /** The words of a number from one to twenty, for a count in a sentence. */
 export function spelled(n) {
   const w = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
