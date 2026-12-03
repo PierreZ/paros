@@ -1,6 +1,6 @@
 //! The events of a cluster walk as a trace of the implementation model of
 //! `ColocatedNode`, `specs/tla/node/` (#1306 (trace specs extend the
-//! checked model)): the log, the handoff, the rounds of the proxy leaders,
+//! checked model)): the log, the rounds of the proxy leaders,
 //! matchmaking, the GC, the retirement, the floors and the faulty entries
 //! of CTRL, the read replica and the leaderless reads. Every trace spec of
 //! that folder extends `NodeTrace.tla`, the binding of these events to the

@@ -886,7 +886,7 @@ const EDITS: &[Edit] = &[
         }),
     // A later promise reports the vote, so the vote happened. A leader's
     // own vote is left out: a model that records the round as the leader's
-    // vote when it opens it (`LeaderHandoff`) holds that vote with no
+    // vote when it opens it (`Node.tla`) holds that vote with no
     // "accept" step.
     Edit::named("drop a vote that a promise reports")
         .each("accept")
@@ -1108,21 +1108,7 @@ const EDITS: &[Edit] = &[
     Edit::named("change the ballot of a faulty record")
         .each("rot")
         .bump("bal"),
-    // --- The handoff and the proxies ---
-    // A handoff carries every pending round of the leader.
-    Edit::named("drop a pending round from a handoff")
-        .each("relinquish")
-        .drop_first("pen"),
-    // A handoff carries the leader's next slot.
-    Edit::named("move the next slot of a handoff")
-        .each("relinquish")
-        .bump("nxt"),
-    // A successor installs a ballot handed to it.
-    Edit::named("move an install before its handoff")
-        .each("relinquish")
-        .hoist_next("install", |s, e| {
-            bal(s) == bal(e) && field(s, "node") == field(e, "to")
-        }),
+    // --- The proxies ---
     // A proxy commits a slot once a quorum voted for it.
     Edit::named("move a proxy round before its delegation")
         .each("delegate")

@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    BeliefSource, ColocatedNode, Delegation, HANDOFF_BATCH, HANDOFF_FENCE_ELECTIONS,
-    LeadershipOrigin, MatchStep, NodeRole, ProposeResult, READ_TTL_TICKS, ReadState,
-    ReconfigureRefusal, ReconfigureResult,
+    BeliefSource, ColocatedNode, Delegation, MatchStep, NodeRole, ProposeResult, READ_TTL_TICKS,
+    ReadState, ReconfigureRefusal, ReconfigureResult,
 };
 use crate::contract::hard_state::HardState;
 use crate::contract::limits::{Limits, PROMISE_BATCH, RECOVERY_BATCH};
@@ -389,7 +388,6 @@ mod catch_up;
 mod decide_apply;
 mod election;
 mod gc;
-mod handoff;
 mod invariants;
 mod matchmaking;
 mod membership_probe;

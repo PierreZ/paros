@@ -78,7 +78,6 @@ Each reader decides what the window must hold:
 | A `Commit` and a vote | `node/phase2.rs`, `node/acceptor.rs` | the slot of the round | hot |
 | A promise page | `Acceptor::promise_page`, `node/election.rs` | every record above the asked slot | cold after a leader change |
 | Catch-up | `node/catch_up.rs` | a page of chosen records from the asked slot | cold for a lagging peer |
-| A handoff | `node/handoff.rs` | the pending records of the old leader | hot |
 | A journal read | `Replica::read` through `ChosenLog` | the records of the read range | cold for an old position |
 | A compaction | `Replica::compaction_target`, `assert_compacted` | the first retained records | cold |
 

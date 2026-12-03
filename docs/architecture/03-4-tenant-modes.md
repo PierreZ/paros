@@ -135,8 +135,9 @@ cell: with a journal's leader in its writer's zone a write costs one cross-zone 
 elsewhere two. The `Resolve` answer tags each reference with its zone (section 3.5), the client
 prefers a frontend in its own zone, and the frontend stamps the origin zone on every write it
 forwards. The leader's driver in `paros`, never the core, counts origins per zone over a window
-and hands off through `relinquish_to` when another zone dominates past a hysteresis threshold
-(WPaxos §5.1's majority-zone policy). Not built yet (#581).
+and moves the leadership when another zone dominates past a hysteresis threshold (WPaxos §5.1's
+majority-zone policy). Not built yet (#581). **Open** (#581): it moved the leadership with
+`relinquish_to`, and the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`.
 
 **Every journal has one matchmaker set** (decided by Pierre on 2026-11-19, in the journal
 design; it replaces the set per tenant of 2026-10-09): `2F + 1` matchmakers that hold the

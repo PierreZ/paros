@@ -412,14 +412,6 @@ fn the_compartmentalized_page_moves_the_work_off_the_leader() {
             .chosen
             .contains(&"slot 1 = bravo".to_string())
     );
-    // The handoff moved to the Multi-Paxos page (#1150 (Multi-Paxos chapter)).
-    assert!(trace.scenarios.iter().all(|run| run.id != "handoff"));
-    assert!(
-        page("multi-paxos")
-            .scenarios
-            .iter()
-            .any(|run| run.id == "handoff")
-    );
 }
 
 #[test]
@@ -816,23 +808,6 @@ fn a_node_below_the_floor_jumps_and_keeps_its_promise() {
             .iter()
             .all(|write| !write.starts_with("promise")),
         "a jump writes no promise"
-    );
-}
-
-#[test]
-fn a_lost_handoff_ends_with_an_election() {
-    let trace = page("multi-paxos");
-    let run = run(&trace, "handoff-lost");
-    assert!(
-        run.steps
-            .iter()
-            .any(|step| step.label == "Relinquish 1.0" && step.kind == "drop")
-    );
-    assert!(
-        run.steps
-            .iter()
-            .any(|step| step.label == "Prepare 2.1" && step.from.as_deref() == Some("n1")),
-        "node 1 campaigns"
     );
 }
 

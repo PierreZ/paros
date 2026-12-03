@@ -34,7 +34,7 @@ acks no beat and counts toward no quorum (the `replica_node.rs` module doc).
 by coupling: a chosen value becomes the authoritative record before the chosen index moves
 (`mark_chosen`); the compaction floor moves only inside the chosen prefix; the repair probe and
 the election recovery skip chosen slots; the GC fence counts chosen indices; catch-up is served
-from the chosen prefix; the handoff names a decided tail; and the journal fold is judged at apply.
+from the chosen prefix; and the journal fold is judged at apply.
 So every acceptor stays a learner, and the replica tier adds read capacity on top.
 
 ## 4. Normal flow

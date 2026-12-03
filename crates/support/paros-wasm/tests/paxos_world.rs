@@ -1058,81 +1058,6 @@ fn a_quorum_read_waits_until_the_replica_covers_the_watermark() {
     assert_eq!(world.served_reads().len(), 1, "covered, and served");
 }
 
-// ---- Act IV: the cooperative handoff ---------------------------------------
-
-#[test]
-fn a_handoff_moves_the_authority_without_a_second_phase_one() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world
-        .propose(NodeId(0), CLIENT, "alpha", None)
-        .expect("admitted");
-    deliver_all(&mut world);
-    let ballot = world.node(NodeId(0)).expect("running").ballot();
-    world
-        .relinquish(NodeId(0), NodeId(1))
-        .expect("a settled leader may hand its authority on");
-    // The abdication is synchronous with the decision.
-    assert!(
-        !world.node(NodeId(0)).expect("running").is_leader(),
-        "the outgoing leader stopped leading in the same call"
-    );
-    deliver_all(&mut world);
-    let successor = world.node(NodeId(1)).expect("running");
-    assert!(
-        successor.is_leader(),
-        "the successor installed the authority"
-    );
-    assert_eq!(
-        successor.ballot(),
-        ballot,
-        "under the same ballot: no second Phase 1"
-    );
-    assert!(
-        world
-            .wire()
-            .iter()
-            .chain(std::iter::empty())
-            .all(|entry| !matches!(entry.message(), Some(Message::Prepare { .. }))),
-        "no Prepare was ever sent"
-    );
-    // And it can lead: a command decided under the inherited ballot.
-    world
-        .propose(NodeId(1), CLIENT, "bravo", None)
-        .expect("the successor admits a proposal");
-    deliver_all(&mut world);
-    assert_eq!(
-        applied_text(&world, 1),
-        vec!["0:alpha".to_string(), "1:bravo".to_string()]
-    );
-}
-
-#[test]
-fn an_authority_is_handed_on_only_once() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world
-        .relinquish(NodeId(0), NodeId(1))
-        .expect("the minter may hand its ballot on");
-    deliver_all(&mut world);
-    let reason = world
-        .handoff_refusal(NodeId(1))
-        .expect("a successor may not hand an inherited authority on");
-    assert!(
-        reason.contains("moves") || reason.contains("once"),
-        "the reason is the one-hop rule: {reason}"
-    );
-    let err = world
-        .relinquish(NodeId(1), NodeId(2))
-        .expect_err("one hop only");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::HandoffRefused);
-    // A follower is refused too, with its own reason.
-    let err = world
-        .relinquish(NodeId(2), NodeId(0))
-        .expect_err("a follower has no authority to give");
-    assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::HandoffRefused);
-}
-
 // ---- Act IV: a faulty record -----------------------------------------------
 
 #[test]
@@ -1964,41 +1889,6 @@ fn a_shorter_election_timeout_makes_that_node_campaign_first() {
         .set_election_timeout(NodeId(2), 1)
         .expect_err("a crashed node takes no timeout");
     assert_eq!(err.code, paros_wasm::paxos::ActionErrorCode::NodeCrashed);
-}
-
-#[test]
-fn a_handoff_is_refused_for_a_crashed_node_and_a_long_tail() {
-    let mut world = cluster(3);
-    elect(&mut world, 0);
-    world.crash(NodeId(2)).expect("a live node crashes");
-    assert_eq!(
-        world.handoff_refusal(NodeId(2)).as_deref(),
-        Some("node 2 is not running")
-    );
-    assert_eq!(
-        world.handoff_refusal(NodeId(1)).as_deref(),
-        Some("node 1 is not the leader")
-    );
-    // Leave more proposals in flight than one hand-off can carry.
-    for n in 0..=paros_consensus::node::HANDOFF_BATCH {
-        world
-            .propose(NodeId(0), CLIENT, &format!("v{n}"), None)
-            .expect("admitted");
-    }
-    let reason = world
-        .handoff_refusal(NodeId(0))
-        .expect("the tail is too long to hand on");
-    assert!(reason.contains("tail is"), "the tail rule: {reason}");
-}
-
-#[test]
-fn a_single_node_leader_has_nobody_to_hand_on_to() {
-    let mut world = cluster(1);
-    elect(&mut world, 0);
-    assert_eq!(
-        world.handoff_refusal(NodeId(0)).as_deref(),
-        Some("node 0 has nobody to hand its leadership to")
-    );
 }
 
 #[test]

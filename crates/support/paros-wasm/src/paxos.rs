@@ -148,9 +148,6 @@ impl Game {
                 let client = reader(world, *client)?;
                 world.quorum_read(NodeId(*node), client)?;
             }
-            Action::Relinquish { node, to } => {
-                self.log_world()?.relinquish(NodeId(*node), NodeId(*to))?;
-            }
             Action::Corrupt { node, slot } => {
                 self.log_world()?
                     .corrupt(NodeId(*node), paros_consensus::Slot(*slot))?;

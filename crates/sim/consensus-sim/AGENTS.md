@@ -71,8 +71,7 @@ Test only: `publish = false`, never a dependency of another crate.
 - **Every trace spec names the rules its checked walks must meet** (`Spec::rules`,
   `cluster/trace/rules.rs`; #1231 (traced walks reach the rules)): a promise that reports a vote,
   a win above slot 0, three wins in one walk, a `Noop` gap fill, a vote, a learn, a `record`, a
-  restart, and the rules of the spec's own flavor (a handoff with a pending slot and its
-  install; a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
+  restart, and the rules of the spec's own flavor (a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
   configurations and a GC request above frontier 0; a read basis from a beat, a reader that
   answers itself, a read after a completed write, an answer above the basis; a compaction that
   keeps a record, a trim jump, a promise after a compaction; a replica that boots again, moves
@@ -97,8 +96,9 @@ Test only: `publish = false`, never a dependency of another crate.
     `PERSIST_BEFORE_SEND`, `LEARNED_CHOSEN`, `JOURNAL_FOLD`, `PREFIX_SHRINKS` (the durable
     chosen prefix never shrinks: a crash may take back only what no fsync covered),
     `ONE_PROPOSAL` (every `Accept` that a node or a proxy sends at one `(slot, ballot)` carries
-    one command, across a handoff, a restart and a duplicated `Relinquish`; #1292 (duplicated
-    Relinquish)).
+    one command, across a restart and a duplicated delegation; its control is
+    `Mutant::TornFanout`, a driver that sends each copy of an `Accept` after the first with
+    another command).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     (`docs/journal/02-data-plane.md` §J2.1-§J2.3, §J2.6 (tag `journal-design-a`)) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -171,12 +171,12 @@ Test only: `publish = false`, never a dependency of another crate.
     crashes that have one (`LOST_UNSYNCED`).
 - `cluster/trace.rs` + `cluster/trace/` → `Tracer`, `ClusterEvent`, `Spec`: the steps of a cluster walk as
   events, and the trace specs that judge them. `encode.rs` writes every event in one encoding;
-  `multi_paxos.rs`, `proxy_leader.rs`, `leader_handoff.rs`, `matchmaker.rs`, `reads.rs`,
+  `multi_paxos.rs`, `proxy_leader.rs`, `matchmaker.rs`, `reads.rs`,
   `truncation.rs`, `compartments.rs`, `faults.rs` and `handover.rs` each say which events their
   spec keeps (`Spec::keeps`, a list of the model's own steps). Every spec of `node/` keeps the floor steps
   (`Fold`, `Compact`, `Trim`): a node that jumps to a trim point learns from it on, so a spec
   that dropped the jump refuses a correct learn after it. `node.rs` defines the constants of
-  the ten trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
+  the nine trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
   proxy round that ends with no decision (a relayed `Nack`, or an eviction of `ProxyLeader::tick`) is a `Close`. In a batch, the tracer writes the votes that
   are not the leader's own round and each trim jump before the learns, and each compaction
   after them: a node learns a value it holds, from its trim point on. `reads.rs` records the
@@ -203,10 +203,10 @@ Test only: `publish = false`, never a dependency of another crate.
 
 - `tests/flavors.rs` → one walk for each flavor of `for_each_flavor!` (a test named as its
   constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120), plus the single decree
-  and the batcher. The flavors: plain Multi-Paxos (`multi_paxos`), the handoff, acceptor
+  and the batcher. The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
   partitions (`partitions`), proxy leaders on a majority
   (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
-  handoff, truncation), Multi-Paxos on five steered toward compactions (`compaction`,
+  truncation), Multi-Paxos on five steered toward compactions (`compaction`,
   `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first
   leader that compacts steps down once), every compartment steered the same way
   (`compartments_compacting`), disk faults (on five and on three), matchmakers with
@@ -254,8 +254,7 @@ Test only: `publish = false`, never a dependency of another crate.
   control that the oracles pass. Single decree against `decree/`; every cluster flavor against
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
-  `Mutant::KeepProxyRounds`); the handoff against `node/LeaderHandoffTrace` (control: a handoff
-  that rewinds the frontier, `Mutant::RewindHandoff`); the flavors `multi_paxos`, `handoff`, `partitions`, `proxies`, `compartments` and `compaction` against
+  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `partitions`, `proxies`, `compartments` and `compaction` against
   `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);
@@ -278,7 +277,10 @@ Test only: `publish = false`, never a dependency of another crate.
   replace a member follows the calm, and 250 quiet steps keep too many events), the others
   10: a retirement needs a leader that stands while its GC floor becomes effective, and a
   delegated round under a new configuration needs a leadership of it that settles. Every
-  control searches from seed 1, never from a seed picked by hand. A cluster walk has
+  control searches from seed 1 up to one bound that every control shares (`MUTANT_SEEDS` in
+  `tests/traces.rs`, `SEEDS` in `tests/mutants.rs`), never a seed or a bound of its own: a walk
+  change moves the seed at which a bug shows, and a control that finds none gets a steer
+  (Pierre, 2026-12-03: no pinned seed). A cluster walk has
   150 chaos steps. Each test searches the seeds (at most 300, oracles on, no TLC) and TLC checks
   the first seed and each seed that meets a rule of the spec that no checked seed met before; a
   walk of more than 200 kept events is skipped (TLC grows faster than the trace). The test fails
@@ -300,5 +302,5 @@ Test only: `publish = false`, never a dependency of another crate.
 
 Every cluster flavor has a trace spec (#1198 (trace checking), #1231 (traced walks reach the
 rules)). Every cluster trace spec extends `node/`, so one model judges the log, the
-matchmaking, the GC, the proxy rounds and the handoff of every walk (#1343 (merge proxy and
+matchmaking, the GC, the proxy rounds and the leadership of every walk (#1343 (merge proxy and
 handoff into the node model)).

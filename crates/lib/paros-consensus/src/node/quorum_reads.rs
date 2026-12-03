@@ -262,10 +262,10 @@ impl ColocatedNode {
     /// run ended with four slots chosen).
     ///
     /// The leader's own vote is filled too, when it reads or answers a
-    /// `PreRead`: a handoff successor (`relinquish_to`) need not sit in the
-    /// minter's promise quorum, so its own acceptor can hold the orphan,
-    /// and no peer ever reports it to the leader. Without the fill, that
-    /// orphan sits at the successor's frontier and every read at every
+    /// `PreRead`: the leader's own acceptor need not sit in the promise
+    /// quorum that elected it (a leader outside the configuration it leads),
+    /// so it can hold the orphan, and no peer ever reports it to the leader.
+    /// Without the fill, that orphan sits at the leader's frontier and every read at every
     /// member waits on it for ever.
     ///
     /// One call opens at most `limits.recovery_page` rounds, as every other

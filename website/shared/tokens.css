@@ -109,7 +109,6 @@
   --phase-heartbeat: #7a6c52;
   --phase-catchup: #6b4f8a;
   --phase-read: #8f4a8a;
-  --phase-handoff: #7a5f28;
   --phase-match: #4a6b8a;
   --phase-gc: #63633f;
   --phase-reconfigure: #9a4c28;
@@ -179,7 +178,6 @@
     --phase-heartbeat: #bda986;
     --phase-catchup: #a98ad0;
     --phase-read: #d68fce;
-    --phase-handoff: #cfae6a;
     --phase-match: #8fb2d6;
     --phase-gc: #b3b37f;
     --phase-reconfigure: #d68a63;
@@ -241,7 +239,6 @@
   --phase-heartbeat: #bda986;
   --phase-catchup: #a98ad0;
   --phase-read: #d68fce;
-  --phase-handoff: #cfae6a;
   --phase-match: #8fb2d6;
   --phase-gc: #b3b37f;
   --phase-reconfigure: #d68a63;

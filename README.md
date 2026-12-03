@@ -86,10 +86,9 @@ Each one prints a trace and asserts each claim of it.
    5. `reconfigure` adds two proxy leaders, which run Phase 2 for the leader, and two replicas,
       which learn the log and answer the clients of their slots.
    6. The matchmaker set hands over to a new set (`MatchmakerReconfigurer`).
-   7. The leader hands its ballot to another node with no election (`relinquish_to`), one hop.
-   8. The leader crashes in the full deployment. A new leader takes over, and garbage collection
+   7. The leader crashes in the full deployment. A new leader takes over, and garbage collection
       lets the matchmakers forget the old configurations.
-   9. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
+   8. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
       its quorum windows.
 
 ```sh

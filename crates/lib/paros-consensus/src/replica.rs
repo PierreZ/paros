@@ -4,7 +4,7 @@
 //! A replica consumes one kind of fact — *slot `s` chose value `v`* — and
 //! turns it into the contiguous applied prefix, never caring *why* a value
 //! was chosen (an accept quorum this node counted, a `Commit` off the wire, a
-//! catch-up replay, a handoff's decided tail). It owns:
+//! catch-up replay). It owns:
 //!
 //! - the **chosen set** (the slots it knows chosen) and the durable
 //!   **chosen index** (the commit index: every slot at or below it is chosen

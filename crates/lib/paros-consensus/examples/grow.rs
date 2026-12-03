@@ -6,7 +6,7 @@
 //! with three nodes and plain majorities, and it grows the same running
 //! journal, one reconfiguration at a time, until it has five acceptors, then
 //! a grid of six, proxy leaders and replicas. On the way it hands over the
-//! matchmaker set and the leadership, and survives two leader crashes. Each stage writes a record, and each node
+//! matchmaker set, and survives two leader crashes. Each stage writes a record, and each node
 //! serves the same journal at the end of each stage. Every claim of the trace
 //! is an assertion.
 //!
@@ -54,10 +54,9 @@
 //! 5. Two proxy leaders run Phase 2 for the leader, and two replicas answer
 //!    the clients.
 //! 6. The matchmaker set hands over to a new set.
-//! 7. The leader hands its ballot to another node, with no election.
-//! 8. The leader crashes in the full deployment. A new leader takes over,
+//! 7. The leader crashes in the full deployment. A new leader takes over,
 //!    and the matchmakers forget the configurations that no leader needs.
-//! 9. Each deployment reports its feedback as plain data. The leader sees
+//! 8. Each deployment reports its feedback as plain data. The leader sees
 //!    a crashed member miss its quorum windows.
 //!
 //! Further reading: Lamport, *Paxos Made Simple* (2001); Whittaker et al.,
@@ -120,8 +119,8 @@ fn config(id: NodeId) -> Config {
 }
 
 /// The records that the journal holds after each stage.
-const RECORDS: [&str; 9] = [
-    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+const RECORDS: [&str; 8] = [
+    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
 ];
 
 fn main() {
@@ -133,11 +132,10 @@ fn main() {
     grow_to_a_grid(&mut cluster, leader);
     add_proxies_and_replicas(&mut cluster, leader);
     hand_over_the_matchmakers(&mut cluster, leader);
-    let leader = hand_over_the_leadership(&mut cluster, leader);
     crash_in_the_full_deployment(&mut cluster, leader);
     read_the_feedback(&mut cluster);
 
-    println!("\neach node and each replica serves the nine records");
+    println!("\neach node and each replica serves the eight records");
 }
 
 // ---- 1. three nodes ---------------------------------------------------------
@@ -502,49 +500,13 @@ fn hand_over_the_matchmakers(cluster: &mut Cluster, leader: NodeId) {
     check(cluster, 7);
 }
 
-// ---- 7. the leadership -------------------------------------------------------
+// ---- 7. a crash in the full deployment ----------------------------------------
 
-/// Stage 7: a cooperative handoff. The leader stops first and names its
-/// successor; the successor leads at the same ballot, with no Phase 1.
-fn hand_over_the_leadership(cluster: &mut Cluster, leader: NodeId) -> NodeId {
-    let next = N4;
-    println!("\n== 7. node {leader} hands the leadership to node {next}");
-    let ballot = cluster.node(leader).ballot();
-    cluster.take_delivered();
-    let handoff = cluster
-        .node(leader)
-        .relinquish_to(next)
-        .expect("a settled leader hands off");
-    assert_eq!(handoff.ballot, ballot);
-    cluster.settle();
-    assert!(cluster.node(next).is_leader());
-    assert!(!cluster.node(leader).is_leader());
-    assert_eq!(cluster.node(next).ballot(), ballot, "the same ballot");
-    assert!(
-        cluster
-            .take_delivered()
-            .keys()
-            .all(|(_, _, kind)| *kind != "Prepare"),
-        "no Phase 1"
-    );
-    println!("   node {next} leads at {ballot}, the same ballot, and no Prepare was sent");
-
-    // One hop: only the node that won a ballot in an election may hand it on.
-    assert!(cluster.node(next).relinquish_to(N5).is_none());
-    println!("   node {next} may not hand the same ballot on (one hop)");
-    cluster.tick();
-    write(cluster, next, 7);
-    check(cluster, 8);
-    next
-}
-
-// ---- 8. a crash in the full deployment ----------------------------------------
-
-/// Stage 8: the leader crashes. A new leader is elected through the grid,
+/// Stage 7: the leader crashes. A new leader is elected through the grid,
 /// and garbage collection lets the matchmakers forget the configurations
 /// that no future leader needs.
 fn crash_in_the_full_deployment(cluster: &mut Cluster, leader: NodeId) {
-    println!("\n== 8. node {leader} crashes; node 1 takes over");
+    println!("\n== 7. node {leader} crashes; node 1 takes over");
     let old = cluster.node(leader).ballot();
     cluster.crash(leader);
     // Node 1 still believes the old matchmaker set. Its first campaign
@@ -584,13 +546,13 @@ fn crash_in_the_full_deployment(cluster: &mut Cluster, leader: NodeId) {
     println!("   node {leader} restarts as a follower; slot {last}: the last record");
 }
 
-// ---- 9. feedback --------------------------------------------------------------
+// ---- 8. feedback --------------------------------------------------------------
 
-/// Stage 9: each deployment reports its feedback as plain data, beside its
+/// Stage 8: each deployment reports its feedback as plain data, beside its
 /// counters (`feedback`). It is not part of a `Ready`, so a driver reads it
 /// at its own pace. A journal controller decides from it.
 fn read_the_feedback(cluster: &mut Cluster) {
-    println!("\n== 9. each deployment reports its feedback");
+    println!("\n== 8. each deployment reports its feedback");
     // `CheckQuorum` is on: each window of two ticks needs a Phase-2 quorum.
     cluster.node(N1).set_election_timeout(2);
     cluster.crash(N5);

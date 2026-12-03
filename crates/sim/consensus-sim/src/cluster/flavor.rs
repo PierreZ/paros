@@ -108,7 +108,6 @@ macro_rules! for_each_flavor {
     ($m:ident) => {
         $m! {
             multi_paxos,
-            handoff,
             partitions,
             proxies,
             compartments,
@@ -163,17 +162,6 @@ impl Flavor {
         }
     }
 
-    /// The cooperative leader handoff over plain Multi-Paxos.
-    #[must_use]
-    pub fn handoff() -> Self {
-        Self {
-            name: "handoff",
-            options: &[Action::Handoff],
-            reach: &[reach::HANDOFF, reach::LOST_UNSYNCED],
-            ..Self::multi_paxos()
-        }
-    }
-
     /// Acceptor partitions: three rows, two columns, a majority of one
     /// column decides.
     #[must_use]
@@ -196,18 +184,16 @@ impl Flavor {
         }
     }
 
-    /// Two proxy leaders over a majority of three, with the handoff on.
+    /// Two proxy leaders over a majority of three.
     #[must_use]
     pub fn proxies() -> Self {
         Self {
             name: "proxy-leaders",
             proxies: 2,
-            options: &[Action::Handoff],
             reach: &[
                 reach::PROXY_COMMIT,
                 reach::TAKE_BACK,
                 reach::PROXY_CRASH,
-                reach::HANDOFF,
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
@@ -216,7 +202,7 @@ impl Flavor {
 
     /// Every part at once: a `2 × 2` grid of full columns, two proxy
     /// leaders, two replicas that learn the log and serve leaderless reads,
-    /// the handoff, reads and truncation.
+    /// reads and truncation.
     #[must_use]
     pub fn compartments() -> Self {
         Self {
@@ -225,7 +211,7 @@ impl Flavor {
             quorum: QuorumSystem::grid(2, 2),
             proxies: 2,
             replicas: 2,
-            options: &[Action::Handoff, Action::Read, Action::Truncate],
+            options: &[Action::Read, Action::Truncate],
             reach: &[
                 reach::PROXY_COMMIT,
                 reach::TAKE_BACK,
@@ -233,7 +219,6 @@ impl Flavor {
                 reach::REPLICA_APPLIED,
                 reach::REPLICA_READ,
                 reach::NODE_READ,
-                reach::HANDOFF,
                 reach::COMPACTED,
                 reach::TRUNCATE_MOVED,
                 reach::LOST_UNSYNCED,
@@ -344,7 +329,7 @@ impl Flavor {
     }
 
     /// Matchmakers and reconfiguration with every compartment: a grid,
-    /// proxies, replicas, handoff, reads and truncation. The last spare
+    /// proxies, replicas, reads and truncation. The last spare
     /// joins the pool late, and each node and each proxy leader admits it
     /// on its own ([`Action::Admit`]): a proxy whose pool lags ignores a
     /// delegation whose configuration names it. The proxies' pools lag
@@ -358,7 +343,6 @@ impl Flavor {
             spares: 4,
             late: 1,
             options: &[
-                Action::Handoff,
                 Action::Read,
                 Action::Truncate,
                 Action::Reconfigure,
@@ -389,7 +373,6 @@ impl Flavor {
             steer: Steer::Reconfiguring,
             late: 0,
             options: &[
-                Action::Handoff,
                 Action::Read,
                 Action::Truncate,
                 Action::Reconfigure,
@@ -544,8 +527,7 @@ impl Flavor {
             Action::Tick | Action::Propose | Action::Claim | Action::StepDown | Action::Usurp => {
                 true
             }
-            Action::Handoff
-            | Action::Read
+            Action::Read
             | Action::Truncate
             | Action::Reconfigure
             | Action::MoveRound
@@ -604,14 +586,12 @@ pub enum Mutant {
     /// trace check refuses the `Commit` of a round the crash lost
     /// (`node/ProxyLeaderTrace.tla`).
     KeepProxyRounds,
-    /// The driver empties the payload of each `Relinquish`: its frontier
-    /// falls to its first slot, with no decided or pending slot. The
-    /// successor proposes again from there, under the same ballot. Caught by
-    /// [`ONE_PROPOSAL`](crate::oracle::ledger::ONE_PROPOSAL) when the
-    /// successor proposes a slot the predecessor already proposed; the
-    /// trace check refuses the payload itself (`node/LeaderHandoffTrace.tla`),
-    /// on a seed where the oracles see no second command.
-    RewindHandoff,
+    /// The driver sends every copy of an `Accept` after the first with a
+    /// `Noop` in place of its command, as a fan-out that encodes the later
+    /// copies from a cleared buffer. Caught by
+    /// [`ONE_PROPOSAL`](crate::oracle::ledger::ONE_PROPOSAL) at the first
+    /// `Accept` of another command that reaches two peers.
+    TornFanout,
     /// The driver asks the matchmakers for GC as soon as a node leads,
     /// before a majority of its configuration learned the slots below its
     /// frontier. Safety breaks only if an old configuration then decides

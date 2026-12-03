@@ -113,12 +113,12 @@ const CONSENSUS: Claim[] = [
     state: "checked",
   },
   {
-    claim: "One node at a time leads at a ballot across a handoff, and the successor keeps every pending round.",
-    models: [{ dir: "node", inv: ["OneHolder", "LeaderFrontier"] }, { dir: "leader-handoff", inv: ["OneHolder", "LeaderFrontier"] }],
-    trace: ["node/LeaderHandoffTrace.tla"],
-    walk: "handoff",
-    controls: ["two_hops", "volatile_frontier"],
-    mutants: ["RewindHandoff"],
+    claim: "One ballot never sends two commands for one slot, and its leader records every round it opens.",
+    models: [{ dir: "node", inv: ["OneProposal", "OwnRecorded", "LeaderFrontier"] }],
+    trace: ["node/MultiPaxosTrace.tla"],
+    walk: "every flavor · ONE_PROPOSAL",
+    controls: [],
+    mutants: ["TornFanout"],
     state: "checked",
   },
   {

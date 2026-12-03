@@ -66,26 +66,48 @@ const LOG: &[Rule] = &[
     ),
     exists!("an acceptor votes", ClusterEvent::Accept { .. }),
     exists!("a node learns a slot chosen", ClusterEvent::Learn { .. }),
-    exists!(
-        "a learn records the chosen vote below the promise",
-        ClusterEvent::Record { .. }
-    ),
+    Rule {
+        name: "a learn records a chosen value the node did not hold",
+        met: |events| (0..events.len()).any(|k| records_new_value(events, k)),
+    },
 ];
+
+/// Whether event `k` is the `Record` of a value that its node did not hold
+/// at that slot: the node's last vote there before it (an `Accept` or a
+/// `Record`) is of another command, or there is none. A record that only
+/// raises the ballot of a held value leaves the value that a learn reads
+/// unchanged, so it is not the record a learn needs.
+#[must_use]
+pub fn records_new_value(events: &[ClusterEvent], k: usize) -> bool {
+    let ClusterEvent::Record {
+        node, slot, cmd, ..
+    } = &events[k]
+    else {
+        return false;
+    };
+    let held = events[..k].iter().rev().find_map(|e| match e {
+        ClusterEvent::Accept {
+            acceptor,
+            slot: s,
+            cmd: c,
+            ..
+        } if acceptor == node && s == slot => Some(c),
+        ClusterEvent::Record {
+            node: n,
+            slot: s,
+            cmd: c,
+            ..
+        } if n == node && s == slot => Some(c),
+        _ => None,
+    });
+    held != Some(cmd)
+}
 
 /// The log specs that keep the restarts.
 const RESTART: Rule = exists!(
     "a node boots again from its disk",
     ClusterEvent::Restart { .. }
 );
-
-/// `LeaderHandoffTrace`: a handoff with a pending slot, and its install.
-const HANDOFF: &[Rule] = &[
-    exists!("a leader hands on a tail with a pending slot", ClusterEvent::Relinquish { pending, .. } if !pending.is_empty()),
-    exists!(
-        "a successor installs the ballot it was handed",
-        ClusterEvent::Install { .. }
-    ),
-];
 
 /// `ProxyLeaderTrace`: a proxy's commit, a commit of a proxy that crashed
 /// before and lost its rounds, and a round a proxy closes on a `Nack` or an
@@ -418,10 +440,6 @@ impl Spec {
         match self {
             Self::Handover => {}
             Self::MultiPaxos => rules.push(RESTART),
-            Self::LeaderHandoff => {
-                rules.push(RESTART);
-                rules.extend_from_slice(HANDOFF);
-            }
             Self::ProxyLeader => rules.extend_from_slice(PROXY),
             Self::Matchmaker => {
                 rules.push(RESTART);
@@ -467,7 +485,6 @@ mod tests {
     fn an_empty_trace_meets_no_rule() {
         for spec in [
             Spec::MultiPaxos,
-            Spec::LeaderHandoff,
             Spec::ProxyLeader,
             Spec::Matchmaker,
             Spec::MatchmakerGrid,

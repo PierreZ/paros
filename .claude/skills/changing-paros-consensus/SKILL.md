@@ -22,7 +22,7 @@ because the perturbation is a caller that stops calling.
 |---|---|
 | durable promise, accepted log, compaction floor, CTRL faulty set | `acceptor.rs` (`Acceptor`); the two ops that move the floor (truncation decided by consensus, the jump below a peer's trim point) are `Acceptor` methods in `acceptor/retention.rs` |
 | the retained window (a map with a floor under it, shared by the acceptor's log and the matchmaker's registry) | `retained.rs` (`RetainedWindow`) |
-| Phase-1 election and P2c merge, CTRL probe, Phase-2 rounds (the standalone `Rounds` tally the proposer embeds; a round's `Custody` is colocated or delegated to a `ProxyId`; a proxy leader embeds the same tally, never a second kernel), the standing authority (`Authority`: the leadership fence, the `CheckQuorum` window and the observe-only count of the windows each member missed — embedded the same way), bounded recovery; policies are explicit types (`RecoveryPolicy::{Phase1Backed, Inherited}`), never flags | `proposer.rs` + `proposer/{election,probe,rounds,recovery,authority}.rs` |
+| Phase-1 election and P2c merge, CTRL probe, Phase-2 rounds (the standalone `Rounds` tally the proposer embeds; a round's `Custody` is colocated or delegated to a `ProxyId`; a proxy leader embeds the same tally, never a second kernel), the standing authority (`Authority`: the leadership fence, the `CheckQuorum` window and the observe-only count of the windows each member missed — embedded the same way), bounded recovery (`Recovery`: the slots from a won Phase 1); policies are explicit types, never flags | `proposer.rs` + `proposer/{election,probe,rounds,recovery,authority}.rs` |
 | the proxy leader (#142): a `Rounds` plus routing on its own process — fans a delegated `Accept` out to the column, folds, emits `Commit { from: Party::Proxy }`, relays a `Nack`, re-fans-out on its beat (`tick`, which also evicts a round past `Limits::proxy_retention`), works for the highest ballot it was handed; ephemeral, no `WriteOp`; proven by `models/proxy.rs` | `proxy_leader.rs` (`ProxyLeader`), `proxy_leader/ready.rs` (`ProxyReady`) |
 | chosen prefix, contiguous walk, the journal fold (every walked slot judged by `JournalState::apply`, the state sealed at the floor), the journal read (`Replica::read`, `LogRead`), the trim-point jump (`Replica::trim_to`); `chosen_gap()` lives here (`node.replica().chosen_gap()`). No application: paros runs none (#186) | `replica.rs` (`Replica`) |
 | the per-journal state machine (#204): `JournalState { owner, generation, next_seq, first_seq }` and its pure `apply`, judged at apply in slot order on every node alike — the safety rule; a propose-time refusal is only ever an optimisation (§2.2) — a write accepted only from the current owner at `next_seq`, a `Duplicate` exactly when the log holds the same write there (the log is the at-most-once table; there is no session ledger), refused otherwise, `truncated` below `first_seq`; `SetLeader` a compare-and-swap on the generation; `Truncate` raises `first_seq` | `journal/state.rs` (`JournalState`, `Outcome`); what the log carries is `journal/command.rs`, its ids `journal/ids.rs` |
@@ -34,7 +34,7 @@ because the perturbation is a caller that stops calling.
 | the registry and generations, the handover, the model checker | `matchmaker.rs`, `matchmaker/{reconfigurer,generation,storage,message,state,ready}.rs`; the model checker is `models/handover.rs` |
 | the single decree over the shared roles at slot zero (`Decree<Id, V>`): the handover's successor and `cell init`'s plan (#277) | `decree.rs` |
 | the driver contract: `Message`, `WriteOp`, `Storage`, `MemStorage`, `HardState`, `Config`, `Limits` (the page sizes a deployment takes at construction) | `contract/{message,write,storage,mem_storage,hard_state,config,limits}.rs` |
-| wiring only: role transitions, timers, message construction, the persist-before-send batch, **no protocol tally**; `phase2` opens, fans out or delegates, folds, decides and takes back; `learn` is the learner half | `node.rs` (the protocol entry points), `node/policy.rs` (driver-policy methods), `node/view.rs` (read-only accessors), `node/counters.rs` (`Counters`, `NodeCounters`), `node/ready.rs` (`Ready`), `node/{election,replication,authority,phase2,learn,handoff,gc,matchmaking,reconfigure,quorum_reads,catch_up,boot,acceptor,helpers,invariants}.rs`; `catch_up` serves commit replay and answers a below-floor request with `TrimmedTo` (`serve_catchup`, `on_trimmed_to`) |
+| wiring only: role transitions, timers, message construction, the persist-before-send batch, **no protocol tally**; `phase2` opens, fans out or delegates, folds, decides and takes back; `learn` is the learner half | `node.rs` (the protocol entry points), `node/policy.rs` (driver-policy methods), `node/view.rs` (read-only accessors), `node/counters.rs` (`Counters`, `NodeCounters`), `node/ready.rs` (`Ready`), `node/{election,replication,authority,phase2,learn,gc,matchmaking,reconfigure,quorum_reads,catch_up,boot,acceptor,helpers,invariants}.rs`; `catch_up` serves commit replay and answers a below-floor request with `TrimmedTo` (`serve_catchup`, `on_trimmed_to`) |
 
 The modules make three layers that point down only: foundations (`types`,
 `membership`, `journal`, `contract`, `retained`) ← roles ← deployments (`node`,
@@ -103,7 +103,7 @@ cargo check --target wasm32-unknown-unknown -p paros-consensus
 cargo check --target wasm32-unknown-unknown -p paros-consensus --no-default-features
 cargo check -p paros-consensus --features serde
 RUSTDOCFLAGS="-D warnings" cargo doc -p paros-consensus --no-deps
-cargo run -p paros-consensus --example single_decree   # also multi_paxos, matchmaker, acceptor_grid, quorum_read, proxy_leader, replica_tier, quickstart, journal_calls, leader_handoff, reconfiguration
+cargo run -p paros-consensus --example single_decree   # also grow
 cargo test --doc -p paros-consensus                    # the doc examples; nextest runs none
 cargo nextest run -p paros-consensus                   # incl. the handover and proxy model checkers
 ```
@@ -120,8 +120,7 @@ The model checkers' knobs are env vars, the only ones in the workspace:
 A `Config::proxy_count` of zero is the plain deployment: no `Audience::Proxy`,
 no `Party::Proxy`, no `Accept.config` on the wire. Only rounds a *settled*
 leadership opens through `propose` / `propose_control` are delegated; an
-election's recovery and gap fills never are; a handoff successor re-delegates
-what it inherited. **Every round a leader opens is recorded in its own log**
+election's recovery and gap fills never are. **Every round a leader opens is recorded in its own log**
 whenever its promise allows, whether or not its vote counts — that record is
-what a reboot derives the allocator frontier from, and what the handoff's
-replay guard rests on (the proxy model checker found it load-bearing).
+what a reboot derives the allocator frontier from (`OwnRecorded` in
+`specs/tla/node/`).

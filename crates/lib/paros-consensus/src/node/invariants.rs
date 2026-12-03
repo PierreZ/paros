@@ -9,7 +9,7 @@
 //! deployment), the per-role state machine, and the volatile leadership state
 //! that may exist only on a leader.
 
-use super::{Ballot, BeliefSource, ColocatedNode, LeadershipOrigin, NodeRole, Slot};
+use super::{Ballot, BeliefSource, ColocatedNode, NodeRole, Slot};
 use crate::contract::write::RetireMark;
 use crate::membership::AcceptorConfig;
 use crate::proposer::Round;
@@ -591,8 +591,8 @@ impl ColocatedNode {
                 // A live campaign's promise sits at its ballot: `open_campaign`
                 // promises the ballot it opens at, and every path that
                 // raises the promise past it closes the campaign (a higher
-                // `Prepare`, an `Accept` from another leader, a handoff
-                // install, a slot learned chosen above it in
+                // `Prepare`, an `Accept` from another leader, a slot
+                // learned chosen above it in
                 // `mark_chosen`). `start_phase1` relies on it when
                 // matchmaking hands over (witness 13099780746496209636).
                 assert!(
@@ -645,7 +645,7 @@ impl ColocatedNode {
     }
 
     /// What a leader may hold: no campaign, itself as leader, a ballot that
-    /// matches its origin, an allocator past the prefix and above every
+    /// names its own node, an allocator past the prefix and above every
     /// round, every round at its ballot and in its log, and delegation only
     /// where the deployment has proxies.
     fn assert_leader_invariants(&self) {
@@ -672,29 +672,11 @@ impl ColocatedNode {
                 "only a matchmaker deployment collects"
             );
         }
-        // Whose node id the operating ballot names is exactly what
-        // separates the two leadership origins — an elected leader owns
-        // its ballot, a handoff leader is exercising a predecessor's.
-        match self.leadership_origin {
-            LeadershipOrigin::Elected => assert!(
-                self.ballot.node == self.config.id,
-                "an elected leader's ballot names its own node"
-            ),
-            LeadershipOrigin::Handoff { from } => {
-                // The ballot names whoever *minted* it, and under the
-                // one-hop rule (`can_relinquish` requires
-                // `LeadershipOrigin::Elected`) the minter is the
-                // predecessor itself — always someone else, and pooled.
-                assert!(
-                    from != self.config.id,
-                    "a handoff leader inherited its authority from another node"
-                );
-                assert!(
-                    self.in_pool(from),
-                    "a handoff leader inherited from a pooled node"
-                );
-            }
-        }
+        // Every leadership is won by an election at the node's own ballot.
+        assert!(
+            self.ballot.node == self.config.id,
+            "an elected leader's ballot names its own node"
+        );
         // The #67/#88 allocator bound, gated exactly like the note
         // above: a still-Leader that learned a higher-ballot `Commit`
         // (or replayed catch-up decided past it) can see the chosen
@@ -744,9 +726,7 @@ impl ColocatedNode {
         // Phase 2 addresses `C_b` alone (root `AGENTS.md`, "Matchmaking,
         // then Phase 1"): on a matchmaker deployment the belief in force is
         // the configuration the leadership's ballot registered, bound to that
-        // ballot. An elected leader adopts its election's configuration at
-        // the win, and a handoff successor the configuration the
-        // `Relinquish` carried at the inherited ballot.
+        // ballot. A leader adopts its election's configuration at the win.
         if self.config.has_matchmakers() {
             assert!(
                 self.belief.since() == self.ballot,
@@ -768,22 +748,6 @@ impl ColocatedNode {
 
     /// Volatile leadership state exists only on a leader.
     fn assert_leadership_state_invariants(&self) {
-        // A leadership origin is leadership state: it is cleared with the rest
-        // of it (`become_follower`), so only a leader ever carries a handoff.
-        if self.role != NodeRole::Leader {
-            assert!(
-                self.leadership_origin == LeadershipOrigin::Elected,
-                "only a leader carries an inherited leadership origin"
-            );
-        }
-        // The clock of an uncovered inherited fence runs only on a handoff
-        // successor: every other leadership resets it.
-        if !matches!(self.leadership_origin, LeadershipOrigin::Handoff { .. }) {
-            assert!(
-                self.handoff_fence_elapsed == 0,
-                "only a handoff successor ages an inherited fence"
-            );
-        }
         // Volatile leadership state exists only on a leader.
         if !self.proposer.rounds().is_empty() {
             assert!(

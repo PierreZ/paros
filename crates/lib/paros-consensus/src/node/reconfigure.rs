@@ -46,10 +46,7 @@
 //! configuration-based) until GC retires those configurations (#123) —
 //! "removed" is not "shut down". A leader its own reconfiguration removed
 //! drives the change to completion and then resigns (`ColocatedNode::tick`), so an
-//! ordinary election lands leadership inside `C_new`; the cooperative handoff
-//! is *not* used across a configuration change (a handoff continues the
-//! *same* ballot with no Phase 1, which is exactly what a configuration
-//! change must not do).
+//! ordinary election lands leadership inside `C_new`.
 //!
 //! # Refusal, never quiet queuing
 //!
@@ -188,7 +185,7 @@ impl ColocatedNode {
         // A reconfiguration moves a *settled* leadership: Phase-1-shaped work
         // still open (an inherited recovery, a CTRL repair probe) is tied to the quorum that reported it, and a
         // leadership a higher `Prepare` already passed holds nothing worth
-        // moving. The same narrowness as `can_relinquish`.
+        // moving.
         if !self.leadership_settled() || self.ballot < self.acceptor.promised() {
             return ReconfigureResult::Refused(ReconfigureRefusal::Unsettled);
         }

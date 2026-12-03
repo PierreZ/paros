@@ -14,7 +14,6 @@ mod counters;
 mod election;
 mod feedback;
 mod gc;
-mod handoff;
 mod helpers;
 mod invariants;
 mod learn;
@@ -28,13 +27,10 @@ mod replication;
 mod view;
 
 pub(crate) use self::quorum_reads::READ_TTL_TICKS;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use self::counters::Counters;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
-pub use self::handoff::{
-    HANDOFF_BATCH, HANDOFF_FENCE_ELECTIONS, Handoff, HandoffCounters, LeadershipOrigin,
-};
 pub use self::matchmaking::MatchStep;
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{ReconfigureRefusal, ReconfigureResult};
@@ -196,8 +192,8 @@ pub enum BeliefSource {
 ///
 /// - the **role transitions** (Follower / Candidate / Leader) the roles
 ///   themselves know nothing about,
-/// - the **timers**: the election clock, the heartbeat, the repair and
-///   handoff-fence deadlines,
+/// - the **timers**: the election clock, the heartbeat, the repair
+///   deadline,
 /// - the **message construction**: every role hands back a decision, and this
 ///   is where it becomes a [`Message`] addressed to somebody,
 /// - the **persist-before-send batch**: one ordered [`WriteOp`] sequence per
@@ -237,7 +233,7 @@ pub struct ColocatedNode {
     /// round change ([`ColocatedNode::reconfigure`]). The **read basis**
     /// (#260, [`ReadBasis`]) is the configuration this node's quorum reads
     /// are judged over, learned only from a leadership that won its ballot
-    /// (this node's own election or handoff install, or a leader's beat)
+    /// (this node's own election, or a leader's beat)
     /// with that leadership's fence. Never a `Prepare`'s configuration: a
     /// campaign may never finish, and the configurations it must cover hold
     /// slots its own quorums never voted. Volatile (`None` at boot, until
@@ -246,7 +242,7 @@ pub struct ColocatedNode {
     belief: Belief,
     /// Where the belief's configuration came from: the bootstrap default every incarnation
     /// boots with, or something this incarnation **heard** — a leader's
-    /// wire, its own election or handoff, an adopted effective configuration,
+    /// wire, its own election, an adopted effective configuration,
     /// or a membership probe's answer. Volatile, like the belief itself. A
     /// node whose belief is only the default probes the matchmakers before
     /// its first campaign or skip (#173); see [`BeliefSource`].
@@ -291,7 +287,7 @@ pub struct ColocatedNode {
     /// was in force here, or at which this node **registered** one that
     /// names it: `acceptors_since` restricted to the assignments that left
     /// this node inside `acceptors` (boot, `learn_config`,
-    /// `try_become_leader`, a handoff install, an adopted effective
+    /// `try_become_leader`, an adopted effective
     /// configuration), and the ballot of every campaign this node opened
     /// with a configuration naming it (`open_campaign`: the
     /// registration stays in the matchmakers' histories whether or not the
@@ -502,17 +498,6 @@ pub struct ColocatedNode {
     /// does not know whether its last campaign prepared, so it starts at
     /// `None`, the strict rule.
     unprepared_campaign: Option<Ballot>,
-    /// How this node came to hold its current leadership (see
-    /// [`LeadershipOrigin`]). `Elected` on every non-leader.
-    leadership_origin: LeadershipOrigin,
-    /// Ticks a handoff-installed leadership has held an **uncovered inherited
-    /// fence** (its chosen prefix still below the proposer's `fence`). Drives the
-    /// resignation that hands an unrecoverable inherited log back to an
-    /// ordinary Phase 1; reset whenever the fence is covered.
-    handoff_fence_elapsed: u64,
-    /// Monotone cooperative-handoff counters this incarnation, for the
-    /// driver's audit report.
-    handoff: HandoffCounters,
     /// The batch in flight ([`Ready::release`]): its number while the driver
     /// flushes it, `None` once [`ColocatedNode::durable`] took it back. No
     /// input arrives while a batch flies (`assert_invariants`).
@@ -585,21 +570,6 @@ impl ColocatedNode {
             Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
             Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
-            Message::Relinquish {
-                from,
-                to,
-                ballot,
-                from_slot,
-                next_slot,
-                decided,
-                pending,
-                config,
-                prior,
-            } => {
-                self.on_relinquish(
-                    from, to, ballot, from_slot, next_slot, decided, pending, config, &prior,
-                );
-            }
             Message::Heartbeat {
                 from,
                 ballot,
@@ -678,8 +648,7 @@ impl ColocatedNode {
     /// column is learned by every later election; which column a slot uses
     /// is a load-spreading choice, never a safety one. The round records
     /// the column it was opened against, so its re-sends and its decision
-    /// stay on that column; a handoff successor or a restarted leader that
-    /// re-proposes the slot derives `slot % cols` afresh, and two fan-outs
+    /// stay on that column; a new leader that re-proposes the slot derives `slot % cols` afresh, and two fan-outs
     /// of one `(slot, ballot, command)` to two columns are P2b-idempotent.
     /// A proxy contributes nothing to the decision, so which proxy runs a
     /// round — or whether the leader runs it itself — is the same kind of
@@ -1068,7 +1037,6 @@ impl ColocatedNode {
             // clock (#1002 (retire fence gaps)).
             self.tick_probe();
         }
-        self.tick_handoff_fence();
         self.tick_repair();
         // Quorum reads: expire what outlived the window, serve the rest.
         self.tick_quorum_reads();
@@ -1306,7 +1274,6 @@ impl ColocatedNode {
                 | Message::CatchUpRequest { from, .. }
                 | Message::CatchUpResponse { from, .. }
                 | Message::TrimmedTo { from, .. }
-                | Message::Relinquish { from, .. }
                 | Message::Heartbeat { from, .. }
                 | Message::HeartbeatAck { from, .. }
                 | Message::PreReadAck { from, .. } => *from == me,

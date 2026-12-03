@@ -91,10 +91,7 @@
 //!    lagging node — or a replica — learns are read from `chosen`, each
 //!    with the choosing ballot its accepted record holds. The acceptors are
 //!    the durable tier; a replica tier is healed *from* them.
-//! 6. **The handoff's decided tail and the successor's fence**
-//!    (`node/handoff.rs`) name chosen slots and a covered chosen index; a
-//!    bare acceptor can lead, so it must be able to describe its tail.
-//! 7. **The journal fold** (#204, `Replica::truncate`, the `state` of a
+//! 6. **The journal fold** (#204, `Replica::truncate`, the `state` of a
 //!    `TrimmedTo`): the journal state machine is judged at apply by the
 //!    walk, on every node and every replica alike; a truncation seals the
 //!    state the slots it drops folded to and a trim-point jump hands it on.

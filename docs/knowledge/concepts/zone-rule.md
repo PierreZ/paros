@@ -168,8 +168,6 @@ The rows that name `paros-model` point to code at the git tag `v0.2.0-alpha.1`: 
 ## 11. Relatives
 
 - [Grid quorums](grid-quorums.md): the predicates the rule asks.
-- [Leader handoff](leader-handoff.md): the leader that follows its writer's zone (#581, not yet
-  built).
 - [Reconfiguration as a round change](reconfiguration.md): how a lost zone's acceptors are replaced.
 
 ## 12. Sources

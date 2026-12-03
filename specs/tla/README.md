@@ -151,12 +151,11 @@ no checked model takes. The trace specs today are:
   the pages of a promise, the tri-state tally and the repair probe, the read replica, the
   leaderless reads, the rounds of the proxy leaders (a delegation, the fan-out, the `Commit` on
   a Phase-2 quorum of the round's configuration, the close of a round on a relayed `Nack` or an
-  eviction, a crash) and the cooperative handoff (a leadership as a state of a node, the payload,
-  the install behind the promise guard and the frontier guard, the frontier read from disk, a
-  step down of any cause). `NodeTrace.tla` binds the events of a walk to its actions, and ten
+  eviction, a crash) and the leadership (a state of a node, the frontier read from disk, a step
+  down of any cause). `NodeTrace.tla` binds the events of a walk to its actions, and nine
   thin trace specs extend it, one for each family of walks: `MultiPaxosTrace` (every cluster
   flavor without matchmakers), `ProxyLeaderTrace` (the flavors with proxy leaders),
-  `LeaderHandoffTrace` (the handoff flavor), `MatchmakerTrace` (the flavor
+  `MatchmakerTrace` (the flavor
   with matchmakers), `ReadsTrace` (the lagging-reads flavor), `TruncationTrace` (the
   `compaction` flavor), `CompartmentsTrace` (every compartment, and its `compaction` steer),
   `FaultsTrace` (`disk-faults` and `disk-faults-3`), `RetireTrace` (`retiring`) and
@@ -173,11 +172,9 @@ no checked model takes. The trace specs today are:
   alone) and `SendOrder` (the batches of a journal leave in the order the batcher got their
   writes: a write that goes alone flushes its lane first), on an empty write and writes that
   pass one limit each together.
-`proxy-leader/` and `leader-handoff/` stay as the design models of their rules, with their
-liveness checks; `node/` has the same safety rules as constants, each with its control in
-`node/checks.txt` (#1343 (merge proxy and handoff into the node model)). The beat guard, the fence
-resignation and the pending slots that a successor proposes again are rules of liveness: in
-`node/` a leader may step down at any time, so `leader-handoff/` keeps their checks.
+`proxy-leader/` stays as the design model of its rules, with its liveness checks; `node/` has
+the same safety rules as constants, each with its control in `node/checks.txt` (#1343 (merge
+proxy and handoff into the node model)).
 
 Each trace spec has a control: a bug planted in the driver that TLC refuses
 (`tests/traces.rs`). Each trace spec also names the steps that some checked walk must take
@@ -188,8 +185,7 @@ shards): a change of a model changes what its trace specs accept.
 
 A module that several models share lives in its own folder and is linked into each folder that
 uses it by a symbolic link: `grid/Grid.tla`, the quorums of a grid, is linked into
-`config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/`, `node/` and
-`proxy-leader/`.
+`config-register/`, `reads/`, `multi-paxos/`, `compartments/`, `node/` and `proxy-leader/`.
 
 ## Experiments
 
@@ -217,13 +213,12 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 |---|---|---|---|
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority, the partitioned grid and the full grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
-| The cooperative handoff of DPaxos | `node/handoff.rs` | `leader-handoff/`; `leader-handoff-elect/` for two of its safety checks | #1187 (rework 2.8), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
-| Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `config-register/`, `reads/`, `multi-paxos/`, `leader-handoff/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
+| Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `config-register/`, `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
-| `ColocatedNode` as one implementation model: the log, the handoff, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
+| `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
 | Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `reads-bypass/` for the bypass; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
 | Phase-1 bypass of Matchmaker MultiPaxos (§3.6), with GC, the handoff and two bypasses in a row | not built (#579 (zero-stall reconfiguration) is at the tag) | `zero-stall/` | #1018 (zero-stall model, more rules), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
@@ -304,7 +299,7 @@ two configurations of two acceptors.
 Not in the model: matchmaker generations, lost durable state (a restart loses only volatile
 state), the committed prefix and the floor of a bypass leadership (Scenario 3 of the paper, §4.5;
 `truncation-reconfig/` has them for a reconfiguration with Phase 1), no liveness property, and a
-handoff message that is late or sent two times (`leader-handoff/` has them, with its control `two_hops`). A reader is abstract
+handoff message that is late or sent two times. A reader is abstract
 (a read can use the basis of any leadership that won); `reads/` has an explicit reader.
 
 The rules of #1018 (zero-stall model, more rules), each with its check and its control:
@@ -314,7 +309,7 @@ The rules of #1018 (zero-stall model, more rules), each with its check and its c
 | Bypass check, the registration half (rule 3) | `p212_check` | `p212_nocheck` |
 | Bypass check, the watermark half (rule 3) | see the finding below | none: the registration half implies it |
 | GC fence (I5): the leader at `b2` makes no floor effective before its fence Phase 1 ends | `gc_p212_paper`, `wm_nocheck_small` | `gc_nofence` (21 steps), `gc_early` |
-| Handoff (8.2): one hop, the open slots carried, the minter that handed on never bypasses, the successor never bypasses | `handoff` (with `HandOnOneHop`: a ballot moves once, from its minter, while it leads), `handoff_paros` | `handoff_drop`, `relinquish_off`, `successor_bypass`; two hops: `leader-handoff/two_hops` |
+| Handoff (8.2): one hop, the open slots carried, the minter that handed on never bypasses, the successor never bypasses | `handoff` (with `HandOnOneHop`: a ballot moves once, from its minter, while it leads), `handoff_paros` | `handoff_drop`, `relinquish_off`, `successor_bypass`; two hops: the removed `leader-handoff/two_hops` (`docs/archive/handoff/`) |
 | Chained bypass (8.3): a second bypass waits for the fence Phase 1 of the first | `chain_small`, `chain` (7.1 million states, 5 minutes, `long`) | `chain_open_small`, `chain_open` |
 | A reader's chosen prefix waits for the fence Phase 1 of the ballot that chose the slot (#1270 (bypass read order)) | `read_carry_hold` (343 thousand states), `read_p212_hold`, and every check with `Reads` | `read_carry_no_read_hold`, `read_p212_no_read_hold`: `ReadSafe` breaks in 13 states (ballot 1 in `{a1, a2}` bypasses to ballot 3 in `{a3, a4}`, which chooses slot 1, and a read on ballot 3 returns it; a read on ballot 1 asks `{a1, a2}` and misses it) |
 | Only the incarnation that won `b` bypasses from `b` (#1230 (rules no check tests)) | `restart_bypass` (489 thousand states) | `restart_bypass_off`: Agreement breaks in 16 states (propose at `b`, restart, bypass, the proposed slot is free at `b2`, a second value is chosen) |
@@ -1392,7 +1387,7 @@ the code, and a preempted ballot only stops. The model has:
   and its promise is in the quorum that it wins on (`Proposer::open_phase1` takes its records).
 - **The allocator frontier** of a new leader (`try_become_leader`): one past the highest slot
   that its Phase 1 reported, never below `from`.
-- **The recovery** (`RecoveryPolicy::Phase1Backed`): each slot from `from` to the frontier gets
+- **The recovery** (`proposer/recovery.rs`): each slot from `from` to the frontier gets
   the highest reported vote again, or a `Noop` when no promise reported a vote (the election gap
   fill).
 - **Phase 2** for fresh commands at the frontier (`Proposer::allocate`).
@@ -1502,7 +1497,7 @@ The traces of the controls (ballot 1 is `a1`'s, ballot 2 is `a2`'s):
   one slot has the same ballot, so the rule "the highest reported ballot wins" needs three.
 
 Not in the model: matchmakers and reconfiguration (`zero-stall/`, `config-register/`), the
-cooperative handoff (`RecoveryPolicy::Inherited`), the CTRL tri-state of a rotted record and the
+CTRL tri-state of a rotted record and the
 repair probe, truncation and the trim-point jump (all three in `truncation/`), the paging of a promise, the proxy leader
 (`proxy-leader/`), and a leader that a restart keeps. Three ballots fit in CI with one slot
 (`three_ballots*`); the long checks keep two ballots and two slots.
@@ -1530,8 +1525,7 @@ model has:
   (`docs/architecture/04-roles.md`).
 - **The delegation** (`Message::Accept` with `reply_to = Party::Proxy`) to `ProxyOf[s]`
   (`ProxyId::of`). With `Move`, the same round can reach a second proxy: a driver can name the
-  proxy (`Delegation::To`), and a handoff successor delegates the rounds it inherits again.
-  `move_round` itself refuses a delegated round, so `Move` is a superset of the code for safety.
+  proxy (`Delegation::To`). `move_round` itself refuses a delegated round, so `Move` is a superset of the code for safety.
 - **The take-back** (`take_back_delegated`): the leader takes a stalled delegated round back,
   sends its `Accept` itself and decides it on a Phase-2 quorum of its ballot's configuration. It
   is how the code stays live when a proxy is gone (`live`).
@@ -1547,7 +1541,7 @@ model has:
 Not in the model: the `Nack` (it only closes a round, and a round that stays open decides
 nothing more), the re-send beat and the retention of `ProxyLeader::tick` (with no lost message they change nothing),
 and the GC of `H_b`. One command for each ballot and slot is assumed here (`prop[b][s]` is
-fixed); `leader-handoff/` checks it (`DurableFrontier`).
+fixed); `node/` checks it (`OneProposal`).
 
 | Constant | Values |
 |---|---|
@@ -1621,81 +1615,6 @@ The traces of the controls:
   `a1` votes at ballot 1, and `p1` commits slot 0 on that one vote.
 - `live_nomove`: `p1` is gone, the slot only goes to `p1`, the leader never takes it back, and
   no `Commit` comes.
-
-### `leader-handoff/`: the cooperative handoff of DPaxos, for #1187 (rework 2.8)
-
-The model is plain Multi-Paxos where the leadership is a state of a node, so an elected leader
-can give its ballot, its allocator frontier and its tail (the decided slots and the open rounds)
-to a successor with no Phase 1 (`node/handoff.rs`: `relinquish_to`, `on_relinquish`). A payload
-can arrive late, two times or never; a node can restart; a successor can resign on its fence; a
-later ballot can win an election. The quorums come from `grid/Grid.tla`: a majority, or a 2 x 2
-full grid where slot `s` uses column `s % 2` for Phase 2.
-
-What the model follows in the code:
-
-- A learn is a record (`mark_chosen`, `node/learn.rs`): `Decide`, `CatchUp` and the decided
-  slots of a payload raise the promise to the ballot that chose the slot, and keep the chosen
-  value as the vote unless the node holds it at a ballot at or above.
-- A leader records each round that it opens as its own vote (`record_own_round`), in a grid
-  column it is not in too. A leader whose promise a higher ballot passed still opens a round and
-  records nothing (`AllocateStale`, `node/phase2.rs`): the promise guard of the successor is then
-  the only cover against a replayed payload.
-- The successor installs a payload only when the payload names it, its ballot is at or above the
-  promise, the successor does not hold that ballot already, and the payload's frontier is at or
-  above the successor's frontier and first unlearned slot. It proposes each pending slot again and
-  fills no gap with a `Noop` (`RecoveryPolicy::Inherited`).
-
-Each rule has a constant whose first value is the code, and a control:
-
-| Constant | Rule (code) | Control |
-|---|---|---|
-| `OneHop` | only the elected minter of a ballot hands it on | `two_hops`: `OneHolder` breaks |
-| `FrontierGuard` | a successor refuses a payload below its frontier | `replay`: `OneProposal` breaks |
-| `DurableFrontier` | a leader records its own rounds | `volatile_frontier`: `OneProposal` breaks |
-| `Pending` | `"keep"`: the successor proposes the pending slots again | `live_drop_pending`: `Ends` breaks |
-| `BeatGuard` | `TRUE`: a beat at the leader's own ballot keeps it leader (`on_heartbeat` has it since #902 (node handler gaps)) | `live_late_beat`: `Ends` breaks |
-| `PromiseGuard` | a successor refuses a payload below its promise | `promise_guard_off`: `OneProposal` breaks in 11 states (ballot 1 hands on to a node that promised ballot 2; the successor opens slot 0 with no record, restarts, installs the replayed payload and opens slot 0 again with another command) |
-| `RecordAll` | a leader records every round, in a column it is not in too | `grid_in_column_only`: `OneProposal` breaks in 10 states on the grid (the successor opens a slot of the other column with no record, restarts, installs the replay and opens it again) |
-| `Abdicate` | the leader steps down in the step that sends the payload | `keep_leading`: `OneHolder` breaks in 6 states |
-| `Named` | only the named successor installs a payload | `any_target`: `OneHolder` breaks in 7 states |
-
-The invariants are `Agreement`, `LearnedChosen`, `OneProposal` (one proposal for each slot and
-ballot, across the handoff), `OneHolder` (one node at a time leads at a ballot), and three
-assertions of the code: `LeaderFrontier` (the frontier of a leader that can use its ballot covers
-its first unlearned slot; `relinquish_to` asserts it), `OwnRecorded` (each open round of such a
-leader is its own vote) and `LearnRecordsHeld` (a learned slot holds its record). `Ends` is the
-liveness check: a handoff ends, and an election replaces a successor that is gone.
-
-Results (`leader-handoff/checks.txt`; `safety_elect` and `late_beat_safe` run in `leader-handoff-elect/`, which links `LeaderHandoff.tla` and `MC.tla`, so that each folder fits its CI job):
-
-| Check | Shape | Result |
-|---|---|---|
-| `reach` | `NoHandoffLearns`, a reachability control: a successor learns a slot | violation (8 states) |
-| `safety` | NB 1, NS 2, two commands, one restart | pass (1.6 million states) |
-| `safety_elect` | NB 2, NS 1, one restart, a later election | pass (4.8 million states) |
-| `late_beat_safe` | `safety` with the beat of the code before #902 (`BeatGuard = FALSE`) | pass (1.6 million states) |
-| `live`, `live_gone` | `Ends` with a lost `Accept`, and with a lost payload or a restarted successor | pass (115 thousand, 604 thousand states) |
-| `grid` (`long`) | the 2 x 2 full grid, NB 1, NS 2, no restart | pass (2.5 million states, 7 minutes) |
-| `owner_twice` (`long`) | `safety_elect` where one node owns every ballot: the predecessor campaigns again after it hands on | pass (2.7 million states, 6 minutes) |
-| `two_ballots` (`long`, bounded at 60 minutes) | NB 2, NS 2: a tail with a decided and a pending slot meets an election with its gap fill | no violation in 5.4 million distinct states, to depth 17 (a first run, stopped after 13 minutes) |
-| `restart_twice` (`long`) | `safety` with two restarts | pass (1.9 million states, 9 minutes with 1 worker) |
-| `safety_long` (`long`) | NB 2, NS 1, two commands | pass |
-
-Not in the model: the paged recovery of the successor (`HANDOFF_BATCH`: the model installs the
-whole payload in one step), the matchmaker `config` and `prior` of a payload, proxies and
-delegation, the `rejected_unfit` refusal, and the read fence. Because the payload holds the whole
-tail and a `2b` reaches every node, the stall that `tick_handoff_fence` exists for (a decision
-that only the departed leader knew) cannot happen in the model: `FenceResign` is reachable
-(`replay` uses it) but no check needs it. The code ships the whole tail in one page too
-(`HANDOFF_BATCH`: a leader whose tail is longer is refused a handoff), so the model has no
-paged recovery to add. `Quiet` checks it under elections that wait for a leader to be gone (the
-beats hold the timeout of every other node): with no resignation, the run still ends after a
-lost payload or a restarted successor (`live_quiet_no_resign`, 416 thousand states, `long`)
-and after a lost `Accept` (`live_quiet_2a`, 838 thousand states, `long`), because the successor
-proposes each open round again. Finding of #1230 (rules no check tests): in the model,
-`tick_handoff_fence` is a defense that no schedule needs. A resignation with no timer also
-loops in the model (the successor resigns, installs the same payload again, and resigns), so
-the model leaves `FenceResign` unfair.
 
 ### `matchmaker/`: single-decree Matchmaker Paxos, for #1200 (TLA+ model Matchmaker Paxos)
 

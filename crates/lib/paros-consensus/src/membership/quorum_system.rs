@@ -470,8 +470,8 @@ impl QuorumSystem {
     ///
     /// A **pure function of the slot**, deliberately: the core has no RNG,
     /// and the column must be derivable by every incarnation of a leadership
-    /// without carrying it — a handoff successor re-proposing an inherited
-    /// round and a restarted leader's re-send both land on the same column
+    /// without carrying it — a new leader re-proposing a reported round and
+    /// a leader's re-send both land on the same column
     /// the round was opened against. (frankenpaxos draws
     /// `grid.randomWriteQuorum()`; paros replaces the draw by the modulus,
     /// and a driver that wants to perturb the choice does so through its own

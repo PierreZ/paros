@@ -164,7 +164,7 @@ Divergences from the sources (each a departure of §4.7.4, with its check):
 - [Replica tier](../../knowledge/concepts/replica-tier.md): the replicas of a segment are replicas in this sense.
 - [Truncation](../../knowledge/concepts/truncation.md): the floor and the trim-point jump that a replica starts from.
 - [Matchmaking](../../knowledge/concepts/matchmaking.md): the matchmakers that hold the chain.
-- [Leader handoff](../../knowledge/concepts/leader-handoff.md): the successor keeps the ballot; with R4d it needs no rule
+- [Leader handoff](../handoff/card.md): the successor keeps the ballot; with R4d it needs no rule
   for segments.
 - [Election](../../knowledge/concepts/election.md): the gap fill `Noop` (R4b).
 

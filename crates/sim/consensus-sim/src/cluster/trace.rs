@@ -9,8 +9,8 @@
 //!
 //! 1. `stepdown`: the node led at a ballot before the batch, and leads no
 //!    more, or leads another ballot;
-//! 2. `win` or `install`: the node became leader of its ballot by Phase 1,
-//!    with its frontier, or by a handoff. A ballot won in the batch that
+//! 2. `win`: the node became leader of its ballot by Phase 1, with its
+//!    frontier. A ballot won in the batch that
 //!    prepares it (an empty `H_b`) wins just after its `prepare`;
 //! 3. `accept` and `record` (as in 5) of each vote the batch wrote before
 //!    a floor; `learn`: each slot that the disk's chosen prefix grew by;
@@ -20,7 +20,7 @@
 //!    the first `Prepare` of a ballot, the promise that raised an
 //!    acceptor, each page of a promise (`page`), the first `Accept` of each `(ballot, slot)` (`propose`),
 //!    the first `Accept` of it to the acceptors (`direct`) and to each
-//!    proxy (`delegate`), a `Relinquish`. A message the batch would send
+//!    proxy (`delegate`). A message the batch would send
 //!    is a step even when a crash stops the send: its writes are durable;
 //! 5. `accept`: each new vote the batch wrote (`own` when the node votes
 //!    at the ballot it leads); `record`: a vote record below the node's
@@ -52,13 +52,13 @@
 //! Each trace spec reads the events it has and leaves the others out
 //! ([`Spec::keeps`]). Every trace spec extends a model that TLC checks
 //! and defines no step of its own (#1306 (trace specs extend the checked
-//! model)). The ten trace specs of the log family (`MultiPaxosTrace`,
-//! `ProxyLeaderTrace`, `LeaderHandoffTrace`, `MatchmakerTrace`,
+//! model)). The nine trace specs of the log family (`MultiPaxosTrace`,
+//! `ProxyLeaderTrace`, `MatchmakerTrace`,
 //! `MatchmakerGridTrace`, `RetireTrace`, `ReadsTrace`, `TruncationTrace`,
 //! `FaultsTrace` and `CompartmentsTrace`) extend `specs/tla/node/Node.tla`,
 //! the implementation model of `ColocatedNode` and of the proxy leaders:
 //! `node.rs` writes their constants, and `multi_paxos.rs`,
-//! `proxy_leader.rs`, `leader_handoff.rs`, `matchmaker.rs`, `reads.rs`,
+//! `proxy_leader.rs`, `matchmaker.rs`, `reads.rs`,
 //! `truncation.rs`, `compartments.rs` and `faults.rs` say which events each
 //! keeps. `handover.rs` writes the trace of `specs/tla/generations/`.
 
@@ -66,7 +66,6 @@ mod compartments;
 mod encode;
 mod faults;
 mod handover;
-mod leader_handoff;
 mod matchmaker;
 mod multi_paxos;
 mod node;
@@ -170,7 +169,7 @@ pub enum ClusterEvent {
         known: Vec<(Slot, Cmd)>,
     },
     /// Node `by`, a leader of `ballot`, sent the first `Accept` of `slot`
-    /// (`Allocate`, or a slot of the recovery that `Win` or `Install`
+    /// (`Allocate`, or a slot of the recovery that `Win`
     /// opened).
     Propose {
         by: NodeId,
@@ -239,32 +238,16 @@ pub enum ClusterEvent {
     /// slot past the chosen prefix that the disk holds: a crash may lose a
     /// `SetChosenIndex` that no fsync covered (`MustSync::Relaxed`), so the
     /// node may boot knowing a shorter prefix than it learned. `led` is the
-    /// ballot the node led at when it went down, by Phase 1 or by a handoff:
-    /// the leadership that the restart ends (the model ends every
-    /// leadership of the node). A ballot the node handed on lives on at its
-    /// successor.
+    /// ballot the node led at when it went down: the leadership that the
+    /// restart ends (the model ends every leadership of the node).
     Restart {
         node: NodeId,
         upto: Slot,
         led: Option<Ballot>,
     },
-    /// `node` led and stopped leading: a step down, a higher promise, a
-    /// beat, or a handoff leader that resigned.
+    /// `node` led and stopped leading: a step down, a higher promise or a
+    /// beat.
     StepDown { node: NodeId },
-    /// The leader `from` handed `ballot` to `to` and stepped down
-    /// (`Relinquish`): the tail from `lo` to the frontier `next`, each slot
-    /// decided or pending.
-    Relinquish {
-        from: NodeId,
-        to: NodeId,
-        ballot: Ballot,
-        lo: Slot,
-        next: Slot,
-        decided: Vec<(Slot, Cmd)>,
-        pending: Vec<(Slot, Cmd)>,
-    },
-    /// `node` installed the `ballot` a `Relinquish` handed it (`Install`).
-    Install { node: NodeId, ballot: Ballot },
     /// The owner of `ballot` selected the acceptors `config` for it and
     /// sent its first registration to the matchmakers (`Select`).
     Select { ballot: Ballot, config: Vec<NodeId> },
@@ -424,9 +407,8 @@ pub enum ClusterEvent {
 /// What one persisted batch of a node holds, for the tracer.
 pub(super) struct Batch<'a> {
     pub(super) id: NodeId,
-    /// The node's ballot, its frontier, and whether a handoff installed
-    /// it, when it led before the batch.
-    pub(super) leading: Option<(Ballot, Slot, bool)>,
+    /// The node's ballot and its frontier, when it led before the batch.
+    pub(super) leading: Option<(Ballot, Slot)>,
     pub(super) writes: &'a [WriteOp],
     pub(super) messages: &'a [(Audience, Message)],
     /// The slots the disk's chosen prefix grew by, with their commands.
@@ -500,7 +482,7 @@ impl Tracer {
     pub(super) fn batch(&mut self, batch: &Batch<'_>) -> Vec<ClusterEvent> {
         let mut events = Vec::new();
         self.leadership(batch, &mut events);
-        let leads = batch.leading.map(|(ballot, _, _)| ballot);
+        let leads = batch.leading.map(|(ballot, _)| ballot);
         // A vote the batch writes before a floor is a step before the
         // learns and the floor: a slot below a floor takes no vote. Every
         // vote but the leader's own round (a record of a learn, an `Accept`
@@ -588,38 +570,28 @@ impl Tracer {
     }
 
     /// The leadership events of a batch: the node stopped leading the
-    /// ballot it led (a `Relinquish` of the batch is that step), or it
-    /// leads a new one, by Phase 1 (`Win`) or by a handoff (`Install`).
+    /// ballot it led, or it leads a new one (`Win`).
     fn leadership(&mut self, batch: &Batch<'_>, events: &mut Vec<ClusterEvent>) {
         let id = batch.id;
-        let now = batch.leading.map(|(ballot, _, _)| ballot);
-        let relinquishes = batch
-            .messages
-            .iter()
-            .any(|(_, m)| matches!(m, Message::Relinquish { from, .. } if *from == id));
+        let now = batch.leading.map(|(ballot, _)| ballot);
         if let Some(&led) = self.leads.get(&id)
             && now != Some(led)
-            && !relinquishes
         {
             self.leads.remove(&id);
             events.push(ClusterEvent::StepDown { node: id });
         }
-        let Some((ballot, frontier, handoff)) = batch.leading else {
+        let Some((ballot, frontier)) = batch.leading else {
             return;
         };
         if self.leads.insert(id, ballot) == Some(ballot) {
             return;
         }
-        if handoff {
-            events.push(ClusterEvent::Install { node: id, ballot });
-        } else {
-            assert!(self.won.insert(ballot), "a ballot is won once");
-            events.push(ClusterEvent::Win {
-                ballot,
-                frontier,
-                known: batch.known.clone(),
-            });
-        }
+        assert!(self.won.insert(ballot), "a ballot is won once");
+        events.push(ClusterEvent::Win {
+            ballot,
+            frontier,
+            known: batch.known.clone(),
+        });
     }
 
     /// Node `id` booted again with the chosen prefix below `upto`: it
@@ -719,40 +691,6 @@ impl Tracer {
                     }
                     _ => {}
                 }
-            }
-            Message::Relinquish {
-                from,
-                to,
-                ballot,
-                from_slot,
-                next_slot,
-                decided,
-                pending,
-                ..
-            } => {
-                assert!(*from == id, "a node relinquishes its own leadership");
-                self.leads.remove(&id);
-                // A slot the leader decided above its chosen prefix is a
-                // learn of the leader (the model's `Decide`), made before
-                // the payload that names it. The prefix learns it again
-                // later, and a model reads that second learn as no step.
-                events.extend(decided.iter().map(|(s, (_, command))| ClusterEvent::Learn {
-                    node: id,
-                    slot: *s,
-                    cmd: Cmd::of(command),
-                }));
-                events.push(ClusterEvent::Relinquish {
-                    from: *from,
-                    to: *to,
-                    ballot: *ballot,
-                    lo: *from_slot,
-                    next: *next_slot,
-                    decided: decided
-                        .iter()
-                        .map(|(s, (_, command))| (*s, Cmd::of(command)))
-                        .collect(),
-                    pending: pending.iter().map(|(s, c)| (*s, Cmd::of(c))).collect(),
-                });
             }
             _ => {}
         }
@@ -923,9 +861,6 @@ pub enum Spec {
     /// the proxy leaders: each delegation, fan-out, `Commit`, close and
     /// crash.
     ProxyLeader,
-    /// `specs/tla/node/LeaderHandoffTrace.tla`: the log and the
-    /// cooperative handoff: each step down, handoff and install.
-    LeaderHandoff,
     /// `specs/tla/node/MatchmakerTrace.tla`: matchmaking, Phase 1
     /// over `H_b`, Phase 2 in `C_b` and the GC, on a majority.
     Matchmaker,
@@ -967,7 +902,6 @@ impl Spec {
         match self {
             Self::MultiPaxos => spec("node", "MultiPaxosTrace"),
             Self::ProxyLeader => spec("node", "ProxyLeaderTrace"),
-            Self::LeaderHandoff => spec("node", "LeaderHandoffTrace"),
             Self::Matchmaker => spec("node", "MatchmakerTrace"),
             Self::MatchmakerGrid => spec("node", "MatchmakerGridTrace"),
             Self::Reads => spec("node", "ReadsTrace"),
@@ -983,16 +917,16 @@ impl Spec {
     /// model does not have is left out of its trace.
     #[must_use]
     pub fn keeps(self, event: &ClusterEvent) -> bool {
-        // Every spec of `node/` judges the proxy rounds, the handoff and the
-        // floors of its walks: one model has every step of `ColocatedNode`.
+        // Every spec of `node/` judges the step downs, the proxy rounds and
+        // the floors of its walks: one model has every step of
+        // `ColocatedNode`.
         // A node that jumps to a trim point learns from it on, so a spec
         // that dropped the jump would refuse its next learn.
-        let node =
-            proxy_leader::keeps(event) || leader_handoff::keeps(event) || truncation::keeps(event);
+        let node = matches!(event, ClusterEvent::StepDown { .. })
+            || proxy_leader::keeps(event)
+            || truncation::keeps(event);
         match self {
-            Self::MultiPaxos | Self::ProxyLeader | Self::LeaderHandoff => {
-                node || multi_paxos::keeps(event)
-            }
+            Self::MultiPaxos | Self::ProxyLeader => node || multi_paxos::keeps(event),
             Self::Matchmaker | Self::MatchmakerGrid => node || matchmaker::keeps(event),
             Self::Handover => handover::keeps(event),
             Self::Retire => {
@@ -1040,7 +974,6 @@ impl Spec {
             ),
             Self::MultiPaxos
             | Self::ProxyLeader
-            | Self::LeaderHandoff
             | Self::Matchmaker
             | Self::MatchmakerGrid
             | Self::Reads
@@ -1172,7 +1105,7 @@ mod tests {
         let mut tracer = Tracer::default();
         let batch = Batch {
             id: NodeId(0),
-            leading: Some((ballot(1, 0), Slot(1), false)),
+            leading: Some((ballot(1, 0), Slot(1))),
             writes: &[],
             messages: &[],
             learned: vec![(Slot(1), Cmd::Noop)],
@@ -1292,7 +1225,6 @@ mod tests {
         for spec in [
             Spec::MultiPaxos,
             Spec::ProxyLeader,
-            Spec::LeaderHandoff,
             Spec::Matchmaker,
             Spec::MatchmakerGrid,
             Spec::Reads,

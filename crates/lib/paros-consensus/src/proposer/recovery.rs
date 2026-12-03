@@ -1,28 +1,15 @@
 //! The **bounded recovery** a fresh leadership drains: the slots its Phase 1
-//! recovered, the holes its [`RecoveryPolicy`] licenses it to fill, and the
-//! cursor that hands them out one page at a time.
+//! recovered, the holes its promise quorum's silence licenses it to fill, and
+//! the cursor that hands them out one page at a time. A recovery always comes
+//! out of a won Phase 1: quorum intersection guarantees that a value already
+//! chosen at an unreported slot would have been reported, so an unreported
+//! slot is free and is filled with a
+//! [`Control::Noop`](crate::journal::Control::Noop) (the election gap fill).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::Proposer;
 use crate::types::Slot;
-
-/// What licenses a fresh leadership to fill a slot its recovery does not
-/// name: an explicit policy, never a flag, because the two answers rest on
-/// two different safety arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecoveryPolicy {
-    /// The recovery came out of a won Phase 1. Quorum intersection guarantees
-    /// a value already chosen at an unreported slot would have been reported,
-    /// so an unreported slot is genuinely free and is filled with a
-    /// [`Control::Noop`](crate::journal::Control::Noop) (the election gap fill).
-    Phase1Backed,
-    /// The recovery was inherited through a cooperative handoff, which ran
-    /// **no** Phase 1: there is no quorum report behind it, so a slot the
-    /// predecessor did not explicitly describe is simply skipped — filling
-    /// it could overwrite a value chosen under an older ballot.
-    Inherited,
-}
 
 /// Bounded continuation for a leadership's recovered suffix.
 #[derive(Clone, Debug)]
@@ -37,32 +24,9 @@ pub struct Recovery<V> {
     pub(super) cursor: Slot,
     /// One past the highest slot covered by the recovery.
     pub(super) end: Slot,
-    /// Whether an undescribed slot may be filled.
-    pub(super) policy: RecoveryPolicy,
 }
 
 impl<V> Recovery<V> {
-    /// The policy this recovery runs under.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn policy(&self) -> RecoveryPolicy {
-        if self.policy == RecoveryPolicy::Inherited {
-            assert!(
-                self.blocked.is_empty(),
-                "an inherited recovery blocks no slot"
-            );
-        }
-        assert!(
-            self.cursor <= self.end,
-            "a recovery's cursor never passes its end"
-        );
-        self.policy
-    }
-
     /// Whether `slot` is blocked on the repair probe (Case 3: wait).
     ///
     /// # Panics
@@ -76,10 +40,6 @@ impl<V> Recovery<V> {
             assert!(
                 slot < self.end,
                 "a blocked slot lies below the recovery end"
-            );
-            assert!(
-                self.policy == RecoveryPolicy::Phase1Backed,
-                "only Phase 1 blocks a slot"
             );
         }
         blocked
@@ -140,12 +100,9 @@ impl<V> Recovery<V> {
 pub enum RecoveryStep<V> {
     /// The recovery names a command for this slot: re-propose it (P2c).
     Recovered(V),
-    /// Nobody reported the slot and the policy is [`RecoveryPolicy::Phase1Backed`]:
-    /// fill it with a [`Control::Noop`](crate::journal::Control::Noop).
+    /// Nobody reported the slot: fill it with a
+    /// [`Control::Noop`](crate::journal::Control::Noop).
     Fill,
-    /// Nobody described the slot and the policy is [`RecoveryPolicy::Inherited`]:
-    /// skip it.
-    Undescribed,
     /// The Phase-1 tally could not decide the slot (Case 3: wait): the open
     /// repair probe resolves it, so the pump neither re-proposes nor fills
     /// it.
@@ -177,28 +134,22 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     }
 
     /// Open the bounded recovery of `[cursor, end)`: `recovered` names the
-    /// command per slot, `blocked` the slots the repair probe owns, and
-    /// `policy` what an undescribed slot means.
+    /// command per slot, and `blocked` the slots the repair probe owns.
     ///
     /// # Panics
     ///
-    /// If a recovery is already open, or an inherited recovery blocks a slot
-    /// (a handoff ran no Phase 1, so nothing could have been blocked by one).
+    /// If a recovery is already open.
     pub fn open_recovery(
         &mut self,
         recovered: BTreeMap<Slot, V>,
         blocked: BTreeSet<Slot>,
         cursor: Slot,
         end: Slot,
-        policy: RecoveryPolicy,
     ) {
         assert!(
             self.recovery.is_none(),
             "one recovery continuation per leadership"
         );
-        if policy == RecoveryPolicy::Inherited {
-            assert!(blocked.is_empty(), "an inherited recovery blocks no slot");
-        }
         assert!(cursor <= end, "a recovery range is never inverted");
         // A blocked slot may lie *below* the cursor: a faulty record inside
         // the chosen prefix pulls the campaign range under it, and such a
@@ -214,7 +165,6 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
             blocked,
             cursor,
             end,
-            policy,
         });
     }
 
@@ -245,12 +195,8 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
         } else {
             match reported {
                 Some(command) => RecoveryStep::Recovered(command),
-                // Only a Phase-1-backed recovery may invent a value for a
-                // slot nobody reported (see `RecoveryPolicy`).
-                None => match recovery.policy {
-                    RecoveryPolicy::Phase1Backed => RecoveryStep::Fill,
-                    RecoveryPolicy::Inherited => RecoveryStep::Undescribed,
-                },
+                // The promise quorum's silence licenses a fill.
+                None => RecoveryStep::Fill,
             }
         };
         // Negative space: a fill is never handed out for a blocked slot.

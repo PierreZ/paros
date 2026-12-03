@@ -74,11 +74,6 @@ pub fn stage_of(message: &MessageView, log: bool) -> Option<Stage> {
             format!("Clean-up · ballot {ballot}"),
             "The matchmakers forget the configurations below this ballot.",
         ),
-        "handoff" => (
-            "Hand-off".to_string(),
-            "The leader gives its ballot to the next leader. The next leader does not \
-             run Phase 1.",
-        ),
         _ => return None,
     };
     Some(Stage {
@@ -264,9 +259,6 @@ pub fn says_message(
         }
         "MatchReply" | "GcAck" => format!("{to} gets an answer from {from}."),
         "GcRequest" => format!("{to} forgets the configurations below ballot {ballot}."),
-        "Relinquish" => {
-            format!("{to} takes over ballot {ballot} from {from}. It does not run Phase 1.")
-        }
         other => format!("{to} gets {other} from {from}."),
     };
     push_changes(&mut out, before, after, Some(message.kind.as_str()));
