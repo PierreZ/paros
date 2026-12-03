@@ -38,7 +38,7 @@ the rule", an acceptor loses its disk and a second value is chosen.
 <aside class="callout" data-tag="What it does not do">
 <ul>
 <li>It does not guarantee progress. Two proposers can block each other with no end.</li>
-<li>It cannot see a lost disk. A driver must not start an acceptor on an empty disk under its old id.</li>
+<li><code>paros-consensus</code> cannot see a lost disk. The driver must refuse to start an acceptor on an empty disk under its old id.</li>
 </ul>
 </aside>
 

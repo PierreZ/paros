@@ -37,7 +37,7 @@ chose, and writes do not stop during the change.
 <aside class="callout" data-tag="What it does not do">
 <ul>
 <li>It does not choose the machines. The caller names the new configuration.</li>
-<li>A removed acceptor does not stop at once. It retires only when every matchmaker of the set agrees that no registration above the GC floor names it (<code>ColocatedNode::may_retire</code>).</li>
+<li>A removed acceptor does not stop at once. It retires only when every matchmaker of the set agrees that no registration at or above the effective GC floor names it (<code>ColocatedNode::may_retire</code>).</li>
 </ul>
 </aside>
 

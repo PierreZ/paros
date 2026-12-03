@@ -17,7 +17,7 @@ and proposers that fight over each slot make no progress.
 
 Each **[slot](../#slot)** of the log is one single decree. A [leader](../#leader) runs Phase 1 **once** for every slot
 from the first one it does not know, then each write is only Phase 2 in the next free slot. At
-the end, pick a fault and watch the log stay whole.
+the end, pick a fault: the log stays whole, until a run breaks the rule.
 
 <div data-steps><p class="aside">The step-through diagram needs JavaScript.</p></div>
 

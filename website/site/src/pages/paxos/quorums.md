@@ -48,7 +48,7 @@ acceptor, and two values are chosen.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>A column with a dead node chooses none of its slots. The leader must move a stuck slot to another column (<code>ColocatedNode::move_round</code>).</li>
+<li>In a grid where a write needs the full column, a column with a dead node chooses none of its slots. The driver must move a stuck slot to another column (<code>ColocatedNode::move_round</code>).</li>
 <li>No other shape: a quorum system is a majority or a grid. Partitions are a grid with one column per partition.</li>
 </ul>
 </aside>
