@@ -224,6 +224,30 @@ fn a_fold_past_a_faulty_slot_fails_the_invariants() {
 }
 
 #[test]
+#[should_panic(expected = "the matchmaker pool is sorted and deduplicated")]
+fn an_unsorted_matchmaker_pool_fails_the_invariants() {
+    let mut n = node(0, &[0, 1, 2]);
+    n.matchmaker_pool = vec![MatchmakerId(2), MatchmakerId(1)];
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "gap fills never outnumber the allocated slots")]
+fn more_gap_fills_than_allocated_slots_fail_the_invariants() {
+    let mut n = node(0, &[0, 1, 2]);
+    n.counters.election_gap_fills = 1;
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "only a matchmaker deployment skips a campaign")]
+fn a_plain_skipped_campaign_fails_the_invariants() {
+    let mut n = node(0, &[0, 1, 2]);
+    n.counters.membership.campaigns_skipped = 1;
+    n.assert_invariants();
+}
+
+#[test]
 #[should_panic(expected = "a plain deployment stores no read basis")]
 fn a_plain_read_basis_fails_the_invariants() {
     let mut n = node(0, &[0, 1, 2]);
