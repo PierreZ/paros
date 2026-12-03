@@ -10,18 +10,21 @@
 //! at any of the three durability seams (before persist, after persist
 //! before reply, after reply) and restart from exactly what its disk holds;
 //! every reconfigurer may be killed or abandoned at any step, and a node may
-//! reboot to its bootstrap belief.
+//! reboot to its bootstrap belief. After every step the model asserts:
 //!
-//! Claims 1 to 3 of the handover (at most one authoritative set per
-//! generation, a chosen successor is what a majority of `M_g` voted at one
-//! ballot, an activated registry carries the complete reconstruction) are
-//! not judged here: they are `OneSuccessor` and `RegsCarried` of
-//! `specs/tla/generations/`, which the trace check of `consensus-sim`
-//! judges on every recorded handover walk.
+//! 1. **at most one matchmaker set is authoritative per generation** — over
+//!    every live and every durable state;
+//! 2. **a chosen successor of `g` is what a majority of `M_g` durably voted**
+//!    at one ballot, judged whenever a matchmaker records or activates it;
+//! 3. **every activated registry carries the complete reconstruction** —
+//!    every registration at `g` durably held by a majority of `M_g`, at or
+//!    above the activated watermark, is in the registry verbatim, so after
+//!    any handover the registry in the successor equals the complete
+//!    reconstruction.
 //!
-//! After every step the model asserts the claims the nodes' side of the
-//! contract rests on (the matchmaker interaction verification,
-//! `docs/analysis/consensus/matchmaker-interaction-verification.md`):
+//! The matchmaker interaction verification (`docs/analysis/consensus/
+//! matchmaker-interaction-verification.md`) added the claims the nodes'
+//! side of the contract rests on, judged at the same granularity:
 //!
 //! 4. **a completed matchmaking is complete** — every node runs the real
 //!    candidate tally ([`Matchmaking`], pages and cursors included), and at
@@ -408,11 +411,12 @@ type Holders = BTreeMap<Ballot, (Registration, BTreeSet<MatchmakerId>)>;
 /// The durable facts the model collects, from the disks alone.
 #[derive(Default)]
 struct Ledger {
-    /// Per generation: the set a disk holds as authoritative for it (the
-    /// first one seen; `specs/tla/generations/` judges that there is one).
+    /// Per generation: the set observed authoritative for it.
     authoritative: BTreeMap<MatchmakerGeneration, MatchmakerSet>,
     /// Per generation: every registration durably held, and by whom.
     registrations: BTreeMap<MatchmakerGeneration, Holders>,
+    /// Per generation: every durable decree vote `(matchmaker, ballot, members)`.
+    votes: BTreeMap<MatchmakerGeneration, BTreeSet<(MatchmakerId, Ballot, Vec<MatchmakerId>)>>,
     /// Per generation: every effective configuration durably held as that
     /// generation's, and by whom (the scalar the GC watermark never
     /// collects).
@@ -420,11 +424,29 @@ struct Ledger {
 }
 
 impl Ledger {
-    /// Record `set` as the authoritative set of its generation.
-    fn record_authoritative(&mut self, set: &MatchmakerSet) {
-        self.authoritative
+    /// Invariant 1 at one observation: `set` claims to be `generation`'s
+    /// authoritative set.
+    fn observe_authoritative(&mut self, set: &MatchmakerSet, where_: &str) {
+        if std::env::var("HANDOVER_MODEL_TRACE").is_ok()
+            && !self.authoritative.contains_key(&set.generation)
+        {
+            eprintln!(
+                "authoritative gen={} members={:?} ({where_})",
+                set.generation.0,
+                set.members()
+            );
+        }
+        let known = self
+            .authoritative
             .entry(set.generation)
             .or_insert_with(|| set.clone());
+        assert!(
+            known == set,
+            "at most one matchmaker set is authoritative per generation ({where_}): generation {} saw {:?} and {:?}",
+            set.generation.0,
+            known.members(),
+            set.members()
+        );
     }
 
     fn members_of(&self, generation: MatchmakerGeneration) -> Option<&MatchmakerSet> {
@@ -436,7 +458,7 @@ impl Ledger {
     /// registered at: what a completed matchmaking at `generation` must
     /// have learned (claim 4). A registration of a replaced generation
     /// reached its quorum before the freeze, so the reconstruction carries
-    /// it into every later generation (`RegsCarried`) — or the reconstructed
+    /// it into every later generation (invariant 3) — or the reconstructed
     /// watermark rose over it, which the closed tally's maximum watermark
     /// reflects.
     fn majority_held_below(
@@ -460,6 +482,30 @@ impl Ledger {
             }
         }
         held
+    }
+
+    /// Invariant 2: `successor` of `generation` rests on a majority vote of
+    /// `M_generation` at one ballot.
+    fn assert_majority_voted(&self, generation: MatchmakerGeneration, successor: &MatchmakerSet) {
+        let old = self
+            .members_of(generation)
+            .expect("a succeeded generation was authoritative");
+        let votes = self.votes.get(&generation);
+        let mut by_ballot: BTreeMap<Ballot, BTreeSet<MatchmakerId>> = BTreeMap::new();
+        for (who, ballot, members) in votes.into_iter().flatten() {
+            if *members == successor.members() && old.contains(*who) {
+                by_ballot.entry(*ballot).or_default().insert(*who);
+            }
+        }
+        assert!(
+            by_ballot
+                .values()
+                .any(|voters| voters.len() >= old.quorum_size()),
+            "a chosen successor is what a majority of M_g durably voted at one ballot: generation {} successor {:?} votes {:?}",
+            generation.0,
+            successor.members(),
+            by_ballot
+        );
     }
 
     /// Invariant: **the effective configuration crosses a generation
@@ -493,6 +539,37 @@ impl Ledger {
                 ballot,
                 holders,
                 activated.map(|(b, _)| *b)
+            );
+        }
+    }
+
+    /// Invariant 3: the registry activated for `generation.next()` with
+    /// `watermark` carries every registration of `generation` a majority of
+    /// `M_generation` durably holds at or above `watermark`.
+    fn assert_reconstruction_complete(
+        &self,
+        generation: MatchmakerGeneration,
+        watermark: Ballot,
+        activated: &BTreeMap<Ballot, Registration>,
+    ) {
+        let old = self
+            .members_of(generation)
+            .expect("a succeeded generation was authoritative");
+        let Some(registered) = self.registrations.get(&generation) else {
+            return;
+        };
+        for (ballot, (registration, holders)) in registered.range(watermark..) {
+            let held_by_members = holders.iter().filter(|m| old.contains(**m)).count();
+            if held_by_members < old.quorum_size() {
+                continue;
+            }
+            assert!(
+                activated.get(ballot) == Some(registration),
+                "an activated registry carries the complete reconstruction: generation {} ballot {:?} held by {:?} missing from {:?}",
+                generation.0,
+                ballot,
+                holders,
+                activated.keys().collect::<Vec<_>>()
             );
         }
     }
@@ -552,7 +629,7 @@ impl World {
             })
             .collect();
         let mut ledger = Ledger::default();
-        ledger.record_authoritative(&believed);
+        ledger.observe_authoritative(&believed, "bootstrap");
         Self {
             rng: Rng::new(seed),
             sites,
@@ -619,7 +696,7 @@ impl World {
     // ---- durable observation ------------------------------------------------
 
     /// Persist one batch at a site and fold what it made durable into the
-    /// ledger; then record what the disk that resulted holds.
+    /// ledger; then check invariants 1–3 on the disk that resulted.
     fn persist(&mut self, id: MatchmakerId, writes: &[MatchmakerWriteOp]) {
         let generation_before = self.site(id).disk_set().generation;
         for op in writes {
@@ -663,14 +740,32 @@ impl World {
                         .1
                         .insert(id);
                 }
-                MatchmakerWriteOp::SetGcWatermark { .. } | MatchmakerWriteOp::SetScalars(_) => {}
-                MatchmakerWriteOp::InstallRegistry { scalars, .. } => {
+                MatchmakerWriteOp::SetGcWatermark { .. } => {}
+                MatchmakerWriteOp::SetScalars(scalars) => {
+                    if let Some((ballot, members)) = &scalars.decree.vote {
+                        self.ledger
+                            .votes
+                            .entry(scalars.generation)
+                            .or_default()
+                            .insert((id, *ballot, members.clone()));
+                    }
+                }
+                MatchmakerWriteOp::InstallRegistry {
+                    scalars,
+                    registrations,
+                } => {
                     if local_floor_won {
                         self.reach.activated_with_local_floor += 1;
                     }
                     let set = MatchmakerSet::new(scalars.generation, scalars.members.clone());
                     let succeeded = MatchmakerGeneration(scalars.generation.0 - 1);
-                    self.ledger.record_authoritative(&set);
+                    self.ledger.observe_authoritative(&set, "activation");
+                    self.ledger.assert_majority_voted(succeeded, &set);
+                    self.ledger.assert_reconstruction_complete(
+                        succeeded,
+                        scalars.gc_watermark(),
+                        registrations,
+                    );
                     self.ledger
                         .assert_effective_preserved(succeeded, scalars.effective());
                     if scalars.effective().is_some() {
@@ -685,8 +780,7 @@ impl World {
         self.check_disk(id);
     }
 
-    /// Record the authoritative sets and the effective configuration of one
-    /// disk as it stands.
+    /// Invariants 1 and 2 over one disk as it stands.
     fn check_disk(&mut self, id: MatchmakerId) {
         let site = self.site(id);
         let set = site.disk_set();
@@ -703,10 +797,13 @@ impl World {
                 .insert(id);
         }
         if phase == MatchmakerPhase::Active || phase == MatchmakerPhase::Stopped {
-            self.ledger.record_authoritative(&set);
+            self.ledger.observe_authoritative(&set, "disk");
         }
         if let Some(successor) = successor {
-            self.ledger.record_authoritative(&successor);
+            self.ledger
+                .observe_authoritative(&successor, "recorded successor");
+            self.ledger
+                .assert_majority_voted(set.generation, &successor);
         }
     }
 
@@ -1040,11 +1137,22 @@ impl World {
             );
         }
         match &step {
-            ReconfigurerStep::Chosen { successor } | ReconfigurerStep::Done { successor } => {
+            ReconfigurerStep::Chosen { successor } => {
+                // The reconfigurer claims a Phase-2 quorum: the votes behind
+                // it are durable at the matchmakers already (a reply leaves
+                // only after its persist).
+                let old = MatchmakerGeneration(successor.generation.0 - 1);
+                self.ledger.observe_authoritative(successor, "chosen");
+                self.ledger.assert_majority_voted(old, successor);
+                self.node(to).adopt(&successor.clone());
+            }
+            ReconfigurerStep::Done { successor } => {
+                self.ledger.observe_authoritative(successor, "adopted");
                 self.node(to).adopt(&successor.clone());
             }
             ReconfigurerStep::Superseded { successor } => {
                 self.reach.superseded += 1;
+                self.ledger.observe_authoritative(successor, "adopted");
                 self.node(to).adopt(&successor.clone());
             }
             ReconfigurerStep::Preempted { .. } => {
@@ -1093,9 +1201,11 @@ impl World {
             MatchRefusal::Stopped {
                 successor: Some(set),
             } => {
+                self.ledger.observe_authoritative(&set, "refusal");
                 self.node(to).adopt(&set);
             }
             MatchRefusal::Generation { current } => {
+                self.ledger.observe_authoritative(&current, "refusal");
                 if current.generation > believed.generation {
                     self.node(to).adopt(&current);
                 } else if current.generation < believed.generation && believed.generation.0 > 0 {
@@ -1982,7 +2092,8 @@ fn two_finishers_with_different_stop_quorums_choose_one_successor() {
         chosen == first.bootstrap.set || chosen == second.bootstrap.set,
         "the chosen set is one of the two proposals: {chosen:?}"
     );
-    // Both finishers converge on the one successor the disks hold.
+    // `observe_authoritative` already asserted there is only one; both
+    // finishers must have converged on it.
     for node in [f1, f2] {
         assert_eq!(
             world.node(node).believed,
