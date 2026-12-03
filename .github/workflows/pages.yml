@@ -18,9 +18,10 @@ on:
       - "crates/support/paros-wasm/**"
       - "crates/lib/paros-consensus/**"
       # src/lib/source.mjs reads these at build time: the examples of every
-      # library crate and the table of goals.
+      # library crate, the table of goals and the oracles of consensus-sim.
       - "crates/lib/*/examples/**"
       - "docs/architecture/01-goal.md"
+      - "crates/sim/consensus-sim/src/oracle/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
