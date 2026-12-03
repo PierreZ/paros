@@ -41,7 +41,7 @@ pub struct Flavor {
     /// Matchmakers in the matchmaker pool outside the bootstrap set, that a
     /// handover ([`Action::Handover`]) may name.
     pub matchmaker_spares: u64,
-    /// The page sizes and the read window of every party.
+    /// The page sizes of every party.
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
     pub limits: Limits,
@@ -194,6 +194,11 @@ impl Flavor {
                 reach::PROXY_COMMIT,
                 reach::TAKE_BACK,
                 reach::PROXY_CRASH,
+                reach::PROXY_NACK,
+                reach::PROXY_REFAN,
+                reach::PROXY_IGNORED,
+                reach::PROXY_SUPERSEDED,
+                reach::PROXY_EXPIRED,
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()

@@ -26,7 +26,6 @@ mod reconfigure;
 mod replication;
 mod view;
 
-pub(crate) use self::quorum_reads::READ_TTL_TICKS;
 use std::collections::BTreeMap;
 
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
@@ -51,6 +50,7 @@ use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, Qu
 use crate::proposer::{Proposer, Round};
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
 use crate::replica::Replica;
+use crate::replica::catch_up::CatchUp;
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Election timeouts a leader's blocked repair probe may stay open before the
@@ -369,14 +369,13 @@ pub struct ColocatedNode {
     /// Semantic durable write deltas produced this batch, in apply order.
     pending_writes: Vec<WriteOp>,
     pending_messages: Vec<(Audience, Message)>,
-    /// Leaderless quorum reads served this batch, drained via
-    /// [`Ready::read_states`] after the batch's committed entries are applied.
-    pending_read_states: Vec<ReadState>,
-    /// The **quorum reads** this node has open (#143,
-    /// [`crate::quorum_read`]): leaderless, on any role, bound to the
-    /// configuration each was opened against and dropped by TTL. Volatile
-    /// and independent of the leadership — a role change abandons nothing
-    /// here; a configuration change abandons every read opened before it.
+    /// The **reader** (#143, [`crate::quorum_read`]): the quorum reads
+    /// this node has open, leaderless, on any role, bound to the
+    /// configuration each was opened against and dropped by TTL, and the
+    /// reads served this batch, drained via [`Ready::read_states`] after
+    /// the batch's committed entries are applied. Volatile and independent
+    /// of the leadership: a role change abandons nothing here, and the
+    /// abandon rule ends every read that a newer fence passed.
     quorum_reads: QuorumReads<NodeId>,
     /// `(started, gap_fills, remaining)` for this Ready's recovery chunk.
     /// Reported through [`Ready::recovery_batch`] and, while set, the pacing
@@ -384,11 +383,8 @@ pub struct ColocatedNode {
     /// [`Ready::advance`] clears it and [`ColocatedNode::advance_recovery`]
     /// schedules the next.
     pending_recovery_batch: Option<(usize, usize, usize)>,
-    /// The page sizes and the read window this node runs under (#330,
-    /// #338, #386), fixed at boot ([`ColocatedNode::new`]). The read window
-    /// is kept at least `READ_TTL_TICKS` (20 ticks) and at least the
-    /// driver's own, so the core never drops a read its driver still waits
-    /// on.
+    /// The page sizes this node runs under (#330, #338), fixed at boot
+    /// ([`ColocatedNode::new`]).
     limits: Limits,
 
     /// Logical clock, advanced by [`ColocatedNode::tick`].
@@ -410,10 +406,10 @@ pub struct ColocatedNode {
     /// ([`PULL_FALLBACK_BEATS`]). `0` beats is a fresh pull.
     pull_index: Option<Slot>,
     pull_beats: u64,
-    /// The lowest slot a `CatchUpRequest` of this node asked from since its
-    /// last trim-point jump: a `TrimmedTo` is taken only when it answers a
-    /// request below its point (#1100 (contract and assertions)). Volatile.
-    catchup_asked: Option<Slot>,
+    /// The open pull of this node's learner: a `TrimmedTo` is taken only
+    /// when it answers a request below its point (#1100 (contract and
+    /// assertions)). Volatile.
+    catch_up: CatchUp,
     /// Driver-supplied randomized election timeout, in ticks. `0` disables the
     /// election clock (the sentinel until the driver seeds one).
     election_timeout: u64,
@@ -1220,12 +1216,13 @@ impl ColocatedNode {
         // The apply condition, read back as the batch surfaces: the fold
         // covers every read it answers.
         assert!(
-            self.pending_read_states
+            self.quorum_reads
+                .served()
                 .iter()
                 .all(|r| self.replica.covers(r.index)),
             "a surfaced read is covered by the fold"
         );
-        &self.pending_read_states
+        self.quorum_reads.served()
     }
 
     /// The matchmaking requests of the batch. The one place their shape is
@@ -1280,7 +1277,7 @@ impl ColocatedNode {
         self.pending_writes.clear();
         self.pending_messages.clear();
         self.replica.clear_committed();
-        self.pending_read_states.clear();
+        self.quorum_reads.clear_served();
         self.pending_match_requests.clear();
         self.pending_gc_requests.clear();
         self.pending_recovery_batch = None;

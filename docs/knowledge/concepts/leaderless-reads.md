@@ -71,11 +71,13 @@ sequenceDiagram
 ## 5. Recovery flow
 
 - **A row that never answers whole, a watermark never reached, a configuration that moves.** The
-  read surfaces nothing and is dropped after the read window (`Limits::read_window`, at least
-  `READ_TTL_TICKS`); the driver's timeout answers the
+  read surfaces nothing and is dropped after the read window
+  (`READ_TTL_TICKS`, 20 ticks); the driver's timeout answers the
   client **unserved** (ambiguous), and the client asks another server.
-- **A newer configuration.** A node abandons every open read when it learns one
-  (`QuorumReads::abandon_superseded`): the row it asked need not meet the successor's columns.
+- **A newer configuration.** One abandon rule (`QuorumReads::abandon_below`): a read ends when
+  the reader's read fence for its configuration sits above the read's basis ballot (on a node,
+  the higher of its promise and its belief ballot; on a replica, its belief ballot), or when an
+  answer carries such a fence. The row it asked need not meet the successor's columns.
   A row that heard nothing of the successor still ends the read: on a full-column grid the
   successor's Phase 1 seals each row of the old grid (one promise in each row, #1209), so an
   acceptor of the row answers with the new ballot.
@@ -142,8 +144,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 
 - A watermark raised by an accept that never decided makes the server wait for the next leader's
   gap fill; the read may expire ambiguous. That is a longer wait, never a stale answer.
-- The read window is a tunable (`Limits::read_window`, at least `READ_TTL_TICKS` = 20 ticks). The
-  sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
+- The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
+  it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
 - Reads stop during a campaign and resume with the new leadership's first beat.
 
@@ -159,7 +161,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 
 | What | Where |
 |---|---|
-| The tally | `paros-consensus/src/quorum_read.rs`: `QuorumRead`, `QuorumReads` (`open`, `fold`, `serve`, `expire`, `abandon_superseded`), `ReadBasis` |
+| The tally | `paros-consensus/src/quorum_read.rs`: `QuorumRead`, `QuorumReads` (`open`, `fold`, `serve`, `expire`, `abandon_below`), `ReadBasis` |
 | The wiring on a node | `paros-consensus/src/node/quorum_reads.rs`: `quorum_read`, `quorum_read_in`, `on_pre_read`, `on_pre_read_ack`, `serve_quorum_reads`, `tick_quorum_reads` |
 | The watermark | `paros-consensus/src/acceptor.rs`: `Acceptor::vote_watermark` |
 | The cover check | `paros-consensus/src/replica.rs`: `Replica::covers` |

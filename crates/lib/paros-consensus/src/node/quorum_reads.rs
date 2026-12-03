@@ -15,21 +15,20 @@
 //! [`Ready::read_states`]: crate::Ready::read_states
 //! [`QuorumReads`]: crate::quorum_read::QuorumReads
 
-use super::{BeliefSource, ColocatedNode, Message, NodeId, NodeRole, ReadState, Slot};
+use super::{BeliefSource, ColocatedNode, Message, NodeId, NodeRole, Slot};
 use crate::journal::{Command, Control};
-use crate::membership::QuorumSystem;
 use crate::node::{Delegation, ProposeResult};
 use crate::quorum_read::{PreReadFold, ReadOpen};
 use crate::types::Ballot;
 
-pub(crate) use crate::contract::limits::READ_TTL_TICKS;
+use crate::contract::limits::READ_TTL_TICKS;
 
 impl ColocatedNode {
     /// **Leaderless read** entry point, on any node (#143, Compartmentalized
     /// Paxos §3.4): ask the row [`AcceptorConfig::row_of`] derives for `ctx`
     /// — under the configuration this node believes in force — for their
     /// vote watermarks, settle on the maximum once the row answered whole,
-    /// and surface a [`ReadState`] carrying `ctx` through
+    /// and surface a [`ReadState`](crate::quorum_read::ReadState) carrying `ctx` through
     /// [`Ready::read_states`] once this node's chosen prefix covers it
     /// ([`Replica::covers`]).
     ///
@@ -118,24 +117,8 @@ impl ColocatedNode {
         // ack would claim. A leader's own vote may be the orphan this read
         // would wait on, so it is filled like a peer's.
         self.fill_to_watermark(self.acceptor.vote_watermark());
-        let row = basis.config.read_row(ctx, row);
-        // A grid reads one row; a majority the whole
-        // membership (#269).
-        assert!(
-            row.is_some()
-                == matches!(basis.config.quorum_system(), QuorumSystem::Grid { rows, acks, .. } if acks == rows),
-            "a read names a row exactly under a grid"
-        );
-        let own = basis
-            .config
-            .is_phase1_addressee(me, row)
-            .then(|| (me, self.acceptor.vote_watermark()));
-        // Read from the addressee list, apart from the predicate above.
-        assert!(
-            own.is_none() || basis.config.phase1_addressees(row).contains(&me),
-            "a reader answers itself only from inside its row"
-        );
         let config = basis.config.clone();
+        let own = Some((me, self.acceptor.vote_watermark()));
         let addressees = self
             .quorum_reads
             .open(ctx, row, basis, self.tick_count, own)
@@ -313,24 +296,7 @@ impl ColocatedNode {
     pub(super) fn serve_quorum_reads(&mut self) {
         self.fence_quorum_reads();
         let replica = &self.replica;
-        let served = self.quorum_reads.serve(|index| replica.covers(index));
-        // The apply condition: a read surfaces only once the fold covers the
-        // index its row reported.
-        assert!(
-            served.iter().all(|(_, index)| self.replica.covers(*index)),
-            "a served read's index is covered by the fold"
-        );
-        let queued = self.pending_read_states.len();
-        let count = served.len();
-        self.pending_read_states.extend(
-            served
-                .into_iter()
-                .map(|(ctx, index)| ReadState { ctx, index }),
-        );
-        assert!(
-            self.pending_read_states.len() == queued + count,
-            "every served read surfaces once"
-        );
+        self.quorum_reads.serve(|index| replica.covers(index));
     }
 
     /// Abandon every open read whose basis sits below this node's read
@@ -373,12 +339,12 @@ impl ColocatedNode {
         );
     }
 
-    /// Per-tick upkeep: drop the reads that outlived the node's read window
-    /// (at least [`READ_TTL_TICKS`], #386), then serve what the prefix may
-    /// have covered since.
+    /// Per-tick upkeep: drop the reads that outlived the read window
+    /// ([`READ_TTL_TICKS`]), then serve what the prefix may have covered
+    /// since.
     pub(super) fn tick_quorum_reads(&mut self) {
         let now = self.tick_count;
-        self.quorum_reads.expire(now, self.limits.read_window);
+        self.quorum_reads.expire(now, READ_TTL_TICKS);
         // A fill stopped at its page goes on, one page a tick, while a read
         // still waits on the watermark it counted.
         let waited = self

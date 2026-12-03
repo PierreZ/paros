@@ -18,6 +18,7 @@ use crate::contract::write::RetireMark;
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
+use crate::replica::catch_up::CatchUp;
 
 impl ColocatedNode {
     /// Construct from a read-only [`Storage`] by reading durable state back in.
@@ -25,8 +26,7 @@ impl ColocatedNode {
     /// journal fold are rebuilt from the durable `accepted` log, the
     /// `chosen_index` and the sealed journal state at the floor.
     ///
-    /// The node runs under `limits` for this incarnation: its page sizes,
-    /// and its read window raised to the floor.
+    /// The node runs under `limits` for this incarnation: its page sizes.
     ///
     /// A restart reads back what the driver persisted, and the node boots
     /// as a follower:
@@ -67,10 +67,6 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
     pub fn new<S: Storage>(storage: &S, limits: Limits) -> Self {
         limits.assert_valid();
-        let limits = Limits {
-            read_window: limits.kept_read_window(),
-            ..limits
-        };
         let (hard_state, config) = storage.initial_state();
         assert_node_config(&config);
         let acceptors = config.bootstrap();
@@ -138,7 +134,6 @@ impl ColocatedNode {
             replica,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
-            pending_read_states: Vec::new(),
             quorum_reads: QuorumReads::new(),
             pending_recovery_batch: None,
             limits,
@@ -149,7 +144,7 @@ impl ColocatedNode {
             election_elapsed: 0,
             pull_index: None,
             pull_beats: 0,
-            catchup_asked: None,
+            catch_up: CatchUp::default(),
             election_timeout: 0,
             needs_election_timeout: true,
             counters: NodeCounters::default(),

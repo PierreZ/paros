@@ -96,11 +96,11 @@ round). Every choice around it is safe:
 - closing, refusing or evicting a round: it only stops this proxy folding it;
 - the round is judged over the configuration it was opened against, as a leader's is.
 
-The sans-IO model checker beside it (`paros-consensus/src/models/proxy.rs`) runs real `ColocatedNode`s
-and `ProxyLeader`s over a lossy, reordering, duplicating scheduler, with proxies and nodes
-crashing and a leader handed off mid-round. After every step it asserts at most one value per
-slot, and that every proxy `Commit` is backed by a Phase-2 quorum of **durable** accepts at one
-ballot. "It bites": a proxy that commits one `Accepted` short is red on the first seed.
+The `proxy-leaders` walk of `consensus-sim` runs real `ColocatedNode`s and `ProxyLeader`s over a
+lossy, reordering, duplicating network, with proxies and nodes crashing. Its oracles check at
+most one value per slot (`ONE_VALUE`) and that every `Commit` is backed by a Phase-2 quorum of
+durable accepts at one ballot (`COMMIT_BACKED`), and each run is trace-checked against
+`specs/tla/node/` (`ProxyLeaderTrace.tla`; the mutant `KeepProxyRounds` is refused there).
 
 The TLA+ model `specs/tla/proxy-leader/` (#1188 (rework 2.9)) checks the same rule over every
 state of a small deployment, with a reconfiguration, a new leader and a proxy crash: each
@@ -129,7 +129,7 @@ open, commits a value that no quorum chose (`belief_any`).
 | The proxy's state machine | `paros-consensus/src/proxy_leader.rs`: `ProxyLeader`, `step`, `tick`, `ready`, `delegator` |
 | The leader's delegation | `paros-consensus/src/node.rs`: `Delegation`, `ColocatedNode::propose_in`; `paros-consensus/src/node/policy.rs`: `take_back_delegated` |
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
-| The model checker | `paros-consensus/src/models/proxy.rs` |
+| The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
 | The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9)): a `Commit` only on a Phase-2 quorum of the round's own configuration |
 | The driver | `paros-roles/src/proxy_leader.rs`: `run_proxy`; a machine runs the proxy of each `Role::ProxyLeader` booking the registry holds for it (PR #775 (machine proxy leaders), #765) |
 

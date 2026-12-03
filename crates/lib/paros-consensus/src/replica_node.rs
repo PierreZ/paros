@@ -113,17 +113,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
-use crate::contract::limits::Limits;
-use crate::contract::limits::{CATCHUP_BATCH, READ_TTL_TICKS};
+use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_TTL_TICKS};
 use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
-use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ReplicaId};
-use crate::quorum_read::ReadState;
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadOpen};
 use crate::replica::Replica;
+use crate::replica::catch_up::CatchUp;
 use crate::types::{Ballot, NodeId, Slot, Weigh};
 
 /// Monotone counters this incarnation, for the driver's audit report and
@@ -188,23 +187,20 @@ pub struct ReplicaNode {
     /// leadership whose beat this replica heard. Only a matchmaker
     /// deployment keeps a basis, and reads none before it.
     belief: Belief,
-    /// The open quorum reads (§3.4): a row's watermarks, then this
-    /// replica's own applied prefix.
+    /// The reader (§3.4): the open quorum reads (a row's watermarks, then
+    /// this replica's own applied prefix) and the reads served this batch.
     quorum_reads: QuorumReads<NodeId>,
-    /// The page sizes and the read window this replica runs under, fixed at
-    /// boot ([`ReplicaNode::new`]): an open quorum read waits at least
-    /// `READ_TTL_TICKS` (20 ticks) and the driver's window (#386).
+    /// The page sizes this replica runs under, fixed at boot
+    /// ([`ReplicaNode::new`]).
     limits: Limits,
     /// Logical time, for the reads' TTL.
     tick_count: u64,
     pending_writes: Vec<WriteOp>,
     pending_messages: Vec<(Audience, Message)>,
-    pending_read_states: Vec<ReadState>,
     counters: ReplicaCounters,
-    /// The lowest slot a `CatchUpRequest` of this replica asked from since
-    /// its last trim-point jump: a `TrimmedTo` is taken only when it answers
-    /// a request below its point, as on a node. Volatile.
-    catchup_asked: Option<Slot>,
+    /// The open pull of this replica's learner: a `TrimmedTo` is taken only
+    /// when it answers a request below its point, as on a node. Volatile.
+    catch_up: CatchUp,
 }
 
 impl ReplicaNode {
@@ -216,8 +212,7 @@ impl ReplicaNode {
     /// order) are learned again rather than treated as in flight, and the
     /// walk runs once: the first batch may carry the prefix they complete.
     ///
-    /// The replica runs under `limits` for this incarnation: its apply page
-    /// and its read window, raised to the floor.
+    /// The replica runs under `limits` for this incarnation: its apply page.
     ///
     /// # Panics
     ///
@@ -230,10 +225,6 @@ impl ReplicaNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
     pub fn new<S: Storage>(storage: &S, limits: Limits) -> Self {
         limits.assert_valid();
-        let limits = Limits {
-            read_window: limits.kept_read_window(),
-            ..limits
-        };
         let (hard_state, config) = storage.initial_state();
         assert_replica_config_shape(&config);
         let floor = storage.first_slot();
@@ -297,9 +288,8 @@ impl ReplicaNode {
             tick_count: 0,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
-            pending_read_states: Vec::new(),
             counters: ReplicaCounters::default(),
-            catchup_asked: None,
+            catch_up: CatchUp::default(),
         };
         for (slot, record) in above {
             let command = record.1.clone();
@@ -410,9 +400,7 @@ impl ReplicaNode {
         self.assert_invariants();
     }
 
-    /// The page sizes and the read window this replica runs under, fixed
-    /// at boot. The read window is the one the core keeps: the driver's,
-    /// raised to its floor.
+    /// The page sizes this replica runs under, fixed at boot.
     #[must_use]
     pub fn limits(&self) -> Limits {
         self.limits
@@ -431,12 +419,7 @@ impl ReplicaNode {
         let marks = self.marks();
         let ticks = self.tick_count;
         self.tick_count += 1;
-        assert!(
-            self.limits.read_window >= READ_TTL_TICKS,
-            "a read window keeps its floor"
-        );
-        self.quorum_reads
-            .expire(self.tick_count, self.limits.read_window);
+        self.quorum_reads.expire(self.tick_count, READ_TTL_TICKS);
         self.serve_quorum_reads();
         let first_faulty = self.faulty.first().copied();
         if let Some(from_slot) = first_faulty {
@@ -459,7 +442,7 @@ impl ReplicaNode {
     /// **Leaderless read on a replica** (Compartmentalized Paxos §3.4, the
     /// paper's own shape): ask a row of the acceptor configuration this
     /// replica believes in force for their vote watermarks, settle on the
-    /// maximum once the row answered whole, and surface a [`ReadState`]
+    /// maximum once the row answered whole, and surface a [`ReadState`](crate::quorum_read::ReadState)
     /// carrying `ctx` through [`ReplicaReady::read_states`] once *this
     /// replica's* applied prefix covers it — the state that answers the read
     /// is this replica's own. The same tally and the same safety argument as
@@ -493,12 +476,6 @@ impl ReplicaNode {
             self.assert_invariants();
             return ReadOpen::NoBasis;
         };
-        let row = basis.config.read_row(ctx, row);
-        assert!(
-            row.is_some()
-                == matches!(basis.config.quorum_system(), QuorumSystem::Grid { rows, acks, .. } if acks == rows),
-            "a read names a row exactly under a grid"
-        );
         let addressees = self
             .quorum_reads
             .open(ctx, row, basis, self.tick_count, None)
@@ -627,15 +604,14 @@ impl ReplicaNode {
 
     /// Adopt `config` by the follower rule of the [`Belief`] (a matchmaker
     /// deployment, a ballot above the belief's, a configuration drawn from
-    /// the pool; a plain beat carries none), and abandon every read opened
-    /// against the superseded one: the row asked need not intersect the
-    /// successor's columns.
+    /// the pool; a plain beat carries none). The reads opened against the
+    /// superseded configuration end at the serve that closes the step, by
+    /// the abandon rule ([`ReplicaNode::serve_quorum_reads`]).
     fn learn_config(&mut self, ballot: Ballot, config: Option<AcceptorConfig>) {
         let since = self.belief.since();
         if self.belief.learn(ballot, config, self.config.pool()) != Judgement::Learn {
             return;
         }
-        self.quorum_reads.abandon_superseded(ballot);
         assert!(
             self.belief.since() > since,
             "a learned configuration is strictly newer"
@@ -664,21 +640,16 @@ impl ReplicaNode {
         let _ = self.quorum_reads.fold(ctx, from, watermark, config_since);
     }
 
-    /// Serve every confirmed read this replica's applied prefix covers.
+    /// Serve every confirmed read this replica's applied prefix covers,
+    /// after the abandon rule ([`QuorumReads::abandon_below`]): a replica
+    /// promises nothing, so its read fence is its belief ballot, and a read
+    /// opened against a configuration the belief has moved past ends here.
+    /// The row asked need not intersect the successor's columns.
     fn serve_quorum_reads(&mut self) {
+        let fence = self.belief.since();
+        self.quorum_reads.abandon_below(|_| fence);
         let replica = &self.replica;
-        let served = self.quorum_reads.serve(|index| replica.covers(index));
-        // The apply condition: this replica's own fold covers every read it
-        // answers.
-        assert!(
-            served.iter().all(|(_, index)| self.replica.covers(*index)),
-            "a served read's index is covered by the replica's fold"
-        );
-        self.pending_read_states.extend(
-            served
-                .into_iter()
-                .map(|(ctx, index)| ReadState { ctx, index }),
-        );
+        self.quorum_reads.serve(|index| replica.covers(index));
     }
 
     fn in_pool(&self, id: NodeId) -> bool {
@@ -702,12 +673,12 @@ impl ReplicaNode {
             self.counters.ignored += 1;
             return;
         }
-        if self.open_catch_up().is_none_or(|asked| asked >= point) {
+        if !self.catch_up.takes_trim(self.catch_up_need(), point) {
             self.request_catch_up(from, self.catch_up_need());
             return;
         }
         self.trim_to(point, state);
-        self.catchup_asked = None;
+        self.catch_up.answered();
         // The walk after the jump may apply a `Truncate` above the point.
         assert!(self.floor >= point, "an asked trim point is taken");
     }
@@ -780,28 +751,13 @@ impl ReplicaNode {
         need
     }
 
-    /// The open catch-up request of this replica (`catchup_asked`), if it
-    /// still asks for a slot the replica misses; a request below
-    /// [`Self::catch_up_need`] is answered and dropped here.
-    fn open_catch_up(&mut self) -> Option<Slot> {
-        let need = self.catch_up_need();
-        if self.catchup_asked.is_some_and(|asked| asked < need) {
-            self.catchup_asked = None;
-        }
-        assert!(
-            self.catchup_asked.is_none_or(|asked| asked >= need),
-            "an open request asks for a slot the replica misses"
-        );
-        self.catchup_asked
-    }
-
     fn request_catch_up(&mut self, to: NodeId, from_slot: Slot) {
         // A pull goes to an acceptor, never to a replica (itself included).
         assert!(to != self.config.id, "a replica never pulls from itself");
         assert!(self.in_pool(to), "a replica pulls only from a pooled node");
         self.counters.catch_up_requests += 1;
-        let open = self.open_catch_up();
-        self.catchup_asked = Some(open.map_or(from_slot, |a| a.min(from_slot)));
+        let need = self.catch_up_need();
+        self.catch_up.ask(need, from_slot);
         self.pending_messages.push((
             Audience::Node(to),
             Message::CatchUpRequest {
@@ -1237,7 +1193,7 @@ impl ReplicaNode {
     fn clear_pending(&mut self) {
         self.pending_writes.clear();
         self.pending_messages.clear();
-        self.pending_read_states.clear();
+        self.quorum_reads.clear_served();
         self.replica.clear_committed();
         assert!(
             self.pending_writes.is_empty(),

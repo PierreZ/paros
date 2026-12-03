@@ -1,6 +1,17 @@
 use super::*;
-use crate::membership::QuorumSystem;
 use crate::types::NodeId;
+
+/// Serve what `covered` lets through, and take the served reads as
+/// `(ctx, index)` pairs.
+fn serve(
+    reads: &mut QuorumReads<NodeId>,
+    covered: impl Fn(Option<Slot>) -> bool,
+) -> Vec<(u64, Option<Slot>)> {
+    reads.serve(covered);
+    let served = reads.served().iter().map(|r| (r.ctx, r.index)).collect();
+    reads.clear_served();
+    served
+}
 
 fn grid() -> AcceptorConfig {
     AcceptorConfig::new((1..=6).map(NodeId).collect(), QuorumSystem::grid(2, 3))
@@ -40,7 +51,10 @@ fn a_read_completes_on_its_row_at_the_maximum_watermark() {
     assert_eq!(addressees, Some(vec![NodeId(4), NodeId(6)]));
     assert_eq!(reads.pending()[0].row(), Some(1));
     assert!(!reads.is_empty(), "the read is open");
-    assert!(reads.serve(|_| true).is_empty(), "one answer is no row");
+    assert!(
+        serve(&mut reads, |_| true).is_empty(),
+        "one answer is no row"
+    );
     assert_eq!(
         reads.fold(1, NodeId(4), Some(Slot(3)), None),
         PreReadFold::Counted
@@ -55,7 +69,10 @@ fn a_read_completes_on_its_row_at_the_maximum_watermark() {
         PreReadFold::Ignored,
         "no read at that token"
     );
-    assert!(reads.serve(|_| true).is_empty(), "two of three is no row");
+    assert!(
+        serve(&mut reads, |_| true).is_empty(),
+        "two of three is no row"
+    );
     assert_eq!(
         reads.fold(1, NodeId(6), None, None),
         PreReadFold::Counted,
@@ -64,7 +81,7 @@ fn a_read_completes_on_its_row_at_the_maximum_watermark() {
     // The row is whole: confirmed at max(2, 3, nothing) = 3, but the
     // replica has not applied slot 3 yet.
     assert!(
-        reads.serve(|index| index <= Some(Slot(2))).is_empty(),
+        serve(&mut reads, |index| index <= Some(Slot(2))).is_empty(),
         "a read waits for the replica to apply the confirmed slot"
     );
     assert_eq!(reads.pending()[0].confirmed_index(), Some(Some(Slot(3))));
@@ -74,7 +91,7 @@ fn a_read_completes_on_its_row_at_the_maximum_watermark() {
         "a confirmed read folds nothing more"
     );
     assert_eq!(
-        reads.serve(|index| index <= Some(Slot(3))),
+        serve(&mut reads, |index| index <= Some(Slot(3))),
         vec![(1, Some(Slot(3)))]
     );
     assert!(reads.is_empty());
@@ -107,7 +124,7 @@ fn an_answer_from_outside_the_row_is_ignored() {
             PreReadFold::Counted
         );
     }
-    assert_eq!(reads.serve(|_| true), vec![(1, Some(Slot(2)))]);
+    assert_eq!(serve(&mut reads, |_| true), vec![(1, Some(Slot(2)))]);
 }
 
 /// A row of acceptors that never voted confirms at the empty index,
@@ -125,7 +142,7 @@ fn an_unvoted_row_confirms_at_the_empty_index() {
     );
     assert_eq!(addressees, Some(vec![NodeId(1), NodeId(2)]));
     assert_eq!(reads.fold(4, NodeId(1), None, None), PreReadFold::Counted);
-    assert_eq!(reads.serve(|index| index.is_none()), vec![(4, None)]);
+    assert_eq!(serve(&mut reads, |index| index.is_none()), vec![(4, None)]);
 }
 
 /// A configuration that moves — at the reader, or reported by a row
@@ -147,7 +164,7 @@ fn a_newer_configuration_abandons_the_read() {
     assert!(reads.is_empty());
     let _ = reads.open(2, Some(0), basis(grid(), ballot(1)), 0, None);
     let _ = reads.open(3, Some(1), basis(grid(), ballot(3)), 0, None);
-    reads.abandon_superseded(ballot(3));
+    reads.abandon_below(|_| ballot(3));
     assert_eq!(reads.pending().len(), 1);
     assert_eq!(reads.pending()[0].ctx(), 3);
 }
@@ -200,11 +217,14 @@ fn a_named_read_row_is_honoured_or_falls_back() {
     assert_eq!(addressees, Some(vec![NodeId(4), NodeId(5), NodeId(6)]));
 }
 
+/// A row the configuration lacks falls back to the default row of the
+/// token: any row is a Phase-1 quorum, so the choice is the reader's.
 #[test]
-#[should_panic(expected = "a quorum read is opened against a row of its configuration")]
-fn a_row_the_configuration_lacks_is_refused() {
+fn a_row_the_configuration_lacks_falls_back_to_the_default() {
     let mut reads: QuorumReads<NodeId> = QuorumReads::new();
-    let _ = reads.open(0, Some(2), basis(grid(), ballot(0)), 0, None);
+    let addressees = reads.open(0, Some(2), basis(grid(), ballot(0)), 0, None);
+    assert_eq!(addressees, Some(vec![NodeId(1), NodeId(2), NodeId(3)]));
+    assert_eq!(reads.pending()[0].row(), Some(0));
 }
 
 /// The basis's fence (#260): a row whose watermarks all sit below the
@@ -226,11 +246,11 @@ fn a_read_waits_on_its_basis_fence() {
         PreReadFold::Counted
     );
     assert!(
-        reads.serve(|index| index <= Some(Slot(2))).is_empty(),
+        serve(&mut reads, |index| index <= Some(Slot(2))).is_empty(),
         "a prefix at the row's maximum is below the fence"
     );
     assert_eq!(
-        reads.serve(|index| index <= Some(Slot(3))),
+        serve(&mut reads, |index| index <= Some(Slot(3))),
         vec![(0, Some(Slot(3)))],
         "served at the fence once the replica covers it"
     );

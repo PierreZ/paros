@@ -45,14 +45,15 @@ pub const CATCHUP_BATCH: usize = 64;
 // A replay page that carries nothing could never heal a laggard.
 const _: () = assert!(CATCHUP_BATCH > 0);
 
-/// Ticks a pending quorum read — waiting for its row to answer whole, or for
-/// the replica to cover the index it settled on — may wait before the node
-/// garbage-collects it (lost acks, an unreachable row). Dropped silently: a
-/// read carries no durable obligation, and the driver owns the client reply
-/// (its retry sweep answers first, well inside this window). A watermark
-/// raised by an accept that never decided needs the next leader's gap fill
-/// to be covered, which is why the window is not shorter than an election.
-pub(crate) const READ_TTL_TICKS: u64 = 20;
+/// The read window: the ticks a pending quorum read — waiting for its row
+/// to answer whole, or for the replica to cover the index it settled on —
+/// may wait before the deployment garbage-collects it (lost acks, an
+/// unreachable row). Dropped silently: a read carries no durable
+/// obligation, and the driver owns the client reply (its retry sweep
+/// answers first, inside this window). A watermark raised by an accept
+/// that never decided needs the next leader's gap fill to be covered, which
+/// is why the window is not shorter than an election.
+pub const READ_TTL_TICKS: u64 = 20;
 
 // A read must outlive the tick it opened in, or no row could ever answer it.
 const _: () = assert!(READ_TTL_TICKS > 0);
@@ -72,10 +73,9 @@ pub const REGISTRY_PAGE: usize = 64;
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 
-/// The page sizes and the read window one deployment runs under (#330,
-/// #338, #386), handed to its constructor and fixed for the
-/// incarnation. [`Limits::DEFAULT`] runs every page at its ceiling and the
-/// read window at its floor.
+/// The page sizes and the proxy retention one deployment runs under (#330,
+/// #338), handed to its constructor and fixed for the incarnation.
+/// [`Limits::DEFAULT`] runs every page at its ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most rounds one page of a leader's recovery visits (#330), in
@@ -90,10 +90,6 @@ pub struct Limits {
     /// The most chosen slots one apply walk folds before it yields (#338),
     /// in `1..=APPLY_BATCH`.
     pub apply_page: usize,
-    /// The ticks the driver waits on a read before it answers the client
-    /// unserved (#386). The core keeps an open quorum read at least that
-    /// long, and never less than `READ_TTL_TICKS` (20 ticks).
-    pub read_window: u64,
     /// The most registrations one `Registered` answer carries (#338), in
     /// `1..=REGISTRY_PAGE`.
     pub registry_page: usize,
@@ -106,13 +102,13 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Every page at its ceiling, the read window at its floor.
+    /// Every page at its ceiling, and every proxy round kept until it
+    /// closes.
     pub const DEFAULT: Limits = Limits {
         recovery_page: RECOVERY_BATCH,
         promise_page: PROMISE_BATCH,
         resend_page: RESEND_BATCH,
         apply_page: APPLY_BATCH,
-        read_window: READ_TTL_TICKS,
         registry_page: REGISTRY_PAGE,
         proxy_retention: u64::MAX,
     };
@@ -169,20 +165,6 @@ impl Limits {
             "a proxy keeps a round for at least one re-fan-out"
         );
     }
-
-    /// The read window the core keeps: the driver's, raised to the floor.
-    pub(crate) fn kept_read_window(&self) -> u64 {
-        let kept = self.read_window.max(READ_TTL_TICKS);
-        assert!(
-            kept >= self.read_window,
-            "the core keeps a read as long as its driver waits"
-        );
-        assert!(
-            kept >= READ_TTL_TICKS,
-            "a read window is never shorter than its floor"
-        );
-        kept
-    }
 }
 
 impl Default for Limits {
@@ -197,7 +179,6 @@ const _: () = assert!(Limits::DEFAULT.promise_page > 0);
 const _: () = assert!(Limits::DEFAULT.resend_page > 0);
 const _: () = assert!(Limits::DEFAULT.apply_page > 0);
 const _: () = assert!(Limits::DEFAULT.registry_page > 0);
-const _: () = assert!(Limits::DEFAULT.read_window >= READ_TTL_TICKS);
 const _: () = assert!(Limits::DEFAULT.proxy_retention > 0);
 
 #[cfg(test)]

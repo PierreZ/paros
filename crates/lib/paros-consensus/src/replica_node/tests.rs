@@ -325,7 +325,7 @@ fn a_replica_serves_a_quorum_read_once_it_applied_the_row_watermark() {
     // A read that no row ever answers is dropped by the TTL, silently.
     tier.replicas[1].quorum_read_in(8, None);
     let _ = tier.drain_replica(1);
-    for _ in 0..=crate::node::READ_TTL_TICKS {
+    for _ in 0..=READ_TTL_TICKS {
         tier.replicas[1].tick();
         let _ = tier.drain_replica(1);
     }
@@ -616,44 +616,22 @@ fn a_fresh_replica_names_its_boot_config_and_the_bootstrap_acceptors() {
     assert_eq!(replica.leader(), None);
 }
 
-/// The replica keeps the read window of the driver. If that window is less
-/// than the floor, the replica raises it to the floor. An open read stays
-/// open for the full window, and not longer.
+/// An open read stays open for the read window, `READ_TTL_TICKS` ticks,
+/// and not longer.
 #[test]
-fn a_replica_keeps_the_driver_read_window_raised_to_its_floor() {
-    let wide = Limits {
-        read_window: 50,
-        ..Limits::DEFAULT
-    };
-    let narrow = Limits {
-        read_window: 5,
-        ..Limits::DEFAULT
-    };
-    assert_eq!(plain_replica(wide).limits(), wide);
-    assert_eq!(
-        plain_replica(narrow).limits(),
-        Limits {
-            read_window: READ_TTL_TICKS,
-            ..narrow
-        }
-    );
+fn a_replica_keeps_an_open_read_for_the_read_window() {
     let served = vec![ReadState {
         ctx: 1,
         index: None,
     }];
     assert_eq!(
-        read_after_ticks(&mut plain_replica(wide), 1, 30),
+        read_after_ticks(&mut plain_replica(Limits::DEFAULT), 1, READ_TTL_TICKS),
         served,
-        "30 ticks is inside a window of 50"
+        "a read is served on the last tick of its window"
     );
     assert!(
-        read_after_ticks(&mut plain_replica(wide), 1, 60).is_empty(),
-        "60 ticks is outside a window of 50"
-    );
-    assert_eq!(
-        read_after_ticks(&mut plain_replica(narrow), 1, 15),
-        served,
-        "the window never falls below its floor"
+        read_after_ticks(&mut plain_replica(Limits::DEFAULT), 1, READ_TTL_TICKS + 1).is_empty(),
+        "a read is dropped one tick after its window"
     );
 }
 

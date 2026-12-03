@@ -45,7 +45,7 @@ Foundations:
   - `mem_storage.rs` → `MemStorage`: the in-memory `Storage` a driver writes with `apply` (tests, examples); `rot` damages a record into a faulty entry, and a later write at its slot heals it.
   - `hard_state.rs` → `HardState` (two scalars, `#[non_exhaustive]`); `config.rs` → `Config` (`proxy_count`, `replica_count`, `reply_owner`).
   - `feedback.rs` → `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`, `MatchmakerFeedback` → what `ColocatedNode`, `ProxyLeader` and `Matchmaker` report about themselves as plain data, through their `feedback()` (#1564 (journal controller, version 1)): only the fields that a rule of the journal controller (the crate `paros-controller`) reads; a count no rule reads stays in `counters()`. Not part of a `Ready`; reading it changes nothing.
-  - `limits.rs` → `Limits` (the page sizes, the read window and the proxy leader's retention a deployment takes at construction), the ceilings (`RECOVERY_BATCH`, `PROMISE_BATCH`, `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE`, `CATCHUP_BATCH`) and the read-window floor `READ_TTL_TICKS` (crate-private: `Limits::kept_read_window` raises the driver's window to it).
+  - `limits.rs` → `Limits` (the page sizes and the proxy leader's retention a deployment takes at construction), the ceilings (`RECOVERY_BATCH`, `PROMISE_BATCH`, `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE`, `CATCHUP_BATCH`) and the read window `READ_TTL_TICKS` (a fixed 20 ticks: a deployment drops an open quorum read older than that).
 - `retained.rs` → `RetainedWindow` → a map with a floor under it.
 
 Roles (pure tallies, no deployment knowledge):
@@ -58,9 +58,9 @@ Roles (pure tallies, no deployment knowledge):
 - `proposer/recovery.rs` → `Recovery` → the bounded recovery a won Phase 1 drains.
 - `proposer/rounds.rs` → `proposer::Rounds`, `Custody` → the one Phase-2 tally (#142); a proxy runs it alone.
 - `proposer/authority.rs` → `proposer::Authority` → the leadership fence, the `CheckQuorum` window, and the windows in a row each member missed (`missed`, observe-only, #1564 (journal controller, version 1)).
-- `replica.rs` → `Replica`, `LogRead`, `LogPage`, `ChosenLog` → chosen prefix, apply walk, journal fold (`journal`, `outcome_at`, `accepted_at`, `fold_hole`, `chosen_gap`, `covers`). The replica holds the set of chosen slots, never their commands: it reads each chosen command through the `ChosenLog` port from the one copy its deployment holds (the acceptor's records on a node, the learned records on a `ReplicaNode`; #1101 (one copy of the retained log)). The deployment writes the record before `Replica::learn`, which asserts it. `ColocatedNode::chosen_at` / `chosen_commands` and the same on `ReplicaNode` read it for a driver or an oracle.
+- `replica.rs` → `Replica`, `LogRead`, `LogPage`, `ChosenLog` → chosen prefix, apply walk, journal fold (`journal`, `outcome_at`, `accepted_at`, `fold_hole`, `chosen_gap`, `covers`). The replica holds the set of chosen slots, never their commands: it reads each chosen command through the `ChosenLog` port from the one copy its deployment holds (the acceptor's records on a node, the learned records on a `ReplicaNode`; #1101 (one copy of the retained log)). The deployment writes the record before `Replica::learn`, which asserts it. `replica/catch_up.rs` → `CatchUp`, the learner's open pull: a `TrimmedTo` is taken only as the answer to an open request below its point; a node and a replica each hold one. `ColocatedNode::chosen_at` / `chosen_commands` and the same on `ReplicaNode` read it for a driver or an oracle.
 - `belief.rs` → `Belief`, `Judgement` → the configuration a deployment believes in force, its ballot and the read basis (#1101 (one Belief role)): the follower rule (`judge`, `learn`: matchmakers, a strictly newer ballot, a configuration drawn from the pool), `bind` for a reason the deployment owns, and the read basis (`learn_read_basis`, `read_basis`). `ColocatedNode`, `ProxyLeader` and `ReplicaNode` each hold one and call `Belief::assert_invariants` in their own.
-- `quorum_read.rs` → `QuorumRead`, `QuorumReads`, `PreReadFold`, `ReadBasis`, `ReadState` → the leaderless read tally (#143) and the won leadership's configuration and fence it is judged over (#260).
+- `quorum_read.rs` → `QuorumRead`, `QuorumReads`, `PreReadFold`, `ReadBasis`, `ReadState` → the reader of a deployment: the leaderless read tally (#143), the row it asks (`open`, from the caller's row or the default), the one abandon rule (`abandon_below`: a read ends when a fence above its basis ballot reaches it, the reader's own or one an answer carries), the reads served this batch (`served`), and the won leadership's configuration and fence each read is judged over (#260). `ColocatedNode` and `ReplicaNode` each hold one and feed it the same way.
 - `batcher.rs` → `Batcher`, `BatchLimits`, `Batch`, `Unbatcher` → the batcher's pure lanes (#145 (batchers)): one lane per journal, flushed at `flush_records`, before it would pass the limits, or at a tick; an empty or over-limit write goes alone; `Unbatcher::scatter` cuts a merged write's range into each write's own, densely and in order.
 - `collector.rs` → `Collector`, `GcStep` → the leader-side GC tally (#123): chosen-index reports, matchmaker acks, the effective floor. Its rule across a reconfiguration onto empty stores (`covered`: a Phase-2 quorum of `C_b` at or past the fence) has its TLA+ model in `specs/tla/truncation-reconfig/` (#1218 (truncation model, part 3)).
 - `decree.rs` → `Decree<Id, V>`, `DecreePromise`, `AcceptFold`, `DECREE_SLOT` → single-decree Paxos over the shared `Proposer` and `Acceptor` at slot zero: the matchmaker handover's successor decree (`SuccessorDecree`), and any one-shot decision a caller above the core runs. Its TLA+ model is `specs/tla/decree/` (#1186 (rework 1.15)).
@@ -76,7 +76,7 @@ Deployments (each wires roles and owns one `Ready`):
 - `node/policy.rs` → the driver-policy methods (`resend_pending`, `take_back_delegated`, `move_round`, `step_down`, `campaign`, `campaign_above`, `advance_recovery`, `set_election_timeout`, `extend_pool`).
 - `node/view.rs` → the read-only accessors (`config`, `limits`, `pool`, `acceptors`, `read_basis`, `hard_state`, `role`, `leader`, `read_log`, …).
 - `node/counters.rs` → the private `Counters`, `RepairCounters`, `MembershipCounters` and the `NodeCounters` snapshot (`ColocatedNode::counters`).
-- `node/{election,phase2,learn,replication,catch_up}.rs` → campaign (a paging campaign re-sends its `Prepare` to the peers that answered on every tick, #428 (paging livelock), asked from one past the highest slot the tally merged (`Election::keep_alive_from`), so an answered peer re-affirms with an empty page, never its whole suffix again), Phase-2 open/delegate/decide (`record_own_round`), learner, catch-up + trim-point jump (taken only as the answer to a `CatchUpRequest` the node sent below the point, `catchup_asked`; an unasked one makes the node ask); a follower pulls a gap from the beat's sender, and from the whole pool once its pulls at one chosen index outlast an election timeout (`PULL_FALLBACK_BEATS` at least, #349: a dead lane to a renamed leader).
+- `node/{election,phase2,learn,replication,catch_up}.rs` → campaign (a paging campaign re-sends its `Prepare` to the peers that answered on every tick, #428 (paging livelock), asked from one past the highest slot the tally merged (`Election::keep_alive_from`), so an answered peer re-affirms with an empty page, never its whole suffix again), Phase-2 open/delegate/decide (`record_own_round`), learner, catch-up + trim-point jump (taken only as the answer to a `CatchUpRequest` the node sent below the point, `CatchUp` of `replica/catch_up.rs`; an unasked one makes the node ask); a follower pulls a gap from the beat's sender, and from the whole pool once its pulls at one chosen index outlast an election timeout (`PULL_FALLBACK_BEATS` at least, #349: a dead lane to a renamed leader).
 - `node/{authority,quorum_reads}.rs` → `CheckQuorum`; the read path (`PreRead` wiring, `serve_quorum_reads`/`tick_quorum_reads`).
 - `node/{gc,matchmaking,reconfigure}.rs` → GC wiring, matchmaking wiring, online reconfiguration (`reconfigure`, `quorum_read`).
 - `node/{boot,acceptor,helpers,invariants}.rs` → boot path, acceptor wiring, `adopt_configuration`, `assert_invariants`.
@@ -94,7 +94,7 @@ Deployments (each wires roles and owns one `Ready`):
 Test-only:
 
 - `test_support.rs` → the shared builders (`MemStorage::for_node`, `from_node`).
-- `models.rs` + `models/` → the model checkers: `handover.rs` (the matchmaker handover of one journal), `proxy.rs` (the proxy leader), `support.rs` (the seeded RNG and lossy mailbox both share).
+- `models.rs` + `models/` → the model checker `handover.rs` (the matchmaker handover of one journal) and `support.rs` (its seeded RNG and lossy mailbox). The proxy leader has no Rust model: the `proxy-leaders` walk of `consensus-sim` judges it.
 
 ## Public surface
 
@@ -160,10 +160,9 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 
 ## Tests & gates
 
-- `cargo nextest run -p paros-consensus` — unit tests and both model checkers.
+- `cargo nextest run -p paros-consensus` — unit tests and the handover model checker.
 - Model-checker env vars (the only ones this crate reads): `HANDOVER_MODEL_SEEDS`,
-  `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`, `PROXY_MODEL_SEEDS`, `PROXY_MODEL_STEPS`,
-  `PROXY_MODEL_FROM`, `PROXY_MODEL_TRACE` (`models/support.rs`, `env_or`).
+  `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE` (`models/support.rs`, `env_or`).
 - `cargo run -p paros-consensus --example <name>` for each of the two examples, and
   `cargo test --doc -p paros-consensus` for the doc examples (CI `checks` job).
 - `cargo check --target wasm32-unknown-unknown -p paros-consensus` with and without

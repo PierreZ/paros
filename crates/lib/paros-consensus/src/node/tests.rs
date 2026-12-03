@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use super::{
-    BeliefSource, ColocatedNode, Delegation, MatchStep, NodeRole, ProposeResult, READ_TTL_TICKS,
-    ReadState, ReconfigureRefusal, ReconfigureResult,
+    BeliefSource, ColocatedNode, Delegation, MatchStep, NodeRole, ProposeResult, ReadState,
+    ReconfigureRefusal, ReconfigureResult,
 };
 use crate::contract::hard_state::HardState;
-use crate::contract::limits::{Limits, PROMISE_BATCH, RECOVERY_BATCH};
+use crate::contract::limits::{Limits, PROMISE_BATCH, READ_TTL_TICKS, RECOVERY_BATCH};
 use crate::contract::mem_storage::MemStorage;
 use crate::contract::message::{Message, Party};
 use crate::contract::write::WriteOp;

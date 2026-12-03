@@ -77,7 +77,7 @@ one relationship between two of them (a window must hold at least one message).
 not bytes: `promise_page`, `recovery_page`, `resend_page`, `apply_page` and `registry_page`, each
 under a compile-time ceiling (`PROMISE_BATCH`, `RECOVERY_BATCH`,
 `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE` in `contract/limits.rs`) and checked by
-`Limits::assert_valid` at construction (the read window has a floor, `READ_TTL_TICKS`, and no ceiling). Like etcd-raft, a limit is per process and
+`Limits::assert_valid` at construction. Like etcd-raft, a limit is per process and
 never on the wire: "a receiver checks a page against the ceiling, never against the sender's
 size" (`contract/limits.rs` module doc).
 

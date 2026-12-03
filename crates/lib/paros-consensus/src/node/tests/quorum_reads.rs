@@ -28,7 +28,7 @@ fn a_quorum_read_completes_on_a_row_that_is_not_a_column() {
     // answer, so it asks only the other two.
     nodes[4].quorum_read(1);
     assert!(
-        nodes[4].pending_read_states.is_empty(),
+        nodes[4].pending_read_states().is_empty(),
         "one watermark is no row"
     );
     let asks = drain(&mut nodes[4]);
@@ -106,7 +106,7 @@ fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
         "the row answered whole and settled on node 3's watermark"
     );
     assert!(
-        nodes[4].pending_read_states.is_empty(),
+        nodes[4].pending_read_states().is_empty(),
         "slot 3 is not chosen here yet: the read waits"
     );
     // The leader's re-send brings node 3's vote back; the decision reaches
@@ -124,7 +124,7 @@ fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
         true
     });
     assert!(
-        nodes[4].pending_read_states.is_empty(),
+        nodes[4].pending_read_states().is_empty(),
         "node 4 serves no read before its held traffic arrives"
     );
     for (to, m) in held.into_inner() {
@@ -180,7 +180,7 @@ fn a_pre_read_answer_from_outside_the_row_never_counts() {
         });
     }
     assert_eq!(
-        nodes[4].pending_read_states,
+        nodes[4].pending_read_states(),
         vec![ReadState {
             ctx: 1,
             index: Some(Slot(2)),
@@ -212,7 +212,7 @@ fn a_quorum_read_survives_a_role_change_and_expires_by_ttl() {
         "one tick past the window the read is gone"
     );
     assert!(
-        nodes[0].pending_read_states.is_empty(),
+        nodes[0].pending_read_states().is_empty(),
         "an expired read leaves no read state"
     );
 }
@@ -238,7 +238,7 @@ fn a_quorum_read_on_a_plain_cluster_completes_on_a_majority() {
         step_at(&mut nodes, to, m);
     }
     assert_eq!(
-        nodes[1].pending_read_states,
+        nodes[1].pending_read_states(),
         vec![ReadState {
             ctx: 5,
             index: Some(Slot(2)),
@@ -270,7 +270,7 @@ fn learning_a_newer_configuration_abandons_open_quorum_reads() {
         "a row member that knows a successor configuration abandons the read"
     );
     assert!(
-        nodes[1].pending_read_states.is_empty(),
+        nodes[1].pending_read_states().is_empty(),
         "an abandoned read leaves no read state"
     );
 }
@@ -297,7 +297,7 @@ fn a_named_row_is_asked_instead_of_the_default() {
         });
     }
     assert_eq!(
-        nodes[4].pending_read_states,
+        nodes[4].pending_read_states(),
         vec![ReadState {
             ctx: 1,
             index: Some(Slot(2)),
@@ -437,7 +437,7 @@ fn a_campaign_configuration_is_no_read_basis() {
     });
     let _ = drain(&mut n);
     assert!(
-        n.pending_read_states.is_empty(),
+        n.pending_read_states().is_empty(),
         "a row below the fence is no answer while the fold is short of it"
     );
     assert_eq!(
@@ -892,7 +892,7 @@ fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
         });
     }
     assert_eq!(
-        n.pending_read_states
+        n.pending_read_states()
             .iter()
             .map(|r| r.ctx)
             .collect::<Vec<_>>(),

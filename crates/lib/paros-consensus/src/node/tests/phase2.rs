@@ -1,6 +1,7 @@
 //! Phase-2 delegation to a proxy leader (#142).
 //!
-//! The model checker (`models::proxy`) owns correctness; these tests pin the
+//! The `proxy-leaders` walk of `consensus-sim` and the TLA+ model
+//! `specs/tla/proxy-leader/` own correctness; these tests pin the
 //! *shape* of the wiring — what a delegation puts on the wire, what the
 //! leader keeps, how a round comes back — so a regression names the rule
 //! it broke.

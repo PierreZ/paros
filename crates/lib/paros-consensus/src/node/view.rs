@@ -29,9 +29,7 @@ impl ColocatedNode {
         self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty()
     }
 
-    /// The page sizes and the read window this node runs under, fixed at
-    /// boot. The read window is the one the core keeps: the driver's,
-    /// raised to its floor.
+    /// The page sizes this node runs under, fixed at boot.
     #[must_use]
     pub fn limits(&self) -> Limits {
         self.limits

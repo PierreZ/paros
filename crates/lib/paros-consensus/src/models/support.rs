@@ -1,8 +1,6 @@
 //! What every sans-IO **model checker** in this crate is built on: a seeded
-//! generator and a lossy mailbox. Test-only, dependency-free, and shared so
-//! the handover model (`models/handover.rs`) and the proxy model
-//! (`models/proxy.rs`) draw their schedules the same way and a reader of one
-//! can read the other.
+//! generator and a lossy mailbox. Test-only and dependency-free; the
+//! handover model (`models/handover.rs`) draws its schedules with them.
 
 /// The environment variable `name` parsed as a `T`, or `default` when it is
 /// unset or does not parse — how a model's seed and step budgets are
@@ -46,15 +44,6 @@ impl Rng {
     /// `true` with probability `num / den`.
     pub(crate) fn chance(&mut self, num: u64, den: u64) -> bool {
         self.below(den) < num
-    }
-
-    /// One element of `items`, or `None` when there are none.
-    pub(crate) fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
-        if items.is_empty() {
-            return None;
-        }
-        let index = usize::try_from(self.below(items.len() as u64)).expect("index");
-        Some(&items[index])
     }
 }
 
