@@ -106,7 +106,10 @@ export function oracles() {
   for (const file of readdirSync(ROOT + dir).sort()) {
     if (!file.endsWith(".rs")) continue;
     const text = repoFile(`${dir}/${file}`);
-    for (const m of text.matchAll(/^pub const ([A-Z][A-Z_]+): &str =\s*"([^"]+)";/gm)) out.push({ name: m[1], says: m[2], file: `${dir}/${file}` });
+    const found = [...text.matchAll(/^pub const ([A-Z][A-Z_]+): &str =\s*"([^"\\]+)";/gm)];
+    const consts = text.match(/^pub(\([a-z]+\))? const \w+: &(\'static )?str\b/gm) ?? [];
+    if (found.length !== consts.length) throw new Error(`cannot read the oracles of ${dir}/${file}: ${consts.length} str constants, ${found.length} read`);
+    for (const m of found) out.push({ name: m[1], says: m[2], file: `${dir}/${file}` });
   }
   if (!out.length) throw new Error(`no oracle in ${dir}`);
   return out;

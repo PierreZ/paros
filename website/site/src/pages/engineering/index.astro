@@ -174,14 +174,14 @@ const ALL = CONSENSUS;
 
   <div class="strip" aria-label="The safety case in figures">
     <div><span class="k">Claims</span><span class="v">{ALL.length}</span></div>
-    <div><span class="k">Checked on the code</span><span class="v">{count(ALL, "checked")}</span></div>
+    <div><span class="k">Checked</span><span class="v">{count(ALL, "checked")}</span></div>
     <div><span class="k">Model only</span><span class="v">{count(ALL, "model")}</span></div>
     <div><span class="k">Open</span><span class="v">{count(ALL, "open")}</span></div>
   </div>
 
   <h2 id="read">How to read it</h2>
-  <p>Each row is one safety claim. A <b>checked</b> claim has three judges on the code: TLC on a <a href={url("engineering/tla/")}>TLA+ model</a>, a seeded <a href={url("engineering/simulation/")}>walk</a> with an oracle, and TLC on the trace of each walk. A <b>model only</b> claim has no code yet. An <b>open</b> claim names its issue.</p>
-  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, and a <a href={url("engineering/mutants/")}>mutant</a> planted in a walk. A mutant marked <i>(trace)</i> passes every oracle, and only the trace check refuses it.</p>
+  <p>Each row is one safety claim. The columns name the judges of a claim: a <a href={url("engineering/tla/")}>TLA+ model</a>, a trace spec, and a seeded <a href={url("engineering/simulation/")}>walk</a> with its oracle. A <b>checked</b> claim has its judges green in CI, a <b>model only</b> claim has no code yet, and an <b>open</b> claim names its issue.</p>
+  <p>"Must die" lists the tests of the judges: a TLC control that fails without its rule, and a <a href={url("engineering/mutants/")}>mutant</a> planted in a walk.</p>
 
   {[
     { id: "consensus", title: "paros-consensus", rows: CONSENSUS, intro: "The walks run the ColocatedNode, ProxyLeader, ReplicaNode and Matchmaker of the crate." },
@@ -223,7 +223,7 @@ const ALL = CONSENSUS;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>TLC checks small instances. Only the last row holds at every size.</li>
+      <li>TLC checks small instances. Only the last row holds at every size, under the hypotheses of each proof, and on the models, not the Rust.</li>
       <li>The table is written by hand. The build does not read it from <code>checks.txt</code>.</li>
       <li>It judges the core only. The service above the core is not built.</li>
     </ul>

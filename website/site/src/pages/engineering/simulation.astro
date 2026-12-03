@@ -8,7 +8,7 @@ const ORACLES = oracles();
 const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 ---
 <Doc title="Simulation" kicker="Engineering" section="engineering/"
-  description="Seeded random walks run the real state machines with faults on. Oracles with no code of their own judge each step, and TLC checks each walk against its model.">
+  description="Seeded random walks run the real state machines with faults on. Oracles that share no code with the core judge the run, and TLC checks each walk against its model.">
 
   <h2 id="problem">The problem</h2>
   <p>A model checks the model, not the code. A unit test checks the case that its author thought
@@ -20,8 +20,8 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
   of <code>paros-consensus</code>, through their public API only. A seed is a run, so a red seed
   replays. The walk drops, repeats and reorders messages, crashes a party and restarts it from
   its disk, and loses the writes that no fsync covered.</p>
-  <p>After each step, oracles judge the run. An oracle shares no code with the core: it reads what
-  the driver saw and folds it again from the papers.</p>
+  <p>Oracles judge the run. An oracle shares no code with the core: it reads what the driver saw
+  and judges it from the papers or the contract.</p>
   <table>
     <thead><tr><th>Oracle</th><th>What it says</th></tr></thead>
     <tbody>{ORACLES.map((o) => <tr><td><a href={`${REPO}/blob/main/${o.file}`}><code>{o.name}</code></a></td><td>{o.says}</td></tr>)}</tbody>
