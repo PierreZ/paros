@@ -17,8 +17,7 @@ fn follower_resets_election_clock_on_leader_traffic() {
     );
     let r = nodes[0].propose(entry(1, 1, 9));
     assert!(matches!(r, ProposeResult::Accepted(_)));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     nodes[1].tick();
     nodes[1].tick();
     assert_eq!(
@@ -129,8 +128,7 @@ fn a_leader_hearing_acks_keeps_leadership_across_windows() {
     nodes[0].set_election_timeout(2);
     for _ in 0..8 {
         nodes[0].tick();
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q); // beats out, acks back, window credited
+        pump(&mut nodes, 0); // beats out, acks back, window credited
         assert!(nodes[0].is_leader(), "a reachable leader never demotes");
     }
     assert_eq!(nodes[0].quorum_lost_step_downs(), 0);
@@ -222,8 +220,7 @@ fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
 
     // Slot 0: healthy.
     nodes[0].propose(entry(1, 1, 10));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // Slot 1: every `Accept` is lost, so the round is pending on the leader alone.
     nodes[0].propose(entry(1, 2, 20));
@@ -236,8 +233,7 @@ fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
     // campaigning, so nothing else can heal the slot either.
     for _ in 0..5 {
         nodes[0].tick();
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     assert_eq!(
         chosen_at(&nodes[1], 1),
@@ -252,8 +248,7 @@ fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
 
     // One call, and the round completes on the very next exchange.
     nodes[0].resend_pending();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(
         chosen_at(&nodes[1], 1),
         Some(val(20)),
@@ -284,8 +279,7 @@ fn a_step_down_makes_a_never_re_sent_hole_permanent_until_the_noop_fill() {
 
     // Slot 0: healthy.
     nodes[0].propose(entry(1, 1, 10));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // Slot 1: its `Accept`s are lost and the driver never re-sends it.
     nodes[0].propose(entry(1, 2, 20));

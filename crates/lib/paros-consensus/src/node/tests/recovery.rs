@@ -3,8 +3,7 @@
 //! repair pump, and the §5.1.1 mixed-epoch named regression.
 
 use super::*;
-use crate::contract::limits::Limits;
-use crate::contract::write::{AcceptorWrite, WriteOp};
+use crate::contract::write::AcceptorWrite;
 
 /// Keep every message except the ones that would let slot 3's round complete
 /// beyond the intended holders: the proposer's `Accepted` acks, every
@@ -54,12 +53,7 @@ fn promise_reports_faulty_tristate_never_none() {
     // An unchosen accepted slot above the prefix, rotted, must be reported.
     // Rot slot 1 (chosen) is below a fresh candidate's from_slot; craft a
     // prepare from slot 0 to cover the whole log instead.
-    n.step(Message::Prepare {
-        reply_to: NodeId(2),
-        ballot: ballot(9, 2),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(2, ballot(9, 2)));
     let msgs = drain(&mut n);
     let promise = msgs
         .iter()
@@ -100,15 +94,7 @@ fn accept_repairs_a_faulty_slot_in_place() {
 
     // The leader re-sends its pending Accept: the fresh record replaces the
     // lost one.
-    let accept = Message::Accept {
-        reply_to: Party::Node(NodeId(0)),
-        leader: NodeId(0),
-        ballot: nodes[0].ballot(),
-        slot: Slot(3),
-        command: ucmd(1, 4, 40),
-        config: None,
-    };
-    n.step(accept);
+    n.step(accept(0, nodes[0].ballot(), 3, ucmd(1, 4, 40)));
     assert!(
         n.acceptor().faulty().is_empty(),
         "the faulty entry was repaired"
@@ -143,8 +129,7 @@ fn full_none_quorum_noop_fills_over_an_excluded_faulty_reporter() {
     // before node 1's report could block anything.
     make_leader(&mut nodes, 2);
     // Let the accept/commit rounds finish.
-    let q = drain(&mut nodes[2]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 2);
     assert_eq!(
         nodes[2].chosen_at(Slot(3)),
         Some(&Command::Control(Control::Noop)),
@@ -186,8 +171,7 @@ fn blocked_slot_waits_then_resolves_case1_from_a_straggler() {
     // The straggler answers the re-queried Prepare with have(b, 40): Case 1.
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(nodes[0].blocked_repairs(), 0, "the probe closed");
     assert_eq!(
         chosen_at(&nodes[0], 3),
@@ -223,8 +207,7 @@ fn blocked_slot_waits_then_resolves_case2_from_a_straggler() {
 
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(nodes[0].blocked_repairs(), 0, "the probe closed");
     assert_eq!(
         nodes[0].chosen_at(Slot(3)),
@@ -487,8 +470,7 @@ fn ctrl_5_1_1_mixed_epoch_three_decisions_in_one_election() {
     ];
     // S2 — a leader with faulty entries may be elected.
     make_leader(&mut nodes, 1);
-    let q = drain(&mut nodes[1]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 1);
     for _ in 0..3 {
         for n in &mut nodes {
             n.tick();
@@ -517,11 +499,6 @@ fn ctrl_5_1_1_mixed_epoch_three_decisions_in_one_election() {
 }
 
 // ---- scrub repair (#362) ------------------------------------------------------
-
-/// The writes of `n`'s next batch, and the batch cleared.
-fn drain_writes(n: &mut ColocatedNode) -> Vec<WriteOp> {
-    drain_with(n, |ready| ready.writes().to_vec()).1
-}
 
 /// A scrub found a damaged copy of a slot the node holds. The node writes
 /// the record it holds again, once, in its next batch. A store that applies
@@ -597,19 +574,18 @@ fn deployed_candidate() -> ColocatedNode {
     let _ = drain_match_requests(&mut n);
     let mut history = BTreeMap::new();
     history.insert(ballot(1, 9), Registration::belief(cfg(&[0, 1, 2])));
-    let step = n.on_match_reply(MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(0),
-        ballot: n.ballot(),
-        generation: MatchmakerGeneration(0),
-        outcome: MatchOutcome::Registered {
+    let step = n.on_match_reply(match_reply(
+        0,
+        0,
+        n.ballot(),
+        MatchOutcome::Registered {
             from_ballot: Ballot::zero(),
             history,
             next_from_ballot: None,
             gc_watermark: Ballot::zero(),
             effective: None,
         },
-    });
+    ));
     assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
     let _ = drain(&mut n);
     assert_eq!(n.role(), NodeRole::Candidate);
@@ -638,15 +614,10 @@ fn promise_page(
     faulty: BTreeMap<Slot, Ballot>,
     next_from_slot: Option<Slot>,
 ) -> Message {
-    Message::Promise {
-        from: NodeId(from),
-        ballot: at,
-        from_slot: Slot(0),
-        accepted,
-        faulty,
-        next_from_slot,
-        prepared: None,
-    }
+    promise(from, at)
+        .accepted(accepted)
+        .faulty(faulty)
+        .next(next_from_slot)
 }
 
 /// On a matchmaker deployment, the `Prepare` that asks for a promiser's

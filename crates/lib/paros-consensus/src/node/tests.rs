@@ -11,6 +11,7 @@ use crate::contract::hard_state::HardState;
 use crate::contract::limits::{Limits, PROMISE_BATCH, RECOVERY_BATCH};
 use crate::contract::mem_storage::MemStorage;
 use crate::contract::message::{Message, Party};
+use crate::contract::write::WriteOp;
 use crate::matchmaker::{
     MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     Registration,
@@ -20,6 +21,10 @@ use crate::node::ready::Ready;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq, command_fingerprint};
 use crate::types::{Ballot, NodeId, Slot, Value};
+
+mod messages;
+
+use messages::*;
 
 fn node(id: u64, members: &[u64]) -> ColocatedNode {
     limited_node(id, members, Limits::DEFAULT)
@@ -34,6 +39,14 @@ fn limited_node(id: u64, members: &[u64], limits: Limits) -> ColocatedNode {
 fn cluster<const N: usize>() -> [ColocatedNode; N] {
     let members: Vec<u64> = (0..N as u64).collect();
     std::array::from_fn(|i| node(i as u64, &members))
+}
+
+/// A six-node `2 × 3` grid over `0..6`: rows `{0, 1, 2}` and `{3, 4, 5}`,
+/// columns `{0, 3}`, `{1, 4}` and `{2, 5}`.
+fn grid_node(id: u64) -> ColocatedNode {
+    let mut storage = MemStorage::for_node(id, &[0, 1, 2, 3, 4, 5]);
+    storage.config.quorum_system = crate::membership::QuorumSystem::grid(2, 3);
+    ColocatedNode::new(&storage, Limits::DEFAULT)
 }
 
 /// A node of a **matchmaker deployment**: bootstrap membership `members`,
@@ -59,28 +72,8 @@ fn fire_election(n: &mut ColocatedNode) {
 /// the bootstrap names campaigns from that answer.
 fn campaign(n: &mut ColocatedNode) {
     fire_election(n);
-    let Some(tag) = n
-        .membership_probe()
-        .map(crate::matchmaking::MembershipProbe::ballot)
-    else {
-        return;
-    };
-    let set = n
-        .matchmaker_set()
-        .cloned()
-        .expect("a probe runs on a matchmaker deployment");
-    let _ = drain_match_requests(n);
-    for matchmaker in set.members() {
-        n.on_match_reply(MatchReply {
-            matchmaker: *matchmaker,
-            to: n.config().id,
-            ballot: tag,
-            generation: set.generation,
-            outcome: MatchOutcome::Probed {
-                effective: None,
-                named: None,
-            },
-        });
+    if n.membership_probe().is_some() {
+        answer_probe(n, None);
     }
 }
 
@@ -90,10 +83,17 @@ fn campaign(n: &mut ColocatedNode) {
 /// registration naming the node. Returns the last step.
 fn check_registrations(n: &mut ColocatedNode, w: Ballot, named: Option<Ballot>) -> MatchStep {
     assert!(n.check_retirement(w), "a retirement check opens a probe");
+    answer_probe(n, named)
+}
+
+/// Every matchmaker of the believed set answers the open membership probe
+/// of `n` with no reconfiguration and `named` as the highest registration
+/// that names the node. Returns the last step.
+fn answer_probe(n: &mut ColocatedNode, named: Option<Ballot>) -> MatchStep {
     let tag = n
         .membership_probe()
         .map(crate::matchmaking::MembershipProbe::ballot)
-        .expect("a retirement check probes");
+        .expect("a probe is open");
     let set = n
         .matchmaker_set()
         .cloned()
@@ -102,14 +102,13 @@ fn check_registrations(n: &mut ColocatedNode, w: Ballot, named: Option<Ballot>) 
     let mut last = MatchStep::Ignored;
     for matchmaker in set.members() {
         last = n.on_match_reply(MatchReply {
-            matchmaker: *matchmaker,
-            to: n.config().id,
-            ballot: tag,
             generation: set.generation,
-            outcome: MatchOutcome::Probed {
-                effective: None,
-                named,
-            },
+            ..match_reply(
+                matchmaker.0,
+                n.config().id.0,
+                tag,
+                probe_answer(None, named),
+            )
         });
     }
     last
@@ -188,28 +187,15 @@ fn ballot(round: u64, node: u64) -> Ballot {
     }
 }
 
-/// A one-page `Promise` from `from` at `ballot` covering the whole suffix
-/// from slot 0: `accepted` reported, nothing faulty.
-fn terminal_promise(
-    from: NodeId,
-    ballot: Ballot,
-    accepted: BTreeMap<Slot, (Ballot, Command)>,
-) -> Message {
-    Message::Promise {
-        from,
-        ballot,
-        from_slot: Slot(0),
-        accepted,
-        faulty: BTreeMap::new(),
-        next_from_slot: None,
-        prepared: None,
-    }
-}
-
 /// Drain a node's pending messages and clear the batch, resolving each
 /// audience against this node's own pool exactly as the driver does.
 fn drain(n: &mut ColocatedNode) -> Vec<(NodeId, Message)> {
     drain_with(n, |_| ()).0
+}
+
+/// Drain a node's pending writes and clear the batch.
+fn drain_writes(n: &mut ColocatedNode) -> Vec<WriteOp> {
+    drain_with(n, |ready| ready.writes().to_vec()).1
 }
 
 /// [`drain`], also reading `extra` off the batch before it is cleared.
@@ -265,6 +251,13 @@ fn deliver_all(nodes: &mut [ColocatedNode], queue: Vec<(NodeId, Message)>) {
     deliver_filtered(nodes, queue, |_, _| true);
 }
 
+/// Deliver what `nodes[idx]` sent, and all that follows, over a reliable
+/// network.
+fn pump(nodes: &mut [ColocatedNode], idx: usize) {
+    let q = drain(&mut nodes[idx]);
+    deliver_all(nodes, q);
+}
+
 /// A `CheckQuorum` window far past any unit test's tick horizon. Unit tests
 /// step messages by hand rather than pumping ack traffic every tick, so a
 /// realistic short timeout would demote their leaders mid-test; tests that
@@ -279,13 +272,11 @@ fn close_window(nodes: &mut [ColocatedNode], idx: usize) {
     let held = nodes[idx].counters().quorum_windows_held;
     nodes[idx].set_election_timeout(NO_CHECK_QUORUM);
     nodes[idx].tick();
-    let q = drain(&mut nodes[idx]);
-    deliver_all(nodes, q);
+    pump(nodes, idx);
     nodes[idx].set_election_timeout(1);
     nodes[idx].tick();
     nodes[idx].set_election_timeout(NO_CHECK_QUORUM);
-    let q = drain(&mut nodes[idx]);
-    deliver_all(nodes, q);
+    pump(nodes, idx);
     assert!(nodes[idx].is_leader(), "a held window keeps the leadership");
     assert!(
         nodes[idx].counters().quorum_windows_held > held,
@@ -322,16 +313,14 @@ fn close_window_alone(n: &mut ColocatedNode, from: &[u64]) {
 /// effectively infinite `CheckQuorum` window (see [`NO_CHECK_QUORUM`]).
 fn make_leader(nodes: &mut [ColocatedNode], idx: usize) {
     campaign(&mut nodes[idx]); // election timeout -> Candidate, broadcasts Prepare
-    let q = drain(&mut nodes[idx]);
-    deliver_all(nodes, q);
+    pump(nodes, idx);
     assert!(
         nodes[idx].is_leader(),
         "node {idx} should have won the election"
     );
     nodes[idx].set_election_timeout(NO_CHECK_QUORUM);
     nodes[idx].tick(); // fires Heartbeat -> followers adopt the leader
-    let q = drain(&mut nodes[idx]);
-    deliver_all(nodes, q);
+    pump(nodes, idx);
 }
 
 /// Drive a fresh 3-node cluster with node 0 as leader and get slots 0..=2 chosen
@@ -341,8 +330,7 @@ fn cluster_with_three_chosen() -> [ColocatedNode; 3] {
     make_leader(&mut nodes, 0);
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
         let _ = nodes[0].propose(entry(1, seq, b));
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     nodes
 }
@@ -364,23 +352,6 @@ fn node_at(nodes: &mut [ColocatedNode], to: NodeId) -> &mut ColocatedNode {
 fn step_at(nodes: &mut [ColocatedNode], to: NodeId, msg: Message) {
     node_at(nodes, to).step(msg);
 }
-
-// ---- #67/#88: the stale-ballot election --------------------------------------
-//
-// Two **guard** tests (plus the acceptor-side containment below). #67 asked
-// whether a Candidate that learns a higher ballot mid-campaign can go on to win
-// at its now-stale ballot; the answer used to be yes, through the two
-// promise-raising paths that left the campaign open: `mark_chosen` (a learned
-// `Commit`/`CatchUpResponse`) and the snapshot install #186 deleted (a snapshot
-// whose serving peer minted its promise with no quorum behind it — the #88
-// route, uncontained by quorum intersection at n >= 5; a trim-point jump moves
-// no promise, so the route is gone for good). `try_become_leader` then refused
-// the stale win; now `mark_chosen` closes the campaign where the promise rises
-// (a live campaign's promise sits at its ballot, `assert_invariants`; witness
-// 13099780746496209636, a matchmaking phase that reached Phase 1 past its
-// promise), restoring "a leader's ballot >= its own promise". These tests pin
-// the close, the self-heal (the next campaign ratchets past the learned
-// promise), and the healthy re-propose the stale win used to break.
 
 mod acceptor;
 mod bounds;

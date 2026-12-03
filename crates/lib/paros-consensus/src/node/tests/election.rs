@@ -1,5 +1,4 @@
 use super::*;
-use crate::contract::limits::Limits;
 
 #[test]
 fn election_fires_after_timeout_and_becomes_candidate() {
@@ -51,8 +50,7 @@ fn wedge_after_election() -> [ColocatedNode; 3] {
 
     // Slot 0: healthy, so every node's chosen prefix starts at slot 0.
     nodes[0].propose(entry(1, 1, 10));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // Slot 1: every `Accept` is lost, so only the leader holds it. Undecided.
     nodes[0].propose(entry(1, 2, 20));
@@ -146,14 +144,7 @@ fn new_leader_recovers_inflight_entry_under_its_ballot() {
     let mut nodes = cluster::<3>();
     let old = ballot(1, 0);
     let recovered = ucmd(5, 1, 99);
-    nodes[1].step(Message::Accept {
-        reply_to: Party::Node(NodeId(0)),
-        leader: NodeId(0),
-        ballot: old,
-        slot: Slot(0),
-        command: recovered.clone(),
-        config: None,
-    });
+    nodes[1].step(accept(0, old, 0, recovered.clone()));
     let _ = drain(&mut nodes[1]); // Accepted reply, dropped (node 0 is gone)
     assert!(nodes[1].acceptor().records().contains_key(&Slot(0)));
 
@@ -197,9 +188,9 @@ fn recovery_picks_highest_ballot_value_per_slot() {
     acc_low.insert(Slot(0), low);
     let mut acc_high = BTreeMap::new();
     acc_high.insert(Slot(0), high.clone());
-    n.step(terminal_promise(NodeId(0), camp, acc_low));
+    n.step(promise(0, camp).accepted(acc_low));
     assert!(!n.is_leader(), "one promise short of quorum");
-    n.step(terminal_promise(NodeId(3), camp, acc_high));
+    n.step(promise(3, camp).accepted(acc_high));
     assert!(n.is_leader(), "quorum reached");
     let (_, e) = n
         .acceptor()
@@ -270,12 +261,7 @@ fn promise_suffix_is_served_in_bounded_pages() {
     let mut pages = Vec::new();
 
     loop {
-        n.step(Message::Prepare {
-            reply_to: NodeId(1),
-            ballot: prepared,
-            from_slot: cursor,
-            config: None,
-        });
+        n.step(prepare(1, prepared).first_slot(cursor));
         let out = drain(&mut n);
         let [
             (
@@ -319,27 +305,15 @@ fn a_partial_promise_page_does_not_count_toward_the_quorum() {
         })
         .collect();
 
-    n.step(Message::Promise {
-        faulty: BTreeMap::new(),
-        from: NodeId(1),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted,
-        next_from_slot: Some(Slot(PROMISE_BATCH as u64)),
-        prepared: None,
-    });
+    n.step(
+        promise(1, camp)
+            .accepted(accepted)
+            .next(Some(Slot(PROMISE_BATCH as u64))),
+    );
     assert_eq!(n.role(), NodeRole::Candidate);
     let _ = drain(&mut n);
 
-    n.step(Message::Promise {
-        faulty: BTreeMap::new(),
-        from: NodeId(1),
-        ballot: camp,
-        from_slot: Slot(PROMISE_BATCH as u64),
-        accepted: BTreeMap::new(),
-        next_from_slot: None,
-        prepared: None,
-    });
+    n.step(promise(1, camp).first_slot(Slot(PROMISE_BATCH as u64)));
     assert_eq!(n.role(), NodeRole::Leader);
 }
 
@@ -357,27 +331,11 @@ fn a_promise_page_past_the_batch_is_ignored() {
         .collect();
     assert_eq!(accepted.len(), PROMISE_BATCH + 1);
 
-    n.step(Message::Promise {
-        faulty: BTreeMap::new(),
-        from: NodeId(1),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted,
-        next_from_slot: None,
-        prepared: None,
-    });
+    n.step(promise(1, camp).accepted(accepted));
     assert_eq!(n.role(), NodeRole::Candidate);
     let _ = drain(&mut n);
 
-    n.step(Message::Promise {
-        faulty: BTreeMap::new(),
-        from: NodeId(1),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted: BTreeMap::new(),
-        next_from_slot: None,
-        prepared: None,
-    });
+    n.step(promise(1, camp));
     assert_eq!(n.role(), NodeRole::Leader);
 }
 
@@ -392,22 +350,12 @@ fn a_same_ballot_continuation_closes_a_different_stale_leadership() {
     // deposing message arrives (a campaign would close here instead,
     // `mark_chosen`): the promise rises, the role does not move.
     let learned = ballot(stale.round + 1, 1);
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(1)),
-        ballot: learned,
-        slot: Slot(0),
-        command: ucmd(5, 1, 9),
-    });
+    n.step(commit(1, learned, 0, ucmd(5, 1, 9)));
     let _ = drain(&mut n);
     assert_eq!(n.role(), NodeRole::Leader);
     assert_eq!(n.hard_state().max_promised_ballot, learned);
 
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: learned,
-        from_slot: Slot(1),
-        config: None,
-    });
+    n.step(prepare(1, learned).first_slot(Slot(1)));
 
     assert_eq!(n.role(), NodeRole::Follower);
     assert!(n.proposer.election().is_none());
@@ -450,15 +398,12 @@ fn recovering_leader(page: usize) -> ColocatedNode {
                 )
             })
             .collect();
-        n.step(Message::Promise {
-            faulty: BTreeMap::new(),
-            from: NodeId(1),
-            ballot: camp,
-            from_slot: Slot(from),
-            accepted,
-            next_from_slot: next.map(Slot),
-            prepared: None,
-        });
+        n.step(
+            promise(1, camp)
+                .first_slot(Slot(from))
+                .accepted(accepted)
+                .next(next.map(Slot)),
+        );
         if next.is_some() {
             let _ = drain(&mut n);
         }
@@ -487,15 +432,7 @@ fn a_recovery_page_counts_its_gap_fills() {
             )
         })
         .collect();
-    n.step(Message::Promise {
-        faulty: BTreeMap::new(),
-        from: NodeId(1),
-        ballot: n.ballot(),
-        from_slot: Slot(0),
-        accepted,
-        next_from_slot: None,
-        prepared: None,
-    });
+    n.step(promise(1, n.ballot()).accepted(accepted));
     assert_eq!(n.role(), NodeRole::Leader);
     let ready = n.ready();
     assert_eq!(ready.recovery_batch(), Some((3, 1, 0)));
@@ -607,12 +544,7 @@ fn leader_never_lowers_its_promise_on_self_accept() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     let higher = ballot(99, 2);
-    nodes[0].step(Message::Prepare {
-        reply_to: NodeId(2),
-        ballot: higher,
-        from_slot: Slot(0),
-        config: None,
-    });
+    nodes[0].step(prepare(2, higher));
     let _ = drain(&mut nodes[0]);
     assert_eq!(nodes[0].hard_state().max_promised_ballot, higher);
     // The leader (now superseded) tries to stream; self-accept must be skipped.
@@ -651,8 +583,7 @@ fn truncated_quorum_refuses_a_blind_candidate() {
     // Slots 0 and 1 chosen everywhere.
     for (seq, b) in [(1u64, 10u8), (2, 20)] {
         let _ = nodes[0].propose(entry(1, seq, b));
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     // Slot 2 chosen on the quorum {0, 1} only: drop everything addressed to node 2.
     let _ = nodes[0].propose(entry(1, 3, 30));
@@ -729,12 +660,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
     // A `Commit` at `b'` arrives: some other proposer won `b'` with a quorum X
     // was not part of, and decided slot 0. X learns it as a *learner*: the
     // promise rises to `b'`, so the campaign at `b` is over.
-    x.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: b_prime,
-        slot: Slot(0),
-        command: Command::Control(Control::Noop),
-    });
+    x.step(commit(2, b_prime, 0, Command::Control(Control::Noop)));
     let _ = drain(&mut x);
     assert_eq!(
         x.hard_state().max_promised_ballot,
@@ -748,7 +674,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
     // ballot X has since promised away. The quorum is there — the win is not.
     let mut reported = BTreeMap::new();
     reported.insert(Slot(3), (ballot(0, 1), ucmd(9, 9, 0xA0)));
-    x.step(terminal_promise(NodeId(1), b, reported));
+    x.step(promise(1, b).accepted(reported));
     assert_eq!(x.role, NodeRole::Follower, "a late promise wins nothing");
     assert!(
         x.proposer.rounds().is_empty(),
@@ -824,24 +750,12 @@ fn an_acceptor_pinned_at_the_higher_ballot_gives_the_stale_leader_nothing() {
     // A peer that promised `b'` — i.e. a member of the Phase-1 quorum that any
     // decision at `b'` had to have.
     let mut p = node(1, &[0, 1, 2]);
-    p.step(Message::Prepare {
-        reply_to: NodeId(2),
-        ballot: b_prime,
-        from_slot: Slot(0),
-        config: None,
-    });
+    p.step(prepare(2, b_prime));
     let _ = drain(&mut p);
     assert_eq!(p.hard_state().max_promised_ballot, b_prime);
 
     // It rejects the stale leader's `Accept` …
-    p.step(Message::Accept {
-        reply_to: Party::Node(NodeId(0)),
-        leader: NodeId(0),
-        ballot: b,
-        slot: Slot(3),
-        command: ucmd(1, 2, 3),
-        config: None,
-    });
+    p.step(accept(0, b, 3, ucmd(1, 2, 3)));
     let out = drain(&mut p);
     assert!(
         out.iter().all(|(_, m)| matches!(m, Message::Nack { .. })),
@@ -850,18 +764,10 @@ fn an_acceptor_pinned_at_the_higher_ballot_gives_the_stale_leader_nothing() {
 
     // … and stays silent on its beat, so no read round of the stale leader's can
     // reach a confirmation quorum either.
-    p.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: b,
-        commit: None,
-        config: None,
-        fence: None,
-        gc_floor: None,
-    });
+    p.step(beat(0, b));
     let out = drain(&mut p);
     assert!(
-        !out.iter()
-            .any(|(_, m)| matches!(m, Message::HeartbeatAck { .. })),
+        !sends(&out, "HeartbeatAck"),
         "a below-promise beat is not acked: {out:?}"
     );
 }
@@ -986,8 +892,7 @@ fn campaign_above_an_overwrite_reads_both_values() {
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(1));
     assert_eq!(nodes[0].role(), NodeRole::Leader, "node 0 won with node 2");
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(
         chosen_at(&nodes[0], 0),
         Some(val(20)),
@@ -1011,29 +916,19 @@ fn a_paging_campaign_keeps_its_promisers_quiet() {
 
     // Node 1 answers at once, completely: no paging yet, so a tick sends
     // no Prepare.
-    nodes[0].step(terminal_promise(NodeId(1), camp, BTreeMap::new()));
+    nodes[0].step(promise(1, camp));
     assert_eq!(nodes[0].role(), NodeRole::Candidate);
     let _ = drain(&mut nodes[0]);
     nodes[0].tick();
     let quiet = drain(&mut nodes[0]);
     assert!(
-        !quiet
-            .iter()
-            .any(|(_, m)| matches!(m, Message::Prepare { .. })),
+        !sends(&quiet, "Prepare"),
         "a campaign that does not page sends no keep-alive: {quiet:?}"
     );
 
     // Node 2 answers one page of a longer suffix: the campaign pages it.
     let page = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
-    nodes[0].step(Message::Promise {
-        from: NodeId(2),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted: page,
-        faulty: BTreeMap::new(),
-        next_from_slot: Some(Slot(1)),
-        prepared: None,
-    });
+    nodes[0].step(promise(2, camp).accepted(page).next(Some(Slot(1))));
     let continuation = drain(&mut nodes[0]);
     assert!(matches!(
         continuation.as_slice(),
@@ -1058,31 +953,21 @@ fn a_paging_campaign_keeps_its_promisers_quiet() {
         1,
         "one keep-alive, to node 1: {keep_alive:?}"
     );
-    let (to, prepare) = keep_alive[0].clone();
+    let (to, keep) = keep_alive[0].clone();
     assert_eq!(to, NodeId(1));
     assert!(matches!(
-        prepare,
+        keep,
         Message::Prepare { ballot, from_slot: Slot(1), .. } if ballot == camp
     ));
 
     // Node 1 already promised the ballot: the keep-alive resets its clock,
     // writes nothing, and its repeated Promise counts for nothing.
-    nodes[1].step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: camp,
-        from_slot: Slot(1),
-        config: None,
-    });
+    nodes[1].step(prepare(0, camp).first_slot(Slot(1)));
     let _ = drain(&mut nodes[1]);
     nodes[1].tick();
     nodes[1].tick();
     assert_eq!(nodes[1].election_elapsed, 2);
-    nodes[1].step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: camp,
-        from_slot: Slot(1),
-        config: None,
-    });
+    nodes[1].step(prepare(0, camp).first_slot(Slot(1)));
     assert_eq!(
         nodes[1].election_elapsed, 0,
         "a keep-alive resets the clock"
@@ -1133,7 +1018,7 @@ fn a_replayed_slot_chosen_above_a_phase_one_campaign_closes_it() {
     assert_eq!(chosen_at(&n, 0), Some(val(2)), "the slot is learned chosen");
     assert_eq!(n.hard_state().max_promised_ballot, above);
     assert_eq!(n.role(), NodeRole::Follower, "the campaign is closed");
-    n.step(terminal_promise(NodeId(2), b, BTreeMap::new()));
+    n.step(promise(2, b));
     assert_eq!(n.role(), NodeRole::Follower, "a late promise elects nobody");
 }
 
@@ -1150,7 +1035,7 @@ fn campaign_opens_an_election_without_the_clock() {
     assert_eq!(nodes[0].election_elapsed(), 0, "no tick passed");
     assert!(nodes[0].needs_election_timeout());
     let q = drain(&mut nodes[0]);
-    assert!(q.iter().any(|(_, m)| matches!(m, Message::Prepare { .. })));
+    assert!(sends(&q, "Prepare"));
     deliver_all(&mut nodes, q);
     assert!(nodes[0].is_leader());
 

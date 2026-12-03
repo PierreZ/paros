@@ -1,5 +1,4 @@
 use super::*;
-use crate::contract::limits::Limits;
 
 #[test]
 fn leader_streams_multiple_slots_and_all_nodes_agree() {
@@ -12,8 +11,7 @@ fn leader_streams_multiple_slots_and_all_nodes_agree() {
             matches!(r, ProposeResult::Accepted(_)),
             "leader admits proposal"
         );
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
 
     for n in &nodes {
@@ -75,29 +73,14 @@ fn chosen_index_advances_only_over_contiguous_prefix() {
     // slot 1 then jumps it to 2.
     let mut n = node(1, &[0, 1, 2]);
     let b = ballot(3, 0);
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(0)),
-        ballot: b,
-        slot: Slot(0),
-        command: ucmd(1, 1, 10),
-    });
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(0)),
-        ballot: b,
-        slot: Slot(2),
-        command: ucmd(1, 3, 30),
-    });
+    n.step(commit(0, b, 0, ucmd(1, 1, 10)));
+    n.step(commit(0, b, 2, ucmd(1, 3, 30)));
     assert_eq!(
         n.hard_state().chosen_index,
         Some(Slot(0)),
         "gap at slot 1 holds the prefix at slot 0"
     );
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(0)),
-        ballot: b,
-        slot: Slot(1),
-        command: ucmd(1, 2, 20),
-    });
+    n.step(commit(0, b, 1, ucmd(1, 2, 20)));
     assert_eq!(
         n.hard_state().chosen_index,
         Some(Slot(2)),
@@ -115,7 +98,7 @@ fn accepted_fingerprint_must_match_the_inflight_command() {
     campaign(&mut n);
     let _ = drain(&mut n);
     let camp = n.ballot();
-    n.step(terminal_promise(NodeId(1), camp, BTreeMap::new()));
+    n.step(promise(1, camp));
     let _ = drain(&mut n);
 
     let ProposeResult::Accepted(slot) = n.propose(entry(4, 5, 6)) else {
@@ -191,12 +174,7 @@ fn commit_below_floor_is_not_relearned() {
     n.compact(Slot(2)); // floor -> 3
     let _ = drain(n);
 
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(1)),
-        ballot: ballot(1, 0),
-        slot: Slot(1),
-        command: ucmd(7, 7, 88),
-    });
+    n.step(commit(1, ballot(1, 0), 1, ucmd(7, 7, 88)));
     assert!(
         chosen_at(n, 1).is_none(),
         "a below-floor commit is not relearned"
@@ -214,12 +192,7 @@ fn commit_below_floor_is_not_relearned() {
 #[test]
 fn a_replayed_commit_for_a_known_slot_still_advances_the_prefix() {
     let mut x = node(0, &[0, 1, 2]);
-    x.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: ballot(3, 2),
-        slot: Slot(1),
-        command: ucmd(1, 1, 0xBB),
-    });
+    x.step(commit(2, ballot(3, 2), 1, ucmd(1, 1, 0xBB)));
     let _ = drain(&mut x);
     assert_eq!(
         x.hard_state().chosen_index,
@@ -228,41 +201,15 @@ fn a_replayed_commit_for_a_known_slot_still_advances_the_prefix() {
     );
 
     // Slot 0 arrives; the prefix advances through both.
-    x.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: ballot(3, 2),
-        slot: Slot(0),
-        command: ucmd(1, 0, 0xCC),
-    });
+    x.step(commit(2, ballot(3, 2), 0, ucmd(1, 0, 0xCC)));
     let _ = drain(&mut x);
     assert_eq!(x.hard_state().chosen_index, Some(Slot(1)));
 
     // A duplicated / catch-up-replayed commit for a known slot is a no-op for
     // state but must never wedge: the early return still re-drives the walk.
-    x.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: ballot(3, 2),
-        slot: Slot(1),
-        command: ucmd(1, 1, 0xBB),
-    });
+    x.step(commit(2, ballot(3, 2), 1, ucmd(1, 1, 0xBB)));
     let _ = drain(&mut x);
     assert_eq!(x.hard_state().chosen_index, Some(Slot(1)));
-}
-
-/// A six-node `2 × 3` grid over `0..6`: rows `{0, 1, 2}` and `{3, 4, 5}`,
-/// columns `{0, 3}`, `{1, 4}` and `{2, 5}`.
-fn grid_node(id: u64) -> ColocatedNode {
-    let mut storage = MemStorage::for_node(id, &[0, 1, 2, 3, 4, 5]);
-    storage.config.quorum_system = crate::membership::QuorumSystem::grid(2, 3);
-    ColocatedNode::new(&storage, Limits::DEFAULT)
-}
-
-fn accept_targets(queue: &[(NodeId, Message)]) -> Vec<NodeId> {
-    queue
-        .iter()
-        .filter(|(_, m)| matches!(m, Message::Accepted { .. } | Message::Accept { .. }))
-        .filter_map(|(to, m)| matches!(m, Message::Accept { .. }).then_some(*to))
-        .collect()
 }
 
 /// The driver-named column (#141's sim half): `propose_in` addresses the
@@ -280,7 +227,7 @@ fn a_driver_named_column_is_the_round_s_column() {
         ProposeResult::Accepted(Slot(0))
     ));
     let first = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&first), vec![NodeId(2), NodeId(5)]);
+    assert_eq!(sent_to(&first, "Accept"), vec![NodeId(2), NodeId(5)]);
     assert_eq!(nodes[0].proposer.round_column(Slot(0)), Some(Some(2)));
     assert!(
         nodes[0].proposer.rounds()[&Slot(0)]
@@ -291,17 +238,12 @@ fn a_driver_named_column_is_the_round_s_column() {
     );
     nodes[0].resend_pending();
     assert_eq!(
-        accept_targets(&drain(&mut nodes[0])),
+        sent_to(&drain(&mut nodes[0]), "Accept"),
         vec![NodeId(2), NodeId(5)]
     );
     // The slot's own column {0, 3} decides nothing for this round.
     let ballot = nodes[0].ballot();
-    nodes[0].step(Message::Accepted {
-        from: NodeId(3),
-        ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&ucmd(1, 1, 10)),
-    });
+    nodes[0].step(accepted(3, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert_eq!(chosen_at(&nodes[0], 0), None);
     deliver_all(&mut nodes, first);
     for n in &nodes {
@@ -313,7 +255,7 @@ fn a_driver_named_column_is_the_round_s_column() {
         ProposeResult::Accepted(Slot(1))
     ));
     assert_eq!(
-        accept_targets(&drain(&mut nodes[0])),
+        sent_to(&drain(&mut nodes[0]), "Accept"),
         vec![NodeId(1), NodeId(4)]
     );
 }
@@ -331,7 +273,7 @@ fn a_stuck_round_moves_to_another_column() {
         ProposeResult::Accepted(Slot(0))
     ));
     let first = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&first), vec![NodeId(3)]);
+    assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
     assert!(
         !nodes[0].move_round(Slot(0), 0),
         "it runs in column 0 already"
@@ -351,15 +293,10 @@ fn a_stuck_round_moves_to_another_column() {
         "the leader's own vote was column 0's and does not count in column 1"
     );
     let moved = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&moved), vec![NodeId(1), NodeId(4)]);
+    assert_eq!(sent_to(&moved, "Accept"), vec![NodeId(1), NodeId(4)]);
     // A late vote from the old column counts for nothing.
     let ballot = nodes[0].ballot();
-    nodes[0].step(Message::Accepted {
-        from: NodeId(3),
-        ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&ucmd(1, 1, 10)),
-    });
+    nodes[0].step(accepted(3, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert_eq!(chosen_at(&nodes[0], 0), None);
     deliver_all(&mut nodes, moved);
     for n in &nodes {
@@ -429,7 +366,7 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
         ProposeResult::Accepted(_)
     ));
     let first = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&first), vec![NodeId(3)]);
+    assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
     assert_eq!(nodes[0].proposer.round_column(Slot(0)), Some(Some(0)));
     assert!(
         nodes[0].proposer.rounds()[&Slot(0)]
@@ -442,17 +379,12 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
     // against — the column is a function of the slot, never re-drawn.
     nodes[0].resend_pending();
     let resent = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&resent), vec![NodeId(3)]);
+    assert_eq!(sent_to(&resent, "Accept"), vec![NodeId(3)]);
 
     // A configured acceptor outside the column (node 1, column 1) that
     // accepted a stray copy answers `Accepted`: the vote does not count,
     // and the round is not decided by it.
-    nodes[0].step(Message::Accepted {
-        from: NodeId(1),
-        ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&ucmd(1, 1, 10)),
-    });
+    nodes[0].step(accepted(1, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert!(
         !nodes[0].proposer.rounds()[&Slot(0)]
             .accepted_by()
@@ -478,7 +410,7 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
         ProposeResult::Accepted(_)
     ));
     let second = drain(&mut nodes[0]);
-    assert_eq!(accept_targets(&second), vec![NodeId(1), NodeId(4)]);
+    assert_eq!(sent_to(&second, "Accept"), vec![NodeId(1), NodeId(4)]);
     assert_eq!(nodes[0].proposer.round_column(Slot(1)), Some(Some(1)));
     assert!(
         nodes[0].proposer.rounds()[&Slot(1)]
@@ -510,12 +442,6 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
     }
 }
 
-/// Run the leader's pending work to quiescence over a reliable network.
-fn settle(nodes: &mut [ColocatedNode]) {
-    let q = drain(&mut nodes[0]);
-    deliver_all(nodes, q);
-}
-
 /// A `Write` by leader uuid `leader` at `seq`.
 fn write(leader: u128, seq: u64, b: u8) -> Entry {
     Entry {
@@ -539,7 +465,7 @@ fn a_write_is_judged_at_apply_on_every_node() {
     }) else {
         panic!("the leader admits a SetLeader");
     };
-    settle(&mut nodes);
+    pump(&mut nodes, 0);
     let mut slots = Vec::new();
     for e in [
         write(7, 0, 1),
@@ -552,7 +478,7 @@ fn a_write_is_judged_at_apply_on_every_node() {
             panic!("the leader admits a write");
         };
         slots.push(slot);
-        settle(&mut nodes);
+        pump(&mut nodes, 0);
     }
     for n in &nodes {
         assert!(matches!(
@@ -596,10 +522,10 @@ fn a_truncation_seals_the_journal_state_a_restart_folds_from() {
         new: LeaderUuid(7),
         old: None,
     });
-    settle(&mut nodes);
+    pump(&mut nodes, 0);
     for seq in 0..3 {
         let _ = nodes[0].propose(write(7, seq, 10 + u8::try_from(seq).expect("small")));
-        settle(&mut nodes);
+        pump(&mut nodes, 0);
     }
     let before: Vec<u64> = nodes.iter().map(ColocatedNode::retained_bytes).collect();
     assert_eq!(before, vec![3; 3], "three one-byte writes are retained");
@@ -607,7 +533,7 @@ fn a_truncation_seals_the_journal_state_a_restart_folds_from() {
         leader: LeaderUuid(7),
         up_to: Seq(2),
     });
-    settle(&mut nodes);
+    pump(&mut nodes, 0);
     for n in &nodes {
         assert_eq!(
             n.retained_bytes(),

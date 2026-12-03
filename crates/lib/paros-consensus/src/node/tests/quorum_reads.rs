@@ -1,15 +1,6 @@
 //! Quorum reads (#143): the leaderless read path, pinned at the node.
 
 use super::*;
-use crate::contract::limits::Limits;
-
-/// A six-node `2 × 3` grid over `0..6`: rows `{0, 1, 2}` and `{3, 4, 5}`,
-/// columns `{0, 3}`, `{1, 4}` and `{2, 5}`.
-fn grid_node(id: u64) -> ColocatedNode {
-    let mut storage = MemStorage::for_node(id, &[0, 1, 2, 3, 4, 5]);
-    storage.config.quorum_system = crate::membership::QuorumSystem::grid(2, 3);
-    ColocatedNode::new(&storage, Limits::DEFAULT)
-}
 
 /// A grid cluster led by node 0 with slots `0..=2` chosen everywhere.
 fn grid_with_three_chosen() -> Vec<ColocatedNode> {
@@ -17,20 +8,12 @@ fn grid_with_three_chosen() -> Vec<ColocatedNode> {
     make_leader(&mut nodes, 0);
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
         let _ = nodes[0].propose(entry(1, seq, b));
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     for n in &nodes {
         assert_eq!(n.hard_state().chosen_index, Some(Slot(2)));
     }
     nodes
-}
-
-fn pre_read_targets(queue: &[(NodeId, Message)]) -> Vec<NodeId> {
-    queue
-        .iter()
-        .filter_map(|(to, m)| matches!(m, Message::PreRead { .. }).then_some(*to))
-        .collect()
 }
 
 /// The read half of the grid: a follower in row 1 asks *its row* — three
@@ -49,7 +32,7 @@ fn a_quorum_read_completes_on_a_row_that_is_not_a_column() {
         "one watermark is no row"
     );
     let asks = drain(&mut nodes[4]);
-    assert_eq!(pre_read_targets(&asks), vec![NodeId(3), NodeId(5)]);
+    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(3), NodeId(5)]);
     assert!(
         asks.iter()
             .all(|(_, m)| matches!(m, Message::PreRead { .. })),
@@ -116,8 +99,7 @@ fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
 
     // ctx 3 -> row 1 = {3, 4, 5}: node 3's watermark points past the prefix.
     nodes[4].quorum_read(3);
-    let asks = drain(&mut nodes[4]);
-    deliver_all(&mut nodes, asks);
+    pump(&mut nodes, 4);
     assert_eq!(
         nodes[4].quorum_reads().pending()[0].confirmed_index(),
         Some(Some(Slot(3))),
@@ -243,7 +225,7 @@ fn a_quorum_read_on_a_plain_cluster_completes_on_a_majority() {
     let mut nodes = cluster_with_three_chosen();
     nodes[1].quorum_read(5);
     let asks = drain(&mut nodes[1]);
-    assert_eq!(pre_read_targets(&asks), vec![NodeId(0), NodeId(2)]);
+    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(0), NodeId(2)]);
     // Only node 2 answers: with the reader's own watermark that is two of
     // three — a majority. Stepped by hand so the reader's buckets stay
     // observable.
@@ -399,30 +381,21 @@ fn a_campaign_configuration_is_no_read_basis() {
     assert_eq!(n.membership_counters().reads_without_basis, 1);
 
     // The leader of 6 beats: a read opens over `C_6`, asking 0 and 1.
-    n.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: ballot(6, 0),
-        commit: None,
-        config: Some(c6.clone()),
-        fence: Some(Slot(2)),
-        gc_floor: None,
-    });
+    n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
     let _ = drain(&mut n);
     assert_eq!(
         n.read_basis().map(|b| (b.config, b.since, b.fence)),
         Some((c6, ballot(6, 0), Some(Slot(2))))
     );
     n.quorum_read(2);
-    assert_eq!(pre_read_targets(&drain(&mut n)), vec![NodeId(0), NodeId(1)]);
+    assert_eq!(
+        sent_to(&drain(&mut n), "PreRead"),
+        vec![NodeId(0), NodeId(1)]
+    );
 
     // A campaign at 7 for `C_7`: promising it moves the belief above the
     // basis, which abandons the open read and opens no new one.
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: ballot(7, 0),
-        from_slot: Slot(0),
-        config: Some(c7.clone()),
-    });
+    n.step(prepare(0, ballot(7, 0)).config(c7.clone()));
     let _ = drain(&mut n);
     assert_eq!(
         *n.acceptors(),
@@ -441,17 +414,13 @@ fn a_campaign_configuration_is_no_read_basis() {
     // The leadership of 7 won and beats with its fence, slot 3: a read over
     // `C_7` completes on `{2, 3}` at watermark 1 but is served only once the
     // fold covers the fence.
-    n.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: ballot(7, 0),
-        commit: None,
-        config: Some(c7),
-        fence: Some(Slot(3)),
-        gc_floor: None,
-    });
+    n.step(beat(0, ballot(7, 0)).config(c7).fence(Slot(3)));
     let _ = drain(&mut n);
     n.quorum_read(4);
-    assert_eq!(pre_read_targets(&drain(&mut n)), vec![NodeId(0), NodeId(2)]);
+    assert_eq!(
+        sent_to(&drain(&mut n), "PreRead"),
+        vec![NodeId(0), NodeId(2)]
+    );
     n.step(Message::PreReadAck {
         from: NodeId(2),
         ctx: 4,
@@ -487,14 +456,7 @@ fn an_unheard_acceptor_answers_no_pre_read() {
         "an unheard node stays silent"
     );
     assert_eq!(n.membership_counters().pre_reads_refused_unheard, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: ballot(2, 0),
-        commit: None,
-        config: Some(cfg(&[0, 1, 2])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(0, ballot(2, 0)).config(cfg(&[0, 1, 2])));
     let _ = drain(&mut n);
     n.step(Message::PreRead {
         reply_to: NodeId(0),
@@ -517,19 +479,16 @@ fn settle_under_c_old(nodes: &mut [ColocatedNode], mms: &mut [Matchmaker]) -> Ba
     for reply in matchmake(mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(nodes, q);
+    pump(nodes, 0);
     assert!(nodes[0].is_leader());
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(nodes, q);
+    pump(nodes, 0);
     let b_old = nodes[0].ballot();
 
     // One write under `C_old`, chosen everywhere: the leadership settles.
     let _ = nodes[0].propose(entry(1, 1, 1));
-    let q = drain(&mut nodes[0]);
-    deliver_all(nodes, q);
+    pump(nodes, 0);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(0)));
     for n in &nodes[1..3] {
         assert_eq!(
@@ -629,7 +588,7 @@ fn a_promise_above_the_read_basis_ends_the_read_even_when_the_configuration_was_
     );
     nodes[2].quorum_read(9);
     let asks = drain(&mut nodes[2]);
-    assert!(pre_read_targets(&asks).contains(&NodeId(1)));
+    assert!(sent_to(&asks, "PreRead").contains(&NodeId(1)));
     let mut answers = Vec::new();
     for (to, m) in asks {
         if to == NodeId(1) {
@@ -822,7 +781,7 @@ fn a_token_in_use_is_a_result() {
         crate::quorum_read::ReadOpen::Opened
     );
     let asks = drain(&mut nodes[4]);
-    assert_eq!(pre_read_targets(&asks), vec![NodeId(3), NodeId(5)]);
+    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(3), NodeId(5)]);
     assert_eq!(
         nodes[4].quorum_read_in(1, Some(0)),
         crate::quorum_read::ReadOpen::TokenInUse
@@ -868,9 +827,7 @@ fn stranded_learner(members: &[u64]) -> (ColocatedNode, Ballot, Ballot) {
     );
     let sent = drain(&mut n);
     assert!(
-        !sent
-            .iter()
-            .any(|(_, m)| matches!(m, Message::Prepare { .. })),
+        !sends(&sent, "Prepare"),
         "the abandoned campaign sent no Prepare"
     );
     assert_eq!(n.role(), NodeRole::Follower);
@@ -879,15 +836,8 @@ fn stranded_learner(members: &[u64]) -> (ColocatedNode, Ballot, Ballot) {
 }
 
 /// The leader's beat: ballot `lead`, configuration `members`, no fence.
-fn beat(lead: Ballot, members: &[u64]) -> Message {
-    Message::Heartbeat {
-        from: NodeId(2),
-        ballot: lead,
-        commit: None,
-        config: Some(cfg(members)),
-        fence: None,
-        gc_floor: None,
-    }
+fn lead_beat(lead: Ballot, members: &[u64]) -> Message {
+    beat(2, lead).config(cfg(members))
 }
 
 /// The case of #890: a node whose only promise above the leader is its own
@@ -898,12 +848,10 @@ fn beat(lead: Ballot, members: &[u64]) -> Message {
 #[test]
 fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
     let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let sent = drain(&mut n);
     assert!(
-        !sent
-            .iter()
-            .any(|(_, m)| matches!(m, Message::HeartbeatAck { .. })),
+        !sends(&sent, "HeartbeatAck"),
         "a beat below the promise is not acked"
     );
     assert_eq!(n.leader(), None, "a beat below the promise is not followed");
@@ -918,7 +866,7 @@ fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
     );
 
     n.quorum_read(1);
-    let targets = pre_read_targets(&drain(&mut n));
+    let targets = sent_to(&drain(&mut n), "PreRead");
     assert!(
         !targets.contains(&NodeId(3)),
         "the learner does not answer its own read"
@@ -959,7 +907,7 @@ fn a_rebooted_learner_keeps_the_strict_rule() {
         !n.promise_is_own_unprepared(),
         "a reboot forgets that the campaign sent no Prepare"
     );
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     assert!(
         n.belief.stored_basis().is_none(),
@@ -974,24 +922,19 @@ fn a_rebooted_learner_keeps_the_strict_rule() {
 #[test]
 fn a_foreign_promise_ends_the_learner_exception() {
     let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     n.quorum_read(1);
     let _ = drain(&mut n);
     assert_eq!(n.quorum_reads().pending().len(), 1);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(own.round + 1, 1),
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 2])),
-    });
+    n.step(prepare(1, ballot(own.round + 1, 1)).config(cfg(&[0, 1, 2])));
     let _ = drain(&mut n);
     assert!(
         n.quorum_reads().is_empty(),
         "a foreign promise above the basis ends the read"
     );
     assert!(n.read_basis().is_none());
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     assert!(
         n.read_basis().is_none(),
@@ -1004,7 +947,7 @@ fn a_foreign_promise_ends_the_learner_exception() {
 #[test]
 fn a_member_above_the_leader_takes_no_basis() {
     let (mut n, _, lead) = stranded_learner(&[2, 3]);
-    n.step(beat(lead, &[2, 3]));
+    n.step(lead_beat(lead, &[2, 3]));
     let _ = drain(&mut n);
     assert!(
         n.belief.stored_basis().is_none(),
@@ -1030,13 +973,9 @@ fn a_prepared_campaign_keeps_the_strict_rule() {
         Ballot::zero(),
     ));
     let sent = drain(&mut n);
-    assert!(
-        sent.iter()
-            .any(|(_, m)| matches!(m, Message::Prepare { .. })),
-        "the campaign opened its Phase 1"
-    );
+    assert!(sends(&sent, "Prepare"), "the campaign opened its Phase 1");
     let lead = ballot(own.round, 2);
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     assert_eq!(n.role(), NodeRole::Candidate, "Phase 1 is open");
     assert!(n.read_basis().is_none());
@@ -1050,7 +989,7 @@ fn an_open_campaign_takes_no_basis() {
     campaign(&mut n);
     let own = n.ballot();
     assert!(n.matchmaking_role().is_some(), "the campaign is matching");
-    n.step(beat(ballot(own.round, 2), &[0, 1, 2]));
+    n.step(lead_beat(ballot(own.round, 2), &[0, 1, 2]));
     let _ = drain(&mut n);
     assert!(n.read_basis().is_none());
 }
@@ -1063,16 +1002,11 @@ fn an_open_campaign_takes_no_basis() {
 #[test]
 fn a_foreign_promise_under_an_ignored_configuration_ends_the_exception() {
     let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
-    n.step(beat(lead, &[0, 1, 2]));
+    n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     assert!(n.read_basis().is_some());
     let foreign = ballot(own.round + 1, 1);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: foreign,
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 4])),
-    });
+    n.step(prepare(1, foreign).config(cfg(&[0, 1, 4])));
     let _ = drain(&mut n);
     assert_eq!(n.hard_state().max_promised_ballot, foreign);
     assert_eq!(
@@ -1099,7 +1033,7 @@ fn a_member_read_ends_under_its_own_unprepared_campaign() {
     // A leader of `{1, 2, 3}` above this campaign: the node follows it
     // and reads over it as a member.
     let lead = ballot(first.round + 1, 2);
-    n.step(beat(lead, &[1, 2, 3]));
+    n.step(lead_beat(lead, &[1, 2, 3]));
     let _ = drain(&mut n);
     n.quorum_read(1);
     let _ = drain(&mut n);
@@ -1168,17 +1102,14 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     for reply in matchmake(&mut mms, requests) {
         nodes[2].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[2]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 2);
     assert!(nodes[2].is_leader());
     nodes[2].set_election_timeout(NO_CHECK_QUORUM);
     nodes[2].tick();
-    let q = drain(&mut nodes[2]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 2);
     let b1 = nodes[2].ballot();
     let _ = nodes[2].propose(entry(1, 1, 1));
-    let q = drain(&mut nodes[2]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 2);
     assert_eq!(nodes[2].hard_state().chosen_index, Some(Slot(0)));
     assert_eq!(
         nodes[0].read_basis().map(|b| (b.config, b.since)),
@@ -1236,7 +1167,7 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     assert_eq!(nodes[0].read_basis().map(|b| b.since), Some(b1));
     nodes[0].quorum_read(0);
     let asks = drain(&mut nodes[0]);
-    assert_eq!(pre_read_targets(&asks), vec![NodeId(1)]);
+    assert_eq!(sent_to(&asks, "PreRead"), vec![NodeId(1)]);
     for (to, m) in asks {
         nodes[usize::try_from(to.0).expect("node index")].step(m);
         for (to, ack) in drain(&mut nodes[1]) {

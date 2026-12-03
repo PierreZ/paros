@@ -193,12 +193,7 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
     // A leader at 3 taught node 1 `{0, 1, 2}`.
     let learned = ballot(3, 0);
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: learned,
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 2])),
-    });
+    n.step(prepare(0, learned).config(cfg(&[0, 1, 2])));
     let _ = persist(&mut n, &mut storage);
     // Its campaign registers that belief: the fence follows.
     campaign(&mut n);
@@ -210,17 +205,19 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     assert!(w < b);
     let effective = Some((w, cfg(&[0])));
     let step = n.on_match_reply(MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(1),
-        ballot: b,
         generation: n.matchmaker_set().expect("a set").generation,
-        outcome: MatchOutcome::Registered {
-            from_ballot: Ballot::zero(),
-            history: BTreeMap::new(),
-            next_from_ballot: None,
-            gc_watermark: Ballot::zero(),
-            effective: effective.clone(),
-        },
+        ..match_reply(
+            0,
+            1,
+            b,
+            MatchOutcome::Registered {
+                from_ballot: Ballot::zero(),
+                history: BTreeMap::new(),
+                next_from_ballot: None,
+                gc_watermark: Ballot::zero(),
+                effective: effective.clone(),
+            },
+        )
     });
     assert_eq!(step, MatchStep::StaleConfiguration { newest: w });
     let _ = persist(&mut n, &mut storage);
@@ -231,14 +228,8 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     let generation = r.matchmaker_set().expect("a set").generation;
     let _ = persist(&mut r, &mut storage);
     let step = r.on_match_reply(MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(1),
-        ballot: tag,
         generation,
-        outcome: MatchOutcome::Probed {
-            effective,
-            named: None,
-        },
+        ..match_reply(0, 1, tag, probe_answer(effective, None))
     });
     assert!(
         matches!(step, MatchStep::ProbeClosed { member: false, .. }),
@@ -255,14 +246,7 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     );
     // A beat of a later leadership carries a floor above the registration.
     let later = ballot(6, 0);
-    r.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: later,
-        commit: None,
-        config: Some(cfg(&[0])),
-        fence: None,
-        gc_floor: Some(later),
-    });
+    r.step(beat(0, later).config(cfg(&[0])).gc_floor(later));
     let _ = persist(&mut r, &mut storage);
     assert!(later > b);
     let _ = check_registrations(&mut r, later, None);
@@ -288,14 +272,7 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
 fn a_retirement_check_under_a_live_leader_is_asked_again() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 3);
     let w = ballot(9, 1);
-    let beat = Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2])),
-        fence: None,
-        gc_floor: Some(w),
-    };
+    let beat = beat(1, w).config(cfg(&[1, 2])).gc_floor(w);
     n.step(beat.clone());
     n.ready().advance();
     assert!(n.check_retirement_heard());
@@ -433,14 +410,7 @@ fn retire_node_2(
         mms,
         &MatchRequest::reconfigure(NodeId(0), member_at, old.clone(), generation),
     );
-    n2.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: member_at,
-        commit: None,
-        config: Some(old.clone()),
-        fence: None,
-        gc_floor: None,
-    });
+    n2.step(beat(0, member_at).config(old.clone()));
     let _ = persist(&mut n2, storage);
     let w = ballot(12, 0);
     register(
@@ -451,14 +421,7 @@ fn retire_node_2(
         let _ = mm.advance_gc_watermark(generation, w);
         mm.ready().advance();
     }
-    n2.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: w,
-        commit: None,
-        config: Some(new.clone()),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    n2.step(beat(0, w).config(new.clone()).gc_floor(w));
     let _ = persist(&mut n2, storage);
     // The check: every matchmaker agrees, and the mark is checked, durably.
     assert!(n2.check_retirement_heard());
@@ -550,14 +513,7 @@ fn a_rejoined_node_is_named_again() {
     ));
     // The rejoin is still open for matchmaker 2, and blocks nothing: a
     // retirement check at the new incarnation takes its place.
-    r.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: w,
-        commit: None,
-        config: Some(new.clone()),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    r.step(beat(0, w).config(new.clone()).gc_floor(w));
     let _ = persist(&mut r, &mut storage);
     assert!(r.check_retirement_heard(), "the check opens");
     let asks = persist(&mut r, &mut storage);
@@ -775,12 +731,7 @@ fn a_rejoin_with_no_leader_asks_the_rest_again() {
     n.tick();
     n.tick();
     // A campaign's `Prepare` restarts the election clock, not the rejoin's.
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: ballot(40, 0),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(0, ballot(40, 0)));
     let _ = persist(&mut n, &mut storage);
     assert!(n.leader().is_none());
     n.tick();
@@ -808,16 +759,7 @@ fn close_rejoin(
     check_tag: Ballot,
 ) {
     for m in 0..3 {
-        let _ = n2.on_match_reply(MatchReply {
-            matchmaker: MatchmakerId(m),
-            to: NodeId(2),
-            ballot: check_tag,
-            generation: MatchmakerGeneration(0),
-            outcome: MatchOutcome::Probed {
-                effective: None,
-                named: None,
-            },
-        });
+        let _ = n2.on_match_reply(match_reply(m, 2, check_tag, probe_answer(None, None)));
         let _ = persist(n2, storage);
     }
     assert!(
@@ -866,14 +808,7 @@ fn a_running_journal_booked_again_rejoins() {
         let _ = mm.advance_gc_watermark(generation, w);
         mm.ready().advance();
     }
-    n2.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: w,
-        commit: None,
-        config: Some(new),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    n2.step(beat(0, w).config(new).gc_floor(w));
     let _ = persist(&mut n2, &mut storage);
     assert!(n2.check_retirement_heard());
     let requests = persist(&mut n2, &mut storage);

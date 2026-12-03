@@ -5,12 +5,7 @@
 //! leader keeps, how a round comes back — so a regression names the rule
 //! it broke.
 
-use super::{
-    ColocatedNode, Delegation, MemStorage, Message, NO_CHECK_QUORUM, NodeId, NodeRole, Party,
-    ProposeResult, Slot, ballot, campaign, cluster, deliver_all, deliver_filtered, drain, entry,
-    make_leader, ucmd,
-};
-use crate::contract::limits::Limits;
+use super::*;
 use crate::contract::message::Audience;
 use crate::journal::command_fingerprint;
 use crate::membership::ProxyId;
@@ -117,18 +112,8 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
     );
     // A stray Accepted reaching the leader for its delegated round is not
     // counted: the votes are the proxy's.
-    nodes[0].step(Message::Accepted {
-        from: NodeId(1),
-        ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&ucmd(1, 1, 1)),
-    });
-    nodes[0].step(Message::Accepted {
-        from: NodeId(2),
-        ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&ucmd(1, 1, 1)),
-    });
+    nodes[0].step(accepted(1, ballot, 0, command_fingerprint(&ucmd(1, 1, 1))));
+    nodes[0].step(accepted(2, ballot, 0, command_fingerprint(&ucmd(1, 1, 1))));
     assert!(
         nodes[0].chosen_at(Slot(0)).is_none(),
         "a delegated round never decides at the leader"
@@ -287,8 +272,7 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
     let _ = raw(&mut nodes[0]);
     // Node 1 campaigns: its own record seeds the recovery.
     campaign(&mut nodes[1]);
-    let q = drain(&mut nodes[1]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 1);
     assert!(nodes[1].is_leader());
     nodes[1].set_election_timeout(NO_CHECK_QUORUM);
     assert!(
@@ -296,8 +280,7 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
         "the P2c re-proposal of slot 0 ran colocated"
     );
     nodes[1].advance_recovery();
-    let q = drain(&mut nodes[1]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 1);
     for n in &nodes {
         assert_eq!(n.chosen_at(Slot(0)), Some(&ucmd(1, 1, 1)));
     }
@@ -390,8 +373,7 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
 
     // Node 1 answers the probe's re-query: the probe closes.
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(nodes[0].blocked_repairs(), 0);
     let ProposeResult::Accepted(next) =
         nodes[0].propose_in(entry(1, 3, 3), None, Delegation::To(ProxyId(0)))
@@ -411,12 +393,7 @@ fn a_passed_leader_takes_a_round_back_without_recording_it() {
     let _ = nodes[0].propose(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]);
     let higher = ballot(mine.round + 5, 1);
-    nodes[0].step(Message::Commit {
-        from: Party::Node(NodeId(1)),
-        ballot: higher,
-        slot: Slot(40),
-        command: ucmd(1, 9, 9),
-    });
+    nodes[0].step(commit(1, higher, 40, ucmd(1, 9, 9)));
     let _ = raw(&mut nodes[0]);
     assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
     assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), ProxyId(0))]);
@@ -472,12 +449,7 @@ fn a_commit_at_an_older_ballot_closes_the_round_that_proposes_the_slot_again() {
     );
     // The old leader's `Commit` arrives late: slot 0 is chosen, and the round
     // that proposes it again has nothing left to decide.
-    nodes[1].step(Message::Commit {
-        from: Party::Node(NodeId(0)),
-        ballot: old,
-        slot: Slot(0),
-        command: ucmd(1, 1, 1),
-    });
+    nodes[1].step(commit(0, old, 0, ucmd(1, 1, 1)));
     assert!(
         nodes[1].chosen_at(Slot(0)).is_some(),
         "the late Commit teaches slot 0"

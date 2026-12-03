@@ -23,13 +23,11 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     for seq in 0..proposed {
         let _ = nodes[0].propose(entry(1, seq + 10, 1));
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     close_window(&mut nodes, 0);
     assert!(matches!(
@@ -40,18 +38,15 @@ fn shrunk_cluster_after(proposed: u64) -> ([ColocatedNode; 3], Vec<Matchmaker>) 
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     assert_eq!(*nodes[0].acceptors(), cfg(&[0, 1]));
     let _ = nodes[0].propose(entry(1, 1, 1));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     // One beat carries the leader's chosen index; the acks report each
     // follower's, which is what covers the campaign.
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     (nodes, mms)
 }
 
@@ -252,14 +247,7 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert!(n.gc_floor_heard().is_none());
     assert!(!n.may_retire_heard());
     let w = ballot(9, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2])),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
     n.ready().advance();
     assert_eq!(n.gc_floor_heard(), Some(w));
     assert!(!n.is_acceptor());
@@ -271,42 +259,21 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert!(n.may_retire_heard());
     // A beat below the promise is refused whole: its floor is not heard.
     let old = ballot(8, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: old,
-        commit: None,
-        config: Some(cfg(&[1, 2, 3])),
-        fence: None,
-        gc_floor: Some(old),
-    });
+    n.step(beat(1, old).config(cfg(&[1, 2, 3])).gc_floor(old));
     n.ready().advance();
     assert_eq!(n.gc_floor_heard(), Some(w), "a heard floor never falls");
     assert!(!n.is_acceptor());
     // A later leadership that names this node again: its floor is heard,
     // and the node is a member, so it does not retire.
     let newer = ballot(10, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: newer,
-        commit: None,
-        config: Some(cfg(&[1, 2, 3])),
-        fence: None,
-        gc_floor: Some(newer),
-    });
+    n.step(beat(1, newer).config(cfg(&[1, 2, 3])).gc_floor(newer));
     n.ready().advance();
     assert_eq!(n.gc_floor_heard(), Some(newer));
     assert!(n.is_acceptor());
     assert!(!n.may_retire_heard());
     // Plain Multi-Paxos hears no floor.
     let mut plain = node(1, &[0, 1, 2]);
-    plain.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: ballot(2, 0),
-        commit: None,
-        config: None,
-        fence: None,
-        gc_floor: Some(ballot(2, 0)),
-    });
+    plain.step(beat(0, ballot(2, 0)).gc_floor(ballot(2, 0)));
     plain.ready().advance();
     assert!(plain.gc_floor_heard().is_none());
     assert!(!plain.may_retire_heard());
@@ -435,14 +402,7 @@ fn a_beat_s_floor_above_its_ballot_is_ignored() {
 fn a_registration_at_the_watermark_keeps_the_node() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 1);
     let w = ballot(9, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2])),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
     n.ready().advance();
     assert!(n.retirement_unchecked(w));
     let _ = check_registrations(&mut n, w, Some(w));
@@ -458,14 +418,7 @@ fn a_registration_at_the_watermark_keeps_the_node() {
 fn a_check_outlives_its_probe() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 3);
     let w = ballot(9, 1);
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2])),
-        fence: None,
-        gc_floor: Some(w),
-    });
+    n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
     n.ready().advance();
     assert!(n.check_retirement(w));
     let tag = n
@@ -474,16 +427,7 @@ fn a_check_outlives_its_probe() {
         .expect("a probe");
     let _ = drain_match_requests(&mut n);
     for m in [0, 1] {
-        let _ = n.on_match_reply(MatchReply {
-            matchmaker: MatchmakerId(m),
-            to: NodeId(3),
-            ballot: tag,
-            generation: MatchmakerGeneration(0),
-            outcome: MatchOutcome::Probed {
-                effective: None,
-                named: None,
-            },
-        });
+        let _ = n.on_match_reply(match_reply(m, 3, tag, probe_answer(None, None)));
     }
     n.ready().advance();
     assert!(
@@ -500,14 +444,7 @@ fn a_check_outlives_its_probe() {
     let mut asked = Vec::new();
     for _ in 0..3 {
         n.tick();
-        n.step(Message::Heartbeat {
-            from: NodeId(1),
-            ballot: w,
-            commit: None,
-            config: Some(cfg(&[1, 2])),
-            fence: None,
-            gc_floor: Some(w),
-        });
+        n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
         asked.extend(drain_match_requests(&mut n).into_iter().map(|(m, _)| m));
     }
     assert_eq!(asked, vec![MatchmakerId(2)], "only the missing one");
@@ -536,16 +473,7 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
         .map(crate::matchmaking::MembershipProbe::ballot)
         .expect("a probe");
     let _ = drain_match_requests(&mut n);
-    let agree = |m: u64| MatchReply {
-        matchmaker: MatchmakerId(m),
-        to: NodeId(3),
-        ballot: tag,
-        generation: MatchmakerGeneration(0),
-        outcome: MatchOutcome::Probed {
-            effective: None,
-            named: None,
-        },
-    };
+    let agree = |m: u64| match_reply(m, 3, tag, probe_answer(None, None));
     for m in [0, 1] {
         let _ = n.on_match_reply(agree(m));
     }
