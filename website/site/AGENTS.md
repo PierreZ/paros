@@ -21,7 +21,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time (#950): a new card needs its page in `SHOWN`, or the build fails |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library (#1349 (Consensus, Journal and parosd page groups)): what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`, the former Engineering page "The sans-IO core"), the four deployments (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe (#1361 (safety case)): the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (#1444 (Engineering pages), part 1: each model of #1409 adds its row in the pull request that merges the model), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for TLA+ models (`tla.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
-| `/parosd/` | `src/pages/parosd/index.astro`, `*.md` | the service around the journal (#1439 (the parosd page group)): what it will be, the eleven goals of paros (`docs/architecture/01-goal.md` §1.1; keep the list in step with it), one screen of the stack of eight layers and its two joints, and how to run the version before the rewrite at the tag. Then one page each for the layers (`layers.md`, §4.4), the control levels (`control.md`, §3.1, §3.3, §4.4), machines (`machines.md`, §3.1, §3.2, §4.4, §J6), names and tokens (`names-and-tokens.md`, §3.5, §3.8) and the universe (`universe.md`, §3.7). Each page says at the top (`status: parosd`) that the design is written and the code is not built, and links #1409 (build the layered parosd); it explains and links its sections of `docs/architecture/` and never copies a rule. When a crate of #1409 lands, its pull request removes the callout of its page and adds its "In paros" links |
+| `/parosd/` | `src/pages/parosd/index.astro`, `*.md` | the service around the journal (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/architecture/01-goal.md` §1.1), one screen of the stack of eight layers and its two joints, and how to run the version before the rewrite at the tag. Then one page each for the layers (`layers.md`, §4.4), the control levels (`control.md`, §3.1, §3.3, §4.4), machines (`machines.md`, §3.1, §3.2, §4.4, §J6), names and tokens (`names-and-tokens.md`, §3.5, §3.8) and the universe (`universe.md`, §3.7). Each page says at the top (`status: parosd`) that the design is written and the code is not built, and links #1409 (build the layered parosd); it explains and links its sections of `docs/architecture/` and never copies a rule. When a crate of #1409 lands, its pull request removes the callout of its page and adds its "In paros" links |
 
 The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349). The Journal
 pages left with the journal of design A on 2026-11-24 (at the tag `journal-design-a`); the
@@ -30,6 +30,44 @@ journal is designed again in a new plan, after the shrink of the core.
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in
 `astro.config.mjs`. Add a redirect when a page moves.
+
+## Rules of the pages (Pierre, 2026-12-03)
+
+The lessons of the restart of the moonpool site, taken for paros
+(<https://claude.ai/artifact/63WbAF2LELQkHuvJhVrDXi>).
+
+- **One question per page.** A page answers one question, and its title says it. A page is named
+  for its question or its technique, never for an example or a crate.
+- **Few words.** A reading page has at most 300 words of prose and no paragraph of more than
+  three sentences. Tables, code, drawings and widgets do not count. What does not fit is in
+  `docs/` or in the rustdoc: link to it, do not copy it. Do not move the text of an old page
+  into a new page; write the page for its question.
+- **One idea per drawing or animation.** A drawing shows an idea and does not claim to be a
+  run. A run is a real run of `paros-consensus` (the story, the step-through, the widgets).
+- **A limits box.** A page that shows what a part of paros does says what it does not do, in
+  one box: `<aside class="callout" data-tag="What it does not do">`, with a short list.
+- **Facts from the code** (next section). No count, list or code sample is typed in a page.
+- **The review proves each sentence** (`REVIEW.md`, "When the diff touches the website"): the
+  reviewer lists each factual sentence of the diff and finds the file and line that prove it.
+
+## Facts from the code
+
+A page never holds a copy of code or of a figure that can go stale. `src/lib/source.mjs` reads
+them from the repository at build time, and a reader throws when its marker is gone, so the
+build fails:
+
+- `excerpt(text, from, to, after)`: the lines between two markers of a file. In a Markdown page,
+  a code block with `source="<path>" from="…" to="…"` (and `after="n"`) and no body is filled
+  from the file (`src/lib/code-source.mjs`, a plugin of the Markdown processor):
+  the driver loop of `consensus/driver.md` is the loop of the README of `paros-consensus`.
+- `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`). The count on
+  the home page and on `/consensus/` is counted, and each example that a row of `/consensus/`
+  names must exist.
+- `goals()`: the table of goals of `docs/architecture/01-goal.md` §1.1, the list of `/parosd/`.
+- `lineWith(text, needle)`, `repoFile(path)`, `spelled(n)` (a count in words).
+
+`src/lib/source.test.mjs` checks each reader against the real files (`npm run test-unit`, which
+`npm run build` runs first). A new fact on a page gets its reader here, with its test.
 
 ## One style (Pierre, 2026-10-31)
 

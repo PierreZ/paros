@@ -37,25 +37,7 @@ this order:
 
 As code, from the README of the crate:
 
-```rust
-loop {
-    let ready = node.ready();
-    if ready.is_empty() {
-        ready.advance();
-        break;
-    }
-    disk.apply(ready.writes());                    // 1. persist, and fsync
-    for (audience, message) in ready.messages() {  // 2. only then send
-        for to in audience.resolve(&pool, me) {
-            send(to, message.clone());
-        }
-    }
-    for (slot, _, _, outcome) in ready.committed() {
-        answer_the_client(*slot, outcome);         // 3. learn what is chosen
-    }
-    ready.advance();                               // 4. release the batch
-    node.advance_recovery();
-}
+```rust source="crates/lib/paros-consensus/README.md" from="loop {" to="node.advance_recovery();" after="1"
 ```
 
 `Ready` holds the only mutable borrow of the node. A second `ready()` before `advance()` does not
