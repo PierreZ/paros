@@ -13,6 +13,7 @@ use super::{Ballot, BeliefSource, ColocatedNode, NodeRole, Slot};
 use crate::contract::write::RetireMark;
 use crate::membership::AcceptorConfig;
 use crate::proposer::Round;
+use crate::types::Weigh;
 
 /// The three durable watermarks a node only ever raises: the promise, the
 /// chosen index and the compaction floor. Captured at a public entry point
@@ -341,6 +342,16 @@ impl ColocatedNode {
                 "a chosen slot holds its authoritative accepted record"
             );
         }
+        // The retained bytes bound the last chosen record's weight: a slip
+        // of the byte count on a middle record, which the acceptor's own
+        // check (first and last record) does not see.
+        assert!(
+            self.replica
+                .chosen_index()
+                .and_then(|slot| self.replica.chosen_at(&self.acceptor, slot))
+                .is_none_or(|command| command.weight() <= self.acceptor.retained_bytes()),
+            "the retained bytes bound the last chosen record's weight"
+        );
     }
 
     /// The beat-triggered pull ([`super::PULL_FALLBACK_BEATS`]): the count

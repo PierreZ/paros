@@ -207,6 +207,10 @@ impl ColocatedNode {
     /// The command chosen at `slot`, if this node knows it chosen and holds
     /// it: read from the acceptor's record, the node's one copy of the
     /// retained log ([`Replica::chosen_at`] over the acceptor).
+    ///
+    /// # Panics
+    ///
+    /// If a slot known chosen has no retained record: a programmer error.
     #[must_use]
     pub fn chosen_at(&self, slot: Slot) -> Option<&Command> {
         self.replica.chosen_at(&self.acceptor, slot)
@@ -222,6 +226,10 @@ impl ColocatedNode {
 
     /// A **journal read** (#204) from this node's journal fold:
     /// [`Replica::read`]. A pure read — nothing in the node moves.
+    ///
+    /// # Panics
+    ///
+    /// If the journal fold's index points at a write it does not hold: a programmer error.
     #[must_use]
     pub fn read_log(&self, from: Seq, limit: usize, max_bytes: usize) -> crate::replica::LogRead {
         self.replica.read(&self.acceptor, from, limit, max_bytes)
@@ -264,6 +272,10 @@ impl ColocatedNode {
     /// `CheckQuorum` window: the windows in a row that closed with a quorum
     /// but without its ack ([`crate::proposer::Authority::missed`]). Empty
     /// on a node that does not lead. It only observes.
+    ///
+    /// # Panics
+    ///
+    /// If the leader's authority counts a window of zero misses: a programmer error.
     #[must_use]
     pub fn missed_windows(&self) -> Vec<(NodeId, u64)> {
         if self.role != NodeRole::Leader {

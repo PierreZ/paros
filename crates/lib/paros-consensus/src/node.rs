@@ -423,7 +423,9 @@ pub struct ColocatedNode {
     needs_election_timeout: bool,
     /// The monotone observability counters of this incarnation
     /// ([`NodeCounters`]): what the driver's audit report reads, never a
-    /// decision.
+    /// decision. `repair.repaired` and `blocked_repairs` stay zero here:
+    /// [`ColocatedNode::counters`] reads them from the acceptor and the
+    /// proposer.
     counters: NodeCounters,
 
     // ---- proposer (multi-decree) ----
@@ -609,8 +611,9 @@ impl ColocatedNode {
     ///
     /// # Panics
     ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
+    /// If a batch is still in flight (the driver has not called
+    /// [`ColocatedNode::durable`]), or an internal invariant is broken: a
+    /// programmer error, never an operating condition.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, leader = %entry.leader, seq = entry.seq.0)))]
     pub fn propose(&mut self, entry: Entry) -> ProposeResult {
         self.propose_in(entry, None, Delegation::Auto)
@@ -650,7 +653,8 @@ impl ColocatedNode {
     /// or past the deployment's `proxy_count`. The driver derives both
     /// overrides from [`ColocatedNode::acceptors`] and
     /// [`ColocatedNode::config`], so this is a programmer error, never an
-    /// operating condition. Also if an internal invariant is broken.
+    /// operating condition. Also if a batch is still in flight, or an internal
+    /// invariant is broken.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, leader = %entry.leader, seq = entry.seq.0, column = ?column, delegation = ?delegation)))]
     pub fn propose_in(
         &mut self,
@@ -737,8 +741,9 @@ impl ColocatedNode {
     ///
     /// # Panics
     ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
+    /// If a batch is still in flight (the driver has not called
+    /// [`ColocatedNode::durable`]), or an internal invariant is broken: a
+    /// programmer error, never an operating condition.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, control = ?control)))]
     pub fn propose_control(&mut self, control: Control) -> ProposeResult {
         self.propose_command(Command::Control(control), None, Delegation::Auto)
