@@ -3,14 +3,27 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# Two chains of sets: `Witness`, the sets of the sim witness of #1034
+# ({A}, then {C}, then {B, C}), and `Wide`, four sets of three where each
+# handover replaces one member.
+#
+# The rule of `main` before #1034: a re-ask asks the believed set only
+# (`Discover = FALSE`). A candidate whose believed set is gone is stuck
+# (`NotStuck` fails), on both chains.
 believed_only               violation  ci
 believed_only_wide          violation  ci
+# Control: a matchmaker registers any campaign (`JudgeGeneration = FALSE`),
+# so a registration names a generation that is not in force (`RegInForce`).
 outsider_registers          violation  ci
+# The rule of #1034: a re-ask also asks the pool outside the believed set.
+# `AdoptInForce`, `RegInForce`, `NotStuck` and `BeliefForward` hold, on both
+# chains.
 discover                    pass       ci
 discover_wide               pass       ci
-# Liveness: once the handovers stop, the candidate believes the generation
-# in force. With the believed set only, a candidate whose set left is stuck
-# (the witness; in the wide chain TLC finds no stuck run).
+# Liveness (`LearnsInForce`, under weak fairness): once the handovers stop,
+# the candidate believes the generation in force. With the believed set only,
+# a candidate whose set left is stuck (the witness; in the wide chain TLC
+# finds no stuck run).
 discover_live               pass       ci
 discover_wide_live          pass       ci
 believed_only_live          violation  ci

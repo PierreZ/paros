@@ -3,29 +3,66 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+#
+# The default run: four acceptors; ballot 1 is `a1`'s, ballot 2 (the reconfiguration) is
+# `a3`'s, ballot 3 is `a2`'s; the values `trunc` and `Noop`; `a2`, `a3` and `a4` catch up.
+# A comment says where a check differs.
+#
+# Reach: the GC forgets `C1` after `C1` chose a slot; two ballots, one slot (`NoGc`).
 reach_gc           violation  ci
+# Reach: the new member jumps over a slot that it never voted; two ballots, one slot
+# (`NoJoinJump`).
 reach_jump         violation  ci
+# Reach: the GC forgets `C1` while a member of `C2` compacted and the new member holds nothing
+# below that floor; two ballots, one slot (`NoGcSplit`).
 reach_split        violation  ci
+# Reach: after the GC, ballot 3 wins Phase 1 over `C2` alone; one slot (`NoLateWin`).
 reach_late_win     violation  ci
+# Control: the GC at the win; two ballots, one slot. Breaks `Recoverable`.
 gc_won             violation  ci
+# Control: the new member counts with no record; two ballots, one slot. Breaks `Recoverable`.
 cover_joined       violation  ci
+# Control: the GC at the win; two slots, no node catches up. Breaks `NoFillChosen`.
 gc_won_fill        violation  ci
+# The rules of the code; two ballots, one slot.
 safety             pass       ci
+# Control: the new member counts with no record; two slots, `a3` alone catches up.
+# Breaks `NoFillChosen` (about 4.5 minutes).
 cover_joined_fill  violation  long
+# The rules of the code; one slot (about 54 minutes).
 three_ballots      pass       long
+# The rules of the code; two ballots. A bounded run: no violation in 60 minutes, not a proof.
+# `two_slots`: bounded run: no violation in 43.8 million distinct states (63 minutes, 21.2 million
+#  states left on the queue).
 two_slots          pass       long  60
 # Three ballots and two slots under the code's rule, where a Noop can land on a
-# chosen slot: Learners = {a2}. reach_fill_gc shows that the GC fires there.
+# chosen slot: Learners = {a2}. reach_fill_gc shows that the GC fires there (`NoGc`).
+# `fill_code` is the smallest shape where the two `*_fill` controls find a `Noop` over a
+# chosen slot; a bounded run (50 minutes, 1 worker).
 reach_fill_gc      violation  ci
+# `fill_code`: bounded run: no violation in 8.2 million distinct states (50 minutes, 1 worker).
 fill_code          pass       long  50
-# A second reconfiguration (C1 to C2 to C3), each with new members.
+# A second reconfiguration (C1 to C2 to C3), each with new members:
+# `C1 = {a1, a2, a3}`, `C2 = {a2, a3, a4}`, `C3 = {a3, a4, a5}`; one slot.
+# Reach: ballot 3 wins in `C3` with `C1` forgotten after `C1` chose a slot (`NoThirdWin`).
 reach_chain        violation  ci
+# Control: the same, a new member counts with no record. Breaks `Recoverable`.
 chain_joined       violation  ci
+# The rules of the code over the two reconfigurations; a bounded run (50 minutes, 1 worker).
+# `chain`: bounded run: no violation in 10.7 million distinct states, to depth 19 (50 minutes, 1
+#  worker).
 chain              pass       long  50
 # A wipe of a member that the GC counted. The rule: a wiped acceptor never
 # takes a step again. The control: it comes back empty as the same acceptor.
+# Reach: a member of `C2` is wiped after the GC forgot `C1`, once `C1` chose a slot; one wipe
+# (`NoWipeAfterGc`).
 reach_wipe         violation  ci
+# Control: one wipe, the wiped acceptor comes back empty as the same acceptor
+# (`Identity = FALSE`). Breaks `Recoverable`.
 wipe_revote        violation  ci
+# The rules of the code and one wipe, with the identity rule.
 wipe               pass       ci
-# A wiped owner that opens its ballot (Prepare) shows only with two values.
+# `wipe` with a command as well as the truncate. A wiped owner that opens its ballot (Prepare)
+# with an empty store breaks a chosen slot, and this shows only with two values
+# (#1345 (TLA+ guard survivors)).
 wipe_cmd           pass       ci

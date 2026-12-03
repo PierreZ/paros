@@ -3,15 +3,31 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+#
+# `NoChain`, a reachability control: the third generation serves after the
+# read and the write completed, the write at generation 1 or 2, and a member
+# skipped a generation.
 reach              violation  ci
+# `OneState`, a reachability control: two members of one chosen set keep
+# different bootstraps.
 one_state          violation  ci
+# Two generations, one write, the floor. Controls: a tally counts an ack of
+# another generation (`no_fence`), or a frozen member acks (`frozen_serves`).
+# Both break `ReadCarried`.
 no_fence           violation  ci
 frozen_serves      violation  ci
+# The rules: two generations, one write, the floor (`two`); three
+# generations, one write, no floor (`chain`).
 two                pass       ci
 chain              pass       ci
-# Two writes on two generations: a write that a member took at a lower
-# number than one it read or holds would lower the register.
+# The rules, two generations, two writes, no floor: a write that a member took
+# at a lower number than one it read or holds would lower the register
+# (`RegisterCarried`).
 two_writes         pass       ci
-# The chain with the floor, and with two writes: bounded runs.
+# `chain` with the floor, and `chain` with two writes: bounded runs of
+# 30 minutes, with no violation.
+# `chain_floor`: bounded run: no violation in 14.2 million distinct states (30 minutes, 2 workers).
 chain_floor        pass       long  30
+# `chain_two_writes`: bounded run: no violation in 12.7 million distinct states (30 minutes, 2
+#  workers).
 chain_two_writes   pass       long  30

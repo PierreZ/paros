@@ -3,10 +3,24 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# The sets are {X, Y, Z} and {Y, Z, W}, with two ballots. A pass also checks
+# `RegHeld`, `RegsAboveFloor` and `ChosenOnce`.
+#
+# `NoHandoverAfterFloor`, a reachability control: an effective floor at
+# generation 0 with a full generation 1.
 reach                       violation  ci
+# The `watermark` collector, and the leader cannot learn the later set:
+# `FloorCarried` breaks.
 collector_watermark         violation  ci
+# The successor floor is the floor of one report: `FloorCarried` breaks.
 close_floor_one             violation  ci
+# A frozen matchmaker registers a ballot: `RegCarried` breaks.
 frozen_registers            violation  ci
+# The `applied` collector, and the leader cannot learn the later set:
+# `FloorCarried` holds.
 collector_applied           pass       ci
+# The `watermark` collector, and the leader learns the later set:
+# `FloorCarried` holds.
 collector_watermark_learns  pass       ci
+# The rules of today: `RegCarried` holds.
 registrations               pass       ci

@@ -33,7 +33,7 @@ Inductive Invariance".
 
 | Model | `Inv` | How TLC checks it | Checks |
 |---|---|---|---|
-| `decree/` | the invariant of Lamport's proved `Paxos.tla`: each proposal is `SafeAt` its ballot, a vote is for the proposal of its ballot, a promise reports the highest vote below it, an acceptor's vote is its highest; a wiped acceptor that takes no step again counts as one that will not vote | every state of the instance where `Inv` holds (`IndInit` in `MC.tla` builds them from smaller choices), then one step: 3 acceptors, 2 values, one wipe; 13 thousand states at 2 ballots, 1.3 million at 3 ballots | `inductive`, `inductive_three` pass; `inductive_ignore` (a proposer that ignores the reports) violation |
+| `decree/` | the invariant of Lamport's proved `Paxos.tla`: each proposal is `SafeAt` its ballot, a vote is for the proposal of its ballot, a promise reports the highest vote below it, an acceptor's vote is its highest; a wiped acceptor that takes no step again counts as one that will not vote | every state of the instance where `Inv` holds (`IndInit` in `MC.tla` builds them from smaller choices), then one step: 3 acceptors, 2 values, one wipe; 13 thousand states at 2 ballots, 1.3 million at 3 ballots | `inductive`, `inductive_three` (`long`) pass; `inductive_ignore` (a proposer that ignores the reports) violation |
 | `multi-paxos/` | the decree invariant for each slot, plus: a record is a vote or a learn of a value chosen at or below it, a promise reports the record of each slot at or above `from`, each slot at or above a leader's allocator is free and holds no proposal of its ballot, the disk is the memory (`Durable = "before"`) | random states where `Inv` holds (`IndInit` draws 100,000 with `seed=1`), then one step: the states are too many to list (more than four million at one slot and two ballots). 3 acceptors, 2 slots, one restart, one wipe | `inductive` (2 ballots), `inductive_three` (3 ballots), `inductive_grid` (a 2 x 2 grid, rounds in any column) pass; `inductive_prefix` (a prefix allocator) and `inductive_lowest` (the lowest report) violation |
 
 Each inductive check also has the safety properties of its model as invariants, so TLC checks
@@ -254,7 +254,7 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `retire-fence/crash_majority` | pass | 7.8 million | 16 min |
 | `retire-fence/retired_abandon` | pass | 9.4 million | 15 min |
 | `retire-fence/retired_abandon_live` | pass | 17.7 million | 53 min |
-| `reads/grid_partitions` | no violation in a bounded run of 2 hours (2026-11-19, #1102 (rework 1.13)); see the tables of the models | | |
+| `reads/grid_partitions` | no violation in a bounded run of 2 hours (2026-11-19, #1102 (rework 1.13)); the size is in the comment of its `checks.txt` | | |
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
@@ -423,15 +423,7 @@ configuration from `H_b` when the ballot provably never opened Phase 1. The quor
 | `Skip` | `"none"`: no skip. `"owner"`: the owner of ballot `j` promised the candidate, and its promise reports the highest ballot at which it sent a `Prepare`, below `j`. A node opens Phase 1 only at its own promise, so it never opens `j` (the rule that ships, `Promise::prepared`). `"ownerNoGuard"`: a control, the same with no promise guard on `Prepare`. `"acceptor"`, `"both"`: an acceptor-side fallback for a dead owner (not shipped, not checked here). |
 | `Ask`, `Anchor` | Used by the acceptor fallback only. |
 
-Results (`abandoned-ballot/checks.txt`):
-
-| Check | Rule | Result |
-|---|---|---|
-| `reach_skip` | `NoSkip`, a reachability control under `"owner"` | violation (14 thousand states) |
-| `reach_choice` | `NoChoice`, a value is chosen | violation |
-| `owner_two` | the owner rule with two ballots: `Inv` and `Monotone` (below) | pass (2.6 million distinct states, about 3 minutes with 4 workers; ci) |
-| `owner_noguard` | the owner rule with no promise guard, two ballots | `Agreement` violation (750 thousand states; ci) |
-| `owner` | the owner rule, three ballots | no violation in 45 million distinct states, to depth 24 (a 40-minute bounded run; `long`). The control broke at 11.6 million. |
+`abandoned-ballot/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The rules that `owner_two` and `owner` check besides `Agreement` and `SkipSafe` (#1345 (guards
 that survive mutation)): `OneValue` (a ballot proposes one value), `VotesInConfig` (Phase 2
@@ -484,18 +476,9 @@ one), `RegsAboveFloor` (a matchmaker holds no registration below its floor) and 
 
 The model has the sets `{X, Y, Z}` and `{Y, Z, W}` and two ballots.
 
-Results (`handover-gc/checks.txt`):
+`handover-gc/checks.txt` lists the checks; a comment above each line says what it shows.
 
-| Rule | Invariant | Result |
-|---|---|---|
-| `watermark` collector, the leader cannot learn the later set | `FloorCarried` | violation |
-| `watermark` collector, the leader learns the later set | `FloorCarried` | pass |
-| `applied` collector, the leader cannot learn the later set | `FloorCarried` | pass |
-| The successor floor is the floor of one report | `FloorCarried` | violation |
-| A frozen matchmaker registers | `RegCarried` | violation |
-| The rules of today | `RegCarried` | pass |
-
-The first row is a floor that is effective at no majority. `X` applies the floor of ballot 1 at
+The trace of `collector_watermark`: a floor that is effective at no majority. `X` applies the floor of ballot 1 at
 generation 0. The handover closes on the reports of `Y` and `Z`, with the floor 0. Ballot 2
 raises the floor of `Y` at generation 1. `Y` then refuses the request of ballot 1 for generation
 0, and its refusal carries the watermark 2. The collector of ballot 1 counts `X` and `Y`: the
@@ -638,24 +621,7 @@ The old set is `{X, Y, Z}`. The targets are `{Y, Z, W}`, `{Z, W, V}` and, for th
 five machines. One machine can go down for good. The liveness checks have four targets of
 three, so that one target of live machines is left whichever machine is down.
 
-Results (`handover/checks.txt`):
-
-| Check | Rule | Result |
-|---|---|---|
-| `reach` | `NoHandoverWithState`, a reachability control: the handover ends after a write with an open successor, with an effective floor and one machine down | violation (about 1.4 million states) |
-| `answerers` | control: a finish proposes the members that answered | `SizeKept` violation (42 thousand states) |
-| `first_write_majority` | control: the decree chooses a set that a majority holds | `FirstWriteFull` violation (79 thousand states) |
-| `inforce` | control: the reconstruction drops the open successor | `RegisterCarried` violation (550 thousand states) |
-| `noread` | control: the read generation does not cross | `ReadCarried` violation (460 thousand states) |
-| `journal_first` | control: the journal records survive 2 while the set has three members | `MatchmakersOutlive` violation (68 states) |
-| `live_noretarget` | control: the coordinator never names a new target | `Ends` violation (1.7 thousand states) |
-| `handover` | the rules, one crash | pass: every safety invariant (3.7 million states, 1.5 minutes with 4 workers) |
-| `resize` | the rules, a resize from three to five and survive 2 | pass (8.5 thousand states) |
-| `live` | `LiveSpec`, the rules, one crash | pass: `Ends` (33 thousand states) |
-| `live_resize` | `LiveSpec`, the resize, no crash | pass (538 states) |
-| `first_write_majority_safe` | `FirstWrite = "majority"`, every invariant but `FirstWriteFull` | pass (6.9 million states, 3 minutes; `long`) |
-| `frozen_serves` | control: a frozen member serves its clients (one target, no crash) | `ReadCarried` violation (13 states deep, 1.4 million states) |
-| `resize_during` | control: the operator records the size 5 while the target `{Y, Z, W}` is named | `SizeKept` violation (10 states: `X` and `Y` freeze, the stop closes, the size is recorded, the decree chooses the set of three) |
+`handover/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The trace of `answerers`: the coordinator names `{Y, Z, W}`. `Y` and `Z` freeze, and a finish
 closes on them. It proposes the members that answered, thinned to an odd count: `{Z}`. `Z`
@@ -722,19 +688,7 @@ client step completed: `FloorCarried`, `ReadCarried` and `RegisterCarried`.
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still acks. |
 | `Writes`, `Floor` | the write numbers (each with its read before it), and whether the leader raises the GC floor. |
 
-Results (`handover-chain/checks.txt`):
-
-| Check | Shape | Result |
-|---|---|---|
-| `reach` | `NoChain`, a reachability control: the third generation serves after the read and the write completed, the write at generation 1 or 2, and a member skipped a generation | violation (116 thousand states, 23 states deep) |
-| `one_state` | `OneState`, a reachability control: two members of one chosen set keep different bootstraps | violation (5.9 thousand states) |
-| `no_fence` | control: a tally counts an ack of another generation; two generations, one write, the floor | `ReadCarried` violation (43 thousand states, 14 states deep) |
-| `frozen_serves` | control: a frozen member acks; the same shape | `ReadCarried` violation (183 thousand states) |
-| `two` | the rules; two generations, one write, the floor | pass (926 thousand states) |
-| `chain` | the rules; three generations, one write, no floor | pass (1.2 million states) |
-| `two_writes` | the rules; two generations, two writes, no floor: a write that a member takes below a read or a write it holds lowers the register (`RegisterCarried`) | pass (1.25 million states) |
-| `chain_floor` (`long`, bounded at 30 minutes) | `chain` with the floor | no violation in 14.2 million distinct states (bounded: 30 minutes, 2 workers) |
-| `chain_two_writes` (`long`, bounded at 30 minutes) | `chain` with two writes | no violation in 12.7 million distinct states (bounded: 30 minutes, 2 workers) |
+`handover-chain/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The trace of `no_fence`: `X` acks a read at generation 0. `Y` and `Z` freeze, and the stop
 closes on them. Neither acked, so the bootstrap of `W` has read generation 0. The decree
@@ -796,34 +750,9 @@ ballots and the reader `a1`, the member that leaves:
 - the partitions with `F = 1` and two partitions (a grid of 3 x 2 with `acks = 2`): `P` over
   `a1..a6`, then `R` over `a2..a7`.
 
-Results (`reads/checks.txt`):
+`reads/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The checks of the bypass of #579 (`Mode # "none"`, `ReadHold`) ran in the folder `reads-bypass/`. They left the tree with the design on 2026-12-02 (commit 3a02fe0f has them).
-
-| Rule | Result |
-|---|---|
-| The basis is the belief of the node | violation |
-| A `PreReadAck` carries no ballot | violation |
-| `fence_belief_lag`: the ack carries the belief ballot, `a2` can lag | violation (190 thousand states, 4 seconds) |
-| `reboot_belief_open`: the ack carries the belief ballot, `a2` can restart, no refusal | violation (620 thousand states, 11 seconds) |
-| `reboot_belief_refuse`: the ack carries the belief ballot, `a1` and `a2` can restart, the refusal (`long`) | pass (2.5 million states, 1 minute) |
-| `reboot_promise_open`: the ack carries the promise, `a2` can lag and restart, no refusal | pass (2.6 million states, 1 minute) |
-| `reboot_promise_open_reader`: the same, and the reader `a1` can restart too (`long`) | pass (4.7 million states, 2 minutes) |
-| The rules of `main` | pass |
-| `reads_lag_reader_belief`: the reader `a1` can lag, the reader is gated on its belief ballot | violation (114 thousand states): `a1` and `a2` promise ballot 2 and `a1` ignores its configuration; ballot 2 chooses slot 1 in `{a3, a4, a5}`; `a1` reads on ballot 1 with its own answer and the answer of `a3`, and serves index 0 |
-| `reads_lag_reader`: the same, the reader is gated on its promise (the code) | pass (557 thousand states) |
-| `reads_plain_again`: the rules of `main`, and a second read | pass (897 thousand states) |
-| `reads_two_slots`: `reads_plain` with two slots (`long`) | no violation in 30.7 million distinct states, to depth 24 (bounded: 50 minutes, 1 worker) |
-| `reads_three`: `reads_plain` with three ballots, `OwnerParos3`, so a reader can hold the basis of the middle leadership (`long`) | no violation in 33.4 million distinct states, to depth 25 (bounded: 50 minutes, 1 worker) |
-| #890, `strict` (the code before option (b)) | pass |
-| #890, option (b) (the code) | pass |
-| #890, the node ignores its promise | pass |
-| `grid_full`: the full grid, a change of members, the row read (the code) | violation (300 thousand states, 15 seconds) |
-| `grid_full_static`: the full grid, no change of members | pass (588 thousand states, 35 seconds) |
-| `grid_full_seal`: the full grid, a change of members, `Seal = "reads"` | pass (1.6 million states, 1.5 minutes) |
-| `grid_full_seal_others`: `Seal = "others"`, the seal of each configuration of `H_b` other than `C_b` (the code, #1209) | pass (1.9 million states, 1.5 minutes) |
-| `grid_full_seal_others3`: `grid_full_seal_others` with three ballots of two proposers, `OwnerParos3` (`long`) | no violation in 16.1 million distinct states (bounded: 30 minutes, 2 workers) |
-| `grid_partitions`: the partitions, a change of members | no violation in 71.2 million distinct states, to depth 23 (a bounded run of 2 hours, 2 workers; `long`) |
 
 The trace of `grid_full` is the stale read that `quorum_read.rs` names (a row "wholly unaware of
 a completed successor"):
@@ -889,7 +818,7 @@ ordinary `Basis` step there.
 
 Option (a) of #890, where the leader campaigns above the promise, adds no rule to the model: it
 is one more ordinary campaign, and `reads_plain` covers it. Its cost is a leader change for each
-stale campaign of a removed node. The row "the node ignores its promise" passes in this model
+stale campaign of a removed node. The check of a node that ignores its promise (`learner_any`) passes in this model
 because an acceptor of the basis configuration always reports a later ballot. It is not a
 recommendation: the learner checks have only majority quorums.
 
@@ -906,10 +835,8 @@ that did not hear probes, and an open read is served or abandoned; with `LiveLea
 campaign of the last ballot is fair too (it registers, wins, proposes every slot, and its
 configuration accepts). Restarts are not fair. `ReadEnds`: an open read ends.
 
-| Check | Shape | Result |
-|---|---|---|
-| `live` | `reads_plain` | `ReadEnds` pass (663 thousand states, 4 minutes with 2 workers) |
-| `live_no_leader` | the same, no fair campaign (`LiveLeader = FALSE`) | `ReadEnds` violation (12 thousand states) |
+`reads/checks.txt` holds the two checks: `live` (`ReadEnds` passes) and its control
+`live_no_leader` (no fair campaign, `LiveLeader = FALSE`).
 
 **The read replica** (`replica_node.rs`, #1230 (rules no check tests)): the constant `Replicas`
 names the readers that are not acceptors. A replica has no promise, so nothing of its own gates
@@ -920,13 +847,7 @@ beat of an older leadership. A replica that hears its first beat late has a stal
 answers end a read on a stale basis. The checks run in their own folder, `read-replica/`, which links `Reads.tla` and
 `MC.tla`, so that the `reads` job stays inside its minutes. The replica `r1` is the one reader.
 
-| Check | Shape | Result |
-|---|---|---|
-| `replica_stale` | `reads_plain` with the replica | `ReadSeesAcked`, `Agreement` pass (120 thousand states) |
-| `replica_again` | the same, and a second read (`ReadAgain`) | pass (164 thousand states) |
-| `reach_replica_stale` | reachability: the replica opens a read on a basis below a ballot that won, after an ack | violation (reached) |
-| `replica_no_fence` | the answers carry no fence (`Fence = "none"`) | `ReadSeesAcked` violation |
-| `replica_grid` (`long`) | `grid_full_seal_others` with the replica | pass (2.0 million states, 1.5 minutes with 4 workers) |
+`read-replica/checks.txt` lists the checks; a comment above each line says what it shows.
 
 A stale basis is safe for the reasons that the other readers are safe. A newer leadership won
 only after a Phase-1 quorum of every configuration of its history promised it. Under a majority,
@@ -942,10 +863,7 @@ asks every member and closes on a Phase-1 quorum of the answers. When `2 * (rows
 `reads-rows4/`, which links `Reads.tla` and `MC.tla`: four rows, one column, the members
 `a1..a4` and then `a2..a5`, reader `a1`.
 
-| Check | Shape | Result |
-|---|---|---|
-| `grid_rows4` | `acks = 3`: Phase 1 takes two of four, Phase 2 three | `ReadSeesAcked` violation (990 thousand states, 1 minute with 2 workers) |
-| `grid_rows4_meet` | `acks = 2`: Phase 1 takes three, so two Phase-1 quorums meet | pass (3.5 million states, 6 minutes with 2 workers) |
+`reads-rows4/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The trace of `grid_rows4`: ballot 1 leads on `a1..a4`. Ballot 2 (the members `a2..a5`) wins
 with the Phase-1 quorum `{a2, a3}` of the old members, and `{a2, a3, a5}` choose slot 1; the
@@ -988,15 +906,7 @@ Two chains: `Witness`, the sets of the sim witness of #1034 (`{A}`, then `{C}`, 
 and `Wide`, four sets of three where each handover replaces one member, so that the last set
 shares no member with the first.
 
-Results (`campaign-discovery/checks.txt`):
-
-| Rule | Chain | Result |
-|---|---|---|
-| Re-ask the believed set only | `Witness`, `Wide` | violation (`NotStuck`) |
-| Register any campaign (control) | `Witness` | violation (`RegInForce`) |
-| Re-ask the pool too (#1034) | `Witness`, `Wide` | pass |
-| Re-ask the pool too, liveness (`LearnsInForce`: the belief ends at the generation in force, under weak fairness) | `Witness`, `Wide` | pass |
-| Re-ask the believed set only, liveness | `Witness` | violation (`LearnsInForce`) |
+`campaign-discovery/checks.txt` lists the checks; a comment above each line says what it shows.
 
 Each safety check also judges `BeliefForward`: a belief never goes back to an earlier
 generation (#1345 (TLA+ guard survivors)).
@@ -1036,24 +946,9 @@ quorum sent its `2b` at one ballot, so a wipe cannot unchoose it. The liveness p
 `Ends` under `LiveSpec`: the last ballot is the retry that no higher ballot preempts, and its
 proposer and each acceptor that is not down keep taking their steps.
 
-Results (`decree/checks.txt`, three ballots, two values, all in CI, 35 seconds together):
-
-| Check | Use | Rule | Result |
-|---|---|---|---|
-| `handover_reach` | handover | `NoChoice`, a reachability control | violation |
-| `handover_ignore` | handover | the proposer ignores the highest reported vote | `Agreement` violation |
-| `handover` | handover | P2c | pass (17 thousand states) |
-| `handover_lost` | handover | two of three matchmakers down | `Ends` violation |
-| `handover_live` | handover | one of three matchmakers down | pass |
-| `handover_wipe` | handover | one wipe, the wiped matchmaker refused at boot (`Refuse`); its control is `init_quorum`, where the wiped member answers Phase 1 again | pass (65 thousand states) |
-| `init_reach` | cell init | `NoChoiceAfterWipe`, a reachability control: a ballot above the first chooses after a wipe | violation |
-| `init_quorum` | cell init | Phase 1 at a majority, one wipe | `Agreement` violation |
-| `init` | cell init | Phase 1 at every member, one wipe | pass (13 thousand states) |
-| `init_two` | cell init | the same, two wipes of three | pass |
-| `init_revote` | cell init | a wiped member votes again, one wipe | pass |
-| `init_revote_two` | cell init | a wiped member votes again, two wipes of three | `Agreement` violation |
-| `init_down` | cell init | one member down, no wipe | `Ends` violation |
-| `init_live` | cell init | one wipe, no member down | pass |
+`decree/checks.txt` lists the checks; a comment above each line says what it shows. The checks of
+the two uses have three ballots and two values. All checks run in CI, except `inductive_three`,
+which is `long`.
 
 The trace of `init_quorum`: ballot 1 chooses `v1` at `{a1, a2}`. `a1` is wiped. Ballot 2 hears
 `a1` (no vote) and `a3` (no vote), a majority, and proposes `v2`. `a2` and `a3` accept it, and
@@ -1134,38 +1029,9 @@ at one ballot, so a restart cannot unchoose it. The liveness property is `Ends` 
 slot below its frontier and every slot that it proposed. `Spreads` adds that each live node
 learns what that leader learned.
 
-Results (`multi-paxos/checks.txt`, three acceptors unless the line says otherwise, two ballots,
-two slots, one command and `Noop`; the CI set runs in about nine minutes):
-
-| Check | Where | Rule | Result |
-|---|---|---|---|
-| `reach` | ci | `NoChoice`, a reachability control | violation |
-| `reach_gap` | ci | `NoNoopChosen`, a reachability control: a gap fill is chosen below a chosen command | violation |
-| `majority` | ci | the rules of the code, `OwnRecords` and `RecordMoves` | pass (470 thousand states) |
-| `three_ballots` | ci | three ballots, one slot, two commands: two reports of different ballots meet at one slot | pass (108 thousand states) |
-| `three_ballots_lowest` | ci | the same, Phase 1 takes the lowest reported ballot | `Agreement` violation |
-| `three_ballots_restart` | ci | the same, `a1` owns ballots 1 and 3, one restart: the old leader campaigns again over its own durable log | pass (558 thousand states) |
-| `learn_record` | ci | `NoLearnRecord`, a reachability control: a node learned a slot that it never voted for, so its record comes from the learn | violation |
-| `full_grid_any` | ci | 2 x 2 full grid, a slot chosen in any column, one slot, two commands | pass (79 thousand states) |
-| `alloc_prefix` | ci | fresh commands start at `from`, two commands | `Agreement` violation |
-| `durable_after` | ci | an acceptor answers before its write is on disk, one restart | `Agreement` violation |
-| `wipe_revote` | ci | a wiped acceptor votes again as the old one, one wipe | `Agreement` violation |
-| `live` | ci | the rules of the code | `Ends` pass |
-| `live_down` | ci | one of three acceptors down | `Ends` pass |
-| `live_restart` | ci | one restart during the run, of a node that is not the last leader | `Ends` pass (755 thousand states, 3 min) |
-| `lost` | ci | two of three acceptors down | `Ends` violation |
-| `gap_skip` | ci | no `Noop` for a gap | `Ends` violation |
-| `full_grid_one_column` | ci | 2 x 2 full grid, a Phase-1 quorum in one column | `Agreement` violation |
-| `full_grid_down` | ci | 2 x 2 full grid, one acceptor down: its column cannot decide | `Ends` violation |
-| `full_grid_down_move` | ci | the same, a slot may be chosen in any column: the other column decides (what `move_round` restores) | `Ends` pass |
-| `partitions_down` | ci | 3 x 2 partitioned grid (F = 1), one acceptor down in each partition | `Ends` pass |
-| `live_wipe` | long | one wipe and one restart, of nodes that are not the last leader, the identity rule | `Ends` pass (1.8 million states, 13 min with 2 workers) |
-| `live_wipe_two` | ci | two wipes: only the last leader is left | `Ends` violation |
-| `restart` | long | one restart: the node keeps a prefix of what it learned | pass (2.3 million states, 3 min) |
-| `wipe` | long | one wipe, the identity rule | pass (1.3 million states, 2.5 min) |
-| `spreads` | long | every node catches up | `Ends` and `Spreads` pass (0.9 million states, 15 min) |
-| `full_grid` | long | 2 x 2 full grid, a slot chosen in any column | pass (11.4 million states, 13 min, before the learn record and the any-column quorums) |
-| `partitions` | long, bounded 50 min | 3 x 2 partitioned grid, a slot chosen in any column | no violation in 33 million distinct states (bounded: stopped after 50 min, 21 million states left on the queue) |
+`multi-paxos/checks.txt` lists the checks; a comment above each line says what it shows. The
+checks have three acceptors, two ballots, two slots, one command and `Noop`, unless the comment
+says otherwise.
 
 The long checks ran once on 2026-11-19 (#1216 (truncation model, part 2)) with 4 workers;
 `restart` and `wipe` ran again for #1230 (rules that no check tests).
@@ -1272,33 +1138,12 @@ change that finding 10 proposes: bind the tally of a delegated round to the conf
 its `Accept` carried. The code needs it before a proxy learns a configuration from anything but
 a delegation.
 
-Results (`proxy-leader/checks.txt`; three acceptors, configuration 0 is `{a1, a2, a3}` and
-configuration 1 is `{a1}`; ballot 1 is `l1`'s on configuration 0, ballot 2 is `l2`'s on
-configuration 1, ballot 3 is `l1`'s on configuration 0; two proxies; one slot and two commands
-unless the line says otherwise; the CI set runs in about 2 minutes; the long checks have no proxy
-crash and ran once on 2026-11-19 with 4 workers):
-
-| Check | Where | Rule | Result |
-|---|---|---|---|
-| `reach` | ci | `NoCommit`, a reachability control | violation |
-| `reach_sealed` | ci | `NoSealedCommit`, a reachability control: a proxy commits a round of a ballot that a higher ballot sealed, three ballots | violation |
-| `reach_moved` | ci | `NoMovedCommit`, a reachability control: a slot moves to the second proxy and it decides, one crash | violation |
-| `reach_both` | ci | `NoBothCommit`, a reachability control: two proxies decide the same slot (a round reached a second proxy while the first was slow but alive) | violation |
-| `code` | ci | the code: `Tally = "belief"`, `Hear = "delegation"`, one crash | pass (26 thousand states) |
-| `code_slots` | ci | the code, two slots, one command, no crash, no second proxy | pass (254 thousand states, 1 min) |
-| `code_slots_noclose` | ci | the same, a higher delegation does not close the round of the other slot | `CommitBacked` violation |
-| `safety` | ci | the rule: `Tally = "round"`, `Hear = "any"`, one crash | pass (107 thousand states) |
-| `grid` | ci | the rule, configuration 1 is the 2 x 2 full grid of `a1`..`a4`, one crash | pass (147 thousand states) |
-| `belief_any` | ci | `Tally = "belief"`, `Hear = "any"`: the proxy counts over a configuration it did not check | `CommitBacked` violation |
-| `belief_any_agree` | ci | the same | `CommitAgree` violation |
-| `short` | ci | `Count = "short"`: a `Commit` one vote short of a quorum | `CommitBacked` violation |
-| `short_agree` | ci | the same | `CommitAgree` violation |
-| `live` | ci | `p1` down, the slot only goes to `p1`, the leader takes it back (the code) | `Ends` pass |
-| `live_move` | ci | `p1` down, no take-back, the slot reaches `p2` | `Ends` pass |
-| `live_nomove` | ci | `p1` down, no take-back, the slot only goes to `p1` | `Ends` violation |
-| `code_three` | long | the code, three ballots | pass (1.5 million states, 2 min) |
-| `safety_three` | long | the rule, three ballots | pass (4.8 million states, 6 min) |
-| `slots` | long | the rule, two slots, one command: a higher delegation closes the round of the other slot | pass (12.3 million states, 14 min) |
+`proxy-leader/checks.txt` lists the checks; a comment above each line says what it shows.
+The checks have three acceptors: configuration 0 is `{a1, a2, a3}` and configuration 1 is
+`{a1}`. Ballot 1 is `l1`'s on configuration 0, ballot 2 is `l2`'s on configuration 1, ballot 3
+is `l1`'s on configuration 0. They have two proxies, and one slot and two commands unless the
+comment says otherwise. The CI set runs in about 2 minutes. The long checks have no proxy crash
+and ran once on 2026-11-19 with 4 workers.
 
 The traces of the controls:
 
@@ -1383,27 +1228,7 @@ matchmakers and three ballots finish in seconds, and GC meets a real matchmaker 
 check `matchmaker` (two ballots) cannot see a GC bug: with `Gc = "early"` it still passes,
 because the floor of ballot 2 has no later ballot to hurt.
 
-Results (`matchmaker/checks.txt`):
-
-| Check | Rule | Result |
-|---|---|---|
-| `reach` | `NoChoiceAboveRetired`, a reachability control: a value chosen at a ballot is chosen again at a higher ballot in the other configuration, and an acceptor that voted for it at the lower ballot retired | violation |
-| `reach_drop` | `NoDrop`, a reachability control: a matchmaker quorum answers a ballot with an entry below the maximum watermark of its answers, and `Union` drops it | violation |
-| `phase1_own` | control: Phase 1 in `C_b` alone, two ballots | `Agreement` violation |
-| `phase1_union` | control: Phase 1 at a majority of the union of `H_b`, three ballots | `Agreement` violation |
-| `match_nocheck` | control: a matchmaker registers a ballot below one that it holds, two ballots | `Agreement` violation |
-| `histories_one` | control: the proposer closes on one answer, two matchmakers | `Agreement` violation |
-| `edit` | control: Phase 2 goes to a configuration that the ballot did not register | `Agreement` violation |
-| `gc_early` | control: GC as soon as Phase 1 is done, three ballots | `Agreement` violation (1.4 million states) |
-| `retire_removed` | control: an acceptor retires when the newest configuration does not name it | `Electable` violation |
-| `retire_one_ack` | control: the floor counts as effective at one ack, three matchmakers | `Electable` violation |
-| `gc_two` | the rules, two matchmakers, three ballots, the smallest move | pass: `Agreement` and `Electable` (56 thousand states) |
-| `gc_two_early` | control: `gc_two` with GC as soon as Phase 1 is done | `Agreement` violation |
-| `watermark_min` | control: a history keeps the entries above the minimum watermark, three matchmakers | `Electable` violation |
-| `retire_no_tomb` | control: a matchmaker registers a configuration that names a retired acceptor | `Electable` violation |
-| `matchmaker` | the rules, three matchmakers, two ballots | pass: `Agreement` and `Electable` (1.4 million states, 2.5 minutes) |
-| `matchmaker_one` | the rules, one matchmaker, three ballots | pass (6.2 million states, 6.5 minutes, `long`) |
-| `matchmaker_long` | the rules, three matchmakers, three ballots | no violation in 65.1 million distinct states, to depth 26 (a bounded run of 2 hours, 4 workers; `long`) |
+`matchmaker/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The trace of `phase1_union`: ballot 1 (`A`, empty history) chooses `v1` at `{a2, a3}`. Ballot 2
 registers `B`, so the history of ballot 3 holds `A` and `B`. Ballot 3 takes promises from
@@ -1445,13 +1270,8 @@ partitions) are `rows = 2F + 1` and `acks = F + 1`. `reads/` and `multi-paxos/` 
 grids from this module; a later model of the journal's grids can take them too.
 
 `GridCheck.tla` checks the arithmetic of the code on every layout of one to nine members, each
-layout one initial state:
-
-| Check | Rule | Result |
-|---|---|---|
-| `grid` | `CrossIntersect`: every Phase-1 quorum meets every Phase-2 quorum (`cross_intersects`). `ReadsArePhase1`: each read target holds a Phase-1 quorum. `ToleratedIsExact`: `tolerated_failures`, `min(acks - 1, cols * (rows - acks + 1) - 1)`, is the largest number of failures, wherever they are, that leaves a Phase-1 and a Phase-2 quorum. `PerColumnTolerance` (#1257 (quorum everywhere)): `f` down in every column leaves both quorums exactly when `f + 1 <= acks <= rows - f` | pass (69 layouts) |
-| `grid_slack` | control: Phase 1 takes one acceptor less of each column, layouts of four members or more (on one member the empty set would be the first quorum) | `CrossIntersect` violation |
-| `grid_full_rows` | `Phase1Meets` on the full grids with two columns or more: two Phase-1 quorums meet | violation: two rows of a 2 x 2 grid do not meet |
+layout one initial state. `grid/checks.txt` lists the checks; a comment above each line says
+what it shows.
 
 `grid` also checks `Tight` (with one acceptor less of each column, some Phase-1 quorum misses
 some Phase-2 quorum, on every layout: `rows - acks + 1` is the smallest count) and `Admits`
@@ -1724,49 +1544,11 @@ The invariants:
   applied. The fairness covers the owner of `NB` (campaign, retry, win, probe, decide, catch-up,
   jump) and each acceptor (promise, accept).
 
-Results (`truncation/checks.txt`, three acceptors, two ballots, two slots, the values `trunc` and
-`Noop`, and `a1` and `a2` catch up, unless the line says otherwise; the CI set runs in about 7
-minutes with 4 workers):
-
-| Check | Where | Rule | Result |
-|---|---|---|---|
-| `reach_compact` | ci | `NoCompaction`, a reachability control: a node compacts | violation |
-| `reach_split` | ci | `NoSplitFloor`, a reachability control: one node compacted, one did not, and a slot above the floor is chosen | violation |
-| `reach_jump` | ci | `NoJump`, a reachability control: a node jumps over a slot that it never voted | violation |
-| `floor_ignore` | ci | Phase 1 ignores the floor | `NoFillChosen` violation |
-| `trim_promise` | ci | the trim jump takes the promise of the peer; one command too | `Agreement` violation (1.2 million states) |
-| `compact_early` | ci | a node compacts once it learned the truncation alone | `FloorChosen` violation |
-| `watermark_votes` | ci | the watermark leaves the floor out | `WatermarkCovers` violation |
-| `safety` | ci | the rules of the code | pass (1.0 million states, 1.5 min) |
-| `recover_ignore` | ci | Phase 1 ignores the floor | `Recoverable` violation |
-| `trim_learned` | ci | the jump goes past a slot of the peer's chosen prefix that no truncation covers | `FloorTruncated` violation |
-| `floor_late` | ci | the floor reaches the disk after its records are dropped; one restart | `NoFillChosen` violation |
-| `reach_faulty` | ci | `NoFaultyChosen`, a reachability control: a boot finds a chosen slot faulty; one fault | violation |
-| `reach_block` | ci | `NoBlock`, a reachability control: a repair probe opens; one fault | violation |
-| `ctrl_none` | ci | a faulty report counts as no vote; one fault | `NoFillChosen` violation |
-| `two_rots` | ci | two faults: more than the majority survives | `ValueKept` violation |
-| `ctrl_one_slot` | ci | one fault, one slot | pass (32 thousand states) |
-| `ctrl_three` | ci | one fault on `a1`, one slot, three ballots, `c1` too, no node catches up: a faulty report above a readable one | pass (687 thousand states, 2 min) |
-| `ctrl_have` | ci | the same, a faulty report qualifies beside any readable report | `Agreement` violation |
-| `ctrl_plus_one` | ci | the same, the threshold is one above the highest readable report (#1263 (CTRL recovery in the journal), item 5) | `Agreement` violation (14 thousand states) |
-| `rot_two` | ci | two faults, one slot, `c1` too | pass (146 thousand states): two faults cost liveness, never agreement |
-| `ctrl_live` | ci | `Ends`, one fault on `a1` or `a3`, one slot, `a2` (the last leader) catches up | pass |
-| `reach_retry` | ci | `NoRetry`, a reachability control: a refused candidate asks again; `a1` leads ballot 1 and `a3` ballot 2 | violation |
-| `laggard_stuck` | ci | `Ends`, a refused candidate never asks again; one slot, `a2` and `a3` catch up | violation |
-| `laggard` | ci | `Ends`, the retry of the code; one slot, `a2` and `a3` catch up | pass |
-| `reach_keep` | ci | `NoKeep`, a reachability control: a node applied a truncation and the fold keeps its floor at or below the truncation's slot (the floor is the slot of the record at `first_seq`); one leader, three slots, `c1` and `cut1` (up to position 1), every node catches up | violation |
-| `fold_slot` | ci | the floor goes one past the truncation; `c1` and `cut0` too | `FloorReleased` violation |
-| `fold_one_leader` | ci | the fold, one ballot; `c1` and `cut0` too, every node catches up | pass (54 thousand states) |
-| `fold_mid` | ci | the fold stops in the middle of the log: one leader, three slots, `c1` and `cut1`; `a1` and `a2` catch up | pass (208 thousand states) |
-| `restart` | long | one restart | pass (4.0 million states, 6 min) |
-| `full` | long | one command too, and every node catches up | pass (13.7 million states, 32 min) |
-| `three_slots` | long | three slots | no violation in 31.8 million distinct states (bounded: stopped after 60 min, 12.3 million states left on the queue) |
-| `ctrl` | long | one fault on `a3` | pass (4.3 million states, 6.5 min) |
-| `ctrl_all` | long | one fault on any node | pass (10.2 million states, 15 min) |
-| `fold` | long | the fold; `c1` and `cut0` too | pass (10.5 million states, 32 min) |
-| `fold_keep` | long | the fold; `c1` and `cut0` only, no node catches up | pass (1.5 million states, 3 min) |
-
-The long checks ran once on 2026-11-19 (#1216 (truncation model, part 2)) with 4 workers.
+The checks run three acceptors, two ballots, two slots, the values `trunc` and `Noop`, and
+`a1` and `a2` catch up, unless a comment in the file says otherwise; the CI set runs in about
+7 minutes with 4 workers. `truncation/checks.txt` lists the checks; a comment above each line
+says what it shows. The long checks ran once on 2026-11-19 (#1216 (truncation model, part 2))
+with 4 workers.
 
 The traces of the controls (ballot 1 is `a1`'s, ballot 2 is `a2`'s, unless the line says
 otherwise):
@@ -1900,33 +1682,10 @@ The invariants are `Agreement`, `LearnedChosen`, `NoFillChosen` and `FloorChosen
 - `VoteAddressed`: each 2b is from a member of the configuration of its ballot. Phase 2
   addresses `C_b` alone.
 
-Results (`truncation-reconfig/checks.txt`: four acceptors, ballot 1 is `a1`'s, ballot 2 (the
-reconfiguration) is `a3`'s, ballot 3 is `a2`'s, the values `trunc` and `Noop`; `a2`, `a3` and
-`a4` catch up, unless the line says otherwise; the CI set runs in about 2 minutes with 4
-workers):
-
-| Check | Where | Rule | Result |
-|---|---|---|---|
-| `reach_gc` | ci | `NoGc`, a reachability control: the GC forgets `C1` after `C1` chose a slot; two ballots, one slot | violation |
-| `reach_jump` | ci | `NoJoinJump`, a reachability control: the new member jumps over a slot that it never voted; two ballots, one slot | violation |
-| `reach_split` | ci | `NoGcSplit`, a reachability control: the GC forgets `C1` while a member of `C2` compacted and the new member holds nothing below that floor; two ballots, one slot | violation |
-| `reach_late_win` | ci | `NoLateWin`, a reachability control: after the GC, ballot 3 wins Phase 1 over `C2` alone; one slot | violation |
-| `gc_won` | ci | the GC at the win; two ballots, one slot | `Recoverable` violation |
-| `cover_joined` | ci | the new member counts with no record; two ballots, one slot | `Recoverable` violation |
-| `gc_won_fill` | ci | the GC at the win; two slots, no node catches up | `NoFillChosen` violation (1.4 million states, 73 s) |
-| `safety` | ci | the rules of the code; two ballots, one slot | pass (399 thousand states, 72 s with 4 workers) |
-| `cover_joined_fill` | long | the new member counts with no record; two slots, `a3` alone catches up | `NoFillChosen` violation (4.8 million states, 4.5 min) |
-| `three_ballots` | long | the rules of the code; one slot | pass (41.5 million states, 54 min) |
-| `two_slots` | long | the rules of the code; two ballots | no violation in 43.8 million distinct states (bounded: stopped after 63 min, 21.2 million states left on the queue) |
-| `reach_fill_gc` | ci | `NoGc` on the shape of `fill_code`: the GC fires there | violation (302 thousand states, 27 s) |
-| `fill_code` | long | the rules of the code; three ballots and two slots, `a2` alone catches up: the smallest shape where the two `*_fill` controls find a `Noop` over a chosen slot | no violation in 8.2 million distinct states (bounded: 50 minutes, 1 worker) |
-| `reach_chain` | ci | `NoThirdWin`, a reachability control: two reconfigurations (`C1 = {a1, a2, a3}`, `C2 = {a2, a3, a4}`, `C3 = {a3, a4, a5}`), and ballot 3 wins in `C3` with `C1` forgotten after `C1` chose a slot; one slot | violation (1.3 million states, 2.7 min with 1 worker) |
-| `chain_joined` | ci | the same, a new member counts with no record | `Recoverable` violation (13 thousand states) |
-| `chain` | long | the rules of the code over the two reconfigurations; one slot | no violation in 10.7 million distinct states, to depth 19 (bounded: 50 minutes, 1 worker) |
-| `reach_wipe` | ci | `NoWipeAfterGc`, a reachability control: a member of `C2` is wiped after the GC forgot `C1`, once `C1` chose a slot; one wipe | violation (57 thousand states) |
-| `wipe_revote` | ci | one wipe, the wiped acceptor comes back empty as the same acceptor (`Identity = FALSE`) | `Recoverable` violation (1.5 thousand states, 8 states deep) |
-| `wipe` | ci | the rules of the code and one wipe, with the identity rule | pass (1.0 million states) |
-| `wipe_cmd` | ci | `wipe` with a command as well as the truncate: with two values, a wiped owner that opens its ballot with an empty store breaks a chosen slot (#1345 (TLA+ guard survivors)) | pass (1.3 million states, 6 min with 2 workers) |
+The checks run four acceptors; ballot 1 is `a1`'s, ballot 2 (the reconfiguration) is `a3`'s,
+ballot 3 is `a2`'s; the values are `trunc` and `Noop`; `a2`, `a3` and `a4` catch up, unless a
+comment in the file says otherwise. The CI set runs in about 2 minutes with 4 workers.
+`truncation-reconfig/checks.txt` lists the checks; a comment above each line says what it shows.
 
 The long checks ran once on 2026-11-19 (#1218 (truncation model, part 3)) with 4 workers;
 `fill_code` and `chain` ran on 2026-11-20 (#1230 (rules no check tests)).
@@ -1992,14 +1751,8 @@ Two rules keep each floor closed, each with its control:
 The script of the checks (`CompactPlan`): `c1`, `c2`, a retry, then a `Truncate`, with one
 leader and an acceptor that votes for nothing.
 
-| Check | Runs | Result |
-|---|---|---|
-| `compact_kept` | ci | pass: a retry of `c2` and a `Truncate` up to 2; the target is slot 4 and floor 2 is not closed (5,276 states) |
-| `compact_target` | ci | pass: a retry of `c1` and a `Truncate` up to 1; the target, slot 1, is not closed itself (4,670 states) |
-| `compact_any` | ci | violation of `RetryKept`: `compact_kept` with `CompactTo = "any"`, a compaction stops at any point up to its target |
-| `jump_any` | ci | violation of `RetryKept`: `compact_kept` with `JumpTo = "any"`, a jump lands below the floor of the peer |
-| `reach_compact_kept` | ci | violation of `NoCompactKept`: a floor stands on a fixed point below a point that is not closed |
-| `reach_jump` | ci | violation of `NoFloorJump`: an acceptor reached a floor above 0 with a jump |
+`truncation-retries/checks.txt` lists the checks; a comment above each line says what it
+shows.
 
 The model came from `held-floor/`, which had these checks beside the floor at a held segment
 and was removed with it (D11 of `docs/archive/segments/04-7-segments.md`). What is not in the
@@ -2020,24 +1773,4 @@ the same faulty record. A repair writes a faulty record again, under the ballot 
 `RecordsTrue` checks that a readable record at or above the ballot that chose a slot holds the
 chosen value.
 
-| Check | CI | Result |
-|---|---|---|
-| `grid4` | ci | pass: a grid of two columns of two (acks 1), two ballots, two commands, one damaged record, the repair of a chosen value (77 thousand states) |
-| `grid4_restart` | ci | pass: the same with one restart, and `DeadSilent` (a ballot whose owner booted again proposes nothing) (263 thousand states) |
-| `majority` | ci | pass: a majority of three, three ballots, so that a faulty report can sit above a readable one (2.8 million states, 7 min) |
-| `two_one` | ci | pass: two configurations, `c1` (a1, a2, a3; ballot 1) and `c2` (a3, a4; ballots 2 and 3), one command |
-| `two` | long | pass: the same with two commands (3.0 million states, 8 min) |
-| `drop_first_up` | long | pass: a repair in two writes (delete, then write) with no restart |
-| `drop_first_two`, `drop_first_lead` | ci | pass: the same with two ballots; in `drop_first_lead` the repairing acceptor owns the next ballot. The acceptor that deleted its record promises and campaigns only once it wrote the new one: without that, its empty promise fills a chosen slot. `drop_first_two` also checks `InBounds` (the faults and restarts stay in the bounds of the check) and `OwnRecords` (a won campaign's allocator is past every record of the owner's own promise) |
-| `repair_none` | long | pass: no repair, only a later `Accept` heals: the repair adds a copy, it never decides |
-| `live` | long | pass: `Ends`, the last ballot settles and every faulty record of a learned slot is repaired |
-| `grid` | long, 60 min | pass (bounded): a grid of two columns of three, acks 2; no violation in 60 min (10.9 million distinct states, depth 19), a bounded run, not a proof |
-| `grid_majority` | long | violation of `NoFillChosen`: the majority control on the default grid (668 thousand states, 1 min) |
-| `reach_faulty`, `reach_block`, `reach_repair`, `reach_cross` | ci | violation: a faulty record of a chosen slot, a repair probe, a repair, and a ballot of `c2` that chooses a slot where a record of `c1` is faulty |
-| `grid4_majority` | ci | violation of `NoFillChosen`: the qualifying answers need a majority of the four members. Ballot 1 chooses `v` on `a1`; a scrub finds `a1` damaged; ballot 2 hears `a1` faulty and three empty answers, three is a majority, and it fills the slot with a `Noop`. The grid needs both members of column 0 to qualify, and `a1` does not: the slot is blocked |
-| `plus_one` | ci | violation of `NoFillChosen`: the threshold is one above the highest readable report (item 5) |
-| `tally_none` | ci | violation of `NoFillChosen`: a faulty report counts as no vote |
-| `two_current` | ci | violation of `NoFillChosen`: the tally asks only `c2`. Ballot 1 chooses `v` in `c1`, a scrub finds a record of `c1` damaged, and the leader of `c2` fills the slot with a `Noop` on the empty answers of `c2` |
-| `damage_drop` | ci | violation of `Agreement`: a scrub drops the damaged record, and the slot reads as a slot with no vote |
-| `repair_peer` | ci | violation of `Agreement`: the repair writes the value of a peer's vote under its own ballot, not a chosen value |
-| `drop_first` | ci | violation of `NoFillChosen`: the repair deletes the record, the node restarts before it writes the new one, and the slot reads as a slot with no vote |
+`ctrl-grid/checks.txt` lists the checks; a comment above each line says what it shows.

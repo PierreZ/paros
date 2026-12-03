@@ -3,22 +3,52 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# Three acceptors: configuration 0 is {a1, a2, a3}, configuration 1 is {a1}.
+# Ballot 1 is `l1`'s on configuration 0, ballot 2 is `l2`'s on configuration 1,
+# ballot 3 is `l1`'s on configuration 0. Two proxies. One slot and two
+# commands, unless the comment says otherwise. The long checks have no crash.
+#
+# Reachability controls: `NoCommit`; `NoSealedCommit` (a proxy commits a round
+# of a ballot that a higher ballot sealed, three ballots); `NoMovedCommit` (a
+# slot moves to the second proxy and it decides, one crash); `NoBothCommit`
+# (two proxies decide the same slot: a round reached a second proxy while the
+# first was slow but alive).
 reach             violation  ci
 reach_sealed      violation  ci
 reach_moved       violation  ci
 reach_both        violation  ci
+# The code: `Tally = "belief"`, `Hear = "delegation"`, one crash.
 code              pass       ci
+# The code, two slots, one command, no crash, no second proxy. The control:
+# a higher delegation does not close the round of the other slot, and
+# `CommitBacked` breaks.
 code_slots        pass       ci
 code_slots_noclose violation ci
+# The rule: `Tally = "round"`, `Hear = "any"`, one crash.
 safety            pass       ci
+# The rule, configuration 1 is the 2 x 2 full grid of `a1`..`a4`, one crash.
 grid              pass       ci
+# `Tally = "belief"`, `Hear = "any"`: the proxy counts over a configuration it
+# did not check. `belief_any` breaks `CommitBacked`, `belief_any_agree` breaks
+# `CommitAgree`.
 belief_any        violation  ci
 belief_any_agree  violation  ci
-short             violation  ci
+# `Count = "short"`: a `Commit` one vote short of a quorum breaks `CommitAgree`.
+# (A run that breaks `CommitAgree` also shows the `Commit` that no quorum
+# backs, so one control is enough; `node/proxy_short` is the same control
+# on the model of the code.)
 short_agree       violation  ci
+# `LiveSpec`, `p1` down: the slot only goes to `p1` and the leader takes it
+# back (the code, `live`); no take-back, the slot reaches `p2` (`live_move`).
+# `Ends` holds.
 live              pass       ci
 live_move         pass       ci
+# `p1` down, no take-back, the slot only goes to `p1`: `Ends` breaks.
 live_nomove       violation  ci
+# The code, three ballots (about 2 minutes).
 code_three        pass       long
+# The rule, three ballots (about 6 minutes).
 safety_three      pass       long
+# The rule, two slots, one command: a higher delegation closes the round of
+# the other slot (about 14 minutes).
 slots             pass       long

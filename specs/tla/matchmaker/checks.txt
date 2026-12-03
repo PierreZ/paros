@@ -3,20 +3,48 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# The pool has five acceptors and the configurations A = {a1, a2, a3} and
+# B = {a3, a4, a5}; two values. The checks `gc_two*`, `reach_drop`,
+# `watermark_min` and `retire_no_tomb` use the smallest move, {a1} to {a2}.
+#
+# `NoChoiceAboveRetired`, a reachability control: a value chosen at a ballot
+# is chosen again at a higher ballot in the other configuration, and an
+# acceptor that voted for it at the lower ballot retired.
 reach            violation  ci
+# Each control breaks `Agreement`:
+# - Phase 1 in `C_b` alone, two ballots;
 phase1_own       violation  ci
+# - Phase 1 at a majority of the union of `H_b`, three ballots;
 phase1_union     violation  ci
+# - a matchmaker registers a ballot below one that it holds, two ballots;
 match_nocheck    violation  ci
+# - the proposer closes on one answer, two matchmakers;
 histories_one    violation  ci
+# - Phase 2 goes to a configuration that the ballot did not register;
 edit             violation  ci
+# - GC as soon as Phase 1 is done, three ballots.
 gc_early         violation  ci
+# The rules, two matchmakers, three ballots: `Agreement` and `Electable` hold.
 gc_two           pass       ci
+# `gc_two` with GC as soon as Phase 1 is done: `Agreement` breaks.
 gc_two_early     violation  ci
+# `NoDrop`, a reachability control: a matchmaker quorum answers a ballot with
+# an entry below the maximum watermark of its answers, and `Union` drops it.
 reach_drop       violation  ci
+# Each control breaks `Electable`:
+# - a history keeps the entries above the minimum watermark, three matchmakers;
 watermark_min    violation  ci
+# - a matchmaker registers a configuration that names a retired acceptor;
 retire_no_tomb   violation  ci
+# - an acceptor retires when the newest configuration does not name it;
 retire_removed   violation  ci
+# - the floor counts as effective at one ack, three matchmakers.
 retire_one_ack   violation  ci
+# The rules, three matchmakers, two ballots: `Agreement` and `Electable` hold.
 matchmaker       pass       ci
+# The rules, one matchmaker, three ballots (about 6.5 minutes).
 matchmaker_one   pass       long
+# The rules, three matchmakers, three ballots: a bounded run of 2 hours.
+# `matchmaker_long`: bounded run: no violation in 65.1 million distinct states, to depth 26 (2
+#  hours, 4 workers).
 matchmaker_long  pass       long  120

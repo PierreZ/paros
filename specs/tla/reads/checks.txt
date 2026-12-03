@@ -3,43 +3,96 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+# The invariant is `ReadSeesAcked`: a served read covers each slot that a
+# leader acked before the read started. The setups (acceptors, configurations,
+# readers, ballots) are in the section `reads/` of `specs/tla/README.md`.
+#
+# Reach (`NoUsefulRead`): a read that started after an ack is served.
 reach               violation  ci
+# Controls of `ReadSeesAcked`. `belief_basis`: the read basis is the
+# configuration of the ballot that the node promised (`Basis = "belief"`).
+# `ack_no_ballot`: a `PreReadAck` carries no ballot (`Fence = "none"`).
 belief_basis        violation  ci
 ack_no_ballot       violation  ci
+# The ack carries the belief ballot (`Fence = "belief"`, the code before
+# PR #1074) and `a2` can lag: finding 1 of #1099 (rework 1.10).
 fence_belief_lag    violation  ci
+# The reader `a1` can lag, and the reader is gated on its belief ballot
+# (`ReaderGate = "belief"`, the code before #1228 (stale read by a lagging
+# reader)). `a1` reads on ballot 1 with its own answer and the answer of `a3`,
+# and misses the slot that ballot 2 chose.
 reads_lag_reader_belief violation ci
+# The ack carries the belief ballot, `a2` can restart, and no refusal: the
+# refusal of a rebooted node is necessary under the old fence.
 reboot_belief_open  violation  ci
+# Reach of #890 (learner above the leader). `learner_stranded` (`NoStranded`):
+# a leader, and a reader outside its configuration whose own abandoned
+# campaign is above it. `learner_own_serves` (`NoReadAbove`): option (b)
+# serves a read whose reader promised above its basis, a read that `strict`
+# refuses.
 learner_stranded    violation  ci
 learner_own_serves  violation  ci
+# The rules of `main`: the basis from a won leadership, the promise in the
+# ack, the refusal, no bypass. With one value, and with two values
+# (`reads_values`). Both also check `Agreement`.
 reads_plain         pass       ci
 reads_values        pass       ci
+# The reader `a1` can lag, and the reader is gated on its promise (the code).
 reads_lag_reader    pass       ci
+# The ack carries the promise (the code since PR #1074), `a2` can lag and
+# restart, and no refusal: under this fence the refusal is not necessary for
+# safety.
 reboot_promise_open pass       ci
+# The ack carries the belief ballot, `a1` and `a2` can restart, and the
+# refusal (about 1 minute). The same as `reboot_promise_open`, and the reader
+# `a1` can restart too (about 2 minutes).
 reboot_belief_refuse pass      long
 reboot_promise_open_reader pass long
+# #890 on majorities, three ballots (the third is only the abandoned campaign
+# of a reader): option (b), the code (`ColocatedNode::reader_fence`).
 learner_own         pass       ci
 # Option (b) of #890 on the full grid with the seal of the code, and with a
 # lagging pool (the reader ignores the newer configuration). They are `long`:
 # `reads` is at the 22 minutes that one CI job allows (`scripts/ci-plan.py`).
 learner_own_grid    pass       long
 learner_own_lag     pass       long
+# #890, `strict` (the code before option (b)), and a node that ignores its
+# promise (`any`). The last passes only because an acceptor of the basis
+# configuration always reports a later ballot; it is not a recommendation.
 learner_strict      pass       long
 learner_any         pass       long
+# The full grid of 2 x 2 (#1102 (rework 1.13)), a change of members, the row
+# read: two rows do not meet, and `a1` reads a row that never heard of
+# ballot 2. The two rules that close the gap: a full grid with no change of
+# members (`grid_full_static`), and a seal that reaches each row
+# (`Seal = "reads"`, `grid_full_seal`).
 grid_full           violation  ci
 grid_full_static    pass       ci
 grid_full_seal      pass       ci
 # The rule of the code (#1209 (seal each row of a full grid)): the seal of
-# each configuration of H_b other than the ballot's own one. With two ballots,
-# and with three ballots of two proposers (`long`).
+# each configuration of H_b other than the ballot's own one
+# (`Seal = "others"`). With two ballots, and with three ballots of two
+# proposers (`long`).
 grid_full_seal_others  pass    ci
+# `grid_full_seal_others3`: bounded run: no violation in 16.1 million distinct states (30 minutes, 2
+#  workers).
 grid_full_seal_others3 pass    long  30
+# The partitions (F = 1, a grid of 3 x 2 with acks = 2), a change of members.
+# A bounded run of 2 hours.
+# `grid_partitions`: bounded run: no violation in 71.2 million distinct states, to depth 23 (2
+#  hours, 2 workers).
 grid_partitions     pass       long  120
 # A second read: a served read also covers what an earlier read returned.
 reads_plain_again        pass       ci
 # Two slots, and three leaderships with a reader on the middle one.
+# `reads_two_slots`: bounded run: no violation in 30.7 million distinct states, to depth 24 (50
+#  minutes, 1 worker).
 reads_two_slots          pass       long  50
+# `reads_three`: bounded run: no violation in 33.4 million distinct states, to depth 25 (50 minutes,
+#  1 worker).
 reads_three              pass       long  50
-# Liveness: an open read ends. The control: no leader finishes a slot that a
-# minority voted, so a read whose index is above the chosen prefix waits.
+# Liveness (`ReadEnds`, with `LiveSpec`): an open read ends. The control
+# (`LiveLeader = FALSE`): no leader finishes a slot that a minority voted, so
+# a read whose index is above the chosen prefix waits.
 live                     pass       ci
 live_no_leader           violation  ci

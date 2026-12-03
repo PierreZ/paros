@@ -3,38 +3,92 @@
 #             violation  TLC must find that the invariant or the property of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
+#
+# The default run: three acceptors, two ballots, two slots, the values `trunc` and `Noop`, and
+# `a1` and `a2` catch up. A comment says where a check differs. Ballot 1 is `a1`'s and
+# ballot 2 is `a2`'s, unless a comment says otherwise.
+#
+# Reach: a node compacts (`NoCompaction`).
 reach_compact    violation  ci
+# Reach: one node compacted, one did not, and a slot above the floor is chosen (`NoSplitFloor`).
 reach_split      violation  ci
+# Reach: a node jumps over a slot that it never voted (`NoJump`).
 reach_jump       violation  ci
+# Control: Phase 1 ignores the floor (the split floor of #409). Breaks `NoFillChosen`.
 floor_ignore     violation  ci
+# Control: the trim jump takes the promise of the peer; one command too. Breaks `Agreement`.
 trim_promise     violation  ci
+# Control: a node compacts once it learned the truncation alone. Breaks `FloorChosen`.
 compact_early    violation  ci
+# Control: the watermark leaves the floor out. Breaks `WatermarkCovers`.
 watermark_votes  violation  ci
+# The rules of the code.
 safety           pass       ci
+# Control: Phase 1 ignores the floor. Breaks `Recoverable`.
 recover_ignore   violation  ci
+# Control: the jump goes past a slot of the peer's chosen prefix that no truncation covers.
+# Breaks `FloorTruncated`.
 trim_learned     violation  ci
+# Control: the floor reaches the disk after its records are dropped; one restart.
+# Breaks `NoFillChosen`.
 floor_late       violation  ci
+# The faulty entries of CTRL, the tri-state tally and the repair probe.
+# Reach: a boot finds a chosen slot faulty; one fault (`NoFaultyChosen`).
 reach_faulty     violation  ci
+# Reach: a repair probe opens; one fault (`NoBlock`).
 reach_block      violation  ci
+# Control: a faulty report counts as no vote; one fault. Breaks `NoFillChosen`.
 ctrl_none        violation  ci
+# Control: two faults, more than the majority survives. Breaks `ValueKept`.
 two_rots         violation  ci
+# One fault, one slot.
 ctrl_one_slot    pass       ci
+# One fault on `a1`, one slot, three ballots, `c1` too, no node catches up: a faulty report
+# above a readable one.
 ctrl_three       pass       ci
+# Control: the same, a faulty report qualifies beside any readable report. Breaks `Agreement`.
 ctrl_have        violation  ci
+# Control: the same, the threshold is one above the highest readable report
+# (#1263 (CTRL recovery in the journal), item 5). Breaks `Agreement`.
 ctrl_plus_one    violation  ci
+# Two faults, one slot, `c1` too: two faults cost liveness, never agreement.
 rot_two          pass       ci
+# `Ends`: one fault on `a1` or `a3`, one slot, `a2` (the last leader) catches up.
 ctrl_live        pass       ci
+# The retry of a refused candidate.
+# Reach: a refused candidate asks again; `a1` leads ballot 1 and `a3` ballot 2 (`NoRetry`).
 reach_retry      violation  ci
+# Control: a refused candidate never asks again; one slot, `a2` and `a3` catch up.
+# Breaks `Ends`.
 laggard_stuck    violation  ci
+# `Ends` with the retry of the code; one slot, `a2` and `a3` catch up.
 laggard          pass       ci
+# The fold of `first_seq`.
+# Reach: a node applied a truncation and the fold keeps its floor at or below the truncation's
+# slot (the floor is the slot of the record at `first_seq`); one leader, three slots, `c1` and
+# `cut1` (up to position 1), every node catches up (`NoKeep`).
 reach_keep       violation  ci
+# Control: the floor goes one past the truncation; `c1` and `cut0` too. Breaks `FloorReleased`.
 fold_slot        violation  ci
+# The fold, one ballot; `c1` and `cut0` too, every node catches up.
 fold_one_leader  pass       ci
+# The fold stops in the middle of the log: one leader, three slots, `c1` and `cut1`;
+# `a1` and `a2` catch up.
 fold_mid         pass       ci
+# The long checks ran once on 2026-11-19 (#1216 (truncation model, part 2)) with 4 workers.
+# One restart (about 6 minutes).
 restart          pass       long
+# One command too, and every node catches up (about 32 minutes).
 full             pass       long
+# Three slots. A bounded run: it stops after 60 minutes with no violation, not a proof.
+# `three_slots`: bounded run: no violation in 31.8 million distinct states (60 minutes, 12.3 million
+#  states left on the queue).
 three_slots      pass       long  60
+# One fault on `a3`.
 ctrl             pass       long
+# One fault on any node.
 ctrl_all         pass       long
+# The fold; `c1` and `cut0` too.
 fold             pass       long
+# The fold; `c1` and `cut0` only, no node catches up.
 fold_keep        pass       long

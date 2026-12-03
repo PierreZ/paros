@@ -8,9 +8,15 @@
 # that the `reads` job stays inside its minutes): a reader that is no
 # acceptor, learns its basis from a beat, and can restart and take the late
 # beat of an older leadership (#1230 (rules no check tests)).
+# `replica_stale`: `reads/reads_plain` with the replica (`ReadSeesAcked`,
+# `Agreement`); `replica_again` adds a second read (`ReadAgain`).
 replica_stale        pass       ci
 replica_again        pass       ci
+# Reach: the replica opens a read on a basis below a ballot that won, after
+# an ack. Control: the answers carry no fence (`Fence = "none"`), and
+# `ReadSeesAcked` breaks.
 reach_replica_stale  violation  ci
 replica_no_fence     violation  ci
-# The same on the full grid of 2 x 2, with the seal rule of the code.
+# The same on the full grid of 2 x 2, with the seal rule of the code
+# (`reads/grid_full_seal_others` with the replica; about 1.5 minutes).
 replica_grid         pass       long
