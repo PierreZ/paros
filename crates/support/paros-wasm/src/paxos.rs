@@ -109,7 +109,6 @@ impl Game {
             Action::CrashMatchmaker { .. }
             | Action::RestartMatchmaker { .. }
             | Action::Reconfigure { .. }
-            | Action::Roll { .. }
             | Action::Retire { .. }
             | Action::ReconfigureMatchmakers { .. }
             | Action::ResendMatchmaking { .. }
@@ -149,9 +148,6 @@ impl Game {
                 let client = reader(world, *client)?;
                 world.quorum_read(NodeId(*node), client)?;
             }
-            Action::Relinquish { node, to } => {
-                self.log_world()?.relinquish(NodeId(*node), NodeId(*to))?;
-            }
             Action::Corrupt { node, slot } => {
                 self.log_world()?
                     .corrupt(NodeId(*node), paros_consensus::Slot(*slot))?;
@@ -183,7 +179,7 @@ impl Game {
     }
 
     /// Run an action on the membership: the matchmakers, a reconfiguration,
-    /// a roll, a retirement, and the re-sends of their requests.
+    /// a retirement, and the re-sends of their requests.
     fn apply_membership(&mut self, action: &Action) -> Result<(), ActionError> {
         match action {
             Action::CrashMatchmaker { matchmaker } => {
@@ -211,7 +207,6 @@ impl Game {
                     world.reconfigure(NodeId(*node), &config)?;
                 }
             }
-            Action::Roll { node } => self.log_world()?.roll(NodeId(*node))?,
             Action::Retire {
                 node,
                 target,

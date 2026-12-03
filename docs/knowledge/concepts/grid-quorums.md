@@ -152,7 +152,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 **Judges today:**
 
 - The model `specs/tla/grid/`, run by most other folders of `specs/tla/`.
-- `consensus-sim`'s grid flavors (`Flavor::grid`, `Flavor::partitions`, `Flavor::proxies_on_grid`).
+- `consensus-sim`'s grid flavors (`Flavor::partitions`, and `Flavor::compartments` with proxy leaders on a full grid).
   The Phase-2 rule of the oracles is written again from the papers (`oracle/quorum.rs`,
   `Phase2Rule`), and a test agrees with `AcceptorConfig::has_phase2_quorum` on every subset of
   small systems.

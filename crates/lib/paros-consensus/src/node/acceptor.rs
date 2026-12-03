@@ -211,24 +211,13 @@ impl ColocatedNode {
                 );
             }
             AcceptOutcome::Admitted => {
-                // The redirect hint is the message's own `leader`, never
-                // `ballot.node`. They are the same node for an elected
-                // leader, and deliberately different after a cooperative
-                // handoff: the ballot keeps naming the node that owns the
-                // authority, while the node exercising Phase 2 — the one a
-                // client must be sent to — is the one this `Accept` names as
-                // its leader. Pointing at `ballot.node` there sent clients to
-                // a node that had already stepped down, and, when this node
-                // *is* `ballot.node` (the predecessor accepting under the
-                // authority it just gave away), made a Follower name itself as
-                // leader and redirect clients to itself.
-                // A leader at this very ballot holds it by a handoff, and the
-                // `Accept` is its predecessor's, still in flight from before
-                // the authority moved (#313: a proxy's fan-out is the common
-                // case). One ballot has one proposer at a time, so the vote
-                // stands, but the hint is stale: the successor keeps leading.
-                let inherited = self.role == NodeRole::Leader && ballot == self.ballot;
-                if inherited {
+                // A leader at this very ballot steps its own round: a proxy
+                // leader fanned the leader's `Accept` out to every acceptor,
+                // this node among them (#313). One ballot has one proposer,
+                // so the vote stands and the leader keeps its role, its hint
+                // and its `CheckQuorum` clock.
+                let own_round = self.role == NodeRole::Leader && ballot == self.ballot;
+                if own_round {
                     // Keep the role, the hint and the CheckQuorum clock.
                 } else if leader != me && self.role != NodeRole::Follower {
                     self.become_follower(Some(leader));

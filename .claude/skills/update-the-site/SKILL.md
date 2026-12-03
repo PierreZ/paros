@@ -22,7 +22,7 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | single decree | `paxos/single-decree.md` |
 | slots, the leader, persist-before-send, reads | `paxos/multi-paxos.md` |
 | matchmakers, reconfiguration, GC | `paxos/matchmaker.md` |
-| proxy leaders, batchers, replicas, handoff | `paxos/compartmentalized.md` |
+| proxy leaders, batchers, replicas | `paxos/compartmentalized.md` |
 | quorum systems, grids, partitions | `paxos/quorums.md` |
 | the Paxos section's landing page, the order of the flavors | `paxos/index.astro` |
 | a knowledge card in `docs/knowledge/concepts/` | `paxos/concepts.astro`: a new card needs its entry in `SHOWN`, or the build fails |

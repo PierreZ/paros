@@ -68,7 +68,7 @@
 //! `{0, 2, 3}` and died; an acceptor that promised that `Prepare` served
 //! reads over a majority `{2, 3}` of the new configuration and missed the
 //! slot for a second. The basis is learned only from a leadership that won
-//! its ballot (its election, its handoff install, its beat), with that
+//! its ballot (its election, its beat), with that
 //! leadership's fence — everything an earlier configuration chose sits at
 //! or below it (the Phase 1 that won covered every configuration in
 //! `H_b`) — and a read is served at `max(watermark, fence)`. A node whose
@@ -99,7 +99,7 @@ use crate::types::{Ballot, Slot};
 /// such a belief misses them (the #260 witness: a slot chosen by `{0}` under
 /// `q2 = 1`, a read served by `{2, 3}` of the campaign's majority). A basis
 /// is therefore learned only from a leadership that **won** its ballot — its
-/// own election or handoff install, or its beat — and a read served under
+/// own election, or its beat — and a read served under
 /// it covers `max(watermark, fence)`: the fence for what earlier
 /// configurations chose, the row's watermark for what this ballot chose. On
 /// plain Multi-Paxos the basis is the static configuration with no fence.

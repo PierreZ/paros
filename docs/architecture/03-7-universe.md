@@ -178,9 +178,9 @@ namespace, with a liveness property (the move ends, or its abort ends) and its c
   old cell.
 - **A journal move follows the papers** (decided by Pierre on 2026-10-21, #232): DPaxos for the
   leader, WPaxos for the data. Warm non-voting replicas first (WPaxos §5.2), one Matchmaker
-  reconfiguration to the target (no intermediate configuration with fewer members), hand off the
-  leader with `relinquish_to` (DPaxos §4.4), then forget the old configuration once it is sealed
-  and the successor is in force (rule 1). A lost handoff costs an election, never safety.
+  reconfiguration to the target (no intermediate configuration with fewer members), a leader in
+  the target by an election, then forget the old configuration once it is sealed and the new
+  leader is in force (rule 1). The DPaxos handoff (§4.4) is not used: the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`.
 - **No lock during a move** (decided on 2026-11-01, #784, option A). The source stops its steps
   for the namespace and writes a release; the target then claims and drives the move. The
   namespace serves reads and writes for the whole move. A client that meets `MOVED` resolves

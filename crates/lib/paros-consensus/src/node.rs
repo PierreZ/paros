@@ -10,12 +10,10 @@ mod acceptor;
 mod authority;
 mod boot;
 mod catch_up;
-mod chain;
 mod counters;
 mod election;
 mod feedback;
 mod gc;
-mod handoff;
 mod helpers;
 mod invariants;
 mod learn;
@@ -26,22 +24,17 @@ mod quorum_reads;
 pub mod ready;
 mod reconfigure;
 mod replication;
-mod roll;
 mod view;
 
 pub(crate) use self::quorum_reads::READ_TTL_TICKS;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use self::counters::Counters;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
-pub use self::handoff::{
-    HANDOFF_BATCH, HANDOFF_FENCE_ELECTIONS, Handoff, HandoffCounters, LeadershipOrigin,
-};
 pub use self::matchmaking::MatchStep;
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{ReconfigureRefusal, ReconfigureResult};
 pub use self::replication::HEARTBEAT_TICKS;
-pub use self::roll::{RollRefusal, RollResult};
 use crate::acceptor::Acceptor;
 use crate::belief::Belief;
 use crate::collector::Collector;
@@ -52,12 +45,11 @@ use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
-use crate::matchmaker::{GcRequest, MatchRequest, SegmentPublish};
+use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::retire_check::RejoinCheck;
 use crate::matchmaking::{Matchmaking, MembershipProbe, RetireCheck};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem};
 use crate::proposer::{Proposer, Round};
-use crate::publisher::Publisher;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
 use crate::replica::Replica;
 use crate::types::{Ballot, NodeId, Slot};
@@ -200,8 +192,8 @@ pub enum BeliefSource {
 ///
 /// - the **role transitions** (Follower / Candidate / Leader) the roles
 ///   themselves know nothing about,
-/// - the **timers**: the election clock, the heartbeat, the repair and
-///   handoff-fence deadlines,
+/// - the **timers**: the election clock, the heartbeat, the repair
+///   deadline,
 /// - the **message construction**: every role hands back a decision, and this
 ///   is where it becomes a [`Message`] addressed to somebody,
 /// - the **persist-before-send batch**: one ordered [`WriteOp`] sequence per
@@ -241,7 +233,7 @@ pub struct ColocatedNode {
     /// round change ([`ColocatedNode::reconfigure`]). The **read basis**
     /// (#260, [`ReadBasis`]) is the configuration this node's quorum reads
     /// are judged over, learned only from a leadership that won its ballot
-    /// (this node's own election or handoff install, or a leader's beat)
+    /// (this node's own election, or a leader's beat)
     /// with that leadership's fence. Never a `Prepare`'s configuration: a
     /// campaign may never finish, and the configurations it must cover hold
     /// slots its own quorums never voted. Volatile (`None` at boot, until
@@ -250,7 +242,7 @@ pub struct ColocatedNode {
     belief: Belief,
     /// Where the belief's configuration came from: the bootstrap default every incarnation
     /// boots with, or something this incarnation **heard** — a leader's
-    /// wire, its own election or handoff, an adopted effective configuration,
+    /// wire, its own election, an adopted effective configuration,
     /// or a membership probe's answer. Volatile, like the belief itself. A
     /// node whose belief is only the default probes the matchmakers before
     /// its first campaign or skip (#173); see [`BeliefSource`].
@@ -295,7 +287,7 @@ pub struct ColocatedNode {
     /// was in force here, or at which this node **registered** one that
     /// names it: `acceptors_since` restricted to the assignments that left
     /// this node inside `acceptors` (boot, `learn_config`,
-    /// `try_become_leader`, a handoff install, an adopted effective
+    /// `try_become_leader`, an adopted effective
     /// configuration), and the ballot of every campaign this node opened
     /// with a configuration naming it (`open_campaign`: the
     /// registration stays in the matchmakers' histories whether or not the
@@ -463,17 +455,6 @@ pub struct ColocatedNode {
     /// Garbage-collection requests to send this batch (#123), drained via
     /// [`Ready::gc_requests`] over the same matchmaker wire.
     pending_gc_requests: Vec<(MatchmakerId, GcRequest)>,
-    /// The publishes of the chain of segments (R5 of §4.7) that no majority
-    /// of the believed matchmaker set acked yet: one for each `Roll` this
-    /// node's walk applied. `None` on plain Multi-Paxos, always.
-    publisher: Option<Publisher>,
-    /// The first slot whose `Roll`, once folded, the publisher has not
-    /// noted yet: every path that folds (the walk, a refold past a healed
-    /// hole, a trim-point jump, the boot) notes from here up to the fold.
-    rolls_noted: Slot,
-    /// Publishes to send this batch, drained via
-    /// [`Ready::segment_publishes`] over the matchmaker wire.
-    pending_segment_publishes: Vec<(MatchmakerId, SegmentPublish)>,
     /// The matchmaker set this node believes authoritative (#125): the
     /// bootstrap set at generation 0 on boot, moved forward by a refusal
     /// naming a successor, by a matchmaker-set reconfiguration this node
@@ -512,17 +493,6 @@ pub struct ColocatedNode {
     /// does not know whether its last campaign prepared, so it starts at
     /// `None`, the strict rule.
     unprepared_campaign: Option<Ballot>,
-    /// How this node came to hold its current leadership (see
-    /// [`LeadershipOrigin`]). `Elected` on every non-leader.
-    leadership_origin: LeadershipOrigin,
-    /// Ticks a handoff-installed leadership has held an **uncovered inherited
-    /// fence** (its chosen prefix still below the proposer's `fence`). Drives the
-    /// resignation that hands an unrecoverable inherited log back to an
-    /// ordinary Phase 1; reset whenever the fence is covered.
-    handoff_fence_elapsed: u64,
-    /// Monotone cooperative-handoff counters this incarnation, for the
-    /// driver's audit report.
-    handoff: HandoffCounters,
     /// The batch in flight ([`Ready::release`]): its number while the driver
     /// flushes it, `None` once [`ColocatedNode::durable`] took it back. No
     /// input arrives while a batch flies (`assert_invariants`).
@@ -595,21 +565,6 @@ impl ColocatedNode {
             Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
             Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
-            Message::Relinquish {
-                from,
-                to,
-                ballot,
-                from_slot,
-                next_slot,
-                decided,
-                pending,
-                config,
-                prior,
-            } => {
-                self.on_relinquish(
-                    from, to, ballot, from_slot, next_slot, decided, pending, config, &prior,
-                );
-            }
             Message::Heartbeat {
                 from,
                 ballot,
@@ -688,8 +643,7 @@ impl ColocatedNode {
     /// column is learned by every later election; which column a slot uses
     /// is a load-spreading choice, never a safety one. The round records
     /// the column it was opened against, so its re-sends and its decision
-    /// stay on that column; a handoff successor or a restarted leader that
-    /// re-proposes the slot derives `slot % cols` afresh, and two fan-outs
+    /// stay on that column; a new leader that re-proposes the slot derives `slot % cols` afresh, and two fan-outs
     /// of one `(slot, ballot, command)` to two columns are P2b-idempotent.
     /// A proxy contributes nothing to the decision, so which proxy runs a
     /// round — or whether the leader runs it itself — is the same kind of
@@ -818,11 +772,6 @@ impl ColocatedNode {
     /// is judged and applied by every node when the slot enters its contiguous
     /// chosen prefix (see `ColocatedNode::advance_chosen_index`).
     ///
-    /// A [`Control`] cannot name a `Roll`: the cut is
-    /// [`Command::Roll`], proposed only by
-    /// [`ColocatedNode::roll`], which refuses it on a deployment with no
-    /// matchmakers.
-    ///
     /// # Panics
     ///
     /// If an internal invariant is broken (a programmer error, never an
@@ -863,9 +812,8 @@ impl ColocatedNode {
         self.propose_command_at(Command::Control(control), delegation)
     }
 
-    /// The leader half of [`ColocatedNode::propose_control_in`] and of
-    /// [`ColocatedNode::roll`]: open a round for a command that is not a
-    /// client write.
+    /// The leader half of [`ColocatedNode::propose_control_in`]: open a
+    /// round for a command that is not a client write.
     fn propose_command_at(&mut self, command: Command, delegation: Delegation) -> ProposeResult {
         assert!(
             command.write().is_none(),
@@ -1084,7 +1032,6 @@ impl ColocatedNode {
             // clock (#1002 (retire fence gaps)).
             self.tick_probe();
         }
-        self.tick_handoff_fence();
         self.tick_repair();
         // Quorum reads: expire what outlived the window, serve the rest.
         self.tick_quorum_reads();
@@ -1322,7 +1269,6 @@ impl ColocatedNode {
                 | Message::CatchUpRequest { from, .. }
                 | Message::CatchUpResponse { from, .. }
                 | Message::TrimmedTo { from, .. }
-                | Message::Relinquish { from, .. }
                 | Message::Heartbeat { from, .. }
                 | Message::HeartbeatAck { from, .. }
                 | Message::PreReadAck { from, .. } => *from == me,
@@ -1424,7 +1370,6 @@ impl ColocatedNode {
         self.pending_read_states.clear();
         self.pending_match_requests.clear();
         self.pending_gc_requests.clear();
-        self.pending_segment_publishes.clear();
         self.pending_recovery_batch = None;
         // An acknowledged batch leaves nothing to persist, send or apply.
         assert!(

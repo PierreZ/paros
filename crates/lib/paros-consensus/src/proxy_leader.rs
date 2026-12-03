@@ -35,9 +35,8 @@
 //!   `C_b`'s addressees in the slot's column, `reply_to` still naming
 //!   itself and `config` stripped (an acceptor-bound `Accept` carries
 //!   none; the acceptors' wire is what it was). A duplicate at an **open**
-//!   round re-fans-out — P2b-idempotent, and what a leader's re-send and a
-//!   handoff successor's re-delegation rely on, the latter refreshing the
-//!   `leader` the fan-out names. A delegation at a round this proxy
+//!   round re-fans-out — P2b-idempotent, and what a leader's re-send relies
+//!   on. A delegation at a round this proxy
 //!   remembers **closed** at that ballot is ignored: the leader learns the
 //!   decision from the `Commit`, or takes the round back
 //!   ([`crate::ColocatedNode::take_back_delegated`]) if the `Commit` was
@@ -209,8 +208,7 @@ pub struct ProxyLeader {
     rounds: Rounds<NodeId, Command>,
     /// Per open round, the leader that delegated it — what the fan-out
     /// names as the leader hint and what a `Nack` is relayed to. Refreshed
-    /// by every delegation, so a handoff successor's re-delegation updates
-    /// it.
+    /// by every delegation.
     delegators: BTreeMap<Slot, NodeId>,
     /// Rounds closed here, with the ballot each was decided at, bounded by
     /// [`DONE_MEMORY`].
@@ -374,8 +372,8 @@ impl ProxyLeader {
                 "every open proxy round runs at the proxy's ballot"
             );
             // One ballot, one proposer (P2b): a re-delegation carries
-            // the round's own command, verbatim — a handoff successor
-            // re-proposes what it inherited, a re-send what it sent.
+            // the round's own command, verbatim — a re-send carries what
+            // it sent.
             assert!(
                 *round.command() == command,
                 "a re-delegation at the open round's ballot carries the round's command"

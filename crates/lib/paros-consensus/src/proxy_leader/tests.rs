@@ -138,8 +138,8 @@ fn a_delegated_round_is_fanned_out_folded_and_committed() {
     assert_eq!(proxy.counters().ignored, 1);
 }
 
-/// A re-delegation re-fans-out with the *new* leader hint (a handoff
-/// successor), a lower ballot is ignored, a higher one replaces the
+/// A re-delegation re-fans-out with the leader hint it carries, a lower
+/// ballot is ignored, a higher one replaces the
 /// round, and a delegation for another proxy is not this proxy's.
 #[test]
 fn re_delegations_refresh_the_leader_and_ballots_order_the_rounds() {
@@ -150,7 +150,7 @@ fn re_delegations_refresh_the_leader_and_ballots_order_the_rounds() {
     let out = drain(&mut proxy);
     assert!(
         matches!(&out[0].1, Message::Accept { leader, .. } if *leader == NodeId(1)),
-        "the re-fan-out names the successor"
+        "the re-fan-out names the hint of the re-delegation"
     );
     assert_eq!(proxy.counters().refanned, 1);
     proxy.step(delegation(0, 2, ballot(2, 2), 4, cmd(9)));
@@ -530,9 +530,9 @@ fn a_proxy_refuses_invalid_limits() {
 
 /// Two delegations at one `(slot, ballot)` with two commands break P2b
 /// (one ballot, one proposer): a detected safety violation, so the proxy
-/// stops on it (decision 30 keeps such an assertion). A handoff successor
-/// re-delegates the inherited command at the same ballot, which the proxy
-/// folds: `re_delegations_refresh_the_leader_and_ballots_order_the_rounds`.
+/// stops on it (decision 30 keeps such an assertion). A re-delegation of
+/// the same command at the same ballot is folded:
+/// `re_delegations_refresh_the_leader_and_ballots_order_the_rounds`.
 #[test]
 #[should_panic(expected = "a re-delegation at the open round's ballot carries the round's command")]
 fn two_commands_at_one_ballot_and_slot_stop_the_proxy() {

@@ -61,7 +61,7 @@ A `Ballot` is `{ round: u64, node: NodeId }`, ordered by round, then by node
 6. `fold_promise` merges each page by highest ballot per slot (`merge_report`).
 7. When `Election::covered` is true, `try_become_leader` closes Phase 1, sets `next_slot` one
    past the highest reported slot, opens the authority (see the CheckQuorum card), and opens a
-   `Recovery` with `RecoveryPolicy::Phase1Backed`.
+   `Recovery`.
 8. `pump_leader_recovery` walks `[first_unchosen, next_slot)` one bounded page at a time: a
    reported slot is re-proposed with its value (`RecoveryStep::Recovered`), an unreported slot
    gets `Control::Noop` (`RecoveryStep::Fill`).
@@ -120,8 +120,7 @@ The invariant is [PMMC §2] **A5**: if a quorum accepted `⟨b, s, c⟩`, every 
 
 Rule 3 is where `record_own_round` matters. The allocator is derived at boot from the
 accepted log. If a leader opens a round but leaves no record of it, a restart rewinds the
-frontier, and an inherited authority (see the handoff card) can allocate the slot again at
-the same ballot. So the leader records every round it opens in its own log, durably, before
+frontier. So the leader records every round it opens in its own log, durably, before
 the `Accept` leaves, even when its own vote does not count.
 
 Under matchmakers, the quorum in rules 1 and 2 must be a Phase-1 quorum of **every** prior
@@ -160,13 +159,13 @@ quorum drawn mostly from `C1` can miss every Phase-2 quorum of `C2`.
 | The Phase-1 boundary | `node/election.rs`: `start_phase1` |
 | The promise tally and P2c merge | `paros-consensus/src/proposer/election.rs`: `Election`, `Proposer::open_phase1`, `fold_promise`, `phase1_won`, `close_phase1`; `proposer.rs`: `merge_report` |
 | The win, the allocator, the gap fill | `node/election.rs`: `try_become_leader`, `pump_leader_recovery` |
-| What licenses a fill | `paros-consensus/src/proposer/recovery.rs`: `RecoveryPolicy::Phase1Backed` vs `Inherited` |
+| What licenses a fill | `paros-consensus/src/proposer/recovery.rs`: `Recovery` (always out of a won Phase 1) |
 | The `Noop` | `paros-consensus/src/journal/command.rs`: `Control::Noop` |
 | The durable frontier | `paros-consensus/src/node/phase2.rs`: `record_own_round` |
 | The acceptor side | `paros-consensus/src/node/acceptor.rs`: `on_prepare` |
 
 The rule is stated in the doc comments of `Election` (cross-configuration completion),
-`RecoveryPolicy`, `try_become_leader` (the gap-fill block) and `record_own_round`. AGENTS.md
+`Recovery`, `try_become_leader` (the gap-fill block) and `record_own_round`. AGENTS.md
 lists two of them under "Protocol invariants to remember".
 
 **Judges today:**
@@ -205,8 +204,7 @@ lists two of them under "Protocol invariants to remember".
 - [paxos-vs-raft §3.3] re-stamps each adopted entry with the new term; paros does the same
   (the re-proposal runs at the new ballot), and Raft does not.
 - frankenpaxos sends the recovery `Phase2a`s through a proxy leader. paros never delegates an
-  election's recovery: `pump_leader_recovery` uses `Delegation::Colocated` for
-  `Phase1Backed`, so a fresh leadership depends on no proxy (`node/phase2.rs` module doc).
+  election's recovery: `pump_leader_recovery` uses `Delegation::Colocated`, so a fresh leadership depends on no proxy (`node/phase2.rs` module doc).
 - [PMMC §4.1] sends the first unknown slot in `p1a`; paros does the same with `from_slot`, and
   starts it lower when a faulty or folded hole sits below the chosen prefix
   (`start_phase1`, Stage 8).
@@ -227,17 +225,12 @@ lists two of them under "Protocol invariants to remember".
 - **The read basis before recovery (#263).** Under `q2 = 1` the leader's own accept decides a
   re-proposed slot inside the pump. The read basis must be open first (witness
   17670199652380691451, commit `11486ba`).
-- **The record of a delegated round.** The proxy model checker (seed 756) found that a
-  delegated round left no record at the leader; a rebooted successor rewound its frontier and
-  allocated one slot twice at one ballot. `record_own_round` closed it.
 - **Fill only from a Phase-1 report.** A `Noop` fill without a quorum report can overwrite a
-  chosen value. That is why `RecoveryPolicy` is an explicit type and why a handoff never fills.
+  chosen value. That is why a `Recovery` comes only out of a won Phase 1.
 
 ## 11. Relatives
 
 - [Leadership fence and CheckQuorum](check-quorum.md): the authority the win opens.
-- [Leader handoff](leader-handoff.md): a leadership without Phase 1, and the reason
-  `RecoveryPolicy::Inherited` exists.
 - Paging a campaign (`keep_alive_from`, #428): card waits for a source.
 - [Single-decree Paxos](single-decree-paxos.md), [the Multi-Paxos log](multi-paxos-log.md),
   [persist before send](persist-before-send.md), [pipelining and resend](pipelining-and-resend.md),

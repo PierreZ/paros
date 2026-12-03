@@ -23,8 +23,12 @@ Test only: `publish = false`, never a dependency of another crate.
   a test that agrees with `AcceptorConfig::has_phase2_quorum` on every subset of small systems.
 - **Every oracle has a control**: a `Mutant` planted in the driver or the disk, and a test in
   `tests/mutants.rs` that the oracle catches it. A new oracle gets its mutant in the same PR.
-- **Every flavor names the sites it must reach** (`reach::*`), and `campaign` fails when no seed
-  reaches one. A site name is at most 63 bytes: the assertion table keeps no more, and a cut
+- **One list of flavors.** `for_each_flavor!` (`cluster/flavor.rs`) names the constructor of
+  every flavor, once. `Flavor::all`, the walks of `tests/flavors.rs`, the coverage gate and the
+  differential check all read it, so a new flavor is one line there. A flavor that a second one
+  covers (the same parties, a subset of its moves) goes: merge its sites into the larger one.
+- **Every flavor names the sites it must reach** (`Flavor::reach`, from `reach::*`), and
+  `campaign` fails when no seed reaches one. A site name is at most 63 bytes: the assertion table keeps no more, and a cut
   name never matches (`campaign::try_campaign` refuses a longer one).
 - **The campaign owns the assertion table** (`src/campaign.rs`). moonpool-walk judges every
   sometimes site it sees, the core's `probe!`s too. The campaign installs the table itself, so
@@ -67,8 +71,7 @@ Test only: `publish = false`, never a dependency of another crate.
 - **Every trace spec names the rules its checked walks must meet** (`Spec::rules`,
   `cluster/trace/rules.rs`; #1231 (traced walks reach the rules)): a promise that reports a vote,
   a win above slot 0, three wins in one walk, a `Noop` gap fill, a vote, a learn, a `record`, a
-  restart, and the rules of the spec's own flavor (a handoff with a pending slot and its
-  install; a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
+  restart, and the rules of the spec's own flavor (a proxy commit after a proxy crash; a second configuration, a `Prepare` over two
   configurations and a GC request above frontier 0; a read basis from a beat, a reader that
   answers itself, a read after a completed write, an answer above the basis; a compaction that
   keeps a record, a trim jump, a promise after a compaction; a replica that boots again, moves
@@ -93,12 +96,9 @@ Test only: `publish = false`, never a dependency of another crate.
     `PERSIST_BEFORE_SEND`, `LEARNED_CHOSEN`, `JOURNAL_FOLD`, `PREFIX_SHRINKS` (the durable
     chosen prefix never shrinks: a crash may take back only what no fsync covered),
     `ONE_PROPOSAL` (every `Accept` that a node or a proxy sends at one `(slot, ballot)` carries
-    one command, across a handoff, a restart and a duplicated `Relinquish`; #1292 (duplicated
-    Relinquish)), `CHAIN_TRUE` (every record of the chain of segments that a matchmaker holds is
-    the one the chosen log gives: a start and an end each at the slot after a chosen `Roll` that
-    the journal rules fold into the next segment, the replicas that `Roll` named, and the boundary
-    state, term included, that the journal rules fold after it; judged after each publish and each
-    handover step at a matchmaker).
+    one command, across a restart and a duplicated delegation; its control is
+    `Mutant::TornFanout`, a driver that sends each copy of an `Accept` after the first with
+    another command).
   - `journal.rs` → `JournalSpec`: the single-writer journal contract
     (`docs/journal/02-data-plane.md` §J2.1-§J2.3, §J2.6 (tag `journal-design-a`)) written again, folded over the
     commands the ledger knows chosen. `JOURNAL_FOLD`: every party folds each slot to the outcome
@@ -171,12 +171,12 @@ Test only: `publish = false`, never a dependency of another crate.
     crashes that have one (`LOST_UNSYNCED`).
 - `cluster/trace.rs` + `cluster/trace/` → `Tracer`, `ClusterEvent`, `Spec`: the steps of a cluster walk as
   events, and the trace specs that judge them. `encode.rs` writes every event in one encoding;
-  `multi_paxos.rs`, `proxy_leader.rs`, `leader_handoff.rs`, `matchmaker.rs`, `reads.rs`,
+  `multi_paxos.rs`, `proxy_leader.rs`, `matchmaker.rs`, `reads.rs`,
   `truncation.rs`, `compartments.rs`, `faults.rs` and `handover.rs` each say which events their
   spec keeps (`Spec::keeps`, a list of the model's own steps). Every spec of `node/` keeps the floor steps
   (`Fold`, `Compact`, `Trim`): a node that jumps to a trim point learns from it on, so a spec
   that dropped the jump refuses a correct learn after it. `node.rs` defines the constants of
-  the ten trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
+  the nine trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
   proxy round that ends with no decision (a relayed `Nack`, or an eviction of `ProxyLeader::tick`) is a `Close`. In a batch, the tracer writes the votes that
   are not the leader's own round and each trim jump before the learns, and each compaction
   after them: a node learns a value it holds, from its trim point on. `reads.rs` records the
@@ -186,7 +186,8 @@ Test only: `publish = false`, never a dependency of another crate.
   reports) and each record a boot reads faulty (`Rot`); `handover.rs` the handover steps of a
   matchmaker (`MmStop`, `MmBoot`, `MmVote`, `MmActivate`), read from its durable state before
   and after it steps a request. `rules.rs` → `Rule`,
-  `Spec::rules`: the steps each spec's checked walks must take.
+  `Spec::rules`: the steps each spec's checked walks must take; `exists!` writes a rule that one
+  event meets. `tests/traces.rs` picks the walks that TLC checks with one search (`search`).
 - `decree.rs` → `DecreeModel`: single-decree Paxos (`paros_consensus::decree`), three acceptors
   and two proposers, for each `Phase1Rule`. `DecreeEvent` and `trace` are its steps for
   `specs/tla/decree/DecreeTrace.tla`.
@@ -200,45 +201,38 @@ Test only: `publish = false`, never a dependency of another crate.
 
 ## Tests and seeds
 
-- `tests/flavors.rs` → one walk for each flavor: single decree, Multi-Paxos on three and on five
-  (with truncation), the handoff, grid quorums, acceptor partitions, proxy leaders (on a majority
-  and on a grid), replicas, leaderless reads, every compartment, the batcher, matchmakers with
-  reconfiguration, matchmakers with every compartment, disk faults (on five and on three), retirement
-  and rejoin, the matchmaker set handover, and leaderless reads on matchmakers whose pools lag
-  (`lagging-reads`, #1228 (stale read by a lagging reader)), and Multi-Paxos on five steered
-  toward compactions (`compaction`, `Steer::Compacting`: a client claims an unclaimed journal
-  and often truncates, and the first leader that compacts steps down once), every compartment
-  steered the same way (`compartments-compaction`), and retirement steered toward retirements
-  (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the operator
-  retries the node it asked the matchmakers to check), and every compartment with matchmakers
-  steered toward reconfigurations (`reconfiguring`, `Steer::Reconfiguring`: a quarter of the
-  client moves are reconfigurations), and matchmakers steered toward the `Roll` (`segments`,
-  `Steer::Rolling`: a quarter of the proposals are `ColocatedNode::roll`, with the same replicas
-  or two pool nodes, and half the admitted rolls step the leader down; recovery pages of one, and
-  in the chaos phase a slow driver holds back the recovery pages of half the leaders that still
-  have values to propose again, until the next roll, which goes to such a leader first; it must
-  reach a valid `Roll`, two `Roll` rounds open at once, a trim jump past a `Roll`, and a `Roll`
-  admitted while the recovery still holds values to propose again, and a publish of a segment's
-  end that a majority of the matchmakers holds), and the journal controller (`healing`: matchmakers,
+- `tests/flavors.rs` → one walk for each flavor of `for_each_flavor!` (a test named as its
+  constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120), plus the single decree
+  and the batcher. The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
+  partitions (`partitions`), proxy leaders on a majority
+  (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
+  truncation), Multi-Paxos on five steered toward compactions (`compaction`,
+  `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first
+  leader that compacts steps down once), every compartment steered the same way
+  (`compartments_compacting`), disk faults (on five and on three), matchmakers with
+  reconfiguration, matchmakers with every compartment (`reconfigured_compartments`), and the
+  same steered toward reconfigurations (`reconfiguring`, `Steer::Reconfiguring`: a quarter of
+  the client moves are reconfigurations), retirement and rejoin, and the same steered toward
+  retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
+  operator retries the node it asked the matchmakers to check), leaderless reads on matchmakers
+  whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
+  handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
-  replace it and retire the spare that leaves; the operator makes no move). 60 seeds each in CI; `lagging-reads`
-  takes 120. The `lagging-reads` walk is steered (`Steer::LaggingReader`) and is the control of
-  #1228: with the reader gated on its belief ballot, seeds 67, 71 and 99 serve a stale read that
-  `READ_SEES_WRITES` catches.
+  replace it and retire the spare that leaves; the operator makes no move). The `lagging_reads`
+  walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
+  its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the
-  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`; `Mutant::EarlyPublish`: a leader's driver
-  publishes the end of the tail segment as the leader admits a `Roll`, caught by `CHAIN_TRUE`;
-  `Mutant::CorruptTrimSegment`: a trim jump
-  that carries the next segment, caught by the journal rules, whose spec folds the `Roll`).
+  node that leaves runs on, caught by `HEALED`; `Mutant::LateView`: the fresh controller sees the stale rounds, caught by `NO_FALSE_SILENCE`.)
 - `tests/differential.rs` → the differential check of the core (#1101 (one Belief role, one
   copy of the retained log)): every flavor walks 12 fixed seeds, and the cluster folds every
   batch that a node, a proxy leader or a replica hands its driver into one FNV-1a digest
-  (`Cluster::ready_digest`). `tests/differential.txt` holds the digests. A change that says it
+  (`Cluster::ready_digest`), every flavor of `Flavor::all` and two with small pages.
+  `tests/differential.txt` holds the digests. A change that says it
   changes no behaviour of the core leaves the file as it is; a pull request that changes the
   core's behaviour or a walk on purpose writes it again (`DIFFERENTIAL_WRITE=1`) and names the
   change.
-- `tests/coverage.rs` → coverage-driven simulation (#1199): every flavor, and nine of them with
-  small pages, walk with exploration on (moonpool-walk's `Walk::explore`): a run that passes a
+- `tests/coverage.rs` → coverage-driven simulation (#1199): every flavor of `Flavor::all`, and
+  the nine of `PAGED` with small pages, walk with exploration on (moonpool-walk's `Walk::explore`): a run that passes a
   site for the first time, or covers a new edge of the core, is branched, and its children
   replay it up to that step and then draw a new schedule. The gate is the union over all walks:
   every core probe reached, every allowed move made. Its budget is its own (`SEEDS` = 300 root
@@ -260,8 +254,7 @@ Test only: `publish = false`, never a dependency of another crate.
   control that the oracles pass. Single decree against `decree/`; every cluster flavor against
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
-  `Mutant::KeepProxyRounds`); the handoff against `node/LeaderHandoffTrace` (control: a handoff
-  that rewinds the frontier, `Mutant::RewindHandoff`); every flavor without matchmakers against
+  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `partitions`, `proxies`, `compartments` and `compaction` against
   `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);
@@ -284,7 +277,10 @@ Test only: `publish = false`, never a dependency of another crate.
   replace a member follows the calm, and 250 quiet steps keep too many events), the others
   10: a retirement needs a leader that stands while its GC floor becomes effective, and a
   delegated round under a new configuration needs a leadership of it that settles. Every
-  control searches from seed 1, never from a seed picked by hand. A cluster walk has
+  control searches from seed 1 up to one bound that every control shares (`MUTANT_SEEDS` in
+  `tests/traces.rs`, `SEEDS` in `tests/mutants.rs`), never a seed or a bound of its own: a walk
+  change moves the seed at which a bug shows, and a control that finds none gets a steer
+  (Pierre, 2026-12-03: no pinned seed). A cluster walk has
   150 chaos steps. Each test searches the seeds (at most 300, oracles on, no TLC) and TLC checks
   the first seed and each seed that meets a rule of the spec that no checked seed met before; a
   walk of more than 200 kept events is skipped (TLC grows faster than the trace). The test fails
@@ -306,5 +302,5 @@ Test only: `publish = false`, never a dependency of another crate.
 
 Every cluster flavor has a trace spec (#1198 (trace checking), #1231 (traced walks reach the
 rules)). Every cluster trace spec extends `node/`, so one model judges the log, the
-matchmaking, the GC, the proxy rounds and the handoff of every walk (#1343 (merge proxy and
+matchmaking, the GC, the proxy rounds and the leadership of every walk (#1343 (merge proxy and
 handoff into the node model)).

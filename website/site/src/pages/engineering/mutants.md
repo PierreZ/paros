@@ -54,8 +54,7 @@ view of the node) merged, each with no survivor left in its group. Groups A and 
 The walks have their own mutants: a bug planted in the driver of a walk, never in the core. Each
 oracle and each trace check must fail on its bug. For example, `SkipPersist` sends before the
 disk write (`PERSIST_BEFORE_SEND` fails), `ForgetVotes` loses votes in a crash (`ONE_VALUE`
-fails), and `RewindHandoff` empties the payload of a handoff (the trace check of
-`LeaderHandoffTrace.tla` refuses it). The [safety case](../) names the mutants of each claim.
+fails), and `TornFanout` sends two commands at one slot and ballot (`ONE_PROPOSAL` fails). The [safety case](../) names the mutants of each claim.
 
 ## Hard assertions
 

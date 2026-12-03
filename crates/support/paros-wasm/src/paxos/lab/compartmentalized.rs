@@ -197,14 +197,14 @@ fn accept_of_p0(m: &WireMessage) -> bool {
 }
 
 /// Node 0 hands slot 0 to proxy leader 0.
-fn handoff_0(m: &WireMessage) -> bool {
+fn delegate_0(m: &WireMessage) -> bool {
     is(m, "Accept", 0, "n0", "p0")
 }
 
 /// Proxy leader 0 still counts slot 0, or will once it gets the slot: it
 /// sends the Accepts again on each of its beats, so more votes come.
 fn p0_will_count(lab: &Lab) -> bool {
-    !lab.desk().written(0) || lab.desk().counts(0, 0) || on_wire(lab, handoff_0) > 0
+    !lab.desk().written(0) || lab.desk().counts(0, 0) || on_wire(lab, delegate_0) > 0
 }
 
 const LOST_VOTES_PARTS: &[Part] = &[
@@ -219,7 +219,7 @@ const LOST_VOTES_PARTS: &[Part] = &[
                 return Some(Move::Extra { index: ALPHA });
             }
             drop_first(lab, vote_to_p0)
-                .or_else(|| deliver_first(lab, |m| accept_of_p0(m) || handoff_0(m)))
+                .or_else(|| deliver_first(lab, |m| accept_of_p0(m) || delegate_0(m)))
                 .or_else(|| {
                     lab.desk().counts(0, 0).then_some(Move::Extra {
                         index: PROXY_0_BEATS,
@@ -251,7 +251,7 @@ const LOST_VOTES_PARTS: &[Part] = &[
         plan: "Let proxy leader 0 beat, and deliver its Accepts, the votes and the Commits.",
         next: |lab| {
             deliver_first(lab, |m| {
-                is(m, "Commit", 0, "p0", "n") || accept_of_p0(m) || vote_to_p0(m) || handoff_0(m)
+                is(m, "Commit", 0, "p0", "n") || accept_of_p0(m) || vote_to_p0(m) || delegate_0(m)
             })
             .or_else(|| {
                 lab.desk().counts(0, 0).then_some(Move::Extra {

@@ -712,7 +712,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     }
 
     /// Learn that `command` is chosen at `slot` by `ballot` (the choosing
-    /// ballot a `Commit`, a catch-up or a handoff carried) and hold it as the
+    /// ballot a `Commit` or a catch-up carried) and hold it as the
     /// record of the slot. Returns the ballot of the record held after the
     /// learn.
     ///

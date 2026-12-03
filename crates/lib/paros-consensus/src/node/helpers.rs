@@ -1,6 +1,5 @@
 use super::{
-    Audience, Ballot, BeliefSource, ColocatedNode, Command, LeadershipOrigin, Message, NodeId,
-    NodeRole, Party, Slot,
+    Audience, Ballot, BeliefSource, ColocatedNode, Command, Message, NodeId, NodeRole, Party, Slot,
 };
 use crate::belief::Judgement;
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT};
@@ -59,7 +58,7 @@ impl ColocatedNode {
     //
     // **A plain deployment carries no configuration on the wire.** Every
     // message that can carry one (`Prepare`, a delegated `Accept`,
-    // `Heartbeat`, `Relinquish`, the read fence of a `PreReadAck`) carries
+    // `Heartbeat`, the read fence of a `PreReadAck`) carries
     // it only on a matchmaker deployment (a colocated `Accept` never does), where a peer must learn the configuration in
     // force off the wire; plain Multi-Paxos exchanges byte-for-byte today's
     // messages and never moves its static membership. The three helpers
@@ -77,8 +76,8 @@ impl ColocatedNode {
         wire
     }
 
-    /// The configuration in force on the wire — what a beat, a colocated
-    /// leader's delegated `Accept` and a handoff carry
+    /// The configuration in force on the wire — what a beat and a colocated
+    /// leader's delegated `Accept` carry
     /// ([`ColocatedNode::wire_config_of`] over `acceptors`).
     pub(super) fn wire_config(&self) -> Option<AcceptorConfig> {
         self.wire_config_of(self.belief.config())
@@ -207,8 +206,7 @@ impl ColocatedNode {
     }
 
     /// Learn the read basis `(config, since, fence)` of a leadership that
-    /// **won** `since` (#260): this node's own election or handoff install,
-    /// or a beat at or above its promise. The rule is the [`Belief`]'s: a
+    /// **won** `since` (#260): this node's own election, or a beat at or above its promise. The rule is the [`Belief`]'s: a
     /// matchmaker deployment only, forward only, and a configuration
     /// drawn from the pool.
     pub(super) fn learn_read_basis(
@@ -250,7 +248,7 @@ impl ColocatedNode {
     /// **The one way the configuration in force moves**: bind `config` to
     /// `since` and record what that does to this node's membership. Every
     /// site that moves it — [`ColocatedNode::learn_config`], a won election,
-    /// a handoff install, the adoption of an effective configuration — comes
+    /// the adoption of an effective configuration — comes
     /// through here, so none can forget the membership record that
     /// [`ColocatedNode::may_retire`] and the quorum reads depend on.
     ///
@@ -507,11 +505,6 @@ impl ColocatedNode {
     /// `pending_read_states` stay — a quorum read touches no leader state,
     /// and the driver drains the served ones this same batch.
     pub(super) fn clear_leadership_state(&mut self) {
-        // Leadership state dies whole, the inherited origin included: a
-        // demoted node holds no authority, so it can neither be a handoff
-        // leader nor be counted as one by the invariants.
-        self.leadership_origin = LeadershipOrigin::Elected;
-        self.handoff_fence_elapsed = 0;
         self.proposer.abandon();
         self.matchmaking = None;
         self.gc = None;
@@ -570,10 +563,7 @@ impl ColocatedNode {
     //
     // `leadership_settled` is the same question asked where the leadership
     // is moved or built on — a GC floor (`gc_covered`), a reconfiguration
-    // (`reconfigure`) and a handoff (`can_relinquish`, which further
-    // requires no local `faulty` record, a condition of its own). It used
-    // to add the replica's application repair, which #186 deleted with the
-    // application.
+    // (`reconfigure`).
 
     /// Whether Phase-1-shaped work is open on the proposer: an election
     /// recovery or a repair probe (see the note above).

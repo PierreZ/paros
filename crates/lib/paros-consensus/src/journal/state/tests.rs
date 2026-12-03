@@ -1,8 +1,6 @@
 use super::{JournalState, Outcome, WriterMode};
-use crate::journal::{
-    Command, Control, Entry, LeaderUuid, ReplicaSet, Roll, Segment, SegmentId, Seq,
-};
-use crate::types::{NodeId, Slot, Value};
+use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
+use crate::types::Value;
 
 fn write(leader: u128, seq: u64, records: &[&[u8]]) -> Command {
     Command::Write(Entry {
@@ -36,11 +34,8 @@ fn fold_in(mode: WriterMode, commands: &[Command]) -> (JournalState, Vec<Outcome
     let mut state = JournalState::default();
     let mut accepted: Vec<Entry> = Vec::new();
     let mut outcomes = Vec::new();
-    for (slot, command) in commands.iter().enumerate() {
-        let slot = Slot(u64::try_from(slot).expect("a test log fits in u64"));
-        let outcome = state.apply(mode, slot, command, |seq| {
-            accepted.iter().find(|e| e.seq == seq)
-        });
+    for command in commands {
+        let outcome = state.apply(mode, command, |seq| accepted.iter().find(|e| e.seq == seq));
         if let (Outcome::Accepted { .. }, Command::Write(entry)) = (&outcome, command) {
             accepted.push(entry.clone());
         }
@@ -265,159 +260,6 @@ fn a_multi_writer_journal_with_a_leader_fails_its_mode() {
     state.assert_mode(WriterMode::Multi, &Outcome::Noop);
 }
 
-fn roll(next: u64) -> Command {
-    Command::Roll(Roll {
-        next: SegmentId(next),
-        replicas: None,
-    })
-}
-
-#[test]
-fn a_roll_to_the_next_segment_ends_the_tail_at_its_slot() {
-    let (state, outcomes) = fold(&[set_leader(1, None), write(1, 0, &[b"a"]), roll(1)]);
-    let tail = Segment {
-        id: SegmentId(1),
-        start: Slot(3),
-    };
-    assert_eq!(outcomes[2], Outcome::Rolled(tail));
-    assert_eq!(state.segment, tail);
-    // A Roll moves no position and no leader.
-    assert_eq!(state.next_seq, Seq(1));
-    assert_eq!(state.term, 1);
-}
-
-#[test]
-fn a_roll_that_skips_or_repeats_a_segment_changes_nothing() {
-    let (state, outcomes) = fold(&[roll(2), roll(0), roll(1), roll(1), roll(2)]);
-    assert_eq!(outcomes[0], Outcome::RollIgnored(Segment::default()));
-    assert_eq!(outcomes[1], Outcome::RollIgnored(Segment::default()));
-    let first_roll = Segment {
-        id: SegmentId(1),
-        start: Slot(3),
-    };
-    assert_eq!(outcomes[2], Outcome::Rolled(first_roll));
-    assert_eq!(outcomes[3], Outcome::RollIgnored(first_roll));
-    assert_eq!(
-        outcomes[4],
-        Outcome::Rolled(Segment {
-            id: SegmentId(2),
-            start: Slot(5),
-        })
-    );
-    assert_eq!(state.segment.id, SegmentId(2));
-}
-
-#[test]
-fn a_roll_is_judged_alike_under_both_writer_modes_and_with_new_replicas() {
-    let named = Command::Roll(Roll {
-        next: SegmentId(1),
-        replicas: Some(ReplicaSet::new([NodeId(4), NodeId(5)])),
-    });
-    for mode in [WriterMode::Single, WriterMode::Multi] {
-        let (state, outcomes) = fold_in(mode, std::slice::from_ref(&named));
-        assert!(matches!(outcomes[0], Outcome::Rolled(_)));
-        assert_eq!(state.segment.start, Slot(1));
-    }
-}
-
-/// A state from outside the core is judged by `is_well_formed`, one check
-/// for each ordering that `assert_invariants` asserts.
-#[test]
-fn a_state_out_of_order_is_not_well_formed() {
-    use crate::journal::segment::{Segment, SegmentId};
-    let good = JournalState::default();
-    assert!(good.is_well_formed());
-    let tail = JournalState {
-        segment: Segment {
-            id: SegmentId(2),
-            start: Slot(5),
-        },
-        ..good.clone()
-    };
-    assert!(tail.is_well_formed());
-    let bad = [
-        JournalState {
-            first_seq: Seq(1),
-            ..good.clone()
-        },
-        JournalState {
-            term: 1,
-            ..good.clone()
-        },
-        JournalState {
-            leader: Some(LeaderUuid(1)),
-            ..good.clone()
-        },
-        JournalState {
-            leader: Some(LeaderUuid::UNSET),
-            term: 1,
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(1),
-                start: Slot(0),
-            },
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(0),
-                start: Slot(3),
-            },
-            ..good.clone()
-        },
-        JournalState {
-            segment: Segment {
-                id: SegmentId(4),
-                start: Slot(3),
-            },
-            ..good.clone()
-        },
-    ];
-    for state in bad {
-        assert!(!state.is_well_formed(), "{state:?}");
-    }
-}
-
-/// A valid `Roll` that names replicas gives them to the segment it opens; a
-/// valid `Roll` with none keeps the set before it (D4); a `Roll` that is not
-/// valid changes no set.
-#[test]
-fn a_roll_names_or_keeps_the_replicas_of_the_tail() {
-    use crate::journal::segment::{ReplicaSet, Roll, SegmentId};
-    let roll = |next: u64, replicas: Option<ReplicaSet>| {
-        Command::Roll(Roll {
-            next: SegmentId(next),
-            replicas,
-        })
-    };
-    let named = ReplicaSet::new([NodeId(3), NodeId(4)]);
-    let other = ReplicaSet::new([NodeId(5)]);
-    let mut state = JournalState::default();
-    assert_eq!(state.replicas, None);
-    let _ = state.apply(
-        WriterMode::Multi,
-        Slot(0),
-        &roll(1, Some(named.clone())),
-        |_| None,
-    );
-    assert_eq!(state.replicas.as_ref(), Some(&named));
-    let _ = state.apply(WriterMode::Multi, Slot(1), &roll(2, None), |_| None);
-    assert_eq!(
-        state.replicas.as_ref(),
-        Some(&named),
-        "a Roll with no set keeps it"
-    );
-    let _ = state.apply(WriterMode::Multi, Slot(2), &roll(2, Some(other)), |_| None);
-    assert_eq!(
-        state.replicas.as_ref(),
-        Some(&named),
-        "an ignored Roll names nothing"
-    );
-    assert_eq!(state.segment.id, SegmentId(2));
-}
-
 /// The postconditions of `apply` hold against a state they did not come
 /// from: a term that went back is a bug.
 #[test]
@@ -428,42 +270,5 @@ fn a_term_that_goes_back_is_a_bug() {
         leader: Some(LeaderUuid(1)),
         ..JournalState::default()
     };
-    JournalState::default().assert_transition(&before, Slot(0), &Outcome::Noop);
-}
-
-/// The tail segment's postconditions hold against a state they did not
-/// come from: a tail that went back is a bug.
-#[test]
-#[should_panic(expected = "a journal's tail segment never goes back")]
-fn a_tail_segment_that_goes_back_is_a_bug() {
-    let before = JournalState {
-        segment: Segment::default().rolled_at(Slot(2)),
-        ..JournalState::default()
-    };
-    JournalState::default().assert_segment(&before, Slot(3), &Outcome::Noop);
-}
-
-/// A `Roll` that reports another tail than the one after it is a bug.
-#[test]
-#[should_panic(expected = "a Roll reports the tail after it")]
-fn a_roll_that_reports_another_tail_is_a_bug() {
-    let after = JournalState {
-        segment: Segment::default().rolled_at(Slot(2)),
-        ..JournalState::default()
-    };
-    let other = Segment::default().rolled_at(Slot(4));
-    after.assert_segment(&JournalState::default(), Slot(2), &Outcome::Rolled(other));
-}
-
-/// An ignored `Roll` that names another tail than the one it was judged
-/// against is a bug.
-#[test]
-#[should_panic(expected = "an ignored Roll names the tail it was judged against")]
-fn an_ignored_roll_that_names_another_tail_is_a_bug() {
-    let other = Segment::default().rolled_at(Slot(4));
-    JournalState::default().assert_segment(
-        &JournalState::default(),
-        Slot(5),
-        &Outcome::RollIgnored(other),
-    );
+    JournalState::default().assert_transition(&before, &Outcome::Noop);
 }

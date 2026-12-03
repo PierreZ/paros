@@ -6,8 +6,7 @@
 //! with three nodes and plain majorities, and it grows the same running
 //! journal, one reconfiguration at a time, until it has five acceptors, then
 //! a grid of six, proxy leaders and replicas. On the way it hands over the
-//! matchmaker set and the leadership, cuts the log into segments, and
-//! survives two leader crashes. Each stage writes a record, and each node
+//! matchmaker set, and survives two leader crashes. Each stage writes a record, and each node
 //! serves the same journal at the end of each stage. Every claim of the trace
 //! is an assertion.
 //!
@@ -18,12 +17,12 @@
 //!
 //! [`ColocatedNode`] has no socket, no disk and no clock. The driver gives
 //! it a peer message (`step`), one unit of logical time (`tick`) or a client
-//! call (`propose`, `propose_control`, `reconfigure`, `roll`). Then it drains
+//! call (`propose`, `propose_control`, `reconfigure`). Then it drains
 //! `ready()`, in this order:
 //!
 //! 1. persist `ready.writes()`, and fsync them;
 //! 2. only then send `ready.messages()`, and the requests to the matchmakers
-//!    (`match_requests`, `gc_requests`, `segment_publishes`);
+//!    (`match_requests`, `gc_requests`);
 //! 3. learn `ready.committed()`, the slots that are now chosen;
 //! 4. call `ready.advance()`.
 //!
@@ -41,7 +40,7 @@
 //! configuration at a majority of the matchmakers, runs Phase 1 over each
 //! configuration that the matchmakers report, and then runs Phase 2 under
 //! the new one only. A deployment with no matchmakers is plain Multi-Paxos:
-//! it refuses `reconfigure` and `roll`.
+//! it refuses `reconfigure`.
 //!
 //! # The stages
 //!
@@ -55,13 +54,10 @@
 //! 5. Two proxy leaders run Phase 2 for the leader, and two replicas answer
 //!    the clients.
 //! 6. The matchmaker set hands over to a new set.
-//! 7. The leader hands its ballot to another node, with no election.
-//! 8. The leader cuts the log into a new segment. The replicas keep the
-//!    segment they hold, and seal at its end.
-//! 9. The leader crashes in the full deployment. A new leader takes over,
+//! 7. The leader crashes in the full deployment. A new leader takes over,
 //!    and the matchmakers forget the configurations that no leader needs.
-//! 10. Each deployment reports its feedback as plain data. The leader sees
-//!     a crashed member miss its quorum windows.
+//! 8. Each deployment reports its feedback as plain data. The leader sees
+//!    a crashed member miss its quorum windows.
 //!
 //! Further reading: Lamport, *Paxos Made Simple* (2001); Whittaker et al.,
 //! *Matchmaker Paxos* (2020) and *Scaling Replicated State Machines with
@@ -71,14 +67,12 @@
 mod common;
 
 use paros_consensus::contract::{MemStorage, Party};
-use paros_consensus::journal::{
-    Command, Control, JournalIdentifier, LeaderUuid, Outcome, ReplicaSet, Segment, SegmentId, Seq,
-};
+use paros_consensus::journal::{Command, Control, JournalIdentifier, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{MatchmakerPhase, ReconfigurerStep};
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem, ReplicaId,
 };
-use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult, RollResult};
+use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::{ReadOpen, ReadState};
 use paros_consensus::{
     Ballot, ColocatedNode, Config, Limits, MatchmakerReconfigurer, Message, NodeId, Slot, Storage,
@@ -125,8 +119,8 @@ fn config(id: NodeId) -> Config {
 }
 
 /// The records that the journal holds after each stage.
-const RECORDS: [&str; 10] = [
-    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet",
+const RECORDS: [&str; 8] = [
+    "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel",
 ];
 
 fn main() {
@@ -138,12 +132,10 @@ fn main() {
     grow_to_a_grid(&mut cluster, leader);
     add_proxies_and_replicas(&mut cluster, leader);
     hand_over_the_matchmakers(&mut cluster, leader);
-    let leader = hand_over_the_leadership(&mut cluster, leader);
-    roll_a_segment(&mut cluster, leader);
     crash_in_the_full_deployment(&mut cluster, leader);
     read_the_feedback(&mut cluster);
 
-    println!("\neach node serves the ten records; each replica serves segment 0");
+    println!("\neach node and each replica serves the eight records");
 }
 
 // ---- 1. three nodes ---------------------------------------------------------
@@ -508,129 +500,30 @@ fn hand_over_the_matchmakers(cluster: &mut Cluster, leader: NodeId) {
     check(cluster, 7);
 }
 
-// ---- 7. the leadership -------------------------------------------------------
+// ---- 7. a crash in the full deployment ----------------------------------------
 
-/// Stage 7: a cooperative handoff. The leader stops first and names its
-/// successor; the successor leads at the same ballot, with no Phase 1.
-fn hand_over_the_leadership(cluster: &mut Cluster, leader: NodeId) -> NodeId {
-    let next = N4;
-    println!("\n== 7. node {leader} hands the leadership to node {next}");
-    let ballot = cluster.node(leader).ballot();
-    cluster.take_delivered();
-    let handoff = cluster
-        .node(leader)
-        .relinquish_to(next)
-        .expect("a settled leader hands off");
-    assert_eq!(handoff.ballot, ballot);
-    cluster.settle();
-    assert!(cluster.node(next).is_leader());
-    assert!(!cluster.node(leader).is_leader());
-    assert_eq!(cluster.node(next).ballot(), ballot, "the same ballot");
-    assert!(
-        cluster
-            .take_delivered()
-            .keys()
-            .all(|(_, _, kind)| *kind != "Prepare"),
-        "no Phase 1"
-    );
-    println!("   node {next} leads at {ballot}, the same ballot, and no Prepare was sent");
-
-    // One hop: only the node that won a ballot in an election may hand it on.
-    assert!(cluster.node(next).relinquish_to(N5).is_none());
-    println!("   node {next} may not hand the same ballot on (one hop)");
-    cluster.tick();
-    write(cluster, next, 7);
-    check(cluster, 8);
-    next
-}
-
-// ---- 8. segments -------------------------------------------------------------
-
-/// Stage 8: a `Roll` is a command of the log. When it is chosen, it ends the
-/// tail segment and opens the next one at the next slot.
-fn roll_a_segment(cluster: &mut Cluster, leader: NodeId) {
-    println!("\n== 8. node {leader} cuts the log into a new segment");
-    let replicas = ReplicaSet::new([N4, N5, N6]);
-    let RollResult::Accepted { slot, next } = cluster.node(leader).roll(Some(replicas.clone()))
-    else {
-        panic!("the leader of a matchmaker deployment admits a roll");
-    };
-    assert_eq!(next, SegmentId(1));
-    cluster.settle();
-    let opened = Segment {
-        id: SegmentId(1),
-        start: Slot(slot.0 + 1),
-    };
-    for id in NODES {
-        assert_eq!(cluster.outcome(id, slot), Some(&Outcome::Rolled(opened)));
-        assert_eq!(cluster.node(id).replica().journal().segment, opened);
-    }
-    println!(
-        "   slot {slot}: Roll -> segment 1 opens at slot {} on {{4, 5, 6}}",
-        opened.start
-    );
-
-    // Each node publishes the end of a segment after its own fold applied
-    // the `Roll`. The matchmakers keep the chain, an add-only map.
-    let chain = cluster
-        .matchmaker(M1)
-        .chain()
-        .expect("the matchmakers hold the chain")
-        .clone();
-    for id in [M2, M3] {
-        assert_eq!(cluster.matchmaker(id).chain(), Some(&chain));
-    }
-    assert_eq!(chain[&SegmentId(0)].end, Some(opened.start));
-    assert_eq!(
-        chain[&SegmentId(1)]
-            .opening
-            .as_ref()
-            .map(|o| o.replicas.clone()),
-        Some(Some(replicas))
-    );
-    println!(
-        "   m1, m2 and m3 hold the chain: segment 0 ends at {}, segment 1 is open",
-        opened.start
-    );
-    // A replica keeps one segment. Replicas 10 and 11 hold segment 0: their
-    // walk stops after the `Roll` that ends it, and they still serve it.
-    for id in [R10, R11] {
-        assert_eq!(
-            cluster.replica(id).replica().sealed_end(),
-            Some(opened.start)
-        );
-        assert_eq!(cluster.replica_journal(id), RECORDS[..8]);
-    }
-    println!(
-        "   replicas 10 and 11 keep segment 0: sealed at slot {}",
-        opened.start
-    );
-
-    // The roll took a slot and no position: the next write is position 8.
-    write(cluster, leader, 8);
-    check(cluster, 9);
-    for id in [R10, R11] {
-        assert_eq!(cluster.replica_journal(id), RECORDS[..8], "sealed");
-    }
-}
-
-// ---- 9. a crash in the full deployment ----------------------------------------
-
-/// Stage 9: the leader crashes. A new leader is elected through the grid,
+/// Stage 7: the leader crashes. A new leader is elected through the grid,
 /// and garbage collection lets the matchmakers forget the configurations
 /// that no future leader needs.
 fn crash_in_the_full_deployment(cluster: &mut Cluster, leader: NodeId) {
-    println!("\n== 9. node {leader} crashes; node 1 takes over");
+    println!("\n== 7. node {leader} crashes; node 1 takes over");
     let old = cluster.node(leader).ballot();
     cluster.crash(leader);
+    // Node 1 still believes the old matchmaker set. Its first campaign
+    // meets the refusal of m0, which names the successor: node 1 learns the
+    // new set and abandons that campaign. Its next campaign wins.
+    cluster.node(N1).campaign();
+    cluster.settle();
+    assert!(!cluster.node(N1).is_leader());
+    assert_eq!(
+        cluster.node(N1).matchmaker_set().expect("a set").members(),
+        [M1, M2, M3]
+    );
+    println!("   node 1 learns the new matchmaker set from the refusal of m0");
     cluster.elect(N1);
     let new = cluster.node(N1).ballot();
     assert!(new > old);
-    assert_eq!(
-        cluster.node(N1).replica().journal().segment.id,
-        SegmentId(1)
-    );
-    println!("   node 1 leads at {new}, in segment 1");
+    println!("   node 1 leads at {new}");
 
     // The beats bring back the chosen index of each acceptor. When a
     // Phase-2 quorum of the configuration in force holds the chosen prefix,
@@ -653,13 +546,13 @@ fn crash_in_the_full_deployment(cluster: &mut Cluster, leader: NodeId) {
     println!("   node {leader} restarts as a follower; slot {last}: the last record");
 }
 
-// ---- 10. feedback --------------------------------------------------------------
+// ---- 8. feedback --------------------------------------------------------------
 
-/// Stage 10: each deployment reports its feedback as plain data, beside its
+/// Stage 8: each deployment reports its feedback as plain data, beside its
 /// counters (`feedback`). It is not part of a `Ready`, so a driver reads it
 /// at its own pace. A journal controller decides from it.
 fn read_the_feedback(cluster: &mut Cluster) {
-    println!("\n== 10. each deployment reports its feedback");
+    println!("\n== 8. each deployment reports its feedback");
     // `CheckQuorum` is on: each window of two ticks needs a Phase-2 quorum.
     cluster.node(N1).set_election_timeout(2);
     cluster.crash(N5);
@@ -687,11 +580,13 @@ fn read_the_feedback(cluster: &mut Cluster) {
         reported.effective.map(|(_, config)| config).as_ref(),
         Some(&feedback.acceptors)
     );
-    // A proxy leader reports the leadership it works for.
+    // A proxy leader reports the last leadership it worked for: never one
+    // above the leader's (it learns a ballot from the leader's `Accept`).
     let proxy = cluster.proxy(ProxyId(0)).feedback();
-    assert_eq!(proxy.ballot, feedback.ballot);
+    assert_eq!(proxy.id, ProxyId(0));
+    assert!(proxy.ballot <= feedback.ballot);
     println!(
-        "   matchmaker 1 reports the configuration of node 1; proxy 0 works for ballot {}",
+        "   matchmaker 1 reports the configuration of node 1; proxy 0 last worked for ballot {}",
         proxy.ballot
     );
 
@@ -781,14 +676,13 @@ fn write(cluster: &mut Cluster, leader: NodeId, seq: usize) -> Slot {
     slot
 }
 
-/// The last write, then the check of every node. The replicas of segment 0
-/// still serve segment 0.
+/// The last write, then the check of every node and every replica.
 fn write_and_check(cluster: &mut Cluster, leader: NodeId) -> Slot {
     let slot = write(cluster, leader, RECORDS.len() - 1);
     cluster.tick();
     check(cluster, RECORDS.len());
     for id in [R10, R11] {
-        assert_eq!(cluster.replica_journal(id), RECORDS[..8]);
+        assert_eq!(cluster.replica_journal(id), RECORDS);
     }
     slot
 }

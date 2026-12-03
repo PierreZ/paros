@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use self::authority::Authority;
 pub use self::election::Election;
 pub use self::probe::{RepairProbe, RepairQuery};
-pub use self::recovery::{Recovery, RecoveryPolicy, RecoveryStep};
+pub use self::recovery::{Recovery, RecoveryStep};
 pub use self::rounds::{Custody, PendingAccept, Round, Rounds};
 use crate::contract::limits::PROMISE_BATCH;
 use crate::membership::AcceptorConfig;
@@ -565,8 +565,7 @@ pub struct Proposer<Id, V> {
     /// Next slot a fresh proposal is allocated at. The **one** piece of this
     /// component that outlives a leadership: it is derived from the durable
     /// accepted log (at boot, at a trim-point jump, at a won Phase 1), not
-    /// from a Phase-1 tally, and a node that holds no leadership still
-    /// refuses to let a replayed handoff rewind it.
+    /// from a Phase-1 tally.
     next_slot: Slot,
     /// The leadership's standing authority — the fence and the
     /// `CheckQuorum` window — a standalone
@@ -611,16 +610,9 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
             self.probe.as_ref().is_none_or(|p| !p.blocked.is_empty()),
             "an open repair probe holds at least one blocked slot"
         );
-        // A handoff ran no Phase 1, so nothing could have been blocked by one.
-        assert!(
-            self.recovery
-                .as_ref()
-                .is_none_or(|r| r.policy() == RecoveryPolicy::Phase1Backed || r.blocked.is_empty()),
-            "an inherited recovery blocks no slot"
-        );
         // A campaign holds no leadership tally: the probe and the recovery
-        // are opened only by a closed (won) election or an installed handoff,
-        // and a new campaign abandons both first.
+        // are opened only by a closed (won) election, and a new campaign
+        // abandons both first.
         if self.election.is_some() {
             assert!(self.probe.is_none(), "a candidate holds no repair probe");
             assert!(self.recovery.is_none(), "a candidate holds no recovery");
@@ -636,9 +628,8 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// Leadership state dies whole.
     ///
     /// The allocator frontier is the deliberate exception: it is not a
-    /// Phase-1 tally but a fact about the log this node holds, and a node
-    /// with no leadership still uses it to refuse a handoff that would rewind
-    /// it (see [`Proposer::next_slot`]).
+    /// Phase-1 tally but a fact about the log this node holds (see
+    /// [`Proposer::next_slot`]).
     ///
     /// # Panics
     ///

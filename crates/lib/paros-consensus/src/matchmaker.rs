@@ -115,7 +115,6 @@
 //! messages; its trust boundary is the wire contract, documented on
 //! [`ReconfigureRequest::Chosen`].
 
-mod chain;
 mod generation;
 mod message;
 pub mod ready;
@@ -130,10 +129,9 @@ use std::collections::BTreeMap;
 
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
 pub type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
-pub use self::chain::PublishOutcome;
 pub use self::message::{
     GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest,
-    ReconfigureReply, ReconfigureRequest, SegmentAck, SegmentPublish,
+    ReconfigureReply, ReconfigureRequest,
 };
 pub use self::ready::{MatchmakerReady, MatchmakerWriteOp};
 pub use self::reconfigurer::{
@@ -1137,7 +1135,7 @@ impl Matchmaker {
     }
 
     /// The frozen registry: its history, watermark, effective
-    /// configuration, retirement records and chain — what a `StopB` hands
+    /// configuration and retirement records — what a `StopB` hands
     /// the reconstruction.
     pub(super) fn frozen_registry(&self) -> JournalRegistry {
         let registry = JournalRegistry {
@@ -1145,7 +1143,6 @@ impl Matchmaker {
             history: self.registry().clone(),
             effective: self.hard_state.effective().cloned(),
             retired: self.hard_state.journal.retired.clone(),
-            segments: self.hard_state.journal.segments.clone(),
         };
         assert!(
             registry.holds_nothing_below(),
@@ -1246,8 +1243,6 @@ impl Matchmaker {
             self.set == self.derive_set(),
             "the materialized set is the one the durable scalars describe"
         );
-        // The chain keeps its shape, and its neighbours meet.
-        crate::journal::chain::assert_chain(&self.hard_state.journal.segments);
         // The effective configuration is a *scalar*, not a record: it may
         // legitimately sit below the watermark (its record was collected),
         // but it never disagrees with a record the registry still holds.

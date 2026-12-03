@@ -135,8 +135,6 @@ for every other slot.
   1.9 of the rework, decided on 2026-11-17): an outage's planned loss keeps a quorum of clean
   copies, and the safety oracle `"storage: an unrecoverable slot is never accepted again"` still
   judges every planned loss.
-- A faulty record refuses a leader handoff: commitment determination is Phase-1 work, tied to the
-  quorum that reported it ([leader handoff](leader-handoff.md)).
 
 ## 8. Costs
 

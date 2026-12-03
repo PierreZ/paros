@@ -34,8 +34,6 @@ the log and vote on nothing. Then choose a case:
 - **Break the rule**: a proxy leader sends a `Commit` after one vote of three. The replicas
   learn a value that the acceptors never chose. Then find the bug.
 
-The leader handoff (`Relinquish`) is on the [Multi-Paxos](../multi-paxos/) page.
-
 <div data-steps><p class="aside">The step-through diagram needs JavaScript.</p></div>
 
 ## Your turn

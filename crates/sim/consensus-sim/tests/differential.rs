@@ -21,38 +21,16 @@ use moonpool_walk::Walk;
 /// enough for the debug `test` job.
 const SEEDS: u64 = 12;
 
-/// Every flavor of `tests/flavors.rs`, by name.
-fn flavors() -> Vec<(&'static str, Flavor)> {
-    vec![
-        ("multi-paxos", Flavor::multi_paxos()),
-        ("multi-paxos-five", Flavor::multi_paxos_five()),
-        ("handoff", Flavor::handoff()),
-        ("grid", Flavor::grid(2, 2)),
-        ("partitions", Flavor::partitions()),
-        ("proxies", Flavor::proxies()),
-        ("proxies-on-grid", Flavor::proxies_on_grid()),
-        ("replicas", Flavor::replicas()),
-        ("reads", Flavor::reads()),
-        ("compartments", Flavor::compartments()),
-        ("matchmakers", Flavor::matchmakers()),
-        (
-            "reconfigured-compartments",
-            Flavor::reconfigured_compartments(),
-        ),
-        ("reconfiguring", Flavor::reconfiguring()),
-        ("disk-faults", Flavor::disk_faults()),
-        ("disk-faults-3", Flavor::disk_faults_three()),
-        ("retirement", Flavor::retirement()),
-        ("lagging-reads", Flavor::lagging_reads()),
-        ("compaction", Flavor::compaction()),
-        ("compartments-compaction", Flavor::compartments_compacting()),
-        ("retiring", Flavor::retiring()),
-        ("handover", Flavor::handover()),
-        ("segments", Flavor::segments()),
-        ("healing", Flavor::healing()),
-        ("compartments-paged", Flavor::compartments().paged()),
-        ("reconfiguring-paged", Flavor::reconfiguring().paged()),
-    ]
+/// Every flavor of the cluster ([`Flavor::all`]), and two with the
+/// smallest pages, by name.
+fn flavors() -> Vec<(String, Flavor)> {
+    let paged = [Flavor::compartments(), Flavor::reconfiguring()]
+        .map(|f| (format!("{}-paged", f.name), f.paged()));
+    Flavor::all()
+        .into_iter()
+        .map(|f| (f.name.to_owned(), f))
+        .chain(paged)
+        .collect()
 }
 
 /// One line per flavor and seed: `<flavor> <seed> <digest>`.

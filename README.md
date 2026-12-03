@@ -40,8 +40,10 @@ the `journal-sim` walks, with their TLA+ models and the `docs/journal/` design) 
 2026-11-24. It is at the git tag `journal-design-a`, and
 [`docs/archive/journal-design-a/`](docs/archive/journal-design-a) lists what it held. The pure host of
 actors `paros-host` was removed on 2026-11-25
-([`docs/archive/paros-host/`](docs/archive/paros-host)). The work now brings segments into the
-consensus core; a new plan for what comes above the core follows.
+([`docs/archive/paros-host/`](docs/archive/paros-host)). Segments were removed on 2026-12-02
+([`docs/archive/segments/`](docs/archive/segments)). The work now is one stable version of the
+consensus core, with Matchmaker Paxos and Compartmentalized Paxos; a new plan for what comes above
+the core follows.
 
 👉 **[Read the site](https://pierrez.github.io/paros/)**
 
@@ -85,12 +87,10 @@ Each one prints a trace and asserts each claim of it.
    5. `reconfigure` adds two proxy leaders, which run Phase 2 for the leader, and two replicas,
       which learn the log and answer the clients of their slots.
    6. The matchmaker set hands over to a new set (`MatchmakerReconfigurer`).
-   7. The leader hands its ballot to another node with no election (`relinquish_to`), one hop.
-   8. The leader cuts the log into a new segment (`roll`), and the matchmakers hold the chain. The replicas keep segment 0: they seal at its end.
-   9. The leader crashes in the full deployment. A new leader takes over, and garbage collection
+   7. The leader crashes in the full deployment. A new leader takes over, and garbage collection
       lets the matchmakers forget the old configurations.
-   10. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
-       its quorum windows.
+   8. Each deployment reports its `feedback` as plain data. The leader sees a crashed member miss
+      its quorum windows.
 
 ```sh
 cargo run -p paros-consensus --example single_decree
