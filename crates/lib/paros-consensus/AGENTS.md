@@ -86,8 +86,9 @@ Deployments (each wires roles and owns one `Ready`):
   `pump`, `deliver_filtered`), the leadership (`make_leader`, `close_window`) and the answers of
   the matchmakers (`campaign`, `answer_probe`, `matchmake`). `node/tests/messages.rs` builds
   each message that a test steps by hand from its plain shape (`beat`, `prepare`, `promise`,
-  `accept`, `commit`, `match_reply`; the `Fields` trait sets one more field) and reads what a
-  node sent (`sent_to`, `sends`). A test file adds a helper only for its own concern.
+  `accept`, `accepted`, `commit`, `match_reply`, `probe_answer`; the `Fields` trait sets one
+  more field) and reads what a node sent (`sent_to`, `sends`, which refuse a kind that
+  `Message::kind` does not give). A test file adds a helper only for its own concern.
 - `proxy_leader.rs` → `ProxyLeader` → the second deployment (#142): fan-out, fold, `Commit`, `Nack` relay, and the beat `tick` (re-send page and bounded retention, both from its `Limits`); `proxy_leader/ready.rs` → `ProxyReady`. Its TLA+ model is `specs/tla/proxy-leader/` (#1188 (rework 2.9)): a `Commit` only on a Phase-2 quorum of the round's own configuration. `ProxyLeader::new(id, &Config, limits)` reads the bootstrap configuration, the pool and the matchmakers from the deployment's `Config`; a delegation whose configuration it cannot run (outside its pool, or none after a restart) is ignored, and the leader moves the round.
 - `replica_node.rs` → `ReplicaNode`, `ReplicaCounters` → the third deployment (#144); module doc holds the coupling analysis; `replica_node/ready.rs` → `ReplicaReady`; `replica_node/tests.rs` → three `ColocatedNode`s and two replicas over a hand-driven network.
 

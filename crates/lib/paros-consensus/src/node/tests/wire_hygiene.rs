@@ -536,8 +536,7 @@ fn a_message_in_the_nodes_own_name_is_dropped() {
 /// address of a request, the `from` of a reply.
 #[test]
 fn the_sender_of_a_request_is_its_reply_address() {
-    let prepare = prepare(2, ballot(1, 2));
-    assert_eq!(prepare.sender(), Party::Node(NodeId(2)));
+    assert_eq!(prepare(2, ballot(1, 2)).sender(), Party::Node(NodeId(2)));
     assert_eq!(
         accept_replying_to(Party::Proxy(ProxyId(1))).sender(),
         Party::Proxy(ProxyId(1))

@@ -1,6 +1,7 @@
-//! The messages that the node tests step by hand, and the reads of what a
-//! node sent. Each builder gives the plain shape of its message: a colocated
-//! round, slot 0, and no optional field set. A method of [`Fields`] sets one
+//! The messages that the node tests step by hand, the answers of the
+//! matchmakers, and the reads of what a node sent. Each builder gives the
+//! plain shape of its message: a colocated round, slot 0 where the builder
+//! takes no slot, and no optional field set. A method of [`Fields`] sets one
 //! more field, so a test names only what it tests.
 
 use std::collections::BTreeMap;
@@ -184,9 +185,33 @@ impl Fields for Message {
     }
 }
 
+/// Every name that `Message::kind` gives. A read of a kind outside this
+/// list is a mistake of the test: it would match nothing, and a test that
+/// asserts that a node sent no such message would pass for no reason.
+const KINDS: [&str; 13] = [
+    "Prepare",
+    "Promise",
+    "Accept",
+    "Accepted",
+    "Nack",
+    "Commit",
+    "CatchUpRequest",
+    "CatchUpResponse",
+    "TrimmedTo",
+    "Heartbeat",
+    "PreRead",
+    "PreReadAck",
+    "HeartbeatAck",
+];
+
 /// The receivers of each message of `kind` (`Message::kind`) in `msgs`, in
 /// the order the node sent them.
+///
+/// # Panics
+///
+/// When `kind` is not a name that `Message::kind` gives.
 pub(super) fn sent_to(msgs: &[(NodeId, Message)], kind: &str) -> Vec<NodeId> {
+    assert!(KINDS.contains(&kind), "no message kind is named {kind}");
     msgs.iter()
         .filter(|(_, m)| m.kind() == kind)
         .map(|(to, _)| *to)
@@ -194,7 +219,12 @@ pub(super) fn sent_to(msgs: &[(NodeId, Message)], kind: &str) -> Vec<NodeId> {
 }
 
 /// Whether `msgs` hold a message of `kind` (`Message::kind`).
+///
+/// # Panics
+///
+/// When `kind` is not a name that `Message::kind` gives.
 pub(super) fn sends(msgs: &[(NodeId, Message)], kind: &str) -> bool {
+    assert!(KINDS.contains(&kind), "no message kind is named {kind}");
     msgs.iter().any(|(_, m)| m.kind() == kind)
 }
 

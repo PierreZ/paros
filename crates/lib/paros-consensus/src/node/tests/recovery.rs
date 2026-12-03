@@ -94,8 +94,7 @@ fn accept_repairs_a_faulty_slot_in_place() {
 
     // The leader re-sends its pending Accept: the fresh record replaces the
     // lost one.
-    let accept = accept(0, nodes[0].ballot(), 3, ucmd(1, 4, 40));
-    n.step(accept);
+    n.step(accept(0, nodes[0].ballot(), 3, ucmd(1, 4, 40)));
     assert!(
         n.acceptor().faulty().is_empty(),
         "the faulty entry was repaired"

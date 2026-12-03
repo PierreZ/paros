@@ -1657,8 +1657,8 @@ fn a_reply_the_campaign_did_not_ask_for_is_ignored() {
     let good = registered(0, b, &[], Ballot::zero());
     let mut other_generation = good.clone();
     other_generation.generation = MatchmakerGeneration(1);
-    let probe_answer = registered_reply(1, b, probe_answer(None, None));
-    for reply in [other_generation, probe_answer] {
+    let probed = registered_reply(1, b, probe_answer(None, None));
+    for reply in [other_generation, probed] {
         assert_eq!(
             n.on_match_reply(reply.clone()),
             MatchStep::Ignored,
