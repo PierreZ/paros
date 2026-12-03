@@ -335,6 +335,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
             self.proposer.election().is_none(),
             "a won decree closes its Phase 1"
         );
+        self.proposer.assert_invariants();
         DecreePromise::Quorum(value)
     }
 
@@ -373,6 +374,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq + Fingerprint + Weigh> Decree<Id, V> {
         {
             return AcceptFold::Ignored;
         }
+        self.proposer.assert_invariants();
         if let Some((ballot, value)) = self.proposer.rounds().decided(DECREE_SLOT, &self.acceptors)
         {
             // A decree chooses its own Phase-2 value at its own ballot.

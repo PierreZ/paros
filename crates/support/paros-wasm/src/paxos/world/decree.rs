@@ -1049,6 +1049,7 @@ impl DecreeWorld {
             .role
             .rounds_mut()
             .open(DECREE, ballot, candidate.clone(), None, None);
+        self.proposers[index].role.assert_invariants();
         self.proposers[index].attempt = Attempt::Phase2;
         self.proposers[index].proposing = Some(candidate.clone());
         self.completed.push(CompletedPhase1 {
@@ -1099,6 +1100,7 @@ impl DecreeWorld {
             .role
             .rounds_mut()
             .fold_accepted(from, ballot, slot, vhash);
+        self.proposers[index].role.assert_invariants();
         let config = self.config_of(index);
         let voters = crate::paxos::narration::votes_of(
             self.proposers[index].role.rounds().by_slot(),
