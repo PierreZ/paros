@@ -228,9 +228,7 @@ impl ColocatedNode {
         }
         self.belief.bind(config, since);
         self.belief_source = BeliefSource::Heard;
-        self.probe = None;
-        self.closed_probe = None;
-        self.retire_check = None;
+        self.query.forget();
         self.record_membership();
         assert!(
             self.belief.since() == since,

@@ -127,7 +127,7 @@ promise (with `q1 = n`, or a shrink that removes three members or more). Each an
 check's probe names the highest registration naming the node (`MatchOutcome::Probed::named`),
 and the fence rises to it. A quorum of answers is not enough (the TLA+ model of PR #1021): a
 slow registration can reach a matchmaker after it answered. So the check
-(`MatchPurpose::Retire`, tallied by `RetireCheck`) asks every matchmaker of the set in force,
+(`MatchPurpose::Retire`, tallied by `AgreementCheck`) asks every matchmaker of the set in force,
 and a matchmaker that agrees records the node in its durable scalars
 (`JournalScalars::retired`) before it answers. From then on it refuses every registration whose
 configuration names the node (`MatchRefusal::Retired`), so no later Phase 1 can need the
@@ -177,7 +177,7 @@ A node that stopped at the release instead left every later campaign short of a 
 |---|---|
 | The tally | `paros-consensus/src/collector.rs`: `Collector`, `covered`, `fold_ack`, `effective`, `GcStep` |
 | The wiring and retirement | `paros-consensus/src/node/gc.rs`: `resend_gc`, `gc_effective`, `may_retire`, `may_retire_heard`, `check_retirement`, `fence_registration` |
-| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `RetireCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
+| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `AgreementCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
 | A released slot that keeps answering | `paros-roles/src/node/control.rs`: `keeps_answering`, `settle_lingering` |

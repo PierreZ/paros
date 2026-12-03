@@ -137,7 +137,7 @@ impl ColocatedNode {
     /// [`ColocatedNode::matchmaking_role`].
     #[must_use]
     pub fn membership_probe(&self) -> Option<&MembershipProbe> {
-        self.probe.as_deref()
+        self.query.open()
     }
 
     /// The membership fence [`ColocatedNode::may_retire`] reads: the highest

@@ -691,7 +691,10 @@ fn a_boot_rejoin_under_a_followed_leader_leaves_on_the_clock() {
         let _ = n.on_match_reply(reply);
         let _ = persist(&mut n, &mut storage);
     }
-    assert!(n.rejoin.is_none(), "every matchmaker took the rejoin");
+    assert!(
+        n.query.rejoin().is_none(),
+        "every matchmaker took the rejoin"
+    );
     // The node is outside the configuration in force: a check at the new
     // incarnation opens now.
     assert!(n.check_retirement(w));
@@ -725,7 +728,10 @@ fn a_rejoin_with_no_leader_asks_the_rest_again() {
         let _ = n.on_match_reply(reply);
         let _ = persist(&mut n, &mut storage);
     }
-    assert!(n.rejoin.is_some(), "a quorum leaves the rejoin open");
+    assert!(
+        n.query.rejoin().is_some(),
+        "a quorum leaves the rejoin open"
+    );
     assert!(n.leader().is_none());
     n.set_election_timeout(3);
     n.tick();
@@ -763,7 +769,7 @@ fn close_rejoin(
         let _ = persist(n2, storage);
     }
     assert!(
-        n2.rejoin.is_some(),
+        n2.query.rejoin().is_some(),
         "an answer at another tag is not the rejoin's"
     );
     let mut replies = matchmake(mms, requests);
@@ -772,10 +778,16 @@ fn close_rejoin(
         let _ = n2.on_match_reply(reply);
         let _ = persist(n2, storage);
     }
-    assert!(n2.rejoin.is_some(), "a quorum leaves the rejoin open");
+    assert!(
+        n2.query.rejoin().is_some(),
+        "a quorum leaves the rejoin open"
+    );
     let _ = n2.on_match_reply(last);
     let _ = persist(n2, storage);
-    assert!(n2.rejoin.is_none(), "every matchmaker took the rejoin");
+    assert!(
+        n2.query.rejoin().is_none(),
+        "every matchmaker took the rejoin"
+    );
 }
 
 /// A journal booked again while it still runs on a node that retired from
@@ -821,7 +833,11 @@ fn a_running_journal_booked_again_rejoins() {
         n2.retire_mark().checked,
         "every matchmaker let node 2 retire"
     );
-    assert_eq!(n2.closed_probe, Some(check_tag), "the check's probe closed");
+    assert_eq!(
+        n2.query.closed_tag(),
+        Some(check_tag),
+        "the check's probe closed"
+    );
     // Booked again before it stopped: the running node rejoins.
     assert!(n2.rejoin());
     let ready = n2.ready();

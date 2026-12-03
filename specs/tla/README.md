@@ -503,7 +503,7 @@ of reports (`close_stop`), and a member of `M1` activates with that state merged
   of incarnation `j` clears it to `[j, not retired]`; a check of an incarnation below the
   record is refused (`Rejoined`), and a check of an earlier incarnation can arrive late. Each
   completes only when every matchmaker of one generation
-  agreed (`RetireCheck`, `RejoinCheck`). The close merges the records node by node
+  agreed (`AgreementCheck`). The close merges the records node by node
   (`Retirement::merge`: the later incarnation wins, equal ones OR their flags). The node
   retires and rejoins once each (`NI = 2`).
 - **The effective configuration**: the highest ballot of a reconfiguration registration that a

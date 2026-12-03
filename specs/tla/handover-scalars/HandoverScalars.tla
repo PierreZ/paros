@@ -14,7 +14,7 @@
 (*     rejoin (`MatchPurpose::Rejoin`) of incarnation j clears it to       *)
 (*     [j, not retired]. A check of an incarnation below the record is     *)
 (*     refused (`Rejoined`). Each completes only when EVERY matchmaker of  *)
-(*     one generation agreed (`RetireCheck`, `RejoinCheck`, `all_agreed`). *)
+(*     one generation agreed (`AgreementCheck::all_agreed`).               *)
 (*   - The effective configuration: the highest ballot of a reconfiguration *)
 (*     registration that the matchmaker took. Unlike the registration, the *)
 (*     GC floor never drops it.                                            *)

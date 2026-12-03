@@ -432,32 +432,27 @@ impl ColocatedNode {
                 "a plain deployment checks no registrations"
             );
             assert!(
-                self.retire_check.is_none(),
-                "a plain deployment asks no matchmaker to retire"
+                self.query.check().is_none(),
+                "a plain deployment asks no matchmaker to retire or to rejoin"
             );
-            assert!(self.rejoin.is_none(), "a plain deployment never rejoins");
             assert!(
                 self.retire_mark == RetireMark::default(),
                 "a plain deployment holds no retire mark"
             );
         }
-        assert!(
-            self.retire_check.is_none() || self.rejoin.is_none(),
-            "a rejoining node opens no retirement check"
-        );
-        if let Some(rejoin) = self.rejoin.as_ref() {
+        if let Some(rejoin) = self.query.rejoin() {
             assert!(
                 rejoin.incarnation() >= self.retire_mark.incarnation,
                 "a rejoin is never below the durable incarnation"
             );
         }
-        if let Some(check) = self.retire_check.as_ref() {
+        if let Some(check) = self.query.retire() {
             assert!(
                 self.role == NodeRole::Follower,
                 "a retirement check runs on a follower"
             );
             assert!(
-                self.belief.since() == check.watermark(),
+                check.watermark() == Some(self.belief.since()),
                 "a retirement check runs under the belief bound to its floor"
             );
             assert!(
@@ -485,7 +480,7 @@ impl ColocatedNode {
                 "a plain deployment never opens a matchmaking phase"
             );
             assert!(
-                self.probe.is_none(),
+                !self.query.is_open(),
                 "a plain deployment never probes its membership"
             );
             assert!(
@@ -560,13 +555,13 @@ impl ColocatedNode {
             );
         }
         self.assert_fact_invariants();
-        if self.probe.is_some() && self.belief_source == BeliefSource::Heard {
+        if self.query.is_open() && self.belief_source == BeliefSource::Heard {
             assert!(
                 !self.belief.config().contains(self.config.id),
                 "a membership probe asks about a heard belief only from outside it"
             );
         }
-        if self.probe.is_some() {
+        if let Some(tag) = self.query.open_tag() {
             assert!(
                 self.role == NodeRole::Follower,
                 "a membership probe never overlaps a leadership or a candidacy"
@@ -576,9 +571,7 @@ impl ColocatedNode {
                 "a membership probe never overlaps a campaign"
             );
             assert!(
-                self.probe
-                    .as_ref()
-                    .is_some_and(|p| p.ballot().round <= self.round_floor),
+                tag.round <= self.round_floor,
                 "every later campaign opens above an open probe's tag"
             );
         }
@@ -588,7 +581,7 @@ impl ColocatedNode {
     fn assert_fact_invariants(&self) {
         if !self.config.has_matchmakers() {
             assert!(
-                self.closed_probe.is_none(),
+                self.query.closed_tag().is_none(),
                 "a plain deployment never keeps a closed probe's tag"
             );
             assert!(
@@ -597,8 +590,7 @@ impl ColocatedNode {
             );
         }
         // The matched reconfiguration fact (#278) is a heard one, never
-        // above the ballot the belief is bound to; a closed probe's tag is
-        // kept only while no probe is open.
+        // above the ballot the belief is bound to.
         assert!(
             self.belief_fact <= self.belief.since(),
             "a belief is bound at or above the fact it matches"
@@ -609,7 +601,7 @@ impl ColocatedNode {
                 "a matched reconfiguration fact is a heard belief"
             );
         }
-        if self.closed_probe.is_some() {
+        if self.query.closed_tag().is_some() {
             // A probe closes with its node outside (`fold_probe_answer`),
             // and every move of the belief, a campaign or a fresh probe
             // drops the tag.
@@ -621,10 +613,6 @@ impl ColocatedNode {
                 self.belief_source == BeliefSource::Heard
                     && !self.belief.config().contains(self.config.id),
                 "a closed probe's tag lives on a node outside its heard belief"
-            );
-            assert!(
-                self.probe.is_none(),
-                "a closed probe's tag never coexists with an open probe"
             );
             assert!(
                 self.matchmaking.is_none(),
