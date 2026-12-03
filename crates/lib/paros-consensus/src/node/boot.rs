@@ -33,10 +33,10 @@ impl ColocatedNode {
     ///
     /// ```
     /// use paros_consensus::contract::MemStorage;
-    /// use paros_consensus::journal::JournalIdentifier;
+    /// use paros_consensus::journal::JournalId;
     /// use paros_consensus::{ColocatedNode, Config, Limits, NodeId};
     ///
-    /// let config = Config::new(NodeId(1), JournalIdentifier::UNSET).with_peers([NodeId(1)]);
+    /// let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
     /// let mut disk = MemStorage::new(config);
     /// let mut node = ColocatedNode::new(&disk, Limits::DEFAULT);
     ///

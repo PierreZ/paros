@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_tla::Value;
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher, Unbatcher};
-use paros_consensus::journal::{JournalId, JournalIdentifier, TenantId};
+use paros_consensus::journal::JournalId;
 
 use crate::trace::{Trace, int};
 
@@ -123,7 +123,7 @@ pub enum BatchMutant {
 /// A write a writer made.
 #[derive(Clone, Debug)]
 struct Write {
-    journal: JournalIdentifier,
+    journal: JournalId,
     records: Vec<Vec<u8>>,
 }
 
@@ -137,7 +137,7 @@ pub struct BatchModel {
     /// Per writer, its next count.
     counts: Vec<u64>,
     /// Per journal, the records in landing order.
-    journals: BTreeMap<JournalIdentifier, Vec<Vec<u8>>>,
+    journals: BTreeMap<JournalId, Vec<Vec<u8>>>,
     /// Per write, how many times it landed.
     landed: BTreeMap<Token, u64>,
     /// Each batch sent, by number: its journal and its writes.
@@ -149,8 +149,8 @@ pub struct BatchModel {
     mutant: BatchMutant,
 }
 
-fn journal(id: u64) -> JournalIdentifier {
-    JournalIdentifier::new(TenantId(1), JournalId(id))
+fn journal(id: u64) -> JournalId {
+    JournalId(id)
 }
 
 impl Model for BatchModel {
@@ -376,7 +376,7 @@ impl BatchModel {
                 );
             }
             cx.record(BatchEvent::Flush {
-                journal: batch.journal.journal.0,
+                journal: batch.journal.0,
                 writes: batch.writes.iter().map(|(token, _)| *token).collect(),
             });
             self.sent.push(batch.clone());

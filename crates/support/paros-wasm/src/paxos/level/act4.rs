@@ -79,7 +79,7 @@ fn deployed(
                 matchmakers: set.clone(),
                 matchmaker_pool: all.clone(),
                 proxy_count: 0,
-                ..Config::new(*id, paros_consensus::journal::JournalIdentifier::UNSET)
+                ..Config::new(*id, paros_consensus::journal::JournalId::UNSET)
             })
         })
         .collect();

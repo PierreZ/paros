@@ -91,8 +91,9 @@ the core) tracks the change.
   (the id is in the fold before a booking) keep the rule without it (`journal-ids/`). **Open**
   (§3.10, recovery): a control journal that recovery rebuilds forgets its tombstones; a nonce in
   `Assign`, or the tombstones rebuilt from the hosts, is decided with recovery.
-- `paros-consensus` and `paros-journal` know no tenant (section 4.4). So a peer message of the
-  core carries one journal id, and the pair `(TenantId, JournalId)` is made above the core: the
+- `paros-consensus` and `paros-journal` know no tenant (section 4.4; `paros-consensus` since
+  2026-12-03, #1402 (remove the tenant from the core)). So a peer message of the core carries one
+  journal id, and the pair `(TenantId, JournalId)` is made above the core: the
   host is generic over its key, and the tenancy crate keys it by the pair.
 
 - **Tombstones** (removed tenant ids, dropped tenants, deleted journal ids) are kept forever, a

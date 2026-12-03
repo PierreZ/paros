@@ -23,7 +23,7 @@ fn config(id: NodeId, peers: &[NodeId], system: QuorumSystem) -> Config {
     Config {
         peers: peers.to_vec(),
         quorum_system: system,
-        ..Config::new(id, paros_consensus::journal::JournalIdentifier::UNSET)
+        ..Config::new(id, paros_consensus::journal::JournalId::UNSET)
     }
 }
 
@@ -1241,7 +1241,7 @@ fn matchmaker_cluster(
                 matchmakers: set.clone(),
                 matchmaker_pool: all.clone(),
                 proxy_count: 0,
-                ..Config::new(*id, paros_consensus::journal::JournalIdentifier::UNSET)
+                ..Config::new(*id, paros_consensus::journal::JournalId::UNSET)
             })
         })
         .collect();

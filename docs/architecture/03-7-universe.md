@@ -105,7 +105,8 @@ metadata version lets a reader refuse a format it does not understand.
   entry endpoint and its own name, and the tenant entries the tenant's `survives`, mirrored into
   its control journal (decided on 2026-10-07, #252), so a universe that mixes cell kinds is entries,
   never a new field.
-- Every peer and client message carries its `JournalIdentifier` `(TenantId, JournalId)` (section 3.8).
+- Every message of the service names its journal by the pair `(TenantId, JournalId)`; the core
+  below names one `JournalId`, and the pair is made above it (section 3.8).
 - A checkpoint is a run of small records in the journal it checkpoints (section 3.9), so no
   state is bounded by one batch.
 - No component assumes there is only one cell: every lookup goes through the universe directory.
