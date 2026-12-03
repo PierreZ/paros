@@ -247,7 +247,7 @@ The check a candidate runs before it campaigns is one such scan.
 
 **(c) maps to paros.** The other paged walks of the core follow the same shape: the leader's
 recovery after a win (`Limits::recovery_page`, `RECOVERY_BATCH`), the fair re-send of open rounds
-(`Proposer::resend_page`, `RESEND_BATCH`), the apply walk (`Replica::advance`, `APPLY_BATCH`) and a
+(`Rounds::resend_page`, `RESEND_BATCH`), the apply walk (`Replica::advance`, `APPLY_BATCH`) and a
 matchmaker's registry answer (`REGISTRY_PAGE`). Each has a cursor and a ceiling that is greater
 than zero.
 

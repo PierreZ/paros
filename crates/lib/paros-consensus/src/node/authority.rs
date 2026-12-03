@@ -32,20 +32,19 @@ impl ColocatedNode {
         if self.role != NodeRole::Leader || self.election_timeout == 0 {
             return;
         }
-        if self.proposer.tick_authority() < self.election_timeout {
+        if self.proposer.authority_mut().tick() < self.election_timeout {
             return;
         }
-        if self.proposer.authority_holds(self.belief.config()) {
+        if self.proposer.authority().holds(self.belief.config()) {
             let held = self.counters.quorum_windows_held;
             self.counters.quorum_windows_held = held.saturating_add(1);
             assert!(
                 self.counters.quorum_windows_held > held || held == u64::MAX,
                 "a held window is counted"
             );
-            self.proposer.close_authority(self.belief.config());
-            let me = self.config.id;
-            self.proposer
-                .renew_authority(self.is_acceptor().then_some(me));
+            self.proposer.authority_mut().close(self.belief.config());
+            let own_vote = self.is_acceptor().then_some(self.config.id);
+            self.proposer.authority_mut().renew(own_vote);
             assert!(
                 self.role == NodeRole::Leader,
                 "a held window keeps the leadership"
@@ -56,7 +55,7 @@ impl ColocatedNode {
             // An emptied window resigns whole: no round, no fence survives.
             assert!(self.role == NodeRole::Follower, "an emptied window resigns");
             assert!(
-                self.proposer.rounds().is_empty(),
+                self.proposer.rounds().by_slot().is_empty(),
                 "a resigned leader holds no round"
             );
         }

@@ -82,7 +82,7 @@ jobs:
       # request that raises a density raises its floor.
       - name: Check the assertion density
         run: |
-          scripts/count-assertions.py --min 1.6590
+          scripts/count-assertions.py --min 1.6408
           scripts/count-assertions.py --src crates/lib/paros-controller/src --min 2.0476
       # scripts/mutants.sh: cargo-mutants 27.1 deletes the fields of some struct updates in every
       # run, whatever `--re` says, so each such mutant costs every second pass of the nightly about

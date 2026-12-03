@@ -167,6 +167,7 @@ fn the_merge_keeps_the_highest_ballot_report() {
     let round = n
         .proposer
         .rounds()
+        .by_slot()
         .get(&Slot(0))
         .expect("slot 0 is re-proposed");
     assert_eq!(*round.command(), ucmd(1, 1, 40));

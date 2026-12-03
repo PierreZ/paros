@@ -1,7 +1,7 @@
 //! **Phase 2**: the per-slot `Accept` rounds a leader streams, their vote
 //! tallies, and the fair bounded page a re-send draws from — as a
-//! **standalone tally**, [`Rounds`], that the [`Proposer`] embeds and
-//! delegates to.
+//! **standalone tally**, [`Rounds`], that the [`Proposer`](super::Proposer) embeds. A
+//! caller reaches it through `Proposer::rounds` and `Proposer::rounds_mut`.
 //!
 //! Why standalone (#142, rung 0): a Phase-2 round is the one tally of the
 //! proposer that another deployment runs *without* the rest of the role.
@@ -11,11 +11,12 @@
 //! there is **no second Phase-2 kernel** in the crate (exactly as the
 //! matchmaker-set decree reuses `Proposer` / `Acceptor` at slot zero rather
 //! than growing a kernel of its own) means it must be *this* tally, embedded.
-//! So the tally lives here as its own type with its own cursor, and the
-//! proposer's Phase-2 surface is a delegation to it: the proposer's callers
-//! and every existing test are unchanged, the decree kernel (which drives the
-//! proposer at slot zero) is untouched, and the proxy leader of rung 1 is
-//! a `Rounds` plus routing.
+//! So the tally lives here as its own type with its own cursor. The
+//! proposer exposes it whole and adds no method of its own over it: the
+//! node and the decree kernel call the same `Rounds` methods as the proxy
+//! leader, which is a `Rounds` plus routing. The one rule that couples the
+//! tally to the rest of the proposer (a candidate holds no round) is in
+//! `Proposer::assert_invariants`.
 //!
 //! What the tally deliberately does not know, like every role: who the
 //! leader is, what a message looks like, which configuration is in force
@@ -25,7 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Proposer, RESEND_BATCH};
+use super::RESEND_BATCH;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, Fingerprint, Slot};
 
@@ -171,7 +172,7 @@ pub struct PendingAccept<V> {
 /// streamed it ([`Rounds::clear`]).
 ///
 /// Generic over the acceptor identity `Id` its quorums are counted in and
-/// the value `V` its rounds carry, exactly as the [`Proposer`] is.
+/// the value `V` its rounds carry, exactly as the [`Proposer`](super::Proposer) is.
 #[derive(Clone, Debug)]
 pub struct Rounds<Id, V> {
     /// Per-slot in-flight rounds, keyed by slot.
@@ -245,7 +246,7 @@ impl<Id, V> Rounds<Id, V> {
     }
 
     /// Whether a round is open at `slot` **at `ballot`** — the round half of
-    /// "does this `Nack` supersede work in flight" ([`Proposer::supersedes`]).
+    /// "does this `Nack` supersede work in flight" ([`Proposer::supersedes`](super::Proposer::supersedes)).
     #[must_use]
     pub fn is_open_at(&self, slot: Slot, ballot: Ballot) -> bool {
         self.by_slot.get(&slot).is_some_and(|r| r.ballot == ballot)
@@ -704,336 +705,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             "a re-send page carries only open rounds"
         );
         pending
-    }
-}
-
-impl<Id: Copy + Ord, V> Proposer<Id, V> {
-    // ---- the slot allocator -------------------------------------------------
-
-    /// The next slot a fresh proposal is allocated at — the **allocator
-    /// frontier**. It only moves forward within one leadership: a frontier that
-    /// moved back would open a second round at a `(slot, ballot)`.
-    #[must_use]
-    pub fn next_slot(&self) -> Slot {
-        self.next_slot
-    }
-
-    /// Take the next slot and advance the frontier past it.
-    ///
-    /// # Panics
-    ///
-    /// If the slot space is exhausted, or a round is already open at the
-    /// frontier (the allocator only ever hands out fresh slots).
-    pub fn allocate(&mut self) -> Slot {
-        let slot = self.next_slot;
-        assert!(slot.0 < u64::MAX, "the slot space is never exhausted");
-        assert!(
-            !self.rounds.by_slot().contains_key(&slot),
-            "the allocator hands out a slot no round holds"
-        );
-        self.next_slot = Slot(slot.0 + 1);
-        slot
-    }
-
-    /// Install the frontier a fresh leadership starts allocating from: what a
-    /// won Phase 1 derived from its quorum report.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn set_next_slot(&mut self, slot: Slot) {
-        self.next_slot = slot;
-        assert!(
-            self.next_slot == slot,
-            "the installed frontier is the one handed in"
-        );
-    }
-
-    /// Raise the frontier to `slot` if it sits below — the monotone form an
-    /// trim-point jump uses, whose boundary may sit above everything this
-    /// node had.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn raise_next_slot(&mut self, slot: Slot) {
-        let before = self.next_slot;
-        self.next_slot = self.next_slot.max(slot);
-        assert!(
-            self.next_slot >= slot,
-            "a raised frontier covers the boundary"
-        );
-        assert!(
-            self.next_slot >= before,
-            "the frontier never moves back on a raise"
-        );
-    }
-}
-
-impl<Id: Copy + Ord, V: Clone + Fingerprint> Proposer<Id, V> {
-    // ---- Phase 2: delegated to the embedded `Rounds` ------------------------
-
-    /// Every in-flight Phase-2 round, keyed by slot.
-    #[must_use]
-    pub fn rounds(&self) -> &BTreeMap<Slot, Round<Id, V>> {
-        self.rounds.by_slot()
-    }
-
-    /// Open the Phase-2 round for `slot` at `ballot` against `column`
-    /// ([`Rounds::open`]).
-    ///
-    /// # Panics
-    ///
-    /// If a round is already open at `slot` (see [`Rounds::open`]).
-    pub fn open_round(
-        &mut self,
-        slot: Slot,
-        ballot: Ballot,
-        command: V,
-        own_vote: Option<Id>,
-        column: Option<usize>,
-    ) {
-        assert!(
-            self.election.is_none(),
-            "a candidate opens no Phase-2 round"
-        );
-        self.rounds.open(slot, ballot, command, own_vote, column);
-        assert!(
-            self.rounds.is_open_at(slot, ballot),
-            "the round is open at its ballot"
-        );
-    }
-
-    /// Open the Phase-2 round for `slot` at `ballot` against `column`,
-    /// delegated to `proxy` ([`Rounds::open_delegated`]).
-    ///
-    /// # Panics
-    ///
-    /// If a round is already open at `slot` (see [`Rounds::open`]).
-    pub fn open_delegated_round(
-        &mut self,
-        slot: Slot,
-        ballot: Ballot,
-        command: V,
-        column: Option<usize>,
-        proxy: ProxyId,
-    ) {
-        assert!(
-            self.election.is_none(),
-            "a candidate delegates no Phase-2 round"
-        );
-        self.rounds
-            .open_delegated(slot, ballot, command, column, proxy);
-        assert!(
-            self.rounds.is_open_at(slot, ballot),
-            "the round is open at its ballot"
-        );
-    }
-
-    /// Take the delegated round at `slot` back into this proposer's own
-    /// custody ([`Rounds::take_back`]). Whether it was delegated.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn take_back_round(&mut self, slot: Slot, own_vote: Option<Id>) -> bool {
-        let taken = self.rounds.take_back(slot, own_vote);
-        if taken {
-            assert!(
-                self.rounds
-                    .by_slot()
-                    .get(&slot)
-                    .is_some_and(|r| r.proxy().is_none()),
-                "a round taken back is colocated"
-            );
-        }
-        taken
-    }
-
-    /// Move the colocated round at `slot` to `column` ([`Rounds::move_to`]).
-    ///
-    /// # Panics
-    ///
-    /// As [`Rounds::move_to`].
-    pub fn move_round(
-        &mut self,
-        config: &AcceptorConfig<Id>,
-        slot: Slot,
-        column: Option<usize>,
-        own_vote: Option<Id>,
-    ) -> bool {
-        let moved = self.rounds.move_to(config, slot, column, own_vote);
-        if moved {
-            assert!(
-                self.rounds.column(slot) == Some(column),
-                "a moved round runs in its new column"
-            );
-        }
-        moved
-    }
-
-    /// The delegated rounds re-delegated at least `after` times without a
-    /// decision ([`Rounds::stalled_delegations`]).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn stalled_delegations(&self, after: u64) -> Vec<Slot> {
-        let stalled = self.rounds.stalled_delegations(after);
-        assert!(
-            stalled.iter().all(|s| self
-                .rounds
-                .by_slot()
-                .get(s)
-                .is_some_and(|r| r.resends() >= after)),
-            "a stalled delegation was re-delegated at least the budget"
-        );
-        stalled
-    }
-
-    /// The column the round at `slot` was opened against, if a round is
-    /// open there ([`Rounds::column`]).
-    #[must_use]
-    pub fn round_column(&self, slot: Slot) -> Option<Option<usize>> {
-        self.rounds.column(slot)
-    }
-
-    /// Fold an `Accepted` from `from` into the round at `slot`
-    /// ([`Rounds::fold_accepted`]). Whether it counted.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn fold_accepted(&mut self, from: Id, ballot: Ballot, slot: Slot, vhash: u64) -> bool {
-        let counted = self.rounds.fold_accepted(from, ballot, slot, vhash);
-        if counted {
-            assert!(
-                self.rounds.is_open_at(slot, ballot),
-                "a counted vote is the open round's"
-            );
-            assert!(
-                self.election.is_none(),
-                "a candidate counts no Phase-2 vote"
-            );
-        }
-        counted
-    }
-
-    /// Fold an `Accepted` from `from` into the round at `slot` behind the
-    /// column-addressee guard of `config` ([`Rounds::fold_accepted_in`]).
-    /// Whether it counted.
-    pub fn fold_accepted_in(
-        &mut self,
-        config: &AcceptorConfig<Id>,
-        from: Id,
-        ballot: Ballot,
-        slot: Slot,
-        vhash: u64,
-    ) -> bool {
-        self.rounds
-            .fold_accepted_in(config, from, ballot, slot, vhash)
-    }
-
-    /// Whether the round at `slot` holds a Phase-2 quorum of `config` in the
-    /// round's column: then its `(ballot, command)` is chosen
-    /// ([`Rounds::decided`]).
-    ///
-    /// # Panics
-    ///
-    /// If a vote behind a decision came from outside the round's column
-    /// (see [`Rounds::decided`]).
-    #[must_use]
-    pub fn decided(&self, slot: Slot, config: &AcceptorConfig<Id>) -> Option<(Ballot, V)> {
-        let decided = self.rounds.decided(slot, config);
-        if let Some((ballot, _)) = &decided {
-            assert!(
-                self.rounds.is_open_at(slot, *ballot),
-                "a decision is the open round's"
-            );
-            assert!(self.election.is_none(), "a candidate decides nothing");
-        }
-        decided
-    }
-
-    /// Close the round at `slot` ([`Rounds::close`]).
-    pub fn close_round(&mut self, slot: Slot) {
-        self.rounds.close(slot);
-    }
-
-    /// Drop every round below `first` ([`Rounds::retain_from`]).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn retain_rounds_from(&mut self, first: Slot) {
-        self.rounds.retain_from(first);
-        assert!(
-            self.rounds
-                .by_slot()
-                .keys()
-                .next()
-                .is_none_or(|s| *s >= first),
-            "no round survives below the retained boundary"
-        );
-    }
-
-    /// The next fair page of rounds whose `Accept`s are to be re-sent
-    /// ([`Rounds::resend_page`]), at most `limit` rounds.
-    ///
-    /// # Panics
-    ///
-    /// If `limit` is zero or above [`RESEND_BATCH`], or an assertion on its
-    /// own invariants, preconditions or postconditions fails: a programmer
-    /// error, never an operating condition.
-    pub fn resend_page(&mut self, limit: usize) -> Vec<PendingAccept<V>> {
-        let page = self.rounds.resend_page(limit);
-        assert!(page.len() <= limit, "a re-send page is bounded");
-        assert!(
-            page.iter()
-                .all(|p| self.rounds.is_open_at(p.slot, p.ballot)),
-            "a re-send page carries open rounds at their ballots"
-        );
-        page
-    }
-
-    /// Whether a round is open at `slot` at `ballot`
-    /// ([`Rounds::is_open_at`]).
-    #[must_use]
-    pub fn is_round_open_at(&self, slot: Slot, ballot: Ballot) -> bool {
-        self.rounds.is_open_at(slot, ballot)
-    }
-
-    /// Whether a `Nack` for `ballot` at `slot` supersedes work this proposer
-    /// has in flight: the open campaign at that ballot, or the open round at
-    /// that slot and ballot.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn supersedes(&self, ballot: Ballot, slot: Slot) -> bool {
-        let campaign = self
-            .election
-            .as_ref()
-            .is_some_and(|e| e.promises.ballot == ballot);
-        let round = self.rounds.is_open_at(slot, ballot);
-        // A campaign and a Phase-2 round never coexist, so a Nack supersedes
-        // at most one of them.
-        if campaign {
-            assert!(
-                !round,
-                "a Nack supersedes a campaign or a round, never both"
-            );
-        }
-        campaign || round
     }
 }
 

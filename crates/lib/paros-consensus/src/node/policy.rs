@@ -47,7 +47,10 @@ impl ColocatedNode {
             return;
         }
         let marks = self.durable_marks();
-        let pending = self.proposer.resend_page(self.limits.resend_page);
+        let pending = self
+            .proposer
+            .rounds_mut()
+            .resend_page(self.limits.resend_page);
         // A re-send carries the leadership's own rounds, nothing else.
         assert!(
             pending.iter().all(|accept| accept.ballot == self.ballot),
@@ -103,8 +106,14 @@ impl ColocatedNode {
         }
         let marks = self.durable_marks();
         let mut taken = Vec::new();
-        for slot in self.proposer.stalled_delegations(after_resends) {
-            if let Some(proxy) = self.proposer.rounds().get(&slot).and_then(Round::proxy) {
+        for slot in self.proposer.rounds().stalled_delegations(after_resends) {
+            if let Some(proxy) = self
+                .proposer
+                .rounds()
+                .by_slot()
+                .get(&slot)
+                .and_then(Round::proxy)
+            {
                 self.take_back(slot);
                 taken.push((slot, proxy));
             }
@@ -114,6 +123,7 @@ impl ColocatedNode {
             taken.iter().all(|(slot, _)| self
                 .proposer
                 .rounds()
+                .by_slot()
                 .get(slot)
                 .is_none_or(|r| r.proxy().is_none())),
             "a round taken back runs colocated"
@@ -129,6 +139,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .values()
                 .all(|r| r.proxy().is_none() || r.resends() < after_resends),
             "no delegation past the take-back budget stays delegated"
@@ -179,7 +190,7 @@ impl ColocatedNode {
         let marks = self.durable_marks();
         let moved = self.move_round_to(slot, column);
         // A moved round runs in its new column, or it decided at once.
-        if moved && let Some(round) = self.proposer.rounds().get(&slot) {
+        if moved && let Some(round) = self.proposer.rounds().by_slot().get(&slot) {
             assert!(
                 round.column() == Some(column),
                 "a moved round runs in its new column"
@@ -254,11 +265,11 @@ impl ColocatedNode {
         // Stepping down keeps every durable commitment and drops every
         // volatile leadership tally.
         assert!(
-            self.proposer.rounds().is_empty(),
+            self.proposer.rounds().by_slot().is_empty(),
             "a resigned leader holds no round"
         );
         assert!(
-            self.proposer.fence().is_none(),
+            self.proposer.authority().fence().is_none(),
             "a resigned leader holds no fence"
         );
         self.assert_marks_monotone(marks);

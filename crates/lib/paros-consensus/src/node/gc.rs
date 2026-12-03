@@ -132,7 +132,7 @@ impl ColocatedNode {
         );
         self.gc = Some(Collector::new(
             self.deployment_matchmakers().generation,
-            self.proposer.fence(),
+            self.proposer.authority().fence(),
             prior,
         ));
         self.try_gc();

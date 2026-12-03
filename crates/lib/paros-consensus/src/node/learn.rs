@@ -62,7 +62,7 @@ impl ColocatedNode {
             );
         }
         assert!(
-            !self.proposer.is_round_open_at(slot, ballot),
+            !self.proposer.rounds().is_open_at(slot, ballot),
             "a committed round is closed"
         );
     }
@@ -106,7 +106,7 @@ impl ColocatedNode {
         }
         // A decision at the ballot of this node's own open round must be the
         // round's command: one proposer per ballot (P2b).
-        if let Some(round) = self.proposer.rounds().get(&slot)
+        if let Some(round) = self.proposer.rounds().by_slot().get(&slot)
             && round.ballot() == ballot
         {
             assert!(
@@ -177,7 +177,7 @@ impl ColocatedNode {
             self.replica.is_chosen(slot),
             "only a slot known chosen closes its round"
         );
-        if let Some(round) = self.proposer.rounds().get(&slot) {
+        if let Some(round) = self.proposer.rounds().by_slot().get(&slot) {
             probe!(
                 sometimes,
                 round.ballot() != choosing,
@@ -190,10 +190,10 @@ impl ColocatedNode {
                 round.ballot() < choosing || round.command() == command,
                 "a round at or above the choosing ballot carries the chosen command"
             );
-            self.proposer.close_round(slot);
+            self.proposer.rounds_mut().close(slot);
         }
         assert!(
-            !self.proposer.rounds().contains_key(&slot),
+            !self.proposer.rounds().by_slot().contains_key(&slot),
             "a slot known chosen keeps no open round"
         );
     }

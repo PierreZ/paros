@@ -23,6 +23,7 @@ impl ColocatedNode {
         let delegated: Vec<(Slot, ProxyId)> = self
             .proposer
             .rounds()
+            .by_slot()
             .iter()
             .filter_map(|(slot, round)| round.proxy().map(|proxy| (*slot, proxy)))
             .collect();
@@ -50,11 +51,11 @@ impl ColocatedNode {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn has_pending_accepts(&self) -> bool {
-        let pending = self.role == NodeRole::Leader && !self.proposer.rounds().is_empty();
+        let pending = self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty();
         // Rounds outlive no leadership: a non-leader holds none to re-send.
         if self.role != NodeRole::Leader {
             assert!(
-                self.proposer.rounds().is_empty(),
+                self.proposer.rounds().by_slot().is_empty(),
                 "a non-leader holds no round"
             );
         }
@@ -520,7 +521,7 @@ impl ColocatedNode {
     pub fn proposer(&self) -> &Proposer<NodeId, Command> {
         if self.role != NodeRole::Leader {
             assert!(
-                self.proposer.rounds().is_empty(),
+                self.proposer.rounds().by_slot().is_empty(),
                 "a non-leader holds no round"
             );
             assert!(

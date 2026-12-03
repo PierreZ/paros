@@ -405,7 +405,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
 
     /// Fold `from`'s watermark into the read at `ctx`. The row guard is the
     /// tally's own, as the Phase-2 column guard is
-    /// ([`crate::proposer::Proposer::fold_accepted_in`]): an answer from
+    /// ([`crate::proposer::Rounds::fold_accepted_in`]): an answer from
     /// outside the read's row, over the configuration the read was opened
     /// against ([`AcceptorConfig::is_phase1_addressee`]), is ignored before
     /// anything else, so it can neither be counted nor abandon the read. A

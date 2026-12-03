@@ -221,7 +221,7 @@ impl ColocatedNode {
             "a reconfiguration registers as a reconfiguration, never a belief"
         );
         assert!(
-            self.proposer.rounds().is_empty(),
+            self.proposer.rounds().by_slot().is_empty(),
             "a reconfiguring leader abandons its old ballot's rounds"
         );
         assert!(

@@ -160,7 +160,7 @@ fn voluntary_step_down_resigns_and_drops_the_volatile_leadership_state() {
     // accept is durable and must survive the resignation too.
     let log_before = nodes[0].acceptor().records().clone();
     assert!(
-        !nodes[0].proposer.rounds().is_empty(),
+        !nodes[0].proposer.rounds().by_slot().is_empty(),
         "a Phase-2 round is in flight"
     );
 
@@ -174,7 +174,7 @@ fn voluntary_step_down_resigns_and_drops_the_volatile_leadership_state() {
         "it resigned rather than handing over, so it knows no leader"
     );
     assert!(
-        nodes[0].proposer.rounds().is_empty(),
+        nodes[0].proposer.rounds().by_slot().is_empty(),
         "the volatile in-flight rounds go with the leadership — this is what makes \
          a hole below a decided slot permanent"
     );
@@ -300,7 +300,7 @@ fn a_step_down_makes_a_never_re_sent_hole_permanent_until_the_noop_fill() {
     // The leader resigns. Slot 1 lived only in its volatile `proposer` map.
     nodes[0].step_down();
     assert!(
-        nodes[0].proposer.rounds().is_empty(),
+        nodes[0].proposer.rounds().by_slot().is_empty(),
         "the only record that slot 1 was still being proposed is gone"
     );
 

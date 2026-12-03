@@ -246,6 +246,7 @@ impl NodeSnapshot {
             votes: node
                 .proposer()
                 .rounds()
+                .by_slot()
                 .iter()
                 .map(|(slot, round)| (*slot, round.accepted_by().map_or(0, BTreeSet::len)))
                 .collect(),

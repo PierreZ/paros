@@ -635,11 +635,15 @@ impl Model for Cluster {
         };
         let node = self.node(*leader).live.as_ref().expect("a leader is up");
         let frontier = node.proposer().next_slot();
-        if !node.proposer().rounds().is_empty() || !node.delegated_rounds().is_empty() {
+        if !node.proposer().rounds().by_slot().is_empty() || !node.delegated_rounds().is_empty() {
             return Err(format!(
                 "leader {} holds open rounds {:?}",
                 leader.0,
-                node.proposer().rounds().keys().collect::<Vec<_>>()
+                node.proposer()
+                    .rounds()
+                    .by_slot()
+                    .keys()
+                    .collect::<Vec<_>>()
             ));
         }
         for site in &self.proxies {
@@ -691,7 +695,11 @@ impl Model for Cluster {
                     node.role(),
                     node.ballot(),
                     node.proposer().next_slot().0,
-                    node.proposer().rounds().keys().collect::<Vec<_>>(),
+                    node.proposer()
+                        .rounds()
+                        .by_slot()
+                        .keys()
+                        .collect::<Vec<_>>(),
                     node.delegated_rounds(),
                 );
             }
@@ -2152,6 +2160,7 @@ impl Cluster {
         let stuck: Vec<(Slot, Option<usize>)> = node
             .proposer()
             .rounds()
+            .by_slot()
             .iter()
             .filter(|(_, round)| round.proxy().is_none() && round.resends() > 0)
             .map(|(slot, round)| (*slot, round.column()))
@@ -2283,7 +2292,7 @@ struct Seen {
 impl Seen {
     fn of(node: &ColocatedNode) -> Self {
         let leading = node.is_leader().then(|| {
-            let frontier = node.proposer().fence().map_or(0, |s| s.0 + 1);
+            let frontier = node.proposer().authority().fence().map_or(0, |s| s.0 + 1);
             (node.ballot(), Slot(frontier))
         });
         let known = leading.map_or_else(Vec::new, |(_, frontier)| {
