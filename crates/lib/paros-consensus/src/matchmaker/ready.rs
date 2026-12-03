@@ -123,7 +123,7 @@ impl MatchmakerReady<'_> {
         assert!(
             replies
                 .iter()
-                .all(|r| r.matchmaker() == self.matchmaker.config.id),
+                .all(|r| r.matchmaker == self.matchmaker.config.id),
             "a matchmaker answers a handover in its own name"
         );
         replies

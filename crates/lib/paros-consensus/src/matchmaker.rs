@@ -113,7 +113,7 @@
 //!
 //! `Chosen` is the one **learner notification** among the reconfiguration
 //! messages; its trust boundary is the wire contract, documented on
-//! [`ReconfigureRequest::Chosen`].
+//! [`ReconfigurePurpose::Chosen`].
 
 mod generation;
 mod message;
@@ -131,7 +131,7 @@ use std::collections::BTreeMap;
 pub type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::message::{
     GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest,
-    ReconfigureReply, ReconfigureRequest,
+    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
 pub use self::ready::{MatchmakerReady, MatchmakerWriteOp};
 pub use self::reconfigurer::{
@@ -314,9 +314,9 @@ impl Matchmaker {
     /// # Panics
     ///
     /// If `limits` breaks [`Limits::assert_valid`], or the durable state
-    /// violates the registry contract — a ballot the
-    /// walk names but the port cannot serve, a registration below the
-    /// watermark, a malformed configuration. That means corrupted storage that
+    /// violates the registry contract — a ballot the walk names twice or
+    /// out of order, a registration below the watermark, a malformed
+    /// configuration. That means corrupted storage that
     /// evaded the scan or a broken storage implementation; crashing beats
     /// answering from it.
     #[must_use]
@@ -325,15 +325,14 @@ impl Matchmaker {
         limits.assert_valid();
         let hard_state = storage.initial_state();
         let mut ledger: BTreeMap<Ballot, Registration> = BTreeMap::new();
-        for ballot in storage.registered() {
-            let registration = storage
-                .registration(ballot)
-                .expect("every registered ballot the walk names has a readable record");
-            let previous = ledger.insert(ballot, registration);
+        for (ballot, registration) in storage.registrations() {
             assert!(
-                previous.is_none(),
-                "the registry walk names each ballot once"
+                ledger
+                    .last_key_value()
+                    .is_none_or(|(last, _)| *last < ballot),
+                "the registry walk names each ballot once, in ascending order"
             );
+            ledger.insert(ballot, registration);
         }
         // The window the registry lives in enforces its own floor, so this
         // says the same thing in the *registry's* words, at the boot seam

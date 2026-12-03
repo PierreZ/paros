@@ -20,7 +20,8 @@ use super::Retirement;
 
 use super::{
     DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PendingBootstrap,
-    ReconfigureReply, ReconfigureRequest, Registration, raise_effective,
+    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, Registration,
+    raise_effective,
 };
 use crate::acceptor::{AcceptOutcome, Acceptor, PrepareOutcome};
 use crate::contract::write::AcceptorWrite;
@@ -40,37 +41,34 @@ impl Matchmaker {
     /// # Panics
     ///
     /// If processing exposes a broken internal invariant.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(matchmaker = self.config.id.0, from = request.from().0)))]
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(matchmaker = self.config.id.0, from = request.from.0)))]
     pub fn step_reconfigure(&mut self, request: ReconfigureRequest) {
         self.assert_invariants();
         let replies = self.pending_reconfigure_replies.len();
         let floor = self.hard_state.gc_watermark();
         let generation = self.hard_state.generation;
-        let reply = match request {
-            ReconfigureRequest::Stop { generation, .. } => self.on_stop(generation),
-            ReconfigureRequest::Bootstrap { bootstrap, .. } => self.on_bootstrap(bootstrap),
-            ReconfigureRequest::DecreePrepare {
-                generation, ballot, ..
-            } => self.on_decree_prepare(generation, ballot),
-            ReconfigureRequest::DecreeAccept {
+        let outcome = match request.purpose {
+            ReconfigurePurpose::Stop { generation } => self.on_stop(generation),
+            ReconfigurePurpose::Bootstrap { bootstrap } => self.on_bootstrap(bootstrap),
+            ReconfigurePurpose::DecreePrepare { generation, ballot } => {
+                self.on_decree_prepare(generation, ballot)
+            }
+            ReconfigurePurpose::DecreeAccept {
                 generation,
                 ballot,
                 members,
-                ..
             } => self.on_decree_accept(generation, ballot, members),
-            ReconfigureRequest::Chosen {
+            ReconfigurePurpose::Chosen {
                 generation,
                 successor,
-                ..
             } => self.on_chosen(generation, &successor),
         };
         // One request, one reply in this matchmaker's name; a handover step
         // never lowers the watermark or the durable generation.
-        assert!(
-            reply.matchmaker() == self.config.id,
-            "a handover reply names its matchmaker"
-        );
-        self.pending_reconfigure_replies.push(reply);
+        self.pending_reconfigure_replies.push(ReconfigureReply {
+            matchmaker: self.config.id,
+            outcome,
+        });
         assert!(
             self.pending_reconfigure_replies.len() == replies + 1,
             "every handover request is answered once"
@@ -88,13 +86,12 @@ impl Matchmaker {
 
     /// The refusal every arm falls back to: what this matchmaker is, where it
     /// stands, and the successor it knows of.
-    fn refusal(&self) -> ReconfigureReply {
+    fn refusal(&self) -> ReconfigureOutcome {
         assert!(
             self.set().generation == self.hard_state.generation,
             "a refusal names the durable generation"
         );
-        ReconfigureReply::Refused {
-            matchmaker: self.config.id,
+        ReconfigureOutcome::Refused {
             current: self.set().clone(),
             phase: self.phase(),
             successor: self.hard_state.successor.clone(),
@@ -123,7 +120,7 @@ impl Matchmaker {
     /// report the registry the successor is reconstructed from. A frozen
     /// registry never changes, so two reports of one member agree whenever
     /// they are asked.
-    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureReply {
+    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureOutcome {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
@@ -139,8 +136,7 @@ impl Matchmaker {
             self.phase() == MatchmakerPhase::Stopped,
             "a stop leaves the generation frozen"
         );
-        ReconfigureReply::Stopped {
-            matchmaker: self.config.id,
+        ReconfigureOutcome::Stopped {
             generation,
             registry: self.frozen_registry(),
             successor: self.hard_state.successor.clone(),
@@ -151,7 +147,7 @@ impl Matchmaker {
     /// Hold a proposed successor's reconstruction durably, pending its
     /// decree. A held bootstrap is never replaced (see [`PendingBootstrap`]
     /// for why two reconstructions may meet).
-    fn on_bootstrap(&mut self, bootstrap: PendingBootstrap) -> ReconfigureReply {
+    fn on_bootstrap(&mut self, bootstrap: PendingBootstrap) -> ReconfigureOutcome {
         let me = self.config.id;
         let current = self.set();
         let current_generation = current.generation;
@@ -219,10 +215,7 @@ impl Matchmaker {
                 .all(|p| p.registry.holds_nothing_below()),
             "every held bootstrap holds nothing below its watermark"
         );
-        ReconfigureReply::Bootstrapped {
-            matchmaker: me,
-            set,
-        }
+        ReconfigureOutcome::Bootstrapped { set }
     }
 
     /// This matchmaker's acceptor half of the successor decree, reconstructed
@@ -294,11 +287,10 @@ impl Matchmaker {
         &mut self,
         generation: MatchmakerGeneration,
         ballot: Ballot,
-    ) -> ReconfigureReply {
+    ) -> ReconfigureOutcome {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
-        let me = self.config.id;
         let mut acceptor = self.decree_acceptor();
         let mut writes = Vec::new();
         match acceptor.prepare(ballot, DECREE_SLOT, &mut writes) {
@@ -311,8 +303,7 @@ impl Matchmaker {
                     self.hard_state.decree.promised == ballot,
                     "a decree promise lands on the prepared ballot"
                 );
-                ReconfigureReply::Promised {
-                    matchmaker: me,
+                ReconfigureOutcome::Promised {
                     generation,
                     ballot,
                     vote,
@@ -324,8 +315,7 @@ impl Matchmaker {
                     acceptor.promised() > ballot,
                     "a decree Nack names a higher promise"
                 );
-                ReconfigureReply::Nacked {
-                    matchmaker: me,
+                ReconfigureOutcome::Nacked {
                     generation,
                     ballot,
                     promised: acceptor.promised(),
@@ -340,11 +330,10 @@ impl Matchmaker {
         generation: MatchmakerGeneration,
         ballot: Ballot,
         mut members: Vec<MatchmakerId>,
-    ) -> ReconfigureReply {
+    ) -> ReconfigureOutcome {
         if !self.serves_handover_of(generation) {
             return self.refusal();
         }
-        let me = self.config.id;
         members.sort_unstable();
         members.dedup();
         let mut acceptor = self.decree_acceptor();
@@ -369,19 +358,14 @@ impl Matchmaker {
                         .is_some_and(|(b, _)| *b == ballot),
                     "a decree vote is recorded at its ballot"
                 );
-                ReconfigureReply::Accepted {
-                    matchmaker: me,
-                    generation,
-                    ballot,
-                }
+                ReconfigureOutcome::Accepted { generation, ballot }
             }
             AcceptOutcome::Refused | AcceptOutcome::BelowFloor => {
                 assert!(
                     acceptor.promised() > ballot,
                     "a decree Nack names a higher promise"
                 );
-                ReconfigureReply::Nacked {
-                    matchmaker: me,
+                ReconfigureOutcome::Nacked {
                     generation,
                     ballot,
                     promised: acceptor.promised(),
@@ -405,20 +389,18 @@ impl Matchmaker {
         &mut self,
         generation: MatchmakerGeneration,
         successor: &MatchmakerSet,
-    ) -> ReconfigureReply {
-        let me = self.config.id;
+    ) -> ReconfigureOutcome {
         let current = self.set();
         let phase = self.phase();
         // A learner notification: the trust boundary is documented on
-        // `ReconfigureRequest::Chosen`.
+        // `ReconfigurePurpose::Chosen`.
         if successor.generation != generation.next() {
             self.refusal()
         } else if current == successor {
             // Already activated (or since frozen) exactly this successor: a
             // re-sent `Chosen` whose earlier `Learned` was lost. Nothing to
             // apply; answer what was answered before.
-            ReconfigureReply::Learned {
-                matchmaker: me,
+            ReconfigureOutcome::Learned {
                 generation,
                 activated: false,
                 at: current.generation,
@@ -468,8 +450,7 @@ impl Matchmaker {
                         "a member of the succeeded generation records the chain link"
                     );
                 }
-                ReconfigureReply::Learned {
-                    matchmaker: me,
+                ReconfigureOutcome::Learned {
                     generation,
                     activated,
                     at: self.set().generation,
@@ -493,8 +474,7 @@ impl Matchmaker {
                     self.phase() == MatchmakerPhase::Active,
                     "an activated spare is active"
                 );
-                ReconfigureReply::Learned {
-                    matchmaker: me,
+                ReconfigureOutcome::Learned {
                     generation,
                     activated,
                     at: self.set().generation,

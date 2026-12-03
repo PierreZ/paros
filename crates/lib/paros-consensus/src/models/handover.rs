@@ -73,8 +73,8 @@ use crate::contract::limits::Limits;
 use crate::matchmaker::{
     MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
-    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, Registration,
-    RegistrationKind,
+    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    ReconfigurerPhase, ReconfigurerStep, Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -815,14 +815,14 @@ impl World {
     fn deliver(&mut self, envelope: Envelope) {
         match envelope {
             Envelope::Reconfigure { to, request } => {
-                let from = request.from();
+                let from = request.from;
                 // Review finding P6: a `Chosen` settles every competing
                 // proposal at or below the successor's generation. What is
                 // counted is the *prune*, not the activation: the generation
                 // is unchanged, so nothing was activated, and the durable
                 // pending list shrank anyway.
-                let published = match &request {
-                    ReconfigureRequest::Chosen { successor, .. } => Some(successor.clone()),
+                let published = match &request.purpose {
+                    ReconfigurePurpose::Chosen { successor, .. } => Some(successor.clone()),
                     _ => None,
                 };
                 let before = published
@@ -859,8 +859,8 @@ impl World {
                         };
                         assert!(
                             matches!(
-                                reply,
-                                ReconfigureReply::Learned { activated: false, at, .. } if *at == successor.generation
+                                &reply.outcome,
+                                ReconfigureOutcome::Learned { activated: false, at, .. } if *at == successor.generation
                             ),
                             "a re-sent Chosen is answered Learned again by a member that activated it: mm{} answered {reply:?}",
                             to.0
@@ -1021,8 +1021,8 @@ impl World {
                     );
                 }
             }
-            Envelope::ReconfigureReply { reply, .. } => match reply {
-                ReconfigureReply::Stopped {
+            Envelope::ReconfigureReply { reply, .. } => match &reply.outcome {
+                ReconfigureOutcome::Stopped {
                     generation,
                     registry,
                     decree_promised,
@@ -1041,20 +1041,20 @@ impl World {
                         "a Stopped reply reports the durable scalars"
                     );
                 }
-                ReconfigureReply::Bootstrapped { set, .. } => assert_bootstrap_backed(disk, set),
-                ReconfigureReply::Promised { ballot, .. } => {
+                ReconfigureOutcome::Bootstrapped { set, .. } => assert_bootstrap_backed(disk, set),
+                ReconfigureOutcome::Promised { ballot, .. } => {
                     assert!(
                         disk.decree.promised >= *ballot,
                         "a Promised reply leaves a durable promise"
                     );
                 }
-                ReconfigureReply::Accepted { ballot, .. } => {
+                ReconfigureOutcome::Accepted { ballot, .. } => {
                     assert!(
                         disk.decree.vote.as_ref().is_some_and(|(b, _)| b == ballot),
                         "an Accepted reply leaves a durable vote"
                     );
                 }
-                ReconfigureReply::Learned { activated, at, .. } => {
+                ReconfigureOutcome::Learned { activated, at, .. } => {
                     assert!(
                         set.generation == *at,
                         "a Learned reply reports the generation the disk stands at"
@@ -1066,7 +1066,7 @@ impl World {
                         );
                     }
                 }
-                ReconfigureReply::Nacked { .. } | ReconfigureReply::Refused { .. } => {}
+                ReconfigureOutcome::Nacked { .. } | ReconfigureOutcome::Refused { .. } => {}
             },
             Envelope::Reconfigure { .. } | Envelope::Register { .. } | Envelope::Gc { .. } => {
                 unreachable!("a matchmaker sends replies only")
@@ -1405,10 +1405,12 @@ impl World {
         self.reach.republished += 1;
         self.send(Envelope::Reconfigure {
             to,
-            request: ReconfigureRequest::Chosen {
+            request: ReconfigureRequest {
                 from,
-                generation: MatchmakerGeneration(set.generation.0 - 1),
-                successor: set.clone(),
+                purpose: ReconfigurePurpose::Chosen {
+                    generation: MatchmakerGeneration(set.generation.0 - 1),
+                    successor: set.clone(),
+                },
             },
         });
     }
@@ -2052,7 +2054,7 @@ fn two_finishers_with_different_stop_quorums_choose_one_successor() {
     while let Some(envelope) = pending.first().cloned() {
         pending.remove(0);
         match &envelope {
-            Envelope::Reconfigure { to, request } if !reachable(request.from(), *to) => {}
+            Envelope::Reconfigure { to, request } if !reachable(request.from, *to) => {}
             _ => world.deliver(envelope),
         }
         pending.append(&mut world.network.take_all());
@@ -2438,9 +2440,11 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                     .expect("start");
                             }
                             world.node(reconfigurer_node).drain();
-                            let stop = ReconfigureRequest::Stop {
+                            let stop = ReconfigureRequest {
                                 from: reconfigurer_node,
-                                generation: MatchmakerGeneration(0),
+                                purpose: ReconfigurePurpose::Stop {
+                                    generation: MatchmakerGeneration(0),
+                                },
                             };
                             world.deliver(Envelope::Reconfigure {
                                 to: MatchmakerId(m),

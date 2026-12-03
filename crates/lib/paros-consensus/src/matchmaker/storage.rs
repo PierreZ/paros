@@ -7,7 +7,7 @@ use super::{MatchmakerHardState, MatchmakerWriteOp, Registration};
 use crate::types::Ballot;
 
 /// The read-only recovery port of a matchmaker — the registry's
-/// [`crate::Storage`], mirrored method for method. The **application**
+/// [`crate::Storage`]: the scalars, then the records one by one. The **application**
 /// implements it and owns *all* writes; the core only ever *reads back*, once
 /// at construction, what the driver has already persisted through its write
 /// extension (`paros::MatchmakerStorage`, the `LogStorage` twin).
@@ -49,14 +49,11 @@ pub trait RegistryStorage {
     /// construction.
     fn initial_state(&self) -> MatchmakerHardState;
 
-    /// The record registered under `ballot`, if any — the per-record
-    /// read, the twin of [`crate::Storage::accepted`].
-    fn registration(&self, ballot: Ballot) -> Option<Registration>;
-
-    /// Every registered ballot in ascending order — the registry's
-    /// identities, the twin of the `first_slot..=last_slot` walk. Each
-    /// names a record [`Self::registration`] serves.
-    fn registered(&self) -> Vec<Ballot>;
+    /// Every registration record with its ballot, in ascending ballot
+    /// order, each ballot once — the per-record walk, the twin of
+    /// [`crate::Storage::accepted`] over `first_slot..=last_slot`. Called
+    /// once, at construction.
+    fn registrations(&self) -> Vec<(Ballot, Registration)>;
 }
 
 /// The reference in-memory registry: the durable scalars and the per-ballot
@@ -188,11 +185,10 @@ impl RegistryStorage for MemRegistry {
         self.hard_state.clone()
     }
 
-    fn registration(&self, ballot: Ballot) -> Option<Registration> {
-        self.registry.get(&ballot).cloned()
-    }
-
-    fn registered(&self) -> Vec<Ballot> {
-        self.registry.keys().copied().collect()
+    fn registrations(&self) -> Vec<(Ballot, Registration)> {
+        self.registry
+            .iter()
+            .map(|(ballot, registration)| (*ballot, registration.clone()))
+            .collect()
     }
 }
