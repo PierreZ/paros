@@ -114,7 +114,7 @@ bound to the ballot.
 Storage roles (acceptors, replicas) are **per journal**, because they hold that journal's data;
 proxy leaders and batchers are per-journal counts too; matchmakers are one set per journal
 (2026-11-19, below).
-Processes stay shared and keyed by `JournalIdentifier`; only the bookings are per journal.
+Processes stay shared and keyed by the pair `(TenantId, JournalId)`; only the bookings are per journal.
 Every role's instances go to the eligible machines of its class zone by zone in round robin
 (shuffle sharding inside the cell), and one journal's storage instances never share a machine.
 A stateless booking reserves almost no capacity, so idle journals do not fill the cell.
@@ -143,7 +143,7 @@ majority-zone policy). Not built yet (#581). **Open** (#581): it moved the leade
 design; it replaces the set per tenant of 2026-10-09): `2F + 1` matchmakers that hold the
 journal's register (section 2.16). A set is never shared across tenants. A set is logical:
 matchmaker *processes* are shared, each hosting many journals' sets keyed by
-`JournalIdentifier`. **One matchmaker serves one journal** (Pierre, 2026-11-22 and 2026-11-26,
+pair `(TenantId, JournalId)`. **One matchmaker serves one journal** (Pierre, 2026-11-22 and 2026-11-26,
 #1430 (tenant catalog in the cell)): the `Matchmaker` of `paros-consensus` holds the registry
 and the scalars of one journal, with no map of journals and no journal field on its messages,
 so its handover reports and rebuilds that one registry whole. A process that hosts many sets

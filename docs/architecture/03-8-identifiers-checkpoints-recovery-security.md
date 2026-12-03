@@ -118,9 +118,10 @@ the core) tracks the change.
   recovery rebuilds (section 3.10) gets a new one, so the old and the new can never be mistaken
   for each other.
 - **Discovery replaces convention.** The only fixed starting points are a machine's addresses:
-  the `JournalIdentifier`s of the cell's and the universe tenant's control journals are learned from any machine of the cell
+  the journal id pairs of the cell's and the universe tenant's control journals are learned from any machine of the cell
   (section 3.2), with the cell that hosts the universe tenant now, and everything below them through their folds.
-- **Every peer and client message carries its `JournalIdentifier` `(TenantId, JournalId)`**, riding
+- **Every message of the service names its journal by the pair `(TenantId, JournalId)`** (the core
+  below names one `JournalId`), riding
   the `Deliver` envelope (#235), so uniqueness is only ever needed where it can
   be checked. A tenant's matchmaker set is named by its `TenantId`.
 

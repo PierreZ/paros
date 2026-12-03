@@ -96,10 +96,10 @@ metadata version lets a reader refuse a format it does not understand.
 - `Resolve` is keyed by tenant.
 - Tenant control journals are self-describing (name, desired state, `survives`, the name and kind
   of the tenant's cell, #210).
-- The universe directory's tenant entries carry the universe-unique `TenantId`, the `JournalIdentifier` of the tenant's control
+- The universe directory's tenant entries carry the universe-unique `TenantId`, the pair `(TenantId, JournalId)` of the tenant's control
   journal, the cell assignment, the state, a configuration sequence number, the tenant's
-  **tags** (section 3.7); the universe directory's cell entries carry the cell id, the cell tenant's `JournalIdentifier`, the state and
-  the metadata version. No id is well known (section 3.8): a second cell learns the universe tenant's `JournalIdentifier`
+  **tags** (section 3.7); the universe directory's cell entries carry the cell id, the cell tenant's pair `(TenantId, JournalId)`, the state and
+  the metadata version. No id is well known (section 3.8): a second cell learns the universe tenant's pair `(TenantId, JournalId)`
   when it is admitted, from the universe tenant, and records it in its cell plan.
 - The universe entry carries the universe's name; the cell entries also carry the cell's `kind`, its
   entry endpoint and its own name, and the tenant entries the tenant's `survives`, mirrored into
@@ -221,7 +221,7 @@ new message or field:
   the target cell, so a caller with a stale pointer is redirected, never left without an answer.
 
 These values do not change when the universe tenant moves: `universe_id`, its `TenantId` and the
-`JournalIdentifier` of its control journal. Every admitted cell records them in its cell plan at
+pair `(TenantId, JournalId)` of its control journal. Every admitted cell records them in its cell plan at
 admission, so a move writes no cell plan. Only the universe pointer changes. The hosting cell is
 a location, not an identity, and no component finds the universe tenant by the cell it was born
 in. Admin calls (`universe add-cell`, `tenant create`, drains) follow the pointer like any client.

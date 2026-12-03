@@ -67,7 +67,8 @@ models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is
 then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
-leader handoff. The rejoin and the tenant id come next.
+leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
+rejoin comes next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders,

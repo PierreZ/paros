@@ -328,7 +328,7 @@ Every phase lands with its share of:
   in-limits write, a booking id never booked twice (across
   checkpoints), a tenant never reaching a journal outside its own
   `TenantId`, no component reaching a journal by an id it did not learn (the simulation draws
-  every `JournalIdentifier`, the system tenants' included, per seed).
+  every pair `(TenantId, JournalId)`, the system tenants' included, per seed).
 - Control-plane invariants: a child keeps serving through its parent's outage; folding from a
   checkpoint yields the same state as folding the full history; the universe directory equals the union
   of the cells' tenant lists (assignments and counts), checked even with one cell (FDB's
@@ -415,7 +415,7 @@ Every phase lands with its share of:
   machine at that address comes back as a new machine with a new `node_id`, admitted by
   credential (decision 4), and the cell replaces the old id one for one (rule 5). The harness
   plays no operator to heal it (rule 8). The "no unlearned id" oracle holds on every run: an
-  operator's call to the cell names only a `JournalIdentifier` that it learned from `init`'s
+  operator's call to the cell names only a pair `(TenantId, JournalId)` that it learned from `init`'s
   reply or through `Inspect`.
 - Faults in the shipped code (decided on 2026-10-09, #294): the simulation runs the same machine
   and disk as `parosd`, with no sim substitute. A choice the code makes is an inline buggify. A
