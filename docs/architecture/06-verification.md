@@ -194,6 +194,11 @@ cannot show the bug of the one-slot register (section 4.1). Each `long` check of
 one time and its result recorded (step 1.6). The models `retire-fence` and `abandoned-ballot`
 leave CI when phase 2 deletes their rules; their traces stay as controls of `config-register`.
 
+On 2026-12-02 the core was cut to a stable v1 (Matchmaker and Compartmentalized Paxos), and
+the models of designs that the core does not build left the tree: `config-register`,
+`cas-register`, `cell-control`, `journal-ids`, `takeover`, `zero-stall` and `reads-bypass`.
+They are at commit 3a02fe0f. The gates of this table that name them wait for a new plan.
+
 Each Paxos flavor of `paros-consensus` has a model too, written before any code on the flavor
 (decided on 2026-11-18, decision 37; the list is in #1185 (TLA+ model multi-paxos)). Single-decree
 Paxos is `specs/tla/decree/` (#1186 (rework 1.15)): `Agreement` and `Ends` for its two uses, the
