@@ -8,8 +8,6 @@ import { goals, spelled } from "../../lib/source.mjs";
 // The goals, read from the table of §1.1 of docs/architecture/01-goal.md.
 const GOALS = goals();
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-// `code` spans of the table, as HTML (goals() refuses any other Markdown).
-const md = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/`([^`]+)`/g, "<code>$1</code>");
 const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
 const A = `${REPO}/blob/main/docs/architecture`;
 ---
@@ -25,14 +23,14 @@ const A = `${REPO}/blob/main/docs/architecture`;
 
   <h2 id="goals">The goals</h2>
   <p>{cap(spelled(GOALS.length))} goals say what paros is for. Each rule of the design comes from
-  one of them (<a href={`${A}/01-goal.md`}><code>01-goal.md</code></a>, §1.1).</p>
+  one of them, and §1.1 says each one in short (<a href={`${A}/01-goal.md`}><code>01-goal.md</code></a>, §1.1).</p>
   <ol>
-    {GOALS.map((g) => <li><strong>{g.goal.replace(/\.$/, "")}.</strong> <Fragment set:html={md(g.short)} /></li>)}
+    {GOALS.map((g) => <li>{g.goal.replace(/\.$/, "")}</li>)}
   </ol>
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>No part of parosd is built. The tree holds the consensus core, its proofs and its controller.</li>
+      <li>parosd is not built. Of its parts, the tree holds the consensus core, its proofs, the journal controller (<code>paros-controller</code>) and the Biscuit tokens (<code>paros-authz-biscuit</code>).</li>
       <li>No page here shows a run of parosd. The layers, the machines, the tokens and the universe are in <a href={`${A}/04-roles.md`}><code>04-roles.md</code></a> and the <code>03-*</code> files.</li>
     </ul>
   </aside>
