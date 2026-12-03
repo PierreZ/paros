@@ -344,7 +344,7 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(1));
     assert!(nodes[0].is_leader());
-    assert_eq!(nodes[0].blocked_repairs(), 1);
+    assert_eq!(nodes[0].counters().blocked_repairs, 1);
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
 
     let ProposeResult::Accepted(slot) =
@@ -374,7 +374,7 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
     // Node 1 answers the probe's re-query: the probe closes.
     nodes[0].tick();
     pump(&mut nodes, 0);
-    assert_eq!(nodes[0].blocked_repairs(), 0);
+    assert_eq!(nodes[0].counters().blocked_repairs, 0);
     let ProposeResult::Accepted(next) =
         nodes[0].propose_in(entry(1, 3, 3), None, Delegation::To(ProxyId(0)))
     else {

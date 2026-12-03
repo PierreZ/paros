@@ -104,7 +104,7 @@ impl ColocatedNode {
                     .is_some_and(|basis| basis.since >= self.belief.since()),
                 "quorum read: a promise above the basis opens no read"
             );
-            self.counters.quorum_reads_without_basis += 1;
+            self.counters.membership.reads_without_basis += 1;
             assert!(
                 self.config.has_matchmakers(),
                 "only a matchmaker deployment reads without a basis"
@@ -185,7 +185,7 @@ impl ColocatedNode {
                 reachable,
                 "quorum read: a rebooted node answers no pre-read before it heard"
             );
-            self.counters.pre_reads_refused_unheard += 1;
+            self.counters.membership.pre_reads_refused_unheard += 1;
             // Negative space: an unheard belief is bound to no ballot, the
             // very thing an answer would have misreported.
             assert!(
@@ -289,7 +289,7 @@ impl ColocatedNode {
         let mut filled = 0_usize;
         while filled < page && self.proposer.next_slot() <= watermark {
             let opened =
-                self.open_proposal(None, Delegation::Auto, Command::Control(Control::Noop));
+                self.propose_command(Command::Control(Control::Noop), None, Delegation::Auto);
             assert!(
                 matches!(opened, ProposeResult::Accepted(_)),
                 "a leader's fill opens a proposal"

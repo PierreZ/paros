@@ -366,7 +366,7 @@ fn the_election_clock_re_sends_a_stuck_matchmaking() {
     assert_eq!(n.role(), NodeRole::Candidate);
     assert_eq!(n.ballot(), first, "the clock never moves the ballot");
     assert!(n.matchmaking_pending());
-    assert_eq!(n.matchmaking_timeouts(), 1);
+    assert_eq!(n.counters().matchmaking_timeouts, 1);
     let mut targets: Vec<u64> = drain_match_requests(&mut n)
         .into_iter()
         .map(|(mm, _)| mm.0)
@@ -586,7 +586,7 @@ fn gap_fill_waits_for_every_configuration() {
     n.step(promise(4, n.ballot()));
     assert!(n.is_leader());
     assert_eq!(
-        n.election_gap_fills(),
+        n.counters().election_gap_fills,
         1,
         "slot 0 is filled once {{3,4}} is covered"
     );

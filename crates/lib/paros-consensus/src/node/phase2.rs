@@ -106,14 +106,6 @@ impl ColocatedNode {
         }
     }
 
-    /// Whether this leadership is **settled** enough to delegate a fresh
-    /// proposal's round: no election recovery and no repair probe open, so
-    /// the rounds a proxy runs are never the ones a fresh leadership's
-    /// recovery depends on.
-    pub(super) fn may_delegate(&self) -> bool {
-        !self.phase1_work_open()
-    }
-
     /// Self-accept (if our promise allows) and broadcast `Accept` for `slot`,
     /// addressed to the column the active configuration derives for it, run
     /// colocated or delegated per `delegation`.

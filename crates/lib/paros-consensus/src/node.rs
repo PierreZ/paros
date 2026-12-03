@@ -29,7 +29,6 @@ mod view;
 pub(crate) use self::quorum_reads::READ_TTL_TICKS;
 use std::collections::BTreeMap;
 
-use self::counters::Counters;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::MatchStep;
 pub use self::ready::{Flight, Ready};
@@ -135,8 +134,7 @@ pub enum ProposeResult {
 /// **Where a proposal's Phase 2 runs** (#142): on the leader itself, or
 /// handed to a proxy leader that fans the `Accept` out, folds the
 /// `Accepted`s and emits the `Commit`. The driver names it at the
-/// delegation call ([`ColocatedNode::propose_in`],
-/// [`ColocatedNode::propose_control_in`]); production passes
+/// delegation call ([`ColocatedNode::propose_in`]); production passes
 /// [`Delegation::Auto`] and the core's pure function decides, the
 /// deterministic simulation overrides from the node loop to reach the proxy
 /// mixes the modulus alone never would. Every choice is **always safe**: a
@@ -424,9 +422,9 @@ pub struct ColocatedNode {
     /// the driver, never here (the core stays zero-dep).
     needs_election_timeout: bool,
     /// The monotone observability counters of this incarnation
-    /// ([`Counters`]): what the driver's audit report reads, never a
+    /// ([`NodeCounters`]): what the driver's audit report reads, never a
     /// decision.
-    counters: Counters,
+    counters: NodeCounters,
 
     // ---- proposer (multi-decree) ----
     /// The proposer component: the open Phase 1, the CTRL repair probe, the
@@ -615,19 +613,7 @@ impl ColocatedNode {
     /// operating condition).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, leader = %entry.leader, seq = entry.seq.0)))]
     pub fn propose(&mut self, entry: Entry) -> ProposeResult {
-        self.assert_landed();
-        let result = self.propose_in(entry, None, Delegation::Auto);
-        if let ProposeResult::Accepted(slot) = result {
-            assert!(
-                slot < self.proposer.next_slot(),
-                "an admitted write holds an allocated slot"
-            );
-            assert!(
-                self.role == NodeRole::Leader,
-                "only a leader admits a write"
-            );
-        }
-        result
+        self.propose_in(entry, None, Delegation::Auto)
     }
 
     /// [`ColocatedNode::propose`] with the driver naming the **column** the
@@ -672,6 +658,21 @@ impl ColocatedNode {
         column: Option<usize>,
         delegation: Delegation,
     ) -> ProposeResult {
+        self.propose_command(Command::Write(entry), column, delegation)
+    }
+
+    /// The one proposal path: a node that does not lead, or a leadership
+    /// that a higher ballot passed, refuses; a leader allocates the next
+    /// slot and opens `command`'s Phase-2 round in `column` (the
+    /// configuration's own for the slot when `None`), delegated under
+    /// `delegation` only on a settled leadership.
+    fn propose_command(
+        &mut self,
+        command: Command,
+        column: Option<usize>,
+        delegation: Delegation,
+    ) -> ProposeResult {
+        self.assert_landed();
         if self.role != NodeRole::Leader {
             assert!(
                 self.proposer.rounds().is_empty(),
@@ -691,35 +692,10 @@ impl ColocatedNode {
             );
             return ProposeResult::NotLeader(None);
         }
-        let marks = self.durable_marks();
-        let result = self.open_proposal(column, delegation, Command::Write(entry));
-        self.assert_marks_monotone(marks);
-        result
-    }
-
-    /// The tail every proposal entry point shares: allocate the next slot,
-    /// open `command`'s Phase-2 round in `column` (the configuration's own
-    /// for the slot when `None`) under `delegation` narrowed to a settled
-    /// leadership, and answer `Accepted`. The caller has already checked the
-    /// role.
-    fn open_proposal(
-        &mut self,
-        column: Option<usize>,
-        delegation: Delegation,
-        command: Command,
-    ) -> ProposeResult {
-        assert!(
-            self.role == NodeRole::Leader,
-            "only a leader opens a proposal"
-        );
-        // Every entry point refused a leadership a higher ballot passed, so
-        // the allocator invariant (`assert_leadership_state_invariants`)
-        // holds unconditionally here: the frontier sits at or past the
-        // chosen prefix, hence at or past the floor.
-        assert!(
-            self.ballot >= self.acceptor.promised(),
-            "a proposal opens under a leadership no higher ballot passed"
-        );
+        // From here the allocator invariant
+        // (`assert_leadership_state_invariants`) holds unconditionally: the
+        // frontier sits at or past the chosen prefix, hence at or past the
+        // floor.
         let marks = self.durable_marks();
         let frontier = self.proposer.next_slot();
         let slot = self.proposer.allocate();
@@ -731,7 +707,13 @@ impl ColocatedNode {
             "a proposal never lands below the floor"
         );
         let column = column.or_else(|| self.belief.config().column_of(slot));
-        let delegation = self.settled_delegation(delegation);
+        // A fresh leadership's recovery depends on no proxy: only a settled
+        // leadership delegates.
+        let delegation = if self.leadership_settled() {
+            delegation
+        } else {
+            Delegation::Colocated
+        };
         self.start_accept_round_in(slot, command, column, delegation);
         assert!(
             self.proposer.next_slot() > slot,
@@ -740,25 +722,6 @@ impl ColocatedNode {
         self.assert_marks_monotone(marks);
         self.assert_invariants();
         ProposeResult::Accepted(slot)
-    }
-
-    /// `delegation` on a settled leadership, colocated otherwise: only the
-    /// rounds a settled leadership opens are ever delegated
-    /// (`node/phase2.rs`).
-    fn settled_delegation(&self, delegation: Delegation) -> Delegation {
-        let settled = if self.may_delegate() {
-            delegation
-        } else {
-            Delegation::Colocated
-        };
-        // A fresh leadership's recovery depends on no proxy.
-        if !self.leadership_settled() {
-            assert!(
-                settled == Delegation::Colocated,
-                "an unsettled leadership never delegates"
-            );
-        }
-        settled
     }
 
     /// Leader entry point for a **control command**: get `control` chosen into the
@@ -778,62 +741,7 @@ impl ColocatedNode {
     /// operating condition).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, control = ?control)))]
     pub fn propose_control(&mut self, control: Control) -> ProposeResult {
-        self.assert_landed();
-        let result = self.propose_control_in(control, Delegation::Auto);
-        if let ProposeResult::Accepted(slot) = result {
-            assert!(
-                slot < self.proposer.next_slot(),
-                "an admitted control holds an allocated slot"
-            );
-            assert!(
-                self.role == NodeRole::Leader,
-                "only a leader admits a control command"
-            );
-        }
-        result
-    }
-
-    /// [`ColocatedNode::propose_control`] with the driver naming the proxy
-    /// the round is delegated to (#142), under exactly the rules of
-    /// [`ColocatedNode::propose_in`]: always safe, delegated only on a
-    /// settled leadership, [`Delegation::Auto`] is the core's own rule.
-    ///
-    /// # Panics
-    ///
-    /// If `delegation` names a proxy the deployment does not have, or if an
-    /// internal invariant is broken (a programmer error, never an operating
-    /// condition).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, control = ?control, delegation = ?delegation)))]
-    pub fn propose_control_in(
-        &mut self,
-        control: Control,
-        delegation: Delegation,
-    ) -> ProposeResult {
-        self.propose_command_at(Command::Control(control), delegation)
-    }
-
-    /// The leader half of [`ColocatedNode::propose_control_in`]: open a
-    /// round for a command that is not a client write.
-    fn propose_command_at(&mut self, command: Command, delegation: Delegation) -> ProposeResult {
-        assert!(
-            command.write().is_none(),
-            "a client write goes through propose"
-        );
-        if self.role != NodeRole::Leader {
-            assert!(
-                self.proposer.rounds().is_empty(),
-                "a refusing non-leader holds no round"
-            );
-            return ProposeResult::NotLeader(self.leader);
-        }
-        if self.ballot < self.acceptor.promised() {
-            // As `propose_in`: a passed leadership proposes nothing.
-            return ProposeResult::NotLeader(None);
-        }
-        let marks = self.durable_marks();
-        let result = self.open_proposal(None, delegation, command);
-        self.assert_marks_monotone(marks);
-        result
+        self.propose_command(Command::Control(control), None, Delegation::Auto)
     }
 
     /// Decided log compaction (a journal `Truncate`, #204): drop every
@@ -970,15 +878,15 @@ impl ColocatedNode {
             // new configuration (a node campaigns only as a member).
             if self.role == NodeRole::Leader
                 && !self.is_acceptor()
-                && !self.phase1_work_open()
+                && self.leadership_settled()
                 && self.proposer.rounds().is_empty()
             {
                 probe!(
                     reachable,
                     "reconfiguration: a leader its own reconfiguration removed resigns"
                 );
-                self.counters.non_member_step_downs =
-                    self.counters.non_member_step_downs.saturating_add(1);
+                self.counters.membership.step_downs =
+                    self.counters.membership.step_downs.saturating_add(1);
                 self.become_follower(None);
             }
         } else {
@@ -1064,7 +972,7 @@ impl ColocatedNode {
                 .election_timeout
                 .saturating_mul(REPAIR_TIMEOUT_ELECTIONS);
             if self.election_timeout != 0 && elapsed >= timeout {
-                self.counters.repair_step_downs += 1;
+                self.counters.repair.step_downs += 1;
                 self.become_follower(None);
                 // Resigning takes the probe, and its clock, with it.
                 assert!(

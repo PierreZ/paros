@@ -1,52 +1,7 @@
-//! The node's **observability counters**: the private [`Counters`], the
-//! public snapshot [`NodeCounters`] and the getters behind
-//! [`ColocatedNode::counters`].
+//! The node's **observability counters**: [`NodeCounters`], the one struct
+//! the node counts in and [`ColocatedNode::counters`] hands out.
 
-use super::{ColocatedNode, NodeRole};
-
-/// The node's **observability counters**: monotone per incarnation, read by
-/// the driver's audit report and by the examples, and never a decision —
-/// deleting every one of them leaves the state machine unchanged. Each
-/// names a path the simulation proves reached rather than merely present.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Counters {
-    /// `CheckQuorum` step-downs: full election-timeout windows without an
-    /// ack quorum.
-    pub(super) quorum_lost_step_downs: u64,
-    /// `CheckQuorum` windows held: full election-timeout windows a leader
-    /// closed with an ack quorum.
-    pub(super) quorum_windows_held: u64,
-    /// Campaigns this node declined to open because it is not a member of
-    /// the configuration it would register.
-    pub(super) non_member_campaigns_skipped: u64,
-    /// Leaderships resigned once this node's own reconfiguration removed it
-    /// from the acceptor set.
-    pub(super) non_member_step_downs: u64,
-    /// Election timeouts that found a matchmaking phase still open and
-    /// re-sent its requests instead of abandoning the campaign (see
-    /// [`ColocatedNode::tick`]).
-    pub(super) matchmaking_timeouts: u64,
-    /// Recovery-timeout step-downs: a leader resigning because it could not
-    /// finish repairing its blocked slots.
-    pub(super) repair_step_downs: u64,
-    /// Blocked slots resolved as Case 1 (re-proposed from a straggler's
-    /// `have`) after the election closed.
-    pub(super) repair_case1: u64,
-    /// Blocked slots resolved as Case 2 (a full Q1 of `none` assembled from
-    /// stragglers; decided `Noop`).
-    pub(super) repair_case2: u64,
-    /// Undecided holes filled with a [`crate::journal::Control::Noop`] when this node won its
-    /// *current* leadership (0 until it wins one, re-set at each election).
-    pub(super) election_gap_fills: u64,
-    /// Slots a settled leader filled with a [`crate::journal::Control::Noop`] up to a vote
-    /// watermark a pre-read reported past its frontier (monotone).
-    pub(super) watermark_fills: u64,
-    /// Quorum reads not opened for want of a read basis (#260).
-    pub(super) quorum_reads_without_basis: u64,
-    /// `PreRead`s left unanswered by a node whose belief was still the
-    /// bootstrap default (#260).
-    pub(super) pre_reads_refused_unheard: u64,
-}
+use super::ColocatedNode;
 
 /// The repair counters ([`NodeCounters::repair`]): monotone per
 /// incarnation, observability only.
@@ -119,157 +74,15 @@ pub struct NodeCounters {
 }
 
 impl ColocatedNode {
-    /// Monotone campaign-membership counters this incarnation, for the
-    /// driver's audit report.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(super) fn membership_counters(&self) -> MembershipCounters {
-        let counters = MembershipCounters {
-            campaigns_skipped: self.counters.non_member_campaigns_skipped,
-            step_downs: self.counters.non_member_step_downs,
-            reads_without_basis: self.counters.quorum_reads_without_basis,
-            pre_reads_refused_unheard: self.counters.pre_reads_refused_unheard,
-        };
-        // Only a matchmaker deployment moves its configuration, so only one
-        // ever lacks a read basis or refuses a pre-read for an unheard belief.
-        assert!(
-            counters.reads_without_basis == 0 || self.config.has_matchmakers(),
-            "only a matchmaker deployment reads without a basis"
-        );
-        assert!(
-            counters.pre_reads_refused_unheard == 0 || self.config.has_matchmakers(),
-            "only a matchmaker deployment refuses a pre-read for an unheard belief"
-        );
-        // A node is outside its configuration only on a deployment that
-        // reconfigures: plain Multi-Paxos skips and resigns nothing.
-        assert!(
-            counters.campaigns_skipped == 0 || self.config.has_matchmakers(),
-            "only a matchmaker deployment skips a campaign"
-        );
-        assert!(
-            counters.step_downs == 0 || self.config.has_matchmakers(),
-            "only a matchmaker deployment resigns a non-member"
-        );
-        counters
-    }
-
-    /// Election timeouts this incarnation that re-sent an open matchmaking
-    /// phase's requests instead of abandoning the campaign. Observability
-    /// only (see [`ColocatedNode::tick`]).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(super) fn matchmaking_timeouts(&self) -> u64 {
-        assert!(
-            self.counters.matchmaking_timeouts == 0 || self.config.has_matchmakers(),
-            "only a matchmaker deployment matchmakes"
-        );
-        self.counters.matchmaking_timeouts
-    }
-
-    /// How many undecided holes this node filled with a [`crate::journal::Control::Noop`] when it
-    /// won its current leadership — 0 on a node that has never led, and re-set at
-    /// each election it wins. A read-only observability counter: the driver reads
-    /// it on the transition to Leader so a simulation can prove the gap-fill path
-    /// is genuinely reached.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(super) fn election_gap_fills(&self) -> u64 {
-        // Every fill took a slot below the frontier.
-        assert!(
-            self.counters.election_gap_fills <= self.proposer.next_slot().0,
-            "gap fills never outnumber the allocated slots"
-        );
-        self.counters.election_gap_fills
-    }
-
-    /// Monotone count of slots this node, as a settled leader, filled with a
-    /// [`crate::journal::Control::Noop`] because a pre-read reported a vote watermark at or
-    /// past its allocator frontier (`node/quorum_reads.rs`). The driver
-    /// reports the delta so a simulation can prove the path is reached.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(super) fn watermark_fills(&self) -> u64 {
-        assert!(
-            self.counters.watermark_fills <= self.proposer.next_slot().0,
-            "watermark fills never outnumber the allocated slots"
-        );
-        self.counters.watermark_fills
-    }
-
-    /// Monotone count of `CheckQuorum` step-downs (#95) this incarnation: the
-    /// times this node, as Leader, spent a full election-timeout window without
-    /// hearing an ack quorum and demoted itself. The driver reads the delta per
-    /// batch and reports it through its audit port.
-    #[must_use]
-    pub(super) fn quorum_lost_step_downs(&self) -> u64 {
-        self.counters.quorum_lost_step_downs
-    }
-
-    /// How many blocked slots the leader's open repair probe still holds (0
-    /// when no probe is open): faulty slots the promise quorum resolved neither
-    /// as Case 1 (`have`) nor Case 2 (a full Q1 of `none`), still waiting on
-    /// stragglers.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(super) fn blocked_repairs(&self) -> usize {
-        let blocked = self.proposer.probe().map_or(0, |p| p.blocked().len());
-        assert!(
-            blocked == 0 || self.role == NodeRole::Leader,
-            "only a leader holds a repair probe"
-        );
-        blocked
-    }
-
     /// Every observability counter this incarnation, in one read, for the
-    /// driver's audit report.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// driver's audit report. The node counts in this struct itself; only
+    /// the two values that another role owns are filled here: the records
+    /// the acceptor repaired and the gauge of the blocked repairs.
     #[must_use]
     pub fn counters(&self) -> NodeCounters {
-        NodeCounters {
-            repair: self.repair_counters(),
-            membership: self.membership_counters(),
-            election_gap_fills: self.election_gap_fills(),
-            watermark_fills: self.watermark_fills(),
-            quorum_lost_step_downs: self.quorum_lost_step_downs(),
-            quorum_windows_held: self.counters.quorum_windows_held,
-            matchmaking_timeouts: self.matchmaking_timeouts(),
-            blocked_repairs: self.blocked_repairs(),
-        }
-    }
-
-    /// Monotone repair counters this incarnation, for the driver's audit
-    /// report.
-    #[must_use]
-    pub(super) fn repair_counters(&self) -> RepairCounters {
-        RepairCounters {
-            repaired: self.acceptor.faulty_repaired(),
-            case1: self.counters.repair_case1,
-            case2: self.counters.repair_case2,
-            step_downs: self.counters.repair_step_downs,
-        }
+        let mut counters = self.counters;
+        counters.repair.repaired = self.acceptor.faulty_repaired();
+        counters.blocked_repairs = self.proposer.probe().map_or(0, |p| p.blocked().len());
+        counters
     }
 }

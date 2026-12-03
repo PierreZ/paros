@@ -325,8 +325,16 @@ fn a_leader_fills_its_frontier_to_a_reported_vote_watermark() {
             config_since: None,
         });
     }
-    assert_eq!(nodes[1].watermark_fills(), 0, "a follower never proposes");
-    assert_eq!(nodes[0].watermark_fills(), 3, "slots 3, 4 and 5 are filled");
+    assert_eq!(
+        nodes[1].counters().watermark_fills,
+        0,
+        "a follower never proposes"
+    );
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        3,
+        "slots 3, 4 and 5 are filled"
+    );
     let q = drain(&mut nodes[0]);
     let filled: Vec<Slot> = q
         .iter()
@@ -355,7 +363,7 @@ fn a_leader_fills_its_frontier_to_a_reported_vote_watermark() {
         watermark: Some(Slot(5)),
         config_since: None,
     });
-    assert_eq!(nodes[0].watermark_fills(), 3);
+    assert_eq!(nodes[0].counters().watermark_fills, 3);
 }
 
 /// The #260 mechanism, pinned (the sweep proved it; this pins the rule): a
@@ -378,7 +386,7 @@ fn a_campaign_configuration_is_no_read_basis() {
     // No won leadership heard this incarnation: no basis, no read.
     assert_eq!(n.quorum_read(1), crate::quorum_read::ReadOpen::NoBasis);
     assert!(n.quorum_reads().is_empty());
-    assert_eq!(n.membership_counters().reads_without_basis, 1);
+    assert_eq!(n.counters().membership.reads_without_basis, 1);
 
     // The leader of 6 beats: a read opens over `C_6`, asking 0 and 1.
     n.step(beat(0, ballot(6, 0)).config(c6.clone()).fence(Slot(2)));
@@ -409,7 +417,7 @@ fn a_campaign_configuration_is_no_read_basis() {
     assert!(n.read_basis().is_none(), "a campaign is no read basis");
     n.quorum_read(3);
     assert!(n.quorum_reads().is_empty());
-    assert_eq!(n.membership_counters().reads_without_basis, 2);
+    assert_eq!(n.counters().membership.reads_without_basis, 2);
 
     // The leadership of 7 won and beats with its fence, slot 3: a read over
     // `C_7` completes on `{2, 3}` at watermark 1 but is served only once the
@@ -455,7 +463,7 @@ fn an_unheard_acceptor_answers_no_pre_read() {
             .all(|(_, m)| !matches!(m, Message::PreReadAck { .. })),
         "an unheard node stays silent"
     );
-    assert_eq!(n.membership_counters().pre_reads_refused_unheard, 1);
+    assert_eq!(n.counters().membership.pre_reads_refused_unheard, 1);
     n.step(beat(0, ballot(2, 0)).config(cfg(&[0, 1, 2])));
     let _ = drain(&mut n);
     n.step(Message::PreRead {
@@ -715,7 +723,7 @@ fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
         nodes[1].read_basis().is_none(),
         "a promise above the basis leaves the reader no basis"
     );
-    let without = nodes[1].membership_counters().reads_without_basis;
+    let without = nodes[1].counters().membership.reads_without_basis;
     nodes[1].quorum_read(9);
     assert!(
         drain(&mut nodes[1]).is_empty(),
@@ -723,7 +731,7 @@ fn a_lagging_reader_that_promised_above_its_basis_serves_no_read() {
     );
     assert!(nodes[1].quorum_reads().is_empty());
     assert_eq!(
-        nodes[1].membership_counters().reads_without_basis,
+        nodes[1].counters().membership.reads_without_basis,
         without + 1
     );
 }
@@ -751,23 +759,27 @@ fn a_far_watermark_is_filled_one_page_a_tick() {
         watermark: Some(Slot(frontier.0 + 5)),
         config_since: None,
     });
-    assert_eq!(nodes[0].watermark_fills(), 2, "one page per call");
+    assert_eq!(nodes[0].counters().watermark_fills, 2, "one page per call");
     assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 2));
     nodes[0].tick();
     assert_eq!(
-        nodes[0].watermark_fills(),
+        nodes[0].counters().watermark_fills,
         4,
         "the tick fills the next page"
     );
     nodes[0].tick();
     assert_eq!(
-        nodes[0].watermark_fills(),
+        nodes[0].counters().watermark_fills,
         6,
         "the last page stops past the watermark"
     );
     assert_eq!(nodes[0].proposer().next_slot(), Slot(frontier.0 + 6));
     nodes[0].tick();
-    assert_eq!(nodes[0].watermark_fills(), 6, "nothing is left to fill");
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        6,
+        "nothing is left to fill"
+    );
 }
 
 /// A token still open is a result, never a panic: the core expires reads
