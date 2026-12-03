@@ -65,7 +65,7 @@ With no coordinator, a command waits for the next term.
   2. **Adopt or draw.** If an answer carries an accepted plan, the receiver must finish that plan
      instead of its own: with the same list, the two `init`s converge on one cell; with another
      list, it refuses (`other_cell_init`). Otherwise it draws the plan: `cell_id` and the cell
-     tenant's `JournalIdentifier` (section 3.8).
+     tenant's pair `(TenantId, JournalId)` (section 3.8).
   3. **Form.** It sends `FormCell(plan, init_id)`; each machine accepts it unless it has promised
      a higher `init_id`, and is then formed. A majority of accepts chooses the plan. The receiver
      sends its own accept last, and only when the others can still choose the plan with it.
@@ -98,7 +98,7 @@ With no coordinator, a command waits for the next term.
 - **`add-machine`** is a request to the cell coordinator (step 3.1). The coordinator reaches the
   idle machine at the address the operator gives and asks it to `Identify` itself. It writes the
   machine's admission into the cell control journal, then sends it `Admit` with the `cell_id`,
-  the control `JournalIdentifier`s and a registry snapshot, which the machine caches durably. An
+  the control journal id pairs and a registry snapshot, which the machine caches durably. An
   interrupted admission is finished by the coordinator like any request it recorded. An admitted
   machine refuses every `cell init` that lists it (`cell_exists`), and a machine that promised in
   a `cell init` and has no vote refuses `Admit` (`in_cell_init`): a stalled `cell init` is safer
@@ -109,7 +109,7 @@ With no coordinator, a command waits for the next term.
   section 3.2). The old id is never admitted again.
 - **`universe init`** creates the universe tenant inside that cell (the universe tenant is a
   tenant, so the cell must exist first), mints `universe_id` and the universe tenant's
-  `JournalIdentifier`, both random, then registers the cell as the first entry in the universe
+  pair `(TenantId, JournalId)`, both random, then registers the cell as the first entry in the universe
   directory. The cell coordinator writes the cell's side (`JoinFleet`), never the operator
   (decided on 2026-10-15, #513).
 - Each step is idempotent and is a step of an operation state machine (section 3.7): re-running a

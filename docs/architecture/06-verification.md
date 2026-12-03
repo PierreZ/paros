@@ -194,6 +194,11 @@ cannot show the bug of the one-slot register (section 4.1). Each `long` check of
 one time and its result recorded (step 1.6). The models `retire-fence` and `abandoned-ballot`
 leave CI when phase 2 deletes their rules; their traces stay as controls of `config-register`.
 
+On 2026-12-02 the core was cut to a stable v1 (Matchmaker and Compartmentalized Paxos), and
+the models of designs that the core does not build left the tree: `config-register`,
+`cas-register`, `cell-control`, `journal-ids`, `takeover`, `zero-stall` and `reads-bypass`.
+They are at commit 3a02fe0f. The gates of this table that name them wait for a new plan.
+
 Each Paxos flavor of `paros-consensus` has a model too, written before any code on the flavor
 (decided on 2026-11-18, decision 37; the list is in #1185 (TLA+ model multi-paxos)). Single-decree
 Paxos is `specs/tla/decree/` (#1186 (rework 1.15)): `Agreement` and `Ends` for its two uses, the
@@ -328,7 +333,7 @@ Every phase lands with its share of:
   in-limits write, a booking id never booked twice (across
   checkpoints), a tenant never reaching a journal outside its own
   `TenantId`, no component reaching a journal by an id it did not learn (the simulation draws
-  every `JournalIdentifier`, the system tenants' included, per seed).
+  every pair `(TenantId, JournalId)`, the system tenants' included, per seed).
 - Control-plane invariants: a child keeps serving through its parent's outage; folding from a
   checkpoint yields the same state as folding the full history; the universe directory equals the union
   of the cells' tenant lists (assignments and counts), checked even with one cell (FDB's
@@ -415,7 +420,7 @@ Every phase lands with its share of:
   machine at that address comes back as a new machine with a new `node_id`, admitted by
   credential (decision 4), and the cell replaces the old id one for one (rule 5). The harness
   plays no operator to heal it (rule 8). The "no unlearned id" oracle holds on every run: an
-  operator's call to the cell names only a `JournalIdentifier` that it learned from `init`'s
+  operator's call to the cell names only a pair `(TenantId, JournalId)` that it learned from `init`'s
   reply or through `Inspect`.
 - Faults in the shipped code (decided on 2026-10-09, #294): the simulation runs the same machine
   and disk as `parosd`, with no sim substitute. A choice the code makes is an inline buggify. A

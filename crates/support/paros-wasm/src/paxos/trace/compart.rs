@@ -14,9 +14,7 @@ use std::fmt::Write as _;
 
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher, Unbatcher};
 use paros_consensus::contract::{Audience, MemStorage};
-use paros_consensus::journal::{
-    Command, Control, Entry, JournalIdentifier, Outcome, Seq, WriterMode,
-};
+use paros_consensus::journal::{Command, Control, Entry, JournalId, Outcome, Seq, WriterMode};
 use paros_consensus::membership::{ProxyId, QuorumSystem};
 use paros_consensus::node::{Delegation, ProposeResult};
 use paros_consensus::{
@@ -155,7 +153,7 @@ fn config(id: u64, layout: Layout) -> Config {
         replica_count: if split { REPLICAS } else { 0 },
         // Many writers, one journal: the batcher's journal (#145 (batchers)).
         writer_mode: WriterMode::Multi,
-        ..Config::new(NodeId(id), JournalIdentifier::UNSET)
+        ..Config::new(NodeId(id), JournalId::UNSET)
     }
 }
 
@@ -927,11 +925,9 @@ impl Run {
     /// Two writers send to the batcher, which sends one write to node 0.
     fn batch(&mut self, writes: &[(u64, &str)]) {
         for (writer, value) in writes {
-            let flushed = self.batcher.push(
-                JournalIdentifier::UNSET,
-                *writer,
-                vec![value.as_bytes().to_vec()],
-            );
+            let flushed =
+                self.batcher
+                    .push(JournalId::UNSET, *writer, vec![value.as_bytes().to_vec()]);
             let says = if flushed.is_empty() {
                 format!(
                     "Writer {writer} sends {value} to the batcher. The batcher waits for more writes."

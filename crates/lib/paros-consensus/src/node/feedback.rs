@@ -14,11 +14,11 @@ impl ColocatedNode {
     ///
     /// ```
     /// use paros_consensus::contract::MemStorage;
-    /// use paros_consensus::journal::JournalIdentifier;
+    /// use paros_consensus::journal::JournalId;
     /// use paros_consensus::{ColocatedNode, Config, Limits, NodeId};
     ///
     /// let ids = [NodeId(1), NodeId(2), NodeId(3)];
-    /// let disk = MemStorage::new(Config::new(ids[0], JournalIdentifier::UNSET).with_peers(ids));
+    /// let disk = MemStorage::new(Config::new(ids[0], JournalId::UNSET).with_peers(ids));
     /// let node = ColocatedNode::new(&disk, Limits::DEFAULT);
     /// let feedback = node.feedback();
     /// assert_eq!(feedback.id, NodeId(1));

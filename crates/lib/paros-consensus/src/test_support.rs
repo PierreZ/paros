@@ -19,7 +19,7 @@ impl MemStorage {
             matchmakers: Vec::new(),
             matchmaker_pool: Vec::new(),
             proxy_count: 0,
-            ..Config::new(NodeId(id), crate::journal::JournalIdentifier::UNSET)
+            ..Config::new(NodeId(id), crate::journal::JournalId::UNSET)
         })
     }
 

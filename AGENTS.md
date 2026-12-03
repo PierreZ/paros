@@ -67,7 +67,8 @@ models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is
 then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the "sealed" read,
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
-leader handoff. The rejoin and the tenant id come next.
+leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
+rejoin comes next.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders,
@@ -75,7 +76,7 @@ replicas, leaderless reads), and a full understanding of each paper. No code is 
 flavor before its model. Done so far: single decree (`specs/tla/decree/`), plain Multi-Paxos
 (`specs/tla/multi-paxos/`: Phase 1 recovery, the allocator frontier, the `Noop` gap fill,
 commit and catch-up, restarts; #1185 (rework 1.14)), grid quorums
-(`specs/tla/grid/`, run by `config-register/`, `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
+(`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
 matchmaker set handover (`specs/tla/handover/`: a target that the caller names, a size that
@@ -99,14 +100,12 @@ GC of `node/gc.rs` forgets the old configuration only once a Phase-2 quorum of t
 the prefix up to the election fence, with a control that forgets it at the win and a control
 that counts an empty new member; #1218 (truncation model, part 3)), the retries of a write
 across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-point jump land on
-a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the Phase-1 bypass of a
-reconfiguration (`specs/tla/zero-stall/`: the bypass check, the decision hold and the read prefix that it gates (#1270 (bypass read order)), GC after the fence
-Phase 1, the handoff of a ballot that bypassed, two bypasses in a row; #1018 (zero-stall model,
-more rules)), and the boundaries of
-the service above the journal: the ids of journals (`specs/tla/journal-ids/`), the takeover by a
-new coordinator (`specs/tla/takeover/`) and the coarse control plane of a cell
-(`specs/tla/cell-control/`). The models of the journal v1 of design A are at the git tag
-`journal-design-a`.
+a floor that keeps the record that each retry above it reads; #1565 (compact clamp)). The
+models of the journal v1 of design A are at the git tag `journal-design-a`. The models of
+designs that the core does not build (the Phase-1 bypass `zero-stall/` and `reads-bypass/`, the
+registers `cas-register/` and `config-register/`, and the service above the journal:
+`journal-ids/`, `takeover/`, `cell-control/`) left the tree on 2026-12-02, when the core was cut
+to a stable v1 (Matchmaker and Compartmentalized Paxos); they are at commit 3a02fe0f.
 `specs/tla/README.md` lists every flavor with its model. `decree/` and `multi-paxos/` also have an
 inductive invariant `Inv`, which TLC checks is kept by every step (`inductive*.cfg`; exhaustive for
 the decree, drawn states for Multi-Paxos; #1307 (inductive invariants, then proofs)). Both
@@ -517,11 +516,10 @@ design always has matchmakers, decided on 2026-11-16, decision 15). Before touch
 - A reconfiguration request on a deployment without matchmakers is **refused**, never honored.
 - The quorum systems are the majority and the grid (flexible quorums are deleted, decision 27,
   step 0.12 of the rework). Grids, matchmakers, proxies and replicas are **configuration data**,
-  never implied by code being present. Every peer and client message carries a `JournalIdentifier`
-  `(TenantId, JournalId)`; under that identifier the plain deployment exchanges the same
-  messages and persists the same scalars. The tenant leaves the core (Pierre, 2026-11-22): a crate
-  that wraps the core adds it, and the core will carry one journal id (#1402 (remove the tenant
-  from the core)); the code still carries the pair until then.
+  never implied by code being present. The core knows no tenant (Pierre, 2026-11-22; #1402
+  (remove the tenant from the core)): a `Config` names one `JournalId`, and a crate that wraps
+  the core and serves many owners adds the owner to its own key. Under that id the plain
+  deployment exchanges the same messages and persists the same scalars.
 
 **The core is a library for everyone** (decided by Pierre on 2026-11-20,
 `docs/architecture/04-roles.md` §4.3). `paros-consensus` stays usable by other people for plain

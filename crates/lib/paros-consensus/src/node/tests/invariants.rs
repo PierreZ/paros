@@ -594,13 +594,13 @@ fn a_flight_given_to_another_node_panics() {
 #[test]
 #[should_panic(expected = "a flight is given back to the journal that released it")]
 fn a_flight_given_to_another_journal_of_the_node_panics() {
-    use crate::journal::{JournalId, JournalIdentifier, TenantId};
+    use crate::journal::JournalId;
     let mut a = node(0, &[0, 1, 2]);
-    let config = crate::contract::config::Config::new(
+    let config = crate::contract::config::Config::new(NodeId(0), JournalId(2)).with_peers([
         NodeId(0),
-        JournalIdentifier::new(TenantId(1), JournalId(2)),
-    )
-    .with_peers([NodeId(0), NodeId(1), NodeId(2)]);
+        NodeId(1),
+        NodeId(2),
+    ]);
     let mut b = ColocatedNode::new(&MemStorage::new(config), Limits::DEFAULT);
     let flight = a.ready().release();
     let other = b.ready().release();

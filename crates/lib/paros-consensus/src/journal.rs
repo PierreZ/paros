@@ -7,5 +7,5 @@ pub mod ids;
 pub mod state;
 
 pub use command::{Command, Control, Entry, command_fingerprint};
-pub use ids::{JournalId, JournalIdentifier, LeaderUuid, Seq, TenantId};
+pub use ids::{JournalId, LeaderUuid, Seq};
 pub use state::{JournalState, JournalView, Outcome, WriterMode};

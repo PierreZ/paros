@@ -1,8 +1,8 @@
 use super::*;
-use crate::journal::{JournalId, TenantId};
+use crate::journal::JournalId;
 
-fn journal(n: u64) -> JournalIdentifier {
-    JournalIdentifier::new(TenantId(1), JournalId(n))
+fn journal(n: u64) -> JournalId {
+    JournalId(n)
 }
 
 fn limits(max_records: usize, max_bytes: usize, flush_records: usize) -> BatchLimits {

@@ -87,5 +87,5 @@ reason. Two parts do it, and each has one job (§4.4, "The cut of the old tenant
 ## In paros
 
 The machine is a crate of layer 5 (#1426 (paros-machine)); the controller of the first journal
-design, `paros-journal-control`, is at the tag `journal-design-a`. The model `cell-control` with a machine wiped and admitted again proves
-rule 5; it is **not proved** until its gate is green.
+design, `paros-journal-control`, is at the tag `journal-design-a`. Rule 5 is **not proved**: its model, `cell-control`, left the tree
+with the cut of the core to a stable v1 (2026-12-02).

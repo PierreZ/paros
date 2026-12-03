@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::journal::JournalIdentifier;
+use crate::journal::JournalId;
 
 /// The flush rule's bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ impl BatchLimits {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Batch<T> {
     /// The journal every write names.
-    pub journal: JournalIdentifier,
+    pub journal: JournalId,
     /// Each write's token and record count, in the order its records sit
     /// in `records`.
     pub writes: Vec<(T, usize)>,
@@ -110,7 +110,7 @@ impl<T> Lane<T> {
     }
 
     /// The lane as a batch of `journal`, emptied.
-    fn take(&mut self, journal: JournalIdentifier) -> Batch<T> {
+    fn take(&mut self, journal: JournalId) -> Batch<T> {
         let batch = Batch {
             journal,
             writes: std::mem::take(&mut self.writes),
@@ -133,7 +133,7 @@ impl<T> Lane<T> {
 #[derive(Debug)]
 pub struct Batcher<T> {
     limits: BatchLimits,
-    lanes: BTreeMap<JournalIdentifier, Lane<T>>,
+    lanes: BTreeMap<JournalId, Lane<T>>,
 }
 
 impl<T> Batcher<T> {
@@ -203,12 +203,7 @@ impl<T> Batcher<T> {
     /// # Panics
     ///
     /// Never: the asserts check that every lane stays within the limits.
-    pub fn push(
-        &mut self,
-        journal: JournalIdentifier,
-        token: T,
-        records: Vec<Vec<u8>>,
-    ) -> Vec<Batch<T>> {
+    pub fn push(&mut self, journal: JournalId, token: T, records: Vec<Vec<u8>>) -> Vec<Batch<T>> {
         let before = self.pending();
         let count = records.len();
         let mut out = Vec::new();
