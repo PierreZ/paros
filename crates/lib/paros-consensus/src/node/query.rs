@@ -41,8 +41,9 @@ impl MatchQuery {
     /// asks for (`boot_rejoin`).
     pub(super) fn boot(rejoin: Option<AgreementCheck>) -> Self {
         Self {
+            probe: Probe::Idle,
             check: rejoin,
-            ..Self::default()
+            elapsed: 0,
         }
     }
 

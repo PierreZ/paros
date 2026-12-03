@@ -1482,7 +1482,7 @@ impl ColocatedNode {
     ///   was abandoned: the first refusal of a quorum abandons the campaign,
     ///   so a second one that names a chosen successor (`Stopped` or
     ///   `Generation`) would otherwise be lost. It counts while the node is
-    ///   a follower with no probe open. Without it, a member of the believed
+    ///   a follower (so no campaign is open) with no probe open. Without it, a member of the believed
     ///   set that is not yet active (`Inactive`) or stopped with no
     ///   successor known (`Stopped { successor: None }`) can answer first on
     ///   every campaign, and the one member that moved on is never heard:
