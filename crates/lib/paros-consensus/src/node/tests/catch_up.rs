@@ -1,5 +1,4 @@
 use super::*;
-use crate::contract::limits::Limits;
 
 #[test]
 fn follower_missing_only_slot_zero_catches_up_on_an_idle_beat() {
@@ -40,8 +39,7 @@ fn follower_missing_only_slot_zero_catches_up_on_an_idle_beat() {
     // dropped round trip could not explain a failure to converge.
     for _ in 0..3 {
         nodes[0].tick();
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
 
     assert_eq!(
@@ -67,19 +65,11 @@ fn a_leader_that_lost_its_chosen_index_is_pushed_the_first_slot_back() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     nodes[0].propose(entry(1, 1, 10));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // The leader forgets: it beats an empty watermark at its current ballot.
     let b = nodes[0].ballot();
-    nodes[1].step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: b,
-        commit: None,
-        config: None,
-        fence: None,
-        gc_floor: None,
-    });
+    nodes[1].step(beat(0, b));
     let replayed = drain(&mut nodes[1]).into_iter().any(|(to, m)| {
         to == NodeId(0)
             && matches!(m, Message::CatchUpResponse { ref entries, .. } if entries.contains_key(&Slot(0)))
@@ -102,8 +92,7 @@ fn follower_fills_a_hole_via_commit_replay_catch_up() {
 
     // Slot 0: healthy — every node learns it.
     nodes[0].propose(entry(1, 1, 10));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // Slot 1: drop *every* message addressed to node 2. Node 0 still decides with
     // the {0,1} quorum, so slot 1 is chosen — but node 2 misses both the `Accept`
@@ -125,8 +114,7 @@ fn follower_fills_a_hole_via_commit_replay_catch_up() {
     // Slot 2: healthy again — node 2 receives it, but its *contiguous* prefix is
     // stuck behind the slot-1 hole.
     nodes[0].propose(entry(1, 3, 30));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(
         nodes[2].hard_state().chosen_index,
         Some(Slot(0)),
@@ -137,8 +125,7 @@ fn follower_fills_a_hole_via_commit_replay_catch_up() {
     // behind, requests the decided range, the leader replays slots 1..=2, and node
     // 2 fills the hole and converges to the cluster prefix.
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(
         chosen_at(&nodes[2], 1),
         Some(val(20)),
@@ -198,8 +185,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
         new: LeaderUuid(1),
         old: None,
     });
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     // Slots 1..=3 hold positions 0..=2.
     for seq in 0..3u64 {
         let _ = nodes[0].propose(Entry {
@@ -207,8 +193,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
             seq: Seq(seq),
             records: vec![val(u8::try_from(seq).expect("small"))],
         });
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     for n in &nodes {
         assert_eq!(n.acceptor().first_slot(), Slot(0), "no truncation yet");
@@ -224,8 +209,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
         matches!(r, ProposeResult::Accepted(Slot(4))),
         "control command takes the next free slot"
     );
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     // Once every node applied slot 4, it lazily compacted below the slot
     // holding position 2 (slot 3): the floor rose to 3 everywhere, and the
@@ -255,8 +239,6 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
 
 #[test]
 fn compact_below_the_current_floor_is_a_no_op() {
-    use crate::contract::write::WriteOp;
-
     let mut nodes = cluster_with_three_chosen();
     let leader = &mut nodes[0];
     leader.compact(Slot(1)); // floor -> 2
@@ -264,38 +246,33 @@ fn compact_below_the_current_floor_is_a_no_op() {
 
     let floor = leader.compact(Slot(0)); // below the current floor
     assert_eq!(floor, Slot(2), "the floor does not move backward");
-    let r = leader.ready();
     assert!(
-        !r.writes()
+        !drain_writes(leader)
             .iter()
             .any(|w| matches!(w, WriteOp::Truncate { .. })),
         "a below-floor compaction emits no Truncate write"
     );
-    r.advance();
 }
 
 #[test]
 fn a_compact_batch_requires_fsync() {
-    use crate::contract::write::WriteOp;
-
     let mut nodes = cluster_with_three_chosen();
     let leader = &mut nodes[0];
     let _ = drain(leader); // clear any pending writes from the proposal round
 
     let floor = leader.compact(Slot(2));
     assert_eq!(floor, Slot(3));
-    let r = leader.ready();
+    let writes = drain_writes(leader);
     assert!(
-        r.writes()
+        writes
             .iter()
             .any(|w| matches!(w, WriteOp::Truncate { first, .. } if *first == Slot(3))),
         "the batch carries the Truncate delta"
     );
     assert!(
-        r.writes().iter().any(WriteOp::needs_sync),
+        writes.iter().any(WriteOp::needs_sync),
         "a truncate must fsync before the batch's messages are sent"
     );
-    r.advance();
 }
 
 #[test]
@@ -342,8 +319,7 @@ fn serve_catchup_sends_nothing_below_the_floor() {
     });
     let out = drain(leader);
     assert!(
-        !out.iter()
-            .any(|(_, m)| matches!(m, Message::CatchUpResponse { .. })),
+        !sends(&out, "CatchUpResponse"),
         "a below-floor catch-up request is answered with nothing"
     );
 
@@ -383,16 +359,13 @@ fn below_floor_catchup_request_is_answered_with_the_trim_point() {
         "the requester is told the trim point"
     );
     assert!(
-        !out.iter()
-            .any(|(_, m)| matches!(m, Message::CatchUpResponse { .. })),
+        !sends(&out, "CatchUpResponse"),
         "a below-floor request is answered by the trim point, not a replay"
     );
 }
 
 #[test]
 fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
-    use crate::contract::write::WriteOp;
-
     // A node that missed a trimmed prefix learns the trim point 6: it jumps
     // its chosen prefix to 5, raises its floor to 6, and keeps its promise
     // (#180's rule).
@@ -465,12 +438,7 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
 
     // Slot 10 arrives out of order (reordered/duplicated `Commit`): chosen,
     // but far above the (empty) contiguous prefix.
-    x.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: ballot(3, 2),
-        slot: Slot(10),
-        command: ucmd(1, 1, 0xAA),
-    });
+    x.step(commit(2, ballot(3, 2), 10, ucmd(1, 1, 0xAA)));
     let _ = drain(&mut x);
     assert_eq!(x.hard_state().chosen_index, None, "nothing contiguous yet");
     assert!(x.replica.is_chosen(Slot(10)));
@@ -509,16 +477,14 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
         new: LeaderUuid(1),
         old: None,
     });
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     for seq in 0..3u64 {
         let _ = nodes[0].propose(Entry {
             leader: LeaderUuid(1),
             seq: Seq(seq),
             records: vec![val(u8::try_from(seq).expect("small"))],
         });
-        let q = drain(&mut nodes[0]);
-        deliver_all(&mut nodes, q);
+        pump(&mut nodes, 0);
     }
     let frontier = nodes[0].proposer().next_slot();
     assert_eq!(frontier, Slot(4));
@@ -619,14 +585,7 @@ fn a_pull_at_a_new_chosen_index_starts_the_count_over() {
     let mut n = node(1, &[0, 1, 2]);
     n.set_election_timeout(1);
     let pulls = |n: &mut ColocatedNode| -> Vec<NodeId> {
-        n.step(Message::Heartbeat {
-            from: NodeId(0),
-            ballot: ballot(1, 0),
-            commit: Some(Slot(5)),
-            config: None,
-            fence: None,
-            gc_floor: None,
-        });
+        n.step(beat(0, ballot(1, 0)).commit(Some(Slot(5))));
         drain(n)
             .into_iter()
             .filter(|(_, m)| matches!(m, Message::CatchUpRequest { .. }))
@@ -636,12 +595,7 @@ fn a_pull_at_a_new_chosen_index_starts_the_count_over() {
     for _ in 0..crate::node::PULL_FALLBACK_BEATS {
         assert_eq!(pulls(&mut n), vec![NodeId(0)]);
     }
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(0)),
-        ballot: ballot(1, 0),
-        slot: Slot(0),
-        command: ucmd(7, 7, 1),
-    });
+    n.step(commit(0, ballot(1, 0), 0, ucmd(7, 7, 1)));
     let _ = drain(&mut n);
     assert_eq!(n.hard_state().chosen_index, Some(Slot(0)));
     for _ in 0..crate::node::PULL_FALLBACK_BEATS {
@@ -656,14 +610,7 @@ fn a_pull_at_a_new_chosen_index_starts_the_count_over() {
 fn a_follower_ahead_replays_from_past_the_beat_s_commit() {
     let mut nodes = cluster_with_three_chosen();
     let replay = |n: &mut ColocatedNode, commit: Option<Slot>| -> Vec<Slot> {
-        n.step(Message::Heartbeat {
-            from: NodeId(0),
-            ballot: n.hard_state().max_promised_ballot,
-            commit,
-            config: None,
-            fence: None,
-            gc_floor: None,
-        });
+        n.step(beat(0, n.hard_state().max_promised_ballot).commit(commit));
         drain(n)
             .into_iter()
             .filter_map(|(_, m)| match m {
@@ -674,14 +621,7 @@ fn a_follower_ahead_replays_from_past_the_beat_s_commit() {
             .collect()
     };
     assert_eq!(replay(&mut nodes[1], Some(Slot(0))), vec![Slot(1), Slot(2)]);
-    nodes[1].step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: nodes[1].hard_state().max_promised_ballot,
-        commit: Some(Slot(2)),
-        config: None,
-        fence: None,
-        gc_floor: None,
-    });
+    nodes[1].step(beat(0, nodes[1].hard_state().max_promised_ballot).commit(Some(Slot(2))));
     assert!(
         !drain(&mut nodes[1]).iter().any(|(_, m)| matches!(
             m,

@@ -1,65 +1,30 @@
 use super::*;
-use crate::contract::limits::Limits;
 
 #[test]
 fn promise_and_accept_batches_require_fsync() {
-    use crate::contract::write::WriteOp;
-
     // An acceptor promoting its promise on a higher Prepare must fsync before it
     // replies Promise.
     let mut n = node(0, &[0, 1, 2]);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(3, 1),
-        from_slot: Slot(0),
-        config: None,
-    });
-    {
-        let r = n.ready();
-        assert!(
-            r.writes().iter().any(WriteOp::needs_sync),
-            "a promise-raise must fsync before Promise is sent"
-        );
-        r.advance();
-    }
+    n.step(prepare(1, ballot(3, 1)));
+    assert!(
+        drain_writes(&mut n).iter().any(WriteOp::needs_sync),
+        "a promise-raise must fsync before Promise is sent"
+    );
 
     // An acceptor accepting a value must fsync before it replies Accepted.
-    n.step(Message::Accept {
-        reply_to: Party::Node(NodeId(1)),
-        leader: NodeId(1),
-        ballot: ballot(3, 1),
-        slot: Slot(0),
-        command: ucmd(1, 1, 9),
-        config: None,
-    });
-    {
-        let r = n.ready();
-        assert!(
-            r.writes().iter().any(WriteOp::needs_sync),
-            "an accepted-append must fsync before Accepted is sent"
-        );
-        r.advance();
-    }
+    n.step(accept(1, ballot(3, 1), 0, ucmd(1, 1, 9)));
+    assert!(
+        drain_writes(&mut n).iter().any(WriteOp::needs_sync),
+        "an accepted-append must fsync before Accepted is sent"
+    );
 }
 
 #[test]
 fn acceptor_rejects_below_promised_ballot() {
     let mut n = node(0, &[0, 1, 2]);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(5, 1),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(1, ballot(5, 1)));
     let _ = drain(&mut n);
-    n.step(Message::Accept {
-        reply_to: Party::Node(NodeId(2)),
-        leader: NodeId(2),
-        ballot: ballot(3, 2),
-        slot: Slot(0),
-        command: ucmd(1, 1, 9),
-        config: None,
-    });
+    n.step(accept(2, ballot(3, 2), 0, ucmd(1, 1, 9)));
     assert!(
         !n.acceptor().records().contains_key(&Slot(0)),
         "must not accept below the promised ballot"
@@ -81,23 +46,11 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
 
     // Accept a value at a low ballot that is never chosen (its proposer died
     // before reaching a quorum); this node was the only acceptor.
-    n.step(Message::Accept {
-        reply_to: Party::Node(NodeId(1)),
-        leader: NodeId(1),
-        ballot: ballot(1, 1),
-        slot: Slot(0),
-        command: ucmd(9, 9, 1),
-        config: None,
-    });
+    n.step(accept(1, ballot(1, 1), 0, ucmd(9, 9, 1)));
 
     // Learn a DIFFERENT value was chosen for slot 0 at a higher ballot (this node
     // was not in the choosing quorum, so it never accepted that value).
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: ballot(2, 2),
-        slot: Slot(0),
-        command: ucmd(7, 7, 2),
-    });
+    n.step(commit(2, ballot(2, 2), 0, ucmd(7, 7, 2)));
     assert_eq!(
         chosen_at(&n, 0),
         Some(val(2)),
@@ -136,12 +89,7 @@ fn prepare_below_floor_is_nacked_not_promised() {
 
     // A higher ballot that would normally win a promise, but its from_slot is
     // below our floor: those slots are chosen and we truncated them.
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(9, 1),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(1, ballot(9, 1)));
     let out = drain(n);
     assert!(
         matches!(out.as_slice(), [(_, Message::Nack { slot, .. })] if *slot == Slot(0)),
@@ -161,14 +109,7 @@ fn accept_below_floor_is_ignored() {
     n.compact(Slot(2)); // floor -> 3, whole prefix truncated
     let _ = drain(n);
 
-    n.step(Message::Accept {
-        reply_to: Party::Node(NodeId(1)),
-        leader: NodeId(1),
-        ballot: ballot(9, 1),
-        slot: Slot(1),
-        command: ucmd(1, 1, 99),
-        config: None,
-    });
+    n.step(accept(1, ballot(9, 1), 1, ucmd(1, 1, 99)));
     let out = drain(n);
     assert!(
         out.is_empty(),
@@ -187,12 +128,7 @@ fn accept_below_floor_is_ignored() {
 fn a_message_naming_a_stranger_is_ignored() {
     let mut n = node(1, &[0, 1, 2]);
     let promised = n.hard_state().max_promised_ballot;
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: ballot(4, 9),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(0, ballot(4, 9)));
     assert!(
         drain(&mut n).is_empty(),
         "no promise to a stranger's ballot"
@@ -208,14 +144,7 @@ fn a_message_naming_a_stranger_is_ignored() {
     });
     assert!(drain(&mut n).is_empty(), "no answer to a stranger");
     assert_eq!(n.hard_state().max_promised_ballot, promised);
-    n.step(Message::Accept {
-        reply_to: Party::Node(NodeId(0)),
-        leader: NodeId(0),
-        ballot: ballot(4, 9),
-        slot: Slot(0),
-        command: ucmd(1, 1, 9),
-        config: None,
-    });
+    n.step(accept(0, ballot(4, 9), 0, ucmd(1, 1, 9)));
     assert!(drain(&mut n).is_empty(), "no accept of a stranger's ballot");
     assert_eq!(n.hard_state().max_promised_ballot, promised);
 }

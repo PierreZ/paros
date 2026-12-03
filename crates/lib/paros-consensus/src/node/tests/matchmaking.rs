@@ -5,7 +5,6 @@
 //! of **every** prior configuration, never of their union.
 
 use super::*;
-use crate::contract::limits::Limits;
 
 /// Reply to `n`'s open matchmaking from `mms`, folding every answer.
 fn run_matchmaking(n: &mut ColocatedNode, mms: &mut [Matchmaker]) -> Vec<MatchStep> {
@@ -14,13 +13,6 @@ fn run_matchmaking(n: &mut ColocatedNode, mms: &mut [Matchmaker]) -> Vec<MatchSt
     replies
         .into_iter()
         .map(|reply| n.on_match_reply(reply))
-        .collect()
-}
-
-fn prepares(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
-    msgs.iter()
-        .filter(|(_, m)| matches!(m, Message::Prepare { .. }))
-        .map(|(to, _)| *to)
         .collect()
 }
 
@@ -116,10 +108,6 @@ pub(super) fn reconfigured(ballot: Ballot, members: &[u64]) -> (Ballot, Registra
     (ballot, Registration::reconfiguration(cfg(members)))
 }
 
-fn promise(from: u64, ballot: Ballot) -> Message {
-    terminal_promise(NodeId(from), ballot, BTreeMap::new())
-}
-
 /// Invariant 1 (#120): on a matchmaker deployment a campaign sends its
 /// registration first and no `Prepare` until a matchmaker quorum has
 /// answered; the plain path sends `Prepare` at once and never a request.
@@ -130,7 +118,10 @@ fn a_campaign_registers_before_it_prepares() {
     assert_eq!(n.role(), NodeRole::Candidate);
     assert!(n.matchmaking_pending());
     let msgs = drain(&mut n);
-    assert!(prepares(&msgs).is_empty(), "no Prepare before the quorum");
+    assert!(
+        sent_to(&msgs, "Prepare").is_empty(),
+        "no Prepare before the quorum"
+    );
     let requests = drain_match_requests(&mut n);
     // The batch was drained above; re-run to see the requests were queued
     // with the campaign (one per matchmaker, all at the campaign ballot).
@@ -147,7 +138,7 @@ fn a_campaign_registers_before_it_prepares() {
     campaign(&mut plain);
     assert!(!plain.matchmaking_pending());
     let msgs = drain(&mut plain);
-    assert_eq!(prepares(&msgs).len(), 2);
+    assert_eq!(sent_to(&msgs, "Prepare").len(), 2);
     assert!(
         drain_match_requests(&mut plain).is_empty(),
         "a node without matchmakers sends no match request"
@@ -175,7 +166,7 @@ fn a_matchmaker_quorum_opens_phase_one() {
     assert_eq!(step, MatchStep::Registered { remaining: 1 });
     assert!(n.matchmaking_pending());
     assert!(
-        prepares(&drain(&mut n)).is_empty(),
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
         "no Prepare leaves before a matchmaker quorum registers"
     );
     let step = n.on_match_reply(replies[1].clone());
@@ -188,7 +179,7 @@ fn a_matchmaker_quorum_opens_phase_one() {
     ));
     assert!(!n.matchmaking_pending());
     let msgs = drain(&mut n);
-    let mut targets = prepares(&msgs);
+    let mut targets = sent_to(&msgs, "Prepare");
     targets.sort_unstable();
     assert_eq!(targets, vec![NodeId(1), NodeId(2)]);
     assert!(msgs.iter().any(|(_, m)| matches!(
@@ -226,7 +217,7 @@ fn a_refused_registration_never_becomes_a_leadership() {
     assert_eq!(n.role(), NodeRole::Follower);
     assert!(!n.matchmaking_pending());
     assert!(
-        prepares(&drain(&mut n)).is_empty(),
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
         "an abandoned campaign sends no Prepare"
     );
     // The refusal's `highest` lifts the next campaign strictly above the
@@ -292,7 +283,7 @@ fn the_prior_set_is_the_union_above_the_maximum_watermark() {
     );
     // The Prepare fans out to the union of the prior configurations and C_b.
     let msgs = drain(&mut n);
-    let mut targets = prepares(&msgs);
+    let mut targets = sent_to(&msgs, "Prepare");
     targets.sort_unstable();
     assert_eq!(targets, vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)]);
 }
@@ -325,7 +316,7 @@ fn a_history_naming_another_configuration_is_covered_not_adopted() {
     assert_eq!(prior, vec![cfg(&[0, 1, 2]), other]);
     assert_eq!(n.role(), NodeRole::Candidate);
     assert_eq!(*n.acceptors(), cfg(&[0, 1, 2]), "the belief is untouched");
-    let mut targets = prepares(&drain(&mut n));
+    let mut targets = sent_to(&drain(&mut n), "Prepare");
     targets.sort_unstable();
     assert_eq!(targets, vec![NodeId(0), NodeId(1), NodeId(3), NodeId(4)]);
 }
@@ -409,7 +400,7 @@ fn open_phase1(n: &mut ColocatedNode, prior: &[AcceptorConfig]) -> Vec<NodeId> {
         .collect();
     let step = n.on_match_reply(registered(0, b, &history, Ballot::zero()));
     assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
-    let mut targets = prepares(&drain(n));
+    let mut targets = sent_to(&drain(n), "Prepare");
     targets.sort_unstable();
     targets
 }
@@ -428,19 +419,11 @@ fn a_keep_alive_skips_a_promiser_outside_the_configurations() {
     assert!(!n.is_leader(), "the spare's promise counts for nothing");
     // Node 1 answers one page of a longer suffix: the campaign pages it.
     let page = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
-    n.step(Message::Promise {
-        from: NodeId(1),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted: page,
-        faulty: BTreeMap::new(),
-        next_from_slot: Some(Slot(1)),
-        prepared: None,
-    });
+    n.step(promise(1, camp).accepted(page).next(Some(Slot(1))));
     assert!(!n.is_leader(), "a paged answer is not complete yet");
     let _ = drain(&mut n);
     n.tick();
-    let keep_alive = prepares(&drain(&mut n));
+    let keep_alive = sent_to(&drain(&mut n), "Prepare");
     assert!(
         !keep_alive.contains(&NodeId(3)),
         "a keep-alive never reaches a node outside the configurations: {keep_alive:?}"
@@ -463,19 +446,11 @@ fn a_keep_alive_reaches_a_member_of_one_configuration_only() {
     n.step(promise(2, camp));
     // Node 3 answers one page of a longer suffix: the campaign pages it.
     let page = BTreeMap::from([(Slot(0), (ballot(0, 2), ucmd(9, 0, 1)))]);
-    n.step(Message::Promise {
-        from: NodeId(3),
-        ballot: camp,
-        from_slot: Slot(0),
-        accepted: page,
-        faulty: BTreeMap::new(),
-        next_from_slot: Some(Slot(1)),
-        prepared: None,
-    });
+    n.step(promise(3, camp).accepted(page).next(Some(Slot(1))));
     assert!(!n.is_leader(), "a paged answer is not complete yet");
     let _ = drain(&mut n);
     n.tick();
-    let mut keep_alive = prepares(&drain(&mut n));
+    let mut keep_alive = sent_to(&drain(&mut n), "Prepare");
     keep_alive.sort_unstable();
     assert_eq!(
         keep_alive,
@@ -578,11 +553,7 @@ fn a_value_held_only_by_an_old_configuration_is_re_proposed() {
     open_phase1(&mut n, &[cfg(&[0, 1, 2]), cfg(&[3, 4])]);
     n.step(promise(1, n.ballot()));
     let old = ballot(2, 9);
-    n.step(terminal_promise(
-        NodeId(3),
-        n.ballot(),
-        BTreeMap::from([(Slot(0), (old, ucmd(7, 1, 42)))]),
-    ));
+    n.step(promise(3, n.ballot()).accepted(BTreeMap::from([(Slot(0), (old, ucmd(7, 1, 42)))])));
     assert!(!n.is_leader(), "{{3,4}} needs both");
     n.step(promise(4, n.ballot()));
     assert!(n.is_leader());
@@ -602,11 +573,10 @@ fn gap_fill_waits_for_every_configuration() {
     open_phase1(&mut n, &[cfg(&[0, 1, 2]), cfg(&[3, 4])]);
     n.step(promise(1, n.ballot()));
     // A record at slot 1 and nothing at slot 0: slot 0 is the hole.
-    n.step(terminal_promise(
-        NodeId(3),
-        n.ballot(),
-        BTreeMap::from([(Slot(1), (ballot(2, 9), ucmd(7, 2, 43)))]),
-    ));
+    n.step(
+        promise(3, n.ballot())
+            .accepted(BTreeMap::from([(Slot(1), (ballot(2, 9), ucmd(7, 2, 43)))])),
+    );
     assert!(!n.is_leader());
     assert!(
         drain(&mut n)
@@ -632,13 +602,8 @@ fn a_removed_member_still_answers_phase_one_for_a_non_member_leader() {
     let mut old = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 1);
     let mut spare = deployed_node(4, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     let leader_ballot = ballot(5, 3);
-    let prepare = Message::Prepare {
-        reply_to: NodeId(3),
-        ballot: leader_ballot,
-        from_slot: Slot(0),
-        config: Some(cfg(&[3])),
-    };
-    old.step(prepare.clone());
+    let prep = prepare(3, leader_ballot).config(cfg(&[3]));
+    old.step(prep.clone());
     let msgs = drain(&mut old);
     assert!(
         msgs.iter()
@@ -648,20 +613,11 @@ fn a_removed_member_still_answers_phase_one_for_a_non_member_leader() {
     // ...and learned the configuration the ballot was registered with.
     assert_eq!(*old.acceptors(), cfg(&[3]));
     assert_eq!(old.acceptors_since(), leader_ballot);
-    spare.step(prepare);
-    assert!(
-        drain(&mut spare)
-            .iter()
-            .any(|(_, m)| matches!(m, Message::Promise { .. }))
-    );
+    spare.step(prep);
+    assert!(sends(&drain(&mut spare), "Promise"));
     // A plain node ignores the configuration field outright.
     let mut plain = node(1, &[0, 1, 2]);
-    plain.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: ballot(5, 0),
-        from_slot: Slot(0),
-        config: Some(cfg(&[0])),
-    });
+    plain.step(prepare(0, ballot(5, 0)).config(cfg(&[0])));
     assert_eq!(*plain.acceptors(), cfg(&[0, 1, 2]));
     assert_eq!(plain.acceptors_since(), Ballot::zero());
 }
@@ -696,7 +652,7 @@ fn a_stale_candidate_adopts_the_highest_reconfiguration_and_re_campaigns() {
     assert_eq!(*n.acceptors(), cfg(&[2, 3, 4]));
     assert_eq!(n.acceptors_since(), ballot(4, 1));
     assert!(
-        prepares(&drain(&mut n)).is_empty(),
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
         "no Prepare under the stale belief"
     );
     campaign(&mut n);
@@ -857,12 +813,7 @@ fn an_honored_reconfiguration_may_bind_an_older_ballot_than_the_fence() {
     let mut n = deployed_node(2, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     // A leader at 9 taught this node the membership it holds.
     let learned = ballot(9, 1);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: learned,
-        from_slot: Slot(0),
-        config: Some(cfg(&[1, 2, 3])),
-    });
+    n.step(prepare(1, learned).config(cfg(&[1, 2, 3])));
     n.ready().advance();
     assert_eq!(n.acceptors_since(), learned);
     campaign(&mut n);
@@ -911,14 +862,7 @@ fn a_belief_older_than_the_floor_refuses_to_retire() {
     assert!(!n.may_retire(w), "a belief bound below the floor is stale");
 
     // The leader's beat at 9 carries `C_9`: now it knows it is a member.
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2, 3])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(1, w).config(cfg(&[1, 2, 3])));
     n.ready().advance();
     assert!(n.is_acceptor());
     assert!(!n.may_retire(w));
@@ -927,14 +871,7 @@ fn a_belief_older_than_the_floor_refuses_to_retire() {
     // it, may retire: its belief is now a fact about `C_w`.
     let mut spare = deployed_node(4, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     assert!(!spare.may_retire(w));
-    spare.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: w,
-        commit: None,
-        config: Some(cfg(&[1, 2, 3])),
-        fence: None,
-        gc_floor: None,
-    });
+    spare.step(beat(1, w).config(cfg(&[1, 2, 3])));
     spare.ready().advance();
     assert!(!spare.is_acceptor());
     let _ = check_registrations(&mut spare, w, None);
@@ -947,14 +884,7 @@ fn a_belief_older_than_the_floor_refuses_to_retire() {
     // drops it. `C_9` still names it and the floor at 9 did not collect
     // `C_9`, so the old watermark proves nothing.
     let mut late = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
-    late.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: ballot(11, 1),
-        commit: None,
-        config: Some(cfg(&[0, 1, 2])),
-        fence: None,
-        gc_floor: None,
-    });
+    late.step(beat(1, ballot(11, 1)).config(cfg(&[0, 1, 2])));
     late.ready().advance();
     assert!(!late.is_acceptor());
     assert!(!late.may_retire(w));
@@ -1051,7 +981,7 @@ fn a_paged_answer_counts_only_once_its_last_page_lands() {
     assert_eq!(requests[0].0, MatchmakerId(0));
     assert_eq!(requests[0].1.from_ballot, Some(cursor));
     assert!(
-        prepares(&drain(&mut n)).is_empty(),
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
         "an incomplete answer opens no Phase 1"
     );
     // A page at the wrong cursor is not the one owed: ignored whole.
@@ -1453,12 +1383,7 @@ fn a_slot_chosen_above_a_matchmaking_campaign_closes_it() {
     let replies = matchmake(&mut mms, requests);
     // Another proposer chose slot 0 at a ballot above the campaign's.
     let above = ballot(b.round + 1, 2);
-    n.step(Message::Commit {
-        from: Party::Node(NodeId(2)),
-        ballot: above,
-        slot: Slot(0),
-        command: ucmd(7, 7, 2),
-    });
+    n.step(commit(2, above, 0, ucmd(7, 7, 2)));
     assert_eq!(chosen_at(&n, 0), Some(val(2)), "the slot is learned chosen");
     assert_eq!(
         n.hard_state().max_promised_ballot,
@@ -1471,7 +1396,10 @@ fn a_slot_chosen_above_a_matchmaking_campaign_closes_it() {
     for reply in replies {
         assert_eq!(n.on_match_reply(reply), MatchStep::Ignored);
     }
-    assert!(prepares(&drain(&mut n)).is_empty(), "no Phase 1 opens");
+    assert!(
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
+        "no Phase 1 opens"
+    );
     // The next campaign opens above the ballot the promise learned.
     campaign(&mut n);
     assert_eq!(n.role(), NodeRole::Candidate);
@@ -1546,7 +1474,7 @@ fn a_below_watermark_refusal_lifts_the_next_campaign_above_the_watermark() {
     assert_eq!(n.role(), NodeRole::Follower);
     assert!(!n.matchmaking_pending());
     assert!(
-        prepares(&drain(&mut n)).is_empty(),
+        sent_to(&drain(&mut n), "Prepare").is_empty(),
         "an abandoned campaign sends no Prepare"
     );
     campaign(&mut n);
@@ -1634,7 +1562,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         assert_eq!(step, MatchStep::Superseded { set: set_at(1) }, "{late:?}");
         assert_eq!(n.role(), NodeRole::Follower, "{late:?}");
         assert_eq!(n.matchmaker_set(), Some(&set_at(1)), "{late:?}");
-        assert!(prepares(&drain(&mut n)).is_empty(), "{late:?}");
+        assert!(sent_to(&drain(&mut n), "Prepare").is_empty(), "{late:?}");
         campaign(&mut n);
         let requests = drain_match_requests(&mut n);
         assert!(
@@ -1729,14 +1657,7 @@ fn a_reply_the_campaign_did_not_ask_for_is_ignored() {
     let good = registered(0, b, &[], Ballot::zero());
     let mut other_generation = good.clone();
     other_generation.generation = MatchmakerGeneration(1);
-    let probe_answer = registered_reply(
-        1,
-        b,
-        MatchOutcome::Probed {
-            effective: None,
-            named: None,
-        },
-    );
+    let probe_answer = registered_reply(1, b, probe_answer(None, None));
     for reply in [other_generation, probe_answer] {
         assert_eq!(
             n.on_match_reply(reply.clone()),
@@ -1788,14 +1709,7 @@ fn a_closed_probe_tag_takes_only_late_probe_answers() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     fire_election(&mut n);
     let tag = probe_tag(&n);
-    let closed = n.on_match_reply(reply_at(
-        3,
-        tag,
-        MatchOutcome::Probed {
-            effective: None,
-            named: None,
-        },
-    ));
+    let closed = n.on_match_reply(reply_at(3, tag, probe_answer(None, None)));
     assert!(
         matches!(closed, MatchStep::ProbeClosed { member: false, .. }),
         "{closed:?}"
@@ -1820,10 +1734,7 @@ fn a_closed_probe_tag_takes_only_late_probe_answers() {
     let late = reply_at(
         3,
         tag,
-        MatchOutcome::Probed {
-            effective: Some((ballot(5, 1), cfg(&[1, 2, 3]))),
-            named: None,
-        },
+        probe_answer(Some((ballot(5, 1), cfg(&[1, 2, 3]))), None),
     );
     let step = n.on_match_reply(late);
     assert!(
@@ -1886,12 +1797,7 @@ fn won_leader() -> (ColocatedNode, Ballot) {
 fn a_campaign_adopts_the_reconfiguration_its_won_leadership_ran() {
     let (mut n, won) = won_leader();
     // A higher Prepare teaches the node an older candidate's belief.
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(won.round + 1, 1),
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 3])),
-    });
+    n.step(prepare(1, ballot(won.round + 1, 1)).config(cfg(&[0, 1, 3])));
     n.ready().advance();
     assert_eq!(*n.acceptors(), cfg(&[0, 1, 3]));
     campaign(&mut n);
@@ -1949,12 +1855,7 @@ fn a_belief_registered_above_the_floor_holds_the_fence_until_a_floor_passes_it()
     let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
     // A leader at 3 taught this node `{0, 1, 2}`: a member at 3.
     let learned = ballot(3, 0);
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: learned,
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 2])),
-    });
+    n.step(prepare(0, learned).config(cfg(&[0, 1, 2])));
     n.ready().advance();
     assert_eq!(n.acceptors_since(), learned);
     assert_eq!(n.last_member_ballot(), learned);
@@ -1995,14 +1896,7 @@ fn a_belief_registered_above_the_floor_holds_the_fence_until_a_floor_passes_it()
     // A later leadership covered the registration (its Phase 1 reached this
     // node) and made its own floor effective: its beat carries both.
     let later = ballot(5, 0);
-    n.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: later,
-        commit: None,
-        config: Some(cfg(&[0])),
-        fence: None,
-        gc_floor: Some(later),
-    });
+    n.step(beat(0, later).config(cfg(&[0])).gc_floor(later));
     n.ready().advance();
     assert_eq!(n.acceptors_since(), later);
     assert_eq!(n.gc_floor_heard(), Some(later));
@@ -2029,14 +1923,7 @@ fn a_late_answer_never_revives_a_reconfiguration_a_campaign_refuted() {
     let won = ballot(9, 0);
     // Node 0 won round 9 under `{0}` alone: its beat teaches the node the
     // read basis, and leaves it outside.
-    n.step(Message::Heartbeat {
-        from: NodeId(0),
-        ballot: won,
-        commit: None,
-        config: Some(cfg(&[0])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(0, won).config(cfg(&[0])));
     let _ = drain(&mut n);
     assert_eq!(n.read_basis().map(|b| b.since), Some(won));
     assert!(!n.is_acceptor());
@@ -2044,14 +1931,7 @@ fn a_late_answer_never_revives_a_reconfiguration_a_campaign_refuted() {
         fire_election(n);
         let tag = probe_tag(n);
         let fact = Some((won, cfg(&[0])));
-        let closed = n.on_match_reply(reply_at(
-            1,
-            tag,
-            MatchOutcome::Probed {
-                effective: fact,
-                named: None,
-            },
-        ));
+        let closed = n.on_match_reply(reply_at(1, tag, probe_answer(fact, None)));
         assert!(
             matches!(closed, MatchStep::ProbeClosed { member: false, .. }),
             "{closed:?}"
@@ -2059,10 +1939,7 @@ fn a_late_answer_never_revives_a_reconfiguration_a_campaign_refuted() {
         n.on_match_reply(reply_at(
             1,
             tag,
-            MatchOutcome::Probed {
-                effective: Some((ballot(10, 0), cfg(&[0, 1, 2]))),
-                named: None,
-            },
+            probe_answer(Some((ballot(10, 0), cfg(&[0, 1, 2]))), None),
         ))
     };
     // The first late answer brings the node in, and it campaigns.
@@ -2085,21 +1962,11 @@ fn a_late_answer_never_revives_a_reconfiguration_a_campaign_refuted() {
     // A newer reconfiguration still moves the node.
     fire_election(&mut n);
     let tag = probe_tag(&n);
-    let _ = n.on_match_reply(reply_at(
-        1,
-        tag,
-        MatchOutcome::Probed {
-            effective: Some((won, cfg(&[0]))),
-            named: None,
-        },
-    ));
+    let _ = n.on_match_reply(reply_at(1, tag, probe_answer(Some((won, cfg(&[0]))), None)));
     let step = n.on_match_reply(reply_at(
         1,
         tag,
-        MatchOutcome::Probed {
-            effective: Some((ballot(11, 0), cfg(&[0, 1, 2]))),
-            named: None,
-        },
+        probe_answer(Some((ballot(11, 0), cfg(&[0, 1, 2]))), None),
     ));
     assert!(
         matches!(step, MatchStep::ProbeLate { member: true, .. }),
@@ -2122,12 +1989,7 @@ fn campaign_over_an_abandoned_registration() -> (ColocatedNode, Ballot, Ballot) 
     let floor = ballot(12, 0);
     let stale = ballot(13, 3);
     // Node 2 promised node 3's ballot once, so its own campaign opens above.
-    n.step(Message::Prepare {
-        reply_to: NodeId(3),
-        ballot: stale,
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(3, stale));
     let _ = drain(&mut n);
     campaign(&mut n);
     let b = n.ballot();
@@ -2141,15 +2003,7 @@ fn campaign_over_an_abandoned_registration() -> (ColocatedNode, Ballot, Ballot) 
 
 /// A promise of `b` from `from` that carries the owner testimony `prepared`.
 fn testifying_promise(from: u64, b: Ballot, prepared: Option<Ballot>) -> Message {
-    Message::Promise {
-        from: NodeId(from),
-        ballot: b,
-        from_slot: Slot(0),
-        accepted: BTreeMap::new(),
-        faulty: BTreeMap::new(),
-        next_from_slot: None,
-        prepared,
-    }
+    promise(from, b).prepared(prepared)
 }
 
 /// The fix: node 3 testifies that it never opened Phase 1 at 13, so ballot 13
@@ -2188,12 +2042,7 @@ fn a_registration_at_the_floor_is_never_dropped() {
     let new = cfg(&[0, 1, 2, 3, 5]);
     let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 4, 5], 1);
     let floor = ballot(12, 0);
-    n.step(Message::Prepare {
-        reply_to: NodeId(0),
-        ballot: floor,
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(0, floor));
     let _ = drain(&mut n);
     campaign(&mut n);
     let b = n.ballot();

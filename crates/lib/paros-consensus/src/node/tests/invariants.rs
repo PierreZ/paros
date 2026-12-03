@@ -9,31 +9,7 @@
 //! produce, which is exactly what crash-beats-corruption is for.
 
 use super::*;
-use crate::contract::write::{AcceptorWrite, WriteOp};
-
-fn accept(from: u64, b: Ballot, slot: u64, command: Command) -> Message {
-    Message::Accept {
-        reply_to: Party::Node(NodeId(from)),
-        leader: NodeId(from),
-        ballot: b,
-        slot: Slot(slot),
-        command,
-        config: None,
-    }
-}
-
-fn commit(from: u64, b: Ballot, slot: u64, command: Command) -> Message {
-    Message::Commit {
-        from: Party::Node(NodeId(from)),
-        ballot: b,
-        slot: Slot(slot),
-        command,
-    }
-}
-
-fn promise(from: u64, b: Ballot, accepted: BTreeMap<Slot, (Ballot, Command)>) -> Message {
-    terminal_promise(NodeId(from), b, accepted)
-}
+use crate::contract::write::AcceptorWrite;
 
 // ---- accepted-state mutation ----------------------------------------------
 
@@ -93,12 +69,7 @@ fn a_higher_ballot_accept_replaces_a_stale_command() {
 #[test]
 fn a_nacked_accept_leaves_the_accepted_log_and_the_batch_untouched() {
     let mut n = node(0, &[0, 1, 2]);
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(5, 1),
-        from_slot: Slot(0),
-        config: None,
-    });
+    n.step(prepare(1, ballot(5, 1)));
     drain(&mut n);
     n.step(accept(2, ballot(3, 2), 0, ucmd(1, 1, 10)));
     assert!(
@@ -169,10 +140,10 @@ fn conflicting_equal_ballot_promise_reports_trip_the_merge() {
     let b = n.ballot();
     let mut first = BTreeMap::new();
     first.insert(Slot(0), (ballot(0, 3), ucmd(1, 1, 10)));
-    n.step(promise(1, b, first));
+    n.step(promise(1, b).accepted(first));
     let mut second = BTreeMap::new();
     second.insert(Slot(0), (ballot(0, 3), ucmd(1, 1, 20)));
-    n.step(promise(2, b, second));
+    n.step(promise(2, b).accepted(second));
 }
 
 /// The rule the merge encodes: the highest reported ballot wins, and a lower
@@ -185,13 +156,13 @@ fn the_merge_keeps_the_highest_ballot_report() {
     let b = n.ballot();
     let mut high = BTreeMap::new();
     high.insert(Slot(0), (ballot(0, 4), ucmd(1, 1, 40)));
-    n.step(promise(1, b, high));
+    n.step(promise(1, b).accepted(high));
     let mut low = BTreeMap::new();
     low.insert(Slot(0), (ballot(0, 2), ucmd(1, 1, 20)));
-    n.step(promise(2, b, low));
+    n.step(promise(2, b).accepted(low));
     // The third promise wins the election; the recovered value re-proposed
     // for slot 0 is the highest-ballot report.
-    n.step(promise(3, b, BTreeMap::new()));
+    n.step(promise(3, b));
     assert!(n.is_leader());
     let round = n
         .proposer

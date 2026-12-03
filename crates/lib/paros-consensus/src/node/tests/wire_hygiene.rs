@@ -9,19 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use super::{
-    Ballot, MatchOutcome, MatchReply, MatchStep, MatchmakerGeneration, MatchmakerId, MemStorage,
-    Message, NodeId, Party, Registration, Slot, ballot, campaign, cfg, deployed_node, drain,
-    drain_match_requests, ucmd,
-};
-use crate::contract::limits::Limits;
+use super::*;
 use crate::contract::limits::REGISTRY_PAGE;
 use crate::contract::message::Audience;
 use crate::journal::Command;
 use crate::matchmaker::RegistrationKind;
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{MAX_ROLE_COUNT, ProxyId};
-use crate::node::ColocatedNode;
 
 // ---------------------------------------------------------------------------
 // `Matchmaking::accepts`: the shape and cursor of a registry page.
@@ -189,7 +183,7 @@ fn proxied_follower() -> ColocatedNode {
     ColocatedNode::new(&storage, Limits::DEFAULT)
 }
 
-fn accept(reply_to: Party) -> Message {
+fn accept_replying_to(reply_to: Party) -> Message {
     Message::Accept {
         reply_to,
         leader: NodeId(0),
@@ -200,11 +194,6 @@ fn accept(reply_to: Party) -> Message {
     }
 }
 
-fn accepted(msgs: &[(NodeId, Message)]) -> bool {
-    msgs.iter()
-        .any(|(_, m)| matches!(m, Message::Accepted { .. }))
-}
-
 /// An `Accept` whose reply address names a proxy rank past the cap is
 /// refused whole: no promise, no vote. A rank under the cap is answered,
 /// past the count this node knows too: the count is the configuration's,
@@ -213,17 +202,19 @@ fn accepted(msgs: &[(NodeId, Message)]) -> bool {
 #[test]
 fn an_accept_replying_to_a_proxy_past_the_cap_is_ignored() {
     let mut n = proxied_follower();
-    n.step(accept(Party::Proxy(ProxyId(MAX_ROLE_COUNT as u64))));
+    n.step(accept_replying_to(Party::Proxy(ProxyId(
+        MAX_ROLE_COUNT as u64,
+    ))));
     assert!(
-        !accepted(&drain(&mut n)),
+        !sends(&drain(&mut n), "Accepted"),
         "a proxy past the cap gets no vote"
     );
     assert_eq!(n.acceptor.promised(), Ballot::zero());
-    n.step(accept(Party::Proxy(ProxyId(u64::MAX))));
-    assert!(!accepted(&drain(&mut n)));
+    n.step(accept_replying_to(Party::Proxy(ProxyId(u64::MAX))));
+    assert!(!sends(&drain(&mut n), "Accepted"));
     assert_eq!(n.acceptor.promised(), Ballot::zero());
 
-    n.step(accept(Party::Proxy(ProxyId(1))));
+    n.step(accept_replying_to(Party::Proxy(ProxyId(1))));
     let _ = drain(&mut n);
     assert_eq!(
         n.acceptor.promised(),
@@ -256,18 +247,19 @@ fn a_match_reply_from_a_stranger_matchmaker_is_ignored() {
     campaign(&mut n);
     let b = n.ballot();
     let _ = drain_match_requests(&mut n);
-    let reply = |mm| MatchReply {
-        matchmaker: MatchmakerId(mm),
-        to: NodeId(0),
-        ballot: b,
-        generation: MatchmakerGeneration(0),
-        outcome: MatchOutcome::Registered {
-            from_ballot: Ballot::zero(),
-            history: BTreeMap::new(),
-            next_from_ballot: None,
-            gc_watermark: Ballot::zero(),
-            effective: None,
-        },
+    let reply = |mm| {
+        match_reply(
+            mm,
+            0,
+            b,
+            MatchOutcome::Registered {
+                from_ballot: Ballot::zero(),
+                history: BTreeMap::new(),
+                next_from_ballot: None,
+                gc_watermark: Ballot::zero(),
+                effective: None,
+            },
+        )
     };
     assert!(!n.matchmaker_set().expect("a set").contains(MatchmakerId(3)));
     assert_eq!(n.on_match_reply(reply(3)), MatchStep::Ignored);
@@ -285,11 +277,10 @@ fn a_match_reply_from_a_stranger_matchmaker_is_ignored() {
 
 /// A plain follower of `{0, 1, 2}` with nothing learned.
 fn follower() -> ColocatedNode {
-    let storage = MemStorage::for_node(1, &[0, 1, 2]);
-    ColocatedNode::new(&storage, Limits::DEFAULT)
+    node(1, &[0, 1, 2])
 }
 
-fn commit(from: Party, round: u64) -> Message {
+fn commit_from(from: Party, round: u64) -> Message {
     Message::Commit {
         from,
         ballot: ballot(round, 0),
@@ -309,13 +300,13 @@ fn a_commit_from_a_stranger_is_ignored() {
         Party::Node(NodeId(9)),
         Party::Proxy(ProxyId(MAX_ROLE_COUNT as u64)),
     ] {
-        n.step(commit(stranger, u64::MAX));
+        n.step(commit_from(stranger, u64::MAX));
         assert_eq!(n.acceptor.promised(), Ballot::zero(), "{stranger:?}");
         assert!(n.replica.chosen().is_empty(), "{stranger:?}");
     }
-    n.step(commit(Party::Proxy(ProxyId(0)), 3));
+    n.step(commit_from(Party::Proxy(ProxyId(0)), 3));
     assert_eq!(n.acceptor.promised(), ballot(3, 0));
-    n.step(commit(Party::Node(NodeId(0)), 3));
+    n.step(commit_from(Party::Node(NodeId(0)), 3));
     assert_eq!(n.replica.chosen().len(), 1);
 }
 
@@ -487,7 +478,7 @@ fn a_catch_up_page_over_the_bound_is_ignored() {
 #[test]
 fn a_catch_up_request_from_a_stranger_is_not_answered() {
     let mut n = follower();
-    n.step(commit(Party::Node(NodeId(0)), 1));
+    n.step(commit_from(Party::Node(NodeId(0)), 1));
     let _ = drain(&mut n);
     n.step(Message::CatchUpRequest {
         from: NodeId(9),
@@ -516,26 +507,14 @@ fn a_message_in_the_nodes_own_name_is_dropped() {
     super::make_leader(&mut nodes, 0);
     let ballot = nodes[0].ballot();
     let echoes = [
-        Message::Heartbeat {
-            from: NodeId(0),
-            ballot: crate::types::Ballot {
+        beat(
+            0,
+            crate::types::Ballot {
                 round: ballot.round + 1,
                 node: NodeId(0),
             },
-            commit: None,
-            config: None,
-            fence: None,
-            gc_floor: None,
-        },
-        Message::Promise {
-            from: NodeId(0),
-            ballot,
-            from_slot: Slot(0),
-            accepted: BTreeMap::new(),
-            faulty: BTreeMap::new(),
-            next_from_slot: Some(Slot(1)),
-            prepared: None,
-        },
+        ),
+        promise(0, ballot).next(Some(Slot(1))),
         Message::TrimmedTo {
             from: NodeId(0),
             point: Slot(9),
@@ -557,19 +536,14 @@ fn a_message_in_the_nodes_own_name_is_dropped() {
 /// address of a request, the `from` of a reply.
 #[test]
 fn the_sender_of_a_request_is_its_reply_address() {
-    let prepare = Message::Prepare {
-        reply_to: NodeId(2),
-        ballot: ballot(1, 2),
-        from_slot: Slot(0),
-        config: None,
-    };
+    let prepare = prepare(2, ballot(1, 2));
     assert_eq!(prepare.sender(), Party::Node(NodeId(2)));
     assert_eq!(
-        accept(Party::Proxy(ProxyId(1))).sender(),
+        accept_replying_to(Party::Proxy(ProxyId(1))).sender(),
         Party::Proxy(ProxyId(1))
     );
     assert_eq!(
-        commit(Party::Proxy(ProxyId(0)), 1).sender(),
+        commit_from(Party::Proxy(ProxyId(0)), 1).sender(),
         Party::Proxy(ProxyId(0))
     );
     let ack = Message::HeartbeatAck {

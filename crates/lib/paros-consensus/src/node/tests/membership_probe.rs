@@ -166,14 +166,7 @@ fn a_probe_that_finds_no_reconfiguration_settles_a_spare() {
 #[test]
 fn a_re_probe_never_moves_a_belief_backwards() {
     let mut n = rebooted_member();
-    n.step(Message::Heartbeat {
-        from: NodeId(4),
-        ballot: ballot(3, 4),
-        commit: None,
-        config: Some(cfg(&[0, 1, 4])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(4, ballot(3, 4)).config(cfg(&[0, 1, 4])));
     assert_eq!(n.belief_source(), BeliefSource::Heard);
     let mut mms = registries(3);
     fire_election(&mut n);
@@ -195,14 +188,7 @@ fn a_heard_belief_closes_an_open_probe() {
     fire_election(&mut n);
     assert!(n.membership_probe().is_some());
     let _ = drain_match_requests(&mut n);
-    n.step(Message::Heartbeat {
-        from: NodeId(4),
-        ballot: ballot(3, 4),
-        commit: None,
-        config: Some(cfg(&[3, 4, 5])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(4, ballot(3, 4)).config(cfg(&[3, 4, 5])));
     assert!(n.membership_probe().is_none());
     assert_eq!(n.belief_source(), BeliefSource::Heard);
     assert_eq!(*n.acceptors(), cfg(&[3, 4, 5]));
@@ -344,12 +330,7 @@ fn a_late_probe_answer_after_a_campaign_is_ignored() {
 fn a_probe_prefers_a_fact_to_a_campaign_heard_belief() {
     let mut mms = rotated_registries();
     let mut n = rebooted_member();
-    n.step(Message::Prepare {
-        reply_to: NodeId(1),
-        ballot: ballot(4, 1),
-        from_slot: Slot(0),
-        config: Some(cfg(&[0, 1, 2])),
-    });
+    n.step(prepare(1, ballot(4, 1)).config(cfg(&[0, 1, 2])));
     let _ = drain(&mut n);
     assert_eq!(n.belief_source(), BeliefSource::Heard);
     assert_eq!(n.acceptors_since(), ballot(4, 1));
@@ -376,14 +357,7 @@ fn a_probe_prefers_a_fact_to_a_campaign_heard_belief() {
 fn a_won_leadership_outranks_an_older_reconfiguration() {
     let mut mms = rotated_registries();
     let mut n = rebooted_member();
-    n.step(Message::Heartbeat {
-        from: NodeId(1),
-        ballot: ballot(4, 1),
-        commit: None,
-        config: Some(cfg(&[0, 1, 2])),
-        fence: None,
-        gc_floor: None,
-    });
+    n.step(beat(1, ballot(4, 1)).config(cfg(&[0, 1, 2])));
     fire_election(&mut n);
     let steps: Vec<MatchStep> = matchmake(&mut mms, drain_match_requests(&mut n))
         .into_iter()
@@ -436,19 +410,13 @@ fn a_probe_whose_set_is_gone_learns_the_set_in_force_from_the_pool() {
         MatchmakerGeneration(1),
         vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
     );
-    let outside = |outcome: MatchOutcome| MatchReply {
-        matchmaker: MatchmakerId(4),
-        to: NodeId(3),
-        ballot: tag,
-        generation: G0,
-        outcome,
-    };
+    let outside = |outcome: MatchOutcome| match_reply(4, 3, tag, outcome);
     // The negative space: an outsider's probe answer is not a member's.
     assert_eq!(
-        n.on_match_reply(outside(MatchOutcome::Probed {
-            effective: Some((ballot(2, 2), cfg(&[3, 4, 5]))),
-            named: None,
-        })),
+        n.on_match_reply(outside(probe_answer(
+            Some((ballot(2, 2), cfg(&[3, 4, 5]))),
+            None
+        ))),
         MatchStep::Ignored
     );
     assert!(n.membership_probe().is_some(), "the probe stays open");
@@ -519,13 +487,7 @@ fn a_campaign_whose_set_is_gone_learns_the_set_in_force_from_the_pool() {
         MatchmakerGeneration(1),
         vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
     );
-    let outside = |outcome: MatchOutcome| MatchReply {
-        matchmaker: MatchmakerId(4),
-        to: NodeId(3),
-        ballot: tag,
-        generation: G0,
-        outcome,
-    };
+    let outside = |outcome: MatchOutcome| match_reply(4, 3, tag, outcome);
     // The negative space: a refusal that names no later set is ignored,
     // and the campaign stays open.
     assert_eq!(
@@ -553,10 +515,7 @@ fn probed(m: u64, tag: Ballot, effective: Option<(Ballot, AcceptorConfig)>) -> M
         to: NodeId(3),
         ballot: tag,
         generation: G0,
-        outcome: MatchOutcome::Probed {
-            effective,
-            named: None,
-        },
+        outcome: probe_answer(effective, None),
     }
 }
 

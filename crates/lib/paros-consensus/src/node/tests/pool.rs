@@ -69,13 +69,11 @@ fn a_reconfiguration_names_a_node_only_once_the_pool_admits_it() {
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
 
     let joined = cfg(&[0, 1, 2, 7]);
     assert_eq!(

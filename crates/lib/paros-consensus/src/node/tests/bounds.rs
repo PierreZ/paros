@@ -4,14 +4,7 @@
 //! and drives only public methods; the simulation campaign remains responsible
 //! for emergent cluster interleavings.
 
-use std::collections::BTreeMap;
-
-use super::{
-    Ballot, ColocatedNode, Command, Control, Entry, LeaderUuid, MemStorage, Message, NodeId,
-    NodeRole, PROMISE_BATCH, Party, ProposeResult, RECOVERY_BATCH, Ready, Seq, Slot, Value,
-    campaign, command_fingerprint, drain_with, terminal_promise,
-};
-use crate::contract::limits::Limits;
+use super::*;
 
 const SUFFIX_LEN: u64 = 2 * PROMISE_BATCH as u64 + 2;
 
@@ -30,7 +23,7 @@ fn take_ready(node: &mut ColocatedNode) -> ReadyOutput {
 }
 
 fn candidate(id: u64) -> (ColocatedNode, Ballot) {
-    let mut node = ColocatedNode::new(&MemStorage::for_node(id, &[0, 1, 2]), Limits::DEFAULT);
+    let mut node = node(id, &[0, 1, 2]);
     campaign(&mut node);
     let ballot = node.ballot();
     let _ = take_ready(&mut node);
@@ -85,12 +78,7 @@ fn promise_suffix_and_leader_recovery_are_paged() {
     let first_recovery;
 
     loop {
-        acceptor.step(Message::Prepare {
-            reply_to: NodeId(1),
-            ballot,
-            from_slot: cursor,
-            config: None,
-        });
+        acceptor.step(prepare(1, ballot).first_slot(cursor));
         let (messages, _) = take_ready(&mut acceptor);
         let Some(Message::Promise {
             from,
@@ -114,15 +102,12 @@ fn promise_suffix_and_leader_recovery_are_paged() {
         pages += 1;
         entries_seen += accepted.len();
 
-        candidate.step(Message::Promise {
-            faulty: BTreeMap::new(),
-            from,
-            ballot: promised,
-            from_slot,
-            accepted,
-            next_from_slot,
-            prepared: None,
-        });
+        candidate.step(
+            promise(from.0, promised)
+                .first_slot(from_slot)
+                .accepted(accepted)
+                .next(next_from_slot),
+        );
         let (candidate_messages, recovery) = take_ready(&mut candidate);
         if let Some(next) = next_from_slot {
             let Some(Message::Prepare {
@@ -166,32 +151,22 @@ fn promise_suffix_and_leader_recovery_are_paged() {
 /// Accepted ack into an unbounded Ready write batch.
 #[test]
 fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
-    let mut gapped = ColocatedNode::new(&MemStorage::for_node(0, &[0, 1, 2]), Limits::DEFAULT);
+    let mut gapped = node(0, &[0, 1, 2]);
     let prior = Ballot {
         round: 1,
         node: NodeId(1),
     };
     for slot in 1..SUFFIX_LEN {
-        gapped.step(Message::Commit {
-            from: Party::Node(NodeId(1)),
-            ballot: prior,
-            slot: Slot(slot),
-            command: command(slot),
-        });
+        gapped.step(commit(1, prior, slot, command(slot)));
         let _ = take_ready(&mut gapped);
     }
     campaign(&mut gapped);
     let gap_ballot = gapped.ballot();
     let _ = take_ready(&mut gapped);
-    gapped.step(terminal_promise(NodeId(1), gap_ballot, BTreeMap::new()));
+    gapped.step(promise(1, gap_ballot));
     let _ = take_ready(&mut gapped);
     let noop = Command::Control(Control::Noop);
-    gapped.step(Message::Accepted {
-        from: NodeId(1),
-        ballot: gap_ballot,
-        slot: Slot(0),
-        vhash: command_fingerprint(&noop),
-    });
+    gapped.step(accepted(1, gap_ballot, 0, command_fingerprint(&noop)));
     let mut prefix_pages = 0_usize;
     loop {
         let ready = gapped.ready();
@@ -218,11 +193,7 @@ fn gap_fill_releases_the_chosen_prefix_in_bounded_chunks() {
 #[test]
 fn accepted_fingerprints_include_identity() {
     let (mut proposer, proposal_ballot) = candidate(0);
-    proposer.step(terminal_promise(
-        NodeId(1),
-        proposal_ballot,
-        BTreeMap::new(),
-    ));
+    proposer.step(promise(1, proposal_ballot));
     let _ = take_ready(&mut proposer);
     let ProposeResult::Accepted(slot) = proposer.propose(Entry {
         leader: LeaderUuid(9),

@@ -6,11 +6,7 @@ use super::*;
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
 
 fn accept_targets(msgs: &[(NodeId, Message)]) -> Vec<NodeId> {
-    let mut targets: Vec<NodeId> = msgs
-        .iter()
-        .filter(|(_, m)| matches!(m, Message::Accept { .. }))
-        .map(|(to, _)| *to)
-        .collect();
+    let mut targets = sent_to(msgs, "Accept");
     targets.sort_unstable();
     targets.dedup();
     targets
@@ -38,13 +34,11 @@ fn deployed_cluster_with(matchmakers: u64) -> ([ColocatedNode; 5], Vec<Matchmake
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     (nodes, mms)
 }
 
@@ -84,8 +78,7 @@ fn a_reconfiguration_moves_the_leadership_to_a_fresh_ballot_and_configuration() 
     let (mut nodes, mut mms) = deployed_cluster();
     let old_ballot = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(0)));
 
     // Grow: {0,1,2} -> {0,1,2,3,4}.
@@ -166,8 +159,7 @@ fn a_second_reconfiguration_needs_a_proof_for_the_configuration_still_in_force()
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     assert_eq!(*nodes[0].acceptors(), new);
     let (prior, _) = nodes[0].configs_in_force().expect("a leader");
@@ -220,11 +212,13 @@ fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned()
     let set = nodes[0].matchmaker_set().cloned().expect("a set");
     let refuse = |node: &mut ColocatedNode, mm: u64| {
         node.on_match_reply(MatchReply {
-            matchmaker: MatchmakerId(mm),
-            to: NodeId(0),
-            ballot: b,
             generation: set.generation,
-            outcome: MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(3) }),
+            ..match_reply(
+                mm,
+                0,
+                b,
+                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(3) }),
+            )
         })
     };
     // One refusal of three: the other two can still make a quorum.
@@ -270,11 +264,13 @@ fn a_node_refused_as_retired_itself_rejoins() {
     let set = nodes[0].matchmaker_set().cloned().expect("a set");
     assert_eq!(nodes[0].retire_mark().incarnation, 0);
     let step = nodes[0].on_match_reply(MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(0),
-        ballot: b,
         generation: set.generation,
-        outcome: MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(0) }),
+        ..match_reply(
+            0,
+            0,
+            b,
+            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(0) }),
+        )
     });
     assert!(matches!(step, MatchStep::Ignored), "{step:?}");
     assert!(nodes[0].matchmaking_pending(), "the campaign stays open");
@@ -339,8 +335,7 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     assert!(!nodes[0].is_acceptor());
     let _ = nodes[0].propose(entry(1, 1, 1));
@@ -398,8 +393,7 @@ fn a_reconfiguration_waits_for_a_settled_leadership() {
     for reply in matchmake(&mut mms, requests) {
         nodes[0].on_match_reply(reply);
     }
-    let q = drain(&mut nodes[0]);
-    deliver_all(&mut nodes, q);
+    pump(&mut nodes, 0);
     assert!(nodes[0].is_leader());
     assert_eq!(*nodes[0].acceptors(), cfg(&[0, 1, 2, 3]));
 }
@@ -459,11 +453,13 @@ fn a_campaign_with_an_unstaged_rejoin_stages_it_on_a_retired_refusal() {
     // A matchmaker refuses the campaign: this node is retired there.
     let set = n.matchmaker_set().cloned().expect("a set");
     let _ = n.on_match_reply(MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(1),
-        ballot: b,
         generation: set.generation,
-        outcome: MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(1) }),
+        ..match_reply(
+            0,
+            1,
+            b,
+            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(1) }),
+        )
     });
     assert_eq!(n.retire_mark().incarnation, 1, "the rejoin is staged");
     let ready = n.ready();
@@ -490,12 +486,7 @@ fn a_campaign_with_an_unstaged_rejoin_stages_it_on_a_retired_refusal() {
 fn passed_leader() -> ([ColocatedNode; 5], Ballot) {
     let (mut nodes, _) = deployed_cluster();
     let mine = nodes[0].ballot();
-    nodes[0].step(Message::Commit {
-        from: Party::Node(NodeId(1)),
-        ballot: ballot(mine.round + 5, 1),
-        slot: Slot(40),
-        command: ucmd(1, 1, 9),
-    });
+    nodes[0].step(commit(1, ballot(mine.round + 5, 1), 40, ucmd(1, 1, 9)));
     nodes[0].ready().advance();
     assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
     assert!(nodes[0].hard_state().max_promised_ballot > mine);
