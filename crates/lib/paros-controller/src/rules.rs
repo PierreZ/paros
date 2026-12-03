@@ -27,7 +27,7 @@
 //! `Steady` or of a hold of rules 7 to 13, never of the `Reconfigure` of
 //! rule 14. A retirement check needs each matchmaker of the set in force,
 //! so while one of them does not answer, the node reports the same
-//! unchecked floor in each round. Read first, rule 6 then ordered the same
+//! unchecked floor in each round: a rule 6 read first would order the same
 //! `Retire` in each round and never let the controller replace a silent
 //! member. A replacement does not wait for a retirement; a retirement
 //! waits at most for one replacement, and the next round orders it again.

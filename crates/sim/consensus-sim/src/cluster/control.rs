@@ -332,8 +332,9 @@ impl Cluster {
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
                 self.control.held = Some(matchmaker);
-                self.matchmaker_mut(matchmaker).live = None;
-                cx.crashed(&super::Party::Matchmaker(matchmaker));
+                let party = super::Party::Matchmaker(matchmaker);
+                moonpool_walk::Model::crash(self, &party, cx);
+                cx.crashed(&party);
             }
         }
     }

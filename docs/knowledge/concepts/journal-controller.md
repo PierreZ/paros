@@ -184,11 +184,11 @@ judges:
   the node retires, and `Mutant::DropRetires` is its control.
 - **A retirement check that never ends** (#1589 (a retirement check that never ends hides a
   silent member)). A check needs each matchmaker of the set in force, so while one of them does
-  not answer, the node reports the same unchecked floor in each round. When rule 6 came first,
-  it ordered the same `Retire` in each round and the controller never replaced a silent member.
-  Rule 6 now yields to rule 14. In half the seeds of the `healing` walk a matchmaker stops at
-  the calm and comes back only once the member is replaced (or no node can replace it); with
-  the old order the walk fails `HEALED`, and `CONTROL_HEAL_PAST_RETIRE` is reached.
+  not answer, the node reports the same unchecked floor in each round. A rule 6 read first
+  orders the same `Retire` in each round, and the controller never replaces a silent member, so
+  rule 6 yields to rule 14. In half the seeds of the `healing` walk a matchmaker stops at the
+  calm and comes back only once the member is replaced (or no node can replace it); a rule 6
+  read first fails `HEALED` there, and `CONTROL_HEAL_PAST_RETIRE` is reached.
 - **A grid moves members.** A grid places members by their sorted position, so a spare whose id
   does not sort in the place of the silent member moves other members to other columns. Rule 13
   judges the new configuration as it is built (§4.8.2).

@@ -532,8 +532,8 @@ fn silent_three_and_unchecked(spares: &[u64]) -> (AcceptorConfig, View) {
 
 #[test]
 fn rule_6_yields_to_the_replacement_of_a_silent_member() {
-    // #1589: read first, rule 6 ordered the same `Retire` in each round
-    // and the silent member was never replaced.
+    // A check that never ends keeps rule 6 true in each round; rule 14
+    // still replaces the silent member.
     let (_, view) = silent_three_and_unchecked(&[4]);
     assert_eq!(
         evaluate(&view, &[spare(4)], &POLICY),
