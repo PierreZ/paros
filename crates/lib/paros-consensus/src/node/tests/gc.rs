@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::collector::GcStep;
-use crate::matchmaker::{GcAck, GcRequest};
+use crate::matchmaker::{GcAck, GcRequest, ReconfigurePurpose, ReconfigureRequest};
 
 /// Three nodes and three matchmakers; node 0 leads, then shrinks the
 /// configuration from `{0, 1, 2}` to `{0, 1}` and decides one write under
@@ -174,16 +174,20 @@ fn to_zero(requests: &[(MatchmakerId, GcRequest)]) -> Vec<(MatchmakerId, GcReque
 
 /// Stop generation 0 at matchmaker `mm`, and tell it the successor if any.
 fn stop(mm: &mut Matchmaker, successor: Option<&crate::membership::MatchmakerSet>) {
-    mm.step_reconfigure(crate::matchmaker::ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: MatchmakerGeneration(0),
+        purpose: ReconfigurePurpose::Stop {
+            generation: MatchmakerGeneration(0),
+        },
     });
     mm.ready().advance();
     if let Some(successor) = successor {
-        mm.step_reconfigure(crate::matchmaker::ReconfigureRequest::Chosen {
+        mm.step_reconfigure(ReconfigureRequest {
             from: NodeId(5),
-            generation: MatchmakerGeneration(0),
-            successor: successor.clone(),
+            purpose: ReconfigurePurpose::Chosen {
+                generation: MatchmakerGeneration(0),
+                successor: successor.clone(),
+            },
         });
         mm.ready().advance();
     }

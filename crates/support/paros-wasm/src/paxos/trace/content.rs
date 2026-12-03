@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 
 use paros_consensus::journal::{Command, Control};
 use paros_consensus::matchmaker::{
-    GcAck, MatchOutcome, MatchPurpose, MatchReply, MatchRequest, ReconfigureReply,
-    ReconfigureRequest, RegistrationKind,
+    GcAck, MatchOutcome, MatchPurpose, MatchReply, MatchRequest, ReconfigureOutcome,
+    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, RegistrationKind,
 };
 use paros_consensus::{Ballot, Message, Slot};
 
@@ -432,15 +432,15 @@ fn other_message(message: &Message) -> Content {
 }
 
 fn reconfigure(request: &ReconfigureRequest) -> Content {
-    match request {
-        ReconfigureRequest::Stop { generation, .. } => Content {
+    match &request.purpose {
+        ReconfigurePurpose::Stop { generation, .. } => Content {
             fields: vec![field("generation", generation.0.to_string())],
             voice: format!(
                 "Stop serving generation {}, and give me what you hold.",
                 generation.0
             ),
         },
-        ReconfigureRequest::Bootstrap { bootstrap, .. } => Content {
+        ReconfigurePurpose::Bootstrap { bootstrap, .. } => Content {
             fields: vec![
                 field("generation", bootstrap.set.generation.0.to_string()),
                 field("matchmakers", show_set(bootstrap.set.members())),
@@ -450,14 +450,14 @@ fn reconfigure(request: &ReconfigureRequest) -> Content {
                 bootstrap.set.generation.0
             ),
         },
-        ReconfigureRequest::DecreePrepare { ballot, .. } => Content {
+        ReconfigurePurpose::DecreePrepare { ballot, .. } => Content {
             fields: vec![field("ballot", ballot_text(*ballot))],
             voice: format!(
                 "I want to choose the next matchmakers with ballot {}. Promise it.",
                 show_ballot(*ballot)
             ),
         },
-        ReconfigureRequest::DecreeAccept {
+        ReconfigurePurpose::DecreeAccept {
             ballot, members, ..
         } => Content {
             fields: vec![
@@ -470,7 +470,7 @@ fn reconfigure(request: &ReconfigureRequest) -> Content {
                 show_ballot(*ballot)
             ),
         },
-        ReconfigureRequest::Chosen { successor, .. } => Content {
+        ReconfigurePurpose::Chosen { successor, .. } => Content {
             fields: vec![
                 field("generation", successor.generation.0.to_string()),
                 field("matchmakers", show_set(successor.members())),
@@ -485,19 +485,19 @@ fn reconfigure(request: &ReconfigureRequest) -> Content {
 }
 
 fn reconfigure_reply(answer: &ReconfigureReply) -> Content {
-    match answer {
-        ReconfigureReply::Stopped { generation, .. } => Content {
+    match &answer.outcome {
+        ReconfigureOutcome::Stopped { generation, .. } => Content {
             fields: vec![field("generation", generation.0.to_string())],
             voice: format!(
                 "I stopped generation {}. Here is what I hold.",
                 generation.0
             ),
         },
-        ReconfigureReply::Bootstrapped { set, .. } => Content {
+        ReconfigureOutcome::Bootstrapped { set, .. } => Content {
             fields: vec![field("generation", set.generation.0.to_string())],
             voice: format!("I hold generation {} as the next one.", set.generation.0),
         },
-        ReconfigureReply::Promised { ballot, vote, .. } => {
+        ReconfigureOutcome::Promised { ballot, vote, .. } => {
             let mut fields = vec![field("ballot", ballot_text(*ballot))];
             let voice = if let Some((at, members)) = vote {
                 fields.push(field(
@@ -519,18 +519,18 @@ fn reconfigure_reply(answer: &ReconfigureReply) -> Content {
             };
             Content { fields, voice }
         }
-        ReconfigureReply::Accepted { ballot, .. } => Content {
+        ReconfigureOutcome::Accepted { ballot, .. } => Content {
             fields: vec![field("ballot", ballot_text(*ballot))],
             voice: format!("I voted at ballot {}.", show_ballot(*ballot)),
         },
-        ReconfigureReply::Nacked { promised, .. } => Content {
+        ReconfigureOutcome::Nacked { promised, .. } => Content {
             fields: vec![field("promised", ballot_text(*promised))],
             voice: format!(
                 "No. I promised ballot {}. Use a higher ballot.",
                 show_ballot(*promised)
             ),
         },
-        ReconfigureReply::Learned { activated, at, .. } => Content {
+        ReconfigureOutcome::Learned { activated, at, .. } => Content {
             fields: vec![field("generation", at.0.to_string())],
             voice: if *activated {
                 format!("I serve generation {} now.", at.0)
@@ -541,7 +541,7 @@ fn reconfigure_reply(answer: &ReconfigureReply) -> Content {
                 )
             },
         },
-        ReconfigureReply::Refused { current, .. } => Content {
+        ReconfigureOutcome::Refused { current, .. } => Content {
             fields: vec![field("generation", current.generation.0.to_string())],
             voice: format!("No. I serve generation {}.", current.generation.0),
         },
@@ -725,20 +725,24 @@ mod tests {
     #[test]
     fn each_reconfigure_request_names_its_generation_or_ballot() {
         let from = NodeId(0);
-        let stop = reconfigure(&ReconfigureRequest::Stop {
+        let stop = reconfigure(&ReconfigureRequest {
             from,
-            generation: MatchmakerGeneration(3),
+            purpose: ReconfigurePurpose::Stop {
+                generation: MatchmakerGeneration(3),
+            },
         });
         assert_eq!(stop.fields, vec![field("generation", "3")]);
         assert_eq!(
             stop.voice,
             "Stop serving generation 3, and give me what you hold."
         );
-        let bootstrap = reconfigure(&ReconfigureRequest::Bootstrap {
+        let bootstrap = reconfigure(&ReconfigureRequest {
             from,
-            bootstrap: PendingBootstrap {
-                set: set(4, &[2, 1]),
-                registry: JournalRegistry::default(),
+            purpose: ReconfigurePurpose::Bootstrap {
+                bootstrap: PendingBootstrap {
+                    set: set(4, &[2, 1]),
+                    registry: JournalRegistry::default(),
+                },
             },
         });
         assert_eq!(
@@ -749,10 +753,12 @@ mod tests {
             bootstrap.voice,
             "Hold generation 4 as the next one. Do not serve it yet."
         );
-        let prepare = reconfigure(&ReconfigureRequest::DecreePrepare {
+        let prepare = reconfigure(&ReconfigureRequest {
             from,
-            generation: MatchmakerGeneration(3),
-            ballot: ballot(2, 1),
+            purpose: ReconfigurePurpose::DecreePrepare {
+                generation: MatchmakerGeneration(3),
+                ballot: ballot(2, 1),
+            },
         });
         assert_eq!(
             prepare.fields,
@@ -762,11 +768,13 @@ mod tests {
             prepare.voice,
             "I want to choose the next matchmakers with ballot 2.1. Promise it."
         );
-        let accept = reconfigure(&ReconfigureRequest::DecreeAccept {
+        let accept = reconfigure(&ReconfigureRequest {
             from,
-            generation: MatchmakerGeneration(3),
-            ballot: ballot(2, 1),
-            members: vec![MatchmakerId(5), MatchmakerId(6)],
+            purpose: ReconfigurePurpose::DecreeAccept {
+                generation: MatchmakerGeneration(3),
+                ballot: ballot(2, 1),
+                members: vec![MatchmakerId(5), MatchmakerId(6)],
+            },
         });
         assert_eq!(
             accept.fields,
@@ -779,10 +787,12 @@ mod tests {
             accept.voice,
             "Please vote for matchmakers {5, 6} at ballot 2.1."
         );
-        let chosen = reconfigure(&ReconfigureRequest::Chosen {
+        let chosen = reconfigure(&ReconfigureRequest {
             from,
-            generation: MatchmakerGeneration(3),
-            successor: set(4, &[5, 6]),
+            purpose: ReconfigurePurpose::Chosen {
+                generation: MatchmakerGeneration(3),
+                successor: set(4, &[5, 6]),
+            },
         });
         assert_eq!(
             chosen.fields,
@@ -798,8 +808,13 @@ mod tests {
     fn each_reconfigure_reply_speaks_for_its_matchmaker() {
         let matchmaker = MatchmakerId(1);
         let generation = MatchmakerGeneration(3);
-        let stopped = reconfigure_reply(&ReconfigureReply::Stopped {
-            matchmaker,
+        let answer = |outcome| {
+            reconfigure_reply(&ReconfigureReply {
+                matchmaker,
+                outcome,
+            })
+        };
+        let stopped = answer(ReconfigureOutcome::Stopped {
             generation,
             registry: JournalRegistry::default(),
             successor: None,
@@ -810,14 +825,10 @@ mod tests {
             stopped.voice,
             "I stopped generation 3. Here is what I hold."
         );
-        let bootstrapped = reconfigure_reply(&ReconfigureReply::Bootstrapped {
-            matchmaker,
-            set: set(4, &[1]),
-        });
+        let bootstrapped = answer(ReconfigureOutcome::Bootstrapped { set: set(4, &[1]) });
         assert_eq!(bootstrapped.fields, vec![field("generation", "4")]);
         assert_eq!(bootstrapped.voice, "I hold generation 4 as the next one.");
-        let voted = reconfigure_reply(&ReconfigureReply::Promised {
-            matchmaker,
+        let voted = answer(ReconfigureOutcome::Promised {
             generation,
             ballot: ballot(3, 2),
             vote: Some((ballot(2, 1), vec![MatchmakerId(5)])),
@@ -833,16 +844,14 @@ mod tests {
             voted.voice,
             "I promise ballot 3.2. I voted for matchmakers {5} at ballot 2.1 before."
         );
-        let fresh = reconfigure_reply(&ReconfigureReply::Promised {
-            matchmaker,
+        let fresh = answer(ReconfigureOutcome::Promised {
             generation,
             ballot: ballot(3, 2),
             vote: None,
         });
         assert_eq!(fresh.fields[1], field("vote", "none"));
         assert_eq!(fresh.voice, "I promise ballot 3.2. I did not vote yet.");
-        let accepted = reconfigure_reply(&ReconfigureReply::Accepted {
-            matchmaker,
+        let accepted = answer(ReconfigureOutcome::Accepted {
             generation,
             ballot: ballot(3, 2),
         });
@@ -851,8 +860,7 @@ mod tests {
             vec![field("ballot", "3.2 (round 3, node 2)")]
         );
         assert_eq!(accepted.voice, "I voted at ballot 3.2.");
-        let nacked = reconfigure_reply(&ReconfigureReply::Nacked {
-            matchmaker,
+        let nacked = answer(ReconfigureOutcome::Nacked {
             generation,
             ballot: ballot(3, 2),
             promised: ballot(4, 0),
@@ -865,16 +873,14 @@ mod tests {
             nacked.voice,
             "No. I promised ballot 4.0. Use a higher ballot."
         );
-        let serving = reconfigure_reply(&ReconfigureReply::Learned {
-            matchmaker,
+        let serving = answer(ReconfigureOutcome::Learned {
             generation,
             activated: true,
             at: MatchmakerGeneration(4),
         });
         assert_eq!(serving.fields, vec![field("generation", "4")]);
         assert_eq!(serving.voice, "I serve generation 4 now.");
-        let waiting = reconfigure_reply(&ReconfigureReply::Learned {
-            matchmaker,
+        let waiting = answer(ReconfigureOutcome::Learned {
             generation,
             activated: false,
             at: MatchmakerGeneration(3),
@@ -883,8 +889,7 @@ mod tests {
             waiting.voice,
             "I wrote down the next generation. I stay at generation 3."
         );
-        let refused = reconfigure_reply(&ReconfigureReply::Refused {
-            matchmaker,
+        let refused = answer(ReconfigureOutcome::Refused {
             current: set(5, &[1]),
             phase: MatchmakerPhase::Fresh,
             successor: None,

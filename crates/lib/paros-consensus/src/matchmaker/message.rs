@@ -1,7 +1,8 @@
 //! The matchmaker's **wire contract**: the matchmaking round trip
 //! (`MatchRequest` / `MatchReply` and its refusals), the garbage-collection
 //! pair (`GcRequest` / `GcAck`), and the five-step generation handover
-//! (`ReconfigureRequest` / `ReconfigureReply`).
+//! (`ReconfigureRequest` / `ReconfigureReply`, each one outer struct
+//! around the step it carries: `ReconfigurePurpose` / `ReconfigureOutcome`).
 //!
 //! Types only. What a matchmaker *does* with them is
 //! [`Matchmaker::step`](super::Matchmaker::step),
@@ -488,28 +489,32 @@ pub struct GcAck {
 }
 
 /// A reconfigurer's message to a matchmaker (#125): one step of the
-/// stop / bootstrap / decree / publish handover.
+/// stop / bootstrap / decree / publish handover, from one node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ReconfigureRequest {
+pub struct ReconfigureRequest {
+    /// The requesting node.
+    pub from: NodeId,
+    /// The step asked for.
+    pub purpose: ReconfigurePurpose,
+}
+
+/// The step of the handover a [`ReconfigureRequest`] asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ReconfigurePurpose {
     /// Freeze `generation` and report its registry (`StopA`).
     Stop {
-        /// The requesting node.
-        from: NodeId,
         /// The generation to freeze.
         generation: MatchmakerGeneration,
     },
     /// Hand a proposed successor's initial state to one of its members.
     Bootstrap {
-        /// The requesting node.
-        from: NodeId,
         /// The proposed set and the reconstructed registry.
         bootstrap: PendingBootstrap,
     },
     /// Phase 1a of the successor decree over `generation`'s matchmakers.
     DecreePrepare {
-        /// The requesting node.
-        from: NodeId,
         /// The generation whose successor is being decided.
         generation: MatchmakerGeneration,
         /// The decree ballot.
@@ -517,8 +522,6 @@ pub enum ReconfigureRequest {
     },
     /// Phase 2a of the successor decree: accept `members` as the successor.
     DecreeAccept {
-        /// The requesting node.
-        from: NodeId,
         /// The generation whose successor is being decided.
         generation: MatchmakerGeneration,
         /// The decree ballot.
@@ -548,8 +551,6 @@ pub enum ReconfigureRequest {
     /// that generation — a `Chosen` naming a different one is refused, never
     /// applied and never answered as if it had been learned.
     Chosen {
-        /// The requesting node.
-        from: NodeId,
         /// The generation succeeded.
         generation: MatchmakerGeneration,
         /// The chosen successor.
@@ -557,29 +558,23 @@ pub enum ReconfigureRequest {
     },
 }
 
-impl ReconfigureRequest {
-    /// The requesting node.
-    #[must_use]
-    pub fn from(&self) -> NodeId {
-        match self {
-            Self::Stop { from, .. }
-            | Self::Bootstrap { from, .. }
-            | Self::DecreePrepare { from, .. }
-            | Self::DecreeAccept { from, .. }
-            | Self::Chosen { from, .. } => *from,
-        }
-    }
-}
-
 /// A matchmaker's answer to one [`ReconfigureRequest`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ReconfigureReply {
+pub struct ReconfigureReply {
+    /// The answering matchmaker.
+    pub matchmaker: MatchmakerId,
+    /// The answer.
+    pub outcome: ReconfigureOutcome,
+}
+
+/// What a matchmaker answers to one step of the handover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ReconfigureOutcome {
     /// `generation` is frozen here (`StopB`): the journal's durable
     /// registry, and the successor if already learned.
     Stopped {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The frozen generation.
         generation: MatchmakerGeneration,
         /// The journal's durable registry: its watermark, its registrations
@@ -605,15 +600,11 @@ pub enum ReconfigureReply {
     /// The bootstrap for `set` is durably pending here: only then may the
     /// set be chosen.
     Bootstrapped {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The proposed set the bootstrap was for.
         set: MatchmakerSet,
     },
     /// Phase 1b: promised `ballot`, reporting the vote held.
     Promised {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The generation decided over.
         generation: MatchmakerGeneration,
         /// The promised ballot.
@@ -623,8 +614,6 @@ pub enum ReconfigureReply {
     },
     /// Phase 2b: accepted `ballot`'s proposal.
     Accepted {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The generation decided over.
         generation: MatchmakerGeneration,
         /// The accepted ballot.
@@ -632,8 +621,6 @@ pub enum ReconfigureReply {
     },
     /// A decree message at a ballot a higher promise refuses.
     Nacked {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The generation decided over.
         generation: MatchmakerGeneration,
         /// The refused ballot.
@@ -643,8 +630,6 @@ pub enum ReconfigureReply {
     },
     /// The chosen successor was learned (recorded, or activated).
     Learned {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The generation succeeded.
         generation: MatchmakerGeneration,
         /// Whether this matchmaker activated the successor (it is a member
@@ -661,8 +646,6 @@ pub enum ReconfigureReply {
     /// The request addressed a generation this matchmaker is not at, or
     /// asked something its phase cannot do: what it knows instead.
     Refused {
-        /// The answering matchmaker.
-        matchmaker: MatchmakerId,
         /// The set this matchmaker is active or frozen for.
         current: MatchmakerSet,
         /// Where this matchmaker stands.
@@ -670,20 +653,4 @@ pub enum ReconfigureReply {
         /// The successor of `current`, if learned.
         successor: Option<MatchmakerSet>,
     },
-}
-
-impl ReconfigureReply {
-    /// The answering matchmaker.
-    #[must_use]
-    pub fn matchmaker(&self) -> MatchmakerId {
-        match self {
-            Self::Stopped { matchmaker, .. }
-            | Self::Bootstrapped { matchmaker, .. }
-            | Self::Promised { matchmaker, .. }
-            | Self::Accepted { matchmaker, .. }
-            | Self::Nacked { matchmaker, .. }
-            | Self::Learned { matchmaker, .. }
-            | Self::Refused { matchmaker, .. } => *matchmaker,
-        }
-    }
 }
