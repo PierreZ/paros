@@ -34,7 +34,7 @@ Inductive Invariance".
 | Model | `Inv` | How TLC checks it | Checks |
 |---|---|---|---|
 | `decree/` | the invariant of Lamport's proved `Paxos.tla`: each proposal is `SafeAt` its ballot, a vote is for the proposal of its ballot, a promise reports the highest vote below it, an acceptor's vote is its highest; a wiped acceptor that takes no step again counts as one that will not vote | every state of the instance where `Inv` holds (`IndInit` in `MC.tla` builds them from smaller choices), then one step: 3 acceptors, 2 values, one wipe; 13 thousand states at 2 ballots, 1.3 million at 3 ballots | `inductive`, `inductive_three` (`long`) pass; `inductive_ignore` (a proposer that ignores the reports) violation |
-| `multi-paxos/` | the decree invariant for each slot, plus: a record is a vote or a learn of a value chosen at or below it, a promise reports the record of each slot at or above `from`, each slot at or above a leader's allocator is free and holds no proposal of its ballot, the disk is the memory (`Durable = "before"`) | random states where `Inv` holds (`IndInit` draws 100,000 with `seed=1`), then one step: the states are too many to list (more than four million at one slot and two ballots). 3 acceptors, 2 slots, one restart, one wipe | `inductive` (2 ballots), `inductive_three` (3 ballots, `long`), `inductive_grid` (a 2 x 2 grid, rounds in any column) pass; `inductive_prefix` (a prefix allocator) and `inductive_lowest` (the lowest report) violation |
+| `multi-paxos/` | the decree invariant for each slot, plus: a record is a vote or a learn of a value chosen at or below it, a promise reports the record of each slot at or above `from`, each slot at or above a leader's allocator is free and holds no proposal of its ballot, the disk is the memory (`Durable = "before"`) | random states where `Inv` holds (`IndInit` draws 100,000 with `seed=1`), then one step: the states are too many to list (more than four million at one slot and two ballots). 3 acceptors, 2 slots, one restart, one wipe | `inductive` (2 ballots), `inductive_three` (3 ballots), `inductive_grid` (a 2 x 2 grid, rounds in any column) pass; `inductive_prefix` (a prefix allocator) and `inductive_lowest` (the lowest report) violation |
 
 Each inductive check also has the safety properties of its model as invariants, so TLC checks
 that `Inv` implies them on every state it starts from. `InvApplies` names the configurations
@@ -1338,7 +1338,7 @@ learns what that leader learned.
 
 `multi-paxos/checks.txt` lists the checks; a comment above each line says what it shows. The
 checks have three acceptors, two ballots, two slots, one command and `Noop`, unless the comment
-says otherwise. `inductive_three` is `long`: `MultiPaxosProof.tla` proves `Inv` at every size.
+says otherwise.
 
 The long checks ran once on 2026-11-19 (#1216 (truncation model, part 2)) with 4 workers;
 `restart` and `wipe` ran again for #1230 (rules that no check tests).

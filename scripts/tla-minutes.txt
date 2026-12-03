@@ -30,7 +30,7 @@ journal-ids 6
 leader-handoff 15
 leader-handoff-elect 13
 matchmaker 6.5
-multi-paxos 18.5
+multi-paxos 20
 multi-paxos-roll 9.5
 node 12
 proxy-leader 2
