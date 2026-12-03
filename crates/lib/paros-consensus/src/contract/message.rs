@@ -29,7 +29,7 @@ pub enum Party {
 impl Party {
     /// The audience a reply to this party is addressed to.
     #[must_use]
-    pub fn audience(self) -> Audience {
+    pub(crate) fn audience(self) -> Audience {
         match self {
             Party::Node(node) => Audience::Node(node),
             Party::Proxy(proxy) => Audience::Proxy(proxy),
@@ -455,7 +455,7 @@ pub enum Message {
         ctx: u64,
     },
     /// Acceptor → the reader: its **vote watermark**
-    /// ([`crate::acceptor::Acceptor::vote_watermark`]) — the highest slot
+    /// (`crate::acceptor::Acceptor::vote_watermark`) — the highest slot
     /// it has voted in, `None` on a log that never voted. No durable
     /// obligation: the ack claims "I have voted this high", a fact the
     /// durable log already holds, and the reader waits until its replica has

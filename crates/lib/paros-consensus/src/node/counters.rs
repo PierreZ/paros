@@ -3,40 +3,40 @@
 
 use super::ColocatedNode;
 
-/// The repair counters ([`NodeCounters::repair`]): monotone per
+/// The repair counters (`NodeCounters::repair`): monotone per
 /// incarnation, observability only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RepairCounters {
     /// Faulty records repaired in place.
-    pub repaired: u64,
+    pub(crate) repaired: u64,
     /// Blocked slots resolved as Case 1 (re-proposed from a straggler's
     /// `have`) after the election closed.
-    pub case1: u64,
+    pub(crate) case1: u64,
     /// Blocked slots resolved as Case 2 (a full Q1 of `none` assembled from
     /// stragglers; decided `Noop`).
-    pub case2: u64,
+    pub(crate) case2: u64,
     /// Recovery-timeout step-downs: a leader resigning because it could not
     /// finish repairing its blocked slots.
-    pub step_downs: u64,
+    pub(crate) step_downs: u64,
 }
 
-/// The campaign-membership counters ([`NodeCounters::membership`],
+/// The campaign-membership counters (`NodeCounters::membership`,
 /// #122): monotone per incarnation, observability only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MembershipCounters {
     /// Campaigns this node declined to open because it is not a member of
     /// the configuration it would register.
-    pub campaigns_skipped: u64,
+    pub(crate) campaigns_skipped: u64,
     /// Leaderships resigned once this node's own reconfiguration removed it
     /// from the acceptor set.
-    pub step_downs: u64,
+    pub(crate) step_downs: u64,
     /// Quorum reads not opened for want of a read basis (#260): no won
     /// leadership heard this incarnation, or the node's belief bound above
     /// its basis.
-    pub reads_without_basis: u64,
+    pub(crate) reads_without_basis: u64,
     /// `PreRead`s left unanswered while this node's belief was still the
     /// bootstrap default (#260).
-    pub pre_reads_refused_unheard: u64,
+    pub(crate) pre_reads_refused_unheard: u64,
 }
 
 /// Every observability counter of a node, in one read
@@ -46,9 +46,9 @@ pub struct MembershipCounters {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeCounters {
     /// The repair counters (Stage 8).
-    pub repair: RepairCounters,
+    pub(crate) repair: RepairCounters,
     /// The campaign-membership counters (#122, #260).
-    pub membership: MembershipCounters,
+    pub(crate) membership: MembershipCounters,
     /// Undecided holes filled with a [`crate::journal::Control::Noop`] when this node won
     /// its *current* leadership: 0 on a node that has never led, and re-set
     /// at each election it wins.
@@ -56,18 +56,18 @@ pub struct NodeCounters {
     /// Slots this node, as a settled leader, filled with a
     /// [`crate::journal::Control::Noop`] because a pre-read reported a vote watermark at or
     /// past its allocator frontier.
-    pub watermark_fills: u64,
+    pub(crate) watermark_fills: u64,
     /// `CheckQuorum` step-downs (#95): full election-timeout windows
     /// without an ack quorum.
-    pub quorum_lost_step_downs: u64,
+    pub(crate) quorum_lost_step_downs: u64,
     /// `CheckQuorum` windows held: full election-timeout windows this node,
     /// as Leader, closed with an ack quorum. A leadership that held one has
     /// peers that followed it for an election timeout, a settlement the
     /// driver's election backoff reads.
-    pub quorum_windows_held: u64,
+    pub(crate) quorum_windows_held: u64,
     /// Election timeouts that re-sent an open matchmaking phase's requests
     /// instead of abandoning the campaign (#120).
-    pub matchmaking_timeouts: u64,
+    pub(crate) matchmaking_timeouts: u64,
     /// The blocked slots the leader's open repair probe still holds (0 when
     /// no probe is open). A gauge, not monotone.
     pub blocked_repairs: usize,

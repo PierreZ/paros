@@ -13,7 +13,7 @@
 //! # The follower rule
 //!
 //! A configuration on the wire is bound to the ballot that carried it, and
-//! is learned ([`Belief::judge`]) only when all of these hold:
+//! is learned (`Belief::judge`) only when all of these hold:
 //!
 //! - the deployment has matchmakers: on plain Multi-Paxos the bootstrap
 //!   configuration is the configuration for good, and a configuration on the
@@ -26,17 +26,17 @@
 //!
 //! A deployment can also move its belief for a reason of its own (a node's
 //! won election, an adopted effective configuration):
-//! [`Belief::bind`] binds a configuration with no rule, and the deployment
+//! `Belief::bind` binds a configuration with no rule, and the deployment
 //! owns the reason.
 //!
 //! # The read basis
 //!
 //! The read basis (#260, [`ReadBasis`]) is the configuration of a leadership
 //! that **won** its ballot, with that leadership's fence. It is learned
-//! ([`Belief::learn_read_basis`]) on a matchmaker deployment only, forward
+//! (`Belief::learn_read_basis`) on a matchmaker deployment only, forward
 //! only, and from the pool only. A plain deployment stores none: its reads
 //! are judged over its static configuration with no fence
-//! ([`Belief::read_basis`]). Each deployment adds its own gate above it (a
+//! (`Belief::read_basis`). Each deployment adds its own gate above it (a
 //! node's read fence, #890 (learner above the leader)), because only it
 //! knows its promise.
 //!
@@ -50,7 +50,7 @@ use crate::types::{Ballot, NodeId, Slot};
 
 /// What [`Belief::judge`] says of a configuration on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Judgement {
+pub(crate) enum Judgement {
     /// The message carried no configuration.
     Absent,
     /// A plain deployment: its configuration never moves.
@@ -66,7 +66,7 @@ pub enum Judgement {
 /// The configuration in force, its ballot and the read basis (see the
 /// module doc).
 #[derive(Clone, Debug)]
-pub struct Belief {
+pub(crate) struct Belief {
     /// Whether the deployment has matchmakers: only then does the belief
     /// move, and only then is a read basis stored.
     matchmakers: bool,
@@ -88,7 +88,7 @@ impl Belief {
     /// If an assertion on its postconditions fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn new(config: AcceptorConfig, matchmakers: bool) -> Self {
+    pub(crate) fn new(config: AcceptorConfig, matchmakers: bool) -> Self {
         let belief = Self {
             matchmakers,
             config,
@@ -105,13 +105,13 @@ impl Belief {
 
     /// Whether the deployment has matchmakers.
     #[must_use]
-    pub fn has_matchmakers(&self) -> bool {
+    pub(crate) fn has_matchmakers(&self) -> bool {
         self.matchmakers
     }
 
     /// The configuration in force.
     #[must_use]
-    pub fn config(&self) -> &AcceptorConfig {
+    pub(crate) fn config(&self) -> &AcceptorConfig {
         &self.config
     }
 
@@ -119,7 +119,7 @@ impl Belief {
     /// bootstrap configuration). A deployment asserts the plain case (no
     /// ballot) in its own invariants.
     #[must_use]
-    pub fn since(&self) -> Ballot {
+    pub(crate) fn since(&self) -> Ballot {
         self.since
     }
 
@@ -131,7 +131,7 @@ impl Belief {
     /// If an assertion on its postconditions fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn judge(
+    pub(crate) fn judge(
         &self,
         ballot: Ballot,
         config: Option<&AcceptorConfig>,
@@ -174,7 +174,7 @@ impl Belief {
     ///
     /// If an assertion on its postconditions fails: a programmer error,
     /// never an operating condition.
-    pub fn learn(
+    pub(crate) fn learn(
         &mut self,
         ballot: Ballot,
         config: Option<AcceptorConfig>,
@@ -207,7 +207,7 @@ impl Belief {
     /// # Panics
     ///
     /// On a plain deployment, whose configuration never moves.
-    pub fn bind(&mut self, config: AcceptorConfig, since: Ballot) {
+    pub(crate) fn bind(&mut self, config: AcceptorConfig, since: Ballot) {
         assert!(
             self.matchmakers,
             "only a matchmaker deployment moves its configuration"
@@ -231,7 +231,7 @@ impl Belief {
     ///
     /// If an assertion on its postconditions fails: a programmer error,
     /// never an operating condition.
-    pub fn learn_read_basis(
+    pub(crate) fn learn_read_basis(
         &mut self,
         config: &AcceptorConfig,
         since: Ballot,
@@ -273,7 +273,7 @@ impl Belief {
     /// If a plain deployment stores a basis, or a basis names a node outside
     /// `pool`: a programmer error, never an operating condition.
     #[must_use]
-    pub fn read_basis(&self, pool: &[NodeId]) -> Option<ReadBasis<NodeId>> {
+    pub(crate) fn read_basis(&self, pool: &[NodeId]) -> Option<ReadBasis<NodeId>> {
         if !self.matchmakers {
             assert!(
                 self.basis.is_none(),
@@ -298,7 +298,7 @@ impl Belief {
     /// matchmaker deployment before the first won leadership heard. A
     /// deployment asserts the plain case (none) in its own invariants.
     #[must_use]
-    pub fn stored_basis(&self) -> Option<&ReadBasis<NodeId>> {
+    pub(crate) fn stored_basis(&self) -> Option<&ReadBasis<NodeId>> {
         self.basis.as_ref()
     }
 
@@ -311,7 +311,7 @@ impl Belief {
     ///
     /// When an invariant is broken: a programmer error, never an operating
     /// condition.
-    pub fn assert_invariants(&self, pool: &[NodeId]) {
+    pub(crate) fn assert_invariants(&self, pool: &[NodeId]) {
         assert!(
             self.matchmakers || self.since == Ballot::zero(),
             "a plain belief is bound to no ballot"

@@ -85,7 +85,7 @@ impl Collector {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         generation: MatchmakerGeneration,
         fence: Option<Slot>,
         prior: &[AcceptorConfig],
@@ -130,7 +130,7 @@ impl Collector {
     /// If the floor is effective without having been requested, an ack was
     /// counted before the requests went out, or the effective floor retires
     /// a node that `H_b` never named.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         if self.effective.is_some() {
             assert!(self.requested, "an effective floor was requested first");
         }
@@ -162,7 +162,7 @@ impl Collector {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub fn prior(&self) -> &[AcceptorConfig] {
+    pub(crate) fn prior(&self) -> &[AcceptorConfig] {
         assert!(
             self.prior
                 .iter()
@@ -174,7 +174,7 @@ impl Collector {
 
     /// Whether the requests have been queued.
     #[must_use]
-    pub fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.requested
     }
 
@@ -186,7 +186,7 @@ impl Collector {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn effective(&self) -> Option<(Ballot, &[NodeId])> {
+    pub(crate) fn effective(&self) -> Option<(Ballot, &[NodeId])> {
         let effective = self
             .effective
             .as_ref()
@@ -200,7 +200,7 @@ impl Collector {
 
     /// The members of `matchmakers` that have not acked the floor — whom a
     /// re-send addresses.
-    pub fn unacked<'a>(
+    pub(crate) fn unacked<'a>(
         &'a self,
         matchmakers: &'a MatchmakerSet,
     ) -> impl Iterator<Item = MatchmakerId> + 'a {
@@ -213,7 +213,7 @@ impl Collector {
     ///
     /// If the requests are already out, or the floor is already effective:
     /// the wiring asks once per generation.
-    pub fn request(&mut self) {
+    pub(crate) fn request(&mut self) {
         assert!(
             !self.requested,
             "the GC requests go out once per generation"
@@ -233,7 +233,7 @@ impl Collector {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn reset_for_generation(&mut self, generation: MatchmakerGeneration) {
+    pub(crate) fn reset_for_generation(&mut self, generation: MatchmakerGeneration) {
         if self.effective.is_none() && self.generation != generation {
             self.requested = false;
             self.acked_by.clear();
@@ -257,7 +257,7 @@ impl Collector {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn note_chosen(&mut self, from: NodeId, chosen: Option<Slot>) {
+    pub(crate) fn note_chosen(&mut self, from: NodeId, chosen: Option<Slot>) {
         let before = self.peer_chosen.get(&from).copied();
         if let Some(chosen) = chosen {
             let entry = self.peer_chosen.entry(from).or_insert(chosen);
@@ -286,7 +286,11 @@ impl Collector {
     ///
     /// If `config` is not well formed (the quorum tally's own precondition).
     #[must_use]
-    pub fn covered(&self, config: &AcceptorConfig, own: Option<(NodeId, Option<Slot>)>) -> bool {
+    pub(crate) fn covered(
+        &self,
+        config: &AcceptorConfig,
+        own: Option<(NodeId, Option<Slot>)>,
+    ) -> bool {
         let reached = |chosen: Option<Slot>| match self.fence {
             None => true,
             Some(fence) => chosen.is_some_and(|c| c >= fence),
@@ -331,7 +335,7 @@ impl Collector {
     /// If `matchmakers` is not well formed (the quorum tally's own
     /// precondition), or if the quorum that makes the floor effective would
     /// retire an acceptor the configuration in force still names.
-    pub fn fold_ack(
+    pub(crate) fn fold_ack(
         &mut self,
         ack: &GcAck,
         matchmakers: &MatchmakerSet,

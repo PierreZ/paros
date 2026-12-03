@@ -66,7 +66,7 @@ impl ColocatedNode {
     /// Phase-1 quorum that meets every column, so any row is a valid choice;
     /// a row the configuration in force does not have (any row under a
     /// majority, one past a grid's last) falls back to
-    /// the default ([`AcceptorConfig::read_row`]). Which row to ask is the
+    /// the default (`AcceptorConfig::read_row`). Which row to ask is the
     /// driver's rare-but-valid decision, never the core's.
     ///
     /// # Panics
@@ -74,7 +74,6 @@ impl ColocatedNode {
     /// As [`ColocatedNode::quorum_read`].
     ///
     /// [`AcceptorConfig::row_of`]: crate::membership::AcceptorConfig::row_of
-    /// [`AcceptorConfig::read_row`]: crate::membership::AcceptorConfig::read_row
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, ctx)))]
     pub fn quorum_read_in(&mut self, ctx: u64, row: Option<usize>) -> ReadOpen {
         self.assert_landed();

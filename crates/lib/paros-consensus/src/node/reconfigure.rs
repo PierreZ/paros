@@ -86,7 +86,7 @@ pub enum ReconfigureRefusal {
     /// The round space is exhausted: no strictly higher ballot exists.
     RoundExhausted,
     /// Nothing proves that each configuration in force still answers this
-    /// leader with a Phase-1 seal ([`AcceptorConfig::has_phase1_seal`]): a
+    /// leader with a Phase-1 seal (`AcceptorConfig::has_phase1_seal`): a
     /// Phase-1 quorum and, on a full-column grid, a member of each row.
     /// The proof is the acks of the open `CheckQuorum` window, the acks of
     /// the last window that closed, or the promises of the election that

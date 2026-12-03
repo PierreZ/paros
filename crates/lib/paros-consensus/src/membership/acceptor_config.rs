@@ -156,7 +156,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// membership that is sorted and deduplicated, and a quorum system the
     /// membership admits ([`QuorumSystem::admits`]: each phase's quorum
     /// between one acceptor and the whole membership, and the two phases'
-    /// quorums always intersecting, [`QuorumSystem::cross_intersects`] —
+    /// quorums always intersecting, `QuorumSystem::cross_intersects` —
     /// `2q > n` for a majority, and for a grid a layout that tiles the membership, `rows * cols == n`). This
     /// is the invariant
     /// [`AcceptorConfig::new`] establishes — asserted there, once, since it
@@ -165,7 +165,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// can see exactly what a constructed configuration guarantees.
     ///
     /// The ordering clause is not cosmetic and matches
-    /// [`MatchmakerSet::is_well_formed`]: [`AcceptorConfig::contains`]
+    /// `MatchmakerSet::is_well_formed`: [`AcceptorConfig::contains`]
     /// binary-searches the membership, so an unsorted or duplicated vector —
     /// which only [`AcceptorConfig::new`] normalizes — would make a quorum
     /// tally *silently* miscount rather than fail.
@@ -206,7 +206,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn has_phase1_seal(&self, voters: &BTreeSet<Id>) -> bool {
+    pub(crate) fn has_phase1_seal(&self, voters: &BTreeSet<Id>) -> bool {
         let seal = self.quorum_system.is_phase1_seal(&self.members, voters);
         if seal {
             assert!(
@@ -225,7 +225,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     ///
     /// If a row is named under a majority.
     #[must_use]
-    pub fn has_phase1_quorum_in(&self, voters: &BTreeSet<Id>, row: Option<usize>) -> bool {
+    pub(crate) fn has_phase1_quorum_in(&self, voters: &BTreeSet<Id>, row: Option<usize>) -> bool {
         let quorum = self
             .quorum_system
             .is_phase1_quorum_in(&self.members, voters, row);
@@ -240,7 +240,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The row a quorum read with token `ctx` is addressed to under this
-    /// configuration — [`QuorumSystem::row_of`]: `ctx % rows` on a grid,
+    /// configuration — `QuorumSystem::row_of`: `ctx % rows` on a grid,
     /// `None` otherwise.
     ///
     /// # Panics
@@ -265,7 +265,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn read_row(&self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
+    pub(crate) fn read_row(&self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
         let row = self.quorum_system.read_row(ctx, chosen);
         assert!(
             self.admits_read_row(row),
@@ -277,12 +277,12 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// Whether `row` names a read row of this configuration —
     /// [`QuorumSystem::admits_read_row`].
     #[must_use]
-    pub fn admits_read_row(&self, row: Option<usize>) -> bool {
+    pub(crate) fn admits_read_row(&self, row: Option<usize>) -> bool {
         self.quorum_system.admits_read_row(row)
     }
 
     /// Whether `node` is an acceptor a Phase-1 message in `row` is addressed
-    /// to — [`QuorumSystem::is_phase1_addressee`] over this membership. With
+    /// to — `QuorumSystem::is_phase1_addressee` over this membership. With
     /// no row, exactly [`AcceptorConfig::contains`].
     ///
     /// # Panics
@@ -301,7 +301,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The acceptors a Phase-1 message in `row` addresses, out of this
-    /// membership — [`QuorumSystem::phase1_addressees`] over it.
+    /// membership — `QuorumSystem::phase1_addressees` over it.
     ///
     /// # Panics
     ///
@@ -341,7 +341,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// Whether `voters` hold a **Phase-2** quorum of this configuration in
-    /// `column` — [`QuorumSystem::is_phase2_quorum_in`] over it: the form a
+    /// `column` — `QuorumSystem::is_phase2_quorum_in` over it: the form a
     /// decision asks, by the column its round was addressed to.
     ///
     /// # Panics
@@ -385,7 +385,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// Whether `node` is an acceptor a Phase-2 message in `column` is
-    /// addressed to — [`QuorumSystem::is_phase2_addressee`] over this
+    /// addressed to — `QuorumSystem::is_phase2_addressee` over this
     /// membership. With no column, exactly [`AcceptorConfig::contains`].
     ///
     /// # Panics
@@ -403,7 +403,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     }
 
     /// The acceptors a Phase-2 message in `column` addresses, out of this
-    /// membership — [`QuorumSystem::phase2_addressees`] over it.
+    /// membership — `QuorumSystem::phase2_addressees` over it.
     ///
     /// # Panics
     ///
@@ -504,7 +504,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
 
     /// The replica that owns `slot`'s client reply under this configuration
     /// (Compartmentalized Paxos §3.3): `ReplicaId(slot % replica_count)`,
-    /// [`ReplicaId::of`]. `None` without a replica tier.
+    /// `ReplicaId::of`. `None` without a replica tier.
     ///
     /// # Panics
     ///
@@ -563,7 +563,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     ///
     /// If `pool` is not sorted and deduplicated (a programmer error: every
     /// pool is normalized where it is built).
-    pub fn is_drawn_from(&self, pool: &[Id]) -> bool {
+    pub(crate) fn is_drawn_from(&self, pool: &[Id]) -> bool {
         assert!(
             pool.windows(2).all(|w| w[0] < w[1]),
             "a pool is sorted and deduplicated"

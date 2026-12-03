@@ -64,7 +64,7 @@ impl ProxyId {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_in(self, proxy_count: usize) -> bool {
+    pub(crate) fn is_in(self, proxy_count: usize) -> bool {
         let deployed = rank_is_in(self.0, proxy_count);
         if deployed {
             assert!(
@@ -87,7 +87,7 @@ impl ProxyId {
 ///
 /// The core holds only the count of the configuration bound to the ballot
 /// (`AcceptorConfig::replica_count`, #754) and derives a
-/// slot's owner as `ReplicaId(slot % replica_count)` ([`ReplicaId::of`]):
+/// slot's owner as `ReplicaId(slot % replica_count)` (`ReplicaId::of`):
 /// a pure function of the slot, so every replica, every node and a future
 /// client library agree on the owner without carrying it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -104,7 +104,7 @@ impl ReplicaId {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn of(slot: Slot, replica_count: usize) -> Option<Self> {
+    pub(crate) fn of(slot: Slot, replica_count: usize) -> Option<Self> {
         let replica = slot_rank(slot, replica_count).map(Self);
         assert!(
             replica.is_some() == (replica_count > 0),
@@ -124,7 +124,7 @@ impl ReplicaId {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_in(self, replica_count: usize) -> bool {
+    pub(crate) fn is_in(self, replica_count: usize) -> bool {
         let deployed = rank_is_in(self.0, replica_count);
         if deployed {
             assert!(

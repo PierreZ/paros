@@ -1292,7 +1292,7 @@ impl World {
                 self.reach.campaign_paged += 1;
                 self.send(Envelope::Register {
                     to: matchmaker,
-                    request: request.from_page(next),
+                    request: request.paged_from(next),
                 });
             }
             MatchFold::Registered => {
@@ -1391,7 +1391,7 @@ impl World {
         let unanswered = campaign.tally.unanswered(&believed);
         for (matchmaker, cursor) in unanswered {
             let request = match cursor {
-                Some(from) => request.clone().from_page(from),
+                Some(from) => request.clone().paged_from(from),
                 None => request.clone(),
             };
             self.send(Envelope::Register {

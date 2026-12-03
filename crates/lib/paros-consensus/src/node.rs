@@ -754,7 +754,7 @@ impl ColocatedNode {
     /// operating condition): the floor must rise monotonically and stay
     /// clamped inside the chosen prefix.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, up_to = up_to.0)))]
-    pub fn compact(&mut self, up_to: Slot) -> Slot {
+    pub(crate) fn compact(&mut self, up_to: Slot) -> Slot {
         self.assert_landed();
         let Some(highest_drop) = self.replica.compaction_floor(&self.acceptor, up_to) else {
             return self.acceptor.first_slot();
@@ -788,7 +788,7 @@ impl ColocatedNode {
     /// A scrub found this node's durable copy of `slot` damaged (#362
     /// (background scrubbing)): its store's record failed its checksum on a
     /// read that no protocol path asked for. The acceptor writes the record
-    /// it holds again ([`crate::acceptor::Acceptor::rewrite`]), so the next
+    /// it holds again (`crate::acceptor::Acceptor::rewrite`), so the next
     /// sync replaces the damaged copy and a later boot finds it whole. The
     /// write rides the next [`ColocatedNode::ready`] batch, like every
     /// durable change.

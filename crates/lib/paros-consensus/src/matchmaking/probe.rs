@@ -84,7 +84,7 @@ pub struct MembershipProbe {
 impl MembershipProbe {
     /// Open a probe tagged `ballot`, from a node that believes `believed`.
     #[must_use]
-    pub fn new(ballot: Ballot, believed: AcceptorConfig) -> Self {
+    pub(crate) fn new(ballot: Ballot, believed: AcceptorConfig) -> Self {
         Self {
             ballot,
             believed,
@@ -95,13 +95,13 @@ impl MembershipProbe {
 
     /// The tag of this probe's requests.
     #[must_use]
-    pub fn ballot(&self) -> Ballot {
+    pub(crate) fn ballot(&self) -> Ballot {
         self.ballot
     }
 
     /// The configuration the prober believed when it opened.
     #[must_use]
-    pub fn believed(&self) -> &AcceptorConfig {
+    pub(crate) fn believed(&self) -> &AcceptorConfig {
         &self.believed
     }
 
@@ -112,7 +112,7 @@ impl MembershipProbe {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn fold(
+    pub(crate) fn fold(
         &mut self,
         matchmaker: MatchmakerId,
         effective: Option<(Ballot, AcceptorConfig)>,
@@ -139,7 +139,7 @@ impl MembershipProbe {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn quorum_held(&self, matchmakers: &MatchmakerSet) -> bool {
+    pub(crate) fn quorum_held(&self, matchmakers: &MatchmakerSet) -> bool {
         let held = matchmakers.has_quorum(&self.answered);
         if held {
             assert!(!self.answered.is_empty(), "an answered quorum is someone");
@@ -150,7 +150,7 @@ impl MembershipProbe {
     /// How many distinct matchmakers have answered: the count a closed
     /// probe reports, so an observer can judge the quorum on its own.
     #[must_use]
-    pub fn answered_by(&self) -> usize {
+    pub(crate) fn answered_by(&self) -> usize {
         self.answered.len()
     }
 
@@ -161,7 +161,7 @@ impl MembershipProbe {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn unanswered(&self, matchmakers: &MatchmakerSet) -> Vec<MatchmakerId> {
+    pub(crate) fn unanswered(&self, matchmakers: &MatchmakerSet) -> Vec<MatchmakerId> {
         let unanswered: Vec<MatchmakerId> = matchmakers.unanswered(&self.answered).collect();
         assert!(
             unanswered.iter().all(|m| !self.answered.contains(m)),
@@ -179,7 +179,7 @@ impl MembershipProbe {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
+    pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         // Only an answer names an effective configuration.
         if self.effective.is_some() {
             assert!(

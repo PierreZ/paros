@@ -20,7 +20,7 @@ impl MatchmakerGeneration {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         let next = Self(self.0.saturating_add(1));
         assert!(next >= self, "a generation never moves back");
         assert!(
@@ -39,7 +39,7 @@ impl MatchmakerGeneration {
 /// reason [`AcceptorConfig`] gives: [`MatchmakerSet::contains`] and every
 /// quorum tally binary-search the membership, so an unsorted, duplicated or
 /// empty vector would not fail, it would make a tally *silently miscount*.
-/// Only `new` normalizes and asserts [`MatchmakerSet::is_well_formed`], so
+/// Only `new` normalizes and asserts `MatchmakerSet::is_well_formed`, so
 /// only `new` may construct — and a deployment with no matchmakers holds no
 /// `MatchmakerSet` at all (`ColocatedNode::matchmaker_set` is `None` there)
 /// rather than an empty one.
@@ -99,7 +99,7 @@ impl MatchmakerSet {
     /// # Panics
     ///
     /// If the normalized set is not well formed
-    /// ([`MatchmakerSet::is_well_formed`]): asserted here, once, at the only
+    /// (`MatchmakerSet::is_well_formed`): asserted here, once, at the only
     /// construction site, never per tally.
     pub fn try_new(
         generation: MatchmakerGeneration,
@@ -161,7 +161,7 @@ impl MatchmakerSet {
     /// If the majority does not self-intersect over the membership (a
     /// programmer error: the arithmetic guarantees it).
     #[must_use]
-    pub fn quorum_size(&self) -> usize {
+    pub(crate) fn quorum_size(&self) -> usize {
         let quorum = majority_of(self.members.len());
         // Postcondition: self-intersecting over the membership.
         assert!(
@@ -173,8 +173,8 @@ impl MatchmakerSet {
 
     /// Whether `voters` hold a matchmaker quorum of this set — the only way
     /// a matchmaker-side tally is ever judged. Routes to
-    /// [`QuorumSystem::is_majority`], the one quorum model paros supports for
-    /// matchmakers (see [`MatchmakerSet::quorum_size`]); a voter outside the
+    /// `QuorumSystem::is_majority`, the one quorum model paros supports for
+    /// matchmakers (see `MatchmakerSet::quorum_size`); a voter outside the
     /// set never counts.
     ///
     /// # Panics
@@ -202,7 +202,7 @@ impl MatchmakerSet {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub fn has_all(&self, voters: &BTreeSet<MatchmakerId>) -> bool {
+    pub(crate) fn has_all(&self, voters: &BTreeSet<MatchmakerId>) -> bool {
         let all = self.members.iter().all(|mm| voters.contains(mm));
         if all {
             assert!(
@@ -223,7 +223,7 @@ impl MatchmakerSet {
     ///
     /// If the set is not well formed ([`Self::quorum_size`]).
     #[must_use]
-    pub fn remaining(&self, voters: &BTreeSet<MatchmakerId>) -> usize {
+    pub(crate) fn remaining(&self, voters: &BTreeSet<MatchmakerId>) -> usize {
         let remaining = self.quorum_size().saturating_sub(voters.len());
         if self.has_quorum(voters) {
             assert!(remaining == 0, "a held quorum waits for nothing more");
@@ -237,7 +237,7 @@ impl MatchmakerSet {
 
     /// The members not among `voters`, in id order — whom a tally's re-send
     /// addresses.
-    pub fn unanswered<'a>(
+    pub(crate) fn unanswered<'a>(
         &'a self,
         voters: &'a BTreeSet<MatchmakerId>,
     ) -> impl Iterator<Item = MatchmakerId> + 'a {
@@ -275,7 +275,7 @@ impl MatchmakerSet {
     /// set qualifies; the check is the explicit invariant another matchmaker
     /// quorum system would have to satisfy too.
     #[must_use]
-    pub fn is_well_formed(&self) -> bool {
+    pub(crate) fn is_well_formed(&self) -> bool {
         let n = self.members.len();
         if n == 0 {
             return false;

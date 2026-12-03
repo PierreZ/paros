@@ -47,7 +47,7 @@ pub enum CheckPurpose {
 ///
 /// Agreements never add up across matchmaker generations: a check that
 /// meets a later generation restarts with no agreement
-/// ([`AgreementCheck::agree`]), so every matchmaker of one set agreed.
+/// (`AgreementCheck::agree`), so every matchmaker of one set agreed.
 #[derive(Clone, Debug)]
 pub struct AgreementCheck {
     /// What the check asks.
@@ -68,7 +68,7 @@ impl AgreementCheck {
     /// `watermark`, in the node's incarnation `incarnation`, under
     /// matchmaker generation `generation`.
     #[must_use]
-    pub fn retire(
+    pub(crate) fn retire(
         tag: Ballot,
         watermark: Ballot,
         incarnation: u64,
@@ -89,7 +89,7 @@ impl AgreementCheck {
     ///
     /// If `incarnation` is zero: a rejoin follows a retirement.
     #[must_use]
-    pub fn rejoin(tag: Ballot, incarnation: u64, generation: MatchmakerGeneration) -> Self {
+    pub(crate) fn rejoin(tag: Ballot, incarnation: u64, generation: MatchmakerGeneration) -> Self {
         assert!(incarnation > 0, "a rejoin follows a retirement");
         Self::open(CheckPurpose::Rejoin, incarnation, tag, generation)
     }
@@ -113,19 +113,19 @@ impl AgreementCheck {
     /// fresh probe carries it, and the matchmakers that agreed on the old
     /// tag agree again.
     #[must_use]
-    pub fn retagged(&self, tag: Ballot) -> Self {
+    pub(crate) fn retagged(&self, tag: Ballot) -> Self {
         Self::open(self.purpose, self.incarnation, tag, self.generation)
     }
 
     /// What the check asks.
     #[must_use]
-    pub fn purpose(&self) -> CheckPurpose {
+    pub(crate) fn purpose(&self) -> CheckPurpose {
         self.purpose
     }
 
     /// The GC floor of a retirement check; `None` for a rejoin.
     #[must_use]
-    pub fn watermark(&self) -> Option<Ballot> {
+    pub(crate) fn watermark(&self) -> Option<Ballot> {
         match self.purpose {
             CheckPurpose::Retire { watermark } => Some(watermark),
             CheckPurpose::Rejoin => None,
@@ -134,19 +134,19 @@ impl AgreementCheck {
 
     /// Whether the check is a rejoin.
     #[must_use]
-    pub fn is_rejoin(&self) -> bool {
+    pub(crate) fn is_rejoin(&self) -> bool {
         self.purpose == CheckPurpose::Rejoin
     }
 
     /// The node's incarnation the check asks for.
     #[must_use]
-    pub fn incarnation(&self) -> u64 {
+    pub(crate) fn incarnation(&self) -> u64 {
         self.incarnation
     }
 
     /// The tag of the probe the check rides on.
     #[must_use]
-    pub fn tag(&self) -> Ballot {
+    pub(crate) fn tag(&self) -> Ballot {
         self.tag
     }
 
@@ -158,7 +158,7 @@ impl AgreementCheck {
 
     /// `request`, a probe's request, turned into this check's question.
     #[must_use]
-    pub fn ask(&self, request: MatchRequest) -> MatchRequest {
+    pub(crate) fn ask(&self, request: MatchRequest) -> MatchRequest {
         match self.purpose {
             CheckPurpose::Retire { watermark } => request.retiring(watermark, self.incarnation),
             CheckPurpose::Rejoin => request.rejoining(self.incarnation),
@@ -170,7 +170,11 @@ impl AgreementCheck {
     /// matchmaker is ignored (wire input). An agreement from a later
     /// generation restarts the check: the earlier generation's agreements
     /// are dropped. One from an earlier generation is ignored.
-    pub fn agree(&mut self, matchmaker: MatchmakerId, generation: MatchmakerGeneration) -> bool {
+    pub(crate) fn agree(
+        &mut self,
+        matchmaker: MatchmakerId,
+        generation: MatchmakerGeneration,
+    ) -> bool {
         if generation < self.generation {
             return false;
         }
@@ -189,7 +193,7 @@ impl AgreementCheck {
     /// If the membership answers "all agreed" and still lists a matchmaker
     /// to ask (a programmer error).
     #[must_use]
-    pub fn all_agreed(&self, matchmakers: &MatchmakerSet) -> bool {
+    pub(crate) fn all_agreed(&self, matchmakers: &MatchmakerSet) -> bool {
         let all = matchmakers.has_all(&self.agreed);
         // The negative space: all agreed exactly when no one is left to ask.
         assert_eq!(
@@ -203,7 +207,7 @@ impl AgreementCheck {
     /// The matchmakers of `matchmakers` that have not agreed yet: whom a
     /// re-ask addresses.
     #[must_use]
-    pub fn unanswered(&self, matchmakers: &MatchmakerSet) -> Vec<MatchmakerId> {
+    pub(crate) fn unanswered(&self, matchmakers: &MatchmakerSet) -> Vec<MatchmakerId> {
         matchmakers.unanswered(&self.agreed).collect()
     }
 }

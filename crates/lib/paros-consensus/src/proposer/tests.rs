@@ -705,7 +705,7 @@ fn an_open_election_reports_its_first_slot_and_its_merge() {
         &BTreeMap::new(),
         &BTreeMap::new(),
     );
-    assert_eq!(p.election().map(Election::from_slot), Some(Slot(3)));
+    assert_eq!(p.election().map(Election::first_slot), Some(Slot(3)));
     let mut report = BTreeMap::new();
     report.insert(Slot(4), (ballot(0, 1), cmd(4)));
     let _ = p.fold_promise(

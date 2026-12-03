@@ -34,7 +34,12 @@ impl Acceptor<Command> {
     /// # Panics
     ///
     /// If `first` is below the floor held.
-    pub fn truncate(&mut self, first: Slot, sealed: JournalState, writes: &mut Vec<WriteOp>) {
+    pub(crate) fn truncate(
+        &mut self,
+        first: Slot,
+        sealed: JournalState,
+        writes: &mut Vec<WriteOp>,
+    ) {
         let promised = self.promised();
         self.drop_prefix(first);
         writes.push(WriteOp::Truncate { first, sealed });
@@ -61,7 +66,7 @@ impl Acceptor<Command> {
     /// # Panics
     ///
     /// If `point` is below the floor held.
-    pub fn trim_to(&mut self, point: Slot, state: JournalState, writes: &mut Vec<WriteOp>) {
+    pub(crate) fn trim_to(&mut self, point: Slot, state: JournalState, writes: &mut Vec<WriteOp>) {
         let promised = self.promised();
         self.drop_prefix(point);
         writes.push(WriteOp::TrimmedTo { point, state });

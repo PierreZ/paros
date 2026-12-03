@@ -9,7 +9,7 @@
 //! - the **chosen set** (the slots it knows chosen) and the durable
 //!   **chosen index** (the commit index: every slot at or below it is chosen
 //!   and applied in order);
-//! - the contiguous **walk** ([`Replica::advance`]) that surfaces newly
+//! - the contiguous **walk** (`Replica::advance`) that surfaces newly
 //!   applied entries, bounded per batch;
 //! - the **journal fold** (#204): the [`JournalState`] of the journal the log
 //!   carries, judged at apply in slot order
@@ -19,7 +19,7 @@
 //!   the [`Outcome`] of every retained slot (what a driver answers the call
 //!   that proposed it from), and the **positions index** (where each
 //!   accepted write's records sit) a read and a retry are answered from;
-//! - the **journal read** ([`Replica::read`]): the records from a position
+//! - the **journal read** (`Replica::read`): the records from a position
 //!   up, served from the fold's head.
 //!
 //! "Applied" here names the walk and the fold, not an application: paros runs
@@ -31,8 +31,8 @@
 //! every slot before it, so the fold never steps over a slot it does not
 //! hold: a faulty record inside the chosen prefix (a boot read it back
 //! damaged, CTRL Stage 8) stops the fold there, and the walk is *held* until
-//! the record heals ([`Replica::learn`]) or a trim-point jump carries the
-//! state past it ([`Replica::trim_to`]). Walking past the hole used to
+//! the record heals (`Replica::learn`) or a trim-point jump carries the
+//! state past it (`Replica::trim_to`). Walking past the hole used to
 //! decide a #94 duplicate of the missing identity as its first application
 //! (seed 16921589310752617664); with the journal fold it would judge every
 //! later write against the wrong next position.
@@ -91,7 +91,7 @@ fn chosen_command<L: ChosenLog + ?Sized>(log: &L, slot: Slot) -> (Ballot, &Comma
         .expect("a slot known chosen holds its record in the chosen log")
 }
 
-/// The answer to a journal read ([`Replica::read`], #204).
+/// The answer to a journal read (`Replica::read`, #204).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogRead {
     /// The read started below `first_seq`: those records are gone, and the
@@ -104,20 +104,20 @@ pub enum LogRead {
     /// floor: the record is gone from here, not from the journal. Only a
     /// replica whose floor rose before its fold reached the truncation that
     /// let it rise answers this — one that jumped to a peer's trim point
-    /// ([`Replica::trim_to`]) or rebooted onto a fold stopped at a hole —
+    /// (`Replica::trim_to`) or rebooted onto a fold stopped at a hole —
     /// typically only until its fold catches up. The reader asks elsewhere: the
     /// driver answers it unserved, never `Truncated` (the journal still has
     /// the record) and never a page (this replica cannot produce it).
     NotHeld,
 }
 
-/// One page of a journal read ([`Replica::read`]): the records at
+/// One page of a journal read (`Replica::read`): the records at
 /// `[from, from + records.len())`, in order, and the state they were served
 /// from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogPage {
     /// The first record's position (the read's `from_seq`).
-    pub from: Seq,
+    pub(crate) from: Seq,
     /// The records, dense from `from`.
     pub records: Vec<Value>,
     /// The journal view at the fold's head the page was served from: its
@@ -217,7 +217,7 @@ impl Replica {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn from_boot(
+    pub(crate) fn from_boot(
         mode: WriterMode,
         chosen_index: Option<Slot>,
         floor: Slot,
@@ -277,7 +277,7 @@ impl Replica {
     ///
     /// Panics when a replica invariant is broken: a programmer error, never
     /// an operating condition.
-    pub fn assert_invariants(&self, floor: Slot) {
+    pub(crate) fn assert_invariants(&self, floor: Slot) {
         // The apply page stays inside its tunable range (#338).
         assert!(self.apply_page > 0, "an apply page is never empty");
         assert!(
@@ -488,7 +488,7 @@ impl Replica {
     /// on its own invariants fails: a programmer error, never an operating
     /// condition.
     #[must_use]
-    pub fn chosen_at<'a, L: ChosenLog + ?Sized>(
+    pub(crate) fn chosen_at<'a, L: ChosenLog + ?Sized>(
         &self,
         log: &'a L,
         slot: Slot,
@@ -527,7 +527,7 @@ impl Replica {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn journal_base(&self) -> JournalState {
+    pub(crate) fn journal_base(&self) -> JournalState {
         assert!(
             self.base.first_seq <= self.state.first_seq,
             "the base lies behind the head"
@@ -603,7 +603,7 @@ impl Replica {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn committed(&self) -> &[(Slot, Ballot, Command, Outcome)] {
+    pub(crate) fn committed(&self) -> &[(Slot, Ballot, Command, Outcome)] {
         assert!(
             self.committed.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "a batch's applied entries ascend by slot"
@@ -667,7 +667,7 @@ impl Replica {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn accepted_at<'a, L: ChosenLog + ?Sized>(
+    pub(crate) fn accepted_at<'a, L: ChosenLog + ?Sized>(
         &self,
         log: &'a L,
         seq: Seq,
@@ -727,7 +727,7 @@ impl Replica {
     /// If the positions index lost the write holding a retained record: a
     /// programmer error.
     #[must_use]
-    pub fn compaction_target<L: ChosenLog + ?Sized>(&self, log: &L) -> Option<Slot> {
+    pub(crate) fn compaction_target<L: ChosenLog + ?Sized>(&self, log: &L) -> Option<Slot> {
         let first = self.slot_holding(log, self.state.first_seq);
         let first = self.kept_from(log, first);
         assert!(
@@ -759,7 +759,11 @@ impl Replica {
     /// If the positions index lost the write holding a retained record: a
     /// programmer error.
     #[must_use]
-    pub fn compaction_floor<L: ChosenLog + ?Sized>(&self, log: &L, up_to: Slot) -> Option<Slot> {
+    pub(crate) fn compaction_floor<L: ChosenLog + ?Sized>(
+        &self,
+        log: &L,
+        up_to: Slot,
+    ) -> Option<Slot> {
         let target = self.compaction_target(log)?;
         // The target is a fixed point, so a request at or past it stays there.
         let start = Slot(up_to.min(target).0 + 1);
@@ -883,7 +887,7 @@ impl Replica {
     /// If the positions index does not cover a position at or past the
     /// base's `next_seq` and below `next_seq` (a programmer error).
     #[must_use]
-    pub fn read<L: ChosenLog + ?Sized>(
+    pub(crate) fn read<L: ChosenLog + ?Sized>(
         &self,
         log: &L,
         from: Seq,
@@ -965,7 +969,7 @@ impl Replica {
     ///
     /// If `page` is zero or above [`APPLY_BATCH`]: a programmer error, never
     /// an operating condition.
-    pub fn set_apply_page(&mut self, page: usize) {
+    pub(crate) fn set_apply_page(&mut self, page: usize) {
         assert!(page > 0, "an apply page releases at least one slot");
         assert!(
             page <= APPLY_BATCH,
@@ -982,7 +986,7 @@ impl Replica {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn apply_page(&self) -> usize {
+    pub(crate) fn apply_page(&self) -> usize {
         assert!(self.apply_page >= 1, "an apply page releases a slot");
         assert!(
             self.apply_page <= APPLY_BATCH,
@@ -1002,7 +1006,7 @@ impl Replica {
     ///
     /// If `slot` is already known chosen, or `log` does not hold `command`
     /// at `slot`.
-    pub fn learn<L: ChosenLog + ?Sized>(&mut self, log: &L, slot: Slot, command: &Command) {
+    pub(crate) fn learn<L: ChosenLog + ?Sized>(&mut self, log: &L, slot: Slot, command: &Command) {
         assert!(
             !self.chosen.contains(&slot),
             "a slot is learned chosen once"
@@ -1118,7 +1122,7 @@ impl Replica {
     /// # Panics
     ///
     /// If the walk's contiguity or the chosen/accepted coupling is broken.
-    pub fn advance<L: ChosenLog + ?Sized>(
+    pub(crate) fn advance<L: ChosenLog + ?Sized>(
         &mut self,
         log: &L,
         writes: &mut Vec<WriteOp>,
@@ -1203,7 +1207,7 @@ impl Replica {
     ///
     /// If the compaction dropped a record a retained retry reads, or left an
     /// unneeded slot at the floor.
-    pub fn assert_compacted<L: ChosenLog + ?Sized>(&mut self, log: &L) {
+    pub(crate) fn assert_compacted<L: ChosenLog + ?Sized>(&mut self, log: &L) {
         if !std::mem::take(&mut self.compaction_due) {
             return;
         }
@@ -1257,7 +1261,7 @@ impl Replica {
     /// past the journal's first retained position, or would drop a record a
     /// retained retry at or above it reads ([`Replica::compaction_floor`]
     /// gives a floor that keeps them).
-    pub fn truncate<L: ChosenLog + ?Sized>(&mut self, log: &L, first: Slot) -> JournalState {
+    pub(crate) fn truncate<L: ChosenLog + ?Sized>(&mut self, log: &L, first: Slot) -> JournalState {
         assert!(
             self.compaction_target(log)
                 .is_some_and(|t| first.0 <= t.0 + 1),
@@ -1303,7 +1307,7 @@ impl Replica {
     ///
     /// If `point` is slot zero (nothing lies below it, and no honest peer
     /// trims nothing).
-    pub fn trim_to<L: ChosenLog + ?Sized>(
+    pub(crate) fn trim_to<L: ChosenLog + ?Sized>(
         &mut self,
         log: &L,
         point: Slot,

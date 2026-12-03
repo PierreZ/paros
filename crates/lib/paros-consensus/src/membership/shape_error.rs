@@ -29,7 +29,7 @@ pub enum ShapeError {
 impl ShapeError {
     /// The rule that the refused membership breaks, as one sentence.
     #[must_use]
-    pub const fn rule(self) -> &'static str {
+    pub(crate) const fn rule(self) -> &'static str {
         match self {
             Self::NoMember => "a membership names at least one member",
             Self::QuorumNotAdmitted => "an acceptor configuration admits its quorum system",

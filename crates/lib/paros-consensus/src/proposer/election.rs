@@ -17,7 +17,7 @@ use crate::types::{Ballot, Slot};
 /// The prior configurations that only abandoned ballots may have registered,
 /// each with the owner and the ballot of every registration naming it (the
 /// gone-node gap, PR #1064).
-pub type Abandonable<Id> = Vec<(AcceptorConfig<Id>, Vec<(Id, Ballot)>)>;
+pub(crate) type Abandonable<Id> = Vec<(AcceptorConfig<Id>, Vec<(Id, Ballot)>)>;
 
 /// Volatile per-ballot Phase-1 state while a candidate recovers the log
 /// suffix.
@@ -33,12 +33,12 @@ pub type Abandonable<Id> = Vec<(AcceptorConfig<Id>, Vec<(Id, Ballot)>)>;
 /// chosen for one slot. One promise counts toward every configuration that
 /// contains its sender (the normal case: consecutive configurations overlap
 /// heavily), through one shared `promised_by` pool with a per-configuration
-/// tally ([`Election::covered`]). Value selection runs over *all* gathered
+/// tally (`Election::covered`). Value selection runs over *all* gathered
 /// promises regardless of configuration (`recovered`), exactly as before.
 ///
 /// A prior configuration other than `C_b` is also **sealed**: on a
 /// full-column grid, one promise in each of its rows (decision 31, #1209;
-/// [`AcceptorConfig::has_phase1_seal`]), so its quorum reads hear of the
+/// `AcceptorConfig::has_phase1_seal`), so its quorum reads hear of the
 /// ballot. On a plain deployment `prior` is the one static configuration,
 /// `C_b` itself, so the predicate is the single quorum comparison.
 #[derive(Clone, Debug)]
@@ -114,7 +114,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn ballot(&self) -> Ballot {
+    pub(crate) fn ballot(&self) -> Ballot {
         // Every report this campaign tallied lies inside its range.
         assert!(
             self.recovered
@@ -140,7 +140,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn config(&self) -> &AcceptorConfig<Id> {
+    pub(crate) fn config(&self) -> &AcceptorConfig<Id> {
         assert!(self.config.is_well_formed(), "C_b admits its quorum system");
         &self.config
     }
@@ -185,7 +185,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn covered(&self) -> bool {
+    pub(crate) fn covered(&self) -> bool {
         let answered = &self.promises.answered;
         let covered = self.prior.iter().all(|config| {
             if *config == self.config {
@@ -217,7 +217,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn targets(&self, me: Option<Id>) -> Vec<Id> {
+    pub(crate) fn targets(&self, me: Option<Id>) -> Vec<Id> {
         let targets: Vec<Id> = member_union(self.prior.iter().chain(std::iter::once(&self.config)))
             .into_iter()
             .filter(|p| Some(*p) != me)
@@ -243,7 +243,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn unpromised(&self, me: Option<Id>) -> Vec<Id> {
+    pub(crate) fn unpromised(&self, me: Option<Id>) -> Vec<Id> {
         let unpromised: Vec<Id> = self
             .targets(me)
             .into_iter()
@@ -285,7 +285,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn from_slot(&self) -> Slot {
+    pub(crate) fn first_slot(&self) -> Slot {
         // Every continuation cursor lies past the first slot.
         assert!(
             self.promises
@@ -314,7 +314,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn keep_alive_from(&self) -> Slot {
+    pub(crate) fn keep_alive_from(&self) -> Slot {
         let reported = self
             .recovered
             .keys()
@@ -354,7 +354,7 @@ impl<Id: Copy + Ord, V> Election<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn paging(&self) -> bool {
+    pub(crate) fn paging(&self) -> bool {
         let paging = !self.promises.promise_next.is_empty();
         // A sender that owes a page has not answered completely.
         assert!(
@@ -557,7 +557,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If no Phase 1 is open, if a marked configuration is not in `H_b`, or
     /// if a marked ballot is not below the campaign's own.
-    pub fn mark_abandonable(&mut self, abandonable: Abandonable<Id>) {
+    pub(crate) fn mark_abandonable(&mut self, abandonable: Abandonable<Id>) {
         let e = self
             .election
             .as_mut()
@@ -595,7 +595,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn note_testimony(&mut self, from: Id, ballot: Ballot, prepared: Ballot) {
+    pub(crate) fn note_testimony(&mut self, from: Id, ballot: Ballot, prepared: Ballot) {
         let Some(e) = self.election.as_mut() else {
             return;
         };
@@ -618,7 +618,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     }
 
     /// The win gate (#121): every prior configuration covered — one
-    /// predicate, in one place ([`Election::covered`]) — at a ballot the
+    /// predicate, in one place (`Election::covered`) — at a ballot the
     /// node's own `promise` has not moved past (#67/#88: a campaign whose
     /// ballot fell below its own promise is refused even with a quorum
     /// behind it; the election stays open and the next campaign ratchets

@@ -11,7 +11,7 @@
 //!
 //! So the rules live here once, and the *decisions* stay with their owners: a
 //! below-floor `Prepare` and a collected ballot are refused differently, and
-//! each owner cuts its own pages from [`RetainedWindow::range`]: the
+//! each owner cuts its own pages from `RetainedWindow::range`: the
 //! acceptor's tri-state promise page interleaves two windows (the readable
 //! records and the faulty entries), and the matchmaker's history page leaves
 //! out a belief a later registration repeats.
@@ -22,7 +22,7 @@ use std::ops::RangeBounds;
 
 /// Everything retained at or above `floor`, keyed by `K`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RetainedWindow<K, V> {
+pub(crate) struct RetainedWindow<K, V> {
     entries: BTreeMap<K, V>,
     floor: K,
 }
@@ -36,7 +36,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// may never hold (a boot scan that read one back is a corrupt store, not
     /// an operating condition).
     #[must_use]
-    pub fn new(entries: BTreeMap<K, V>, floor: K) -> Self {
+    pub(crate) fn new(entries: BTreeMap<K, V>, floor: K) -> Self {
         let count = entries.len();
         let window = Self { entries, floor };
         window.assert_invariants();
@@ -54,7 +54,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn floor(&self) -> K {
+    pub(crate) fn floor(&self) -> K {
         assert!(
             self.entries
                 .keys()
@@ -73,7 +73,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn below_floor(&self, key: K) -> bool {
+    pub(crate) fn below_floor(&self, key: K) -> bool {
         let below = key < self.floor;
         // Negative space: a key below the floor is never retained.
         if below {
@@ -92,7 +92,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn entries(&self) -> &BTreeMap<K, V> {
+    pub(crate) fn entries(&self) -> &BTreeMap<K, V> {
         assert!(
             self.entries
                 .keys()
@@ -110,7 +110,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn get(&self, key: K) -> Option<&V> {
+    pub(crate) fn get(&self, key: K) -> Option<&V> {
         let value = self.entries.get(&key);
         if value.is_some() {
             assert!(
@@ -128,7 +128,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn contains_key(&self, key: K) -> bool {
+    pub(crate) fn contains_key(&self, key: K) -> bool {
         let contains = self.entries.contains_key(&key);
         if contains {
             assert!(
@@ -140,7 +140,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     }
 
     /// The retained entries in `range`, in key order.
-    pub fn range<R: RangeBounds<K>>(&self, range: R) -> Range<'_, K, V> {
+    pub(crate) fn range<R: RangeBounds<K>>(&self, range: R) -> Range<'_, K, V> {
         self.entries.range(range)
     }
 
@@ -151,7 +151,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn last_key(&self) -> Option<K> {
+    pub(crate) fn last_key(&self) -> Option<K> {
         let last = self.entries.keys().next_back().copied();
         assert!(
             last.is_none_or(|k| k >= self.floor),
@@ -167,7 +167,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn first_key(&self) -> Option<K> {
+    pub(crate) fn first_key(&self) -> Option<K> {
         let first = self.entries.keys().next().copied();
         assert!(
             first.is_some() != self.entries.is_empty(),
@@ -182,7 +182,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     ///
     /// If `key` sits below the floor: re-inserting under the floor would
     /// resurrect exactly what raising it dropped.
-    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V> {
         assert!(
             !self.below_floor(key),
             "a retained window never takes an entry below its floor"
@@ -196,7 +196,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     }
 
     /// Remove the entry at `key`, returning it.
-    pub fn remove(&mut self, key: K) -> Option<V> {
+    pub(crate) fn remove(&mut self, key: K) -> Option<V> {
         self.entries.remove(&key)
     }
 
@@ -207,7 +207,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// If `floor` sits below the floor held: a floor is monotone for the
     /// window's whole life, which is what makes "below the floor" a stable
     /// answer.
-    pub fn raise_floor(&mut self, floor: K) {
+    pub(crate) fn raise_floor(&mut self, floor: K) {
         assert!(
             floor >= self.floor,
             "a retained window's floor never moves backward"
@@ -228,7 +228,7 @@ impl<K: Copy + Ord, V> RetainedWindow<K, V> {
     /// # Panics
     ///
     /// If an entry sits below the floor.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         assert!(
             self.first_key().is_none_or(|first| first >= self.floor),
             "no entry survives below the retained window's floor"

@@ -92,7 +92,7 @@ pub struct Round<Id, V> {
 impl<Id, V> Round<Id, V> {
     /// The ballot this slot is being accepted under.
     #[must_use]
-    pub fn ballot(&self) -> Ballot {
+    pub(crate) fn ballot(&self) -> Ballot {
         self.ballot
     }
 
@@ -148,17 +148,17 @@ impl<Id, V> Round<Id, V> {
     }
 }
 
-/// One round of a re-send page ([`Rounds::resend_page`]): what its
+/// One round of a re-send page (`Rounds::resend_page`): what its
 /// `Accept` carries, the column it goes to, and the proxy it goes through
 /// when the round is delegated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingAccept<V> {
     /// The round's slot.
-    pub slot: Slot,
+    pub(crate) slot: Slot,
     /// The round's ballot.
-    pub ballot: Ballot,
+    pub(crate) ballot: Ballot,
     /// The round's command.
-    pub command: V,
+    pub(crate) command: V,
     /// The column the round was opened against (`None`: no column).
     pub column: Option<usize>,
     /// The proxy the round is delegated to (`None`: colocated — the
@@ -169,7 +169,7 @@ pub struct PendingAccept<V> {
 /// The **Phase-2 tally**: every in-flight per-slot round and the fair cursor
 /// a bounded re-send walks them with (see the module doc). Volatile, like
 /// everything the proposer holds: it dies whole with the leadership that
-/// streamed it ([`Rounds::clear`]).
+/// streamed it (`Rounds::clear`).
 ///
 /// Generic over the acceptor identity `Id` its quorums are counted in and
 /// the value `V` its rounds carry, exactly as the [`Proposer`](super::Proposer) is.
@@ -213,7 +213,11 @@ impl<Id, V> Rounds<Id, V> {
     /// open there — what the caller's addressee guard asks before folding
     /// an `Accepted` ([`AcceptorConfig::is_phase2_addressee`]).
     #[must_use]
-    pub fn column(&self, slot: Slot) -> Option<Option<usize>> {
+    #[expect(
+        clippy::option_option,
+        reason = "the outer `None` is no open round, the inner `None` is a round opened on a majority, which names no column"
+    )]
+    pub(crate) fn column(&self, slot: Slot) -> Option<Option<usize>> {
         self.by_slot.get(&slot).map(Round::column)
     }
 
@@ -230,7 +234,7 @@ impl<Id, V> Rounds<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn retain_from(&mut self, first: Slot) {
+    pub(crate) fn retain_from(&mut self, first: Slot) {
         self.by_slot.retain(|slot, _| *slot >= first);
         assert!(
             self.by_slot.keys().next().is_none_or(|s| *s >= first),
@@ -240,7 +244,7 @@ impl<Id, V> Rounds<Id, V> {
 
     /// Drop every round and the re-send cursor: the tally dies whole with
     /// the leadership that streamed it.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.by_slot.clear();
         self.resend_cursor = None;
     }
@@ -248,7 +252,7 @@ impl<Id, V> Rounds<Id, V> {
     /// Whether a round is open at `slot` **at `ballot`** — the round half of
     /// "does this `Nack` supersede work in flight" ([`Proposer::supersedes`](super::Proposer::supersedes)).
     #[must_use]
-    pub fn is_open_at(&self, slot: Slot, ballot: Ballot) -> bool {
+    pub(crate) fn is_open_at(&self, slot: Slot, ballot: Ballot) -> bool {
         self.by_slot.get(&slot).is_some_and(|r| r.ballot == ballot)
     }
 
@@ -262,7 +266,7 @@ impl<Id, V> Rounds<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn stalled_delegations(&self, after: u64) -> Vec<Slot> {
+    pub(crate) fn stalled_delegations(&self, after: u64) -> Vec<Slot> {
         let stalled: Vec<Slot> = self
             .by_slot
             .iter()
@@ -291,7 +295,7 @@ impl<Id, V> Rounds<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn stalled(&self, after: u64) -> Vec<Slot> {
+    pub(crate) fn stalled(&self, after: u64) -> Vec<Slot> {
         let stalled: Vec<Slot> = self
             .by_slot
             .iter()
@@ -378,7 +382,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// # Panics
     ///
     /// If a round is already open at `slot` (see [`Rounds::open`]).
-    pub fn open_delegated(
+    pub(crate) fn open_delegated(
         &mut self,
         slot: Slot,
         ballot: Ballot,
@@ -444,7 +448,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn take_back(&mut self, slot: Slot, own_vote: Option<Id>) -> bool {
+    pub(crate) fn take_back(&mut self, slot: Slot, own_vote: Option<Id>) -> bool {
         let Some(round) = self.by_slot.get_mut(&slot) else {
             return false;
         };
@@ -477,7 +481,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// If `own_vote` is not an addressee of `column` under `config`, or an
     /// assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn move_to(
+    pub(crate) fn move_to(
         &mut self,
         config: &AcceptorConfig<Id>,
         slot: Slot,
@@ -564,7 +568,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn fold_accepted_in(
+    pub(crate) fn fold_accepted_in(
         &mut self,
         config: &AcceptorConfig<Id>,
         from: Id,
@@ -657,7 +661,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// If `limit` is zero or above [`RESEND_BATCH`], or an assertion on its
     /// own invariants, preconditions or postconditions fails: a programmer
     /// error, never an operating condition.
-    pub fn resend_page(&mut self, limit: usize) -> Vec<PendingAccept<V>> {
+    pub(crate) fn resend_page(&mut self, limit: usize) -> Vec<PendingAccept<V>> {
         assert!(limit > 0, "a re-send page carries at least one round");
         assert!(
             limit <= RESEND_BATCH,

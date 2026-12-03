@@ -205,7 +205,7 @@ impl ColocatedNode {
 
     /// The command chosen at `slot`, if this node knows it chosen and holds
     /// it: read from the acceptor's record, the node's one copy of the
-    /// retained log ([`Replica::chosen_at`] over the acceptor).
+    /// retained log (`Replica::chosen_at` over the acceptor).
     ///
     /// # Panics
     ///
@@ -224,7 +224,7 @@ impl ColocatedNode {
     }
 
     /// A **journal read** (#204) from this node's journal fold:
-    /// [`Replica::read`]. A pure read — nothing in the node moves.
+    /// `Replica::read`. A pure read — nothing in the node moves.
     ///
     /// # Panics
     ///
@@ -269,7 +269,7 @@ impl ColocatedNode {
 
     /// For each member of the leader's configuration that missed the last
     /// `CheckQuorum` window: the windows in a row that closed with a quorum
-    /// but without its ack ([`crate::proposer::Authority::missed`]). Empty
+    /// but without its ack (`crate::proposer::Authority::missed`). Empty
     /// on a node that does not lead. It only observes.
     ///
     /// # Panics

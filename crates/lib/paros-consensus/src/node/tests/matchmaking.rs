@@ -1054,7 +1054,7 @@ fn a_registry_larger_than_a_page_answers_a_prefix_and_a_cursor() {
     // stopped, and registers nothing.
     mm.step(
         MatchRequest::new(NodeId(1), top, cfg(&[0, 1, 2]), MatchmakerGeneration(0))
-            .from_page(next_from_ballot.expect("a cursor")),
+            .paged_from(next_from_ballot.expect("a cursor")),
     );
     let ready = mm.ready();
     assert!(ready.writes().is_empty(), "a cursor request writes nothing");
@@ -1130,7 +1130,7 @@ fn a_page_leaves_out_a_belief_a_later_registration_repeats() {
     let ask = |from: Option<Ballot>| {
         let request = MatchRequest::new(NodeId(3), top, cfg(&[0, 1, 2]), MatchmakerGeneration(0));
         match from {
-            Some(cursor) => request.from_page(cursor),
+            Some(cursor) => request.paged_from(cursor),
             None => request,
         }
     };

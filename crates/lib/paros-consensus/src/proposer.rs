@@ -8,7 +8,7 @@
 //! persisted. It decides three things and nothing else:
 //!
 //! - **Phase 1 is complete** when *every* prior configuration holds a quorum
-//!   of promises ([`Election::covered`], the #121 rule — `quorum(C1) AND
+//!   of promises (`Election::covered`, the #121 rule — `quorum(C1) AND
 //!   quorum(C2)`, never `quorum(union)`), and the winner's recovered suffix
 //!   is the highest-ballot report per slot (P2c, at the merge).
 //! - **A faulty slot is decidable** once a full Phase-1 quorum of qualifying
@@ -291,9 +291,9 @@ pub struct Campaign<Id> {
 
 /// A blocked slot the probe tally resolved ([`Proposer::resolve_probe`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProbeDecision<V> {
+pub(crate) struct ProbeDecision<V> {
     /// The slot.
-    pub slot: Slot,
+    pub(crate) slot: Slot,
     /// The value to re-propose: the best reported `have` (Case 1), or `None`
     /// when a full Q1 of qualifying answers reported nothing (Case 2) and the
     /// caller fills the slot itself. The proposer never *invents* a value —
@@ -313,16 +313,16 @@ pub struct Phase1Outcome<Id, V> {
     /// `H_b`: the prior configurations the election covered.
     pub prior: Vec<AcceptorConfig<Id>>,
     /// Every acceptor whose promise was counted.
-    pub promised_by: BTreeSet<Id>,
+    pub(crate) promised_by: BTreeSet<Id>,
     /// The highest-ballot report per slot (P2c), for the whole campaign
     /// range — including slots below the caller's chosen prefix, which a
     /// faulty chosen record can pull the range down to.
     pub recovered: BTreeMap<Slot, (Ballot, V)>,
     /// The faulty-reported slots the tally could not decide (Case 3): they
     /// went to the repair probe, which is open iff this is non-empty.
-    pub blocked: BTreeSet<Slot>,
+    pub(crate) blocked: BTreeSet<Slot>,
     /// The highest slot any report (accepted or faulty) named.
-    pub highest_reported: Option<Slot>,
+    pub(crate) highest_reported: Option<Slot>,
 }
 
 /// The qualifying answers among `answered` for a faulty-reported slot.
@@ -693,7 +693,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     ///
     /// If the slot space is exhausted, or a round is already open at the
     /// frontier (the allocator only ever hands out fresh slots).
-    pub fn allocate(&mut self) -> Slot {
+    pub(crate) fn allocate(&mut self) -> Slot {
         let slot = self.next_slot;
         assert!(slot.0 < u64::MAX, "the slot space is never exhausted");
         assert!(
@@ -706,14 +706,14 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
 
     /// Install the frontier a fresh leadership starts allocating from: what a
     /// won Phase 1 derived from its quorum report.
-    pub fn set_next_slot(&mut self, slot: Slot) {
+    pub(crate) fn set_next_slot(&mut self, slot: Slot) {
         self.next_slot = slot;
     }
 
     /// Raise the frontier to `slot` if it sits below — the monotone form an
     /// trim-point jump uses, whose boundary may sit above everything this
     /// node had.
-    pub fn raise_next_slot(&mut self, slot: Slot) {
+    pub(crate) fn raise_next_slot(&mut self, slot: Slot) {
         self.next_slot = self.next_slot.max(slot);
     }
 
@@ -726,7 +726,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn supersedes(&self, ballot: Ballot, slot: Slot) -> bool {
+    pub(crate) fn supersedes(&self, ballot: Ballot, slot: Slot) -> bool {
         let campaign = self
             .election
             .as_ref()
