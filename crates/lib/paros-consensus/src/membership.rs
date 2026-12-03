@@ -6,7 +6,7 @@
 //! around: the proposer, the quorum reads, `CheckQuorum` and the GC fence all
 //! ask [`AcceptorConfig::has_phase1_quorum`] or
 //! [`AcceptorConfig::has_phase2_quorum`], which ask
-//! [`QuorumSystem::is_phase1_quorum`] / [`QuorumSystem::is_phase2_quorum`];
+//! `QuorumSystem::is_phase1_quorum` / `QuorumSystem::is_phase2_quorum`;
 //! no tally compares a count against a threshold on its own. Two quorum
 //! systems exist: [`QuorumSystem::Majority`], the default, where the two
 //! predicates coincide; and [`QuorumSystem::Grid`], where they differ and
@@ -18,7 +18,7 @@
 //! configuration — never a rewrite of the tallies. The predicates are
 //! **phase-split** precisely so such a variant is expressible: Paxos safety
 //! needs every Phase-1 quorum to intersect every Phase-2 quorum (see
-//! [`QuorumSystem::cross_intersects`]), not each phase's quorums to
+//! `QuorumSystem::cross_intersects`), not each phase's quorums to
 //! intersect each other, and a system that exploits the difference cannot be
 //! written against one un-tagged predicate. The majority is the plain
 //! deployment's system and stays the default: a grid system is
@@ -29,21 +29,21 @@
 //! goes to one column ([`QuorumSystem::column_of`] — `slot % cols`, a pure
 //! function of the slot so every incarnation of a leadership derives the
 //! same column without carrying it), and the round is decided by that
-//! column alone ([`QuorumSystem::is_phase2_quorum_in`]). That is
+//! column alone (`QuorumSystem::is_phase2_quorum_in`). That is
 //! Compartmentalized Paxos's §3.2: every acceptor sees `1 / cols` of the
 //! commands. A majority names no column and addresses
 //! the whole membership. The claims that rest on *any* Phase-2 quorum — a
 //! leader's standing authority, the GC fence — ask
 //! the column-less predicate and are satisfied by any column's quorum. The
 //! read side mirrors it (#143): on a full-column grid (`acks = rows`) a quorum
-//! read is addressed to **one row** ([`QuorumSystem::row_of`] — `ctx % rows`,
-//! [`QuorumSystem::phase1_addressees`]) and judged by that row alone
-//! ([`QuorumSystem::is_phase1_quorum_in`]); on any other grid it asks the
+//! read is addressed to **one row** (`QuorumSystem::row_of` — `ctx % rows`,
+//! `QuorumSystem::phase1_addressees`) and judged by that row alone
+//! (`QuorumSystem::is_phase1_quorum_in`); on any other grid it asks the
 //! whole membership. An election's `Prepare` goes to the whole membership,
 //! and any Phase-1 quorum (one acceptor of every column on a full-column
 //! grid) completes it for its own configuration `C_b`. Every other
 //! configuration of `H_b` must be **sealed**
-//! ([`QuorumSystem::is_phase1_seal`], decision 31, #1209): on a full-column
+//! (`QuorumSystem::is_phase1_seal`, decision 31, #1209): on a full-column
 //! grid that is also one promise in each row, so a quorum read over any of
 //! its rows hears of the new ballot.
 //!

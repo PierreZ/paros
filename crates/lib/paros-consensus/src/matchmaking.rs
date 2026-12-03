@@ -7,15 +7,15 @@
 //! they hold. It decides three things and nothing else:
 //!
 //! - **the phase is complete** when a matchmaker quorum has answered
-//!   ([`Matchmaking::quorum_held`] — asked at the membership boundary,
+//!   (`Matchmaking::quorum_held` — asked at the membership boundary,
 //!   never as a count);
 //! - **`H_b`**, the prior configurations Phase 1 must obtain a quorum of
-//!   *each* of ([`Matchmaking::prior`]): every distinct configuration
+//!   *each* of (`Matchmaking::prior`): every distinct configuration
 //!   registered at or above the maximum watermark, in ballot order. The
 //!   union is filtered once, at closure, by the *maximum* watermark (§3.2)
 //!   — never per reply, never by the minimum;
 //! - whether an ordinary campaign's **belief is stale**
-//!   ([`Matchmaking::stale_belief`]): the histories name a reconfiguration
+//!   (`Matchmaking::stale_belief`): the histories name a reconfiguration
 //!   to a configuration other than the one registered, so the campaign
 //!   must be abandoned and the effective configuration adopted.
 //!
@@ -50,7 +50,7 @@
 //! other's abandoned beliefs and flip-flop forever. GC collects the flagged
 //! *record* like any other, so every matchmaker also reports the effective
 //! configuration as a durable scalar beside its history
-//! ([`crate::matchmaker::MatchmakerHardState::effective`]) and the fold takes the
+//! (`crate::matchmaker::MatchmakerHardState::effective`) and the fold takes the
 //! maximum of the two.
 //!
 //! # The membership probe
@@ -208,7 +208,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn new(ballot: Ballot, config: AcceptorConfig, kind: RegistrationKind) -> Self {
+    pub(crate) fn new(ballot: Ballot, config: AcceptorConfig, kind: RegistrationKind) -> Self {
         let matchmaking = Self {
             ballot,
             config,
@@ -233,7 +233,7 @@ impl Matchmaking {
     ///
     /// If a registered matchmaker still owes a page, or the history holds an
     /// empty or duplicated entry.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         assert!(
             self.page_next
                 .keys()
@@ -289,7 +289,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn watermark(&self) -> Ballot {
+    pub(crate) fn watermark(&self) -> Ballot {
         // A raised watermark was reported by someone.
         if self.watermark > Ballot::zero() {
             assert!(self.heard_anyone(), "a raised watermark was reported");
@@ -329,7 +329,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn disagreements(&self) -> u64 {
+    pub(crate) fn disagreements(&self) -> u64 {
         // A disagreement is two configurations at one unioned ballot.
         if self.disagreements > 0 {
             assert!(!self.history.is_empty(), "a disagreement lies in the union");
@@ -339,7 +339,7 @@ impl Matchmaking {
 
     /// The union of every history folded so far, ballot by ballot and
     /// unfiltered — the read view a checker compares against what the
-    /// matchmakers durably hold. [`Self::prior`] is the filtered, deduplicated
+    /// matchmakers durably hold. `Self::prior` is the filtered, deduplicated
     /// form Phase 1 runs over; nothing in the core reads this.
     #[must_use]
     pub fn history(&self) -> &BTreeMap<Ballot, Vec<AcceptorConfig>> {
@@ -407,7 +407,7 @@ impl Matchmaking {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn fold(&mut self, matchmaker: MatchmakerId, page: RegisteredPage) -> MatchFold {
+    pub(crate) fn fold(&mut self, matchmaker: MatchmakerId, page: RegisteredPage) -> MatchFold {
         if !self.accepts(matchmaker, &page) {
             return MatchFold::Ignored;
         }
@@ -495,7 +495,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn quorum_held(&self, matchmakers: &MatchmakerSet) -> bool {
+    pub(crate) fn quorum_held(&self, matchmakers: &MatchmakerSet) -> bool {
         let held = matchmakers.has_quorum(&self.registered_by);
         if held {
             assert!(
@@ -507,7 +507,7 @@ impl Matchmaking {
     }
 
     /// How many more complete answers the phase still waits for
-    /// ([`MatchmakerSet::remaining`]).
+    /// (`MatchmakerSet::remaining`).
     ///
     /// # Panics
     ///
@@ -536,7 +536,10 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn unanswered(&self, matchmakers: &MatchmakerSet) -> Vec<(MatchmakerId, Option<Ballot>)> {
+    pub(crate) fn unanswered(
+        &self,
+        matchmakers: &MatchmakerSet,
+    ) -> Vec<(MatchmakerId, Option<Ballot>)> {
         let unanswered: Vec<(MatchmakerId, Option<Ballot>)> = matchmakers
             .unanswered(&self.registered_by)
             .map(|mm| (mm, self.page_next.get(&mm).copied()))
@@ -560,7 +563,7 @@ impl Matchmaking {
     /// # Panics
     ///
     /// If an assertion on its own invariants fails: a programmer error.
-    pub fn refuse_retired(&mut self, matchmaker: MatchmakerId) {
+    pub(crate) fn refuse_retired(&mut self, matchmaker: MatchmakerId) {
         if self.registered_by.contains(&matchmaker) || self.page_next.contains_key(&matchmaker) {
             return;
         }
@@ -581,7 +584,7 @@ impl Matchmaking {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub fn quorum_reachable(&self, matchmakers: &MatchmakerSet) -> bool {
+    pub(crate) fn quorum_reachable(&self, matchmakers: &MatchmakerSet) -> bool {
         let open: BTreeSet<MatchmakerId> = matchmakers
             .members()
             .iter()
@@ -597,7 +600,7 @@ impl Matchmaking {
 
     /// How many matchmakers have answered completely.
     #[must_use]
-    pub fn registered(&self) -> usize {
+    pub(crate) fn registered(&self) -> usize {
         self.registered_by.len()
     }
 
@@ -609,7 +612,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn prior(&self) -> Vec<AcceptorConfig> {
+    pub(crate) fn prior(&self) -> Vec<AcceptorConfig> {
         let mut prior: Vec<AcceptorConfig> = Vec::new();
         for configs in self.history.range(self.watermark..).map(|(_, c)| c) {
             for config in configs {
@@ -657,7 +660,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn abandonable(&self) -> Vec<(AcceptorConfig, Vec<Ballot>)> {
+    pub(crate) fn abandonable(&self) -> Vec<(AcceptorConfig, Vec<Ballot>)> {
         let prior = self.prior();
         let mut out = Vec::new();
         for config in prior {
@@ -699,7 +702,7 @@ impl Matchmaking {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn stale_belief(&self) -> Option<(Ballot, AcceptorConfig)> {
+    pub(crate) fn stale_belief(&self) -> Option<(Ballot, AcceptorConfig)> {
         if self.kind.is_reconfiguration() {
             return None;
         }

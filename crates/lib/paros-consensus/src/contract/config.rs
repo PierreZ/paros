@@ -170,7 +170,7 @@ impl Config {
     ///
     /// As [`AcceptorConfig::new`] and [`AcceptorConfig::with_counts`].
     #[must_use]
-    pub fn bootstrap(&self) -> AcceptorConfig {
+    pub(crate) fn bootstrap(&self) -> AcceptorConfig {
         AcceptorConfig::new(self.peers.clone(), self.quorum_system)
             .with_counts(self.proxy_count, self.replica_count)
     }
@@ -221,13 +221,13 @@ impl Config {
     /// Whether the bootstrap configuration runs proxy leaders (the opt-in
     /// that delegates Phase 2, #142).
     #[must_use]
-    pub fn has_proxies(&self) -> bool {
+    pub(crate) fn has_proxies(&self) -> bool {
         self.proxy_count > 0
     }
 
     /// Whether the bootstrap configuration runs a replica tier (#144).
     #[must_use]
-    pub fn has_replicas(&self) -> bool {
+    pub(crate) fn has_replicas(&self) -> bool {
         self.replica_count > 0
     }
 

@@ -57,7 +57,7 @@ impl MatchRequest {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         from: NodeId,
         ballot: Ballot,
         config: AcceptorConfig,
@@ -90,7 +90,7 @@ impl MatchRequest {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn reconfigure(
+    pub(crate) fn reconfigure(
         from: NodeId,
         ballot: Ballot,
         config: AcceptorConfig,
@@ -126,7 +126,7 @@ impl MatchRequest {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn for_kind(
+    pub(crate) fn for_kind(
         kind: RegistrationKind,
         from: NodeId,
         ballot: Ballot,
@@ -158,7 +158,7 @@ impl MatchRequest {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn probe(
+    pub(crate) fn probe(
         from: NodeId,
         ballot: Ballot,
         believed: AcceptorConfig,
@@ -184,7 +184,7 @@ impl MatchRequest {
     /// If the request is not a probe: only a probe is turned into a
     /// retirement check.
     #[must_use]
-    pub fn retiring(mut self, watermark: Ballot, incarnation: u64) -> Self {
+    pub(crate) fn retiring(mut self, watermark: Ballot, incarnation: u64) -> Self {
         assert!(
             self.purpose == MatchPurpose::Probe,
             "only a probe is turned into a retirement check"
@@ -208,7 +208,7 @@ impl MatchRequest {
     ///
     /// If the request is not a probe: only a probe is turned into a rejoin.
     #[must_use]
-    pub fn rejoining(mut self, incarnation: u64) -> Self {
+    pub(crate) fn rejoining(mut self, incarnation: u64) -> Self {
         assert!(
             self.purpose == MatchPurpose::Probe,
             "only a probe is turned into a rejoin"
@@ -222,7 +222,7 @@ impl MatchRequest {
     /// The same request, asking for the page that starts at `from`: what a
     /// candidate re-asks with while a matchmaker's answer is still paged.
     #[must_use]
-    pub fn from_page(mut self, from: Ballot) -> Self {
+    pub(crate) fn paged_from(mut self, from: Ballot) -> Self {
         self.from_ballot = Some(from);
         self
     }
@@ -285,7 +285,7 @@ impl MatchPurpose {
     /// Whether this is a membership probe, a retirement check included:
     /// nothing is registered either way.
     #[must_use]
-    pub fn is_probe(self) -> bool {
+    pub(crate) fn is_probe(self) -> bool {
         matches!(
             self,
             Self::Probe | Self::Retire { .. } | Self::Rejoin { .. }
@@ -385,7 +385,7 @@ impl MatchRefusal {
     /// successor of a stopped generation, or the generation in force. A
     /// node adopts it only when it is later than the set it believes.
     #[must_use]
-    pub fn successor(&self) -> Option<&MatchmakerSet> {
+    pub(crate) fn successor(&self) -> Option<&MatchmakerSet> {
         match self {
             Self::Stopped {
                 successor: Some(set),
@@ -421,7 +421,7 @@ pub enum MatchOutcome {
         /// The watermark in force when the history was computed.
         gc_watermark: Ballot,
         /// The **effective configuration** this matchmaker durably holds
-        /// (see [`super::JournalScalars::effective`]), whether or not
+        /// (see `super::JournalScalars::effective`), whether or not
         /// its record is still in `history`: GC drops the record, never the
         /// scalar, so this is what tells a candidate which acceptor set is
         /// in force after a floor rose over the last reconfiguration.
@@ -434,7 +434,7 @@ pub enum MatchOutcome {
     /// reconfiguration its successor registered.
     Probed {
         /// The effective configuration (see
-        /// [`super::JournalScalars::effective`]), `None` when no
+        /// `super::JournalScalars::effective`), `None` when no
         /// reconfiguration was ever registered here.
         effective: Option<(Ballot, AcceptorConfig)>,
         /// The highest ballot of a registration this matchmaker holds, at
@@ -595,7 +595,7 @@ pub enum ReconfigureOutcome {
         generation: MatchmakerGeneration,
         /// The journal's durable registry: its watermark, its registrations
         /// at or above it, and its **effective configuration** (see
-        /// [`super::JournalScalars::effective`]). The reconstruction takes
+        /// `super::JournalScalars::effective`). The reconstruction takes
         /// the maximum watermark, the union above it and the maximum
         /// effective configuration over its stop quorum, so a successor
         /// generation inherits the acceptor set in force even when the

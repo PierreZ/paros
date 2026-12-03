@@ -51,7 +51,7 @@ impl LeaderUuid {
 
     /// Whether this names a leader: `0` is unset.
     #[must_use]
-    pub const fn is_set(self) -> bool {
+    pub(crate) const fn is_set(self) -> bool {
         self.0 != 0
     }
 }

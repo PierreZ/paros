@@ -117,7 +117,7 @@
 //! a position, `SetLeader` names the client that may write, and `Truncate`
 //! drops a prefix. The core judges none of them at `propose`. Each node
 //! judges a command when its slot is applied, in slot order
-//! ([`journal::JournalState::apply`]), so each node reaches the same
+//! (`journal::JournalState::apply`), so each node reaches the same
 //! [`journal::Outcome`]. A read is [`ColocatedNode::read_log`].
 //!
 //! # The deployments and the roles

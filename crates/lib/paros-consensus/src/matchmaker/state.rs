@@ -24,7 +24,7 @@ use crate::types::{Ballot, NodeId};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DecreeRecord {
     /// The highest ballot promised. Monotone.
-    pub promised: Ballot,
+    pub(crate) promised: Ballot,
     /// The highest-ballot value accepted, if any.
     pub vote: Option<(Ballot, Vec<MatchmakerId>)>,
 }
@@ -60,9 +60,9 @@ pub enum MatchmakerPhase {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Retirement {
     /// The latest incarnation of the node this record heard of.
-    pub incarnation: u64,
+    pub(crate) incarnation: u64,
     /// Whether the node retired in `incarnation`.
-    pub retired: bool,
+    pub(crate) retired: bool,
 }
 
 impl Retirement {
@@ -74,7 +74,7 @@ impl Retirement {
     ///
     /// If the merge loses the later incarnation: a programmer error.
     #[must_use]
-    pub fn merge(self, other: Self) -> Self {
+    pub(crate) fn merge(self, other: Self) -> Self {
         let merged = match self.incarnation.cmp(&other.incarnation) {
             core::cmp::Ordering::Less => other,
             core::cmp::Ordering::Greater => self,
@@ -91,7 +91,10 @@ impl Retirement {
     }
 
     /// Merge every record of `from` into `into`, node by node.
-    pub fn merge_all(into: &mut BTreeMap<NodeId, Retirement>, from: &BTreeMap<NodeId, Retirement>) {
+    pub(crate) fn merge_all(
+        into: &mut BTreeMap<NodeId, Retirement>,
+        from: &BTreeMap<NodeId, Retirement>,
+    ) {
         for (node, record) in from {
             let merged = into.get(node).map_or(*record, |held| held.merge(*record));
             into.insert(*node, merged);
@@ -118,9 +121,9 @@ pub struct JournalRegistry {
     /// Carried separately from `history` because it is a monotone scalar the
     /// GC watermark never collects, while the record it was derived from may
     /// already be below `gc_watermark` and therefore absent here.
-    pub effective: Option<(Ballot, AcceptorConfig)>,
+    pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
     /// The retirement records of the journal (for a reconstruction: the
-    /// merge over the frozen quorum, see [`JournalScalars::retired`]).
+    /// merge over the frozen quorum, see `JournalScalars::retired`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub retired: BTreeMap<NodeId, Retirement>,
 }
@@ -140,7 +143,7 @@ impl JournalRegistry {
     /// Whether every registration sits at or above the watermark: what a
     /// frozen report, a reconstruction and a bootstrap all keep.
     #[must_use]
-    pub fn holds_nothing_below(&self) -> bool {
+    pub(crate) fn holds_nothing_below(&self) -> bool {
         self.history
             .keys()
             .next()
@@ -182,7 +185,7 @@ pub struct JournalScalars {
     /// protocol (`node/gc.rs`) owns the §3.5 preconditions — and carried
     /// forward into every successor generation. [`Ballot::zero`] is the
     /// "nothing collected" floor.
-    pub gc_watermark: Ballot,
+    pub(crate) gc_watermark: Ballot,
     /// The **effective configuration** and the ballot its reconfiguration
     /// registration was made under: the highest-ballot flagged registration
     /// ([`RegistrationKind::Reconfiguration`]) this matchmaker has ever
@@ -203,7 +206,7 @@ pub struct JournalScalars {
     /// under a superseded configuration, rolling the whole cluster back.
     /// Keeping the *record* would mean bounding GC by it; keeping this
     /// scalar keeps GC unconditional and costs one configuration.
-    pub effective: Option<(Ballot, AcceptorConfig)>,
+    pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
     /// This matchmaker's retirement record of each node of the journal
     /// (#1002 (retire fence gaps), decided on 2026-11-12): a node is
     /// **retired** once it asked a retirement check
@@ -218,7 +221,7 @@ pub struct JournalScalars {
     /// retires only once every matchmaker of the set holds it here, so no
     /// later registration can make a Phase 1 need its promise.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub retired: BTreeMap<NodeId, Retirement>,
+    pub(crate) retired: BTreeMap<NodeId, Retirement>,
 }
 
 /// The small, persisted-whole durable scalars of a matchmaker set — the
@@ -239,7 +242,7 @@ pub struct MatchmakerHardState {
     pub generation: MatchmakerGeneration,
     /// The members of `generation` for a generation this matchmaker
     /// activated (empty at generation 0, whose set is configuration).
-    pub members: Vec<MatchmakerId>,
+    pub(crate) members: Vec<MatchmakerId>,
     /// Where this matchmaker stands in `generation`.
     pub phase: MatchmakerPhase,
     /// The chosen successor of `generation`, once learned: what a frozen
@@ -268,14 +271,14 @@ impl MatchmakerHardState {
     /// The journal's effective configuration, `None` when no
     /// reconfiguration was ever registered here.
     #[must_use]
-    pub fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
+    pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         self.journal.effective.as_ref()
     }
 
     /// The retired node that `config` names, if any: what refuses a
     /// registration of `config` ([`JournalScalars::retired`]).
     #[must_use]
-    pub fn retired_in(&self, config: &AcceptorConfig) -> Option<NodeId> {
+    pub(crate) fn retired_in(&self, config: &AcceptorConfig) -> Option<NodeId> {
         self.journal
             .retired
             .iter()
@@ -285,7 +288,7 @@ impl MatchmakerHardState {
 
     /// Whether this matchmaker holds `node` as retired.
     #[must_use]
-    pub fn retired_in_record(&self, node: NodeId) -> bool {
+    pub(crate) fn retired_in_record(&self, node: NodeId) -> bool {
         self.journal
             .retired
             .get(&node)

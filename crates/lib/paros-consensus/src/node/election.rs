@@ -458,7 +458,7 @@ impl ColocatedNode {
         let ballot = election.ballot();
         let from_slot = election.keep_alive_from();
         assert!(
-            from_slot >= election.from_slot(),
+            from_slot >= election.first_slot(),
             "a keep-alive asks from the campaign's first slot or past it"
         );
         // Only a member of the campaign's configuration or of a prior one

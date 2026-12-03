@@ -41,7 +41,7 @@
 //!   relaxed [`WriteOp::SetChosenIndex`] from the walk, and the floor-moving
 //!   [`WriteOp::Truncate`] / [`WriteOp::TrimmedTo`] — never an
 //!   [`WriteOp::Acceptor`] op. A boot scan reads it back through the same
-//!   [`Storage`] port and [`Replica::from_boot`] rebuilds the prefix and
+//!   [`Storage`] port and `Replica::from_boot` rebuilds the prefix and
 //!   the sealed journal state as it does on a node.
 //! - **The walk:** [`ReplicaReady::committed`] in contiguous slot order, the
 //!   slots the prefix just moved over — reported by the driver, handed to no
@@ -65,7 +65,7 @@
 //!
 //! 1. **A chosen value becomes the authoritative record before the chosen
 //!    index advances** (`mark_chosen`, `node/learn.rs`). This is the P2c
-//!    chain the boot rebuild trusts ([`Replica::from_boot`] reads the chosen
+//!    chain the boot rebuild trusts (`Replica::from_boot` reads the chosen
 //!    prefix out of the accepted records) and the upsert that overwrites a
 //!    stale lower-ballot accept. The acceptor only knows *which* record to
 //!    overwrite because the learner half told it the slot is chosen.
@@ -572,7 +572,7 @@ impl ReplicaNode {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn read_basis(&self) -> Option<ReadBasis<NodeId>> {
+    pub(crate) fn read_basis(&self) -> Option<ReadBasis<NodeId>> {
         let basis = self.belief.read_basis(self.config.pool());
         if !self.config.has_matchmakers() {
             assert!(
@@ -1017,7 +1017,7 @@ impl ReplicaNode {
 
     /// The command chosen at `slot`, if this replica learned it and still
     /// holds it: read from its records, its one copy of the retained log
-    /// ([`Replica::chosen_at`] over the records).
+    /// (`Replica::chosen_at` over the records).
     ///
     /// # Panics
     ///

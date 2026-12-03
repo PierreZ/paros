@@ -248,7 +248,7 @@ fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer) {
 
 /// The open phase's `MatchRequest` from `me`: its kind, ballot and
 /// configuration, fenced by `generation`, asked from the start of the
-/// history (a paged answer continues it with `MatchRequest::from_page`).
+/// history (a paged answer continues it with `MatchRequest::paged_from`).
 fn phase_request(me: NodeId, m: &Matchmaking, generation: MatchmakerGeneration) -> MatchRequest {
     MatchRequest::for_kind(m.kind(), me, m.ballot(), m.config().clone(), generation)
 }
@@ -324,7 +324,7 @@ impl ColocatedNode {
             // folded, and an answer restarted at the watermark would be
             // refused by `Matchmaking::accepts` anyway.
             let request = match cursor {
-                Some(from) => request.clone().from_page(from),
+                Some(from) => request.clone().paged_from(from),
                 None => request.clone(),
             };
             self.pending_match_requests.push((matchmaker, request));
@@ -935,7 +935,7 @@ impl ColocatedNode {
             // Nothing counts toward the quorum until its last page lands.
             let request = phase_request(self.config.id, m, matchmakers.generation);
             self.pending_match_requests
-                .push((matchmaker, request.from_page(next)));
+                .push((matchmaker, request.paged_from(next)));
             return MatchStep::Paged { next };
         }
         let m = self.matchmaking.as_mut().expect("the phase is still open");

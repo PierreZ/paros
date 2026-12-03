@@ -423,7 +423,7 @@ impl MatchmakerReconfigurer {
     /// If a phase holds an ack from outside the set it tallies, a proposed
     /// successor is not the next generation, or an idle reconfigurer keeps
     /// work or a clock.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         self.assert_round();
         match &self.phase {
             ReconfigurerPhase::Idle => {
@@ -539,7 +539,7 @@ impl MatchmakerReconfigurer {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn old(&self) -> Option<&MatchmakerSet> {
+    pub(crate) fn old(&self) -> Option<&MatchmakerSet> {
         assert!(
             self.is_busy() != matches!(self.phase, ReconfigurerPhase::Idle),
             "busy is exactly not idle"

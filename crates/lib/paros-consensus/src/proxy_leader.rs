@@ -114,7 +114,7 @@
 //! is judged over the configuration its `Accept` carried, the `C_b` its
 //! ballot registered (`specs/tla/proxy-leader/`). The proxy holds the
 //! configuration of the highest ballot it has been handed in a
-//! [`Belief`], and adopts a newer one by the follower rule that a node and
+//! `Belief`, and adopts a newer one by the follower rule that a node and
 //! a replica follow too (a matchmaker deployment, a higher ballot, a
 //! configuration drawn from the pool). A delegation whose configuration
 //! the proxy cannot run (none above the belief, or one that names a node
@@ -158,7 +158,7 @@ const _: () = assert!(DONE_MEMORY > 0);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProxyCounters {
     /// Rounds opened from a delegation.
-    pub delegated: u64,
+    pub(crate) delegated: u64,
     /// Delegations at an already-open round, re-fanned-out.
     pub refanned: u64,
     /// Delegations ignored: a round this proxy remembers closed at that
@@ -219,7 +219,7 @@ impl ProxyLeader {
     /// in flight, under `limits` (it reads [`Limits::resend_page`] and
     /// [`Limits::proxy_retention`]). The proxy reads three things of
     /// `config`, as any node of the deployment holds it: the bootstrap
-    /// configuration ([`Config::bootstrap`]), the node pool
+    /// configuration (`Config::bootstrap`), the node pool
     /// ([`Config::pool`]) and whether the deployment has matchmakers. It
     /// ignores `config.id`: a proxy is not a node.
     ///
@@ -782,7 +782,7 @@ impl ProxyLeader {
 
     /// This proxy's identity.
     #[must_use]
-    pub fn id(&self) -> ProxyId {
+    pub(crate) fn id(&self) -> ProxyId {
         self.id
     }
 
@@ -793,7 +793,7 @@ impl ProxyLeader {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn acceptors(&self) -> &AcceptorConfig {
+    pub(crate) fn acceptors(&self) -> &AcceptorConfig {
         assert!(
             self.belief.config().is_drawn_from(&self.pool),
             "a proxy's configuration is drawn from its pool"
@@ -815,7 +815,7 @@ impl ProxyLeader {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn ballot(&self) -> Ballot {
+    pub(crate) fn ballot(&self) -> Ballot {
         assert!(
             self.belief.since() <= self.ballot,
             "a proxy's configuration is bound at or below its ballot"

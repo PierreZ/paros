@@ -4,12 +4,12 @@
 //!
 //! A reader asks a **Phase-1** quorum of acceptors — one row of a grid, the
 //! whole membership under a majority — for their *vote
-//! watermarks* ([`crate::acceptor::Acceptor::vote_watermark`]: the highest
+//! watermarks* (`crate::acceptor::Acceptor::vote_watermark`: the highest
 //! slot each has voted in), takes the **maximum**, and has any one replica
 //! serve the read once that replica has applied that index
 //! ([`crate::replica::Replica::covers`]). This module is the tally: a
 //! [`QuorumRead`] folds the answers of one row and completes on
-//! [`AcceptorConfig::has_phase1_quorum_in`]; [`QuorumReads`] holds every
+//! `AcceptorConfig::has_phase1_quorum_in`; [`QuorumReads`] holds every
 //! read a node has open, bounded by a TTL. It reads no wire and knows no role — the node's
 //! `node/quorum_reads.rs` is the wiring that feeds it and acts on its
 //! answers, on **any** node: leader, follower, spare.
@@ -18,7 +18,7 @@
 //!
 //! A write acked before the read began was chosen by a full Phase-2 quorum
 //! `Q2` of the configuration in force at some slot `s`. The read's Phase-1
-//! quorum `Q1` intersects `Q2` ([`crate::membership::QuorumSystem::cross_intersects`] —
+//! quorum `Q1` intersects `Q2` (`crate::membership::QuorumSystem::cross_intersects` —
 //! under a grid, a row meets every column in one acceptor), so some acceptor in
 //! `Q1` voted `s` and its watermark is at least `s`; the maximum over `Q1`
 //! is therefore at least `s`, and the replica serves only after applying
@@ -52,8 +52,8 @@
 //! two rows never meet, so the election **seals** each row (decision 31,
 //! #1209): a Phase 1 of ballot `b` takes, in each configuration of `H_b`
 //! other than `C_b`, one promise in every row as well as its Phase-1 quorum
-//! ([`crate::membership::AcceptorConfig::has_phase1_seal`],
-//! [`crate::proposer::Election::covered`]). Each row of an old grid then
+//! (`crate::membership::AcceptorConfig::has_phase1_seal`,
+//! `crate::proposer::Election::covered`). Each row of an old grid then
 //! holds an acceptor whose `PreReadAck` names `b` and ends the read; a row
 //! of `C_b` itself meets the column that chooses at `b`. The model is
 //! `specs/tla/reads/` (check `grid_full` finds the stale read without the
@@ -106,7 +106,7 @@ use crate::types::{Ballot, Slot};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadBasis<Id> {
     /// The configuration reads are judged over.
-    pub config: AcceptorConfig<Id>,
+    pub(crate) config: AcceptorConfig<Id>,
     /// The ballot `config` is bound to: an answer naming a higher one
     /// supersedes the read.
     pub since: Ballot,
@@ -363,7 +363,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn open(
+    pub(crate) fn open(
         &mut self,
         ctx: u64,
         row: Option<usize>,
@@ -416,7 +416,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
 
     /// Whether a read is open at the token `ctx`.
     #[must_use]
-    pub fn is_open(&self, ctx: u64) -> bool {
+    pub(crate) fn is_open(&self, ctx: u64) -> bool {
         self.reads.iter().any(|r| r.ctx == ctx)
     }
 
@@ -436,7 +436,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn fold(
+    pub(crate) fn fold(
         &mut self,
         ctx: u64,
         from: Id,
@@ -487,7 +487,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn abandon_below(&mut self, fence: impl Fn(&AcceptorConfig<Id>) -> Ballot) {
+    pub(crate) fn abandon_below(&mut self, fence: impl Fn(&AcceptorConfig<Id>) -> Ballot) {
         self.reads.retain(|r| !r.is_below(fence(&r.config)));
         assert!(
             self.reads.iter().all(|r| !r.is_below(fence(&r.config))),
@@ -508,7 +508,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// [`QuorumReads::fold`]'s row guard refuses any other sender, restated
     /// here so the quorum predicate is never fed an id that is not one of
     /// the row's.
-    pub fn serve(&mut self, covered: impl Fn(Option<Slot>) -> bool) {
+    pub(crate) fn serve(&mut self, covered: impl Fn(Option<Slot>) -> bool) {
         let mut served = Vec::new();
         self.reads.retain_mut(|read| {
             if read.stage == Stage::Tallying {
@@ -563,7 +563,7 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
     /// The reads served since the last [`QuorumReads::clear_served`], in
     /// the order they were served: what a deployment's `Ready` surfaces.
     #[must_use]
-    pub fn served(&self) -> &[ReadState] {
+    pub(crate) fn served(&self) -> &[ReadState] {
         &self.served
     }
 

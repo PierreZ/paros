@@ -8,7 +8,7 @@ use super::ids::{LeaderUuid, Seq};
 /// `records`, to be accepted at position `seq` iff `leader` is the
 /// journal's current leader uuid and `seq` its next position — judged at
 /// apply, in slot order, by the journal state machine
-/// ([`crate::journal::state::JournalState::apply`]). That apply-time
+/// (`crate::journal::state::JournalState::apply`). That apply-time
 /// judgement is the safety rule: a propose-time refusal from the leader's
 /// own fold is only an optimisation (`docs/architecture/02-data-plane.md` §2.2), and the
 /// apply decides every slot whatever was or was not checked before it.
@@ -28,7 +28,7 @@ pub struct Entry {
 impl Entry {
     /// How many positions the batch occupies once accepted.
     #[must_use]
-    pub fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         self.records.len() as u64
     }
 }
@@ -175,7 +175,7 @@ pub fn command_fingerprint(command: &Command) -> u64 {
 impl Command {
     /// The client [`Entry`] if this is a [`Command::Write`], else `None`.
     #[must_use]
-    pub fn write(&self) -> Option<&Entry> {
+    pub(crate) fn write(&self) -> Option<&Entry> {
         match self {
             Command::Write(entry) => Some(entry),
             Command::Control(_) => None,

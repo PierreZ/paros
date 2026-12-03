@@ -100,7 +100,7 @@ pub enum WriteOp {
     /// Truncate the log below `first`, discarding the compacted prefix, and
     /// record `first` as the durable compaction floor. Decided by the log (a
     /// `Control::Truncate` the walk reached, see
-    /// [`crate::ColocatedNode::compact`]); `first` always sits within the chosen
+    /// `crate::ColocatedNode::compact`); `first` always sits within the chosen
     /// prefix, so nothing undecided is dropped.
     Truncate {
         /// The first slot still retained. Everything below it is dropped.

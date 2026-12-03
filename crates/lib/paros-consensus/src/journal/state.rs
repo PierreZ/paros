@@ -192,7 +192,7 @@ impl JournalState {
     ///
     /// If a transition breaks the state's own ordering or
     /// monotonicity (a programmer error, never an operating condition).
-    pub fn apply<'a>(
+    pub(crate) fn apply<'a>(
         &mut self,
         mode: WriterMode,
         command: &Command,
@@ -521,7 +521,7 @@ impl JournalState {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_current(&self, leader: LeaderUuid) -> bool {
+    pub(crate) fn is_current(&self, leader: LeaderUuid) -> bool {
         let current = self.leader == Some(leader);
         // Paired with `assert_invariants`: a current leader exists only from
         // the first term on, and is never the unset uuid.
@@ -538,7 +538,7 @@ impl JournalState {
     ///
     /// If `first_seq` passed `next_seq`, or a journal with a term has no
     /// leader (or the reverse), or the unset uuid leads.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         assert!(
             self.first_seq <= self.next_seq,
             "a journal's first position never passes its next one"

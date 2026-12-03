@@ -28,7 +28,7 @@ use crate::types::Slot;
 
 /// The leadership's **standing authority**: the fence and the `CheckQuorum`
 /// window (see the module doc). Volatile, like everything the proposer
-/// holds: it dies whole with the leadership ([`Authority::clear`]).
+/// holds: it dies whole with the leadership (`Authority::clear`).
 #[derive(Clone, Debug)]
 pub struct Authority<Id> {
     /// The fresh-leader fence (see [`Authority::fence`]).
@@ -75,7 +75,7 @@ impl<Id: Copy + Ord> Authority<Id> {
 
     /// Drop the fence and the window: the authority dies whole with the
     /// leadership that held it.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
 
@@ -94,7 +94,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// fresh `CheckQuorum` window holding `own_vote` (the leader's own
     /// acceptor vote, absent when it is not a member of its own
     /// configuration).
-    pub fn open(&mut self, fence: Option<Slot>, own_vote: Option<Id>) {
+    pub(crate) fn open(&mut self, fence: Option<Slot>, own_vote: Option<Id>) {
         self.fence = fence;
         self.renew(own_vote);
     }
@@ -103,7 +103,7 @@ impl<Id: Copy + Ord> Authority<Id> {
 
     /// Start the ack window again from `own_vote` (self is always reachable —
     /// when it is an acceptor at all).
-    pub fn renew(&mut self, own_vote: Option<Id>) {
+    pub(crate) fn renew(&mut self, own_vote: Option<Id>) {
         self.quorum_elapsed = 0;
         self.quorum_acked_by.clear();
         self.quorum_acked_by.extend(own_vote);
@@ -112,14 +112,14 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// Credit `from` to the current ack window: an ack (a beat ack or an
     /// `Accepted`) at the leadership's own ballot is proof this peer can
     /// still reach us and has not promised past us.
-    pub fn credit(&mut self, from: Id) {
+    pub(crate) fn credit(&mut self, from: Id) {
         self.quorum_acked_by.insert(from);
     }
 
     /// Advance the window's clock by one driver tick and report its new age.
     /// The caller owns the *policy* (how long a window may run); the
     /// proposer only counts, exactly as it does for the repair probe.
-    pub fn tick(&mut self) -> u64 {
+    pub(crate) fn tick(&mut self) -> u64 {
         self.quorum_elapsed = self.quorum_elapsed.saturating_add(1);
         self.quorum_elapsed
     }
@@ -136,7 +136,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn close(&mut self, config: &AcceptorConfig<Id>) {
+    pub(crate) fn close(&mut self, config: &AcceptorConfig<Id>) {
         assert!(
             self.holds(config),
             "only a window that holds a quorum closes"
@@ -170,7 +170,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// # Panics
     ///
     /// If `by` is empty: a won election rests on promises.
-    pub fn prove(&mut self, by: BTreeSet<Id>) {
+    pub(crate) fn prove(&mut self, by: BTreeSet<Id>) {
         assert!(!by.is_empty(), "a won election rests on promises");
         self.proven = Some(Box::new(by));
     }
@@ -179,7 +179,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// the open `CheckQuorum` window (the leader's own vote among them when
     /// it is an acceptor).
     #[must_use]
-    pub fn acked(&self) -> &BTreeSet<Id> {
+    pub(crate) fn acked(&self) -> &BTreeSet<Id> {
         &self.quorum_acked_by
     }
 
@@ -192,7 +192,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     ///
     /// If a kept proof is empty: a proof rests on answers.
     #[must_use]
-    pub fn proven(&self) -> Option<&BTreeSet<Id>> {
+    pub(crate) fn proven(&self) -> Option<&BTreeSet<Id>> {
         if let Some(proven) = &self.proven {
             assert!(!proven.is_empty(), "a proof rests on answers");
         }
@@ -211,7 +211,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn missed(&self) -> &BTreeMap<Id, u64> {
+    pub(crate) fn missed(&self) -> &BTreeMap<Id, u64> {
         assert!(
             self.missed.values().all(|count| *count > 0),
             "a missed count is at least one window"
@@ -237,7 +237,7 @@ impl<Id: Copy + Ord> Authority<Id> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn holds(&self, config: &AcceptorConfig<Id>) -> bool {
+    pub(crate) fn holds(&self, config: &AcceptorConfig<Id>) -> bool {
         let holds = config.has_phase2_quorum(&self.quorum_acked_by);
         if holds {
             assert!(

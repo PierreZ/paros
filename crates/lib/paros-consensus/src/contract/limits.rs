@@ -20,7 +20,7 @@ const _: () = assert!(PROMISE_BATCH > 0);
 pub const RECOVERY_BATCH: usize = 64;
 
 /// Maximum in-flight rounds one fair re-send page carries — the bound this
-/// role enforces in [`crate::proposer::Rounds::resend_page`].
+/// role enforces in `proposer::Rounds::resend_page`.
 pub const RESEND_BATCH: usize = 64;
 
 // A page bound of zero would stall the recovery and the re-send for good.
@@ -28,7 +28,7 @@ const _: () = assert!(RECOVERY_BATCH > 0);
 const _: () = assert!(RESEND_BATCH > 0);
 
 /// Maximum slots the contiguous apply walk releases in one batch — the
-/// ceiling of the page [`crate::replica::Replica::advance`] walks ([`Limits::apply_page`],
+/// ceiling of the page `replica::Replica::advance` walks ([`Limits::apply_page`],
 /// #338), so one `Ready` never hands the driver an unbounded run.
 pub const APPLY_BATCH: usize = 64;
 

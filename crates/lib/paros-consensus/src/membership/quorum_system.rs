@@ -11,7 +11,7 @@ use crate::types::Slot;
 /// *data* change — a different quorum system per configuration — rather than
 /// a rewrite of the election/decide logic. Paxos safety rests on every
 /// Phase-1 quorum intersecting every Phase-2 quorum
-/// ([`QuorumSystem::cross_intersects`]); a simple majority and a grid satisfy
+/// (`QuorumSystem::cross_intersects`); a simple majority and a grid satisfy
 /// it by construction ([`AcceptorConfig::new`] asserts it once).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -31,7 +31,7 @@ pub enum QuorumSystem {
     /// `rows - acks + 1` acceptors of every column.** Inside one column the
     /// two counts add up to more than the column, so every Phase-1 quorum
     /// meets every Phase-2 quorum by construction
-    /// ([`QuorumSystem::cross_intersects`]). Acks from two columns never add
+    /// (`QuorumSystem::cross_intersects`). Acks from two columns never add
     /// up.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
@@ -254,7 +254,7 @@ impl QuorumSystem {
     /// `members` takes. Kept, with [`QuorumSystem::phase2_quorum_size`], for
     /// the one thing a predicate cannot report — how many more answers a
     /// pending tally still waits for; whether a tally *holds* is always
-    /// [`QuorumSystem::is_phase1_quorum`].
+    /// `QuorumSystem::is_phase1_quorum`.
     ///
     /// # Panics
     ///
@@ -351,7 +351,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn cross_intersects(self, members: usize) -> bool {
+    pub(crate) fn cross_intersects(self, members: usize) -> bool {
         let intersects = match self {
             // Two majorities always meet: the arithmetic is the assertion.
             QuorumSystem::Majority => {
@@ -392,7 +392,7 @@ impl QuorumSystem {
     ///
     /// If an assertion on its own invariants fails: a programmer error.
     #[must_use]
-    pub fn phase1_quorums_meet(self) -> bool {
+    pub(crate) fn phase1_quorums_meet(self) -> bool {
         match self {
             QuorumSystem::Majority => true,
             QuorumSystem::Grid { rows, .. } => {
@@ -423,7 +423,7 @@ impl QuorumSystem {
     /// be short and the set-membership predicates would answer for a member
     /// that does not exist. A grid that is not full-column (`acks < rows`)
     /// must also have Phase-1 quorums that meet
-    /// ([`QuorumSystem::phase1_quorums_meet`]): an election seals each row
+    /// (`QuorumSystem::phase1_quorums_meet`): an election seals each row
     /// only on a full-column grid, so on any other grid a leaderless read
     /// sees a campaign only through a common acceptor. `rows = 4, acks = 3`
     /// is refused: TLC finds a stale read across a change of members there
@@ -516,7 +516,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_majority<I: Ord>(members: &[I], voters: &BTreeSet<I>) -> bool {
+    pub(crate) fn is_majority<I: Ord>(members: &[I], voters: &BTreeSet<I>) -> bool {
         let majority = counted(members, voters) >= majority_of(members.len());
         // A majority of a non-empty membership is somebody.
         assert!(
@@ -545,7 +545,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn row_of(self, ctx: u64) -> Option<usize> {
+    pub(crate) fn row_of(self, ctx: u64) -> Option<usize> {
         let row = match self {
             QuorumSystem::Majority => None,
             QuorumSystem::Grid { rows, acks, .. } => (acks == rows).then(|| residue(ctx, rows)),
@@ -572,7 +572,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn read_row(self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
+    pub(crate) fn read_row(self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
         let row = match chosen {
             Some(row) if self.admits_read_row(Some(row)) => Some(row),
             _ => self.row_of(ctx),
@@ -591,7 +591,7 @@ impl QuorumSystem {
     /// majority (the whole membership), and on a grid
     /// either `None` or, on a full-column grid only, a row below `rows`.
     #[must_use]
-    pub fn admits_read_row(self, row: Option<usize>) -> bool {
+    pub(crate) fn admits_read_row(self, row: Option<usize>) -> bool {
         match (self, row) {
             (_, None) => true,
             (QuorumSystem::Majority, Some(_)) => false,
@@ -613,7 +613,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_phase1_quorum<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
+    pub(crate) fn is_phase1_quorum<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
         let quorum = self.is_phase1_quorum_in(members, voters, None);
         // Under a majority the two phases ask the same question.
         if self == QuorumSystem::Majority {
@@ -640,7 +640,7 @@ impl QuorumSystem {
     /// error, never wire input (the row is derived by
     /// [`QuorumSystem::row_of`] from the same configuration).
     #[must_use]
-    pub fn is_phase1_quorum_in<I: Ord>(
+    pub(crate) fn is_phase1_quorum_in<I: Ord>(
         self,
         members: &[I],
         voters: &BTreeSet<I>,
@@ -695,7 +695,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_phase1_seal<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
+    pub(crate) fn is_phase1_seal<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
         let quorum = self.is_phase1_quorum(members, voters);
         let rows_heard = match self {
             QuorumSystem::Grid { rows, cols, acks } if acks == rows => (0..rows).all(|row| {
@@ -727,7 +727,12 @@ impl QuorumSystem {
     /// If a row is named under a majority (see
     /// [`QuorumSystem::is_phase1_quorum_in`]).
     #[must_use]
-    pub fn is_phase1_addressee<I: Ord>(self, members: &[I], node: &I, row: Option<usize>) -> bool {
+    pub(crate) fn is_phase1_addressee<I: Ord>(
+        self,
+        members: &[I],
+        node: &I,
+        row: Option<usize>,
+    ) -> bool {
         let Ok(position) = members.binary_search(node) else {
             return false;
         };
@@ -759,7 +764,7 @@ impl QuorumSystem {
     /// If a row is named under a majority (see
     /// [`QuorumSystem::is_phase1_quorum_in`]).
     #[must_use]
-    pub fn phase1_addressees<I: Copy>(self, members: &[I], row: Option<usize>) -> Vec<I> {
+    pub(crate) fn phase1_addressees<I: Copy>(self, members: &[I], row: Option<usize>) -> Vec<I> {
         let addressees = match self {
             QuorumSystem::Majority => {
                 assert!(
@@ -799,7 +804,7 @@ impl QuorumSystem {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_phase2_quorum<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
+    pub(crate) fn is_phase2_quorum<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
         let quorum = self.is_phase2_quorum_in(members, voters, None);
         if self == QuorumSystem::Majority {
             assert!(
@@ -832,7 +837,7 @@ impl QuorumSystem {
     /// error, never wire input (the column is derived by
     /// [`QuorumSystem::column_of`] from the same configuration).
     #[must_use]
-    pub fn is_phase2_quorum_in<I: Ord>(
+    pub(crate) fn is_phase2_quorum_in<I: Ord>(
         self,
         members: &[I],
         voters: &BTreeSet<I>,
@@ -872,7 +877,7 @@ impl QuorumSystem {
     /// If a column is named under a majority (see
     /// [`QuorumSystem::is_phase2_quorum_in`]).
     #[must_use]
-    pub fn is_phase2_addressee<I: Ord>(
+    pub(crate) fn is_phase2_addressee<I: Ord>(
         self,
         members: &[I],
         node: &I,
@@ -911,7 +916,7 @@ impl QuorumSystem {
     /// If a column is named under a majority (see
     /// [`QuorumSystem::is_phase2_quorum_in`]).
     #[must_use]
-    pub fn phase2_addressees<I: Copy>(self, members: &[I], column: Option<usize>) -> Vec<I> {
+    pub(crate) fn phase2_addressees<I: Copy>(self, members: &[I], column: Option<usize>) -> Vec<I> {
         let addressees: Vec<I> = match self {
             QuorumSystem::Majority => {
                 assert!(

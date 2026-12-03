@@ -128,7 +128,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
-pub type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
+pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::message::{
     GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest,
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
@@ -405,7 +405,7 @@ impl Matchmaker {
 
     /// The effective configuration, as it stands.
     #[must_use]
-    pub fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
+    pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         self.hard_state.effective()
     }
 
@@ -425,7 +425,7 @@ impl Matchmaker {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn highest(&self) -> Option<Ballot> {
+    pub(crate) fn highest(&self) -> Option<Ballot> {
         let highest = self.registry.last_key();
         // Paired with `advance_gc_watermark`: what survives sits at or above
         // the durable floor.
@@ -886,7 +886,7 @@ impl Matchmaker {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn newer_set(&self, generation: MatchmakerGeneration) -> Option<MatchmakerSet> {
+    pub(crate) fn newer_set(&self, generation: MatchmakerGeneration) -> Option<MatchmakerSet> {
         let newer = match self.judge_generation(generation)? {
             MatchRefusal::Stopped { successor } => successor,
             // An active matchmaker behind the request (a member of the
@@ -919,7 +919,7 @@ impl Matchmaker {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn frozen_without_successor(&self, generation: MatchmakerGeneration) -> bool {
+    pub(crate) fn frozen_without_successor(&self, generation: MatchmakerGeneration) -> bool {
         let frozen = matches!(
             self.judge_generation(generation),
             Some(MatchRefusal::Stopped { successor: None })
@@ -998,7 +998,7 @@ impl Matchmaker {
     /// generation this matchmaker is not active for is refused.
     ///
     /// The **effective configuration** scalar
-    /// ([`MatchmakerHardState::effective`]) is deliberately untouched: the
+    /// (`MatchmakerHardState::effective`) is deliberately untouched: the
     /// floor collects the per-ballot *records* a future Phase 1 may need,
     /// and "which acceptor set is in force" is not one of those obligations.
     /// Collecting it too is what let an ordinary leader's GC erase the last
@@ -1055,9 +1055,9 @@ impl Matchmaker {
     /// The answer to `request` (the paper's `GarbageB`), once
     /// [`Matchmaker::advance_gc_watermark`] returned `outcome` for it and the
     /// raise is durable. The ack names the floor in force; a refusal also
-    /// names the later set to ask instead ([`Matchmaker::newer_set`]), or
+    /// names the later set to ask instead (`Matchmaker::newer_set`), or
     /// says the generation froze with no successor
-    /// ([`Matchmaker::frozen_without_successor`]). Every driver sends this
+    /// (`Matchmaker::frozen_without_successor`). Every driver sends this
     /// ack, so the rule lives here, once.
     ///
     /// # Panics

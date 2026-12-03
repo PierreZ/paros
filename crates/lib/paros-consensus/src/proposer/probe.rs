@@ -92,7 +92,7 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn blocked(&self) -> &BTreeSet<Slot> {
+    pub(crate) fn blocked(&self) -> &BTreeSet<Slot> {
         assert!(
             !self.blocked.is_empty(),
             "an open repair probe holds a blocked slot"
@@ -113,7 +113,7 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn answered(&self) -> &BTreeSet<Id> {
+    pub(crate) fn answered(&self) -> &BTreeSet<Id> {
         assert!(
             !self.promises.answered.is_empty(),
             "a repair probe inherits a promise quorum"
@@ -129,7 +129,7 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn prior(&self) -> &[AcceptorConfig<Id>] {
+    pub(crate) fn prior(&self) -> &[AcceptorConfig<Id>] {
         assert!(
             !self.prior.is_empty(),
             "a repair probe covers some prior configuration"
@@ -152,7 +152,7 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn requery(&self, me: Id) -> RepairQuery<Id> {
+    pub(crate) fn requery(&self, me: Id) -> RepairQuery<Id> {
         let to: Vec<(Id, Slot)> = member_union(&self.prior)
             .into_iter()
             .filter(|p| *p != me && !self.promises.answered().contains(p))
@@ -185,11 +185,11 @@ impl<Id: Copy + Ord, V> RepairProbe<Id, V> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepairQuery<Id> {
     /// The leadership ballot the probe queries at.
-    pub ballot: Ballot,
+    pub(crate) ballot: Ballot,
     /// The stragglers, each with the slot its next page starts at: every
     /// member of the prior configurations but the leader that has not
     /// answered its full suffix.
-    pub to: Vec<(Id, Slot)>,
+    pub(crate) to: Vec<(Id, Slot)>,
 }
 
 impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
@@ -202,7 +202,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn probe(&self) -> Option<&RepairProbe<Id, V>> {
+    pub(crate) fn probe(&self) -> Option<&RepairProbe<Id, V>> {
         if let Some(probe) = &self.probe {
             assert!(
                 self.election.is_none(),
@@ -219,7 +219,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// Advance the open probe's clock by one driver tick and report its new
     /// age; `None` when no probe is open. The caller owns the *policy* (how
     /// many ticks are too many); the probe only counts.
-    pub fn tick_probe(&mut self) -> Option<u64> {
+    pub(crate) fn tick_probe(&mut self) -> Option<u64> {
         let probe = self.probe.as_mut()?;
         probe.elapsed = probe.elapsed.saturating_add(1);
         Some(probe.elapsed)
@@ -232,7 +232,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn probe_elapsed(&self) -> Option<u64> {
+    pub(crate) fn probe_elapsed(&self) -> Option<u64> {
         let elapsed = self.probe.as_ref().map(|probe| probe.elapsed);
         if elapsed.is_some() {
             assert!(
@@ -253,7 +253,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// If two acceptors report different commands for one `(slot, ballot)`,
     /// exactly as in [`Proposer::fold_promise`]. A malformed page is refused,
     /// never asserted.
-    pub fn fold_probe_promise(
+    pub(crate) fn fold_probe_promise(
         &mut self,
         from: Id,
         ballot: Ballot,
@@ -316,7 +316,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn resolve_probe(&mut self) -> Vec<ProbeDecision<V>> {
+    pub(crate) fn resolve_probe(&mut self) -> Vec<ProbeDecision<V>> {
         let mut decisions = Vec::new();
         let Some(probe) = self.probe.as_mut() else {
             return decisions;
@@ -360,7 +360,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn probe_resolved_elsewhere(&mut self, slot: Slot) {
+    pub(crate) fn probe_resolved_elsewhere(&mut self, slot: Slot) {
         let Some(probe) = self.probe.as_mut() else {
             return;
         };
@@ -394,7 +394,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn probe_retain_from(&mut self, first: Slot) {
+    pub(crate) fn probe_retain_from(&mut self, first: Slot) {
         if let Some(probe) = self.probe.as_mut() {
             probe.blocked = probe.blocked.split_off(&first);
             probe.best_have = probe.best_have.split_off(&first);

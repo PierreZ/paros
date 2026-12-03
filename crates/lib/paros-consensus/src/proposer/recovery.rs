@@ -34,7 +34,7 @@ impl<V> Recovery<V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn is_blocked(&self, slot: Slot) -> bool {
+    pub(crate) fn is_blocked(&self, slot: Slot) -> bool {
         let blocked = self.blocked.contains(&slot);
         if blocked {
             assert!(
@@ -52,7 +52,7 @@ impl<V> Recovery<V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn remaining(&self) -> usize {
+    pub(crate) fn remaining(&self) -> usize {
         assert!(
             self.cursor <= self.end,
             "a recovery's cursor never passes its end"
@@ -71,7 +71,7 @@ impl<V> Recovery<V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn cursor(&self) -> Slot {
+    pub(crate) fn cursor(&self) -> Slot {
         assert!(
             self.cursor <= self.end,
             "a recovery's cursor never passes its end"
@@ -86,7 +86,7 @@ impl<V> Recovery<V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn end(&self) -> Slot {
+    pub(crate) fn end(&self) -> Slot {
         assert!(
             self.end >= self.cursor,
             "a recovery's end lies at or past its cursor"
@@ -119,7 +119,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn recovery(&self) -> Option<&Recovery<V>> {
+    pub(crate) fn recovery(&self) -> Option<&Recovery<V>> {
         if let Some(recovery) = &self.recovery {
             assert!(
                 self.election.is_none(),
@@ -139,7 +139,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// # Panics
     ///
     /// If a recovery is already open.
-    pub fn open_recovery(
+    pub(crate) fn open_recovery(
         &mut self,
         recovered: BTreeMap<Slot, V>,
         blocked: BTreeSet<Slot>,
@@ -215,7 +215,7 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// unvisited (consumed entries are removed as the cursor passes them;
     /// what survives is only the below-range residue the caller's prefix
     /// heal already handled).
-    pub fn close_drained_recovery(&mut self) {
+    pub(crate) fn close_drained_recovery(&mut self) {
         if self.recovery_remaining() != 0 {
             return;
         }

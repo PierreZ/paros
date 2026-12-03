@@ -180,7 +180,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// If a record or faulty entry sits below the floor, a slot is both
     /// readable and faulty, or a record or faulty entry stands above the
     /// promise.
-    pub fn assert_invariants(&self) {
+    pub(crate) fn assert_invariants(&self) {
         assert!(
             self.records
                 .first_key()
@@ -398,7 +398,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn vote_watermark(&self) -> Option<Slot> {
+    pub(crate) fn vote_watermark(&self) -> Option<Slot> {
         let truncated = self.first_slot().0.checked_sub(1).map(Slot);
         let watermark = [self.records.last_key(), self.faulty.last_key(), truncated]
             .into_iter()
@@ -737,7 +737,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// If `slot` is below the floor (the caller skips a slot it truncated),
     /// or if a held record above `ballot` carries another command: two
     /// values for one slot, a detected safety violation.
-    pub fn learn_chosen<W: From<AcceptorWrite<V>>>(
+    pub(crate) fn learn_chosen<W: From<AcceptorWrite<V>>>(
         &mut self,
         slot: Slot,
         ballot: Ballot,
@@ -802,7 +802,7 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub fn rewrite<W: From<AcceptorWrite<V>>>(
+    pub(crate) fn rewrite<W: From<AcceptorWrite<V>>>(
         &mut self,
         slot: Slot,
         writes: &mut Vec<W>,
