@@ -31,7 +31,7 @@ const PAGE_NAMES: Record<string, string> = {
 };
 ---
 <Doc title="paros-consensus" kicker="Consensus" section="consensus/" siblings={[]}
-  description="Every Paxos role as a sans-IO state machine, in one Rust library. Plain Multi-Paxos, single decree, and every flavor of the Paxos pages.">
+  description="Every Paxos role as a sans-IO state machine, in one Rust library.">
 
   <div class="strip" aria-label="paros-consensus in figures">
     <div><span class="k">I/O, clock, randomness</span><span class="v">none</span></div>
@@ -86,8 +86,8 @@ const PAGE_NAMES: Record<string, string> = {
   node judges a command when its slot is applied, in slot order, so each node gives the same <code>Outcome</code>.</p>
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>It does no I/O and places no machine. The driver and its caller do.</li>
-      <li>It runs no application and takes no snapshot. The record bytes are opaque.</li>
+      <li>It places no machine: its caller does.</li>
+      <li>It runs no application and takes no snapshot.</li>
       <li>It knows no tenant and no cell. A crate above the core adds them.</li>
     </ul>
   </aside>
@@ -101,7 +101,7 @@ const PAGE_NAMES: Record<string, string> = {
   <h2 id="in-paros">In paros</h2>
   <ul>
     <li><a href={`${SRC}/README.md`}><code>crates/lib/paros-consensus/README.md</code></a>: the entry point.</li>
-    <li><a href={`${SRC}/src/lib.rs`}><code>src/lib.rs</code></a>: the crate root, with a quick start that is a doc test.</li>
+    <li><a href={`${SRC}/src/lib.rs`}><code>src/lib.rs</code></a>: the crate root and its quick start, a doc test.</li>
     <li><a href={`${SRC}/AGENTS.md`}><code>AGENTS.md</code></a>: the map of the modules.</li>
     <li><a href={`${TREE}/examples`}><code>examples/</code></a>: {OWN.map((e, i) => <>{i > 0 && ", "}<a href={ex(e.name)}><code>{e.name}</code></a></>)}.</li>
   </ul>

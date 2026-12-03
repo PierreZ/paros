@@ -1,7 +1,7 @@
 // Fails when a reading page of dist/ passes its word budget (src/lib/words.mjs).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_SENTENCES, MAX_WORDS, measure, prose, sources } from "../src/lib/words.mjs";
+import { MAX_SENTENCES, MAX_WORDS, marked, measure, plain, prose } from "../src/lib/words.mjs";
 import { ROOT } from "../src/lib/source.mjs";
 
 const files = [];
@@ -12,7 +12,12 @@ for (const f of files.sort()) {
   const html = readFileSync(f, "utf8");
   const body = prose(html);
   if (body === null) continue;
-  for (const s of sources(html)) if (!s || !existsSync(ROOT + s)) { bad += 1; console.log(`${f}: data-from="${s}" names no file of the repository`); }
+  // A marked list is data only when its file holds each of its runs of text.
+  for (const { path, runs } of marked(html)) {
+    if (!path || !existsSync(ROOT + path) || !statSync(ROOT + path).isFile()) { bad += 1; console.log(`${f}: data-from="${path}" names no file of the repository`); continue; }
+    const src = plain(readFileSync(ROOT + path, "utf8"));
+    for (const r of runs) if (!src.includes(r)) { bad += 1; console.log(`${f}: "${r.slice(0, 80)}" is not in ${path}, so it is prose, not data`); }
+  }
   pages += 1;
   const { words, longest } = measure(body);
   const page = f.slice(5, -10) || "/";

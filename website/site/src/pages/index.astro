@@ -47,7 +47,7 @@ const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
         <li><b>Sans-IO</b><span><code>paros-consensus</code> has no I/O, no clock and no randomness. Inputs go in, one <code>Ready</code> comes out, and the driver does the I/O in a fixed order.</span></li>
         <li><b>One role per file</b><span>Proposer, acceptor, replica, matchmaker, proxy leader, batcher, quorum read: the roles of the papers, composed into deployments.</span></li>
         <li><b>Models first</b><span>A rule that the papers do not have, or a flavor that is not modelled yet, gets a TLA+ model and a control before its code.</span></li>
-        <li><b>{cap(spelled(EXAMPLES.length))} examples</b><span>Small runnable programs drive the deployments and the roles, and assert the property each one shows.</span></li>
+        <li><b>{cap(spelled(EXAMPLES.length))} examples</b><span>Small programs drive the deployments and the roles, and assert what each one shows.</span></li>
       </ul>
       <p class="aside"><a href={url("consensus/")}>The library</a> · <a href={url("consensus/driver/")}>the driver loop</a> · <a href={url("consensus/deployments/")}>the deployments</a> · <a href={url("consensus/proof/")}>how it is checked</a></p>
     </Panel>
