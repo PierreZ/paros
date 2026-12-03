@@ -2,7 +2,9 @@
 //! clause a refusal carries, and which tier each end of the wire belongs to.
 
 use paros_consensus::NodeId;
-use paros_consensus::matchmaker::{MatchOutcome, ReconfigureReply, ReconfigureRequest};
+use paros_consensus::matchmaker::{
+    MatchOutcome, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+};
 
 use crate::paxos::narration::many;
 use crate::paxos::view::{MessageView, PartyView, show_ballot};
@@ -103,11 +105,11 @@ pub(crate) fn plane_view(entry: &InFlight) -> Option<MessageView> {
 
 /// The kind and summary line of a handover request.
 fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, String) {
-    match request {
-        ReconfigureRequest::Stop { generation, .. } => {
+    match &request.purpose {
+        ReconfigurePurpose::Stop { generation, .. } => {
             ("Stop", format!("Freeze generation {}", generation.0))
         }
-        ReconfigureRequest::Bootstrap { bootstrap, .. } => (
+        ReconfigurePurpose::Bootstrap { bootstrap, .. } => (
             "Bootstrap",
             format!(
                 "Hold generation {} = {} pending, with {}",
@@ -116,11 +118,11 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
                 many(bootstrap.registry.history.len(), "registration")
             ),
         ),
-        ReconfigureRequest::DecreePrepare { ballot, .. } => (
+        ReconfigurePurpose::DecreePrepare { ballot, .. } => (
             "DecreePrepare",
             format!("Prepare {} over the one decree slot", show_ballot(*ballot)),
         ),
-        ReconfigureRequest::DecreeAccept {
+        ReconfigurePurpose::DecreeAccept {
             ballot, members, ..
         } => (
             "DecreeAccept",
@@ -130,7 +132,7 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
                 show_ballot(*ballot)
             ),
         ),
-        ReconfigureRequest::Chosen { successor, .. } => (
+        ReconfigurePurpose::Chosen { successor, .. } => (
             "Chosen",
             format!(
                 "Generation {} = {} is chosen",
@@ -143,8 +145,8 @@ fn reconfigure_request_summary(request: &ReconfigureRequest) -> (&'static str, S
 
 /// The kind and summary line of a handover answer.
 fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String) {
-    match answer {
-        ReconfigureReply::Stopped {
+    match &answer.outcome {
+        ReconfigureOutcome::Stopped {
             generation,
             registry,
             ..
@@ -156,11 +158,11 @@ fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String
                 many(registry.history.len(), "registration")
             ),
         ),
-        ReconfigureReply::Bootstrapped { set, .. } => (
+        ReconfigureOutcome::Bootstrapped { set, .. } => (
             "Bootstrapped",
             format!("Generation {} is held pending here", set.generation.0),
         ),
-        ReconfigureReply::Promised { ballot, vote, .. } => (
+        ReconfigureOutcome::Promised { ballot, vote, .. } => (
             "Promised",
             match vote {
                 Some((at, members)) => format!(
@@ -175,15 +177,15 @@ fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String
                 ),
             },
         ),
-        ReconfigureReply::Accepted { ballot, .. } => (
+        ReconfigureOutcome::Accepted { ballot, .. } => (
             "DecreeAccepted",
             format!("Voted at {}", show_ballot(*ballot)),
         ),
-        ReconfigureReply::Nacked { promised, .. } => (
+        ReconfigureOutcome::Nacked { promised, .. } => (
             "DecreeNack",
             format!("Refused: it promised {}", show_ballot(*promised)),
         ),
-        ReconfigureReply::Learned { activated, at, .. } => (
+        ReconfigureOutcome::Learned { activated, at, .. } => (
             "Learned",
             if *activated {
                 format!("Generation {} is active here now", at.0)
@@ -191,7 +193,7 @@ fn reconfigure_reply_summary(answer: &ReconfigureReply) -> (&'static str, String
                 format!("Recorded the successor; it stays at generation {}", at.0)
             },
         ),
-        ReconfigureReply::Refused { current, .. } => (
+        ReconfigureOutcome::Refused { current, .. } => (
             "ReconfigureRefused",
             format!("Refused: it holds generation {}", current.generation.0),
         ),

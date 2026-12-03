@@ -8,7 +8,8 @@
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::matchmaker::{
-    MatchOutcome, MatchRefusal, MatchReply, ReconfigureReply, ReconfigureRequest, ReconfigurerStep,
+    MatchOutcome, MatchRefusal, MatchReply, ReconfigurePurpose, ReconfigureReply,
+    ReconfigureRequest, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{MatchmakerReconfigurer, NodeId};
@@ -99,7 +100,7 @@ impl Cluster {
         request: ReconfigureRequest,
         cx: &mut Cx<'_, Self>,
     ) {
-        let from = request.from();
+        let from = request.from;
         let mut request = request;
         if self.flavor.mutant == Some(Mutant::ShrinkBootstrap) {
             shrink_bootstrap(&mut request);
@@ -195,10 +196,12 @@ impl Cluster {
     fn republish(from: NodeId, to: MatchmakerId, set: &MatchmakerSet, cx: &mut Cx<'_, Self>) {
         cx.send(Envelope {
             to: Party::Matchmaker(to),
-            msg: Wire::Reconfigure(ReconfigureRequest::Chosen {
+            msg: Wire::Reconfigure(ReconfigureRequest {
                 from,
-                generation: MatchmakerGeneration(set.generation.0 - 1),
-                successor: set.clone(),
+                purpose: ReconfigurePurpose::Chosen {
+                    generation: MatchmakerGeneration(set.generation.0 - 1),
+                    successor: set.clone(),
+                },
             }),
         });
     }
@@ -207,7 +210,7 @@ impl Cluster {
 /// The [`Mutant::ShrinkBootstrap`] bug: a bootstrap loses its lowest
 /// record on the wire.
 fn shrink_bootstrap(request: &mut ReconfigureRequest) {
-    if let ReconfigureRequest::Bootstrap { bootstrap, .. } = request {
+    if let ReconfigurePurpose::Bootstrap { bootstrap } = &mut request.purpose {
         bootstrap.registry.history.pop_first();
     }
 }

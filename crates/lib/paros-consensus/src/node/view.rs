@@ -15,6 +15,7 @@ impl ColocatedNode {
     pub fn delegated_rounds(&self) -> Vec<(Slot, ProxyId)> {
         self.proposer
             .rounds()
+            .by_slot()
             .iter()
             .filter_map(|(slot, round)| round.proxy().map(|proxy| (*slot, proxy)))
             .collect()
@@ -25,7 +26,7 @@ impl ColocatedNode {
     /// a re-send would have no observable effect.
     #[must_use]
     pub fn has_pending_accepts(&self) -> bool {
-        self.role == NodeRole::Leader && !self.proposer.rounds().is_empty()
+        self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty()
     }
 
     /// The page sizes and the read window this node runs under, fixed at

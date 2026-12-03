@@ -183,6 +183,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .keys()
                 .next()
                 .is_none_or(|s| *s >= self.acceptor.first_slot()),
@@ -791,6 +792,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .keys()
                 .next_back()
                 .is_none_or(|s| *s < self.proposer.next_slot()),
@@ -803,6 +805,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .values()
                 .all(|p| p.ballot() == self.ballot),
             "a leader's in-flight rounds all run at its own ballot"
@@ -816,6 +819,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .keys()
                 .all(|slot| self.acceptor.record(*slot).is_some()),
             "a leader's every open round is recorded in its own log"
@@ -836,6 +840,7 @@ impl ColocatedNode {
         assert!(
             self.proposer
                 .rounds()
+                .by_slot()
                 .values()
                 .filter_map(Round::proxy)
                 .all(|proxy| proxy.is_in(self.belief.config().proxy_count())),
@@ -846,13 +851,13 @@ impl ColocatedNode {
     /// Volatile leadership state exists only on a leader.
     fn assert_leadership_state_invariants(&self) {
         // Volatile leadership state exists only on a leader.
-        if !self.proposer.rounds().is_empty() {
+        if !self.proposer.rounds().by_slot().is_empty() {
             assert!(
                 self.role == NodeRole::Leader,
                 "only a leader holds in-flight accept rounds"
             );
         }
-        if self.proposer.fence().is_some() {
+        if self.proposer.authority().fence().is_some() {
             assert!(
                 self.role == NodeRole::Leader,
                 "only a leader holds a leadership fence"

@@ -677,7 +677,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
     x.step(promise(1, b).accepted(reported));
     assert_eq!(x.role, NodeRole::Follower, "a late promise wins nothing");
     assert!(
-        x.proposer.rounds().is_empty(),
+        x.proposer.rounds().by_slot().is_empty(),
         "nothing is proposed at the stale ballot"
     );
     let _ = drain(&mut x);
@@ -710,7 +710,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
         "a leader's ballot covers its own promise"
     );
     assert!(
-        x.proposer.rounds().contains_key(&Slot(3)),
+        x.proposer.rounds().by_slot().contains_key(&Slot(3)),
         "slot 3 is re-proposed (P2c)"
     );
     assert!(

@@ -8,7 +8,8 @@
 //! the reconstruction, exactly as `paros::roles::node::run_node` has it.
 
 use paros_consensus::matchmaker::{
-    MatchOutcome, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ReconfigurerStep,
+    MatchOutcome, MatchReply, MatchRequest, ReconfigureOutcome, ReconfigureReply,
+    ReconfigureRequest, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet};
 use paros_consensus::node::MatchStep;
@@ -318,22 +319,22 @@ impl World {
     }
 
     fn narrate_handover_reply(&mut self, id: MatchmakerId, reply: &ReconfigureReply) {
-        let text = match reply {
-            ReconfigureReply::Stopped { registry, .. } => format!(
+        let text = match &reply.outcome {
+            ReconfigureOutcome::Stopped { registry, .. } => format!(
                 "{} freezes, durably, and hands over its {}. It registers nothing for this \
                  generation ever again. It stays alive: it still votes in the decree, and it \
                  still points a late candidate at the successor.",
                 which(id),
                 many(registry.history.len(), "registration")
             ),
-            ReconfigureReply::Bootstrapped { set, .. } => format!(
+            ReconfigureOutcome::Bootstrapped { set, .. } => format!(
                 "{} holds the proposed generation {} on its disk, marked pending. It does not \
                  serve it. A set can only be chosen once every member already holds the history \
                  it will be asked about.",
                 which(id),
                 set.generation.0
             ),
-            ReconfigureReply::Promised { ballot, vote, .. } => format!(
+            ReconfigureOutcome::Promised { ballot, vote, .. } => format!(
                 "{} promises {} in the one decree slot, and reports {}. This is Phase 1 of the \
                  single decree, over exactly the roles Act I used.",
                 which(id),
@@ -347,18 +348,18 @@ impl World {
                     None => "no vote at all".to_string(),
                 }
             ),
-            ReconfigureReply::Accepted { ballot, .. } => format!(
+            ReconfigureOutcome::Accepted { ballot, .. } => format!(
                 "{} votes for the proposed set at {}, and writes the vote down before it answers. \
                  This is Phase 2 of the single decree.",
                 which(id),
                 show_ballot(*ballot)
             ),
-            ReconfigureReply::Nacked { promised, .. } => format!(
+            ReconfigureOutcome::Nacked { promised, .. } => format!(
                 "{} refuses the decree ballot: it has promised {}.",
                 which(id),
                 show_ballot(*promised)
             ),
-            ReconfigureReply::Learned { activated, at, .. } => {
+            ReconfigureOutcome::Learned { activated, at, .. } => {
                 if *activated {
                     format!(
                         "{} activates generation {}: the bootstrap it held pending is live, and it \
@@ -375,7 +376,7 @@ impl World {
                     )
                 }
             }
-            ReconfigureReply::Refused { current, .. } => format!(
+            ReconfigureOutcome::Refused { current, .. } => format!(
                 "{} refuses the step: it holds generation {}.",
                 which(id),
                 current.generation.0

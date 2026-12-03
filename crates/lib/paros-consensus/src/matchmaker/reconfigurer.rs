@@ -58,8 +58,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureReply,
-    ReconfigureRequest, raise_effective,
+    JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureOutcome,
+    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, raise_effective,
 };
 use super::{Retirement, SuccessorDecree};
 use crate::decree::{AcceptFold, DecreePromise};
@@ -91,7 +91,7 @@ pub enum ReconfigurerPhase {
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
         /// The highest decree ballot any frozen member reported promised:
         /// the decree opens strictly above it (see `decree_promised` on
-        /// [`ReconfigureReply::Stopped`]).
+        /// [`ReconfigureOutcome::Stopped`]).
         decree_floor: Ballot,
     },
     /// Handing the reconstruction to the proposed successor's members.
@@ -282,7 +282,7 @@ impl ReconfigurerReady<'_> {
         assert!(
             requests
                 .iter()
-                .all(|(_, r)| r.from() == self.reconfigurer.node),
+                .all(|(_, r)| r.from == self.reconfigurer.node),
             "a handover request names its own reconfigurer"
         );
         if !self.reconfigurer.is_busy() {
@@ -295,9 +295,9 @@ impl ReconfigurerReady<'_> {
             .unpersisted
             .unwrap_or(self.reconfigurer.durable);
         assert!(
-            requests.iter().all(|(_, r)| match r {
-                ReconfigureRequest::DecreePrepare { ballot, .. }
-                | ReconfigureRequest::DecreeAccept { ballot, .. } => ballot.round <= written,
+            requests.iter().all(|(_, r)| match &r.purpose {
+                ReconfigurePurpose::DecreePrepare { ballot, .. }
+                | ReconfigurePurpose::DecreeAccept { ballot, .. } => ballot.round <= written,
                 _ => true,
             }),
             "a decree request carries a round that is on disk before it leaves"
@@ -884,16 +884,17 @@ impl MatchmakerReconfigurer {
                     queue.push((
                         m,
                         match &value {
-                            None => ReconfigureRequest::DecreePrepare {
+                            None => ReconfigureRequest {
                                 from: me,
-                                generation,
-                                ballot,
+                                purpose: ReconfigurePurpose::DecreePrepare { generation, ballot },
                             },
-                            Some(members) => ReconfigureRequest::DecreeAccept {
+                            Some(members) => ReconfigureRequest {
                                 from: me,
-                                generation,
-                                ballot,
-                                members: members.clone(),
+                                purpose: ReconfigurePurpose::DecreeAccept {
+                                    generation,
+                                    ballot,
+                                    members: members.clone(),
+                                },
                             },
                         },
                     ));
@@ -917,10 +918,12 @@ impl MatchmakerReconfigurer {
                 for m in targets {
                     queue.push((
                         m,
-                        ReconfigureRequest::Chosen {
+                        ReconfigureRequest {
                             from: me,
-                            generation: old.generation,
-                            successor: successor.clone(),
+                            purpose: ReconfigurePurpose::Chosen {
+                                generation: old.generation,
+                                successor: successor.clone(),
+                            },
                         },
                     ));
                 }
@@ -940,9 +943,11 @@ impl MatchmakerReconfigurer {
                 for m in old.members().iter().filter(|m| !acks.contains_key(m)) {
                     queue.push((
                         *m,
-                        ReconfigureRequest::Stop {
+                        ReconfigureRequest {
                             from: me,
-                            generation: old.generation,
+                            purpose: ReconfigurePurpose::Stop {
+                                generation: old.generation,
+                            },
                         },
                     ));
                 }
@@ -953,9 +958,11 @@ impl MatchmakerReconfigurer {
                 for m in bootstrap.set.members().iter().filter(|m| !acks.contains(m)) {
                     queue.push((
                         *m,
-                        ReconfigureRequest::Bootstrap {
+                        ReconfigureRequest {
                             from: me,
-                            bootstrap: bootstrap.clone(),
+                            purpose: ReconfigurePurpose::Bootstrap {
+                                bootstrap: bootstrap.clone(),
+                            },
                         },
                     ));
                 }
@@ -986,7 +993,7 @@ impl MatchmakerReconfigurer {
         assert!(
             self.pending[queued..]
                 .iter()
-                .all(|(_, r)| r.from() == self.node),
+                .all(|(_, r)| r.from == self.node),
             "a re-sent request names its own reconfigurer"
         );
     }
@@ -1021,11 +1028,14 @@ impl MatchmakerReconfigurer {
     }
 
     fn fold_reply(&mut self, reply: ReconfigureReply) -> ReconfigurerStep {
-        let from = reply.matchmaker();
+        let ReconfigureReply {
+            matchmaker: from,
+            outcome: reply,
+        } = reply;
         // A matchmaker that moved on past the generation we are replacing:
         // its answer names the successor we must adopt, whatever phase we
         // are in.
-        if let ReconfigureReply::Refused {
+        if let ReconfigureOutcome::Refused {
             current, successor, ..
         } = &reply
             && let Some(old) = self.old()
@@ -1054,7 +1064,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// The frozen report of a member of the generation being replaced.
-    fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureReply) -> ReconfigurerStep {
+    fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
         let ReconfigurerPhase::Stopping {
             old,
             acks,
@@ -1064,7 +1074,7 @@ impl MatchmakerReconfigurer {
         else {
             unreachable!("fold_stopping runs in the Stopping phase");
         };
-        let ReconfigureReply::Stopped {
+        let ReconfigureOutcome::Stopped {
             generation,
             registry,
             successor,
@@ -1124,7 +1134,7 @@ impl MatchmakerReconfigurer {
     fn fold_bootstrapping(
         &mut self,
         from: MatchmakerId,
-        reply: ReconfigureReply,
+        reply: ReconfigureOutcome,
     ) -> ReconfigurerStep {
         let ReconfigurerPhase::Bootstrapping {
             old,
@@ -1135,7 +1145,7 @@ impl MatchmakerReconfigurer {
         else {
             unreachable!("fold_bootstrapping runs in the Bootstrapping phase");
         };
-        let ReconfigureReply::Bootstrapped { set, .. } = reply else {
+        let ReconfigureOutcome::Bootstrapped { set, .. } = reply else {
             return ReconfigurerStep::Ignored;
         };
         if set != bootstrap.set || !set.contains(from) || acks.contains(&from) {
@@ -1186,7 +1196,7 @@ impl MatchmakerReconfigurer {
     }
 
     /// A member of the old generation answers the successor decree.
-    fn fold_deciding(&mut self, from: MatchmakerId, reply: ReconfigureReply) -> ReconfigurerStep {
+    fn fold_deciding(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
         let ReconfigurerPhase::Deciding { old, decree, .. } = &mut self.phase else {
             unreachable!("fold_deciding runs in the Deciding phase");
         };
@@ -1194,7 +1204,7 @@ impl MatchmakerReconfigurer {
             return ReconfigurerStep::Ignored;
         }
         match reply {
-            ReconfigureReply::Promised {
+            ReconfigureOutcome::Promised {
                 generation,
                 ballot,
                 vote,
@@ -1227,7 +1237,7 @@ impl MatchmakerReconfigurer {
                     adopted,
                 }
             }
-            ReconfigureReply::Accepted {
+            ReconfigureOutcome::Accepted {
                 generation, ballot, ..
             } => {
                 if generation != old.generation || ballot != decree.ballot() {
@@ -1254,7 +1264,7 @@ impl MatchmakerReconfigurer {
                 self.resend();
                 ReconfigurerStep::Chosen { successor }
             }
-            ReconfigureReply::Nacked {
+            ReconfigureOutcome::Nacked {
                 generation,
                 ballot,
                 promised,
@@ -1295,7 +1305,7 @@ impl MatchmakerReconfigurer {
     fn fold_publishing(
         &mut self,
         from: MatchmakerId,
-        reply: &ReconfigureReply,
+        reply: &ReconfigureOutcome,
     ) -> ReconfigurerStep {
         let ReconfigurerPhase::Publishing {
             old,
@@ -1306,7 +1316,7 @@ impl MatchmakerReconfigurer {
         else {
             unreachable!("fold_publishing runs in the Publishing phase");
         };
-        let ReconfigureReply::Learned { generation, at, .. } = *reply else {
+        let ReconfigureOutcome::Learned { generation, at, .. } = *reply else {
             return ReconfigurerStep::Ignored;
         };
         if generation != old.generation {

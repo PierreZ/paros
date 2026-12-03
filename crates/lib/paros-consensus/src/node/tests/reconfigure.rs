@@ -346,7 +346,7 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     // `C_new`, not a vote: it is a proposer and learner, not an acceptor.
     assert!(nodes[0].acceptor().records().contains_key(&Slot(0)));
     assert!(
-        nodes[0].proposer().rounds()[&Slot(0)]
+        nodes[0].proposer().rounds().by_slot()[&Slot(0)]
             .accepted_by()
             .expect("colocated")
             .is_empty(),

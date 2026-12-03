@@ -1047,7 +1047,9 @@ impl DecreeWorld {
         );
         self.proposers[index]
             .role
-            .open_round(DECREE, ballot, candidate.clone(), None, None);
+            .rounds_mut()
+            .open(DECREE, ballot, candidate.clone(), None, None);
+        self.proposers[index].role.assert_invariants();
         self.proposers[index].attempt = Attempt::Phase2;
         self.proposers[index].proposing = Some(candidate.clone());
         self.completed.push(CompletedPhase1 {
@@ -1096,12 +1098,18 @@ impl DecreeWorld {
         }
         self.proposers[index]
             .role
+            .rounds_mut()
             .fold_accepted(from, ballot, slot, vhash);
+        self.proposers[index].role.assert_invariants();
         let config = self.config_of(index);
-        let voters = crate::paxos::narration::votes_of(self.proposers[index].role.rounds(), DECREE);
+        let voters = crate::paxos::narration::votes_of(
+            self.proposers[index].role.rounds().by_slot(),
+            DECREE,
+        );
         let members = config.members().len();
         let needed = phase2_note(config.quorum_system(), members);
-        let Some((at, command)) = self.proposers[index].role.decided(DECREE, &config) else {
+        let Some((at, command)) = self.proposers[index].role.rounds().decided(DECREE, &config)
+        else {
             let count = voters.len();
             self.narrate(
                 NarrationKind::Info,
@@ -1128,7 +1136,7 @@ impl DecreeWorld {
                 voters.len()
             ),
         );
-        self.proposers[index].role.close_round(DECREE);
+        self.proposers[index].role.rounds_mut().close(DECREE);
         self.proposers[index].attempt = Attempt::Won;
         if self.chosen.is_none() {
             self.chosen = Some((at, command.clone()));

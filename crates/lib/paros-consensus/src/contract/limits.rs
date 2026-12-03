@@ -20,7 +20,7 @@ const _: () = assert!(PROMISE_BATCH > 0);
 pub const RECOVERY_BATCH: usize = 64;
 
 /// Maximum in-flight rounds one fair re-send page carries — the bound this
-/// role enforces in [`crate::proposer::Proposer::resend_page`].
+/// role enforces in [`crate::proposer::Rounds::resend_page`].
 pub const RESEND_BATCH: usize = 64;
 
 // A page bound of zero would stall the recovery and the re-send for good.

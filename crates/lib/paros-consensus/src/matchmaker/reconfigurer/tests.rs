@@ -239,12 +239,14 @@ fn a_duplicate_ack_is_ignored_and_never_resets_the_stall_clock() {
         steps.is_empty(),
         "a frozen member is not re-asked: {steps:?}"
     );
-    r.on_reply(ReconfigureReply::Stopped {
+    r.on_reply(ReconfigureReply {
         matchmaker: MatchmakerId(0),
-        generation: MatchmakerGeneration(0),
-        registry: JournalRegistry::default(),
-        successor: None,
-        decree_promised: Ballot::zero(),
+        outcome: ReconfigureOutcome::Stopped {
+            generation: MatchmakerGeneration(0),
+            registry: JournalRegistry::default(),
+            successor: None,
+            decree_promised: Ballot::zero(),
+        },
     });
     assert_eq!(r.stalled_for(), 2, "a duplicate freeze ack is not progress");
     // A second, different member is: the clock restarts.
@@ -398,11 +400,13 @@ fn a_learner_that_only_recorded_does_not_count_for_the_successor() {
         assert!(!steps.is_empty(), "the handover stalled: {:?}", r.phase());
         r.resend();
     }
-    let learned = |m: u64, at: u64| ReconfigureReply::Learned {
+    let learned = |m: u64, at: u64| ReconfigureReply {
         matchmaker: MatchmakerId(m),
-        generation: MatchmakerGeneration(0),
-        activated: at > 0,
-        at: MatchmakerGeneration(at),
+        outcome: ReconfigureOutcome::Learned {
+            generation: MatchmakerGeneration(0),
+            activated: at > 0,
+            at: MatchmakerGeneration(at),
+        },
     };
     // Matchmaker 0 is in both sets but still at generation 0: it counts
     // for the generation it is leaving, never for the one it has not
@@ -541,12 +545,14 @@ fn a_nacked_decree_reopens_above_the_refusing_promise() {
     // ...then a competing proposer promises the acceptors at a high
     // ballot before this reconfigurer's decree opens.
     for mm in pool.iter_mut().take(3) {
-        mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+        mm.step_reconfigure(ReconfigureRequest {
             from: NodeId(9),
-            generation: MatchmakerGeneration(0),
-            ballot: Ballot {
-                round: 5,
-                node: NodeId(9),
+            purpose: ReconfigurePurpose::DecreePrepare {
+                generation: MatchmakerGeneration(0),
+                ballot: Ballot {
+                    round: 5,
+                    node: NodeId(9),
+                },
             },
         });
         let ready = mm.ready();
@@ -591,12 +597,14 @@ fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
         .expect("start");
     exchange(&mut r, &mut pool, &[]);
     for mm in pool.iter_mut().take(3) {
-        mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+        mm.step_reconfigure(ReconfigureRequest {
             from: NodeId(9),
-            generation: MatchmakerGeneration(0),
-            ballot: Ballot {
-                round: 5,
-                node: NodeId(9),
+            purpose: ReconfigurePurpose::DecreePrepare {
+                generation: MatchmakerGeneration(0),
+                ballot: Ballot {
+                    round: 5,
+                    node: NodeId(9),
+                },
             },
         });
         mm.ready().advance();
@@ -612,16 +620,18 @@ fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
     r.tick();
     r.tick();
     assert_eq!(r.stalled_for(), 2);
-    let nack = |m: u64, promised: u64| ReconfigureReply::Nacked {
+    let nack = |m: u64, promised: u64| ReconfigureReply {
         matchmaker: MatchmakerId(m),
-        generation: MatchmakerGeneration(0),
-        ballot: Ballot {
-            round: 1,
-            node: NodeId(1),
-        },
-        promised: Ballot {
-            round: promised,
-            node: NodeId(9),
+        outcome: ReconfigureOutcome::Nacked {
+            generation: MatchmakerGeneration(0),
+            ballot: Ballot {
+                round: 1,
+                node: NodeId(1),
+            },
+            promised: Ballot {
+                round: promised,
+                node: NodeId(9),
+            },
         },
     };
     assert_eq!(
@@ -657,12 +667,14 @@ fn a_decree_opens_above_the_stop_quorums_promises() {
     let mut pool = pool(4, &[0, 1, 2]);
     // The earlier incarnation of node 1 promised the acceptors at round 5.
     for mm in pool.iter_mut().take(3) {
-        mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+        mm.step_reconfigure(ReconfigureRequest {
             from: NodeId(1),
-            generation: MatchmakerGeneration(0),
-            ballot: Ballot {
-                round: 5,
-                node: NodeId(1),
+            purpose: ReconfigurePurpose::DecreePrepare {
+                generation: MatchmakerGeneration(0),
+                ballot: Ballot {
+                    round: 5,
+                    node: NodeId(1),
+                },
             },
         });
         let ready = mm.ready();
@@ -839,7 +851,7 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     // The network duplicates the Stopped reply of matchmaker 1.
     let stale = stops
         .iter()
-        .find(|s| s.matchmaker() == MatchmakerId(1))
+        .find(|s| s.matchmaker == MatchmakerId(1))
         .cloned()
         .expect("mm1 answered");
     for s in stops {
@@ -985,13 +997,14 @@ fn an_idle_reconfigurer_abandons_nothing() {
 /// nothing.
 #[test]
 fn a_refusal_supersedes_only_with_a_later_set() {
-    let refused =
-        |current: MatchmakerSet, successor: Option<MatchmakerSet>| ReconfigureReply::Refused {
-            matchmaker: MatchmakerId(0),
+    let refused = |current: MatchmakerSet, successor: Option<MatchmakerSet>| ReconfigureReply {
+        matchmaker: MatchmakerId(0),
+        outcome: ReconfigureOutcome::Refused {
             current,
             phase: MatchmakerPhase::Stopped,
             successor,
-        };
+        },
+    };
     let started = || {
         let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
         r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
@@ -1028,12 +1041,14 @@ fn a_frozen_report_below_its_watermark_is_ignored() {
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
-    let stopped = |registry: JournalRegistry| ReconfigureReply::Stopped {
+    let stopped = |registry: JournalRegistry| ReconfigureReply {
         matchmaker: MatchmakerId(0),
-        generation: MatchmakerGeneration(0),
-        registry,
-        successor: None,
-        decree_promised: Ballot::zero(),
+        outcome: ReconfigureOutcome::Stopped {
+            generation: MatchmakerGeneration(0),
+            registry,
+            successor: None,
+            decree_promised: Ballot::zero(),
+        },
     };
     let mut below = one_registration(1);
     below.gc_watermark = ballot(2, 1);
@@ -1065,19 +1080,23 @@ fn a_decree_answer_of_another_ballot_is_ignored() {
     };
     let other = ballot(decree.ballot().round + 1, 7);
     assert_eq!(
-        r.on_reply(ReconfigureReply::Accepted {
+        r.on_reply(ReconfigureReply {
             matchmaker: MatchmakerId(0),
-            generation: MatchmakerGeneration(0),
-            ballot: other,
+            outcome: ReconfigureOutcome::Accepted {
+                generation: MatchmakerGeneration(0),
+                ballot: other,
+            },
         }),
         ReconfigurerStep::Ignored
     );
     assert_eq!(
-        r.on_reply(ReconfigureReply::Nacked {
+        r.on_reply(ReconfigureReply {
             matchmaker: MatchmakerId(0),
-            generation: MatchmakerGeneration(0),
-            ballot: other,
-            promised: ballot(100, 9),
+            outcome: ReconfigureOutcome::Nacked {
+                generation: MatchmakerGeneration(0),
+                ballot: other,
+                promised: ballot(100, 9),
+            },
         }),
         ReconfigurerStep::Ignored
     );

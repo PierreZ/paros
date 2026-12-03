@@ -679,7 +679,7 @@ impl ColocatedNode {
         self.assert_landed();
         if self.role != NodeRole::Leader {
             assert!(
-                self.proposer.rounds().is_empty(),
+                self.proposer.rounds().by_slot().is_empty(),
                 "a refusing non-leader holds no round"
             );
             return ProposeResult::NotLeader(self.leader);
@@ -794,7 +794,7 @@ impl ColocatedNode {
         let sealed = self.replica.truncate(&self.acceptor, first);
         self.acceptor
             .truncate(first, sealed, &mut self.pending_writes);
-        self.proposer.retain_rounds_from(first);
+        self.proposer.rounds_mut().retain_from(first);
         // Postconditions: the floor strictly rose (the no-op path returned
         // above) and stayed clamped inside the chosen prefix.
         assert!(
@@ -884,7 +884,7 @@ impl ColocatedNode {
             if self.role == NodeRole::Leader
                 && !self.is_acceptor()
                 && self.leadership_settled()
-                && self.proposer.rounds().is_empty()
+                && self.proposer.rounds().by_slot().is_empty()
             {
                 probe!(
                     reachable,

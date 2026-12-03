@@ -15,7 +15,7 @@
 //!   answers holds in every prior configuration (CTRL R2/R3); until then it
 //!   is blocked and the repair probe keeps asking the stragglers.
 //! - **A slot is chosen** once a Phase-2 quorum of the ballot's configuration
-//!   accepted the round's command ([`Proposer::decided`]).
+//!   accepted the round's command ([`Rounds::decided`]).
 //!
 //! What it deliberately does *not* know: the node's role, its timers, the
 //! wire (it builds no message), the acceptor's durable state (the caller
@@ -49,7 +49,7 @@ pub use self::election::Election;
 pub use self::probe::{RepairProbe, RepairQuery};
 pub use self::recovery::{Recovery, RecoveryStep};
 pub use self::rounds::{Custody, PendingAccept, Round, Rounds};
-use crate::contract::limits::PROMISE_BATCH;
+use crate::contract::limits::{PROMISE_BATCH, RESEND_BATCH};
 use crate::membership::AcceptorConfig;
 use crate::types::{Ballot, Slot};
 
@@ -546,8 +546,6 @@ pub fn merge_report<V: PartialEq>(
     );
 }
 
-use crate::contract::limits::RESEND_BATCH;
-
 /// The proposer component (see the module doc), over the acceptor identity
 /// `Id` its tallies count and the value `V` its rounds carry.
 #[derive(Clone, Debug)]
@@ -558,7 +556,7 @@ pub struct Proposer<Id, V> {
     probe: Option<RepairProbe<Id, V>>,
     /// The Phase-2 tally: the per-slot in-flight rounds the leader streams
     /// and their re-send cursor — a standalone [`Rounds`] this role embeds
-    /// and delegates to (the proxy leader of #142 embeds the same one).
+    /// and exposes whole (the proxy leader of #142 embeds the same one).
     rounds: Rounds<Id, V>,
     /// Remaining bounded recovery work for the current leadership.
     recovery: Option<Recovery<V>>,
@@ -569,7 +567,7 @@ pub struct Proposer<Id, V> {
     next_slot: Slot,
     /// The leadership's standing authority — the fence and the
     /// `CheckQuorum` window — a standalone
-    /// [`Authority`] this role embeds and delegates to, as it embeds its
+    /// [`Authority`] this role embeds and exposes whole, as it embeds its
     /// [`Rounds`].
     authority: Authority<Id>,
 }
@@ -594,6 +592,33 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
         Self::default()
     }
 
+    /// The Phase-2 tally: the in-flight rounds of the leadership and their
+    /// re-send cursor.
+    #[must_use]
+    pub fn rounds(&self) -> &Rounds<Id, V> {
+        &self.rounds
+    }
+
+    /// The Phase-2 tally, to open, fold, decide, move and close rounds. A
+    /// candidate holds no round: [`Proposer::assert_invariants`] checks it.
+    pub fn rounds_mut(&mut self) -> &mut Rounds<Id, V> {
+        &mut self.rounds
+    }
+
+    /// The standing authority of the leadership: the fence and the
+    /// `CheckQuorum` window.
+    #[must_use]
+    pub fn authority(&self) -> &Authority<Id> {
+        &self.authority
+    }
+
+    /// The standing authority, to open, prove, credit, tick, close and
+    /// renew. A candidate holds no fence: [`Proposer::assert_invariants`]
+    /// checks it.
+    pub fn authority_mut(&mut self) -> &mut Authority<Id> {
+        &mut self.authority
+    }
+
     /// The component's own cross-field invariants. The proposer holds no
     /// durable state and no floor of its own: "no in-flight round survives
     /// below the compaction floor" couples two roles, so it is asserted by
@@ -616,6 +641,20 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
         if self.election.is_some() {
             assert!(self.probe.is_none(), "a candidate holds no repair probe");
             assert!(self.recovery.is_none(), "a candidate holds no recovery");
+            assert!(self.rounds.is_empty(), "a candidate holds no Phase-2 round");
+            assert!(
+                self.authority.fence().is_none(),
+                "a candidate holds no fence"
+            );
+        }
+        // The fence is everything a predecessor could have acked: it sits
+        // below the allocator frontier that a fresh leadership installs
+        // first.
+        if let Some(fence) = self.authority.fence() {
+            assert!(
+                fence < self.next_slot,
+                "a leadership's fence lies below its frontier"
+            );
         }
         if let Some(probe) = &self.probe {
             probe.assert_invariants();
@@ -630,25 +669,78 @@ impl<Id: Copy + Ord, V> Proposer<Id, V> {
     /// The allocator frontier is the deliberate exception: it is not a
     /// Phase-1 tally but a fact about the log this node holds (see
     /// [`Proposer::next_slot`]).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
     pub fn abandon(&mut self) {
         self.election = None;
         self.probe = None;
         self.rounds.clear();
         self.recovery = None;
         self.authority.clear();
+    }
+}
+
+impl<Id: Copy + Ord, V> Proposer<Id, V> {
+    /// The next slot a fresh proposal is allocated at — the **allocator
+    /// frontier**. It only moves forward within one leadership: a frontier that
+    /// moved back would open a second round at a `(slot, ballot)`.
+    #[must_use]
+    pub fn next_slot(&self) -> Slot {
+        self.next_slot
+    }
+
+    /// Take the next slot and advance the frontier past it.
+    ///
+    /// # Panics
+    ///
+    /// If the slot space is exhausted, or a round is already open at the
+    /// frontier (the allocator only ever hands out fresh slots).
+    pub fn allocate(&mut self) -> Slot {
+        let slot = self.next_slot;
+        assert!(slot.0 < u64::MAX, "the slot space is never exhausted");
         assert!(
-            self.rounds.is_empty(),
-            "an abandoned leadership leaves no round"
+            !self.rounds.by_slot().contains_key(&slot),
+            "the allocator hands out a slot no round holds"
         );
-        assert!(
-            self.authority.fence().is_none(),
-            "an abandoned leadership has no fence"
-        );
+        self.next_slot = Slot(slot.0 + 1);
+        slot
+    }
+
+    /// Install the frontier a fresh leadership starts allocating from: what a
+    /// won Phase 1 derived from its quorum report.
+    pub fn set_next_slot(&mut self, slot: Slot) {
+        self.next_slot = slot;
+    }
+
+    /// Raise the frontier to `slot` if it sits below — the monotone form an
+    /// trim-point jump uses, whose boundary may sit above everything this
+    /// node had.
+    pub fn raise_next_slot(&mut self, slot: Slot) {
+        self.next_slot = self.next_slot.max(slot);
+    }
+
+    /// Whether a `Nack` for `ballot` at `slot` supersedes work this proposer
+    /// has in flight: the open campaign at that ballot, or the open round at
+    /// that slot and ballot.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
+    #[must_use]
+    pub fn supersedes(&self, ballot: Ballot, slot: Slot) -> bool {
+        let campaign = self
+            .election
+            .as_ref()
+            .is_some_and(|e| e.promises.ballot == ballot);
+        let round = self.rounds.is_open_at(slot, ballot);
+        // A campaign and a Phase-2 round never coexist, so a Nack supersedes
+        // at most one of them.
+        if campaign {
+            assert!(
+                !round,
+                "a Nack supersedes a campaign or a round, never both"
+            );
+        }
+        campaign || round
     }
 }
 

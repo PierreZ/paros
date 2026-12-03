@@ -125,7 +125,7 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
         slot: Slot(0),
         command: ucmd(1, 1, 1),
     });
-    assert!(nodes[0].proposer().rounds().is_empty());
+    assert!(nodes[0].proposer().rounds().by_slot().is_empty());
     assert!(
         nodes[0].delegated_rounds().is_empty(),
         "a chosen slot leaves no delegated round"
@@ -198,7 +198,13 @@ fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
     );
     nodes[0].take_back_delegated(2);
     assert!(nodes[0].delegated_rounds().is_empty(), "taken back");
-    assert!(nodes[0].proposer().rounds().contains_key(&Slot(0)));
+    assert!(
+        nodes[0]
+            .proposer()
+            .rounds()
+            .by_slot()
+            .contains_key(&Slot(0))
+    );
     let ready = nodes[0].ready();
     assert!(
         ready.writes().is_empty(),
@@ -441,6 +447,7 @@ fn a_commit_at_an_older_ballot_closes_the_round_that_proposes_the_slot_again() {
         nodes[1]
             .proposer()
             .rounds()
+            .by_slot()
             .keys()
             .copied()
             .collect::<Vec<_>>(),
@@ -455,7 +462,7 @@ fn a_commit_at_an_older_ballot_closes_the_round_that_proposes_the_slot_again() {
         "the late Commit teaches slot 0"
     );
     assert!(
-        nodes[1].proposer().rounds().is_empty(),
+        nodes[1].proposer().rounds().by_slot().is_empty(),
         "a slot learned chosen keeps no round open"
     );
 }

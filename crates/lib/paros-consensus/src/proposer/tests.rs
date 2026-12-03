@@ -411,18 +411,22 @@ fn faulty_report_blocks_until_the_probe_decides() {
 fn rounds_decide_on_a_configuration_quorum() {
     let mut p = Proposer::new();
     let c = config(&[0, 1, 2]);
-    p.open_round(Slot(5), ballot(1, 0), cmd(1), Some(NodeId(0)), None);
-    assert!(p.decided(Slot(5), &c).is_none());
-    assert!(p.fold_accepted(
+    p.rounds_mut()
+        .open(Slot(5), ballot(1, 0), cmd(1), Some(NodeId(0)), None);
+    assert!(p.rounds().decided(Slot(5), &c).is_none());
+    assert!(p.rounds_mut().fold_accepted(
         NodeId(1),
         ballot(1, 0),
         Slot(5),
         command_fingerprint(&cmd(1))
     ));
-    assert_eq!(p.decided(Slot(5), &c), Some((ballot(1, 0), cmd(1))));
+    assert_eq!(
+        p.rounds().decided(Slot(5), &c),
+        Some((ballot(1, 0), cmd(1)))
+    );
     assert!(p.supersedes(ballot(1, 0), Slot(5)));
     assert!(!p.supersedes(ballot(2, 0), Slot(5)));
-    p.close_round(Slot(5));
+    p.rounds_mut().close(Slot(5));
     assert!(p.rounds().is_empty());
 }
 
@@ -834,13 +838,39 @@ fn a_recovery_cursor_starts_where_it_was_opened() {
     assert_eq!(p.recovery().map(Recovery::cursor), Some(Slot(4)));
 }
 
-/// The standing authority the proposer reports is the one it opened.
+/// A fence below the allocator frontier keeps the check; a fence at the
+/// frontier breaks it.
 #[test]
-fn the_reported_authority_is_the_open_one() {
+#[should_panic(expected = "a leadership's fence lies below its frontier")]
+fn a_fence_at_the_frontier_breaks_the_check() {
     let mut p: Proposer<NodeId, Command> = Proposer::new();
-    p.raise_next_slot(Slot(8));
-    p.open_authority(Some(Slot(6)), Some(NodeId(0)));
-    assert_eq!(p.authority().fence(), Some(Slot(6)));
+    p.raise_next_slot(Slot(7));
+    p.authority_mut().open(Some(Slot(6)), Some(NodeId(0)));
+    p.assert_invariants();
+    p.authority_mut().open(Some(Slot(7)), Some(NodeId(0)));
+    p.assert_invariants();
+}
+
+/// A candidate holds no Phase-2 round: a round opened beside a campaign
+/// breaks the check.
+#[test]
+#[should_panic(expected = "a candidate holds no Phase-2 round")]
+fn a_round_beside_a_campaign_breaks_the_check() {
+    let mut p = opened(vec![config(&[0, 1, 2])]);
+    p.rounds_mut()
+        .open(Slot(0), ballot(1, 0), cmd(1), Some(NodeId(0)), None);
+    p.assert_invariants();
+}
+
+/// A candidate holds no fence: a fence opened beside a campaign breaks the
+/// check.
+#[test]
+#[should_panic(expected = "a candidate holds no fence")]
+fn a_fence_beside_a_campaign_breaks_the_check() {
+    let mut p = opened(vec![config(&[0, 1, 2])]);
+    p.raise_next_slot(Slot(3));
+    p.authority_mut().open(Some(Slot(2)), Some(NodeId(0)));
+    p.assert_invariants();
 }
 
 /// The probe's tally is over its blocked slots only: the check names a

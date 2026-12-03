@@ -104,7 +104,7 @@ fn accepted_fingerprint_must_match_the_inflight_command() {
     let ProposeResult::Accepted(slot) = n.propose(entry(4, 5, 6)) else {
         panic!("leader must admit the proposal");
     };
-    let expected = command_fingerprint(n.proposer.rounds()[&slot].command());
+    let expected = command_fingerprint(n.proposer.rounds().by_slot()[&slot].command());
     n.step(Message::Accepted {
         from: NodeId(1),
         ballot: camp,
@@ -228,9 +228,9 @@ fn a_driver_named_column_is_the_round_s_column() {
     ));
     let first = drain(&mut nodes[0]);
     assert_eq!(sent_to(&first, "Accept"), vec![NodeId(2), NodeId(5)]);
-    assert_eq!(nodes[0].proposer.round_column(Slot(0)), Some(Some(2)));
+    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(2)));
     assert!(
-        nodes[0].proposer.rounds()[&Slot(0)]
+        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
             .accepted_by()
             .expect("colocated")
             .is_empty(),
@@ -283,10 +283,10 @@ fn a_stuck_round_moves_to_another_column() {
         "only the leader moves a round"
     );
     assert!(nodes[0].move_round(Slot(0), 1));
-    assert_eq!(nodes[0].proposer.round_column(Slot(0)), Some(Some(1)));
-    assert_eq!(nodes[0].proposer.rounds()[&Slot(0)].moves(), 1);
+    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(1)));
+    assert_eq!(nodes[0].proposer.rounds().by_slot()[&Slot(0)].moves(), 1);
     assert!(
-        nodes[0].proposer.rounds()[&Slot(0)]
+        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
             .accepted_by()
             .expect("colocated")
             .is_empty(),
@@ -326,7 +326,11 @@ fn a_delegated_round_does_not_move() {
         ProposeResult::Accepted(Slot(0))
     ));
     let _ = drain(&mut nodes[0]);
-    assert!(nodes[0].proposer.rounds()[&Slot(0)].proxy().is_some());
+    assert!(
+        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
+            .proxy()
+            .is_some()
+    );
     assert!(!nodes[0].move_round(Slot(0), 1));
     let ready = nodes[0].ready();
     assert!(ready.writes().is_empty(), "a refused move writes nothing");
@@ -367,9 +371,9 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
     ));
     let first = drain(&mut nodes[0]);
     assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
-    assert_eq!(nodes[0].proposer.round_column(Slot(0)), Some(Some(0)));
+    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(0)));
     assert!(
-        nodes[0].proposer.rounds()[&Slot(0)]
+        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
             .accepted_by()
             .expect("colocated")
             .contains(&NodeId(0))
@@ -386,7 +390,7 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
     // and the round is not decided by it.
     nodes[0].step(accepted(1, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert!(
-        !nodes[0].proposer.rounds()[&Slot(0)]
+        !nodes[0].proposer.rounds().by_slot()[&Slot(0)]
             .accepted_by()
             .expect("colocated")
             .contains(&NodeId(1)),
@@ -411,9 +415,9 @@ fn a_grid_round_is_addressed_and_judged_by_its_column() {
     ));
     let second = drain(&mut nodes[0]);
     assert_eq!(sent_to(&second, "Accept"), vec![NodeId(1), NodeId(4)]);
-    assert_eq!(nodes[0].proposer.round_column(Slot(1)), Some(Some(1)));
+    assert_eq!(nodes[0].proposer.rounds().column(Slot(1)), Some(Some(1)));
     assert!(
-        nodes[0].proposer.rounds()[&Slot(1)]
+        nodes[0].proposer.rounds().by_slot()[&Slot(1)]
             .accepted_by()
             .expect("colocated")
             .is_empty(),

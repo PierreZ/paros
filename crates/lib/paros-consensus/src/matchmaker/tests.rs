@@ -38,23 +38,27 @@ fn activation_applies_the_higher_of_the_local_and_reconstructed_floors() {
         MatchmakerGeneration(1),
         vec![MatchmakerId(0), MatchmakerId(3)],
     );
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(9),
-        bootstrap: PendingBootstrap {
-            set: successor.clone(),
-            registry: JournalRegistry {
-                gc_watermark: ballot(2, 1),
-                history,
-                effective: None,
-                retired: BTreeMap::new(),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: PendingBootstrap {
+                set: successor.clone(),
+                registry: JournalRegistry {
+                    gc_watermark: ballot(2, 1),
+                    history,
+                    effective: None,
+                    retired: BTreeMap::new(),
+                },
             },
         },
     });
     mm.ready().advance();
-    mm.step_reconfigure(ReconfigureRequest::Chosen {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(9),
-        generation: G0,
-        successor: successor.clone(),
+        purpose: ReconfigurePurpose::Chosen {
+            generation: G0,
+            successor: successor.clone(),
+        },
     });
     let ready = mm.ready();
     let installed = ready.writes().iter().find_map(|op| match op {
@@ -151,10 +155,20 @@ fn drain(mm: &mut Matchmaker) -> (Vec<MatchmakerWriteOp>, Vec<MatchReply>) {
     (writes, replies)
 }
 
-fn drain_reconfigure(mm: &mut Matchmaker) -> (Vec<MatchmakerWriteOp>, Vec<ReconfigureReply>) {
+/// Drain `mm`: its writes, and the outcome of each handover reply, which
+/// names `mm` itself.
+fn drain_reconfigure(mm: &mut Matchmaker) -> (Vec<MatchmakerWriteOp>, Vec<ReconfigureOutcome>) {
+    let me = mm.id();
     let ready = mm.ready();
     let writes = ready.writes().to_vec();
-    let replies = ready.reconfigure_replies().to_vec();
+    let replies = ready
+        .reconfigure_replies()
+        .iter()
+        .map(|reply| {
+            assert_eq!(reply.matchmaker, me, "a reply names its matchmaker");
+            reply.outcome.clone()
+        })
+        .collect();
     ready.advance();
     (writes, replies)
 }
@@ -165,11 +179,13 @@ fn chosen(
     mm: &mut Matchmaker,
     from: u64,
     successor: &MatchmakerSet,
-) -> (Vec<MatchmakerWriteOp>, Vec<ReconfigureReply>) {
-    mm.step_reconfigure(ReconfigureRequest::Chosen {
+) -> (Vec<MatchmakerWriteOp>, Vec<ReconfigureOutcome>) {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(from),
-        generation: G0,
-        successor: successor.clone(),
+        purpose: ReconfigurePurpose::Chosen {
+            generation: G0,
+            successor: successor.clone(),
+        },
     });
     drain_reconfigure(mm)
 }
@@ -207,7 +223,7 @@ fn a_chosen_contradicting_the_recorded_successor_is_refused() {
     let (writes, replies) = chosen(&mut mm, 5, &recorded);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Learned {
+        ReconfigureOutcome::Learned {
             activated: false,
             ..
         }
@@ -218,7 +234,7 @@ fn a_chosen_contradicting_the_recorded_successor_is_refused() {
     assert!(
         matches!(
             &replies[0],
-            ReconfigureReply::Refused { successor: Some(s), .. } if *s == recorded
+            ReconfigureOutcome::Refused { successor: Some(s), .. } if *s == recorded
         ),
         "the refusal names the recorded successor, not the contradicting one"
     );
@@ -248,22 +264,27 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
     let losing = set(1, &[0, 1, 3]);
     let mut history = BTreeMap::new();
     history.insert(ballot(1, 1), Registration::belief(config(&[0, 1, 2])));
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: PendingBootstrap {
-            set: losing.clone(),
-            registry: journal_registry(Ballot::zero(), history.clone(), None),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: PendingBootstrap {
+                set: losing.clone(),
+                registry: journal_registry(Ballot::zero(), history.clone(), None),
+            },
         },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the pending bootstrap is durable");
-    assert!(matches!(&replies[0], ReconfigureReply::Bootstrapped { .. }));
+    assert!(matches!(
+        &replies[0],
+        ReconfigureOutcome::Bootstrapped { .. }
+    ));
     assert_eq!(mm.hard_state().pending.len(), 1);
     // A different set wins generation 1, and this matchmaker is not in it.
     let winner = set(1, &[0, 1, 2]);
     let (writes, replies) = chosen(&mut mm, 5, &winner);
     assert!(
-        matches!(&replies[0], ReconfigureReply::Refused { .. }),
+        matches!(&replies[0], ReconfigureOutcome::Refused { .. }),
         "a spare outside the chosen set activates nothing"
     );
     assert!(
@@ -280,21 +301,25 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
     // generation is refused. (Here from the other side — a member of the
     // succeeded generation that recorded the successor.)
     let mut member = fresh(0);
-    member.step_reconfigure(ReconfigureRequest::Chosen {
+    member.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
-        successor: set(1, &[0, 1, 2]),
+        purpose: ReconfigurePurpose::Chosen {
+            generation: G0,
+            successor: set(1, &[0, 1, 2]),
+        },
     });
     drain_reconfigure(&mut member);
-    member.step_reconfigure(ReconfigureRequest::Bootstrap {
+    member.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: PendingBootstrap {
-            set: set(1, &[0, 1, 3]),
-            registry: journal_registry(Ballot::zero(), history, None),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: PendingBootstrap {
+                set: set(1, &[0, 1, 3]),
+                registry: journal_registry(Ballot::zero(), history, None),
+            },
         },
     });
     let (writes, replies) = drain_reconfigure(&mut member);
-    assert!(matches!(&replies[0], ReconfigureReply::Refused { .. }));
+    assert!(matches!(&replies[0], ReconfigureOutcome::Refused { .. }));
     assert!(writes.is_empty(), "a settled proposal is not stored");
     assert!(
         member.hard_state().pending.is_empty(),
@@ -620,15 +645,15 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     let mut mm = fresh(0);
     mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
     drain(&mut mm);
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(
         matches!(writes.as_slice(), [MatchmakerWriteOp::SetScalars(s)] if s.phase == MatchmakerPhase::Stopped)
     );
-    let ReconfigureReply::Stopped {
+    let ReconfigureOutcome::Stopped {
         generation,
         registry,
         successor,
@@ -641,13 +666,13 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     assert_eq!(registry.history.len(), 1);
     assert!(successor.is_none());
     // Idempotent: no second write.
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a re-sent stop writes nothing");
-    assert!(matches!(replies[0], ReconfigureReply::Stopped { .. }));
+    assert!(matches!(replies[0], ReconfigureOutcome::Stopped { .. }));
     // Frozen, and still frozen after a reboot.
     for mm in [
         &mut mm.clone(),
@@ -662,14 +687,16 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         );
     }
     // A stop for another generation is refused with what is known.
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: MatchmakerGeneration(4),
+        purpose: ReconfigurePurpose::Stop {
+            generation: MatchmakerGeneration(4),
+        },
     });
     let (_, replies) = drain_reconfigure(&mut mm);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Refused { current, phase: MatchmakerPhase::Stopped, .. } if *current == set(0, &[0, 1, 2])
+        ReconfigureOutcome::Refused { current, phase: MatchmakerPhase::Stopped, .. } if *current == set(0, &[0, 1, 2])
     ));
 }
 
@@ -677,45 +704,53 @@ fn a_stop_freezes_durably_and_is_idempotent() {
 /// a vote, both durable; a lower ballot is refused with the promise, and a
 /// higher one learns the vote (P2c's input).
 fn decree_over_generation_zero(mm: &mut Matchmaker, successor: &MatchmakerSet) {
-    mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
-        ballot: ballot(1, 5),
+        purpose: ReconfigurePurpose::DecreePrepare {
+            generation: G0,
+            ballot: ballot(1, 5),
+        },
     });
     let (writes, replies) = drain_reconfigure(mm);
     assert_eq!(writes.len(), 1, "a promise is durable");
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Promised { vote: None, .. }
+        ReconfigureOutcome::Promised { vote: None, .. }
     ));
-    mm.step_reconfigure(ReconfigureRequest::DecreeAccept {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
-        ballot: ballot(1, 5),
-        members: successor.members().to_vec(),
+        purpose: ReconfigurePurpose::DecreeAccept {
+            generation: G0,
+            ballot: ballot(1, 5),
+            members: successor.members().to_vec(),
+        },
     });
     let (writes, replies) = drain_reconfigure(mm);
     assert_eq!(writes.len(), 1, "a vote is durable");
-    assert!(matches!(&replies[0], ReconfigureReply::Accepted { .. }));
+    assert!(matches!(&replies[0], ReconfigureOutcome::Accepted { .. }));
     // A lower decree ballot is refused with the promise.
-    mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(4),
-        generation: G0,
-        ballot: ballot(1, 4),
+        purpose: ReconfigurePurpose::DecreePrepare {
+            generation: G0,
+            ballot: ballot(1, 4),
+        },
     });
     let (_, replies) = drain_reconfigure(mm);
     assert!(
-        matches!(&replies[0], ReconfigureReply::Nacked { promised, .. } if *promised == ballot(1, 5))
+        matches!(&replies[0], ReconfigureOutcome::Nacked { promised, .. } if *promised == ballot(1, 5))
     );
     // A higher one learns the vote (P2c's input).
-    mm.step_reconfigure(ReconfigureRequest::DecreePrepare {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(4),
-        generation: G0,
-        ballot: ballot(2, 4),
+        purpose: ReconfigurePurpose::DecreePrepare {
+            generation: G0,
+            ballot: ballot(2, 4),
+        },
     });
     let (_, replies) = drain_reconfigure(mm);
     assert!(
-        matches!(&replies[0], ReconfigureReply::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && *m == successor.members())
+        matches!(&replies[0], ReconfigureOutcome::Promised { vote: Some((b, m)), .. } if *b == ballot(1, 5) && *m == successor.members())
     );
 }
 
@@ -728,9 +763,9 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     let mut mm = fresh(0);
     mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
     drain(&mut mm);
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -742,24 +777,28 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
         registry: journal_registry(ballot(1, 1), history, None),
     };
     // A bootstrap for a set this matchmaker is not in is refused.
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: PendingBootstrap {
-            set: set(1, &[3, 4, 5]),
-            ..bootstrap.clone()
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: PendingBootstrap {
+                set: set(1, &[3, 4, 5]),
+                ..bootstrap.clone()
+            },
         },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a refused bootstrap writes nothing");
-    assert!(matches!(replies[0], ReconfigureReply::Refused { .. }));
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    assert!(matches!(replies[0], ReconfigureOutcome::Refused { .. }));
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: bootstrap.clone(),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: bootstrap.clone(),
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the pending bootstrap is durable");
     assert!(
-        matches!(&replies[0], ReconfigureReply::Bootstrapped { set: s, .. } if *s == successor)
+        matches!(&replies[0], ReconfigureOutcome::Bootstrapped { set: s, .. } if *s == successor)
     );
     // Still frozen at generation 0: generation 1 is not served yet.
     mm.step(MatchRequest::new(
@@ -779,7 +818,7 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     let (writes, replies) = chosen(&mut mm, 5, &successor);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Learned {
+        ReconfigureOutcome::Learned {
             activated: true,
             ..
         }
@@ -828,7 +867,7 @@ fn a_departed_matchmaker_answers_with_its_successor() {
     let (writes, replies) = chosen(&mut mm, 5, &successor);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Learned {
+        ReconfigureOutcome::Learned {
             activated: false,
             ..
         }
@@ -846,10 +885,12 @@ fn a_departed_matchmaker_answers_with_its_successor() {
     );
     // A second, different "chosen" for the same generation is refused
     // (the first record stands; the audit judges the conflict).
-    mm.step_reconfigure(ReconfigureRequest::Chosen {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        generation: G0,
-        successor: set(1, &[4, 5, 6]),
+        purpose: ReconfigurePurpose::Chosen {
+            generation: G0,
+            successor: set(1, &[4, 5, 6]),
+        },
     });
     let (writes, _) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a repeated bootstrap writes nothing");
@@ -906,9 +947,9 @@ fn a_gc_ack_names_the_floor_in_force() {
 #[test]
 fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let mut mm = fresh(0);
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -925,9 +966,9 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
 #[test]
 fn a_gc_ack_from_a_frozen_generation_says_it_is_stopped() {
     let mut mm = fresh(0);
-    mm.step_reconfigure(ReconfigureRequest::Stop {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
@@ -951,9 +992,9 @@ fn a_gc_ack_names_the_set_in_force_only_to_a_request_behind_it() {
     assert!(!ack.stopped);
 
     let mut stopped = fresh(0);
-    stopped.step_reconfigure(ReconfigureRequest::Stop {
+    stopped.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        generation: G0,
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut stopped);
     assert_eq!(
@@ -1239,27 +1280,29 @@ fn a_recorded_successor_takes_its_own_bootstrap_and_activates_only_once_held() {
     let (_, replies) = chosen(&mut mm, 5, &successor);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Learned {
+        ReconfigureOutcome::Learned {
             activated: false,
             ..
         }
     ));
     assert_eq!(mm.hard_state().successor.as_ref(), Some(&successor));
     assert_eq!(mm.set().generation, G0, "no bootstrap, no activation");
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: one_registration_bootstrap(&successor, 1),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: one_registration_bootstrap(&successor, 1),
+        },
     });
     let (_, replies) = drain_reconfigure(&mut mm);
     assert!(
-        matches!(&replies[0], ReconfigureReply::Bootstrapped { .. }),
+        matches!(&replies[0], ReconfigureOutcome::Bootstrapped { .. }),
         "the recorded successor's own bootstrap is not a competing one"
     );
     assert_eq!(mm.hard_state().pending.len(), 1);
     let (_, replies) = chosen(&mut mm, 5, &successor);
     assert!(matches!(
         &replies[0],
-        ReconfigureReply::Learned {
+        ReconfigureOutcome::Learned {
             activated: true,
             ..
         }
@@ -1276,20 +1319,24 @@ fn a_recorded_successor_takes_its_own_bootstrap_and_activates_only_once_held() {
 fn a_held_bootstrap_is_never_replaced() {
     let successor = set(1, &[0, 1, 2]);
     let mut mm = fresh(0);
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap: one_registration_bootstrap(&successor, 1),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: one_registration_bootstrap(&successor, 1),
+        },
     });
     let (writes, _) = drain_reconfigure(&mut mm);
     assert_eq!(writes.len(), 1, "the first bootstrap is durable");
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        bootstrap: one_registration_bootstrap(&successor, 2),
+        purpose: ReconfigurePurpose::Bootstrap {
+            bootstrap: one_registration_bootstrap(&successor, 2),
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a second reconstruction writes nothing");
     assert!(
-        matches!(&replies[0], ReconfigureReply::Bootstrapped { set, .. } if *set == successor),
+        matches!(&replies[0], ReconfigureOutcome::Bootstrapped { set, .. } if *set == successor),
         "the member answers that it holds the set"
     );
     assert_eq!(
@@ -1307,13 +1354,13 @@ fn a_bootstrap_with_a_record_below_its_floor_is_refused() {
     let mut mm = fresh(0);
     let mut bootstrap = one_registration_bootstrap(&successor, 1);
     bootstrap.registry.gc_watermark = ballot(2, 1);
-    mm.step_reconfigure(ReconfigureRequest::Bootstrap {
+    mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        bootstrap,
+        purpose: ReconfigurePurpose::Bootstrap { bootstrap },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a malformed bootstrap writes nothing");
-    assert!(matches!(&replies[0], ReconfigureReply::Refused { .. }));
+    assert!(matches!(&replies[0], ReconfigureOutcome::Refused { .. }));
     assert!(
         mm.hard_state().pending.is_empty(),
         "a refused bootstrap is not held"
