@@ -61,8 +61,8 @@ fails), and `TornFanout` sends two commands at one slot and ballot (`ONE_PROPOSA
 `paros-consensus` stops at a broken state. It follows TigerBeetle's Tiger Style:
 
 - `assert!`, on in release. There is no `debug_assert!` in the crate.
-- Preconditions, postconditions and invariants, about two assertions for each function on
-  average. A property is checked where it is written and again where it is read back (at persist
+- Preconditions, postconditions and invariants. Each assertion can fail: none restates the line
+  above it. A property is checked where it is written and again where it is read back (at persist
   and at boot). The negative space is asserted too.
 - `ColocatedNode::assert_invariants` runs at boot and at each public entry that changes state.
 - Each assertion is an oracle for free in each test, each walk and each mutant run.

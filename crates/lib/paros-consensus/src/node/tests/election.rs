@@ -97,7 +97,7 @@ fn election_fills_a_hole_the_promise_quorum_never_reported() {
     let mut nodes = wedge_after_election();
 
     assert_eq!(
-        nodes[1].election_gap_fills(),
+        nodes[1].counters().election_gap_fills,
         1,
         "the election found exactly one hole (slot 1) and filled it"
     );
@@ -437,7 +437,7 @@ fn a_recovery_page_counts_its_gap_fills() {
     let ready = n.ready();
     assert_eq!(ready.recovery_batch(), Some((3, 1, 0)));
     ready.advance();
-    assert_eq!(n.election_gap_fills(), 1);
+    assert_eq!(n.counters().election_gap_fills, 1);
 }
 
 #[test]

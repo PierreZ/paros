@@ -100,7 +100,7 @@ fn accept_repairs_a_faulty_slot_in_place() {
         "the faulty entry was repaired"
     );
     assert!(n.acceptor().records().contains_key(&Slot(3)));
-    let repaired = n.repair_counters().repaired;
+    let repaired = n.counters().repair.repaired;
     assert_eq!(repaired, 1);
 }
 
@@ -162,7 +162,11 @@ fn blocked_slot_waits_then_resolves_case1_from_a_straggler() {
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _m| to != NodeId(1));
     assert!(nodes[0].is_leader(), "the campaign still wins");
-    assert_eq!(nodes[0].blocked_repairs(), 1, "slot 3 is blocked: wait");
+    assert_eq!(
+        nodes[0].counters().blocked_repairs,
+        1,
+        "slot 3 is blocked: wait"
+    );
     assert!(
         !nodes[0].replica.is_chosen(Slot(3)),
         "a blocked slot is never no-op filled"
@@ -172,13 +176,13 @@ fn blocked_slot_waits_then_resolves_case1_from_a_straggler() {
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
     pump(&mut nodes, 0);
-    assert_eq!(nodes[0].blocked_repairs(), 0, "the probe closed");
+    assert_eq!(nodes[0].counters().blocked_repairs, 0, "the probe closed");
     assert_eq!(
         chosen_at(&nodes[0], 3),
         Some(val(40)),
         "the straggler's clean copy was recovered, not overwritten"
     );
-    let crate::node::RepairCounters { case1, case2, .. } = nodes[0].repair_counters();
+    let crate::node::RepairCounters { case1, case2, .. } = nodes[0].counters().repair;
     assert_eq!(case1, 1);
     assert_eq!(case2, 0);
 }
@@ -203,18 +207,22 @@ fn blocked_slot_waits_then_resolves_case2_from_a_straggler() {
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _m| to != NodeId(1));
     assert!(nodes[0].is_leader(), "the campaign still wins");
-    assert_eq!(nodes[0].blocked_repairs(), 1, "slot 3 is blocked: wait");
+    assert_eq!(
+        nodes[0].counters().blocked_repairs,
+        1,
+        "slot 3 is blocked: wait"
+    );
 
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
     nodes[0].tick();
     pump(&mut nodes, 0);
-    assert_eq!(nodes[0].blocked_repairs(), 0, "the probe closed");
+    assert_eq!(nodes[0].counters().blocked_repairs, 0, "the probe closed");
     assert_eq!(
         nodes[0].chosen_at(Slot(3)),
         Some(&Command::Control(Control::Noop)),
         "a quorum of none decides the slot a no-op"
     );
-    let crate::node::RepairCounters { case1, case2, .. } = nodes[0].repair_counters();
+    let crate::node::RepairCounters { case1, case2, .. } = nodes[0].counters().repair;
     assert_eq!(case1, 0);
     assert_eq!(case2, 1);
 }
@@ -235,7 +243,7 @@ fn recovery_timeout_steps_the_leader_down() {
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _m| to != NodeId(1));
     assert!(nodes[0].is_leader());
-    assert_eq!(nodes[0].blocked_repairs(), 1);
+    assert_eq!(nodes[0].counters().blocked_repairs, 1);
 
     // Nothing from node 1 ever arrives; node 2 keeps acking beats (so
     // `CheckQuorum` stays satisfied — the leader can reach a quorum, it just
@@ -246,11 +254,11 @@ fn recovery_timeout_steps_the_leader_down() {
         nodes[0].tick();
         let q = drain(&mut nodes[0]);
         deliver_filtered(&mut nodes, q, |to, _m| to != NodeId(1));
-        if nodes[0].repair_counters().step_downs > 0 {
+        if nodes[0].counters().repair.step_downs > 0 {
             break;
         }
     }
-    let step_downs = nodes[0].repair_counters().step_downs;
+    let step_downs = nodes[0].counters().repair.step_downs;
     assert_eq!(step_downs, 1, "the recovery timeout fired");
     assert!(!nodes[0].is_leader(), "the blocked leader resigned");
 }
@@ -495,7 +503,7 @@ fn ctrl_5_1_1_mixed_epoch_three_decisions_in_one_election() {
             "slot 1 decided as a no-op"
         );
     }
-    assert_eq!(nodes[1].blocked_repairs(), 0);
+    assert_eq!(nodes[1].counters().blocked_repairs, 0);
 }
 
 // ---- scrub repair (#362) ------------------------------------------------------
@@ -517,7 +525,7 @@ fn a_scrub_repair_writes_the_held_record_again() {
     disk.accepted.remove(&Slot(1));
     let chosen = n.hard_state().chosen_index;
     assert_eq!(n.repair_record(Slot(1)), Some(held_ballot));
-    assert_eq!(n.repair_counters().repaired, 1);
+    assert_eq!(n.counters().repair.repaired, 1);
     assert_eq!(n.hard_state().chosen_index, chosen);
     let writes = drain_writes(n);
     assert_eq!(
@@ -550,7 +558,7 @@ fn a_scrub_repair_without_a_readable_record_writes_nothing() {
         "a faulty slot heals elsewhere"
     );
     assert_eq!(n.repair_record(Slot(9)), None, "a slot never accepted");
-    assert_eq!(n.repair_counters().repaired, 0);
+    assert_eq!(n.counters().repair.repaired, 0);
     assert!(
         drain_writes(&mut n).is_empty(),
         "a repair of a slot never accepted writes nothing"
@@ -667,7 +675,7 @@ fn a_repair_probe_requery_carries_the_configuration_in_force() {
     faulty.insert(Slot(0), ballot(0, 2));
     n.step(promise_page(2, n.ballot(), BTreeMap::new(), faulty, None));
     assert!(n.is_leader());
-    assert_eq!(n.blocked_repairs(), 1, "slot 0 waits for node 1");
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
     n.set_election_timeout(NO_CHECK_QUORUM);
     let _ = drain(&mut n);
     n.tick();
@@ -692,7 +700,7 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
     faulty.insert(Slot(0), ballot(0, 2));
     n.step(promise_page(2, n.ballot(), BTreeMap::new(), faulty, None));
     assert!(n.is_leader());
-    assert_eq!(n.blocked_repairs(), 1, "slot 0 waits for node 1");
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
     let promised = n.hard_state().max_promised_ballot;
 
     // A trim point is taken only as the answer to a request.
@@ -702,7 +710,7 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
         point: Slot(1),
         state: crate::journal::JournalState::default(),
     });
-    assert_eq!(n.blocked_repairs(), 0, "the jump resolved slot 0");
+    assert_eq!(n.counters().blocked_repairs, 0, "the jump resolved slot 0");
     assert!(n.proposer().probe().is_none(), "the probe closed");
     assert_eq!(n.acceptor().first_slot(), Slot(1));
     assert!(n.is_leader(), "the jump keeps the leadership");

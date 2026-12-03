@@ -220,8 +220,8 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - `cargo fmt` (CI: `cargo fmt --all -- --check`)
 - `cargo clippy --all-targets -- -D warnings`
 - `RUSTDOCFLAGS="-D warnings" cargo doc -p paros-consensus --no-deps`
-- `scripts/check-module-style.sh`, `scripts/check-core-layers.sh` (and its `--self-test`),
-  `scripts/count-assertions.py --min <floor>` (#248 (TigerStyle assertions)) and `scripts/check-core-deps.sh`
+- `scripts/check-module-style.sh`, `scripts/check-core-layers.sh` (and its `--self-test`) and
+  `scripts/check-core-deps.sh`
   (the pure crates depend on no runtime, I/O or storage crate; `docs/architecture/04-roles.md` §4.4)
 - `scripts/check-layers.sh` (the layers of the crates, from the table `scripts/layers.sh`;
   `docs/architecture/04-roles.md` §4.4, "How CI holds the layers"), and
@@ -664,18 +664,16 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   violation: the assertion stays, with a comment that names the rule
   (`docs/architecture/03-8-identifiers-checkpoints-recovery-security.md` §3.11). `ColocatedNode::assert_invariants` runs at
   boot and every public mutating entry; public functions that assert document `# Panics`.
-- **Assertions are TigerStyle** (decided on 2026-10-04, #248): in `paros-consensus`, an average of at least two assertions per function; assert preconditions,
+- **Assertions are TigerStyle** (decided on 2026-10-04, #248): in `paros-consensus`, assert preconditions,
   postconditions and invariants; **pair** assertions (check a property where data is written and
   again where it is read back, e.g. at persist and at boot); assert the negative space as well as
   the positive; assert relationships between constants at compile time (`const _: () =
   assert!(..)`); split compound conditions into one assertion each. Every assertion is an
-  oracle for free in every test and every future simulation. `scripts/count-assertions.py`
-  measures the density per module; the `checks` job fails when the density of the crate falls
-  below its floor (`--min`), and a pull request that raises the density raises the floor. An
-  assertion must be able to fail (Pierre, 2026-12-02, shrink of the core): a pull request may
-  remove an assertion that restates the line above it or a check already made in the callee,
-  names each one in its description, and sets the floor to the measured density; a floor that
-  goes down for any other reason is a loosened judge. The trust rule above still holds: what a correct peer or
+  oracle for free in every test and every future simulation. **An assertion must be able to
+  fail** (Pierre, 2026-12-02 and 2026-12-03): an assertion that restates the line above it, or an
+  accessor on `&self` that checks again what `assert_invariants` checked at the end of the last
+  mutating call, is noise. There is no count of assertions per function and no density floor in
+  CI (Pierre, 2026-12-03: the floor blocked the removal of assertions that cannot fail). The trust rule above still holds: what a correct peer or
   client can send is a result, never a panic. Reference: TigerBeetle's `TIGER_STYLE.md`.
 - **Coverage probes in `paros-consensus`** (decided on 2026-10-09, #317): a rare protocol branch a
   test or a simulation must reach is a `probe!(reachable, "..")` or `probe!(sometimes, cond, "..")` at the line
@@ -735,5 +733,5 @@ notes), `docs/references/` (papers and source references; `docs/references/CLAUD
 them, with the shared-log prior art of the journal design: Delos, Northguard, LazyLog,
 SpecLog), `docs/archive/` (`v0.2.0-alpha.1/`: the recaps of the removed crates; `journal-design-a/`: what
 the second removal took, and the prompt of the work now; `paros-host/`: the host of actors, removed on 2026-11-25), `scripts/` (`build-wasm.sh`, `check-module-style.sh`,
-`check-core-layers.sh`, `count-assertions.py`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `mutate-tla.py`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
+`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `mutate-tla.py`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
 diff), `.claude/skills/` and `.claude/agents/`.

@@ -265,10 +265,6 @@ impl ColocatedNode {
         // Stepping down keeps every durable commitment and drops every
         // volatile leadership tally.
         assert!(
-            self.proposer.rounds().by_slot().is_empty(),
-            "a resigned leader holds no round"
-        );
-        assert!(
             self.proposer.authority().fence().is_none(),
             "a resigned leader holds no fence"
         );
@@ -328,10 +324,6 @@ impl ColocatedNode {
         self.needs_election_timeout = true;
         self.on_check_leader();
         assert!(
-            self.round_floor >= seen.round,
-            "the round floor covers the ballot seen"
-        );
-        assert!(
             self.ballot >= ballot,
             "a campaign never lowers the operating ballot"
         );
@@ -349,21 +341,13 @@ impl ColocatedNode {
     ///
     /// # Panics
     ///
-    /// If the timeout in force is not the one fed, or the request is not
-    /// cleared: a programmer error.
+    /// If a batch is still in flight, or an internal invariant is broken: a
+    /// programmer error.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, ticks)))]
     pub fn set_election_timeout(&mut self, ticks: u64) {
         self.assert_landed();
         self.election_timeout = ticks;
         self.needs_election_timeout = false;
-        assert!(
-            self.election_timeout == ticks,
-            "the driver's timeout is the one in force"
-        );
-        assert!(
-            !self.needs_election_timeout,
-            "a fed timeout clears the request"
-        );
         self.assert_invariants();
     }
 
@@ -392,15 +376,6 @@ impl ColocatedNode {
         self.pool.sort_unstable();
         self.pool.dedup();
         let grew = self.pool.len() > before;
-        // Postconditions: the pool only grew, and still holds the boot pool.
-        assert!(self.pool.len() >= before, "the pool never shrinks");
-        assert!(
-            self.config
-                .pool()
-                .iter()
-                .all(|n| self.pool.binary_search(n).is_ok()),
-            "the pool always holds the boot pool"
-        );
         self.assert_invariants();
         grew
     }
@@ -421,10 +396,6 @@ impl ColocatedNode {
     pub fn extend_matchmaker_pool(&mut self, matchmakers: &[MatchmakerId]) -> bool {
         self.assert_landed();
         if !self.config.has_matchmakers() {
-            assert!(
-                self.matchmakers.is_none(),
-                "a plain deployment believes no matchmaker set"
-            );
             return false;
         }
         let before = self.matchmaker_pool.len();
@@ -432,18 +403,6 @@ impl ColocatedNode {
         self.matchmaker_pool.sort_unstable();
         self.matchmaker_pool.dedup();
         let grew = self.matchmaker_pool.len() > before;
-        // Postconditions: the pool only grew, and still holds the boot pool.
-        assert!(
-            self.matchmaker_pool.len() >= before,
-            "the matchmaker pool never shrinks"
-        );
-        assert!(
-            self.config
-                .matchmaker_pool()
-                .iter()
-                .all(|m| self.matchmaker_pool.binary_search(m).is_ok()),
-            "the matchmaker pool always holds the boot pool"
-        );
         self.assert_invariants();
         grew
     }

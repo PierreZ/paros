@@ -13,6 +13,7 @@ use super::{Ballot, BeliefSource, ColocatedNode, NodeRole, Slot};
 use crate::contract::write::RetireMark;
 use crate::membership::AcceptorConfig;
 use crate::proposer::Round;
+use crate::types::Weigh;
 
 /// The three durable watermarks a node only ever raises: the promise, the
 /// chosen index and the compaction floor. Captured at a public entry point
@@ -198,7 +199,68 @@ impl ColocatedNode {
         self.assert_pooled_configurations();
         self.assert_chosen_records();
         self.assert_pull_invariants();
+        self.assert_counter_invariants();
+        self.assert_matchmaker_pool();
         self.belief.assert_invariants(&self.pool);
+        // The election clock only counts ticks, and starts again at zero.
+        assert!(
+            self.election_elapsed <= self.tick_count,
+            "the election clock never runs ahead of the node's ticks"
+        );
+    }
+
+    /// The matchmaker pool, like the node pool, is sorted and only grows
+    /// from boot ([`ColocatedNode::extend_matchmaker_pool`]).
+    fn assert_matchmaker_pool(&self) {
+        assert!(
+            self.matchmaker_pool.windows(2).all(|w| w[0] < w[1]),
+            "the matchmaker pool is sorted and deduplicated"
+        );
+        assert!(
+            self.matchmaker_pool.len() >= self.config.matchmaker_pool().len(),
+            "the matchmaker pool only grows from boot"
+        );
+    }
+
+    /// The counters count only paths the deployment has: plain Multi-Paxos
+    /// never moves its configuration, so it never skips a campaign, resigns
+    /// a non-member, reads without a basis, refuses a pre-read for an
+    /// unheard belief or matchmakes; and every `Noop` fill took a slot the
+    /// allocator handed out.
+    fn assert_counter_invariants(&self) {
+        let counters = &self.counters;
+        let next = self.proposer.next_slot().0;
+        assert!(
+            counters.election_gap_fills <= next,
+            "gap fills never outnumber the allocated slots"
+        );
+        assert!(
+            counters.watermark_fills <= next,
+            "watermark fills never outnumber the allocated slots"
+        );
+        if self.config.has_matchmakers() {
+            return;
+        }
+        assert!(
+            counters.membership.campaigns_skipped == 0,
+            "only a matchmaker deployment skips a campaign"
+        );
+        assert!(
+            counters.membership.step_downs == 0,
+            "only a matchmaker deployment resigns a non-member"
+        );
+        assert!(
+            counters.membership.reads_without_basis == 0,
+            "only a matchmaker deployment reads without a basis"
+        );
+        assert!(
+            counters.membership.pre_reads_refused_unheard == 0,
+            "only a matchmaker deployment refuses a pre-read for an unheard belief"
+        );
+        assert!(
+            counters.matchmaking_timeouts == 0,
+            "only a matchmaker deployment matchmakes"
+        );
     }
 
     /// The `None` arm (root `AGENTS.md`, "Plain Multi-Paxos is a shape of
@@ -252,6 +314,13 @@ impl ColocatedNode {
                 "a GC campaign's prior configurations are drawn from the pool"
             );
         }
+        assert!(
+            self.quorum_reads
+                .pending()
+                .iter()
+                .all(|r| self.pooled_all(r.config())),
+            "an open read asks a configuration drawn from the pool"
+        );
     }
 
     /// The read side of the pair that `mark_chosen` asserts at the write: a
@@ -274,6 +343,16 @@ impl ColocatedNode {
                 "a chosen slot holds its authoritative accepted record"
             );
         }
+        // The retained bytes bound the last chosen record's weight: a slip
+        // of the byte count on a middle record, which the acceptor's own
+        // check (first and last record) does not see.
+        assert!(
+            self.replica
+                .chosen_index()
+                .and_then(|slot| self.replica.chosen_at(&self.acceptor, slot))
+                .is_none_or(|command| command.weight() <= self.acceptor.retained_bytes()),
+            "the retained bytes bound the last chosen record's weight"
+        );
     }
 
     /// The beat-triggered pull ([`super::PULL_FALLBACK_BEATS`]): the count
@@ -589,6 +668,7 @@ impl ColocatedNode {
                     self.ballot.node == self.config.id,
                     "an operating ballot names its own node"
                 );
+                assert!(self.leader.is_none(), "a candidate follows no leader");
                 // A live campaign's promise sits at its ballot: `open_campaign`
                 // promises the ballot it opens at, and every path that
                 // raises the promise past it closes the campaign (a higher
@@ -661,6 +741,23 @@ impl ColocatedNode {
         assert!(
             self.leader == Some(self.config.id),
             "a leader knows itself as leader"
+        );
+        // A leader's election clock is stopped at zero: only a follower or a
+        // candidate counts toward a timeout.
+        assert!(
+            self.election_elapsed == 0,
+            "a leader's election clock is stopped"
+        );
+        // The `CheckQuorum` window counts missed acks of the leader's
+        // members only, never its own.
+        let missed = self.proposer.authority().missed();
+        assert!(
+            missed.len() <= self.belief.config().members().len(),
+            "a leader counts missed windows of its members only"
+        );
+        assert!(
+            !missed.contains_key(&self.config.id),
+            "a leader never misses its own ack"
         );
         // Ballot zero is no one's: every leadership runs at a minted round.
         assert!(

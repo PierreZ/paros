@@ -44,7 +44,7 @@ fn a_node_outside_its_bootstrap_belief_probes_instead_of_skipping() {
     fire_election(&mut n);
     assert_eq!(n.role(), NodeRole::Follower, "a probe is not a campaign");
     assert_eq!(
-        n.membership_counters().campaigns_skipped,
+        n.counters().membership.campaigns_skipped,
         0,
         "nothing was skipped"
     );
@@ -145,7 +145,7 @@ fn a_probe_that_finds_no_reconfiguration_settles_a_spare() {
     assert_eq!(n.role(), NodeRole::Follower);
     fire_election(&mut n);
     assert_eq!(
-        n.membership_counters().campaigns_skipped,
+        n.counters().membership.campaigns_skipped,
         1,
         "the settled spare skips"
     );

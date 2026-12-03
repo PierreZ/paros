@@ -67,13 +67,7 @@ impl ColocatedNode {
     /// `config` on the wire: itself on a matchmaker deployment, nothing on
     /// plain Multi-Paxos (see the note above).
     pub(super) fn wire_config_of(&self, config: &AcceptorConfig) -> Option<AcceptorConfig> {
-        let wire = self.config.has_matchmakers().then(|| config.clone());
-        // The plain path carries no configuration, ever.
-        assert!(
-            wire.is_some() == self.config.has_matchmakers(),
-            "only a matchmaker deployment carries a configuration on the wire"
-        );
-        wire
+        self.config.has_matchmakers().then(|| config.clone())
     }
 
     /// The configuration in force on the wire — what a beat and a colocated
@@ -96,25 +90,9 @@ impl ColocatedNode {
     /// configuration chose (finding 1 of the paros-consensus review of
     /// 2026-11-16).
     pub(super) fn wire_read_fence(&self) -> Option<Ballot> {
-        let fence = self
-            .config
+        self.config
             .has_matchmakers()
-            .then(|| self.acceptor.promised().max(self.belief.since()));
-        assert!(
-            fence.is_some() == self.config.has_matchmakers(),
-            "only a matchmaker deployment carries a read fence"
-        );
-        if let Some(fence) = fence {
-            assert!(
-                fence >= self.acceptor.promised(),
-                "the read fence covers the promise"
-            );
-            assert!(
-                fence >= self.belief.since(),
-                "the read fence covers the belief ballot"
-            );
-        }
-        fence
+            .then(|| self.acceptor.promised().max(self.belief.since()))
     }
 
     /// Whether this node's promise is its own campaign that sent no
@@ -150,10 +128,6 @@ impl ColocatedNode {
     pub(super) fn reader_fence(&self, config: &AcceptorConfig) -> Option<Ballot> {
         let fence = self.wire_read_fence()?;
         if self.promise_is_own_unprepared() && !config.contains(self.config.id) {
-            assert!(
-                self.belief.since() <= fence,
-                "the exception only lowers the fence"
-            );
             return Some(self.belief.since());
         }
         Some(fence)
@@ -166,19 +140,11 @@ impl ColocatedNode {
     /// in what it carries — the open election's `C_b` when there is one —
     /// not in when.
     pub(super) fn phase1_wire_config(&self) -> Option<AcceptorConfig> {
-        if !self.config.has_matchmakers() {
-            return None;
-        }
         let config = self
             .proposer
             .election()
-            .map(|e| e.config().clone())
-            .or_else(|| Some(self.belief.config().clone()));
-        assert!(
-            config.is_some(),
-            "a matchmaker deployment's Prepare carries C_b"
-        );
-        config
+            .map_or_else(|| self.belief.config(), |e| e.config());
+        self.wire_config_of(config)
     }
 
     /// Adopt `config` as the latest known configuration when the follower
@@ -195,10 +161,6 @@ impl ColocatedNode {
         self.adopt_configuration(config.expect("a learned configuration is present"), ballot);
         // A learned configuration is strictly newer than the belief it
         // replaces: the binding only moves forward off the wire.
-        assert!(
-            self.belief.since() == ballot,
-            "a learned configuration binds its ballot"
-        );
         assert!(
             self.belief.since() > since,
             "a learned configuration is newer"
@@ -235,13 +197,7 @@ impl ColocatedNode {
     /// its promise: the operating ballot rises to it (never falls), and the
     /// configuration it carries is learned ([`ColocatedNode::learn_config`]).
     pub(super) fn follow_ballot(&mut self, ballot: Ballot, config: Option<AcceptorConfig>) {
-        let before = self.ballot;
         self.ballot = self.ballot.max(ballot);
-        assert!(self.ballot >= before, "the operating ballot never falls");
-        assert!(
-            self.ballot >= ballot,
-            "the operating ballot reaches a followed ballot"
-        );
         self.learn_config(ballot, config);
     }
 
@@ -280,14 +236,6 @@ impl ColocatedNode {
             self.belief.since() == since,
             "the configuration binds its ballot"
         );
-        assert!(
-            self.probe.is_none(),
-            "an adopted belief answers any open probe"
-        );
-        assert!(
-            self.closed_probe.is_none(),
-            "an adopted belief retires a closed probe's late answers"
-        );
     }
 
     /// Name the reconfiguration fact the belief now matches (#278): the
@@ -304,10 +252,6 @@ impl ColocatedNode {
             "a belief is bound at or above the fact it matches"
         );
         self.belief_fact = fact;
-        assert!(
-            self.belief_fact == fact,
-            "the belief names the fact it matches"
-        );
     }
 
     /// Record that `acceptors`/`acceptors_since` just moved: if the new
@@ -317,18 +261,9 @@ impl ColocatedNode {
     /// [`ColocatedNode::may_retire`] never under-reports the membership it must
     /// outlive.
     fn record_membership(&mut self) {
-        let fence = self.last_member_ballot;
         if self.is_acceptor() {
             self.last_member_ballot = self.last_member_ballot.max(self.belief.since());
-            assert!(
-                self.last_member_ballot >= self.belief.since(),
-                "a member's fence covers its configuration's ballot"
-            );
         }
-        assert!(
-            self.last_member_ballot >= fence,
-            "the membership fence never falls"
-        );
         // The second thing every configuration move does (#143): a quorum
         // read opened against the superseded configuration asked a row that
         // need not intersect the successor's columns, so it may never
@@ -341,22 +276,12 @@ impl ColocatedNode {
     /// fan-out (commits, beats, catch-up), which reaches spares and removed
     /// members so every replica keeps the chosen log.
     pub(super) fn broadcast(&mut self, msg: Message) {
-        let queued = self.pending_messages.len();
         self.pending_messages.push((Audience::Learners, msg));
-        assert!(
-            self.pending_messages.len() == queued + 1,
-            "a broadcast queues one message"
-        );
     }
 
     /// Queue `msg` to the one node `to`.
     pub(super) fn send(&mut self, to: NodeId, msg: Message) {
-        let queued = self.pending_messages.len();
         self.pending_messages.push((Audience::Node(to), msg));
-        assert!(
-            self.pending_messages.len() == queued + 1,
-            "a send queues one message"
-        );
     }
 
     /// Queue one `Prepare` at `ballot` from `from_slot`, carrying `config`,
@@ -377,30 +302,19 @@ impl ColocatedNode {
         );
         // The owner testimony covers this Prepare before it leaves.
         self.phase1_opened = self.phase1_opened.max(ballot);
-        assert!(
-            self.phase1_opened >= ballot,
-            "the owner testimony covers every Prepare this node sends"
-        );
         let prepare = Message::Prepare {
             reply_to: self.config.id,
             ballot,
             from_slot,
             config,
         };
-        let queued = self.pending_messages.len();
-        let mut sent = 0_usize;
         for to in targets {
             assert!(
                 to != self.config.id,
                 "a node never prepares itself over the wire"
             );
             self.send(to, prepare.clone());
-            sent += 1;
         }
-        assert!(
-            self.pending_messages.len() == queued + sent,
-            "one Prepare per target"
-        );
     }
 
     /// The lowest slot this node still misses: the first faulty slot of the
@@ -445,10 +359,6 @@ impl ColocatedNode {
     pub(super) fn catch_up_request(&mut self, from_slot: Slot) -> Message {
         let open = self.open_catch_up();
         self.catchup_asked = Some(open.map_or(from_slot, |a| a.min(from_slot)));
-        assert!(
-            self.catchup_asked.is_some_and(|a| a <= from_slot),
-            "a request is recorded as asked"
-        );
         Message::CatchUpRequest {
             from: self.config.id,
             from_slot,
@@ -548,40 +458,16 @@ impl ColocatedNode {
         first
     }
 
-    // ---- settledness --------------------------------------------------------
-    //
-    // Two predicates over the Phase-1-shaped work a leadership may still
-    // hold open, and the difference between them is deliberate.
-    //
-    // `phase1_work_open` is the *proposer's* half alone — an election
-    // recovery or a CTRL repair probe, the two tallies that were reported by
-    // a Phase-1 quorum and re-propose or decide on its strength. It is what
-    // delegation asks (`may_delegate`: a proxy never runs the rounds a fresh
-    // leadership's recovery depends on) and what the non-member step-down in
-    // `tick` asks (a removed leader resigns once its recovery and repair
-    // closed and its rounds decided).
-    //
-    // `leadership_settled` is the same question asked where the leadership
-    // is moved or built on — a GC floor (`gc_covered`), a reconfiguration
-    // (`reconfigure`).
-
-    /// Whether Phase-1-shaped work is open on the proposer: an election
-    /// recovery or a repair probe (see the note above).
-    pub(super) fn phase1_work_open(&self) -> bool {
-        let open = self.proposer.recovery().is_some() || self.proposer.probe().is_some();
-        // Phase-1-shaped work is a leadership's: it dies with it.
-        if open {
-            assert!(
-                self.role == NodeRole::Leader,
-                "only a leader holds Phase-1-shaped work"
-            );
-        }
-        open
-    }
-
-    /// Whether the leadership is **settled**: no Phase-1-shaped work open
-    /// on the proposer ([`ColocatedNode::phase1_work_open`]).
+    /// Whether the leadership is **settled**: no Phase-1-shaped work is
+    /// open on the proposer, neither an election recovery nor a CTRL repair
+    /// probe. Both tallies were reported by a Phase-1 quorum and re-propose
+    /// or decide on its strength, so only a settled leadership delegates a
+    /// round (a proxy never runs a round that a fresh recovery depends on),
+    /// sets a GC floor, reconfigures and fills up to a vote watermark, and a
+    /// removed leader resigns only once settled. Always true on a node that
+    /// does not lead: Phase-1-shaped work dies with the leadership
+    /// (`assert_leadership_state_invariants`).
     pub(super) fn leadership_settled(&self) -> bool {
-        !self.phase1_work_open()
+        self.proposer.recovery().is_none() && self.proposer.probe().is_none()
     }
 }

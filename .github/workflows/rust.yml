@@ -77,13 +77,6 @@ jobs:
       # #730 (paros-consensus rework): foundations <- roles <- deployments.
       - name: Check the paros-consensus layers
         run: scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test
-      # #248 (TigerStyle assertions): the assertions per function of paros-consensus and of
-      # paros-controller only go up. Each floor is the density of main, to four places; a pull
-      # request that raises a density raises its floor.
-      - name: Check the assertion density
-        run: |
-          scripts/count-assertions.py --min 1.6408
-          scripts/count-assertions.py --src crates/lib/paros-controller/src --min 2.0476
       # scripts/mutants.sh: cargo-mutants 27.1 deletes the fields of some struct updates in every
       # run, whatever `--re` says, so each such mutant costs every second pass of the nightly about
       # 20 minutes of trace checks. A list that matches nothing must be empty. `--list` builds

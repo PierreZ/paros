@@ -61,8 +61,8 @@ impl ColocatedNode {
                 reachable,
                 "reconfiguration: a node outside the acceptor set declines to campaign"
             );
-            self.counters.non_member_campaigns_skipped =
-                self.counters.non_member_campaigns_skipped.saturating_add(1);
+            self.counters.membership.campaigns_skipped =
+                self.counters.membership.campaigns_skipped.saturating_add(1);
             // A heard belief that leaves this node outside is re-asked on
             // the same clock (#270): a probe may have adopted a
             // reconfiguration only one matchmaker held, which no quorum ever
@@ -580,7 +580,7 @@ impl ColocatedNode {
                 continue;
             }
             if decision.command.is_some() {
-                self.counters.repair_case1 += 1;
+                self.counters.repair.case1 += 1;
             } else {
                 // Case 2 invents a `Noop` from a full Q1 of qualifying `none`.
                 // A slot inside this node's own chosen prefix was decided by
@@ -591,7 +591,7 @@ impl ColocatedNode {
                     slot >= self.first_unchosen(),
                     "a quorum of none never resolves a slot inside the chosen prefix"
                 );
-                self.counters.repair_case2 += 1;
+                self.counters.repair.case2 += 1;
             }
             // Case 2's filler is the deployment's to choose: the probe
             // reports "a quorum knows of no value here", and this wiring —

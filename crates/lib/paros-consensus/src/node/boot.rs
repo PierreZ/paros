@@ -9,8 +9,8 @@
 //! read back rather than persisted beside it.
 
 use super::{
-    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, Counters, NodeRole,
-    Proposer, Replica, Slot, Storage,
+    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, NodeCounters,
+    NodeRole, Proposer, Replica, Slot, Storage,
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
@@ -152,7 +152,7 @@ impl ColocatedNode {
             catchup_asked: None,
             election_timeout: 0,
             needs_election_timeout: true,
-            counters: Counters::default(),
+            counters: NodeCounters::default(),
             proposer: {
                 let mut proposer = Proposer::new();
                 // The allocator frontier the durable log implies: one past the

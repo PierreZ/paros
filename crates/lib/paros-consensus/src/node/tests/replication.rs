@@ -56,7 +56,7 @@ fn a_leader_without_an_ack_quorum_steps_down_after_its_window() {
     );
     assert!(at <= 6, "within two ack windows, demoted at tick {at}");
     assert_eq!(nodes[0].role(), NodeRole::Follower);
-    assert_eq!(nodes[0].quorum_lost_step_downs(), 1);
+    assert_eq!(nodes[0].counters().quorum_lost_step_downs, 1);
     assert!(
         nodes[0].needs_election_timeout(),
         "the demoted leader re-enters the ordinary election path"
@@ -131,7 +131,7 @@ fn a_leader_hearing_acks_keeps_leadership_across_windows() {
         pump(&mut nodes, 0); // beats out, acks back, window credited
         assert!(nodes[0].is_leader(), "a reachable leader never demotes");
     }
-    assert_eq!(nodes[0].quorum_lost_step_downs(), 0);
+    assert_eq!(nodes[0].counters().quorum_lost_step_downs, 0);
     // Every window closed with an ack quorum, and each is counted held:
     // eight ticks of two-tick windows (the driver's election backoff
     // reads it as a settlement).
@@ -311,7 +311,7 @@ fn a_step_down_makes_a_never_re_sent_hole_permanent_until_the_noop_fill() {
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
     assert!(nodes[1].is_leader());
     assert_eq!(
-        nodes[1].election_gap_fills(),
+        nodes[1].counters().election_gap_fills,
         1,
         "the new leader found the hole the quorum never reported and filled it"
     );
