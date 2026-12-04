@@ -350,6 +350,11 @@ fn a_refusal_after_a_registration_is_ignored() {
         m.quorum_reachable(&set),
         "the registered matchmaker and the silent one still make a quorum"
     );
+    m.refuse_retired(MatchmakerId(2));
+    assert!(
+        !m.quorum_reachable(&set),
+        "the refusals of the two others leave no quorum"
+    );
 }
 
 /// Shrink away from the leader: it drives the change, casts no vote of its

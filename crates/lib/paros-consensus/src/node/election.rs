@@ -574,11 +574,12 @@ impl ColocatedNode {
         );
         for decision in decisions {
             let slot = decision.slot;
-            // A blocked slot leaves the probe when this node learns it
-            // chosen (`probe_resolved_elsewhere` in `learn`) and when a
-            // trim-point jump drops it (`probe_retain_from`); a compaction
-            // drops only chosen slots. So a decision is for a slot still open
-            // above the floor.
+            // The probe opens with no chosen slot and none below the floor
+            // (`close_phase1` above). Later, a slot leaves it when this node
+            // learns it chosen (`probe_resolved_elsewhere` in `learn`) and
+            // when a trim-point jump drops it (`probe_retain_from`); a
+            // compaction drops only chosen slots, which left already. So a
+            // decision is for a slot not chosen, above the floor.
             assert!(
                 !self.replica.is_chosen(slot),
                 "a repair decision is for a slot not chosen yet"
@@ -656,10 +657,16 @@ impl ColocatedNode {
         // faulty-reported slots it could not decide (Case 3) go to the repair
         // probe — except those already chosen here, whose value re-replicates
         // through the normal commit/catch-up paths and repairs the faulty
-        // copies in place.
+        // copies in place, and those below the compaction floor: a trim-point
+        // jump during the campaign (`on_trimmed_to` takes one on a candidate)
+        // or a compaction moved the floor past them, so they are chosen and
+        // no longer retained here (`Replica::is_chosen` is false below the
+        // floor). The probe holds only retained slots, as
+        // `probe_retain_from` keeps it at a later jump.
+        let floor = self.acceptor.first_slot();
         let outcome = self
             .proposer
-            .close_phase1(|slot| self.replica.is_chosen(slot));
+            .close_phase1(|slot| slot < floor || self.replica.is_chosen(slot));
         // Post-win restatement of the pool half of the win condition (the
         // quorum half is restated by the component, the ballot half in the
         // postcondition block below): every counted promise came from the

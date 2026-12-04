@@ -630,3 +630,37 @@ fn a_follower_ahead_replays_from_past_the_beat_s_commit() {
         "a beat at the follower's own chosen index asks no replay"
     );
 }
+
+/// A trim-point jump during a campaign moves the floor past a slot that a
+/// promise reported faulty: the won leadership's repair probe leaves that
+/// slot out, so a late promise that holds the slot decides nothing below
+/// the floor. Before the fix the probe opened on the slot, and the
+/// straggler's `have` resolved it into a round below the floor.
+#[test]
+fn a_jump_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
+    let mut c = node(0, &[0, 1, 2, 3, 4]);
+    campaign(&mut c);
+    let b = c.ballot;
+    let _ = drain(&mut c);
+    c.step(promise(1, b).faulty(BTreeMap::from([(Slot(0), ballot(1, 4))])));
+    let _ = c.catch_up_request(Slot(0));
+    c.step(Message::TrimmedTo {
+        from: NodeId(4),
+        point: Slot(1),
+        state: crate::journal::JournalState::default(),
+    });
+    assert_eq!(c.acceptor().first_slot(), Slot(1));
+    c.step(promise(2, b));
+    assert!(c.is_leader(), "promises of 0, 1 and 2 elect node 0");
+    assert!(
+        c.proposer().probe().is_none(),
+        "the only faulty slot lies below the floor: nothing is blocked"
+    );
+    assert_eq!(c.counters().blocked_repairs, 0);
+    c.step(promise(3, b).accepted(BTreeMap::from([(
+        Slot(0),
+        (ballot(1, 4), Command::Control(Control::Noop)),
+    )])));
+    assert!(c.is_leader());
+    assert!(c.proposer().probe().is_none());
+}
