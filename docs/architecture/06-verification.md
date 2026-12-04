@@ -56,9 +56,9 @@ not serve. The check reads the cell once each pass and heals on 3 passes in a ro
 waits 1 s after a failed pass, as `FoundationDB`'s `waitForQuietDatabase` does in simulation
 (`fdbserver/QuietDatabase.actor.cpp`, lines 925 to 979, release 7.3.43). Each cause is its own
 assertion, so a red names its cause. No scenario strikes after the cutoff, and no operator starts
-or finishes an operation, ends a window, drains, creates or restarts in the tail. **Open**: the
+or finishes an operation, ends a window, drains, creates or restarts in the tail. A known limit of v1 (§12, L3): the
 bound is today `recovery_budget_ms` plus the longest `machine_replace_after` a node drew; the gate
-of phase 4 replaces it with one fixed bound. **Open**: the target sizes of control journals and
+of phase 4 replaces it with one fixed bound. A known limit of v1 (§12, L3): the target sizes of control journals and
 sets are not judged yet, only their members (decided at the gate of phase 4).
 The other tail checks still run after the heal check.
 
@@ -78,7 +78,7 @@ stopped making progress. The nine "cell lost" and "set lost" excuses are one ver
 truth (`tail::judge_lost`), a red asserted once at the end of the tail; the checks of a lost
 cell or a lost set do not judge it again, and step 7.2 deletes the verdict. The simulator
 refuses first the faults beyond a promise (step 1.9): a red with the cause of a loss or of wipes
-past a quorum is a gap in that refusal. **Open**: a double storage fault is not asked of the
+past a quorum is a gap in that refusal. A known limit of v1 (§12, L3): a double storage fault is not asked of the
 policy yet; the rot atlas of step 7.1 places rot. Some checks keep a scope that is a
 definition and not a skip: a node down for good (a wipe, a retirement, a corruption crash with
 its own assertion, a stop) is not waited for, because a dead machine stays dead; a record
@@ -100,7 +100,7 @@ not strike. The layout lists `2F+1` initial members and every other machine, all
 give way to it. On three creates in four, a journal asks for `F` failures over `P` partitions,
 the mode the storage machines exactly place: with spares a lost member has a machine to go to,
 and without one the predicate judges the typed reason (`CannotPlace`). Each shape is its own
-gate. **Open**: the share of a quarter is this step's reading of "a share of the seeds"; the
+gate. A known limit of v1 (§12, L3): the share of a quarter is this step's reading of "a share of the seeds"; the
 scorecard of step 1.4 decides it.
 
 **Step 1.9 in the code** (#1098 (`can_kill` policy), then #1179 (the kill policy as shards)).
@@ -148,7 +148,7 @@ tests and `consensus-sim` as the judge (`.cargo/mutants.toml`, the `Mutants` wor
 caught; four of them first by the liveness cause "no tenant is left mid-operation", not by the oracle
 their bug is aimed at. Two survive because the hunt's seeds do not reach their state
 (#1177 (mutants whose state the seeds never reach)), and one equivalent mutant is deleted.
-**Open**: the items of #973 (mutants for the oracles) that are not mutants of a known bug (a
+A known limit of v1 (§12, L3): the items of #973 (mutants for the oracles) that are not mutants of a known bug (a
 cargo-mutants run over `audit/`, the workload oracles as pure functions, the four oracle
 families with no mutant) are tracked in #1177.
 
@@ -168,7 +168,7 @@ the unit and integration tests and the TLA+ checks; `paros-sim` still builds so 
 rot. The nightly hunt stops too, and the red record of main keeps its last state. No thread fixes
 a simulation red of main while the simulation is off. The simulation comes back in CI only when
 the mechanisms that heal the cell are built, with no list of known causes (Pierre, 2026-11-18:
-"sim should be added back once proper mechanisms have been implemented"). **Open**: the step
+"sim should be added back once proper mechanisms have been implemented"). A known limit of v1 (§12, L3): the step
 that turns it on again; the reading is after the gates of phases 4 (recovery) and 5 (heal),
 which close most of the causes of #1183. Until then, each simulation gate is a local hunt, and
 its result goes in the gate's pull request. FoundationDB keeps its
@@ -313,7 +313,7 @@ same view as the change that it judges.
     this kind for `paros-consensus`: a change of behaviour shows as a diff of a trace.
 
   A trace that TLC finds is also an input: it becomes a red unit test before the fix (the proof
-  rule). **Open** (step 1.6 decides it): whether the traces that a model accepts are also
+  rule). A known limit of v1 (§12, L2) (step 1.6 decides it): whether the traces that a model accepts are also
   replayed on `paros-consensus` as a conformance check.
 
 Three working rules keep these checks honest (`AGENTS.md`, *Workflow rules*): a pull request

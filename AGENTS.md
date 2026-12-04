@@ -58,9 +58,9 @@ of the website and their wasm engine. Five removals came before:
 Read the recap before you copy an idea back.
 
 **The shrink of the core (Pierre, 2026-12-02).** The goal is one stable version of
-`paros-consensus`: Matchmaker Paxos and Compartmentalized Paxos stay; segments, the leader
-handoff, the rejoin of a retired node, the tenant id and the TLA+ models with no code leave the
-tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
+`paros-consensus`: Matchmaker Paxos and Compartmentalized Paxos stay, with the retirement
+check, the matchmaker set handover and the rejoin of a retired node; segments, the leader
+handoff, the tenant id and the TLA+ models with no code left the tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
 "The work in order"). The tree before the first removal is commit `3a02fe0` of main. The move
 of a segment to a new set of machines (the cut of D12 and D13, `Config::segment_replicas`, the
 models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first,
@@ -68,7 +68,9 @@ then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the 
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
 leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
-rejoin comes next.
+rejoin stays: the plan that Pierre agreed keeps it, because it closes a liveness hole (a node
+that the matchmakers hold retired while it still runs). What the core does not do in v1 is in
+`docs/architecture/12-known-limits-v1.md`.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
 (single decree, Multi-Paxos, matchmakers, grid quorums, proxy leaders,

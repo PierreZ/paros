@@ -79,7 +79,7 @@ with the v1 scope), decision 1). The registration matchmaker of the paper stays 
 `paros-consensus` for the users of the library (section 4.3). The register of the journal is an
 optional role beside it, and section 2.16 lists its fields, writers and guards. There, "in force"
 means the state that the seal end of the predecessor gives, and the step that lets old acceptors
-stop is the retire (section 2.16); the "switch" below is the word of rule 1 for the core. **Open**
+stop is the retire (section 2.16); the "switch" below is the word of rule 1 for the core. A known limit of v1 (§12, L1)
 (#1189 and step 2.3 decide): how steps 2.3 to 2.5 change, since they turn the core's matchmaker
 into the register and delete the registrations.
 
@@ -214,7 +214,7 @@ crate, one model crate, one knob struct and one observation trait for every laye
 crates are cut by layer of meaning. Each layer owns its messages, its knobs, its events, its
 model and its walk. The test for each crate is: can a program that is not paros use it alone?
 Nothing of this section is built before the journal v1 is done (#1323 (build the paros journal
-v1)). The crate names are **Open**.
+v1)). The crate names are a known limit of v1 (§12, L8).
 
 These points are decided:
 
@@ -257,7 +257,7 @@ These points are decided:
   interface of moonpool RPC, with one one-way method for each message of the role. A reply of
   the protocol (a `Promise`) is a later one-way message, because the step sends it after its
   persist. The calls of a client at the frontend are calls with replies. No role takes opaque
-  bytes through one method. **Open** (#1330 (the moonpool adapter)): the protobuf types are
+  bytes through one method. A known limit of v1 (§12, L11) (#1330 (the moonpool adapter)): the protobuf types are
   written by hand or generated from the Rust types of the pure crates.
 - **An info table at each control level** (Pierre, 2026-11-22; the equivalent of FoundationDB's
   `ServerDBInfo`). The holder of the term of a level keeps a transient table of references, with
@@ -269,7 +269,7 @@ These points are decided:
   it is up (its address and its incarnation), and it tells each tenant coordinator the roles of
   that tenant that it hosts, a few at a time. The table is pure state of the coordinator; only
   the push is in the adapter. The core still knows no tenant: a journal role takes the
-  references of its peers through a port. **Open**: the exact fields, and the tenant and cell
+  references of its peers through a port. A known limit of v1 (§12, L12): the exact fields, and the tenant and cell
   tables are built before the universe table.
 - **A machine answers "which reference serves this id now"** with one fixed method. A caller
   whose reference is refused asks it one time. So the peers of a role that restarted find it
@@ -302,7 +302,7 @@ These points are decided:
      endpoint of a coordinator. A machine gets a new reference at each incarnation (a dynamic
      reference of moonpool RPC), so an order to an incarnation that is gone comes back to its
      sender as an error.
-  6. **`Assign` is idempotent by its request id.** **Open** (#1419 (the tenancy wrapper and
+  6. **`Assign` is idempotent by its request id.** A known limit of v1 (§12, L13) (#1419 (the tenancy wrapper and
      paros-names)): the exact form of the birth nonce of the key that `Assign` carries.
   7. **A deposed coordinator stops** on a refused order (a newer term began) and on a refused write
      to its control journal.
@@ -347,7 +347,7 @@ write data to it, inspired from zookeeper client"; he chose option B of
 `/mnt/project-files/design/election-zookeeper-2026-11-24/proposal.md`, "the log is the server").
 The prior art is Zelos, the ZooKeeper clone that Facebook built over the Delos shared log
 (`docs/references/papers/delos-log-structured-protocols/`). The crate name (`paros-election` for now),
-the record header key (`paros-election` for now) and the model folder name are **Open**. The model
+the record header key (`paros-election` for now) and the model folder name are a known limit of v1 (§12, L8). The model
 `specs/tla/coord/` and the crate were removed with the journal of design A on 2026-11-24; both
 are at the git tag `journal-design-a`, and the store is to be built again on the new journal.
 
@@ -376,7 +376,7 @@ are at the git tag `journal-design-a`, and the store is to be built again on the
   nothing. Without the tombstone, a late `open` brings the session back with an empty row, and a
   late copy of its first write applies two times. A member settles its record only from its own
   fold. TLC: `OnceEach` (controls `no_dedup` and `no_tomb`), `EphemeralsEnd` (control `no_void`),
-  `SettledTrue`. **Open**: the tombstones grow the state; how to drop old ones (for example a
+  `SettledTrue`. A known limit of v1 (§12, L14): the tombstones grow the state; how to drop old ones (for example a
   session id that names the position of its `open`).
 - **Expiry is a compare-and-set on the session's last position.** The store reads no clock. A
   member that saw no record of a session since position `last` for one timeout, on the clock the
@@ -416,11 +416,11 @@ are at the git tag `journal-design-a`, and the store is to be built again on the
   It can starve: under steady writes, a record often lands between the read and the checkpoint.
 - **Built, then removed** (#1420 (paros-election)): `crates/lib/paros-election` built these
   rules on the journal of design A, with a walk in `journal-sim`. Both are at the git tag
-  `journal-design-a`, with the three rules that the code added to the model and the **Open**
-  points of the crate.
+  `journal-design-a`, with the three rules that the code added to the model and the open points of
+  the crate (§12, L14).
 - **Not proved**: the liveness of the latch (after the holder stops and faults stop, a new holder
   leads), and the liveness of the checkpoint (one checkpoint lands at `at + 1` under steady
-  writes; a design that tolerates records between the read and the checkpoint is **Open**). **Open**: who sends expiries and checkpoints (any member, or the holder of an internal
+  writes; a design that tolerates records between the read and the checkpoint is a known limit of v1 (§12, L14)). A known limit of v1 (§12, L14): who sends expiries and checkpoints (any member, or the holder of an internal
   latch), the heartbeat and timeout values, the size limit of a checkpoint, and whether `TTL` and
   `CONTAINER` nodes are in the first version.
 
@@ -443,7 +443,7 @@ the same table, and `scripts/check-layers.sh --wasm` builds each of them for
 `wasm32-unknown-unknown`. `scripts/check-examples.sh` stays the check that each composing crate
 has an example. A new crate gets its row in the pull request that creates it.
 
-The table today, as a proposal (the names and the numbers are **Open**, open point 1 of #1409):
+The table today, as a proposal (the names and the numbers are a known limit of v1 (§12, L8), open point 1 of #1409):
 
 | Layer | Crates today | Why there |
 |---|---|---|
@@ -456,4 +456,4 @@ The calls of the placement port are `standing`, `place` and `release`, and the c
 own control journal through the same port (Pierre, 2026-11-22, #1421 (the placement port);
 `docs/journal/06-controller.md` §J6.3 (tag `journal-design-a`), `specs/tla/placement-port/`).
 
-**Open**: the layer table. It is a proposal until Pierre agrees.
+A known limit of v1 (§12, L8): the layer table. It is a proposal until Pierre agrees.

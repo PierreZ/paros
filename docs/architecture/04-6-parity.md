@@ -44,7 +44,7 @@ The marks in the "Home" column:
 | F13 | A machine that comes back at another address registers it; a machine whose registry fold is stuck gets the cell's book again | `register.rs`, `cell/watch.rs` | #1422 (the takeover by a new controller), #1425 (the info tables) |
 | F14 | Static stability: a machine serves its roles and finds its peers from its cached registry when the coordinator is down | `cache.rs`, `node/system.rs` | #1426, #1425, #1427 (the machine lookup) |
 | F15 | Balance the cell: acceptors and leaders move off loaded machines; `cell balance` shows it, `--pause` and `--resume` | `tenant/balancing.rs`, `cmd/cell/balance.rs` | #1423, #1421, #1434. The balance of leaders: question 2 of §4.5 |
-| F16 | `cell configure`: the durability of the control plane, `auto` (grows with the storage machines) or `manual` | `cmd/cell.rs`, `tenant/controls.rs` | #1423 (the cell's own control journal is **Open** in #1421 and #1423) |
+| F16 | `cell configure`: the durability of the control plane, `auto` (grows with the storage machines) or `manual` | `cmd/cell.rs`, `tenant/controls.rs` | #1423 (the cell's own control journal is a known limit of v1 (§12, L7) in #1421 and #1423) |
 | F17 | Machine classes `storage` and `stateless`; a machine's zone and rack | `paros-model/src/machine.rs`, `MachineFacts` | #1426 |
 | F18 | The cell coordinator is elected among the machines; no machine is special after `init` | `cell/campaign.rs` | #1420 (paros-election), #1423 |
 | F19 | A clean stop (first signal) hands each leadership on, with a bound and a backstop; a second signal exits as a crash | `parosd/src/main.rs` | #1429 |

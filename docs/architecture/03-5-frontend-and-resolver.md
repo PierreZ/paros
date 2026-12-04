@@ -218,7 +218,7 @@ pairs and mints tokens for any role.
   is free again after its delete. A tenant token also carries the tenant's `u64` id (amended by
   Pierre on 2026-11-22, #1419 (the tenancy wrapper and paros-names), section 3.8): the verifier
   checks it against the id that the name resolves to, so a token for `acme` fails on a later
-  tenant named `acme`. **Open** (#1431): how the offline mint learns that id.
+  tenant named `acme`. A known limit of v1 (§12, L6) (#1431): how the offline mint learns that id.
 - **Token content** (#400, `paros-authz-biscuit`). The authority block holds `role(..)`,
   `tenant(<name>)` and `tenant_id(<u64>)` for the tenant role, a `subject(..)` label and an expiry check. For each
   request the verifier adds `time`, `operation`, `op_class`, `access` (`read` or `write`),

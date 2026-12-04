@@ -16,8 +16,9 @@ in these files ("decision 15") is a row of the table of Pierre's decisions in th
 
 **Two marks.** A rule that a TLA+ model must still prove carries the mark **Not proved**, with
 the model and the gate that proves it (the proof rule, section 1.1). The mark goes when that
-gate is green. A rule that the plan leaves open carries the mark **Open**, with the step that
-decides it: the docs do not guess a value that nobody decided.
+gate is green. A rule that the plan leaves open is a known limit of v1: §12 lists each one, with
+what v1 does and the step or issue that decides it, and the chapter names its entry. The docs do
+not guess a value that nobody decided.
 
 Older decisions keep their dates and issues: the universe, the control hierarchy, identifiers,
 checkpoints, recovery and the fenced `Truncate` (2026-10-02); the leader-uuid API with its two
@@ -65,6 +66,7 @@ stays valid: find its file in the section map.
 18. [07-changes-milestones-done.md](07-changes-milestones-done.md): §7 The rework: phases and steps; §8 Milestones; §9 The toy, done means
 19. [10-sources.md](10-sources.md): §10 Sources
 20. [11-alternatives.md](11-alternatives.md): §11 Alternatives considered
+21. [12-known-limits-v1.md](12-known-limits-v1.md): §12 Known limits of v1
 
 ## Section map
 
@@ -118,3 +120,4 @@ stays valid: find its file in the section map.
 | §9 | The toy, done means | [07-changes-milestones-done.md](07-changes-milestones-done.md) |
 | §10 | Sources | [10-sources.md](10-sources.md) |
 | §11 | Alternatives considered | [11-alternatives.md](11-alternatives.md) |
+| §12 | Known limits of v1 | [12-known-limits-v1.md](12-known-limits-v1.md) |

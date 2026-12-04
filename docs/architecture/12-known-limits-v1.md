@@ -1,0 +1,76 @@
+[← 11-alternatives.md](11-alternatives.md) · [Index](README.md)
+
+## 12. Known limits of v1
+
+Version 1 is one stable version of `paros-consensus` (Pierre, 2026-12-02: Matchmaker Paxos and
+Compartmentalized Paxos, plan <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>). This chapter
+lists what v1 does not do. Each entry was a point marked **Open** in another chapter; that
+chapter now names the entry here. An entry says what v1 does, and what decides the point later.
+An entry does not change a recorded decision.
+
+Entries L1 and L2 are about the consensus core. Entries L3 to L14 are about the service above
+the core (parosd, the coordinators, the coordination store, the simulation of the whole
+service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
+`journal-design-a`, and the parosd plan (#1409 (build the layered parosd)) decides each point
+when its part is built again.
+
+### 12.1 The consensus core
+
+- **L1. The matchmaker is the registration matchmaker of the paper.** v1 does not turn the
+  matchmaker into the register of rule 1 (a campaign that reads the configuration in force and
+  registers nothing), and steps 2.3 to 2.5 of §7 are not done. Rule 1 is not planned for v1
+  (§4, "Rule 1: seal the latest configuration"). The registration matchmaker stays for the users
+  of the library (Pierre, 2026-11-20, #1315 (bring docs and models in step with the v1 scope));
+  the register of the journal is an optional role beside it (§2.16), decided with the new
+  journal plan.
+- **L2. TLC traces are not replayed on the core as a conformance run.** v1 checks the other
+  way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
+  (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
+  the fix (§6, the proof rule). A replay of every trace that a model accepts on
+  `paros-consensus` is not built.
+
+### 12.2 The simulation of the whole service
+
+- **L3. No simulation of the whole service.** The simulation of the cell (`paros-sim`) was
+  removed on 2026-11-19 (`docs/archive/v0.2.0-alpha.1/README.md`). So these points of §6 wait
+  for it (#1445 (the whole journal under moonpool-sim)): the bound of the heal check (today
+  `recovery_budget_ms` plus the longest `machine_replace_after`; phase 4 gives one fixed bound),
+  the target sizes of control journals and sets, a double storage fault in the fault policy, the
+  share of seeds that a gate of step 1.4 asks, the oracle mutants of #973 that #1177 tracks, and
+  the step that turns the simulation of the service on in CI again. In v1, `consensus-sim`
+  judges the core: walks with faults on, the trace checks and the coverage gate.
+
+### 12.3 The service above the core
+
+- **L4. The coordinators do not move onto the coordination store** (§3.3, rule 3). Decided after
+  the store is built.
+- **L5. A leader moves only by an election.** The cooperative handoff left the core on
+  2026-12-02 (`docs/archive/handoff/`). So the balance of leaders (§3.3) and the WPaxos
+  majority-zone policy (§3.4, #581) have no move with no election. Decided with the balance of
+  leaders.
+- **L6. The offline mint does not learn the `u64` of a tenant** (§3.5, §3.8). Decided by #1431
+  (the frontend role, the resolver and the Biscuit adapter).
+- **L7. The cell's own control journal** and its durability (`cell configure`, F16 of §4.6) are
+  decided by #1421 (the placement port) and #1423 (the control crate and its cell module).
+- **L8. The names of the crates to come, and the layer table.** The names in §4.4 and §4.5
+  (`paros-election` for the store, its record header key and its model folder) are placeholders
+  until each crate is created. CI holds the layer table of the crates that exist
+  (`scripts/layers.sh`); the numbers of the crates to come are a proposal until Pierre agrees
+  (open point 1 of #1409).
+- **L9. Where a tenant coordinator runs on a small cell** (hosted by the cell term or not, C6 of
+  §4.5) is decided by #1423 and #1430 (the tenant catalog in the cell).
+- **L10. Where the leader candidates of a journal run** (§4.5): the answer of §4.5 puts them with
+  the stateless roles; #1421 confirms it.
+- **L11. The protobuf types** of the moonpool adapter are written by hand or generated from the
+  Rust types (§4.4). Decided by #1330 (the moonpool adapter).
+- **L12. The fields of the info table** of each control level (§4.4). The tenant and cell tables
+  are built before the universe table.
+- **L13. The birth nonce of `Assign`** (§3.8, §4.4). The first build has none; the form of the
+  key, and whether a control journal that recovery rebuilds needs a nonce or tombstones rebuilt
+  from the hosts, are decided by #1419 (the tenancy wrapper and paros-names) and with recovery
+  (§3.10).
+- **L14. The open points of the coordination store** (§4.4): how to drop old tombstones, a
+  checkpoint that tolerates records between the read and the checkpoint, who sends expiries and
+  checkpoints, the heartbeat and timeout values, the size limit of a checkpoint, and whether
+  `TTL` and `CONTAINER` nodes are in the first version. Decided when the store is built again on
+  the new journal (#1420 (paros-election)).

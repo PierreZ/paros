@@ -47,7 +47,7 @@ candidate) fail.
 - **The public election library is a coordination store** (Pierre, 2026-11-24, option B of the
   proposal of that day; section 4.4, "The coordination store"). It owns a multi-writer journal,
   and a user elects a leader with its latch. It replaces the first plan of decision 13, in which
-  the public election API was the same `SetLeader` term as the coordinators'. **Open** (after
+  the public election API was the same `SetLeader` term as the coordinators'. A known limit of v1 (§12, L4) (after
   the store is built): whether the coordinators move onto the store too, which changes rule 3.
 - **Each control journal has one writer, its coordinator.** An operator or a client sends a
   request with an idempotency id, and the coordinator writes it under its own term. No admin
@@ -221,7 +221,7 @@ rule 4. The vocabulary is **balance**: the actor is the balancer, its view is `C
   gap. When every zone is within it, it compares the busiest and the least busy machine of a
   zone: a gap of `balance_busy_spread` busyness steps or more (default 5) is a gap. A gap must
   hold for `balance_rounds` rounds in a row (the hysteresis). On a balanced cell it also
-  balances the leaders. **Open**: how a leader moves with no handoff (the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`) is decided with the
+  balances the leaders. A known limit of v1 (§12, L5): how a leader moves with no handoff (the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`) is decided with the
   balance of leaders.
 - **Repair comes first.** No balance move starts while a machine is draining, slow, down or gone,
   or while a role sits on a machine that leaves. One balance move runs at a time.
