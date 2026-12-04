@@ -574,9 +574,19 @@ impl ColocatedNode {
         );
         for decision in decisions {
             let slot = decision.slot;
-            if self.replica.is_chosen(slot) || slot < self.acceptor.first_slot() {
-                continue;
-            }
+            // A blocked slot leaves the probe when this node learns it
+            // chosen (`probe_resolved_elsewhere` in `learn`) and when a
+            // trim-point jump drops it (`probe_retain_from`); a compaction
+            // drops only chosen slots. So a decision is for a slot still open
+            // above the floor.
+            assert!(
+                !self.replica.is_chosen(slot),
+                "a repair decision is for a slot not chosen yet"
+            );
+            assert!(
+                slot >= self.acceptor.first_slot(),
+                "a repair decision lies above the compaction floor"
+            );
             if decision.command.is_some() {
                 self.counters.repair.case1 += 1;
             } else {

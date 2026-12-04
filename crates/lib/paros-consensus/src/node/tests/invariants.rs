@@ -400,6 +400,45 @@ fn a_silent_hole_under_the_chosen_index_refuses_to_boot() {
     let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
 }
 
+/// A sealed journal state that breaks its own invariant refuses to boot:
+/// only the boot's last check (`assert_invariants`) reads the sealed state
+/// back, so a boot without it would run on a corrupted fold.
+#[test]
+#[should_panic(expected = "a journal's first position never passes its next one")]
+fn a_sealed_state_with_its_first_position_past_its_next_refuses_to_boot() {
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.sealed.first_seq = Seq(5);
+    storage.sealed.next_seq = Seq(4);
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// An in-flight accept round on a node that is not the leader trips the
+/// node: a deposed leader drops its rounds when it steps down.
+#[test]
+#[should_panic(expected = "only a leader holds in-flight accept rounds")]
+fn a_follower_with_an_in_flight_round_trips_the_node() {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    let _ = nodes[0].propose(entry(1, 1, 10));
+    assert!(!nodes[0].proposer.rounds().by_slot().is_empty());
+    nodes[0].role = NodeRole::Follower;
+    nodes[0].assert_invariants();
+}
+
+/// A leadership fence on a node that is not the leader trips the node.
+#[test]
+#[should_panic(expected = "only a leader holds a leadership fence")]
+fn a_follower_with_a_leadership_fence_trips_the_node() {
+    // A leadership won over a log holds a fence: the highest slot its
+    // prepare quorum reported.
+    let mut nodes = cluster_with_three_chosen();
+    make_leader(&mut nodes, 1);
+    assert!(nodes[1].proposer.rounds().by_slot().is_empty());
+    assert_eq!(nodes[1].proposer.authority().fence(), Some(Slot(2)));
+    nodes[1].role = NodeRole::Follower;
+    nodes[1].assert_invariants();
+}
+
 // ---- the view and the counters -----------------------------------------------
 
 #[test]
