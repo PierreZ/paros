@@ -226,8 +226,11 @@ Phase1Done(b) ==
     /\ UNCHANGED rvars
 
 \* Node n follows the leadership of b: it learns the configuration, bound to b.
-\* No guard on b >= prom[n]: a node that campaigned above b may still learn
-\* the configuration of b; a campaign may register any configuration.
+\* No guard on b >= prom[n]. The code follows a beat only at or above its
+\* promise (`node/replication.rs`), so the model lets more: a node that
+\* campaigned above b may still learn the configuration of b. Each pass
+\* check holds on this larger set of behaviours, and each control of the
+\* folder finds its bug with the guard too.
 Hear(n, b) ==
     /\ status[b] = "leading"
     /\ n \notin retired \cup crashed
@@ -308,7 +311,10 @@ SendAsk(n, w) ==
                    belief, fence, prom, eff, acks, retired, restarts, inc, gone, joined, back,
                    crashed, refused>>
 
-\* No guard on <<m, w, e>> \notin acks[n]: a second yes adds nothing.
+\* No guard on <<m, w, e>> \notin acks[n]: a second yes adds nothing to acks.
+\* It can write the record of tomb[m] again after a rejoin that m took: with
+\* "tagged" (the code) the guard on gone below refuses it; "early" is a
+\* control.
 AskOne(n, w, e, m) ==
     /\ IF Rejoin = "off" THEN MayRetire(n, w) /\ e = inc[n] ELSE <<n, w, e>> \in asks
     /\ \A r \in reg[m] : ~ (r[1] > w /\ n \in r[2])
@@ -387,8 +393,9 @@ Needed ==
 \* Node n crashes for good, with no retire check. Each configuration that the
 \* journal still needs keeps a live Phase-1 quorum.
 \* No guard on n \notin retired \cup crashed: a second crash changes
-\* nothing, and a retired node that crashes only spends the budget (Alive
-\* counts it out either way).
+\* nothing. The crash of a retired node only removes steps: Live counts
+\* crashed nodes, so Phase1Done and Reconfigure can stop for a
+\* configuration that names it.
 Crash(n) ==
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}

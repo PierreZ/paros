@@ -322,9 +322,12 @@ Decide(b, s) ==
 CatchUp(n, p) ==
   LET new == {s \in Slots : ~Holds(n, s) /\ learned[p][s] # None}
       top == Max({prom[n]} \cup {vote[p][s].bal : s \in new})
-  \* No guard on FirstUnchosen(n) >= floor[p]: below that floor the peer
-  \* answers `TrimmedTo` (TrimTo). A replay of the slots that p still holds
-  \* copies chosen values only (LearnedChosen), so the model lets it too.
+  \* No guard on FirstUnchosen(n) >= floor[p]. Below that floor the code
+  \* answers `TrimmedTo` (TrimTo) and never replays (`node/catch_up.rs`), so
+  \* the model lets more: a replay of the slots that p still holds copies
+  \* chosen values only (LearnedChosen). Each pass check holds on this larger
+  \* set of behaviours, and each control of the folder finds its bug with
+  \* the guard too.
   IN /\ Up(n)
      /\ learned' = [learned EXCEPT ![n] = [s \in Slots |->
                       IF s \in new THEN learned[p][s] ELSE @[s]]]
