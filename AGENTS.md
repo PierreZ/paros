@@ -59,8 +59,7 @@ Read the recap before you copy an idea back.
 
 **The shrink of the core (Pierre, 2026-12-02).** The goal is one stable version of
 `paros-consensus`: Matchmaker Paxos and Compartmentalized Paxos stay, with the retirement
-check, the matchmaker set handover and the rejoin of a retired node; segments, the leader
-handoff, the tenant id and the TLA+ models with no code left the tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
+check and the matchmaker set handover; segments, the leader handoff, the tenant id and the TLA+ models with no code left the tree, one pull request each (plan: <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>, table
 "The work in order"). The tree before the first removal is commit `3a02fe0` of main. The move
 of a segment to a new set of machines (the cut of D12 and D13, `Config::segment_replicas`, the
 models `segment-move/`, `segment-cut/`, `segment-join/` and `segment-order/`) is removed first,
@@ -68,8 +67,10 @@ then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the 
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
 leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
-rejoin stays: the plan that Pierre agreed keeps it, because it closes a liveness hole (a node
-that the matchmakers hold retired while it still runs). What the core does not do in v1 is in
+rejoin of a retired node is still in the tree: its removal (step R3 of the plan) waits for
+`specs/tla/retire-fence/` to show, with `Rejoin = "off"`, that a node the matchmakers refuse
+cannot strand the journal. The rejoin closes that liveness hole today. If the model does not
+show it, the removal stops and Pierre decides. What the core does not do in v1 is in
 `docs/architecture/12-known-limits-v1.md`.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
@@ -401,7 +402,9 @@ Other tools: `nix shell nixpkgs#<tool> -c …`; a missing tool goes into the fla
 - **Never guess** (Pierre, 2026-11-16). Do not invent a number, a default, a name or a reading
   of a decision. When a fact is missing, find it (the code, the docs, FoundationDB, the
   issue) or ask Pierre. When a sentence is your reading and not a checked fact, say so. In a
-  design text, an open point is marked **Open** with the step that decides it.
+  design text, an open point names the step that decides it: in `docs/architecture/` it is an
+  entry of §12 (`12-known-limits-v1.md`) that the chapter names, and elsewhere it is marked
+  **Open**.
 - **Moonpool questions**: read <https://pierrez.github.io/moonpool/llms.html> before its source
   (`moonpool-consultant` agent).
 - **Name every issue and PR number** (decided on 2026-10-10): write a short name next to it,

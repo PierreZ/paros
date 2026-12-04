@@ -8,7 +8,8 @@ lists what v1 does not do. Each entry was a point marked **Open** in another cha
 chapter now names the entry here. An entry says what v1 does, and what decides the point later.
 An entry does not change a recorded decision.
 
-Entries L1 and L2 are about the consensus core. Entries L3 to L14 are about the service above
+Entries L1 and L2 are about the consensus core, and L15 about the journal controller. Entries
+L3 to L14 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
 `journal-design-a`, and the parosd plan (#1409 (build the layered parosd)) decides each point
@@ -21,13 +22,13 @@ when its part is built again.
   registers nothing), and steps 2.3 to 2.5 of §7 are not done. Rule 1 is not planned for v1
   (§4, "Rule 1: seal the latest configuration"). The registration matchmaker stays for the users
   of the library (Pierre, 2026-11-20, #1315 (bring docs and models in step with the v1 scope));
-  the register of the journal is an optional role beside it (§2.16), decided with the new
-  journal plan.
+  the register of the journal is an optional role beside it (§2.16). Step 2.3 of §7 decides how
+  steps 2.3 to 2.5 change; it is restated before it starts.
 - **L2. TLC traces are not replayed on the core as a conformance run.** v1 checks the other
   way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
   (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
   the fix (§6, the proof rule). A replay of every trace that a model accepts on
-  `paros-consensus` is not built.
+  `paros-consensus` is not built; step 1.6 of §7 decides whether it is.
 
 ### 12.2 The simulation of the whole service
 
@@ -42,11 +43,11 @@ when its part is built again.
 
 ### 12.3 The service above the core
 
-- **L4. The coordinators do not move onto the coordination store** (§3.3, rule 3). Decided after
-  the store is built.
+- **L4. Whether the coordinators move onto the coordination store** (§3.3, rule 3) is decided
+  after the store is built.
 - **L5. A leader moves only by an election.** The cooperative handoff left the core on
   2026-12-02 (`docs/archive/handoff/`). So the balance of leaders (§3.3) and the WPaxos
-  majority-zone policy (§3.4, #581) have no move with no election. Decided with the balance of
+  majority-zone policy (§3.4, #581) have no way to move a leader other than an election. Decided with the balance of
   leaders.
 - **L6. The offline mint does not learn the `u64` of a tenant** (§3.5, §3.8). Decided by #1431
   (the frontend role, the resolver and the Biscuit adapter).
@@ -64,7 +65,7 @@ when its part is built again.
 - **L11. The protobuf types** of the moonpool adapter are written by hand or generated from the
   Rust types (§4.4). Decided by #1330 (the moonpool adapter).
 - **L12. The fields of the info table** of each control level (§4.4). The tenant and cell tables
-  are built before the universe table.
+  are built before the universe table. No step decides the fields yet.
 - **L13. The birth nonce of `Assign`** (§3.8, §4.4). The first build has none; the form of the
   key, and whether a control journal that recovery rebuilds needs a nonce or tombstones rebuilt
   from the hosts, are decided by #1419 (the tenancy wrapper and paros-names) and with recovery
@@ -74,3 +75,11 @@ when its part is built again.
   checkpoints, the heartbeat and timeout values, the size limit of a checkpoint, and whether
   `TTL` and `CONTAINER` nodes are in the first version. Decided when the store is built again on
   the new journal (#1420 (paros-election)).
+
+### 12.4 The journal controller
+
+- **L15. No walk makes the thresholds of the controller matter** (§4.8). The walk of the
+  controller reads every party at each tick, so `max_age` and `silent_windows` heal every seed
+  whatever their values; v1 uses `max_age: 4` and `silent_windows: 2`, and the caller chooses
+  its `Policy`. A walk where feedback arrives late in the quiet phase is not built. #1421 (the
+  cell runs the controller of each journal) decides it.

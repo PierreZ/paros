@@ -420,7 +420,8 @@ are at the git tag `journal-design-a`, and the store is to be built again on the
   the crate (§12, L14).
 - **Not proved**: the liveness of the latch (after the holder stops and faults stop, a new holder
   leads), and the liveness of the checkpoint (one checkpoint lands at `at + 1` under steady
-  writes; a design that tolerates records between the read and the checkpoint is a known limit of v1 (§12, L14)). A known limit of v1 (§12, L14): who sends expiries and checkpoints (any member, or the holder of an internal
+  writes; a design that tolerates records between the read and the checkpoint is not decided).
+  These and the next points are a known limit of v1 (§12, L14): who sends expiries and checkpoints (any member, or the holder of an internal
   latch), the heartbeat and timeout values, the size limit of a checkpoint, and whether `TTL` and
   `CONTAINER` nodes are in the first version.
 
