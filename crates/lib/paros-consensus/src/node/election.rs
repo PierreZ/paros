@@ -575,7 +575,7 @@ impl ColocatedNode {
         for decision in decisions {
             let slot = decision.slot;
             // The probe opens with no chosen slot and none below the floor
-            // (`close_phase1` above). Later, a slot leaves it when this node
+            // (`close_phase1` in `try_become_leader`). Later, a slot leaves it when this node
             // learns it chosen (`probe_resolved_elsewhere` in `learn`) and
             // when a trim-point jump drops it (`probe_retain_from`); a
             // compaction drops only chosen slots, which left already. So a
@@ -816,8 +816,11 @@ impl ColocatedNode {
         recovered: &BTreeMap<Slot, (Ballot, Command)>,
         blocked: &BTreeSet<Slot>,
     ) {
+        // A slot below the compaction floor is chosen and trimmed here
+        // (`Replica::is_chosen` is false there): nothing to heal.
+        let floor = self.acceptor.first_slot();
         let prefix_heals: Vec<(Slot, Ballot, Command)> = recovered
-            .range(..self.first_unchosen())
+            .range(floor..self.first_unchosen())
             .filter(|(slot, _)| !blocked.contains(slot) && !self.replica.is_chosen(**slot))
             .map(|(slot, (ballot, command))| (*slot, *ballot, command.clone()))
             .collect();

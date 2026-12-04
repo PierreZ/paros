@@ -651,8 +651,9 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
 
     /// Close the won Phase 1: hand its tally to the leadership and open the
     /// repair probe for every faulty-reported slot the tally could not
-    /// decide (Case 3). `is_chosen` names the slots already decided here —
-    /// a faulty report at one of them needs no probe: the value re-replicates
+    /// decide (Case 3). `is_chosen` names the slots already decided here or
+    /// below the caller's compaction floor — a faulty report at one of them
+    /// needs no probe: the value re-replicates
     /// through the normal commit/catch-up paths, repairing the faulty copies
     /// in place. Every Phase-2 round and the re-send cursor are reset: a
     /// fresh leadership starts with nothing in flight.
