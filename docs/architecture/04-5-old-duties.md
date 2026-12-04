@@ -8,8 +8,7 @@ has one row here, with its duty, the state that it reads, and its new home under
 issues of #1409 cite the rows by their number (C3 for the third row of the coordinator table).
 The old code is at the tag `v0.2.0-alpha.1`; its recaps are
 [`docs/archive/v0.2.0-alpha.1/`](../archive/v0.2.0-alpha.1/README.md). The crate names are the
-placeholders of §4.4 and of the issues; they stay **Open** until #1411 (CI checks that hold the
-layering) fixes the layer table.
+placeholders of §4.4 and of the issues until each crate is created (§12, L8).
 
 The table comes from the code, not from the module docs alone: each entry point was followed
 (`serve_term`, the campaign loop of `cell/campaign.rs`, `Watch::round`, `answer_until`,
@@ -54,7 +53,7 @@ candidacy only.
 | C3 | `cell/campaign.rs` | The candidacy: the election loop, the candidates from the election journal's slots, the jitter, the hand-on to a successor, the renewals while a duty runs, the chain of steps, the BUGGIFY draws of a term | The election journal, the registry (`displaced`, `candidates`) | `paros-election` (#1420): the term, the campaign, the renewal, the hand-on. The candidates come from the bookings of `paros-cell`. The chain of steps is replaced by the placement port's grants (C10) |
 | C4 | `cell/answers.rs` | The request inbox of a term: `Register`, `JournalRequest`, `CapacityRequest`, `JoinUniverse`, with `not_coordinator` from an ended term | The term's desk and session | `paros-rsm` (#1418): one answer for each request id, from the recorded outcome. Each request kind is a typed method of its role's interface in the adapter (#1417). `Register` becomes the registration of #1422 and #1425 |
 | C5 | `cell/capacity.rs` | The grant of a booking: a request id, a booking id drawn for each slot, one `GrantCapacity`; a refusal at apply recorded under the same id | The registry (machines, capacity, class, bookings) | `paros-cell` (#1423): the answer to `place` of the placement port (#1421). Correction 7 of the plan applies: the id is in the fold before any slot is booked |
-| C6 | `cell/footprints.rs` | Keep each tenant's footprint whole: place a tenant's coordinator on a `stateless` machine, place a dead one again, move a slot off a draining machine; book the cell and universe tenants' footprints once they fit | The registry (grants, bookings, machines) | `paros-cell` (#1423): footprints are grants of the port. **Open** in #1423 and #1430: whether a tenant coordinator runs hosted by the cell term on a small cell |
+| C6 | `cell/footprints.rs` | Keep each tenant's footprint whole: place a tenant's coordinator on a `stateless` machine, place a dead one again, move a slot off a draining machine; book the cell and universe tenants' footprints once they fit | The registry (grants, bookings, machines) | `paros-cell` (#1423): footprints are grants of the port. A known limit of v1 (§12, L9) in #1423 and #1430: whether a tenant coordinator runs hosted by the cell term on a small cell |
 | C7 | `cell/moving.rs` | The cell's side of a tenant move between cells: `ReleaseTenant`, `MovePeers`, `AdoptTenant`, `MovedTenant` | The universe directory, the other cell's registry | #1433 (the move of a tenant between cells), with the records in `paros-cell` and the work order in `paros-universe` |
 | C8 | `cell/slow.rs` | The pure slow judge: round trip against the median, busy ratios, hysteresis, at most a minority held slow | The round's `Identify` times and `Load` windows | `paros-cell` (#1423), a pure judge. Its result is a "must leave" answer of the placement port (#1421) |
 | C9 | `cell/watch.rs` | The failure detector: `Identify` each machine; `MachineUp`, `MachineDown`, `MachineAdmitted`, a reboot by incarnation; gone after `machine_replace_after` outside a maintenance window; a stuck machine handed the book again; `MachineSpace`; the `Probe` of a moved machine's address; the release of a dropped or moved tenant's slots | The registry, the round's answers, the silence times of the candidacy | `paros-cell` (#1423): the detector is a pure judge over facts; the probes are `Ask`s of the host (#1416). "Gone" is a durable record of the cell (§4.4). A stuck machine reads `CellInfo` (#1425) |
@@ -136,7 +135,7 @@ every other role of its journal alive; the cell says where, through the placemen
    controller books the proxy leaders, the batchers and the leader candidates of its journal
    through the port, and replaces one on a machine that leaves. The counts come from the
    `Configure` of the tenant. A controller cannot book itself, so the tenant coordinator books
-   the controller candidates of each journal and replaces one that is gone. **Open**: no rule
+   the controller candidates of each journal and replaces one that is gone. A known limit of v1 (§12, L10): no rule
    of `docs/journal/` (tag `journal-design-a`) says where the leader candidates of a journal run; this answer puts them
    with the stateless roles, and the issue of the port (#1421) confirms it.
 

@@ -138,7 +138,7 @@ walk measured `max_age` in {0, 1, 2, 4, 16} with `silent_windows` in {1, 2, 3, 5
 each: every policy heals every seed. The heal takes 9 to 82 control rounds after the faults stop
 (p50 24, p99 59; the doc of `POLICY` in `cluster/control.rs`). The walk reads every party at each tick, so it cannot tell the thresholds apart, and no
 source gives them. The caller chooses its `Policy`; the walk uses `max_age: 4` and
-`silent_windows: 2`. **Open:** a walk where feedback arrives late in the quiet phase, which would
+`silent_windows: 2`. A known limit of v1 (§12, L15): a walk where feedback arrives late in the quiet phase, which would
 make the thresholds matter; #1421 (the cell runs the controller of each journal) decides it.
 
 #### 4.8.5 The heal of a segment: the core repairs, the controller changes the set

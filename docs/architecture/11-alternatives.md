@@ -1,4 +1,4 @@
-[← 10-sources.md](10-sources.md) · [Index](README.md)
+[← 10-sources.md](10-sources.md) · [Index](README.md) · [12-known-limits-v1.md →](12-known-limits-v1.md)
 
 ## 11. Alternatives considered
 

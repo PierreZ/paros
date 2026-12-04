@@ -85,10 +85,10 @@ the core) tracks the change.
 - **Token.** A tenant token is pinned to a tenant id: it carries the tenant's `u64` as a fact
   beside its name, and the frontend checks it against the id that the name resolves to. So a
   token for a deleted tenant fails after its name is used again. This amends "Names, not ids" of
-  section 3.5. **Open** (#1431 (the frontend role, the resolver, the Biscuit adapter)): how the
+  section 3.5. A known limit of v1 (§12, L6) (#1431 (the frontend role, the resolver, the Biscuit adapter)): how the
   offline mint of `parosctl` learns the `u64` of the tenant.
 - **Birth nonce.** No birth nonce in `Assign` in the first build: the tombstones and the order
-  (the id is in the fold before a booking) keep the rule without it (`journal-ids/`). **Open**
+  (the id is in the fold before a booking) keep the rule without it (`journal-ids/`). A known limit of v1 (§12, L13)
   (§3.10, recovery): a control journal that recovery rebuilds forgets its tombstones; a nonce in
   `Assign`, or the tombstones rebuilt from the hosts, is decided with recovery.
 - `paros-consensus` and `paros-journal` know no tenant (section 4.4; `paros-consensus` since
