@@ -852,10 +852,24 @@ impl ColocatedNode {
                 "only a leader holds deferred recovery work"
             );
         }
-        if self.proposer.probe().is_some() {
+        if let Some(probe) = self.proposer.probe() {
             assert!(
                 self.role == NodeRole::Leader,
                 "only a leader holds an open repair probe"
+            );
+            // A probe opens on retained slots that are not chosen, a jump
+            // drops what falls below its point, and a learn takes its slot
+            // out (`resolve_blocked_repairs` asserts the same per decision).
+            assert!(
+                probe
+                    .blocked()
+                    .first()
+                    .is_none_or(|s| *s >= self.acceptor.first_slot()),
+                "a repair probe blocks no slot below the compaction floor"
+            );
+            assert!(
+                probe.blocked().iter().all(|s| !self.replica.is_chosen(*s)),
+                "a repair probe blocks no chosen slot"
             );
         }
     }

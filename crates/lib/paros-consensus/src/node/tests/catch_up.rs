@@ -630,3 +630,93 @@ fn a_follower_ahead_replays_from_past_the_beat_s_commit() {
         "a beat at the follower's own chosen index asks no replay"
     );
 }
+
+/// A trim-point jump during a campaign moves the floor past a slot that a
+/// promise reported faulty: the won leadership's repair probe leaves that
+/// slot out, so a late promise that holds the slot decides nothing below
+/// the floor.
+#[test]
+fn a_jump_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
+    let mut c = node(0, &[0, 1, 2, 3, 4]);
+    campaign(&mut c);
+    let b = c.ballot;
+    let _ = drain(&mut c);
+    c.step(promise(1, b).faulty(BTreeMap::from([(Slot(0), ballot(1, 4))])));
+    let _ = c.catch_up_request(Slot(0));
+    c.step(Message::TrimmedTo {
+        from: NodeId(4),
+        point: Slot(1),
+        state: crate::journal::JournalState::default(),
+    });
+    assert_eq!(c.acceptor().first_slot(), Slot(1));
+    c.step(promise(2, b));
+    assert!(c.is_leader(), "promises of 0, 1 and 2 elect node 0");
+    assert!(
+        c.proposer().probe().is_none(),
+        "the only faulty slot lies below the floor: nothing is blocked"
+    );
+    assert_eq!(c.counters().blocked_repairs, 0);
+    c.step(promise(3, b).accepted(BTreeMap::from([(
+        Slot(0),
+        (ballot(1, 4), Command::Control(Control::Noop)),
+    )])));
+    assert!(c.is_leader());
+    assert!(c.proposer().probe().is_none());
+}
+
+/// A compaction during a campaign moves the floor past a slot that a
+/// promise reported faulty: the candidate learns the slots chosen at a
+/// lower ballot, one of them a decided `Truncate`, and the won
+/// leadership's repair probe leaves the slot out.
+#[test]
+fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
+    let mut c = node(4, &[0, 1, 2, 3, 4]);
+    campaign(&mut c);
+    let b = c.ballot;
+    let low = ballot(b.round, 1);
+    assert!(low < b);
+    let _ = drain(&mut c);
+    c.step(promise(1, b).faulty(BTreeMap::from([(Slot(1), low)])));
+    let commands = [
+        Command::Control(Control::SetLeader {
+            new: LeaderUuid(1),
+            old: None,
+        }),
+        Command::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(0),
+            records: vec![val(0)],
+        }),
+        Command::Write(Entry {
+            leader: LeaderUuid(1),
+            seq: Seq(1),
+            records: vec![val(1)],
+        }),
+        Command::Control(Control::Truncate {
+            leader: LeaderUuid(1),
+            up_to: Seq(1),
+        }),
+    ];
+    for (slot, command) in (0u64..).zip(commands) {
+        c.step(Message::Commit {
+            from: Party::Node(NodeId(1)),
+            ballot: low,
+            slot: Slot(slot),
+            command,
+        });
+    }
+    assert_eq!(c.role, NodeRole::Candidate, "the campaign is still open");
+    assert!(c.acceptor().first_slot() >= Slot(2));
+    c.step(promise(2, b));
+    assert!(c.is_leader(), "promises of 4, 1 and 2 elect node 4");
+    assert!(
+        c.proposer().probe().is_none(),
+        "the only faulty slot lies below the floor: nothing is blocked"
+    );
+    c.step(promise(3, b).accepted(BTreeMap::from([(
+        Slot(1),
+        (low, Command::Control(Control::Noop)),
+    )])));
+    assert!(c.is_leader());
+    assert!(c.proposer().probe().is_none());
+}

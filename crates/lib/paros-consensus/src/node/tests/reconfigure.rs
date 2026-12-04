@@ -320,6 +320,43 @@ fn a_refusal_ends_when_the_matchmaker_registers() {
     assert!(m.quorum_reachable(&set), "the registration ended a refusal");
 }
 
+/// A matchmaker that registered the campaign cannot also refuse it: its
+/// late refusal is ignored, and only the refusals of the others count.
+#[test]
+fn a_refusal_after_a_registration_is_ignored() {
+    use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
+    use crate::membership::MatchmakerSet;
+    let set = MatchmakerSet::new(
+        MatchmakerGeneration(0),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let mut m = Matchmaking::new(
+        ballot(9, 0),
+        cfg(&[0, 1, 2, 3]),
+        RegistrationKind::Reconfiguration,
+    );
+    let page = RegisteredPage {
+        from_ballot: Ballot::zero(),
+        history: std::collections::BTreeMap::new(),
+        next_from_ballot: None,
+        gc_watermark: Ballot::zero(),
+        effective: None,
+    };
+    assert_eq!(m.fold(MatchmakerId(0), page), MatchFold::Registered);
+    m.refuse_retired(MatchmakerId(0));
+    m.refuse_retired(MatchmakerId(1));
+    m.assert_invariants();
+    assert!(
+        m.quorum_reachable(&set),
+        "the registered matchmaker and the silent one still make a quorum"
+    );
+    m.refuse_retired(MatchmakerId(2));
+    assert!(
+        !m.quorum_reachable(&set),
+        "the refusals of the two others leave no quorum"
+    );
+}
+
 /// Shrink away from the leader: it drives the change, casts no vote of its
 /// own under `C_new`, contacts only `C_new` for accepts, and resigns once its
 /// inherited work is decided — then only members campaign.

@@ -455,9 +455,11 @@ impl ColocatedNode {
         let Some(round) = self.proposer.rounds().by_slot().get(&slot) else {
             return false;
         };
-        if round.proxy().is_some() || round.column() == Some(column) {
-            return false;
-        }
+        // A delegated round, or one that runs in `column` already, does not
+        // move: `Rounds::move_to` refuses it. The record and the vote below
+        // change nothing for it: `record_own_round` writes no second copy of
+        // a round recorded at its opening, and writes nothing once the
+        // promise moved past the ballot; `own_vote` is pure.
         let (ballot, command) = (round.ballot(), round.command().clone());
         assert!(
             ballot == self.ballot,

@@ -80,7 +80,7 @@ disk-faults 7 83c0e9545dd25bbc
 disk-faults 8 4e0ef8079b734843
 disk-faults 9 02bd090ebf52c734
 disk-faults 10 c9b73678c737475a
-disk-faults 11 1a283fc704b16628
+disk-faults 11 82e128a64c88729c
 disk-faults 12 2ff82447a1ebd358
 disk-faults-3 1 c96579d5ff9ec98f
 disk-faults-3 2 448fb7430f608a3f

@@ -19,7 +19,15 @@ description: Install Nix, cache the store, and sign git in to github.com
 runs:
   using: composite
   steps:
+    # `fallback = true`: when the GitHub Actions cache refuses a download
+    # (magic-nix-cache answers HTTP 418 on its rate limit, and Nix then
+    # disables that substituter for the job), Nix builds or fetches each
+    # missing path from its derivation instead of failing: the toolchain
+    # paths of rust-overlay are on no other substituter.
     - uses: DeterminateSystems/nix-installer-action@main
+      with:
+        extra-conf: |
+          fallback = true
     - uses: DeterminateSystems/magic-nix-cache-action@main
     - name: Sign git in to github.com for the flake inputs
       shell: bash
