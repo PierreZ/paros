@@ -23,6 +23,9 @@ rejoin_ignored            violation  ci
 rejoin_early              violation  ci
 rejoin_untagged           violation  ci
 rejoin_tagged             pass       long
+# rejoin_tagged with one matchmaker, about 2.5 min: the ci check of the
+# rejoin rules (the tagged ask and the bound on comebacks).
+rejoin_small              pass       ci
 crash_reach               violation  ci
 crash_all_tomb            violation  ci
 crash_majority            pass       long

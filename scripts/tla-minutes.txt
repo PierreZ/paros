@@ -14,7 +14,7 @@ abandoned-ballot 5.5
 batcher 1
 campaign-discovery 1.5
 compartments 3
-ctrl-grid 11.5
+ctrl-grid 12.5
 decree 2
 experiments/stale-stopped/restart 13.5
 generations 18
@@ -26,11 +26,11 @@ handover-scalars 2
 matchmaker 6.5
 multi-paxos 20
 node 12
-proxy-leader 2
+proxy-leader 3.5
 read-replica 1
 reads 16
 reads-rows4 9
 retire-fence 18.5
 truncation 7.5
-truncation-reconfig 12.5
+truncation-reconfig 15
 truncation-retries 1

@@ -316,6 +316,8 @@ Accept(a, b, s) ==
 \* learn writes what the leader learned already.
 Decide(b, s) ==
   LET o == Owner[b]
+  \* Only a ballot in Phase 2 has a tally: a boot marks the ballots of its
+  \* node "dead" and drops their tallies (`DecideInP2`).
   IN /\ phase[b] = "p2"
      /\ \E v \in Values, Q \in Q2[Cfg[b]] :
           /\ \A a \in Q : [type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v] \in msgs
@@ -500,6 +502,14 @@ LostHasBallot == \A a \in Acceptors, s \in Slots : vote[a][s].val = Lost => vote
 LearnedKept ==
     [][\A n \in DOMAIN learned, s \in Slots :
          learned[n][s] # None /\ learned'[n][s] = None => faults' # faults \/ restarts' # restarts]_vars
+
+\* A node learns a slot that no node learned only as the leader of a ballot
+\* in Phase 2 (the tally of `Decide`); every other learn copies a peer.
+DecideInP2 ==
+    [][\A n \in DOMAIN learned, s \in Slots :
+         /\ learned'[n][s] \notin {None, learned[n][s]}
+         /\ \A p \in Acceptors : learned[p][s] # learned'[n][s]
+         => \E b \in Ballots : Owner[b] = n /\ phase[b] = "p2"]_vars
 
 \* A slot leaves the blocked set of a ballot only when it is settled: its
 \* leader learned it, or the probe sends its refill.

@@ -226,10 +226,14 @@ Phase1Done(b) ==
     /\ UNCHANGED rvars
 
 \* Node n follows the leadership of b: it learns the configuration, bound to b.
+\* No guard on b >= prom[n]. The code follows a beat only at or above its
+\* promise (`node/replication.rs`), so the model lets more: a node that
+\* campaigned above b may still learn the configuration of b. Each pass
+\* check holds on this larger set of behaviours, and each control of the
+\* folder finds its bug with the guard too.
 Hear(n, b) ==
     /\ status[b] = "leading"
     /\ n \notin retired \cup crashed
-    /\ b >= prom[n]
     /\ b > belief[n][1]
     /\ belief' = [belief EXCEPT ![n] = <<b, cfgOf[b]>>]
     /\ fence' = [fence EXCEPT ![n] = IF n \in cfgOf[b] THEN Up(@, b) ELSE @]
@@ -248,9 +252,9 @@ Gc(b, m) ==
     /\ UNCHANGED rvars
 
 \* The floor b is effective: a matchmaker quorum holds it.
+\* No guard on b \notin eff: a second step adds nothing.
 Effective(b) ==
     /\ status[b] = "leading"
-    /\ b \notin eff
     /\ \E Q \in MMQuorums : \A m \in Q : wm[m] >= b
     /\ eff' = eff \cup {b}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -301,17 +305,18 @@ MayRetire(n, w) ==
 \* With Ask "none" no matchmaker judges an ask, and a second ask is the same
 \* message, so the model lets n send it at any time it may retire.
 SendAsk(n, w) ==
-    /\ Rejoin # "off"
     /\ MayRetire(n, w)
     /\ asks' = asks \cup {<<n, w, inc[n]>>}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, inc, gone, joined, back,
                    crashed, refused>>
 
+\* No guard on <<m, w, e>> \notin acks[n]: a second yes adds nothing to acks.
+\* It can write the record of tomb[m] again after a rejoin that m took: with
+\* "tagged" (the code) the guard on gone below refuses it; "early" is a
+\* control.
 AskOne(n, w, e, m) ==
-    /\ Ask # "none"
     /\ IF Rejoin = "off" THEN MayRetire(n, w) /\ e = inc[n] ELSE <<n, w, e>> \in asks
-    /\ <<m, w, e>> \notin acks[n]
     /\ \A r \in reg[m] : ~ (r[1] > w /\ n \in r[2])
     /\ Rejoin = "tagged" => e >= gone[m][n]
     /\ acks' = [acks EXCEPT ![n] = @ \cup {<<m, w, e>>}]
@@ -339,7 +344,6 @@ Retire(n, w) ==
 \* A later booking starts the journal of a retired node again, from its kept
 \* store: its promise and its fence are as they were. Its incarnation grows.
 Comeback(n) ==
-    /\ Rejoin # "off"
     /\ \/ n \in retired
        \* With Abandon (#1065): a node that runs on while a matchmaker
        \* holds it retired at its incarnation rejoins as well, as when a
@@ -388,8 +392,11 @@ Needed ==
 
 \* Node n crashes for good, with no retire check. Each configuration that the
 \* journal still needs keeps a live Phase-1 quorum.
+\* No guard on n \notin retired \cup crashed: a second crash changes
+\* nothing. The crash of a retired node only removes steps: Live counts
+\* crashed nodes, so Phase1Done and Reconfigure can stop for a
+\* configuration that names it.
 Crash(n) ==
-    /\ n \notin retired \cup crashed
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
@@ -404,12 +411,13 @@ TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
 \* m refuses the reconfiguration b, as `MatchRefusal::Retired`, and the
 \* leader records the refusal (`Matchmaking::refuse_retired`). A matchmaker
 \* refuses such a registration with and without Abandon; only
-\* AbandonRetired reads the record.
+\* AbandonRetired reads the record. The code records a refusal only while
+\* the campaign matches and only from a matchmaker that did not register
+\* it; the model has no guard on either. A refusal of a ballot past matching
+\* is read by nothing (AbandonRetired takes only a matching ballot), and
+\* the abandon that a refusal may bring is always safe: it ends a campaign.
 RefuseRetired(b, m) ==
-    /\ status[b] = "matching"
     /\ kind[b] = Reconf
-    /\ m \notin replied[b]
-    /\ m \notin refused[b]
     /\ TombNames(m, b)
     /\ refused' = [refused EXCEPT ![b] = @ \cup {m}]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -419,10 +427,11 @@ RefuseRetired(b, m) ==
 \* The matchmakers that did not refuse cannot make a quorum
 \* (`Matchmaking::quorum_reachable`): the leader abandons the campaign. It
 \* keeps the belief it led under; its registrations stay where they are.
+\* No guard on kind[b] = Reconf: only a reconfiguration has refusals
+\* (RefusedReconf), and an empty refused set leaves every quorum.
 AbandonRetired(b) ==
     /\ Abandon
     /\ status[b] = "matching"
-    /\ kind[b] = Reconf
     /\ ~ \E Q \in MMQuorums : Q \subseteq Matchmakers \ refused[b]
     /\ status' = [status EXCEPT ![b] = "abandoned"]
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -436,9 +445,12 @@ Next ==
     \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b) \/ Effective(b)
     \/ \E n \in Nodes : Restart(n)
     \/ \E n \in Nodes, Q \in MMQuorums : Probe(n, Q)
-    \/ \E n \in Nodes, w \in Ballots : SendAsk(n, w) \/ Retire(n, w)
-    \/ \E n \in Nodes, w \in Ballots, e \in 0..Comebacks, m \in Matchmakers : AskOne(n, w, e, m)
-    \/ \E n \in Nodes : Comeback(n)
+    \* The switches Rejoin and Ask take or leave whole steps here.
+    \/ \E n \in Nodes, w \in Ballots : Retire(n, w)
+    \/ Rejoin # "off" /\ \E n \in Nodes, w \in Ballots : SendAsk(n, w)
+    \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, e \in 0..Comebacks, m \in Matchmakers :
+          AskOne(n, w, e, m)
+    \/ Rejoin # "off" /\ \E n \in Nodes : Comeback(n)
     \/ \E n \in Nodes, m \in Matchmakers : RejoinOne(n, m)
     \/ \E n \in Nodes : Crash(n)
     \/ \E b \in Ballots, m \in Matchmakers : RefuseRetired(b, m)
@@ -553,6 +565,44 @@ ReconfByLeader ==
         (status[b] # "idle" /\ kind[b] = Reconf)
             => \/ owner[b] = Leader0
                \/ \E l \in Ballots : l < b /\ status[l] = "leading" /\ owner[l] = owner[b]
+
+\* A belief only moves to a higher ballot, except at a restart, which goes
+\* back to the bootstrap.
+BeliefGrows ==
+    [][\A n \in Nodes : belief'[n][1] >= belief[n][1] \/ belief'[n] = <<0, C0>>]_vars
+
+\* An effective floor is a ballot that led.
+EffLed == \A b \in eff : status[b] = "leading"
+
+\* The status of a ballot moves only forward: it opens, matching ends in
+\* matched, stale or abandoned, and a matched ballot leads.
+StatusSteps ==
+    [][\A b \in Ballots :
+          status'[b] # status[b] =>
+              <<status[b], status'[b]>> \in
+                  {<<"idle", "matching">>, <<"matching", "matched">>, <<"matching", "stale">>,
+                   <<"matching", "abandoned">>, <<"matched", "leading">>}]_vars
+
+\* Only a reconfiguration has refusals.
+RefusedReconf == \A b \in Ballots : refused[b] # {} => kind[b] = Reconf
+
+\* An abandoned campaign has no quorum of matchmakers left that did not
+\* refuse it.
+AbandonedRefused ==
+    \A b \in Ballots : status[b] = "abandoned" => ~ \E Q \in MMQuorums : Q \subseteq Matchmakers \ refused[b]
+
+\* Each node comes back at most Comebacks times.
+IncBound == \A n \in Nodes : inc[n] <= Comebacks
+
+\* A retired node is not the leader, and with no restart it keeps the
+\* belief it retired under: outside its configuration, at an effective floor
+\* above its fence.
+RetiredOut ==
+    \A n \in retired :
+        /\ ~ IsLeader(n)
+        /\ Restarts = 0 => /\ n \notin belief[n][2]
+                           /\ belief[n][1] \in eff
+                           /\ belief[n][1] > fence[n]
 
 \* A refusal is true: the matchmaker that refused b holds retired a node
 \* that the configuration of b names. It holds while no node rejoins

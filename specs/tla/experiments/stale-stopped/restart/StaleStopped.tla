@@ -220,6 +220,9 @@ Accept(a, b) ==
 \* A majority sent `Accepted` at the round of this decree: the node learns
 \* its own value. `Accepted` carries no value, so a vote for another value
 \* at this round counts too.
+\* The node counts `Accepted` only once its Phase 2 is open: a vote at
+\* round can be a stale vote of an earlier incarnation, which the code never
+\* counts before Phase 2 (`DoneFromP2`).
 Learn ==
   /\ phase = "p2"
   /\ \E Q \in Quorums : \A a \in Q : \E m \in msgs :
@@ -278,6 +281,10 @@ FoldOnce ==
   [][\/ acks' = {} /\ floor' = 0
      \/ phase = "stop" /\ acks' # acks
      \/ UNCHANGED <<acks, floor>>]_vars
+
+\* The node learns only from Phase 2: the code has no tally of `Accepted`
+\* before its Phase 2 opens.
+DoneFromP2 == [][phase' = "done" /\ phase # "done" => phase = "p2"]_vars
 
 \* Reachability controls: each must be violated.
 NoLearn == learned = {}

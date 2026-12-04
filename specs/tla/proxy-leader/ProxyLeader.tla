@@ -257,8 +257,6 @@ Delegated(p, m) ==
 \* The control of Hear = "any": proxy p learns the configuration of a
 \* ballot that started, and keeps its rounds open.
 Hears(p, b) ==
-  /\ Hear = "any"
-  /\ p \notin Down
   /\ phase[b] # "idle"
   /\ b > pcfg[p]
   /\ pcfg' = [pcfg EXCEPT ![p] = b]
@@ -270,7 +268,8 @@ Accept(a, b, s) ==
   /\ prom[a] <= b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ m.slot = s
-       /\ vote[a][s] # [bal |-> b, val |-> m.val]
+       \* No guard on a vote at b already: the acceptor answers a repeated
+       \* `Accept` again, the same vote and the same message.
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
@@ -294,9 +293,10 @@ Counted(k, b, s, v) ==
 Decide(p, s) ==
   LET r == round[p][s]
       k == IF Tally = "round" THEN Cfg[r.bal] ELSE Cfg[pcfg[p]]
-  IN /\ p \notin Down
-     /\ r # NoRound
-     /\ Counted(k, r.bal, s, r.val)
+  \* No guard on p \notin Down or on an open round: a proxy of Down never
+  \* opens a round (Delegated), and no vote is at the ballot 0 of NoRound,
+  \* so Counted is false on NoRound.
+  IN /\ Counted(k, r.bal, s, r.val)
      /\ round' = [round EXCEPT ![p][s] = NoRound]
      /\ done' = [done EXCEPT ![p][s] = r.bal]
      /\ Send([type |-> "commit", bal |-> r.bal, slot |-> s, val |-> r.val])
@@ -304,29 +304,28 @@ Decide(p, s) ==
 
 \* The leader of ballot b takes the delegated round of slot s back
 \* (`take_back_delegated`): it sends the round's `Accept` itself.
+\* No guard on the phase or on the proposal: a delegation of b at s exists
+\* only once b proposed at s (Delegate), in Phase 2 (Propose).
 TakeBackRound(b, s) ==
-  /\ TakeBack
-  /\ phase[b] = "p2"
-  /\ prop[b][s] # None
   /\ \E m \in msgs : m.type = "del" /\ m.bal = b /\ m.slot = s
   /\ Send([type |-> "2a", bal |-> b, slot |-> s, val |-> prop[b][s]])
   /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
 
 \* The leader of ballot b decides a round it took back, on a Phase-2 quorum
 \* of its ballot's configuration (`Proposer`'s own tally), and commits it.
+\* No guard on the phase, the proposal, the `Accept` or an earlier
+\* `Commit`: a quorum of votes at b for prop[b][s] exists only once an
+\* `Accept` of that round left, so b proposed it in Phase 2; and a second
+\* `Commit` is the same message.
 LeaderDecide(b, s) ==
-  /\ TakeBack
-  /\ phase[b] = "p2"
-  /\ prop[b][s] # None
-  /\ [type |-> "2a", bal |-> b, slot |-> s, val |-> prop[b][s]] \in msgs
-  /\ ~\E m \in msgs : m.type = "commit" /\ m.bal = b /\ m.slot = s
   /\ Counted(Cfg[b], b, s, prop[b][s])
   /\ Send([type |-> "commit", bal |-> b, slot |-> s, val |-> prop[b][s]])
   /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
 
 \* Proxy p crashes and boots empty, with the bootstrap configuration.
+\* No guard on p \notin Down: a proxy of Down holds the boot state, so its
+\* crash changes nothing but the count.
 Crash(p) ==
-  /\ p \notin Down
   /\ crashes < Crashes
   /\ crashes' = crashes + 1
   /\ pbal' = [pbal EXCEPT ![p] = 0]
@@ -341,10 +340,11 @@ Next ==
   \/ \E b \in Ballots, s \in Slots, v \in Commands : Propose(b, s, v)
   \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
   \/ \E p \in Proxies, m \in msgs : Delegated(p, m)
-  \/ \E p \in Proxies, b \in Ballots : Hears(p, b)
+  \* The switches Hear and TakeBack take or leave whole steps here.
+  \/ Hear = "any" /\ \E p \in Proxies \ Down, b \in Ballots : Hears(p, b)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E p \in Proxies, s \in Slots : Decide(p, s)
-  \/ \E b \in Ballots, s \in Slots : TakeBackRound(b, s) \/ LeaderDecide(b, s)
+  \/ TakeBack /\ \E b \in Ballots, s \in Slots : TakeBackRound(b, s) \/ LeaderDecide(b, s)
   \/ \E p \in Proxies : Crash(p)
 
 Spec == Init /\ [][Next]_vars
@@ -362,8 +362,8 @@ Fairness ==
   /\ \A s \in Slots :
        /\ WF_vars(\E v \in Commands : Propose(NB, s, v))
        /\ \A p \in Proxies : WF_vars(Delegate(NB, s, p))
-       /\ WF_vars(TakeBackRound(NB, s))
-       /\ WF_vars(LeaderDecide(NB, s))
+       /\ WF_vars(TakeBack /\ TakeBackRound(NB, s))
+       /\ WF_vars(TakeBack /\ LeaderDecide(NB, s))
   /\ \A a \in Acceptors :
        /\ WF_vars(Promise(a, NB))
        /\ \A s \in Slots : WF_vars(Accept(a, NB, s))
@@ -390,6 +390,20 @@ Agreement == \A s \in Slots, v, w \in Commands : Chosen(s, v) /\ Chosen(s, w) =>
 \* `Prepare`, or the ballot is in Phase 2 (an `Accept` raises the promise).
 PromiseStarted ==
   [][\A a \in DOMAIN prom : prom'[a] # prom[a] => phase[prom'[a]] # "idle"]_vars
+
+\* A promise never goes down.
+PromGrows == [][\A a \in Acceptors : prom'[a] >= prom[a]]_vars
+
+\* The leader of a ballot computes its safe values once, at its win: they do
+\* not change in Phase 2.
+SafeFixed == [][\A b \in Ballots : phase[b] = "p2" => safe'[b] = safe[b]]_vars
+
+\* A proxy believes the configuration of a ballot that started.
+PcfgStarted == \A p \in Proxies : pcfg[p] # 0 => phase[pcfg[p]] # "idle"
+
+\* The configuration a proxy believes only moves up, except at a crash,
+\* which boots it on the bootstrap configuration.
+PcfgGrows == [][\A p \in Proxies : pcfg'[p] >= pcfg[p] \/ pcfg'[p] = 0]_vars
 
 \* A proxy of Down never takes a step.
 DownStill ==

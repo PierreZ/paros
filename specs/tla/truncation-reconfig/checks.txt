@@ -26,6 +26,9 @@ cover_joined       violation  ci
 gc_won_fill        violation  ci
 # The rules of the code; two ballots, one slot.
 safety             pass       ci
+# The rules of the code; one ballot, two slots and no reconfiguration: the
+# guards that only this shape judges (#1345 (TLA+ guard survivors)).
+ballot_one         pass       ci
 # Control: the new member counts with no record; two slots, `a3` alone catches up.
 # Breaks `NoFillChosen` (about 4.5 minutes).
 cover_joined_fill  violation  long
