@@ -5,11 +5,27 @@ import Base from "../layouts/Base.astro";
 import Panel from "../components/Panel.astro";
 import { REPO, url } from "../nav";
 import { FLAVORS } from "../flavors";
-import { examples, spelled } from "../lib/source.mjs";
+import { crates, examples, spelled } from "../lib/source.mjs";
+import { same } from "../lib/lists.mjs";
 // Counted in the repository at build time, never typed.
 const EXAMPLES = examples();
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
 const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
+// The crates of the workspace, read from scripts/layers.sh, and the page of
+// each. A crate with no page here, or a page here for a crate that is gone,
+// fails the build.
+const CRATES = crates();
+const PAGE_OF: Record<string, [string, string]> = {
+  "paros-consensus": ["consensus/", "the library"],
+  "paros-controller": ["parosd/", "parosd"],
+  "paros-authz-biscuit": ["parosd/", "parosd"],
+  "paros": ["consensus/deployments/", "the deployments"],
+  "consensus-sim": ["engineering/simulation/", "simulation"],
+  "paros-wasm": ["paxos/", "the Paxos pages"],
+};
+same("crates of the workspace", "the home page", CRATES.map((c) => c.name), Object.keys(PAGE_OF));
+// A description of Cargo.toml, with its `code` spans.
+const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1, part }));
 ---
 <Base>
   <div class="home">
@@ -54,10 +70,25 @@ const TAG = `${REPO}/tree/v0.2.0-alpha.1`;
 
     <Panel num="03" title="The journal" meta="to be designed again">
       <p>One ordered, durable log for each journal id, with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and <code>SetLeader</code>.
-        The journal is built again on the consensus core, in a new plan once the core is one
-        stable version.</p>
+        The journal is built again on the consensus core, once the core is one stable
+        version.</p>
       <p class="aside">The first design of the journal is at the tag <code>journal-design-a</code>. The service around it, <a href={url("parosd/")}><code>parosd</code></a>, is being rebuilt; the version before the
         rewrite is at the tag <a href={TAG}><code>v0.2.0-alpha.1</code></a>.</p>
+    </Panel>
+
+    <Panel num="04" title="The crates">
+      <table class="crates">
+        <thead><tr><th>Crate</th><th>What it is</th><th>Page</th></tr></thead>
+        <tbody>
+          {CRATES.map((c) => (
+            <tr>
+              <td><a href={`${REPO}/tree/main/${c.path}`}><code>{c.name}</code></a></td>
+              <td data-from={`${c.path}/Cargo.toml`}>{spans(c.description).map((s) => s.code ? <code>{s.part}</code> : s.part)}</td>
+              <td><a href={url(PAGE_OF[c.name][0])}>{PAGE_OF[c.name][1]}</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </Panel>
   </div>
 </Base>

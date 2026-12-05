@@ -5,8 +5,8 @@
   "scripts": {
     "sync": "node scripts/sync-shared.mjs",
     "dev": "npm run sync && astro dev",
-    "build": "npm run sync && npm run test-unit && astro build && node scripts/flatten-redirects.mjs && node scripts/check-words.mjs",
-    "check-words": "node scripts/check-words.mjs",
+    "build": "npm run sync && npm run test-unit && astro build && node scripts/flatten-redirects.mjs && node scripts/check-words.mjs && node scripts/check-lists.mjs",
+    "check-words": "node scripts/check-words.mjs && node scripts/check-lists.mjs",
     "check-links": "node scripts/check-links.mjs",
     "test": "playwright test",
     "test-unit": "node --test src/lib/*.test.mjs"
