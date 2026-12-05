@@ -4,11 +4,13 @@
  * files, which keep the colours of the mark (website/site/src/lib/colours.test.mjs
  * fails on a colour anywhere else).
  *
- * One colour has one meaning, as on the moonpool site (idea 8 of the site
- * proposal): blue is the accent (links, focus, the main action), green is
- * "passed" (--pass), amber is a fault that something injected (--fault: a
- * lost message), red is a failed assertion or a dead process
- * (--fail), violet is simulated time (--time, unused yet). Everything else is ink: the
+ * One colour has one meaning (idea 8 of the site proposal): amber is the
+ * accent (links, focus, the main action), the colour of the mark (Pierre,
+ * 2026-12-05); green is "passed" (--pass); blue is a fault that something
+ * injected (--fault: a lost message); red is a failed assertion or a dead
+ * process (--fail); violet is simulated time (--time, unused yet). The
+ * moonpool site has the same meanings, with its accent and its fault colour
+ * swapped (blue accent, amber fault). Everything else is ink: the
  * page, the rules and each message on the wire. A mark never uses colour
  * alone: it also has a glyph or a label. Each text colour has a contrast of
  * 4.5 to 1 or more on --bg and on --panel, and each meaning on its own tint
@@ -83,24 +85,24 @@
   --muted: #5d625f;
   --rule: #d2d3cc;
   --rule-strong: #7f837d;
-  --accent: #1c6383;
+  --accent: #9c4a0b;
   --accent-fg: #ffffff;
-  --accent-tint: rgba(28, 99, 131, 0.1);
+  --accent-tint: rgba(156, 74, 11, 0.1);
   --button: #e0e0da;
   --shadow: #1b1d1e;
 
   /* The meanings */
   --pass: #1b6e36;
   --pass-tint: rgba(27, 110, 54, 0.1);
-  --fault: #7d4e05;
-  --fault-tint: rgba(125, 78, 5, 0.12);
+  --fault: #1c6383;
+  --fault-tint: rgba(28, 99, 131, 0.1);
   --fail: #a02e2a;
   --fail-tint: rgba(160, 46, 42, 0.1);
   --time: #5b4fa3;
   --time-tint: rgba(91, 79, 163, 0.1);
 
   /* Syntax: tints of the ink, no meaning. */
-  --syn-keyword: #1c6383;
+  --syn-keyword: #8a3f0a;
   --syn-string: #4a5a50;
   --syn-comment: #5d625f;
   --syn-constant: #45505a;
@@ -139,20 +141,20 @@
     --muted: #8b918c;
     --rule: #2a2f2f;
     --rule-strong: #646b67;
-    --accent: #7cc1de;
+    --accent: #e8964a;
     --accent-fg: #0b0c0d;
-    --accent-tint: rgba(124, 193, 222, 0.13);
+    --accent-tint: rgba(232, 150, 74, 0.12);
     --button: #232829;
     --shadow: #4a5150;
     --pass: #5fd08a;
     --pass-tint: rgba(95, 208, 138, 0.12);
-    --fault: #e3ad4f;
-    --fault-tint: rgba(227, 173, 79, 0.13);
+    --fault: #7cc1de;
+    --fault-tint: rgba(124, 193, 222, 0.13);
     --fail: #f28d87;
     --fail-tint: rgba(242, 141, 135, 0.13);
     --time: #b7abf5;
     --time-tint: rgba(183, 171, 245, 0.12);
-    --syn-keyword: #7cc1de;
+    --syn-keyword: #e8964a;
     --syn-string: #b4bdb5;
     --syn-comment: #8b918c;
     --syn-constant: #a9b4bd;
@@ -169,20 +171,20 @@
   --muted: #8b918c;
   --rule: #2a2f2f;
   --rule-strong: #646b67;
-  --accent: #7cc1de;
+  --accent: #e8964a;
   --accent-fg: #0b0c0d;
-  --accent-tint: rgba(124, 193, 222, 0.13);
+  --accent-tint: rgba(232, 150, 74, 0.12);
   --button: #232829;
   --shadow: #4a5150;
   --pass: #5fd08a;
   --pass-tint: rgba(95, 208, 138, 0.12);
-  --fault: #e3ad4f;
-  --fault-tint: rgba(227, 173, 79, 0.13);
+  --fault: #7cc1de;
+  --fault-tint: rgba(124, 193, 222, 0.13);
   --fail: #f28d87;
   --fail-tint: rgba(242, 141, 135, 0.13);
   --time: #b7abf5;
   --time-tint: rgba(183, 171, 245, 0.12);
-  --syn-keyword: #7cc1de;
+  --syn-keyword: #e8964a;
   --syn-string: #b4bdb5;
   --syn-comment: #8b918c;
   --syn-constant: #a9b4bd;
