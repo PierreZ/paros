@@ -40,8 +40,8 @@ pub enum AcceptorWrite<V> {
 
 /// A single semantic durable write the driver must apply to stable storage,
 /// **in order**, before sending the batch's messages. The writes of one
-/// [`crate::Ready`] batch are **atomic**: a crash keeps all of them or none
-/// of them, never a prefix. Only the relaxed
+/// batch ([`crate::Ready::writes`], [`crate::replica_node::ReplicaReady::writes`])
+/// are **atomic**: a crash keeps all of them or none of them, never a prefix. Only the relaxed
 /// [`SetChosenIndex`](WriteOp::SetChosenIndex) that no fsync covered yet may
 /// be lost, as a suffix ([`MustSync::Relaxed`]).
 ///

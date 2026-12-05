@@ -31,7 +31,7 @@ use crate::types::{Ballot, NodeId, Slot};
 ///    [`SetChosenIndex`](WriteOp::SetChosenIndex): a crash may lose a
 ///    suffix of the relaxed writes that no fsync covered yet, which only
 ///    lowers the chosen index. The core reads back what a whole batch made true: a
-///    store that keeps half a batch can leave a node with a promise and
+///    store that keeps a prefix of a batch can leave a node with a promise and
 ///    without the registration fence of the same campaign.
 /// 2. **Send** [`Ready::messages`] to peers — *only after* step 1 is durable. A
 ///    `Promise`/`Accepted` published before its durable write is on disk is a

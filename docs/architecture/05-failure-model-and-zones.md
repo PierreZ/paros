@@ -13,17 +13,21 @@ quorum will be recoverable at both the cell and the universe level, without touc
 (section 3.10, deferred). Beyond one region, a multi-region cell survives the loss of a region
 (M12, below).
 
-**A batch is atomic** (decided by Pierre on 2026-12-05, PR #1649 (Specular on paros)). The
-writes of one `Ready` batch reach the disk all together or not at all: a crash keeps every write
+**A batch is atomic** (decided by Pierre on 2026-12-05 after PR #1649 (Specular on paros);
+recorded by PR #1650 (a Ready batch is atomic)). The writes of one batch of `WriteOp`s that a
+deployment hands to its driver (`Ready`, `ReplicaReady`) reach the disk all together or not at
+all: a crash keeps every write
 of a batch or none of them, never a prefix. A store meets this with one checksummed record for
 each batch, or any other atomic commit. The one exception is the relaxed write
 `SetChosenIndex` (`MustSync::Relaxed`), which waits for the next fsync: a crash can lose a
-suffix of the relaxed writes, and a lower chosen index is safe (the walk of the replica derives
-it again). The models
+suffix of the relaxed writes, and a lower chosen index is safe (the node learns those slots
+again). The models
 (`specs/tla/node/`: one action is one batch) and the walks of `consensus-sim` (a synced batch
-persists in one step) take the same rule. A walk that kept a prefix of a batch found a node
-outside the configuration with a promise above the leader's ballot, and a controller that held
-for ever (`docs/analysis/specular/README.md`).
+persists in one step) take the same rule. A walk that kept a prefix of a batch
+(`[RegistrationFence(3.1), SetPromise(4.3)]` of `[RegistrationFence(3.1), SetPromise(4.3),
+RegistrationFence(4.3)]`) left a node with a promise and without the registration fence of the
+same campaign, and the controller held in all 200 settle rounds of `healing` seed 777159
+(`docs/analysis/specular/README.md`).
 
 **Offline inspection** (#365, M9). A refused boot (exit 78) tells the operator not to restart
 blindly; `parosctl store inspect <data-dir>` shows why, with `parosd` stopped: the machine

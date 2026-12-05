@@ -15,8 +15,10 @@ use crate::types::{Ballot, Slot};
 /// compaction floor and the sealed journal state of one deployment, as a
 /// [`Storage`] the core boots from. A driver persists each `Ready`'s writes
 /// with [`MemStorage::apply`], in order, before it sends the batch's
-/// messages; a restart is a new deployment built from the same store. One
-/// `apply` is one atomic batch: a crash keeps the whole batch or none of it.
+/// messages; a restart is a new deployment built from the same store. A
+/// store must make the writes of one batch atomic (a crash keeps all of them
+/// or none of them); `MemStorage` loses no write, so a crash model above it
+/// (a test or a simulation) decides what a crash keeps.
 /// Nothing here is lost unless the caller rots a record
 /// ([`MemStorage::rot`]): the disk faults of a test or a simulation.
 ///
@@ -65,7 +67,7 @@ impl MemStorage {
         }
     }
 
-    /// Persists one `Ready`'s writes, in order, as one atomic batch.
+    /// Persists one `Ready`'s writes, in order.
     ///
     /// # Panics
     ///

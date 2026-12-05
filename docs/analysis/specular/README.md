@@ -70,8 +70,9 @@ change to a protocol rule needs its TLA+ check first.
 
 **The gap.** `Ready` tells the driver to apply the writes of a batch "in
 order" and, when an op needs it, to fsync once before the messages leave
-(`crates/lib/paros-consensus/src/node/ready.rs`, `contract/write.rs`). The
-contract does not say that a batch is atomic. A store that applies the ops
+(`crates/lib/paros-consensus/src/node/ready.rs`, `contract/write.rs`). Before
+PR #1650 (a Ready batch is atomic), the contract did not say that a batch is
+atomic. A store that applies the ops
 one by one and crashes before the fsync keeps a prefix of the batch. The
 models treat one batch as one atomic step (`specs/tla/node/Node.tla`), and
 the walk persists and syncs a `MustSync::Sync` batch as one step
