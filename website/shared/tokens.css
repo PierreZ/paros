@@ -1,7 +1,18 @@
 /* paros design tokens (#804 (flat engineering redesign)).
  *
- * This is the only file of the website that defines a colour. The site
- * (website/site) and the playground (website/sandbox) import it. Mermaid `classDef` colours in the book are the one exception.
+ * This is the only file of the website that defines a colour, but the logo
+ * files, which keep the colours of the mark (website/site/src/lib/colours.test.mjs
+ * fails on a colour anywhere else).
+ *
+ * One colour has one meaning, as on the moonpool site (idea 8 of the site
+ * proposal): blue is the accent (links, focus, the main action), green is
+ * "passed" (--pass), amber is a fault that something injected (--fault: a
+ * lost message), red is a failed assertion or a dead process
+ * (--fail), violet is simulated time (--time, unused yet). Everything else is ink: the
+ * page, the rules and each message on the wire. A mark never uses colour
+ * alone: it also has a glyph or a label. Each text colour has a contrast of
+ * 4.5 to 1 or more on --bg and on --panel, and each meaning on its own tint
+ * (`npm run test-unit` checks it).
  *
  * Theme: <html data-theme> is "goyo-light"/"light" or "goyo-dark"/"dark".
  * shared/theme.js writes it from localStorage["theme"] or, without a choice,
@@ -72,70 +83,51 @@
   --muted: #5d625f;
   --rule: #d2d3cc;
   --rule-strong: #7f837d;
-  --accent: #a84f0c;
+  --accent: #1c6383;
   --accent-fg: #ffffff;
-  --accent-tint: rgba(181, 86, 15, 0.1);
+  --accent-tint: rgba(28, 99, 131, 0.1);
   --button: #e0e0da;
   --shadow: #1b1d1e;
 
-  /* Status: the four diagram colours of website/zola/AGENTS.md. */
-  --done: #3b6e47;
-  --gap: #7a2f2f;
-  --open: #5a5a5a;
-  --shared: #93551a;
-  --done-tint: rgba(59, 110, 71, 0.12);
-  --gap-tint: rgba(122, 47, 47, 0.12);
-  --open-tint: rgba(90, 90, 90, 0.12);
-  --shared-tint: rgba(201, 122, 43, 0.14);
+  /* The meanings */
+  --pass: #1b6e36;
+  --pass-tint: rgba(27, 110, 54, 0.1);
+  --fault: #7d4e05;
+  --fault-tint: rgba(125, 78, 5, 0.12);
+  --fail: #a02e2a;
+  --fail-tint: rgba(160, 46, 42, 0.1);
+  --time: #5b4fa3;
+  --time-tint: rgba(91, 79, 163, 0.1);
 
-  /* Syntax: four tints of the page, no rainbow. */
-  --syn-keyword: #8a3f0a;
-  --syn-string: #3b6e47;
-  --syn-comment: #626763;
-  --syn-constant: #6b4f8a;
+  /* Syntax: tints of the ink, no meaning. */
+  --syn-keyword: #1c6383;
+  --syn-string: #4a5a50;
+  --syn-comment: #5d625f;
+  --syn-constant: #45505a;
   --syn-name: #1b1d1e;
 
-  /* paros play: strokes of the four status colours, message phases, grid columns. */
-  --done-dark: #244730;
-  --gap-dark: #4d1f1f;
-  --open-dark: #333333;
-  --shared-dark: #7a4718;
-  --phase-prepare: #2f5d8a;
-  --phase-promise: #3f78b3;
-  --phase-accept: #3b6e47;
-  --phase-accepted: #4f8a62;
-  --phase-nack: #7a2f2f;
-  --phase-commit: #a6611d;
-  --phase-heartbeat: #7a6c52;
-  --phase-catchup: #6b4f8a;
-  --phase-read: #8f4a8a;
-  --phase-match: #4a6b8a;
-  --phase-gc: #63633f;
-  --phase-reconfigure: #9a4c28;
-  --phase-other: #5a5a5a;
-  --column-0: #2f5d8a;
-  --column-1: #a84f0c;
-  --column-2: #3b6e47;
-  --column-3: #6b4f8a;
-  --column-4: #2a706d;
-  --column-5: #7a5f28;
-
-  /* The sandbox: one colour per tenant. */
-  --tenant-0: #2f5d8a;
-  --tenant-1: #8f4a8a;
-  --tenant-2: #2a706d;
-  --tenant-3: #7a5f28;
-  --tenant-4: #6b4f8a;
-  --tenant-5: #9a4c28;
-  --tenant-internal: #5a5a5a;
-  /* Operator blocks (#844 (playground action blocks)): one colour per
-     group, and the text on it. */
-  --block-fg: #ffffff;
-  --block-bootstrap: var(--column-0);
-  --block-resources: var(--column-2);
-  --block-workloads: var(--column-3);
-  --block-machines: var(--column-5);
-  --block-faults: var(--phase-nack);
+  /* The status names of the shared components (base.css, a copy of the
+     moonpool file): "done" is passed, "gap" is failed, "shared" is an
+     injected fault, "open" is idle. */
+  --done: var(--pass);
+  --done-tint: var(--pass-tint);
+  --gap: var(--fail);
+  --gap-tint: var(--fail-tint);
+  --shared: var(--fault);
+  --shared-tint: var(--fault-tint);
+  --open: var(--muted);
+  --open-tint: transparent;
+  /* A message on the wire is ink, whatever its phase: its label names the
+     phase (steps.js, stage.js, lab.js). A lost one has the fault glyph ✕. */
+  --msg: var(--fg);
+  /* The operator blocks of base.css (unused by the site, kept so base.css
+     stays a copy of the moonpool file). */
+  --block-fg: var(--accent-fg);
+  --block-bootstrap: var(--muted);
+  --block-resources: var(--muted);
+  --block-workloads: var(--muted);
+  --block-machines: var(--muted);
+  --block-faults: var(--fault);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -147,55 +139,24 @@
     --muted: #8b918c;
     --rule: #2a2f2f;
     --rule-strong: #646b67;
-    --accent: #e8964a;
+    --accent: #7cc1de;
     --accent-fg: #0b0c0d;
-    --accent-tint: rgba(232, 150, 74, 0.12);
+    --accent-tint: rgba(124, 193, 222, 0.13);
     --button: #232829;
     --shadow: #4a5150;
-    --done: #5c9a70;
-    --gap: #d06a6a;
-    --open: #8d8d8d;
-    --shared: #dfa05c;
-    --done-tint: rgba(92, 154, 112, 0.14);
-    --gap-tint: rgba(208, 106, 106, 0.14);
-    --open-tint: rgba(141, 141, 141, 0.14);
-    --shared-tint: rgba(223, 160, 92, 0.14);
-    --syn-keyword: #e8964a;
-    --syn-string: #8fc29e;
-    --syn-comment: #858b86;
-    --syn-constant: #b49ad6;
+    --pass: #5fd08a;
+    --pass-tint: rgba(95, 208, 138, 0.12);
+    --fault: #e3ad4f;
+    --fault-tint: rgba(227, 173, 79, 0.13);
+    --fail: #f28d87;
+    --fail-tint: rgba(242, 141, 135, 0.13);
+    --time: #b7abf5;
+    --time-tint: rgba(183, 171, 245, 0.12);
+    --syn-keyword: #7cc1de;
+    --syn-string: #b4bdb5;
+    --syn-comment: #8b918c;
+    --syn-constant: #a9b4bd;
     --syn-name: #d9ddd6;
-    --done-dark: #8fc9a1;
-    --gap-dark: #e08a8a;
-    --open-dark: #b0b0b0;
-    --shared-dark: #f0c48c;
-    --phase-prepare: #7aa8d8;
-    --phase-promise: #a3c9ec;
-    --phase-accept: #6fb388;
-    --phase-accepted: #a6d8bb;
-    --phase-nack: #d97a7a;
-    --phase-commit: #e2a463;
-    --phase-heartbeat: #bda986;
-    --phase-catchup: #a98ad0;
-    --phase-read: #d68fce;
-    --phase-match: #8fb2d6;
-    --phase-gc: #b3b37f;
-    --phase-reconfigure: #d68a63;
-    --phase-other: #8d8d8d;
-    --column-0: #7aa8d8;
-    --column-1: #e8964a;
-    --column-2: #6fb388;
-    --column-3: #a98ad0;
-    --column-4: #63bdb9;
-    --column-5: #cfae6a;
-    --tenant-0: #7aa8d8;
-    --tenant-1: #d68fce;
-    --tenant-2: #63bdb9;
-    --tenant-3: #cfae6a;
-    --tenant-4: #a98ad0;
-    --tenant-5: #d68a63;
-    --tenant-internal: #8d8d8d;
-    --block-fg: #0b0c0d;
   }
 }
 
@@ -208,53 +169,22 @@
   --muted: #8b918c;
   --rule: #2a2f2f;
   --rule-strong: #646b67;
-  --accent: #e8964a;
+  --accent: #7cc1de;
   --accent-fg: #0b0c0d;
-  --accent-tint: rgba(232, 150, 74, 0.12);
+  --accent-tint: rgba(124, 193, 222, 0.13);
   --button: #232829;
   --shadow: #4a5150;
-  --done: #5c9a70;
-  --gap: #d06a6a;
-  --open: #8d8d8d;
-  --shared: #dfa05c;
-  --done-tint: rgba(92, 154, 112, 0.14);
-  --gap-tint: rgba(208, 106, 106, 0.14);
-  --open-tint: rgba(141, 141, 141, 0.14);
-  --shared-tint: rgba(223, 160, 92, 0.14);
-  --syn-keyword: #e8964a;
-  --syn-string: #8fc29e;
-  --syn-comment: #858b86;
-  --syn-constant: #b49ad6;
+  --pass: #5fd08a;
+  --pass-tint: rgba(95, 208, 138, 0.12);
+  --fault: #e3ad4f;
+  --fault-tint: rgba(227, 173, 79, 0.13);
+  --fail: #f28d87;
+  --fail-tint: rgba(242, 141, 135, 0.13);
+  --time: #b7abf5;
+  --time-tint: rgba(183, 171, 245, 0.12);
+  --syn-keyword: #7cc1de;
+  --syn-string: #b4bdb5;
+  --syn-comment: #8b918c;
+  --syn-constant: #a9b4bd;
   --syn-name: #d9ddd6;
-  --done-dark: #8fc9a1;
-  --gap-dark: #e08a8a;
-  --open-dark: #b0b0b0;
-  --shared-dark: #f0c48c;
-  --phase-prepare: #7aa8d8;
-  --phase-promise: #a3c9ec;
-  --phase-accept: #6fb388;
-  --phase-accepted: #a6d8bb;
-  --phase-nack: #d97a7a;
-  --phase-commit: #e2a463;
-  --phase-heartbeat: #bda986;
-  --phase-catchup: #a98ad0;
-  --phase-read: #d68fce;
-  --phase-match: #8fb2d6;
-  --phase-gc: #b3b37f;
-  --phase-reconfigure: #d68a63;
-  --phase-other: #8d8d8d;
-  --column-0: #7aa8d8;
-  --column-1: #e8964a;
-  --column-2: #6fb388;
-  --column-3: #a98ad0;
-  --column-4: #63bdb9;
-  --column-5: #cfae6a;
-  --tenant-0: #7aa8d8;
-  --tenant-1: #d68fce;
-  --tenant-2: #63bdb9;
-  --tenant-3: #cfae6a;
-  --tenant-4: #a98ad0;
-  --tenant-5: #d68a63;
-  --tenant-internal: #8d8d8d;
-  --block-fg: #0b0c0d;
 }

@@ -189,7 +189,7 @@ function mountLab(mount, engine) {
       li.dataset.from = m.from;
       li.dataset.to = m.to;
       li.dataset.id = String(m.id);
-      li.style.setProperty("--phase", `var(--phase-${m.phase || "other"})`);
+      li.style.setProperty("--phase", "var(--msg)");
       const what = el("span", "lab-msg-what");
       what.append(el("b", "lab-msg-label", m.label));
       what.append(el("span", "lab-msg-route", nameOf(view, m.from) + " → " + nameOf(view, m.to)));
@@ -211,7 +211,7 @@ function mountLab(mount, engine) {
     });
 
     said.replaceChildren();
-    if (view.refused) said.append(el("span", "chip-status gap", "refused"), document.createTextNode(" " + view.refused));
+    if (view.refused) said.append(el("span", "chip-status refused", "refused"), document.createTextNode(" " + view.refused));
     else if (view.said.length) said.textContent = view.said.join(" ");
     undo.disabled = view.moves === 0;
     all.disabled = !view.wire.length;

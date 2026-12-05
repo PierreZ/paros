@@ -232,6 +232,7 @@ pre {
 .steps-card-lines li.changed { color: var(--accent); font-weight: 600; }
 .steps-card.voted .steps-card-name::after { content: " ●"; color: var(--done); }
 .steps-line.down { border-left-style: dotted; border-left-color: var(--gap); }
+.steps-line.retired { border-left-style: dotted; border-left-color: var(--rule-strong); }
 .steps-log { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; list-style: none; margin: 4px 0 0 !important; padding: 0 !important; }
 .steps-log li::before { content: none !important; }
 .steps-slot { display: inline-flex; margin: 0 !important; border: 1px solid var(--rule-strong); font-size: 10px; line-height: 1.3; max-width: 100%; }
@@ -246,6 +247,7 @@ pre {
 .steps-grid-cells { display: grid; gap: 4px; max-width: 360px; }
 .steps-grid-cell { padding: 4px; border: 1px solid var(--rule); font-size: 11px; text-align: center; }
 .steps-grid-cell.voted { border-color: var(--done); }
+.steps-grid-cell.voted::after { content: " ●"; color: var(--done); }
 .steps-grid-cell.line { background: var(--done-tint); font-weight: 600; }
 .steps-grid-cell.down { opacity: 0.6; text-decoration: line-through; }
 .steps-tally { margin: 0 0 8px; font-size: 13px; color: var(--fg); }
@@ -289,7 +291,7 @@ pre {
 .steps-row.now .steps-arrow { border-top-width: 3px; }
 .steps-row.drop .steps-arrow { border-top-style: dashed; }
 .steps-row.drop .steps-arrow::after { display: none; }
-.steps-lost { position: absolute; top: -9px; left: 50%; transform: translateX(-50%); padding: 0 2px; background: var(--bg); color: var(--gap); font-size: 12px; line-height: 14px; }
+.steps-lost { position: absolute; top: -9px; left: 50%; transform: translateX(-50%); padding: 0 2px; background: var(--bg); color: var(--fault); font-size: 12px; line-height: 14px; }
 .steps-row.event { display: flex; align-items: center; justify-content: center; }
 .steps-event { padding: 0 8px; background: var(--bg); color: var(--accent); text-align: center; }
 .steps-row.now .steps-event { background: transparent; font-weight: 600; }
@@ -456,19 +458,6 @@ pre {
   .words dt { padding-bottom: 0; border-bottom: 0; }
 }
 
-/* The faults a seed drew (#951 (live Engineering pages)): one tick per fault
-   on the run's time axis, coloured by family, and the count per family. */
-.eng-faults { padding: 6px 10px 4px; border: 1px solid var(--rule); border-top-width: 0; }
-.eng-fault-lane { position: relative; height: 14px; }
-.eng-fault-lane .f { position: absolute; top: 0; width: 2px; height: 100%; margin-left: -1px; }
-.f-network, .k-network::before { background: var(--phase-prepare); }
-.f-storage, .k-storage::before { background: var(--shared); }
-.f-crash, .k-crash::before { background: var(--gap); }
-.eng-fault-legend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 4px 0 0; font-size: 10px; text-transform: none; }
-.eng-fault-legend .k::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; vertical-align: -1px; }
-.eng-kinds { margin: 6px 0 0; font-size: 11px; text-transform: none; overflow-wrap: anywhere; }
-.eng-log li.ev-fault span:last-child { color: var(--gap); }
-.eng-log li.ev-ok span:last-child { color: var(--done); }
 .eng-log li > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* The Ready inspector of the sans-IO page. */
@@ -522,11 +511,11 @@ pre {
 .stage-slot rect { fill: var(--bg); stroke: var(--rule-strong); stroke-width: 1; }
 .stage-slot.accepted rect { stroke-dasharray: 2 1.5; }
 .stage-slot.chosen rect { fill: var(--done-tint); stroke: var(--done); }
-.stage-slot.hole rect { fill: none; stroke: var(--gap); stroke-dasharray: 1 2; }
+.stage-slot.hole rect { fill: none; stroke: var(--rule-strong); stroke-dasharray: 1 2; }
 .stage-slot text { font-size: 8px; }
 .stage-slot.control text { font-style: italic; }
-.stage-disk rect { fill: var(--accent-tint); stroke: var(--accent); stroke-width: 1; }
-.stage-disk text { font-size: 9px; fill: var(--accent) !important; }
+.stage-disk rect { fill: var(--panel); stroke: var(--rule-strong); stroke-width: 1; }
+.stage-disk text { font-size: 9px; fill: var(--muted) !important; }
 .stage-path { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 2 3; }
 .stage-msg { fill: currentColor; }
 .stage-msg-arrow path { stroke: var(--bg); stroke-width: 1; stroke-linejoin: round; }

@@ -163,8 +163,8 @@ const CONSENSUS: Claim[] = [
 
 const LABEL: Record<State, { text: string; cls: string }> = {
   checked: { text: "checked", cls: "done" },
-  model: { text: "model only", cls: "accent" },
-  open: { text: "open", cls: "gap" },
+  model: { text: "model only", cls: "" },
+  open: { text: "open", cls: "" },
 };
 const count = (rows: Claim[], s: State) => rows.filter((r) => r.state === s).length;
 const ALL = CONSENSUS;

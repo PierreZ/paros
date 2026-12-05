@@ -509,7 +509,7 @@ for (const ex of EXERCISES) {
       const press = (li, text) => [...li.querySelectorAll("button")].find((b) => b.textContent === text).click();
       const refused = () => {
         const said = panel.querySelector(".lab-said");
-        return said.querySelector(".chip-status.gap") ? said.textContent : null;
+        return said.querySelector(".chip-status.refused") ? said.textContent : null;
       };
       for (const [kind, arg] of moves) {
         if (kind === "extra") {
