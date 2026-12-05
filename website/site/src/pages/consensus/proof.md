@@ -30,8 +30,8 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |
 | Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `lagging_reads` |
-| Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring`, `reconfigured_compartments` |
-| Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring`, `retirement` |
+| Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only) |
+| Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring`; `retirement` (oracles only) |
 | Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover` |
 | Truncation | `truncation/`, `truncation-reconfig/`, `node/` | `node/TruncationTrace.tla` | `compaction` |
 | Healing by the journal controller | `retire-fence/`, `node/` | `node/MatchmakerTrace.tla` | `healing` |

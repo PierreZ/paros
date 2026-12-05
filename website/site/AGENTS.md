@@ -89,7 +89,9 @@ an item has no entry or when an entry names an item that is gone (`same` in
 | role and deployment modules of `paros-consensus` | `modules` of each row of `FLAVORS` in `src/pages/consensus/index.astro` | the page, at build |
 | flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/consensus/proof.md` (each folder of "Model" and file of "Trace spec" exists in `specs/tla/`) | `scripts/check-lists.mjs`, after the build |
 
-`.github/workflows/pages.yml` builds the site on a pull request that changes one of these files.
+The check proves that each item has an entry, not that the entry is right: the row of a walk and
+its trace spec are for the review. `.github/workflows/pages.yml` builds the site on a pull request
+that changes one of these files.
 
 `src/lib/source.test.mjs` checks each reader against the real files (`npm run test-unit`, which
 `npm run build` runs first). A new fact on a page gets its reader here, with its test.

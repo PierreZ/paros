@@ -12,8 +12,8 @@ const html = readFileSync(page, "utf8");
 let bad = 0;
 const fail = (msg) => { bad += 1; console.log(`${page}: ${msg}`); };
 
-// A walk of consensus-sim is a plain name; "the decree walk (`src/decree.rs`)" is its own walk.
-const walks = codesInColumn(html, "Walks").flat().filter((c) => /^[a-z][a-z0-9_]*$/.test(c));
+// A walk of consensus-sim is a name; "the decree walk (`src/decree.rs`)" is its own walk, a path.
+const walks = codesInColumn(html, "Walks").flat().filter((c) => !c.includes("/"));
 try { same("flavors of consensus-sim", "consensus/proof/", simFlavors(), walks); } catch (e) { fail(e.message); }
 for (const m of codesInColumn(html, "Model").flat()) {
   const dir = ROOT + "specs/tla/" + m;
