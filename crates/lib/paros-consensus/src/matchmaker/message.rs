@@ -690,18 +690,6 @@ pub enum ToMatchmaker {
     Reconfigure(ReconfigureRequest),
 }
 
-impl ToMatchmaker {
-    /// The node that sent the request: the address of its answer.
-    #[must_use]
-    pub fn from(&self) -> NodeId {
-        match self {
-            Self::Match(request) => request.from,
-            Self::Gc(request) => request.from,
-            Self::Reconfigure(request) => request.from,
-        }
-    }
-}
-
 impl From<MatchRequest> for ToMatchmaker {
     fn from(request: MatchRequest) -> Self {
         Self::Match(request)

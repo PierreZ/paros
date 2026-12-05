@@ -141,7 +141,8 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 - The driver contract a new user meets, kept small: `Ready::committed` gives `replica::Committed`
   (a named struct, never a tuple); a node talks to the matchmakers through one bucket
   (`Ready::to_matchmakers`) and one entry point (`ColocatedNode::step_matchmaker`); `Storage`
-  requires five methods, and its three methods for CTRL and matchmakers have defaults; a node
+  requires six methods; `registration_fence` and `retire_mark` have defaults for a plain
+  deployment, and the default stops the boot of a deployment with matchmakers; a node
   with no election timeout counts its ticks in `NodeCounters::ticks_without_election_timeout`;
   a boot assertion on the read-back store names the node, the slot and the ballots.
 - The small helpers of a driver, each with a doc example: `Ready::is_empty` (and the same on

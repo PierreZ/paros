@@ -25,13 +25,16 @@ use crate::types::{Ballot, Slot};
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
 ///
-/// Five methods are required. The last three have defaults that fit a store
-/// that cannot rot and a deployment without matchmakers: no faulty entry, no
+/// Six methods are required. The last two serve only a deployment with
+/// matchmakers, and their defaults fit a deployment without them: no
 /// registration fence, and the retire mark of a node that never retired. A
-/// store that persists [`WriteOp::RegistrationFence`](crate::WriteOp::RegistrationFence)
-/// or [`WriteOp::RetireMark`](crate::WriteOp::RetireMark), or that classifies
-/// rotted records, overrides them: a default that hides a persisted value
-/// breaks the fence that value holds.
+/// deployment with matchmakers persists
+/// [`WriteOp::RegistrationFence`](crate::WriteOp::RegistrationFence) and
+/// [`WriteOp::RetireMark`](crate::WriteOp::RetireMark), so its store must
+/// read them back: a default that hid a persisted fence would let a node
+/// retire below a registration that names it. Each default asserts that
+/// the configuration has no matchmakers, so a store that forgot to override
+/// one stops the boot.
 pub trait Storage {
     /// The durable [`HardState`] and static [`Config`] to initialize the node
     /// with. Called once, at construction.
@@ -79,9 +82,7 @@ pub trait Storage {
     /// The mutation's other fate is the boot read-back's completeness assert:
     /// when the withheld record's hole lands *below* the chosen prefix, the
     /// node refuses to boot at all, before the misreport can reach a Promise.
-    fn faulty_entries(&self) -> Vec<(Slot, Ballot)> {
-        Vec::new()
-    }
+    fn faulty_entries(&self) -> Vec<(Slot, Ballot)>;
 
     /// The durable **registration fence** (#1002 (retire fence gaps)): the
     /// highest ballot of a matchmaker registration this node knows names it
@@ -90,7 +91,18 @@ pub trait Storage {
     /// registration it sent or heard of before the restart. A plain
     /// deployment never writes it, and a store that never held one returns
     /// `Ballot::zero()`: nothing to fence.
+    ///
+    /// # Panics
+    ///
+    /// The default panics when the configuration names matchmakers: such a
+    /// store must implement this method.
     fn registration_fence(&self) -> Ballot {
+        let (_, config) = self.initial_state();
+        assert!(
+            !config.has_matchmakers(),
+            "node {}: a store of a deployment with matchmakers implements Storage::registration_fence",
+            config.id
+        );
         Ballot::zero()
     }
 
@@ -98,7 +110,21 @@ pub trait Storage {
     /// [`crate::contract::WriteOp::RetireMark`]). Read once at construction.
     /// A plain deployment never writes it, and a store that never held one
     /// returns `RetireMark::default()`: incarnation 0, unchecked.
+    ///
+    /// # Panics
+    ///
+    /// The default panics when the configuration names matchmakers: such a
+    /// store must implement this method.
     fn retire_mark(&self) -> RetireMark {
+        let (_, config) = self.initial_state();
+        assert!(
+            !config.has_matchmakers(),
+            "node {}: a store of a deployment with matchmakers implements Storage::retire_mark",
+            config.id
+        );
         RetireMark::default()
     }
 }
+
+#[cfg(test)]
+mod tests;

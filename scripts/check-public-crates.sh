@@ -6,8 +6,8 @@
 #    (major.minor), and each crate that release-plz publishes inherits it. A
 #    user on an older toolchain then gets cargo's own message, not a compile
 #    error inside the crate.
-# 2. The rustdoc of paros-consensus names no `paros::` path that the facade
-#    does not have. The facade has one module per layer (`paros::consensus`,
+# 2. The sources and READMEs of the published library crates name no `paros::`
+#    path that the facade does not have. The facade has one module per layer (`paros::consensus`,
 #    `paros::controller`); a name such as `paros::LogStorage` is a type of a
 #    removed crate, and a reader looks for it in vain. rustdoc checks the
 #    links, not the code text, so this check reads the text.
@@ -23,17 +23,33 @@ if [ -z "$channel" ] || [ "$channel" != "$declared" ]; then
   fail=1
 fi
 
-for manifest in crates/lib/paros-consensus/Cargo.toml crates/lib/paros-controller/Cargo.toml crates/lib/paros/Cargo.toml; do
+# The published crates: every manifest under crates/ without `publish = false`.
+published=()
+while IFS= read -r manifest; do
+  grep -q '^publish = false' "$manifest" || published+=("$manifest")
+done < <(find crates -name Cargo.toml -not -path '*/target/*' | sort)
+if [ "${#published[@]}" -eq 0 ]; then
+  echo "no published crate found under crates/"
+  fail=1
+fi
+
+for manifest in "${published[@]}"; do
   if ! grep -q '^rust-version.workspace = true$' "$manifest"; then
     echo "$manifest: a published crate inherits rust-version (rust-version.workspace = true)"
     fail=1
   fi
 done
 
-stale=$(grep -rnoE '`paros::[A-Za-z_]+' crates/lib/paros-consensus/src \
+dirs=()
+for manifest in "${published[@]}"; do
+  dir=$(dirname "$manifest")
+  dirs+=("$dir/src")
+  [ -f "$dir/README.md" ] && dirs+=("$dir/README.md")
+done
+stale=$(grep -rnoE '`paros::[A-Za-z_]+' "${dirs[@]}" \
   | grep -vE '`paros::(consensus|controller)$' || true)
 if [ -n "$stale" ]; then
-  echo "rustdoc names a paros:: path that the facade does not have:"
+  echo "a published crate names a paros:: path that the facade does not have:"
   echo "$stale"
   fail=1
 fi

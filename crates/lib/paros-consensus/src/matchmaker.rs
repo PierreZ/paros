@@ -569,6 +569,7 @@ impl Matchmaker {
             }
             ToMatchmaker::Reconfigure(request) => self.step_reconfigure(request),
         }
+        self.assert_invariants();
     }
 
     /// Answer one matchmaking request (the paper's `MatchA` handler, §3.2):

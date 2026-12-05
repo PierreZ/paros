@@ -126,7 +126,8 @@ use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
 use crate::collector::GcStep;
 use crate::contract::{RetireMark, WriteOp};
 use crate::matchmaker::{
-    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, RegistrationKind,
+    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
+    RegistrationKind,
 };
 use crate::matchmaking::{
     AgreementCheck, CheckPurpose, MatchFold, Matchmaking, MembershipProbe, RegisteredPage,
@@ -142,10 +143,9 @@ pub enum MatchmakerStep {
     Match(MatchStep),
     /// What a garbage-collection ack did to the leader's floor.
     Gc(GcStep),
-    /// A handover answer: it is for the node's
-    /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer), and the
-    /// node ignored it.
-    Ignored,
+    /// A handover answer: the node does not fold it. The driver hands it
+    /// to the node's [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer).
+    Handover(ReconfigureReply),
 }
 
 /// What one matchmaker reply did to an open campaign: the
@@ -789,9 +789,9 @@ impl ColocatedNode {
     /// ([`FromMatchmaker::Gc`]). It is the one entry point for what
     /// [`crate::Matchmaker`]s send back to the requests of
     /// [`Ready::to_matchmakers`](crate::Ready::to_matchmakers). A handover
-    /// answer ([`FromMatchmaker::Reconfigure`]) is for the node's
-    /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer): the node
-    /// ignores it. A node without matchmakers ignores every answer.
+    /// answer ([`FromMatchmaker::Reconfigure`]) comes back unchanged in
+    /// [`MatchmakerStep::Handover`], for the node's
+    /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer). A node without matchmakers ignores every answer.
     ///
     /// ```
     /// use paros_consensus::contract::MemStorage;
@@ -825,9 +825,9 @@ impl ColocatedNode {
         match answer.into() {
             FromMatchmaker::Match(reply) => MatchmakerStep::Match(self.on_match_reply(reply)),
             FromMatchmaker::Gc(ack) => MatchmakerStep::Gc(self.on_gc_ack(&ack)),
-            FromMatchmaker::Reconfigure(_) => {
+            FromMatchmaker::Reconfigure(reply) => {
                 self.assert_landed();
-                MatchmakerStep::Ignored
+                MatchmakerStep::Handover(reply)
             }
         }
     }

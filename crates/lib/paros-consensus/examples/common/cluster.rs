@@ -597,8 +597,6 @@ impl Cluster {
     }
 }
 
-/// A party as the trace prints it: `3` for a node or a replica, `proxy 1`
-/// for a proxy leader.
 /// One line of the trace for a request to a matchmaker: the purpose of a
 /// matchmaking request without its fields (`Register(Belief)`, `Probe`,
 /// `Retire`), or the floor of a garbage-collection request.
@@ -620,6 +618,8 @@ fn trace_request(to: MatchmakerId, request: &ToMatchmaker) {
     }
 }
 
+/// A party as the trace prints it: `3` for a node or a replica, `proxy 1`
+/// for a proxy leader.
 fn name(party: Party) -> String {
     match party {
         Party::Node(id) => id.to_string(),
