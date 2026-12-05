@@ -19,10 +19,10 @@
 //!   [`Party`](crate::paxos::world::Party) rather than a node id and why crashing one is its
 //!   own verb.
 //! - The **matchmaking phase** belongs to the candidate. `ColocatedNode` opens
-//!   it, queues the requests through `Ready::match_requests`, and folds each
-//!   answer through `on_match_reply`; the world only carries the messages.
+//!   it, queues the requests through `Ready::to_matchmakers`, and folds each
+//!   answer through `step_matchmaker`; the world only carries the messages.
 //! - The **garbage-collection floor** belongs to the leader in the same way
-//!   (`Ready::gc_requests`, `on_gc_ack`).
+//!   (the `Gc` requests of `Ready::to_matchmakers`, `step_matchmaker`).
 //! - The **reconfigurer** is a *node-side driver object*, not a role of the
 //!   core's node: the example `grow` holds one beside the cluster, and
 //!   `crates/lib/paros/src/driver/handover.rs` holds one per driver. So the world

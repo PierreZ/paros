@@ -3,6 +3,7 @@ name = "paros-controller"
 description = "The journal controller of paros: a pure function that reads the feedback of the deployments of one Paxos journal and decides at most one order to heal it"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

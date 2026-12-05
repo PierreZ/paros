@@ -3,6 +3,7 @@ name = "paros"
 description = "Paxos in Rust: the library. One crate a program depends on; it holds the sans-IO consensus core (`paros::consensus`) and its journal controller (`paros::controller`)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true

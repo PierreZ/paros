@@ -36,7 +36,10 @@ impl ColocatedNode {
     }
 
     /// The election timeout in force (in ticks; zero until the driver set
-    /// one) — the unit the driver paces its other timeouts in.
+    /// one) — the unit the driver paces its other timeouts in. Zero is a
+    /// node with no election clock: it never campaigns on a tick, only on
+    /// [`ColocatedNode::campaign`], and each of its ticks as a non-leader
+    /// counts in [`NodeCounters::ticks_without_election_timeout`](crate::node::NodeCounters::ticks_without_election_timeout).
     #[must_use]
     pub fn election_timeout(&self) -> u64 {
         self.election_timeout
@@ -312,8 +315,11 @@ impl ColocatedNode {
         self.ballot
     }
 
-    /// Whether the driver should feed a fresh randomized election timeout (the
-    /// election clock just reset).
+    /// Whether the driver should feed a fresh randomized election timeout:
+    /// at boot, and each time the election clock resets. A driver checks it
+    /// after each input and answers with
+    /// [`ColocatedNode::set_election_timeout`]. A node that never gets a
+    /// timeout never elects by itself.
     #[must_use]
     pub fn needs_election_timeout(&self) -> bool {
         self.needs_election_timeout

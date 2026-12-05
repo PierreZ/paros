@@ -93,7 +93,7 @@ generation with a single decree (stages 1, 3, 6 and 7).
 
 <div class="arch" role="img" aria-label="A candidate node registers its ballot and configuration at a majority of matchmakers, then runs Phase 1 over every configuration they report. The MatchmakerReconfigurer moves the matchmaker set to a new generation with a single decree.">
   <div class="box lead">candidate <small>a ColocatedNode with matchmakers in its Config</small></div>
-  <div class="arrow">▼ <small>match_requests · gc_requests</small></div>
+  <div class="arrow">▼ <small>to_matchmakers</small></div>
   <div class="cellframe">
     <span class="cellname">matchmaker set, generation g</span>
     <div class="row three">

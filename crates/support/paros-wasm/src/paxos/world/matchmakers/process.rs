@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, MatchRequest, MatchmakerConfig, MatchmakerHardState, MemRegistry,
-    ReconfigureReply, ReconfigureRequest, Registration,
+    FromMatchmaker, GcAck, GcRequest, MatchReply, MatchRequest, MatchmakerConfig,
+    MatchmakerHardState, MemRegistry, ReconfigureReply, ReconfigureRequest, Registration,
 };
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, Limits, Matchmaker};
@@ -169,32 +169,32 @@ impl MatchmakerProcess {
     /// Deliver one matchmaking request: step, persist, reply, advance.
     pub(super) fn deliver_match(&mut self, request: MatchRequest) -> Option<MatchReply> {
         self.role.as_mut()?.step(request);
+        match self.answer()? {
+            FromMatchmaker::Match(reply) => Some(reply),
+            other => panic!("a matchmaking request gets a matchmaking answer: {other:?}"),
+        }
+    }
+
+    /// Persist the batch of one request, then take its one answer and
+    /// release the batch.
+    fn answer(&mut self) -> Option<FromMatchmaker> {
         self.persist();
         let role = self.role.as_mut()?;
         let ready = role.ready();
-        let reply = ready.replies().first().cloned();
+        let replies = ready.replies();
+        assert!(replies.len() <= 1, "one request gets at most one answer");
         ready.advance();
-        reply
+        replies.into_iter().next().map(|(_, answer)| answer)
     }
 
     /// Deliver one garbage-collection request: raise the floor, persist, ack,
     /// advance.
-    ///
-    /// The ack is built inside the same `ready()` / `advance()` round the two
-    /// deliveries above use. The ack itself carries no bucket of the batch,
-    /// but the batch must still be acknowledged: a `MatchmakerReady` that is
-    /// dropped instead leaves the raise pending, and the next batch applies it
-    /// to the disk a second time.
     pub(super) fn deliver_gc(&mut self, request: GcRequest) -> Option<GcAck> {
-        let outcome = self
-            .role
-            .as_mut()?
-            .advance_gc_watermark(request.generation, request.watermark);
-        self.persist();
-        let role = self.role.as_mut()?;
-        let ack = role.gc_ack(&request, outcome);
-        role.ready().advance();
-        Some(ack)
+        self.role.as_mut()?.step(request);
+        match self.answer()? {
+            FromMatchmaker::Gc(ack) => Some(ack),
+            other => panic!("a garbage-collection request gets an ack: {other:?}"),
+        }
     }
 
     /// Deliver one handover step: step, persist, reply, advance.
@@ -202,12 +202,10 @@ impl MatchmakerProcess {
         &mut self,
         request: ReconfigureRequest,
     ) -> Option<ReconfigureReply> {
-        self.role.as_mut()?.step_reconfigure(request);
-        self.persist();
-        let role = self.role.as_mut()?;
-        let ready = role.ready();
-        let reply = ready.reconfigure_replies().first().cloned();
-        ready.advance();
-        reply
+        self.role.as_mut()?.step(request);
+        match self.answer()? {
+            FromMatchmaker::Reconfigure(reply) => Some(reply),
+            other => panic!("a handover step gets a handover answer: {other:?}"),
+        }
     }
 }

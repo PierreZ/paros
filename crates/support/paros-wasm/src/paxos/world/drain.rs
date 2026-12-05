@@ -18,7 +18,7 @@
 //! 6. `advance_recovery()`, and drain again until the node is quiet.
 
 use paros_consensus::journal::Command;
-use paros_consensus::matchmaker::{GcRequest, MatchRequest};
+use paros_consensus::matchmaker::{GcRequest, MatchRequest, ToMatchmaker};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::quorum_read::ReadState;
 use paros_consensus::{Message, NodeId, Slot, WriteOp};
@@ -163,6 +163,7 @@ impl World {
         let pool = &self.pool;
         let node = self.nodes[index].as_mut()?;
         let ready = node.ready();
+        let requests = ready.to_matchmakers();
         let batch = Batch {
             writes: ready.writes().to_vec(),
             messages: ready
@@ -178,11 +179,23 @@ impl World {
             committed: ready
                 .committed()
                 .iter()
-                .map(|(slot, _, command, _)| (*slot, command.clone()))
+                .map(|c| (c.slot, c.command.clone()))
                 .collect(),
             read_states: ready.read_states().to_vec(),
-            match_requests: ready.match_requests().to_vec(),
-            gc_requests: ready.gc_requests().to_vec(),
+            match_requests: requests
+                .iter()
+                .filter_map(|(to, request)| match request {
+                    ToMatchmaker::Match(request) => Some((*to, request.clone())),
+                    _ => None,
+                })
+                .collect(),
+            gc_requests: requests
+                .iter()
+                .filter_map(|(to, request)| match request {
+                    ToMatchmaker::Gc(request) => Some((*to, *request)),
+                    _ => None,
+                })
+                .collect(),
         };
         ready.advance();
         if let Some(seam) = self.armed_seams[index].take() {

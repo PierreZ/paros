@@ -42,11 +42,12 @@ use paros_consensus::journal::{
     Command, Control, Entry, LeaderUuid, Outcome, Seq, command_fingerprint,
 };
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest,
+    GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
 use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
+use paros_consensus::replica::Committed;
 use paros_consensus::{
     Ballot, ColocatedNode, Config, MatchmakerReconfigurer, Message, NodeId, ProxyLeader,
     ReplicaNode, Slot, Value, WriteOp,
@@ -453,11 +454,11 @@ impl Model for Cluster {
                     }
                     Wire::MatchReply(reply) => {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
-                        let _ = node.on_match_reply(reply);
+                        let _ = node.step_matchmaker(reply);
                     }
                     Wire::GcAck(ack) => {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
-                        let _ = node.on_gc_ack(&ack);
+                        let _ = node.step_matchmaker(ack);
                     }
                     Wire::Match(_)
                     | Wire::Gc(_)
@@ -1158,9 +1159,9 @@ impl Cluster {
             let committed = ready.committed().to_vec();
             let read_states = ready.read_states().to_vec();
             let more = ready.recovery_batch().is_some();
-            let matchmaking = requests_of(ready.match_requests());
-            let mut gc: Vec<(MatchmakerId, GcRequest)> = ready.gc_requests().to_vec();
-            out.extend(to_matchmakers(ready.match_requests(), &gc));
+            let (matches, mut gc) = split_matchmakers(&ready);
+            let matchmaking = requests_of(&matches);
+            out.extend(to_matchmakers(&matches, &gc));
             // The batch flies until its persist below (`Cluster::land`).
             let flight = ready.release();
             self.fold_digest(digest);
@@ -1214,12 +1215,13 @@ impl Cluster {
                 cx.crashed(&Party::Node(id));
                 return;
             }
+            let who = format!("node {}", id.0);
             for envelope in &out {
-                self.judge_sent(&format!("node {}", id.0), envelope);
+                self.judge_sent(&who, envelope);
             }
             self.send_from(id, out, cx);
-            for (slot, _, command, outcome) in &committed {
-                self.applied(&format!("node {}", id.0), *slot, command, outcome, cx);
+            for c in &committed {
+                self.applied(&who, c.slot, &c.command, &c.outcome, cx);
             }
             for state in &read_states {
                 sometimes!(true, reach::NODE_READ);
@@ -1228,8 +1230,7 @@ impl Cluster {
                     ctx: state.ctx,
                     index: state.index,
                 });
-                self.reads
-                    .answered(&format!("node {}", id.0), state.ctx, state.index);
+                self.reads.answered(&who, state.ctx, state.index);
             }
             if !self.after_batch(id) {
                 return;
@@ -1319,11 +1320,11 @@ impl Cluster {
         &mut self,
         id: NodeId,
         mut writes: Vec<WriteOp>,
-        committed: &[(Slot, Ballot, Command, paros_consensus::journal::Outcome)],
+        committed: &[Committed],
         cx: &mut Cx<'_, Self>,
     ) -> Vec<WriteOp> {
-        for (slot, _, _, outcome) in committed {
-            if let Some(event) = self.tracer.fold(*slot, outcome) {
+        for c in committed {
+            if let Some(event) = self.tracer.fold(c.slot, &c.outcome) {
                 cx.record(event);
             }
         }
@@ -1354,8 +1355,8 @@ impl Cluster {
                     traced
                         .committed
                         .iter()
-                        .find(|(slot, ..)| slot.0 == s)
-                        .map(|(_, _, command, _)| command)
+                        .find(|c| c.slot.0 == s)
+                        .map(|c| &c.command)
                 })?;
                 Some((Slot(s), Cmd::of(command)))
             })
@@ -1610,7 +1611,7 @@ impl Cluster {
                 id,
                 ready.writes(),
                 ready.messages(),
-                ready.committed(),
+                committed_digest(ready.committed()),
                 ready.read_states(),
             ));
             let writes = ready.writes().to_vec();
@@ -1639,13 +1640,13 @@ impl Cluster {
             for envelope in out {
                 cx.send(envelope);
             }
-            for (slot, _, command, outcome) in &committed {
+            for c in &committed {
                 sometimes!(true, reach::REPLICA_APPLIED);
                 cx.record(ClusterEvent::ReplicaApply {
                     replica: id,
-                    slot: *slot,
+                    slot: c.slot,
                 });
-                self.applied(&who, *slot, command, outcome, cx);
+                self.applied(&who, c.slot, &c.command, &c.outcome, cx);
             }
             for event in trace::replica_writes(id, &writes, false) {
                 cx.record(event);
@@ -2351,7 +2352,7 @@ struct Traced<'a> {
     gc: &'a [GcRequest],
     /// The slots the batch applied: a compaction in the same batch drops
     /// them from the chosen map before the tracer reads it.
-    committed: &'a [(Slot, Ballot, Command, paros_consensus::journal::Outcome)],
+    committed: &'a [Committed],
 }
 
 impl Traced<'_> {
@@ -2426,6 +2427,43 @@ fn digest_of(batch: &impl std::fmt::Debug) -> u64 {
     )
 }
 
+/// The matchmaking requests and the garbage-collection requests of one
+/// batch, each with its matchmaker.
+type MatchmakerRequests = (
+    Vec<(MatchmakerId, MatchRequest)>,
+    Vec<(MatchmakerId, GcRequest)>,
+);
+
+/// The requests of a batch to the matchmakers, split by kind: the
+/// matchmaking requests, then the garbage-collection requests, each in the
+/// order of the batch.
+fn split_matchmakers(ready: &paros_consensus::Ready<'_>) -> MatchmakerRequests {
+    let mut matches = Vec::new();
+    let mut gc = Vec::new();
+    for (to, request) in ready.to_matchmakers() {
+        match request {
+            ToMatchmaker::Match(request) => matches.push((to, request)),
+            ToMatchmaker::Gc(request) => gc.push((to, request)),
+            ToMatchmaker::Reconfigure(request) => {
+                panic!("a node batch sends no handover request: {request:?}")
+            }
+        }
+    }
+    (matches, gc)
+}
+
+/// The applied slots of a batch as the digest reads them: one
+/// `(slot, ballot, command, outcome)` tuple each, so that a change of the
+/// type that carries them leaves `tests/differential.txt` as it is.
+fn committed_digest(
+    committed: &[Committed],
+) -> Vec<(Slot, Ballot, &Command, &paros_consensus::journal::Outcome)> {
+    committed
+        .iter()
+        .map(|c| (c.slot, c.ballot, &c.command, &c.outcome))
+        .collect()
+}
+
 /// The match requests of a batch, without their addressees.
 fn requests_of(requests: &[(MatchmakerId, MatchRequest)]) -> Vec<MatchRequest> {
     requests
@@ -2436,15 +2474,16 @@ fn requests_of(requests: &[(MatchmakerId, MatchRequest)]) -> Vec<MatchRequest> {
 
 /// The digest of one batch of node `id` ([`digest_of`]).
 fn node_digest(id: NodeId, ready: &paros_consensus::Ready<'_>) -> u64 {
+    let (matches, gc) = split_matchmakers(ready);
     digest_of(&(
         id,
         ready.writes(),
         ready.messages(),
-        ready.committed(),
+        committed_digest(ready.committed()),
         ready.read_states(),
         ready.recovery_batch(),
-        ready.match_requests(),
-        ready.gc_requests(),
+        matches,
+        gc,
     ))
 }
 

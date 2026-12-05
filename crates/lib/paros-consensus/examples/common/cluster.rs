@@ -21,8 +21,8 @@ use std::collections::{BTreeMap, VecDeque};
 use paros_consensus::contract::{Audience, MemStorage, Party};
 use paros_consensus::journal::{Command, Control, Entry, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, MatchRequest, MatchmakerConfig, MemRegistry, ReconfigureReply,
-    ReconfigureRequest,
+    FromMatchmaker, MatchmakerConfig, MemRegistry, ReconfigureReply, ReconfigureRequest,
+    ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::node::ProposeResult;
@@ -47,10 +47,8 @@ enum Packet {
         to: Party,
         message: Message,
     },
-    Match(MatchmakerId, MatchRequest),
-    MatchReply(MatchReply),
-    Gc(MatchmakerId, GcRequest),
-    GcAck(NodeId, GcAck),
+    ToMatchmaker(MatchmakerId, ToMatchmaker),
+    FromMatchmaker(NodeId, FromMatchmaker),
 }
 
 /// How many peer messages of each kind went from a sender to a receiver.
@@ -243,11 +241,8 @@ impl Cluster {
                     });
                 }
             }
-            for (to, request) in ready.match_requests() {
-                self.wire.push_back(Packet::Match(*to, request.clone()));
-            }
-            for (to, request) in ready.gc_requests() {
-                self.wire.push_back(Packet::Gc(*to, *request));
+            for (to, request) in ready.to_matchmakers() {
+                self.wire.push_back(Packet::ToMatchmaker(to, request));
             }
             // 3. Learn. A driver answers here the clients that wait on
             //    these slots.
@@ -255,7 +250,7 @@ impl Cluster {
                 ready
                     .committed()
                     .iter()
-                    .map(|(slot, _, command, outcome)| (*slot, command.clone(), outcome.clone())),
+                    .map(|c| (c.slot, c.command.clone(), c.outcome.clone())),
             );
             // 4. Answer the reads that this batch can serve.
             self.reads
@@ -296,7 +291,7 @@ impl Cluster {
                 ready
                     .committed()
                     .iter()
-                    .map(|(slot, _, command, outcome)| (*slot, command.clone(), outcome.clone())),
+                    .map(|c| (c.slot, c.command.clone(), c.outcome.clone())),
             );
             ready.advance();
             replica.advance_recovery();
@@ -346,10 +341,14 @@ impl Cluster {
         for write in ready.writes() {
             registry.disk.apply(write);
         }
-        for reply in ready.replies() {
-            self.wire.push_back(Packet::MatchReply(reply.clone()));
+        let mut handover = Vec::new();
+        for (to, reply) in ready.replies() {
+            match reply {
+                // A handover answer goes back to the reconfigurer's driver.
+                FromMatchmaker::Reconfigure(reply) => handover.push(reply),
+                reply => self.wire.push_back(Packet::FromMatchmaker(to, reply)),
+            }
         }
-        let handover = ready.reconfigure_replies().to_vec();
         ready.advance();
         handover
     }
@@ -393,31 +392,17 @@ impl Cluster {
                     let lost = matches!(fate(to, &message), Fate::Lose);
                     self.deliver(from, to, message, lost);
                 }
-                Packet::Match(to, request) => {
+                Packet::ToMatchmaker(to, request) => {
                     if self.trace {
-                        // `Register(Belief)`, `Probe`, or `Retire` without its fields.
-                        let purpose = format!("{:?}", request.purpose);
-                        let purpose = purpose.split([' ', '{']).next().unwrap_or_default();
-                        println!(
-                            "     {} -> matchmaker {}  {purpose} at ballot {}",
-                            request.from, to.0, request.ballot
-                        );
+                        trace_request(to, &request);
                     }
                     let registry = self.registries.get_mut(&to).expect("a matchmaker");
                     registry.matchmaker.step(request);
                     self.pump_matchmaker(to);
                 }
-                Packet::MatchReply(reply) => {
-                    let to = reply.to;
+                Packet::FromMatchmaker(to, reply) => {
                     if self.nodes.contains_key(&to) {
-                        let _ = self.node(to).on_match_reply(reply);
-                        self.pump(to);
-                    }
-                }
-                Packet::Gc(to, request) => self.matchmaker_collect(to, request),
-                Packet::GcAck(to, ack) => {
-                    if self.nodes.contains_key(&to) {
-                        let _ = self.node(to).on_gc_ack(&ack);
+                        let _ = self.node(to).step_matchmaker(reply);
                         self.pump(to);
                     }
                 }
@@ -467,24 +452,6 @@ impl Cluster {
         }
     }
 
-    /// One garbage-collection request at matchmaker `to`: raise the
-    /// watermark, persist it, then acknowledge.
-    fn matchmaker_collect(&mut self, to: MatchmakerId, request: GcRequest) {
-        if self.trace {
-            println!(
-                "     {} -> matchmaker {}  Gc up to ballot {}",
-                request.from, to.0, request.watermark
-            );
-        }
-        let registry = self.registries.get_mut(&to).expect("a matchmaker");
-        let outcome = registry
-            .matchmaker
-            .advance_gc_watermark(request.generation, request.watermark);
-        self.pump_matchmaker(to);
-        let ack = self.registries[&to].matchmaker.gc_ack(&request, outcome);
-        self.wire.push_back(Packet::GcAck(request.from, ack));
-    }
-
     /// One message of a handover of the matchmaker set at matchmaker `to`,
     /// from a `MatchmakerReconfigurer`: step, persist, and return the
     /// answers. The caller is the driver of the reconfigurer, so the
@@ -495,7 +462,7 @@ impl Cluster {
         request: ReconfigureRequest,
     ) -> Vec<ReconfigureReply> {
         let registry = self.registries.get_mut(&to).expect("a matchmaker");
-        registry.matchmaker.step_reconfigure(request);
+        registry.matchmaker.step(request);
         self.pump_matchmaker(to)
     }
 
@@ -627,6 +594,27 @@ impl Cluster {
     /// cluster started.
     pub fn received(&self, id: NodeId, kind: &'static str) -> usize {
         self.received.get(&(id, kind)).copied().unwrap_or_default()
+    }
+}
+
+/// One line of the trace for a request to a matchmaker: the purpose of a
+/// matchmaking request without its fields (`Register(Belief)`, `Probe`,
+/// `Retire`), or the floor of a garbage-collection request.
+fn trace_request(to: MatchmakerId, request: &ToMatchmaker) {
+    match request {
+        ToMatchmaker::Match(request) => {
+            let purpose = format!("{:?}", request.purpose);
+            let purpose = purpose.split([' ', '{']).next().unwrap_or_default();
+            println!(
+                "     {} -> matchmaker {}  {purpose} at ballot {}",
+                request.from, to.0, request.ballot
+            );
+        }
+        ToMatchmaker::Gc(request) => println!(
+            "     {} -> matchmaker {}  Gc up to ballot {}",
+            request.from, to.0, request.watermark
+        ),
+        ToMatchmaker::Reconfigure(_) => {}
     }
 }
 

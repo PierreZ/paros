@@ -42,7 +42,7 @@ impl Matchmaker {
     ///
     /// If processing exposes a broken internal invariant.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(matchmaker = self.config.id.0, from = request.from.0)))]
-    pub fn step_reconfigure(&mut self, request: ReconfigureRequest) {
+    pub(crate) fn step_reconfigure(&mut self, request: ReconfigureRequest) {
         self.assert_invariants();
         let replies = self.pending_reconfigure_replies.len();
         let floor = self.hard_state.gc_watermark();
@@ -65,10 +65,13 @@ impl Matchmaker {
         };
         // One request, one reply in this matchmaker's name; a handover step
         // never lowers the watermark or the durable generation.
-        self.pending_reconfigure_replies.push(ReconfigureReply {
-            matchmaker: self.config.id,
-            outcome,
-        });
+        self.pending_reconfigure_replies.push((
+            request.from,
+            ReconfigureReply {
+                matchmaker: self.config.id,
+                outcome,
+            },
+        ));
         assert!(
             self.pending_reconfigure_replies.len() == replies + 1,
             "every handover request is answered once"

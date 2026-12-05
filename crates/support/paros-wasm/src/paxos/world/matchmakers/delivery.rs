@@ -5,14 +5,14 @@
 //! Closing a freeze ([`paros_consensus::MatchmakerReconfigurer::close_stop`]) and
 //! abandoning a stalled handover both happen on a **beat**, never on the reply
 //! that completed a quorum: a straggler that arrives before the close widens
-//! the reconstruction, exactly as `paros::roles::node::run_node` has it.
+//! the reconstruction, exactly as `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) has it.
 
 use paros_consensus::matchmaker::{
     MatchOutcome, MatchReply, MatchRequest, ReconfigureOutcome, ReconfigureReply,
     ReconfigureRequest, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerId, MatchmakerSet};
-use paros_consensus::node::MatchStep;
+use paros_consensus::node::{MatchStep, MatchmakerStep};
 use paros_consensus::{ColocatedNode, NodeId};
 
 use crate::paxos::narration::{NarrationKind, many, say, who};
@@ -251,7 +251,10 @@ impl World {
                 self.fold_match_reply(to, index, reply);
             }
             Envelope::GcAck(ack) => {
-                let step = self.drive(to, index, move |node| node.on_gc_ack(&ack));
+                let step = self.drive(to, index, move |node| match node.step_matchmaker(ack) {
+                    MatchmakerStep::Gc(step) => step,
+                    other => unreachable!("an ack folds as an ack: {other:?}"),
+                });
                 if let Some(step) = step {
                     self.narrate_gc_step(to, &step);
                 }
@@ -262,7 +265,7 @@ impl World {
                 // The freeze is **not** closed here. An ack that completes the
                 // quorum only makes the close possible; the close itself waits
                 // for a beat, so a straggler that arrives in between widens the
-                // reconstruction. `paros::roles::node::run_node` closes it under
+                // reconstruction. `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) closes it under
                 // `resend_due` for the same reason.
                 self.queue_reconfigurer(index);
             }
@@ -276,7 +279,10 @@ impl World {
     /// phase opens Phase 1 inside the same call.
     fn fold_match_reply(&mut self, to: NodeId, index: usize, reply: MatchReply) {
         let mark = self.narration.len();
-        let step = self.drive(to, index, move |node| node.on_match_reply(reply));
+        let step = self.drive(to, index, move |node| match node.step_matchmaker(reply) {
+            MatchmakerStep::Match(step) => step,
+            other => unreachable!("a reply folds as a reply: {other:?}"),
+        });
         if let Some(step) = step {
             if let MatchStep::Completed { prior, .. } = &step {
                 self.campaign_prior[index].clone_from(prior);
@@ -399,7 +405,7 @@ impl World {
     }
 
     /// The driver's own half of a completed handover: the node that drove it
-    /// adopts the set it published, exactly as `paros::roles::node::run_node` does.
+    /// adopts the set it published, exactly as `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) does.
     fn adopt_set(&mut self, index: usize, set: &MatchmakerSet) {
         let id = self.pool[index];
         self.drive(id, index, move |node| {

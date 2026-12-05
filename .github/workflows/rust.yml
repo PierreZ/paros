@@ -101,6 +101,10 @@ jobs:
       # AGENTS.md, "Examples": every composing crate has examples, and the examples steps of the `checks` job run each one.
       - name: Check the examples of the composing crates
         run: scripts/check-examples.sh
+      # rust-version follows rust-toolchain.toml and the published crates inherit it; the core's
+      # rustdoc names no paros:: path that the facade lacks.
+      - name: Check what a user of the published crates meets first
+        run: scripts/check-public-crates.sh
       - name: Run cargo clippy
         run: nix develop --command cargo clippy --all-targets -- --deny warnings
       - name: Check the rustdoc links of the core and the controller

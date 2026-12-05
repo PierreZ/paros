@@ -5,8 +5,8 @@ use paros_consensus::contract::write::AcceptorWrite;
 use std::collections::BTreeMap;
 
 use paros_consensus::matchmaker::{
-    GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig, MatchmakerHardState, MemRegistry,
-    ReconfigureReply, ReconfigureRequest,
+    FromMatchmaker, GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig,
+    MatchmakerHardState, MemRegistry, ReconfigureReply, ReconfigureRequest,
 };
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{ColocatedNode, Config, Limits, NodeId, ProxyLeader, ReplicaNode, WriteOp};
@@ -229,15 +229,30 @@ impl MatchmakerSite {
         drop(ready);
     }
 
-    /// The replies of the batch, once its writes are on disk.
-    pub(super) fn take_replies(&mut self) -> Vec<MatchReply> {
+    /// Every answer of the batch, once its writes are on disk.
+    fn take_answers(&mut self) -> Vec<FromMatchmaker> {
         let Some(matchmaker) = self.live.as_mut() else {
             return Vec::new();
         };
         let ready = matchmaker.ready();
-        let replies = ready.replies().to_vec();
+        let answers = ready
+            .replies()
+            .into_iter()
+            .map(|(_, answer)| answer)
+            .collect();
         ready.advance();
-        replies
+        answers
+    }
+
+    /// The matchmaking replies of the batch, once its writes are on disk.
+    pub(super) fn take_replies(&mut self) -> Vec<MatchReply> {
+        self.take_answers()
+            .into_iter()
+            .map(|answer| match answer {
+                FromMatchmaker::Match(reply) => reply,
+                other => panic!("a matchmaking request gets a matchmaking answer: {other:?}"),
+            })
+            .collect()
     }
 
     /// Answer a handover's request: step, persist, then the replies.
@@ -246,28 +261,27 @@ impl MatchmakerSite {
         &mut self,
         request: ReconfigureRequest,
     ) -> Option<Vec<ReconfigureReply>> {
-        self.live.as_mut()?.step_reconfigure(request);
+        self.live.as_mut()?.step(request);
         self.persist();
-        let ready = self.live.as_mut()?.ready();
-        let replies = ready.reconfigure_replies().to_vec();
-        assert!(
-            ready.replies().is_empty(),
-            "a handover's request gets no matchmaking answer"
-        );
-        ready.advance();
+        let replies = self
+            .take_answers()
+            .into_iter()
+            .map(|answer| match answer {
+                FromMatchmaker::Reconfigure(reply) => reply,
+                other => panic!("a handover's request gets a handover answer: {other:?}"),
+            })
+            .collect();
         Some(replies)
     }
 
-    /// Raise the GC watermark, persist it, and build the ack.
+    /// Raise the GC watermark: step, persist, then the ack.
     pub(super) fn gc(&mut self, request: &GcRequest) -> Option<GcAck> {
-        let outcome = self
-            .live
-            .as_mut()?
-            .advance_gc_watermark(request.generation, request.watermark);
+        self.live.as_mut()?.step(*request);
         self.persist();
-        let matchmaker = self.live.as_mut()?;
-        let ack = matchmaker.gc_ack(request, outcome);
-        matchmaker.ready().advance();
-        Some(ack)
+        let answers = self.take_answers();
+        let [FromMatchmaker::Gc(ack)] = &answers[..] else {
+            panic!("a garbage-collection request gets one ack: {answers:?}");
+        };
+        Some(ack.clone())
     }
 }

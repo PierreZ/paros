@@ -27,10 +27,11 @@ mod reconfigure;
 mod replication;
 mod view;
 
+use crate::replica::Committed;
 use std::collections::BTreeMap;
 
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
-pub use self::matchmaking::MatchStep;
+pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{ReconfigureRefusal, ReconfigureResult};
 pub use self::replication::HEARTBEAT_TICKS;
@@ -213,8 +214,8 @@ pub enum BeliefSource {
 /// tick-injected self-events), [`ColocatedNode::tick`] (logical time), and
 /// [`ColocatedNode::propose`] (a client value). Output is drained via
 /// [`ColocatedNode::ready`] and acknowledged via [`Ready::advance`]. The name
-/// mirrors etcd-raft's `RawNode`/`Node` split, whose driver half is
-/// `paros::run_node`.
+/// mirrors etcd-raft's `RawNode`/`Node` split: this is the `RawNode`, and
+/// the program that drives it is the `Node`.
 pub struct ColocatedNode {
     /// This node's static identity, bootstrap membership, pool and matchmaker
     /// set.
@@ -872,6 +873,14 @@ impl ColocatedNode {
             }
         } else {
             self.election_elapsed += 1;
+            if self.election_timeout == 0 {
+                // No clock: the node campaigns only on `campaign()`. Count
+                // it, so a driver that forgot `set_election_timeout` sees it.
+                self.counters.ticks_without_election_timeout = self
+                    .counters
+                    .ticks_without_election_timeout
+                    .saturating_add(1);
+            }
             if self.election_timeout != 0 && self.election_elapsed >= self.election_timeout {
                 self.election_elapsed = 0;
                 self.needs_election_timeout = true;
@@ -1169,12 +1178,12 @@ impl ColocatedNode {
         &self.pending_messages
     }
 
-    pub(crate) fn pending_committed(&self) -> &[(Slot, Ballot, Command, crate::journal::Outcome)] {
+    pub(crate) fn pending_committed(&self) -> &[Committed] {
         let committed = self.replica.committed();
         // Persist-before-apply: every surfaced entry is inside the chosen
         // index this same batch makes durable.
         assert!(
-            committed.last().is_none_or(|(slot, _, _, _)| self
+            committed.last().is_none_or(|Committed { slot, .. }| self
                 .replica
                 .chosen_index()
                 .is_some_and(|ci| *slot <= ci)),
@@ -1183,7 +1192,7 @@ impl ColocatedNode {
         // The walk's ballot, read back: a record still retained only rose
         // since the walk read it (a compacted one is gone).
         assert!(
-            committed.iter().all(|(slot, ballot, _, _)| self
+            committed.iter().all(|Committed { slot, ballot, .. }| self
                 .acceptor
                 .record(*slot)
                 .is_none_or(|(recorded, _)| recorded >= ballot)),

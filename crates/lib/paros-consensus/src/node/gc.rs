@@ -723,7 +723,7 @@ impl ColocatedNode {
     ///
     /// If an internal invariant is broken.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, matchmaker = ack.matchmaker.0)))]
-    pub fn on_gc_ack(&mut self, ack: &GcAck) -> GcStep {
+    pub(crate) fn on_gc_ack(&mut self, ack: &GcAck) -> GcStep {
         self.assert_landed();
         let Some(believed) = self.matchmakers.as_ref() else {
             return GcStep::Ignored;

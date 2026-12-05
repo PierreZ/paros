@@ -129,7 +129,7 @@ fn matchmake(
         let mm = &mut matchmakers[usize::try_from(id.0).expect("matchmaker index")];
         mm.step(request);
         let ready = mm.ready();
-        replies.extend(ready.replies().to_vec());
+        replies.extend(ready.match_replies().to_vec());
         ready.advance();
     }
     replies

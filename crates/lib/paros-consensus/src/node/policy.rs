@@ -335,8 +335,8 @@ impl ColocatedNode {
         self.assert_invariants();
     }
 
-    /// The driver supplies a randomized election timeout (in ticks, jitter drawn
-    /// from its `RandomProvider`). Clears the [`ColocatedNode::needs_election_timeout`]
+    /// The driver supplies a randomized election timeout (in ticks, with
+    /// jitter from the driver's own random source). Clears the [`ColocatedNode::needs_election_timeout`]
     /// flag.
     ///
     /// # Panics

@@ -123,16 +123,33 @@
 //!   never abandons a campaign: only a refusal or a higher ballot does.
 
 use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
+use crate::collector::GcStep;
 use crate::contract::{RetireMark, WriteOp};
-use crate::matchmaker::{MatchOutcome, MatchRefusal, MatchReply, MatchRequest, RegistrationKind};
+use crate::matchmaker::{
+    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
+    RegistrationKind,
+};
 use crate::matchmaking::{
     AgreementCheck, CheckPurpose, MatchFold, Matchmaking, MembershipProbe, RegisteredPage,
 };
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
-/// What one matchmaker reply did to an open campaign, returned by
-/// [`super::ColocatedNode::on_match_reply`] so the driver can report the transition
-/// it caused.
+/// What one matchmaker answer did to the node, returned by
+/// [`super::ColocatedNode::step_matchmaker`] so the driver can report the
+/// transition it caused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MatchmakerStep {
+    /// What a matchmaking reply did to the campaign or the probe.
+    Match(MatchStep),
+    /// What a garbage-collection ack did to the leader's floor.
+    Gc(GcStep),
+    /// A handover answer: the node does not fold it. The driver hands it
+    /// to the node's [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer).
+    Handover(ReconfigureReply),
+}
+
+/// What one matchmaker reply did to an open campaign: the
+/// [`MatchmakerStep::Match`] of [`super::ColocatedNode::step_matchmaker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MatchStep {
     /// Not for this campaign (no campaign open, a different ballot, a
@@ -746,7 +763,7 @@ impl ColocatedNode {
     /// matchmakers registered, how many more a quorum needs, the union of
     /// histories above the maximum watermark). A caller that wants to ask it
     /// a question — what would one more reply do? — clones it; the node's
-    /// own copy moves only through [`ColocatedNode::on_match_reply`].
+    /// own copy moves only through [`ColocatedNode::step_matchmaker`].
     ///
     /// # Panics
     ///
@@ -765,6 +782,54 @@ impl ColocatedNode {
             );
         }
         self.matchmaking.as_ref()
+    }
+
+    /// Step one matchmaker answer into the node: a matchmaking reply
+    /// ([`FromMatchmaker::Match`]) or a garbage-collection ack
+    /// ([`FromMatchmaker::Gc`]). It is the one entry point for what
+    /// [`crate::Matchmaker`]s send back to the requests of
+    /// [`Ready::to_matchmakers`](crate::Ready::to_matchmakers). A handover
+    /// answer ([`FromMatchmaker::Reconfigure`]) comes back unchanged in
+    /// [`MatchmakerStep::Handover`], for the node's
+    /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer). A node without matchmakers ignores every answer.
+    ///
+    /// ```
+    /// use paros_consensus::contract::MemStorage;
+    /// use paros_consensus::journal::JournalId;
+    /// use paros_consensus::matchmaker::{FromMatchmaker, GcAck};
+    /// use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
+    /// use paros_consensus::node::MatchmakerStep;
+    /// use paros_consensus::{Ballot, ColocatedNode, Config, Limits, NodeId};
+    ///
+    /// // A plain deployment has no matchmakers: it ignores their answers.
+    /// let ids = [NodeId(1), NodeId(2), NodeId(3)];
+    /// let disk = MemStorage::new(Config::new(ids[0], JournalId::UNSET).with_peers(ids));
+    /// let mut node = ColocatedNode::new(&disk, Limits::DEFAULT);
+    /// let ack = GcAck {
+    ///     matchmaker: MatchmakerId(0),
+    ///     generation: MatchmakerGeneration(0),
+    ///     applied: true,
+    ///     watermark: Ballot::zero(),
+    ///     newer: None,
+    ///     stopped: false,
+    /// };
+    /// let step = node.step_matchmaker(FromMatchmaker::Gc(ack));
+    /// assert_eq!(step, MatchmakerStep::Gc(paros_consensus::collector::GcStep::Ignored));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If a batch is in flight, or an internal invariant is broken: a
+    /// programmer error, never an operating condition.
+    pub fn step_matchmaker(&mut self, answer: impl Into<FromMatchmaker>) -> MatchmakerStep {
+        match answer.into() {
+            FromMatchmaker::Match(reply) => MatchmakerStep::Match(self.on_match_reply(reply)),
+            FromMatchmaker::Gc(ack) => MatchmakerStep::Gc(self.on_gc_ack(&ack)),
+            FromMatchmaker::Reconfigure(reply) => {
+                self.assert_landed();
+                MatchmakerStep::Handover(reply)
+            }
+        }
     }
 
     /// Fold one matchmaker's answer into the open matchmaking phase — the
@@ -804,7 +869,7 @@ impl ColocatedNode {
     /// If an internal invariant is broken (a programmer error, never an
     /// operating condition).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, matchmaker = reply.matchmaker.0, round = reply.ballot.round)))]
-    pub fn on_match_reply(&mut self, reply: MatchReply) -> MatchStep {
+    pub(crate) fn on_match_reply(&mut self, reply: MatchReply) -> MatchStep {
         self.assert_landed();
         let generation = reply.generation;
         let (matchmaker, to, ballot, answer) = split_reply(reply);

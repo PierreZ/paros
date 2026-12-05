@@ -30,7 +30,7 @@
 //! [`MatchReply`] into a [`RegisteredPage`] or a refusal), the matchmaker
 //! set it is asked over (handed in as data to every quorum question), and
 //! what to do about a stale belief or a refusal. That is the wiring's
-//! ([`crate::ColocatedNode::on_match_reply`]), exactly as
+//! ([`crate::ColocatedNode::step_matchmaker`]), exactly as
 //! [`crate::proposer::Proposer`] tallies promises and the node turns the
 //! outcome into a leadership. Paging follows the log's own `Promise` paging:
 //! a matchmaker mid-answer is re-asked from the cursor its last page named,

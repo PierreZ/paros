@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use super::{MatchReply, Matchmaker, MatchmakerHardState, ReconfigureReply, Registration};
-use crate::types::Ballot;
+use super::{FromMatchmaker, MatchReply, Matchmaker, MatchmakerHardState, Registration};
+use crate::types::{Ballot, NodeId};
 
 /// A single semantic durable write the driver must apply to stable storage
 /// and **fsync before** the batch's replies leave — every matchmaker write is
@@ -50,8 +50,7 @@ pub enum MatchmakerWriteOp {
 ///
 /// 1. **Persist** [`MatchmakerReady::writes`] to stable storage, in order, and
 ///    fsync them. Every write here is safety-critical.
-/// 2. **Send** [`MatchmakerReady::replies`] and
-///    [`MatchmakerReady::reconfigure_replies`] — *only after* step 1 is
+/// 2. **Send** [`MatchmakerReady::replies`] — *only after* step 1 is
 ///    durable. A `Registered` reply published before its registration is on
 ///    disk is the matchmaker's version of an un-promise: a crash then forgets
 ///    a configuration the proposer already believes every later leader will
@@ -91,15 +90,45 @@ impl MatchmakerReady<'_> {
         writes
     }
 
-    /// The matchmaking replies to send **after** the writes are durable
-    /// (step 2).
+    /// Every answer of this batch, each with the node it goes to, to send
+    /// **after** the writes are durable (step 2): the matchmaking replies,
+    /// the garbage-collection acks and the handover answers, each kind in
+    /// the order of its requests.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn replies(&self) -> &[MatchReply] {
+    pub fn replies(&self) -> Vec<(NodeId, FromMatchmaker)> {
+        let me = self.matchmaker.config.id;
+        let replies: Vec<(NodeId, FromMatchmaker)> = self
+            .match_replies()
+            .iter()
+            .map(|reply| (reply.to, FromMatchmaker::Match(reply.clone())))
+            .chain(
+                self.matchmaker
+                    .pending_gc_acks
+                    .iter()
+                    .map(|(to, ack)| (*to, FromMatchmaker::Gc(ack.clone()))),
+            )
+            .chain(
+                self.matchmaker
+                    .pending_reconfigure_replies
+                    .iter()
+                    .map(|(to, reply)| (*to, FromMatchmaker::Reconfigure(reply.clone()))),
+            )
+            .collect();
+        assert!(
+            replies.iter().all(|(_, reply)| reply.matchmaker() == me),
+            "a matchmaker answers in its own name"
+        );
+        replies
+    }
+
+    /// The matchmaking replies of this batch alone.
+    #[must_use]
+    pub(crate) fn match_replies(&self) -> &[MatchReply] {
         let replies = &self.matchmaker.pending_replies;
         assert!(
             replies
@@ -110,23 +139,15 @@ impl MatchmakerReady<'_> {
         replies
     }
 
-    /// The reconfiguration replies to send **after** the writes are durable
-    /// (step 2).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// The handover answers of this batch alone (the tests read them).
+    #[cfg(test)]
     #[must_use]
-    pub fn reconfigure_replies(&self) -> &[ReconfigureReply] {
-        let replies = &self.matchmaker.pending_reconfigure_replies;
-        assert!(
-            replies
-                .iter()
-                .all(|r| r.matchmaker == self.matchmaker.config.id),
-            "a matchmaker answers a handover in its own name"
-        );
-        replies
+    pub(crate) fn reconfigure_replies(&self) -> Vec<super::ReconfigureReply> {
+        self.matchmaker
+            .pending_reconfigure_replies
+            .iter()
+            .map(|(_, reply)| reply.clone())
+            .collect()
     }
 
     /// Acknowledge the batch: clears the pending buckets and releases the
@@ -140,6 +161,7 @@ impl MatchmakerReady<'_> {
         self.matchmaker.pending_writes.clear();
         self.matchmaker.pending_replies.clear();
         self.matchmaker.pending_reconfigure_replies.clear();
+        self.matchmaker.pending_gc_acks.clear();
         assert!(
             self.matchmaker.pending_writes.is_empty(),
             "an advanced batch has no write left"

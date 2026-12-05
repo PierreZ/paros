@@ -1,6 +1,8 @@
 //! The **matchmaker reconfigurer** (#125): the sans-IO state machine that
 //! replaces generation `g`'s matchmaker set by a chosen successor, driven by
-//! the node driver (`paros::run_node`) over the matchmaker RPC contract.
+//! the node's driver over the matchmaker contract
+//! ([`ToMatchmaker::Reconfigure`](super::ToMatchmaker::Reconfigure) out,
+//! [`FromMatchmaker::Reconfigure`](super::FromMatchmaker::Reconfigure) back).
 //!
 //! ```text
 //! Idle

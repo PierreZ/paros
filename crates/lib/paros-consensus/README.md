@@ -30,6 +30,9 @@ Give the node an input (`step` for a peer message, `tick` for time, `propose` or
 `propose_control` for a client call). Then drain its batch:
 
 ```rust
+if node.needs_election_timeout() {
+    node.set_election_timeout(random_ticks());     // 0. a new clock, at boot and after each reset
+}
 loop {
     let ready = node.ready();
     if ready.is_empty() {
@@ -42,8 +45,8 @@ loop {
             send(to, message.clone());
         }
     }
-    for (slot, _, _, outcome) in ready.committed() {
-        answer_the_client(*slot, outcome);         // 3. learn what is chosen
+    for committed in ready.committed() {
+        answer_the_client(committed.slot, &committed.outcome); // 3. learn what is chosen
     }
     ready.advance();                               // 4. release the batch
     node.advance_recovery();
@@ -64,8 +67,10 @@ Three things surprise a new user:
 - **Leadership is never durable.** A restart is `ColocatedNode::new` on the storage that the
   crash left, and the node boots as a follower.
 - **Time is the driver's.** The core counts ticks. A driver draws a random election timeout
-  (`set_election_timeout`) and calls `tick`. A test or an example calls `campaign` and needs no
-  clock.
+  (`set_election_timeout`) each time `needs_election_timeout()` is true, and calls `tick`. A
+  node with no timeout never elects by itself: it only counts its ticks in
+  `counters().ticks_without_election_timeout`. A test or an example calls `campaign` and needs
+  no clock.
 
 ## Examples
 

@@ -9,8 +9,9 @@ use crate::types::Ballot;
 /// The read-only recovery port of a matchmaker — the registry's
 /// [`crate::Storage`]: the scalars, then the records one by one. The **application**
 /// implements it and owns *all* writes; the core only ever *reads back*, once
-/// at construction, what the driver has already persisted through its write
-/// extension (`paros::MatchmakerStorage`, the `LogStorage` twin).
+/// at construction, what the driver has already persisted from the
+/// [`MatchmakerWriteOp`]s of each batch. [`MemRegistry`] is the reference
+/// implementation: it holds both halves in memory.
 ///
 /// # Why a per-record port and not a state blob
 ///

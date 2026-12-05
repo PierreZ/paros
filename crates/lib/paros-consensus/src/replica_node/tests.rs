@@ -107,7 +107,7 @@ impl Tier {
             ready
                 .committed()
                 .iter()
-                .map(|(slot, _, command, _)| (*slot, command.clone())),
+                .map(|c| (c.slot, c.command.clone())),
         );
         self.served[r].extend(ready.read_states().iter().copied());
         let out = ready
@@ -1183,7 +1183,7 @@ fn a_small_apply_page_defers_the_walk_to_advance_recovery() {
     let mut applied = Vec::new();
     for _ in 0..3 {
         let ready = replica.ready();
-        let committed: Vec<Slot> = ready.committed().iter().map(|c| c.0).collect();
+        let committed: Vec<Slot> = ready.committed().iter().map(|c| c.slot).collect();
         ready.advance();
         assert_eq!(committed.len(), 1, "one slot per page: {committed:?}");
         applied.extend(committed);

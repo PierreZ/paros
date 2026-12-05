@@ -3,11 +3,12 @@
 
 use crate::contract::message::{Audience, Message};
 use crate::contract::write::{AcceptorWrite, WriteOp};
-use crate::journal::{Command, JournalId};
-use crate::matchmaker::{GcRequest, MatchRequest};
+use crate::journal::JournalId;
+use crate::matchmaker::{GcRequest, MatchRequest, ToMatchmaker};
 use crate::membership::MatchmakerId;
 use crate::node::ColocatedNode;
 use crate::quorum_read::ReadState;
+use crate::replica::Committed;
 use crate::types::{Ballot, NodeId, Slot};
 
 /// A single batch of work the caller must process, and a **compile-time gate**
@@ -170,11 +171,11 @@ impl<'a> Ready<'a> {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn committed(&self) -> &[(Slot, Ballot, Command, crate::journal::Outcome)] {
+    pub fn committed(&self) -> &[Committed] {
         let committed = self.node.pending_committed();
         // The walk moves forward: each slot once, in slot order.
         assert!(
-            committed.windows(2).all(|w| w[0].0 < w[1].0),
+            committed.windows(2).all(|w| w[0].slot < w[1].slot),
             "the walk surfaces each slot once, in order"
         );
         committed
@@ -207,32 +208,39 @@ impl<'a> Ready<'a> {
         self.node.pending_recovery_batch()
     }
 
-    /// Matchmaking requests to send this batch, one per addressed matchmaker
-    /// (the leader-side half of the matchmaker contract, #120). Sent **after**
-    /// step 1 like every message — the candidate's promise raise travels in
-    /// the same batch — over the matchmaker RPC service, never the peer wire;
-    /// the answers come back through [`ColocatedNode::on_match_reply`]. Always empty
-    /// on plain Multi-Paxos.
+    /// Every request to the matchmakers in this batch, each with the
+    /// matchmaker it goes to: the matchmaking requests of a campaign or a
+    /// probe ([`ToMatchmaker::Match`]) and the garbage-collection requests
+    /// of a leader ([`ToMatchmaker::Gc`]). The answers come back through
+    /// [`ColocatedNode::step_matchmaker`]. Send them with the messages, in
+    /// step 2. Always empty on plain Multi-Paxos.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn match_requests(&self) -> &[(MatchmakerId, MatchRequest)] {
+    pub fn to_matchmakers(&self) -> Vec<(MatchmakerId, ToMatchmaker)> {
+        self.match_requests()
+            .iter()
+            .map(|(to, request)| (*to, ToMatchmaker::Match(request.clone())))
+            .chain(
+                self.gc_requests()
+                    .iter()
+                    .map(|(to, request)| (*to, ToMatchmaker::Gc(*request))),
+            )
+            .collect()
+    }
+
+    /// The matchmaking requests of this batch alone.
+    #[must_use]
+    pub(crate) fn match_requests(&self) -> &[(MatchmakerId, MatchRequest)] {
         self.node.pending_match_requests()
     }
 
-    /// Garbage-collection requests to send this batch (#123), one per
-    /// addressed matchmaker, over the matchmaker RPC service; the acks come
-    /// back through [`ColocatedNode::on_gc_ack`]. Always empty on plain Multi-Paxos.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// The garbage-collection requests of this batch alone (#123).
     #[must_use]
-    pub fn gc_requests(&self) -> &[(MatchmakerId, GcRequest)] {
+    pub(crate) fn gc_requests(&self) -> &[(MatchmakerId, GcRequest)] {
         self.node.pending_gc_requests()
     }
 

@@ -3,6 +3,7 @@ name = "paros-consensus"
 description = "Sans-IO Multi-Paxos state machine core: no I/O, no clock, no randomness, zero dependencies"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
