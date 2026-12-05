@@ -25,6 +25,14 @@ use crate::types::{Ballot, NodeId, Slot};
 /// 1. **Persist** [`Ready::writes`] to stable storage, applying each
 ///    [`WriteOp`] in order; fsync the batch first if any op
 ///    [`needs_sync`](WriteOp::needs_sync) (the [`crate::contract::MustSync`] contract).
+///    **The batch is atomic**: a crash keeps all of its writes or none of
+///    them, never a prefix (for example, one checksummed record for each
+///    batch). The one exception is the relaxed
+///    [`SetChosenIndex`](WriteOp::SetChosenIndex): a crash may lose a
+///    suffix of the relaxed writes that no fsync covered yet, which only
+///    lowers the chosen index. The core reads back what a whole batch made true: a
+///    store that keeps half a batch can leave a node with a promise and
+///    without the registration fence of the same campaign.
 /// 2. **Send** [`Ready::messages`] to peers — *only after* step 1 is durable. A
 ///    `Promise`/`Accepted` published before its durable write is on disk is a
 ///    safety violation (a crash could un-promise / un-accept).
