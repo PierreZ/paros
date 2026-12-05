@@ -203,7 +203,7 @@ function picker(mount, engine) {
     grid.style.setProperty("--cols", String(v.cols));
     grid.replaceChildren();
     for (let c = 0; c < v.cols; c++) {
-      const h = el("div", "qhead label", `partition ${c}`);
+      const h = el("div", "qhead label", `partition ${c} ${v.phase2[c] ? "✓" : "✗"}`);
       h.classList.toggle("lost", !v.phase2[c]);
       h.style.gridColumn = String(c + 1);
       h.style.gridRow = "1";
@@ -222,7 +222,7 @@ function picker(mount, engine) {
     result.replaceChildren(
       strip([
         ["Election and tail read", chip(v.phase1 ? "CAN FINISH" : "BLOCKED", v.phase1 ? "done" : "gap")],
-        ["Partitions that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "shared" : "gap")],
+        ["Partitions that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "" : "gap")],
       ]),
       el("p", "eng-verdict", `A write needs ${v.write_quorum} acceptors of its own partition. An election needs ${v.election_per_partition} acceptors of every partition. ${
         v.phase1 ? (writes === v.cols ? "Every quorum still holds." : "The slots of a lost partition wait; the other partitions take writes, and an election can still finish and reconfigure.")

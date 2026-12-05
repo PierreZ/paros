@@ -388,7 +388,7 @@
       var arrow = el("span", "steps-arrow " + (a <= b ? "right" : "left"));
       arrow.style.left = ((lo + 0.5) / lanes.length) * 100 + "%";
       arrow.style.width = (Math.max(hi - lo, 0.4) / lanes.length) * 100 + "%";
-      arrow.style.color = "var(--phase-" + (step.phase || "other") + ")";
+      arrow.style.color = "var(--msg)";
       if (step.kind === "drop") arrow.appendChild(el("span", "steps-lost", "✕"));
       li.appendChild(arrow);
       var label = el("span", "steps-msg tnum", step.label + (step.kind === "drop" ? " (lost)" : ""));
@@ -502,7 +502,8 @@
         card.classList.toggle("on", !!involved);
         var gone = now[0] === "down" || now[0] === "retired";
         card.classList.toggle("down", gone);
-        lines.children[c].classList.toggle("down", gone);
+        lines.children[c].classList.toggle("down", now[0] === "down");
+        lines.children[c].classList.toggle("retired", now[0] === "retired");
 
         // The log strip: one box per slot.
         var logs = step ? step.logs : run.start_logs;
@@ -566,7 +567,7 @@
       message.textContent = "";
       message.hidden = !step || step.kind === "event" || !step.voice;
       if (!message.hidden) {
-        message.style.borderLeftColor = "var(--phase-" + (step.phase || "other") + ")";
+        message.style.borderLeftColor = "var(--msg)";
         var top = el("div", "steps-message-head label");
         var who = lanes[col[step.from]].lane.label + " → " + lanes[col[step.to]].lane.label;
         top.appendChild(el("span", "steps-message-who", who));

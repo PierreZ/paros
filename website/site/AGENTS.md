@@ -105,8 +105,20 @@ that changes one of these files.
   key-value tables, panels and strips). `scripts/sync-shared.mjs` copies it to
   `public/shared/` at build. `src/styles/site.css` holds the layout and prose only.
 - Visual reference: a flat HUD ("teardown" bee, less 3D, more minimal): numbered panels
-  (`src/components/Panel.astro`), a strip of key figures, status chips, mono labels, an
-  amber accent for links, focus and the primary action only.
+  (`src/components/Panel.astro`), a strip of key figures, status chips, mono labels, a
+  blue accent for links, focus and the primary action only.
+- One colour, one meaning, as on the moonpool site: blue is the accent, green "passed"
+  (`--pass`: a chosen value, a goal that holds, a right answer), amber a fault that something
+  injected (`--fault`: a lost message), red a failed assertion or a dead process
+  (`--fail`: two values chosen, a node that is down, a wrong answer), violet simulated time
+  (`--time`, kept for a figure of simulated time; no page has one yet). A state that is none of
+  these (open, model only, refused, retired, a hole) is ink or muted. A message on the wire is
+  ink (`--msg`) whatever its phase: its label names the phase. A mark never uses colour alone:
+  it also has a glyph (✓ ✗ ✕ ●) or a label. Each text colour has 4.5:1 or more on the page and on
+  a panel, and each meaning on its own tint. `src/lib/colours.test.mjs` checks the contrast and
+  fails on a colour in a file of `src/`, `public/`, `scripts/` or `website/shared/` but
+  `tokens.css` and the logo files (`public/favicon.svg`, `public/paros-logo.svg`,
+  `website/shared/logo/`), which keep the colours of the mark.
 - Flat: 1px rules, no soft shadow, no gradient, no radius. Box drawings for diagrams
   (`.arch`, `.seq` in `site.css`): single lines for a box, a double line for a cell.
 - Every page works on a phone. Check each page you change at 390 px and 1280 px, light and

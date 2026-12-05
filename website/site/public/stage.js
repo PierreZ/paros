@@ -208,12 +208,15 @@
     function dot(flight, t, cls) {
       if (!curve(flight)) return null;
       var g = svg("g", { class: "stage-msg " + (cls || "") });
-      g.style.color = "var(--phase-" + (flight.phase || "other") + ")";
+      // A message is ink; a lost one is a fault: amber, with the glyph ✕.
+      var lost = / lost\b/.test(" " + (cls || ""));
+      g.style.color = lost ? "var(--fault)" : "var(--msg)";
       var head = svg("g", { class: "stage-msg-arrow" });
       head.appendChild(svg("path", { d: ARROW }));
       g.appendChild(head);
+      if (lost) g.appendChild(svg("text", { class: "stage-msg-label", y: -8 }, "✕"));
       place(g, flight, t);
-      g.appendChild(svg("title", {}, flight.label));
+      g.appendChild(svg("title", {}, (lost ? "lost: " : "") + flight.label));
       return g;
     }
 
