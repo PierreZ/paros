@@ -14,8 +14,8 @@ paros already has most of what the Specular pipeline builds:
 | Specular phase | paros today |
 |---|---|
 | Spec generation (`base.tla`, `MC.tla`) | a model for each flavor in `specs/tla/`, with controls |
-| Harness and trace validation (`Trace.tla`) | the trace checks of `consensus-sim` against `specs/tla/node/` and its siblings (#1198, #1306) |
-| Validation (TLC) | the `TLA` workflow, the weekly guard mutants (#1311) |
+| Harness and trace validation (`Trace.tla`) | the trace checks of `consensus-sim` against `specs/tla/node/` and its siblings (#1198 (trace checking), #1306 (trace specs extend the checked model)) |
+| Validation (TLC) | the `TLA` workflow, the weekly guard mutants (#1311 (mutate spec guards)) |
 | Confirmation (reproduce in code) | the random walks of `consensus-sim` and their oracles |
 
 Specular adds two things:
@@ -37,10 +37,23 @@ Trusted Access. Specular Lite (`skills/specular-lite/`) is one agent that
 follows the same guides, with no trace harness and no subagents. Lite is
 what the first run used.
 
-A full run with the models that already exist (Bring Your Own Model):
+A full run with the code-first hunt (all phases, the models made new):
 
 ```bash
-specular run paros \
+specular run \
+  --artifact=/abs/path/to/paros \
+  --guidance=/abs/path/to/paros/docs/analysis/specular/guidance.md \
+  --keep-original \
+  "paros|PierreZ/paros|Rust|Matchmaker Paxos (Whittaker 2020) and Compartmentalized Paxos (Whittaker 2021)"
+```
+
+A full run that reuses the models of `specs/tla/` (Bring Your Own Model).
+BYOM skips the full code analysis: only a focused scenario supplement runs.
+`specs/tla/README.md` says what each folder checks, and each folder's
+`checks.txt` lists its TLC runs; say so in the prompt of the run.
+
+```bash
+specular run \
   --artifact=/abs/path/to/paros \
   --byom=/abs/path/to/paros/specs/tla \
   --guidance=/abs/path/to/paros/docs/analysis/specular/guidance.md \
@@ -56,7 +69,7 @@ change to a protocol rule needs its TLA+ check first.
 ## First run: a crash in the middle of a batch (2026-12-05)
 
 **The gap.** `Ready` tells the driver to apply the writes of a batch "in
-order" and to fsync once before the messages leave
+order" and, when an op needs it, to fsync once before the messages leave
 (`crates/lib/paros-consensus/src/node/ready.rs`, `contract/write.rs`). The
 contract does not say that a batch is atomic. A store that applies the ops
 one by one and crashes before the fsync keeps a prefix of the batch. The
@@ -68,14 +81,16 @@ holds only a prefix of a synced batch.
 **The experiment.** A patch to the walk (not merged) adds one fault: when a
 node drains a batch of two or more writes, with odds 1 in 20, a strict
 prefix of the batch reaches the disk, unsynced, and the node crashes before
-it sends anything. The patch is in the project files,
-`analysis/specular-2026-12-05/torn-batch-experiment.patch`.
+it sends anything. The patch is in the description of PR #1649 (Specular on
+paros).
 
 **The result.**
 
-- Without the patch, all 18 flavor walks pass on 4,000 seeds each
+- Without the patch, the 18 walks of `tests/flavors.rs` (16 cluster
+  flavors, `single_decree`, `batcher`) pass on 4,000 seeds each
   (`MOONPOOL_WALK_FROM=777000`).
-- With the patch, about 9,000 torn crashes over 2,000 seeds of each flavor
+- With the patch, about 9,000 torn crashes over 2,000 seeds of each of the
+  16 cluster flavors
   fire no safety oracle and no boot assertion: every prefix of every batch
   the walks made boots, and no value is chosen twice.
 - One liveness failure: `healing`, seed 777159. The batch of node 3 was
@@ -90,13 +105,24 @@ it sends anything. The patch is in the project files,
   effective floor and did not retire").
 - 10,000 more seeds of `healing` with the patch pass. The failure is rare.
 
-**What is not known yet.** The same seed with node 3's whole batch on disk
-(a crash between persist and send, which the contract allows) passes. So
-the lost `RegistrationFence(4.3)` changes the run, and it is not yet known
-how. Node 3 also holds promise `4.3` in that run. The first open point is
-why the walk with the whole batch converges.
+**A known residual.** `ColocatedNode::may_retire` already names this shape
+(`crates/lib/paros-consensus/src/node/gc.rs`, leg 5): a node whose own
+promise is above the leader's ballot does not follow that leader's beats,
+and stays `stale` "until a later leadership reaches it". The doc says that
+this costs a retirement, never safety. In seed 777159 no later leadership
+comes: the controller holds on rule 2, and rule 2 counts every fresh node,
+members or not (`paros-controller/src/rules.rs`, `leadership_moves`). In
+seed 777159, no leader campaigned above `4.3` in 200 settle rounds.
 
-**The open decision** (Pierre): is a batch atomic?
+**Open: why the whole batch converges.** The same seed with node 3's whole
+batch on disk (a crash between persist and send, which the contract
+allows) passes, and node 3 also holds promise `4.3` in that run. So the
+lost `RegistrationFence(4.3)` changes the run, and it is not yet known how.
+The step that decides it: run seed 777159 with and without that write and
+compare node 3's probes and the controller's view, settle round by settle
+round.
+
+**Open: is a batch atomic?** Pierre decides.
 
 - If yes, the contract of `Ready` and `MemStorage` says so, and a store must
   make each batch atomic (for example, one checksummed log record for each
@@ -104,5 +130,5 @@ why the walk with the whole batch converges.
   as it is.
 - If no, the walk gets the torn fault, and seed 777159 is a finding to fix
   under the absolute rule of `AGENTS.md`. Rule 2 of the controller counts a
-  ballot that a node outside the configuration reports. A leader never
-  campaigns above such a ballot, so the hold can last for ever.
+  ballot that a node outside the configuration reports. In seed 777159 no
+  leader campaigned above that ballot, so the hold did not end.

@@ -83,10 +83,16 @@ found. They are a floor, not a limit.
 
 - [README.md](README.md), "First run": the torn-batch experiment and seed
   777159 of the `healing` walk.
-- #1002 (retire fence gaps), #1037 (rejoin), #1064 (gone-node gap), #1229 (a
+- #1002 (retire fence gaps), #1037 (rejoin), PR #1064 (gone-node gap), #1229 (a
   stale `Stopped` reply reuses a decree ballot), #278 (probe floor), #563
   (generation fence on `ReconfigureMatchmakers`).
-- `specs/tla/README.md`: the models and what each one checks.
+- `specs/tla/README.md`: the models and what each one checks. On a BYOM
+  run, `specs/tla/` is the model to reuse: each folder holds a model, its
+  `.cfg` files and `checks.txt` (its TLC runs); `specs/tla/node/` is the
+  implementation model of `ColocatedNode` that the trace checks of
+  `consensus-sim` extend.
+- `crates/lib/paros-consensus/src/node/gc.rs`, leg 5 of `may_retire`: the
+  known residual of a node whose promise is above the leader's ballot.
 
 ### Suggested Starting Points
 
