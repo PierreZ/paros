@@ -208,7 +208,7 @@
     function dot(flight, t, cls) {
       if (!curve(flight)) return null;
       var g = svg("g", { class: "stage-msg " + (cls || "") });
-      // A message is ink; a lost one is a fault: amber, with the glyph ✕.
+      // A message is ink; a lost one is a fault (--fault), with the glyph ✕.
       var lost = / lost\b/.test(" " + (cls || ""));
       g.style.color = lost ? "var(--fault)" : "var(--msg)";
       var head = svg("g", { class: "stage-msg-arrow" });
