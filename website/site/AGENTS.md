@@ -70,7 +70,26 @@ build fails:
   the home page and on `/consensus/` is counted, and each example that a row of `/consensus/`
   names must exist.
 - `goals()`: the table of goals of `docs/architecture/01-goal.md` §1.1, the list of `/parosd/`.
+- `crates()`: the crates of the table of layers of `scripts/layers.sh`, with the `description`
+  of each `Cargo.toml`: the table "The crates" of the home page.
+- `coreLayers()`: the modules of `paros-consensus` in each layer of
+  `scripts/check-core-layers.sh`: the drawing of the layers on `/consensus/`.
+- `simFlavors()`: the flavors of the walks of `consensus-sim` (`for_each_flavor!`).
 - `lineWith(text, needle)`, `repoFile(path)`, `spelled(n)` (a count in words).
+
+### Each item of a list of the code has its entry
+
+A page that lists a thing of the code holds an entry for each item, and the build fails when
+an item has no entry or when an entry names an item that is gone (`same` in
+`src/lib/lists.mjs`, with its tests). There is no list of items that may pass.
+
+| List of the code | Its entries | Checked by |
+|---|---|---|
+| crates of `scripts/layers.sh` | `PAGE_OF` of `src/pages/index.astro` | the page, at build |
+| role and deployment modules of `paros-consensus` | `modules` of each row of `FLAVORS` in `src/pages/consensus/index.astro` | the page, at build |
+| flavors of `for_each_flavor!` of `consensus-sim` | the column "Walks" of `src/pages/consensus/proof.md` (each folder of "Model" and file of "Trace spec" exists in `specs/tla/`) | `scripts/check-lists.mjs`, after the build |
+
+`.github/workflows/pages.yml` builds the site on a pull request that changes one of these files.
 
 `src/lib/source.test.mjs` checks each reader against the real files (`npm run test-unit`, which
 `npm run build` runs first). A new fact on a page gets its reader here, with its test.

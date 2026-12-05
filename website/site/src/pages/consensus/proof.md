@@ -20,7 +20,7 @@ pages show each technique, and the safety case lists each claim of the core.
 ## Each flavor and its judges
 
 A model folder is in `specs/tla/`. A walk is a `Flavor` of `consensus-sim`, or its own walk where
-named.
+named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 
 | Flavor | Model | Trace spec | Walks |
 |---|---|---|---|
@@ -30,10 +30,11 @@ named.
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |
 | Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `lagging_reads` |
-| Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring` |
-| Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring` |
+| Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring`, `reconfigured_compartments` |
+| Retirement and rejoin | `node/` | `node/RetireTrace.tla` | `retiring`, `retirement` |
 | Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover` |
 | Truncation | `truncation/`, `truncation-reconfig/`, `node/` | `node/TruncationTrace.tla` | `compaction` |
+| Healing by the journal controller | `retire-fence/`, `node/` | `node/MatchmakerTrace.tla` | `healing` |
 | Disk faults (CTRL) | `node/` | `node/FaultsTrace.tla` | `disk_faults`, `disk_faults_three` |
 
 <aside class="callout" data-tag="What it does not do">

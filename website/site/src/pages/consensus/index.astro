@@ -4,23 +4,31 @@
 // each flavor; these pages show how the library builds it.
 import Doc from "../../layouts/Doc.astro";
 import { REPO, url } from "../../nav";
-import { examples } from "../../lib/source.mjs";
+import { coreLayers, examples } from "../../lib/source.mjs";
+import { same } from "../../lib/lists.mjs";
 // The examples of this crate, counted in the repository at build time.
 const OWN = examples().filter((e) => e.crate === "paros-consensus");
 const SRC = `${REPO}/blob/main/crates/lib/paros-consensus`;
 const TREE = `${REPO}/tree/main/crates/lib/paros-consensus`;
 const ex = (name: string) => `${SRC}/examples/${name}.rs`;
 
+// `modules`: the role and deployment modules of the flavor (layers 1 and 2 of
+// scripts/check-core-layers.sh). Each such module is in one row: a module of
+// the code with no row, or a row that names a module that is gone, fails the build.
 const FLAVORS = [
-  { flavor: "Single-decree Paxos", types: ["decree::Decree"], page: "single-decree", examples: ["single_decree"] },
-  { flavor: "Multi-Paxos", types: ["ColocatedNode"], page: "multi-paxos", examples: ["grow"], stages: "stages 1, 2" },
-  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], page: "matchmaker", examples: ["grow"], stages: "stages 1, 3, 6, 7" },
-  { flavor: "Proxy leaders", types: ["ProxyLeader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
-  { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], page: "compartmentalized", examples: [] },
-  { flavor: "Replicas", types: ["ReplicaNode"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
-  { flavor: "Leaderless reads", types: ["quorum_read::QuorumReads"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
-  { flavor: "Grid quorums", types: ["membership::QuorumSystem"], page: "quorums", examples: ["grow"], stages: "stage 4" },
+  { flavor: "Single-decree Paxos", types: ["decree::Decree"], modules: ["decree"], page: "single-decree", examples: ["single_decree"] },
+  { flavor: "Multi-Paxos", types: ["ColocatedNode"], modules: ["node", "proposer", "acceptor", "replica", "belief"], page: "multi-paxos", examples: ["grow"], stages: "stages 1, 2" },
+  { flavor: "Matchmaker Paxos", types: ["Matchmaker", "MatchmakerReconfigurer"], modules: ["matchmaker", "matchmaking", "collector"], page: "matchmaker", examples: ["grow"], stages: "stages 1, 3, 6, 7" },
+  { flavor: "Proxy leaders", types: ["ProxyLeader"], modules: ["proxy_leader"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
+  { flavor: "Batchers", types: ["batcher::Batcher", "batcher::Unbatcher"], modules: ["batcher"], page: "compartmentalized", examples: [] },
+  { flavor: "Replicas", types: ["ReplicaNode"], modules: ["replica_node"], page: "compartmentalized", examples: ["grow"], stages: "stage 5" },
+  { flavor: "Leaderless reads", types: ["quorum_read::QuorumReads"], modules: ["quorum_read"], page: "compartmentalized", examples: ["grow"], stages: "stage 4" },
+  { flavor: "Grid quorums", types: ["membership::QuorumSystem"], modules: [], page: "quorums", examples: ["grow"], stages: "stage 4" },
 ];
+const LAYERS = coreLayers();
+const named = FLAVORS.flatMap((f) => f.modules);
+if (new Set(named).size !== named.length) throw new Error("consensus/: a module is in two rows of FLAVORS");
+same("role and deployment modules of paros-consensus", "consensus/", [...LAYERS.roles, ...LAYERS.deployments], named);
 // Each example that a row names is a file of the crate: a missing one fails the build.
 for (const f of FLAVORS) for (const e of f.examples) {
   if (!OWN.some((o) => o.name === e)) throw new Error(`consensus/: no example ${e} in crates/lib/paros-consensus/examples`);
@@ -55,7 +63,7 @@ const PAGE_NAMES: Record<string, string> = {
         {FLAVORS.map((f) => (
           <tr>
             <td>{f.flavor}</td>
-            <td>{f.types.map((t, i) => <>{i > 0 && ", "}<code>{t}</code></>)}</td>
+            <td>{f.types.map((t, i) => <>{i > 0 && ", "}<code>{t}</code></>)}<br /><small>modules: {f.modules.length ? f.modules.map((m, i) => <>{i > 0 && ", "}<code>{m}</code></>) : <><code>membership</code>, a foundation</>}</small></td>
             <td><a href={url(`paxos/${f.page}/`)}>{PAGE_NAMES[f.page]}</a></td>
             <td>{f.examples.length ? f.examples.map((e, i) => <>{i > 0 && ", "}<a href={ex(e)}><code>{e}</code></a></>) : "none yet"}{f.stages && `, ${f.stages}`}</td>
           </tr>
@@ -66,17 +74,17 @@ const PAGE_NAMES: Record<string, string> = {
   <h2 id="layers">Three layers</h2>
   <p>Each layer uses only the layers below it, and a deployment never uses another one
   (<code>scripts/check-core-layers.sh</code> in CI).</p>
-  <div class="arch" role="img" aria-label="Three layers. Deployments on top: ColocatedNode, ProxyLeader, ReplicaNode. Roles in the middle: proposer, acceptor, replica, quorum reads, decree, batcher, matchmaker. Foundations at the bottom: types, journal, contract, membership.">
+  <div class="arch" role="img" aria-label={`Three layers. Deployments on top: ${LAYERS.deployments.join(", ")}. Roles in the middle: ${LAYERS.roles.join(", ")}. Foundations at the bottom: ${LAYERS.foundations.join(", ")}.`}>
     <div class="row">
-      <div class="box lead">deployments <small>ColocatedNode · ProxyLeader · ReplicaNode</small></div>
+      <div class="box lead">deployments <small>{LAYERS.deployments.join(" · ")}</small></div>
     </div>
     <div class="arrow">▼ <small>wire</small></div>
     <div class="row">
-      <div class="box">roles <small>proposer · acceptor · replica · quorum_read · decree · batcher · matchmaker</small></div>
+      <div class="box">roles <small>{LAYERS.roles.join(" · ")}</small></div>
     </div>
     <div class="arrow">▼ <small>use</small></div>
     <div class="row">
-      <div class="box side">foundations <small>types · journal · contract · membership</small></div>
+      <div class="box side">foundations <small>{LAYERS.foundations.join(" · ")}</small></div>
     </div>
   </div>
   <p>A role knows only what the caller gives it: the acceptor never reads the chosen prefix. Each

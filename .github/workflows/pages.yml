@@ -18,10 +18,17 @@ on:
       - "crates/support/paros-wasm/**"
       - "crates/lib/paros-consensus/**"
       # src/lib/source.mjs reads these at build time: the examples of every
-      # library crate, the table of goals and the oracles of consensus-sim.
+      # library crate, the table of goals, the oracles and the flavors of
+      # consensus-sim, the crates and their descriptions, the layers of the
+      # core, and the model folders that /consensus/proof/ names.
       - "crates/lib/*/examples/**"
+      - "crates/*/*/Cargo.toml"
       - "docs/architecture/01-goal.md"
       - "crates/sim/consensus-sim/src/oracle/**"
+      - "crates/sim/consensus-sim/src/cluster/flavor.rs"
+      - "scripts/layers.sh"
+      - "scripts/check-core-layers.sh"
+      - "specs/tla/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

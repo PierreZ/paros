@@ -2,7 +2,7 @@
 // never holds a copy of code, a list or a count that can go stale. Each reader
 // throws when its marker is gone, and a throw fails `npm run build`.
 // `src/lib/source.test.mjs` checks each reader against the real files.
-import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
@@ -121,4 +121,61 @@ export function spelled(n) {
     "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"];
   if (!Number.isInteger(n) || n < 0 || n >= w.length) throw new Error(`no word for ${n}`);
   return w[n];
+}
+
+/**
+ * The crates of the workspace, in the order of the table of layers of
+ * `scripts/layers.sh` (`scripts/check-layers.sh` fails when a crate of the
+ * workspace has no row there), each with its folder and the `description` of
+ * its `Cargo.toml`.
+ * @returns {{ name: string, layer: number, path: string, description: string }[]}
+ */
+export function crates(layers = repoFile("scripts/layers.sh")) {
+  const m = /LAYER_TABLE='\n([\s\S]*?)\n'/.exec(layers);
+  if (!m) throw new Error("scripts/layers.sh has no LAYER_TABLE");
+  const groups = readdirSync(ROOT + "crates").filter((g) => statSync(ROOT + `crates/${g}`).isDirectory());
+  const out = m[1].split("\n").filter((l) => l.trim()).map((l) => {
+    const row = /^(\d+) ([a-z0-9-]+)$/.exec(l.trim());
+    if (!row) throw new Error(`a row of LAYER_TABLE that the site cannot read: ${l}`);
+    const name = row[2];
+    const dirs = groups.map((g) => `crates/${g}/${name}`).filter((d) => existsSync(ROOT + `${d}/Cargo.toml`));
+    if (dirs.length !== 1) throw new Error(`crate ${name}: ${dirs.length} folders crates/*/${name} with a Cargo.toml`);
+    const desc = /^description = "((?:[^"\\]|\\.)*)"$/m.exec(repoFile(`${dirs[0]}/Cargo.toml`));
+    if (!desc) throw new Error(`${dirs[0]}/Cargo.toml has no description`);
+    return { name, layer: Number(row[1]), path: dirs[0], description: desc[1].replace(/\\(.)/g, "$1") };
+  });
+  if (!out.length) throw new Error("LAYER_TABLE of scripts/layers.sh has no crate");
+  return out;
+}
+
+/**
+ * The modules of `paros-consensus` in each of its three layers, as the layer
+ * check `scripts/check-core-layers.sh` sorts them: 0 foundations, 1 roles,
+ * 2 deployments.
+ * @returns {{ foundations: string[], roles: string[], deployments: string[] }}
+ */
+export function coreLayers(script = repoFile("scripts/check-core-layers.sh")) {
+  const body = /^layer\(\) \{\n([\s\S]*?)\n\}/m.exec(script);
+  if (!body) throw new Error("check-core-layers.sh has no layer() function");
+  const at = [[], [], []];
+  for (const m of body[1].matchAll(/^\s*([a-z_ |]+)\) echo (\d) ;;$/gm)) {
+    at[Number(m[2])].push(...m[1].split("|").map((s) => s.trim()));
+  }
+  const [foundations, roles, deployments] = at;
+  if (!foundations.length || !roles.length || !deployments.length) throw new Error("check-core-layers.sh: a layer of paros-consensus has no module");
+  return { foundations, roles, deployments };
+}
+
+/**
+ * The flavors of the cluster walks of `consensus-sim`: the list of the macro
+ * `for_each_flavor!`, the one list that the tests read.
+ * @returns {string[]}
+ */
+export function simFlavors(text = repoFile("crates/sim/consensus-sim/src/cluster/flavor.rs")) {
+  const m = /macro_rules! for_each_flavor \{\s*\(\$m:ident\) => \{\s*\$m! \{([^}]*)\}/.exec(text);
+  if (!m) throw new Error("flavor.rs has no for_each_flavor! list");
+  const names = m[1].split(",").map((s) => s.trim()).filter(Boolean);
+  for (const n of names) if (!/^[a-z][a-z0-9_]*$/.test(n)) throw new Error(`for_each_flavor!: a name the site cannot read: ${n}`);
+  if (!names.length) throw new Error("for_each_flavor! lists no flavor");
+  return names;
 }
