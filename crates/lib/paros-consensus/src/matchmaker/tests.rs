@@ -150,7 +150,7 @@ fn request(from: u64, ballot: Ballot, members: &[u64]) -> MatchRequest {
 fn drain(mm: &mut Matchmaker) -> (Vec<MatchmakerWriteOp>, Vec<MatchReply>) {
     let ready = mm.ready();
     let writes = ready.writes().to_vec();
-    let replies = ready.replies().to_vec();
+    let replies = ready.match_replies().to_vec();
     ready.advance();
     (writes, replies)
 }

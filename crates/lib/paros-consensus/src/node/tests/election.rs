@@ -1105,3 +1105,36 @@ fn a_membership_from_with_peers_boots_in_any_order() {
     let n = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(n.acceptors().members(), [NodeId(0), NodeId(1), NodeId(2)]);
 }
+
+/// A node with no election timeout never campaigns on a tick, and counts
+/// each such tick so that a driver sees the missing call; the first
+/// timeout stops the count and the clock elects.
+#[test]
+fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
+    let mut n = node(1, &[1, 2, 3]);
+    assert!(
+        n.needs_election_timeout(),
+        "a fresh node asks for a timeout"
+    );
+    for _ in 0..50 {
+        n.tick();
+    }
+    assert_eq!(n.counters().ticks_without_election_timeout, 50);
+    assert!(drain(&mut n).is_empty(), "no clock, no campaign");
+
+    n.set_election_timeout(3);
+    for _ in 0..3 {
+        n.tick();
+    }
+    assert_eq!(
+        n.counters().ticks_without_election_timeout,
+        50,
+        "a set timeout stops the count"
+    );
+    assert!(
+        drain(&mut n)
+            .iter()
+            .any(|(_, m)| matches!(m, Message::Prepare { .. })),
+        "the clock opens a campaign"
+    );
+}

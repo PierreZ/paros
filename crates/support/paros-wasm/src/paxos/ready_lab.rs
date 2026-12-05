@@ -375,13 +375,13 @@ impl ReadyLab {
         let committed: Vec<String> = ready
             .committed()
             .iter()
-            .map(|(slot, ballot, command, outcome)| {
+            .map(|c| {
                 format!(
                     "slot {} = {} at {}: {:?}",
-                    slot.0,
-                    show_command(command),
-                    show_ballot(*ballot),
-                    outcome
+                    c.slot.0,
+                    show_command(&c.command),
+                    show_ballot(c.ballot),
+                    c.outcome
                 )
             })
             .collect();

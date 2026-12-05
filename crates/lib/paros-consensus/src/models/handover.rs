@@ -885,7 +885,7 @@ impl World {
                     |mm| mm.step(request),
                     |reply| {
                         reply
-                            .replies()
+                            .match_replies()
                             .iter()
                             .map(|r| Envelope::MatchReply {
                                 to: r.to,

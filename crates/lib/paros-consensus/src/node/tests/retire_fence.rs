@@ -114,7 +114,7 @@ fn a_stale_belief_of_another_node_holds_the_removed_member() {
     for mm in &mut mms {
         mm.step(next.clone());
         let ready = mm.ready();
-        for reply in ready.replies() {
+        for reply in ready.match_replies() {
             if let MatchOutcome::Registered { history, .. } = &reply.outcome {
                 prior.extend(history.values().map(|r| r.config.clone()));
             }
@@ -362,7 +362,11 @@ fn a_registration_after_the_check_does_not_strand_a_retired_member() {
     // register a configuration that names a node it said may retire.
     mms[1].step(stale.clone());
     let ready = mms[1].ready();
-    let outcomes: Vec<MatchOutcome> = ready.replies().iter().map(|r| r.outcome.clone()).collect();
+    let outcomes: Vec<MatchOutcome> = ready
+        .match_replies()
+        .iter()
+        .map(|r| r.outcome.clone())
+        .collect();
     ready.advance();
     assert!(
         outcomes
@@ -947,7 +951,7 @@ fn a_crashed_member_named_by_a_stale_belief_stays_in_the_history() {
     for mm in &mut mms {
         mm.step(next.clone());
         let ready = mm.ready();
-        for reply in ready.replies() {
+        for reply in ready.match_replies() {
             if let MatchOutcome::Registered { history, .. } = &reply.outcome {
                 registered += 1;
                 prior.extend(history.values().map(|r| r.config.clone()));

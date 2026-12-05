@@ -81,7 +81,7 @@ fn route(
         let mm = &mut pool[usize::try_from(to.0).expect("index")];
         mm.step_reconfigure(request);
         let ready = mm.ready();
-        let replies = ready.reconfigure_replies().to_vec();
+        let replies = ready.reconfigure_replies();
         ready.advance();
         if mute.contains(&to.0) {
             continue;
@@ -723,7 +723,7 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
             .retiring(watermark, 0),
     );
     let ready = mm.ready();
-    let replies = ready.replies().to_vec();
+    let replies = ready.match_replies().to_vec();
     ready.advance();
     replies.iter().any(|reply| {
         matches!(
@@ -792,7 +792,7 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
             MatchmakerGeneration(1),
         ));
         let ready = mm.ready();
-        let replies = ready.replies().to_vec();
+        let replies = ready.match_replies().to_vec();
         ready.advance();
         assert!(matches!(
             replies[0].outcome,
@@ -825,7 +825,7 @@ fn raw(
         let mm = &mut pool[usize::try_from(to.0).expect("index")];
         mm.step_reconfigure(request);
         let ready = mm.ready();
-        out.extend(ready.reconfigure_replies().to_vec());
+        out.extend(ready.reconfigure_replies());
         ready.advance();
     }
     out

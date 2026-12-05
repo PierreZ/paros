@@ -145,6 +145,24 @@ impl LogPage {
     }
 }
 
+/// One slot that the apply walk moved over in a batch: what
+/// [`crate::Ready::committed`] and [`ReplicaReady::committed`](crate::replica_node::ReplicaReady::committed)
+/// give the driver, which answers the client that waits on `slot` from
+/// `outcome`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    /// The chosen slot.
+    pub slot: Slot,
+    /// The ballot of this process's record of the slot when the walk
+    /// applied it.
+    pub ballot: Ballot,
+    /// The chosen command.
+    pub command: Command,
+    /// The verdict of the journal on the command (`JournalState::apply`):
+    /// the answer to the client that proposed it.
+    pub outcome: Outcome,
+}
+
 /// The replica: chosen log, applied prefix, journal fold. See the module doc.
 #[derive(Clone, Debug)]
 pub struct Replica {
@@ -182,13 +200,13 @@ pub struct Replica {
     /// The last walk handed a folded `Truncate` to the caller: the caller's
     /// compaction is judged by [`Replica::assert_compacted`] (#342).
     compaction_due: bool,
-    /// Newly applied `(slot, ballot, command, verdict)` entries, in order,
+    /// Newly applied entries, in order,
     /// for the caller's `Ready` batch. The ballot is the one the caller's
     /// record of the slot held when the walk applied it. The ballot and the
     /// verdict ride with the slot because a `Truncate` folded later in the
     /// same walk may compact the slot — its record and its
     /// [`Replica::outcome_at`] — before the caller reports it.
-    committed: Vec<(Slot, Ballot, Command, Outcome)>,
+    committed: Vec<Committed>,
     /// The journal's writer mode (#241): configuration, fixed at creation,
     /// handed to every [`JournalState::apply`].
     mode: WriterMode,
@@ -603,15 +621,17 @@ impl Replica {
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub(crate) fn committed(&self) -> &[(Slot, Ballot, Command, Outcome)] {
+    pub(crate) fn committed(&self) -> &[Committed] {
         assert!(
-            self.committed.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            self.committed
+                .windows(2)
+                .all(|pair| pair[0].slot < pair[1].slot),
             "a batch's applied entries ascend by slot"
         );
         assert!(
             self.committed
                 .last()
-                .is_none_or(|(slot, _, _, _)| *slot < self.first_unchosen()),
+                .is_none_or(|c| c.slot < self.first_unchosen()),
             "an applied entry lies inside the chosen prefix"
         );
         &self.committed
@@ -1147,8 +1167,12 @@ impl Replica {
                 self.chosen_index = Some(next);
                 writes.push(WriteOp::SetChosenIndex(next));
                 let outcome = self.fold_one(log, next, command);
-                self.committed
-                    .push((next, ballot, command.clone(), outcome));
+                self.committed.push(Committed {
+                    slot: next,
+                    ballot,
+                    command: command.clone(),
+                    outcome,
+                });
                 next = Slot(next.0 + 1);
                 advanced += 1;
             }

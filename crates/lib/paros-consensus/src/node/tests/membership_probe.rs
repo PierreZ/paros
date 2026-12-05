@@ -73,8 +73,11 @@ fn a_probe_registers_nothing_at_the_matchmakers() {
         mm.step(request.clone());
         let ready = mm.ready();
         assert!(ready.writes().is_empty(), "a probe stages no write");
-        let MatchOutcome::Probed { effective, .. } = &ready.replies()[0].outcome else {
-            panic!("a probe is answered: {:?}", ready.replies()[0].outcome);
+        let MatchOutcome::Probed { effective, .. } = &ready.match_replies()[0].outcome else {
+            panic!(
+                "a probe is answered: {:?}",
+                ready.match_replies()[0].outcome
+            );
         };
         assert_eq!(*effective, Some((ballot(2, 2), cfg(&[3, 4, 5]))));
         ready.advance();
@@ -88,7 +91,7 @@ fn a_probe_registers_nothing_at_the_matchmakers() {
             G0,
         ));
         let ready = mm.ready();
-        let MatchOutcome::Registered { history, .. } = &ready.replies()[0].outcome else {
+        let MatchOutcome::Registered { history, .. } = &ready.match_replies()[0].outcome else {
             panic!("expected a registration");
         };
         assert_eq!(history.keys().copied().collect::<Vec<_>>(), [ballot(2, 2)]);

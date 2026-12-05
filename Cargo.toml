@@ -15,6 +15,7 @@ paros-controller = { path = "crates/lib/paros-controller", version = "0.2.0", de
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/PierreZ/paros"
 authors = ["Pierre Zemb <contact@pierrezemb.fr>"]

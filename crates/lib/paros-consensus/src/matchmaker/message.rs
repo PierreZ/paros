@@ -4,10 +4,12 @@
 //! (`ReconfigureRequest` / `ReconfigureReply`, each one outer struct
 //! around the step it carries: `ReconfigurePurpose` / `ReconfigureOutcome`).
 //!
+//! [`ToMatchmaker`] and [`FromMatchmaker`] wrap them: one type for all that
+//! reaches a matchmaker, and one for all that it answers.
+//!
 //! Types only. What a matchmaker *does* with them is
-//! [`Matchmaker::step`](super::Matchmaker::step),
-//! [`Matchmaker::advance_gc_watermark`](super::Matchmaker::advance_gc_watermark)
-//! and the generation machine in [`super::generation`].
+//! [`Matchmaker::step`](super::Matchmaker::step) and the generation machine
+//! in [`super::generation`].
 
 use std::collections::BTreeMap;
 
@@ -669,4 +671,99 @@ pub enum ReconfigureOutcome {
         /// The successor of `current`, if learned.
         successor: Option<MatchmakerSet>,
     },
+}
+
+/// Everything that reaches a [`Matchmaker`](super::Matchmaker): one wire type
+/// for its one entry point, [`Matchmaker::step`](super::Matchmaker::step).
+/// A node sends `Match` and `Gc` (from
+/// [`Ready::to_matchmakers`](crate::Ready::to_matchmakers)), and a
+/// [`MatchmakerReconfigurer`](super::MatchmakerReconfigurer) sends
+/// `Reconfigure`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ToMatchmaker {
+    /// A matchmaking request (the paper's `MatchA`).
+    Match(MatchRequest),
+    /// A garbage-collection request (the paper's `GarbageA`).
+    Gc(GcRequest),
+    /// One step of a handover of the matchmaker set.
+    Reconfigure(ReconfigureRequest),
+}
+
+impl ToMatchmaker {
+    /// The node that sent the request: the address of its answer.
+    #[must_use]
+    pub fn from(&self) -> NodeId {
+        match self {
+            Self::Match(request) => request.from,
+            Self::Gc(request) => request.from,
+            Self::Reconfigure(request) => request.from,
+        }
+    }
+}
+
+impl From<MatchRequest> for ToMatchmaker {
+    fn from(request: MatchRequest) -> Self {
+        Self::Match(request)
+    }
+}
+
+impl From<GcRequest> for ToMatchmaker {
+    fn from(request: GcRequest) -> Self {
+        Self::Gc(request)
+    }
+}
+
+impl From<ReconfigureRequest> for ToMatchmaker {
+    fn from(request: ReconfigureRequest) -> Self {
+        Self::Reconfigure(request)
+    }
+}
+
+/// Everything a [`Matchmaker`](super::Matchmaker) answers, from
+/// [`MatchmakerReady::replies`](super::MatchmakerReady::replies), each with
+/// the node it is addressed to. `Match` and `Gc` go to that node's
+/// [`ColocatedNode::step_matchmaker`](crate::ColocatedNode::step_matchmaker);
+/// `Reconfigure` goes to the
+/// [`MatchmakerReconfigurer`](super::MatchmakerReconfigurer) of that node
+/// ([`MatchmakerReconfigurer::on_reply`](super::MatchmakerReconfigurer::on_reply)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum FromMatchmaker {
+    /// The answer to a matchmaking request (the paper's `MatchB`).
+    Match(MatchReply),
+    /// The answer to a garbage-collection request (the paper's `GarbageB`).
+    Gc(GcAck),
+    /// The answer to one step of a handover.
+    Reconfigure(ReconfigureReply),
+}
+
+impl FromMatchmaker {
+    /// The matchmaker that answered.
+    #[must_use]
+    pub fn matchmaker(&self) -> MatchmakerId {
+        match self {
+            Self::Match(reply) => reply.matchmaker,
+            Self::Gc(ack) => ack.matchmaker,
+            Self::Reconfigure(reply) => reply.matchmaker,
+        }
+    }
+}
+
+impl From<MatchReply> for FromMatchmaker {
+    fn from(reply: MatchReply) -> Self {
+        Self::Match(reply)
+    }
+}
+
+impl From<GcAck> for FromMatchmaker {
+    fn from(ack: GcAck) -> Self {
+        Self::Gc(ack)
+    }
+}
+
+impl From<ReconfigureReply> for FromMatchmaker {
+    fn from(reply: ReconfigureReply) -> Self {
+        Self::Reconfigure(reply)
+    }
 }

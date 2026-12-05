@@ -78,8 +78,7 @@ impl Cluster {
             }
             // Plain Multi-Paxos has no matchmaker and serves no quorum read
             // here: those buckets of the batch stay empty.
-            assert_eq!(ready.match_requests(), []);
-            assert_eq!(ready.gc_requests(), []);
+            assert_eq!(ready.to_matchmakers(), []);
             assert_eq!(ready.read_states(), []);
             disk.apply(ready.writes());
             for (audience, message) in ready.messages() {
@@ -88,8 +87,8 @@ impl Cluster {
                 }
             }
             let learned = self.learned.entry(id).or_default();
-            for (slot, _, _, outcome) in ready.committed() {
-                learned.insert(*slot, outcome.clone());
+            for committed in ready.committed() {
+                learned.insert(committed.slot, committed.outcome.clone());
             }
             ready.advance();
             node.advance_recovery();

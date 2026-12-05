@@ -11,11 +11,11 @@ use crate::types::{Ballot, Slot};
 /// *all* writes; the core only ever *reads back* state the application has
 /// already persisted (per the [`crate::Ready`] handshake's durability ordering).
 ///
-/// This mirrors etcd-raft's `Storage`: every method is a read. Writers
-/// (`persist_ballot`, `append_accepted`, `set_chosen_index`, `truncate`, ...
-/// on `paros::LogStorage`) live on the store the driver writes while
-/// processing a [`crate::Ready`], never on this trait, which keeps the core
-/// trivially testable against an in-memory fake.
+/// This mirrors etcd-raft's `Storage`: every method is a read. The driver
+/// writes the store when it applies the [`WriteOp`](crate::WriteOp)s of a [`crate::Ready`],
+/// never through this trait, which keeps the core testable against an
+/// in-memory fake. [`MemStorage`](crate::contract::MemStorage) is the
+/// reference implementation of both halves.
 ///
 /// Bootstrap and restart are the same path: the core reads durable state back in
 /// on construction and resumes. A fresh node is just an empty/sentinel
@@ -24,6 +24,14 @@ use crate::types::{Ballot, Slot};
 /// All methods are infallible: verifying and classifying durable records is
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
+///
+/// Five methods are required. The last three have defaults that fit a store
+/// that cannot rot and a deployment without matchmakers: no faulty entry, no
+/// registration fence, and the retire mark of a node that never retired. A
+/// store that persists [`WriteOp::RegistrationFence`](crate::WriteOp::RegistrationFence)
+/// or [`WriteOp::RetireMark`](crate::WriteOp::RetireMark), or that classifies
+/// rotted records, overrides them: a default that hides a persisted value
+/// breaks the fence that value holds.
 pub trait Storage {
     /// The durable [`HardState`] and static [`Config`] to initialize the node
     /// with. Called once, at construction.
@@ -71,7 +79,9 @@ pub trait Storage {
     /// The mutation's other fate is the boot read-back's completeness assert:
     /// when the withheld record's hole lands *below* the chosen prefix, the
     /// node refuses to boot at all, before the misreport can reach a Promise.
-    fn faulty_entries(&self) -> Vec<(Slot, Ballot)>;
+    fn faulty_entries(&self) -> Vec<(Slot, Ballot)> {
+        Vec::new()
+    }
 
     /// The durable **registration fence** (#1002 (retire fence gaps)): the
     /// highest ballot of a matchmaker registration this node knows names it
@@ -80,11 +90,15 @@ pub trait Storage {
     /// registration it sent or heard of before the restart. A plain
     /// deployment never writes it, and a store that never held one returns
     /// `Ballot::zero()`: nothing to fence.
-    fn registration_fence(&self) -> Ballot;
+    fn registration_fence(&self) -> Ballot {
+        Ballot::zero()
+    }
 
     /// The durable **retire mark** (#1002 (retire fence gaps), #1037 (rejoin),
     /// [`crate::contract::WriteOp::RetireMark`]). Read once at construction.
     /// A plain deployment never writes it, and a store that never held one
     /// returns `RetireMark::default()`: incarnation 0, unchecked.
-    fn retire_mark(&self) -> RetireMark;
+    fn retire_mark(&self) -> RetireMark {
+        RetireMark::default()
+    }
 }

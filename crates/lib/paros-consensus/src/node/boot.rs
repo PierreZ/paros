@@ -19,6 +19,7 @@ use crate::matchmaking::AgreementCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
 use crate::replica::catch_up::CatchUp;
+use crate::types::NodeId;
 
 impl ColocatedNode {
     /// Construct from a read-only [`Storage`] by reading durable state back in.
@@ -81,7 +82,8 @@ impl ColocatedNode {
         let retire_mark = read_retire_mark(storage, &config);
         let rejoin = boot_rejoin(&config, retire_mark);
 
-        let (first_slot, accepted, faulty) = read_back_log(storage, hard_state.max_promised_ballot);
+        let (first_slot, accepted, faulty) =
+            read_back_log(storage, config.id, hard_state.max_promised_ballot);
         let mut replica = Replica::from_boot(
             config.writer_mode,
             hard_state.chosen_index,
@@ -101,7 +103,14 @@ impl ColocatedNode {
             .max()
             .map_or(first_unchosen, |s| Slot(s.0 + 1))
             .max(first_unchosen);
-        assert_read_back(first_slot, first_unchosen, next_slot, &accepted, &faulty);
+        assert_read_back(
+            config.id,
+            first_slot,
+            first_unchosen,
+            next_slot,
+            &accepted,
+            &faulty,
+        );
 
         let pool = config.pool().to_vec();
         let mut node = Self {
@@ -191,7 +200,8 @@ fn read_registration_fence<S: Storage>(storage: &S, config: &Config) -> Ballot {
     if !config.has_matchmakers() {
         assert!(
             fence == Ballot::zero(),
-            "a plain deployment holds no registration fence"
+            "node {}: a plain deployment holds no registration fence, and the store reads back {fence}",
+            config.id
         );
     }
     fence
@@ -205,7 +215,8 @@ fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
     if !config.has_matchmakers() {
         assert!(
             mark == RetireMark::default(),
-            "a plain deployment holds no retire mark"
+            "node {}: a plain deployment holds no retire mark, and the store reads back {mark:?}",
+            config.id
         );
     }
     mark
@@ -257,6 +268,7 @@ fn boot_rejoin(config: &Config, mark: RetireMark) -> Option<AgreementCheck> {
 /// The read-back log against the durable write ordering, asserted once at
 /// boot.
 fn assert_read_back<A, F>(
+    node: NodeId,
     first_slot: Slot,
     first_unchosen: Slot,
     next_slot: Slot,
@@ -270,11 +282,13 @@ fn assert_read_back<A, F>(
     // past the first unchosen slot.
     assert!(
         first_slot <= first_unchosen,
-        "the durable floor never outruns the durable chosen index"
+        "node {node}: the durable floor never outruns the durable chosen index \
+         (floor {first_slot}, first unchosen slot {first_unchosen})"
     );
     assert!(
         next_slot >= first_unchosen,
-        "the rebuilt next slot never falls inside the chosen prefix"
+        "node {node}: the rebuilt next slot never falls inside the chosen prefix \
+         (next slot {next_slot}, first unchosen slot {first_unchosen})"
     );
     // Completeness of the retained chosen prefix: every slot between the
     // floor and the first unchosen slot must read back as *some* durable
@@ -287,7 +301,8 @@ fn assert_read_back<A, F>(
     for s in first_slot.0..first_unchosen.0 {
         assert!(
             accepted.contains_key(&Slot(s)) || faulty.contains_key(&Slot(s)),
-            "every retained slot below the chosen prefix has a durable record"
+            "node {node}: every retained slot below the chosen prefix has a durable record \
+             (slot {s} has none; floor {first_slot}, first unchosen slot {first_unchosen})"
         );
     }
 }
@@ -336,7 +351,7 @@ type BootLog = (
 /// readable and faulty): corrupted storage, or a broken storage
 /// implementation.
 #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
-fn read_back_log<S: Storage>(storage: &S, promised: Ballot) -> BootLog {
+fn read_back_log<S: Storage>(storage: &S, node: NodeId, promised: Ballot) -> BootLog {
     let first_slot = storage.first_slot();
     // Scan the durable per-slot log (first_slot..=last_slot); gaps read back
     // as `None` and are skipped.
@@ -355,7 +370,9 @@ fn read_back_log<S: Storage>(storage: &S, promised: Ballot) -> BootLog {
             // stays a hard assert — crash beats corruption.
             assert!(
                 record.0 <= promised,
-                "the durable promise dominates every accepted record"
+                "node {node}: the durable promise dominates every accepted record \
+                 (slot {s} was accepted at {}, the durable promise is {promised})",
+                record.0
             );
             accepted.insert(Slot(s), record);
         }
@@ -373,14 +390,15 @@ fn read_back_log<S: Storage>(storage: &S, promised: Ballot) -> BootLog {
         }
         assert!(
             !accepted.contains_key(&slot),
-            "a faulty entry is never also a readable accepted record"
+            "node {node}: a faulty entry is never also a readable accepted record (slot {slot})"
         );
         // Same boot-side promise domination as the readable scan above: a
         // faulty entry's identity ballot was a real accepted ballot once,
         // so the durable promise flushed with it still covers it.
         assert!(
             ballot <= promised,
-            "the durable promise dominates every faulty record"
+            "node {node}: the durable promise dominates every faulty record \
+             (slot {slot} was accepted at {ballot}, the durable promise is {promised})"
         );
         faulty.insert(slot, ballot);
     }

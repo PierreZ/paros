@@ -10,7 +10,7 @@
 //! observe: the merged write lands at `[seq, seq + N)` as a whole or not at
 //! all, and write `i` sits at `[seq + n_1 + .. + n_(i-1), .. + n_i)`, dense
 //! and disjoint with its neighbours. A slot holds one write, as for a
-//! single-writer journal (whose client batches, `paros::client::Writer`);
+//! single-writer journal (whose one writer batches its own records);
 //! a batcher never touches a single-writer journal.
 //!
 //! - [`Batcher`] is pure accumulation with a flush rule: one lane per

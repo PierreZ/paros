@@ -1036,7 +1036,7 @@ fn a_registry_larger_than_a_page_answers_a_prefix_and_a_cursor() {
         MatchmakerGeneration(0),
     ));
     let ready = mm.ready();
-    let first = ready.replies()[0].outcome.clone();
+    let first = ready.match_replies()[0].outcome.clone();
     ready.advance();
     let MatchOutcome::Registered {
         from_ballot,
@@ -1058,7 +1058,7 @@ fn a_registry_larger_than_a_page_answers_a_prefix_and_a_cursor() {
     );
     let ready = mm.ready();
     assert!(ready.writes().is_empty(), "a cursor request writes nothing");
-    let second = ready.replies()[0].outcome.clone();
+    let second = ready.match_replies()[0].outcome.clone();
     ready.advance();
     let MatchOutcome::Registered {
         from_ballot,
@@ -1137,7 +1137,7 @@ fn a_page_leaves_out_a_belief_a_later_registration_repeats() {
     let answer = |mm: &mut Matchmaker, from: Option<Ballot>| {
         mm.step(ask(from));
         let ready = mm.ready();
-        let outcome = ready.replies()[0].outcome.clone();
+        let outcome = ready.match_replies()[0].outcome.clone();
         ready.advance();
         let MatchOutcome::Registered {
             history,
@@ -1219,7 +1219,7 @@ fn a_page_keeps_every_owner_of_a_repeated_belief() {
         MatchmakerGeneration(0),
     ));
     let ready = mm.ready();
-    let outcome = ready.replies()[0].outcome.clone();
+    let outcome = ready.match_replies()[0].outcome.clone();
     ready.advance();
     let page = crate::matchmaking::RegisteredPage::from_outcome(outcome)
         .expect("a registration answers with a page")

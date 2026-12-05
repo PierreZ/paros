@@ -51,7 +51,7 @@
 //!             }
 //!             if i == 0 {
 //!                 // 3. learn: the verdict of the journal on each slot
-//!                 outcomes.extend(ready.committed().iter().map(|(_, _, _, o)| o.clone()));
+//!                 outcomes.extend(ready.committed().iter().map(|c| c.outcome.clone()));
 //!             }
 //!             ready.advance(); // 4. release the batch
 //!             nodes[i].advance_recovery();
@@ -64,7 +64,8 @@
 //!     }
 //! };
 //!
-//! // Node 1 wins an election.
+//! // Node 1 wins an election. No node has an election timeout, so no tick
+//! // would start one: `campaign` does it by hand.
 //! nodes[0].campaign();
 //! run(&mut nodes, 0);
 //! assert!(nodes[0].is_leader());
@@ -110,6 +111,14 @@
 //!
 //! A restart is [`ColocatedNode::new`] on the storage that the crash left. A
 //! node always boots as a follower: leadership is never durable.
+//!
+//! Time is the driver's too. When [`ColocatedNode::needs_election_timeout`]
+//! is true (at boot, and each time the election clock resets), the driver
+//! draws a random timeout and gives it with
+//! [`ColocatedNode::set_election_timeout`]. A node with no timeout never
+//! campaigns on a tick: only [`ColocatedNode::campaign`] makes it a
+//! candidate, as in the quick start above, and its counters report each
+//! tick it took without a clock (`ticks_without_election_timeout`).
 //!
 //! # The journal
 //!

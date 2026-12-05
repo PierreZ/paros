@@ -130,8 +130,9 @@ use std::collections::BTreeMap;
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
 pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::message::{
-    GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply, MatchRequest,
-    ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    FromMatchmaker, GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
+    MatchRequest, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    ToMatchmaker,
 };
 pub use self::ready::{MatchmakerReady, MatchmakerWriteOp};
 pub use self::reconfigurer::{
@@ -270,8 +271,8 @@ pub enum GcOutcome {
 
 /// The matchmaker state machine: the registry, the watermark, the generation
 /// state, and one pending batch of writes and replies. Pure — no I/O, no
-/// clock, no randomness; the driver ([`paros::run_matchmaker`](https://docs.rs/paros))
-/// performs every side effect it describes.
+/// clock, no randomness; its driver performs every side effect it
+/// describes ([`Matchmaker::step`], then [`MatchmakerReady`]).
 #[derive(Clone, Debug)]
 pub struct Matchmaker {
     config: MatchmakerConfig,
@@ -293,7 +294,11 @@ pub struct Matchmaker {
     registry: RetainedWindow<Ballot, Registration>,
     pending_writes: Vec<MatchmakerWriteOp>,
     pending_replies: Vec<MatchReply>,
-    pending_reconfigure_replies: Vec<ReconfigureReply>,
+    /// The handover answers of this batch, each with the node it goes to.
+    pending_reconfigure_replies: Vec<(NodeId, ReconfigureReply)>,
+    /// The garbage-collection acks of this batch, each with the leader it
+    /// goes to.
+    pending_gc_acks: Vec<(NodeId, GcAck)>,
     /// The limits this matchmaker runs under, fixed at boot
     /// ([`Matchmaker::new`]): the most registrations one page carries
     /// (#338), [`Limits::registry_page`].
@@ -364,6 +369,7 @@ impl Matchmaker {
             pending_writes: Vec::new(),
             pending_replies: Vec::new(),
             pending_reconfigure_replies: Vec::new(),
+            pending_gc_acks: Vec::new(),
             limits,
         };
         matchmaker.assert_invariants();
@@ -513,6 +519,58 @@ impl Matchmaker {
         self.hard_state.successor.as_ref()
     }
 
+    /// Step one message into the matchmaker: a matchmaking request, a
+    /// garbage-collection request or one step of a handover. The answer is
+    /// in the next [`Matchmaker::ready`] batch
+    /// ([`MatchmakerReady::replies`]), behind the writes it needs.
+    ///
+    /// ```
+    /// use paros_consensus::contract::Limits;
+    /// use paros_consensus::matchmaker::{
+    ///     FromMatchmaker, GcRequest, MatchmakerConfig, MemRegistry, ToMatchmaker,
+    /// };
+    /// use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
+    /// use paros_consensus::{Ballot, Matchmaker, NodeId};
+    ///
+    /// let config = MatchmakerConfig { id: MatchmakerId(0), bootstrap: vec![MatchmakerId(0)] };
+    /// let mut disk = MemRegistry::default();
+    /// let mut matchmaker = Matchmaker::new(&config, &disk, Limits::DEFAULT);
+    /// let leader = NodeId(1);
+    /// matchmaker.step(ToMatchmaker::Gc(GcRequest {
+    ///     from: leader,
+    ///     generation: MatchmakerGeneration(0),
+    ///     watermark: Ballot { round: 2, node: leader },
+    /// }));
+    /// let ready = matchmaker.ready();
+    /// for write in ready.writes() {
+    ///     disk.apply(write); // 1. persist, and fsync
+    /// }
+    /// let replies = ready.replies(); // 2. only then send
+    /// assert!(matches!(&replies[..], [(to, FromMatchmaker::Gc(ack))] if *to == leader && ack.applied));
+    /// ready.advance();
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If processing exposes a broken internal invariant: a programmer
+    /// error, never an operating condition.
+    pub fn step(&mut self, message: impl Into<ToMatchmaker>) {
+        match message.into() {
+            ToMatchmaker::Match(request) => self.on_match_request(request),
+            ToMatchmaker::Gc(request) => {
+                let acks = self.pending_gc_acks.len();
+                let outcome = self.advance_gc_watermark(request.generation, request.watermark);
+                let ack = self.gc_ack(&request, outcome);
+                self.pending_gc_acks.push((request.from, ack));
+                assert!(
+                    self.pending_gc_acks.len() == acks + 1,
+                    "every garbage-collection request is answered once"
+                );
+            }
+            ToMatchmaker::Reconfigure(request) => self.step_reconfigure(request),
+        }
+    }
+
     /// Answer one matchmaking request (the paper's `MatchA` handler, §3.2):
     ///
     /// - not active for the request's generation → [`MatchRefusal::Stopped`]
@@ -544,7 +602,7 @@ impl Matchmaker {
     /// never an operating condition — a stale or below-floor request is a
     /// refusal, not a panic).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(matchmaker = self.config.id.0, from = request.from.0, round = request.ballot.round)))]
-    pub fn step(&mut self, request: MatchRequest) {
+    pub(crate) fn on_match_request(&mut self, request: MatchRequest) {
         self.assert_invariants();
         let MatchRequest {
             from,
@@ -1021,7 +1079,7 @@ impl Matchmaker {
     ///
     /// If raising the floor exposes a broken internal invariant.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(matchmaker = self.config.id.0, round = watermark.round)))]
-    pub fn advance_gc_watermark(
+    pub(crate) fn advance_gc_watermark(
         &mut self,
         generation: MatchmakerGeneration,
         watermark: Ballot,
@@ -1065,7 +1123,7 @@ impl Matchmaker {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn gc_ack(&self, request: &GcRequest, outcome: GcOutcome) -> GcAck {
+    pub(crate) fn gc_ack(&self, request: &GcRequest, outcome: GcOutcome) -> GcAck {
         let refused = outcome == GcOutcome::Refused;
         let generation = request.generation;
         let ack = GcAck {

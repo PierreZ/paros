@@ -67,7 +67,7 @@ Roles (pure tallies, no deployment knowledge):
 - `matchmaking.rs` → `Matchmaking` → the candidate's matchmaking phase; `matchmaking/probe.rs` → `MembershipProbe` (#173: at boot; #270: re-probed from outside a heard belief; #278: against a matched fact or a won leadership, late answers folded); `matchmaking/retire_check.rs` → `AgreementCheck`, `CheckPurpose` → the tally of every matchmaker of one generation, for a retirement check (#1002 (retire fence gaps)) or a rejoin (#1037 (rejoin)).
 - `matchmaker.rs` → `Matchmaker` → the registry and its generations (re-exports the submodules below); a history page (`history_page`) leaves out a belief a later registration repeats (#570 (election duel outlasts the recovery tail)), but keeps each owner's lowest registration of each configuration (PR #1064 (gone-node gap)).
 - `matchmaker/{generation,reconfigurer}.rs` → the generation machine, `MatchmakerReconfigurer`; a `Stop` reports the one registry whole, and a `Bootstrap` carries the one rebuilt registry (a matchmaker serves one journal, #1430 (tenant catalog in the cell)).
-- `matchmaker/{message,state,storage}.rs` → wire contract (no message names a journal: one matchmaker state is one journal), durable state (`MatchmakerHardState::journal` holds its `JournalScalars`), `RegistryStorage` + `MemRegistry` (the reference registry); `matchmaker/ready.rs` → `MatchmakerWriteOp` + `MatchmakerReady`.
+- `matchmaker/{message,state,storage}.rs` → wire contract (no message names a journal: one matchmaker state is one journal; `ToMatchmaker` is all that reaches a matchmaker, its one entry point `Matchmaker::step`, and `FromMatchmaker` all that it answers, from `MatchmakerReady::replies` with the node each answer goes to), durable state (`MatchmakerHardState::journal` holds its `JournalScalars`), `RegistryStorage` + `MemRegistry` (the reference registry); `matchmaker/ready.rs` → `MatchmakerWriteOp` + `MatchmakerReady`.
 
 Deployments (each wires roles and owns one `Ready`):
 
@@ -138,6 +138,12 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   wire can lose a message (`settle_where`), and `take_delivered` counts what reached each process. `Cluster::pump` is the reference driver loop (persist, send,
   learn, advance). A new example that drives a deployment uses it and does not write a
   network of its own.
+- The driver contract a new user meets, kept small: `Ready::committed` gives `replica::Committed`
+  (a named struct, never a tuple); a node talks to the matchmakers through one bucket
+  (`Ready::to_matchmakers`) and one entry point (`ColocatedNode::step_matchmaker`); `Storage`
+  requires five methods, and its three methods for CTRL and matchmakers have defaults; a node
+  with no election timeout counts its ticks in `NodeCounters::ticks_without_election_timeout`;
+  a boot assertion on the read-back store names the node, the slot and the ballots.
 - The small helpers of a driver, each with a doc example: `Ready::is_empty` (and the same on
   `ReplicaReady` and `ProxyReady`) ends a drain loop; `ColocatedNode::campaign` opens an election
   with no clock; `Config::with_peers` sorts and deduplicates a membership; `Message::kind`

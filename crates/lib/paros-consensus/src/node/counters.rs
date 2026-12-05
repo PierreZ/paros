@@ -71,6 +71,13 @@ pub struct NodeCounters {
     /// The blocked slots the leader's open repair probe still holds (0 when
     /// no probe is open). A gauge, not monotone.
     pub blocked_repairs: usize,
+    /// Ticks this node took as a non-leader with no election timeout set
+    /// ([`ColocatedNode::set_election_timeout`] not called yet on this
+    /// incarnation). Such a node never campaigns by itself: only
+    /// [`ColocatedNode::campaign`] makes it a candidate. A driver that
+    /// forgets the timeout sees this count grow; a test that elects by
+    /// hand with no clock may ignore it.
+    pub ticks_without_election_timeout: u64,
 }
 
 impl ColocatedNode {

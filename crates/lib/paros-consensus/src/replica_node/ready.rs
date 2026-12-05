@@ -3,9 +3,8 @@
 use super::ReplicaNode;
 use crate::contract::message::{Audience, Message};
 use crate::contract::write::WriteOp;
-use crate::journal::Command;
 use crate::quorum_read::ReadState;
-use crate::types::{Ballot, Slot};
+use crate::replica::Committed;
 
 /// One batch of a replica's work, and the compile-time gate that enforces
 /// one batch in flight — the replica's [`crate::Ready`]. Process it in the
@@ -95,10 +94,10 @@ impl ReplicaReady<'_> {
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub fn committed(&self) -> &[(Slot, Ballot, Command, crate::journal::Outcome)] {
+    pub fn committed(&self) -> &[Committed] {
         let committed = self.node.replica.committed();
         assert!(
-            committed.windows(2).all(|w| w[1].0.0 == w[0].0.0 + 1),
+            committed.windows(2).all(|w| w[1].slot.0 == w[0].slot.0 + 1),
             "the committed entries are in contiguous slot order"
         );
         committed

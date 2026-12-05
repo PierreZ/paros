@@ -226,6 +226,9 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - `scripts/check-module-style.sh`, `scripts/check-core-layers.sh` (and its `--self-test`) and
   `scripts/check-core-deps.sh`
   (the pure crates depend on no runtime, I/O or storage crate; `docs/architecture/04-roles.md` §4.4)
+- `scripts/check-public-crates.sh`: the workspace `rust-version` is the toolchain of
+  `rust-toolchain.toml` and each published crate inherits it, and the rustdoc of
+  `paros-consensus` names no `paros::` path that the facade does not have
 - `scripts/check-layers.sh` (the layers of the crates, from the table `scripts/layers.sh`;
   `docs/architecture/04-roles.md` §4.4, "How CI holds the layers"), and
   `scripts/check-layers.sh --wasm`: each pure crate (layers 0 to 5) builds for
