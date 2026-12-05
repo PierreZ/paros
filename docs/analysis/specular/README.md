@@ -70,8 +70,9 @@ change to a protocol rule needs its TLA+ check first.
 
 **The gap.** `Ready` tells the driver to apply the writes of a batch "in
 order" and, when an op needs it, to fsync once before the messages leave
-(`crates/lib/paros-consensus/src/node/ready.rs`, `contract/write.rs`). The
-contract does not say that a batch is atomic. A store that applies the ops
+(`crates/lib/paros-consensus/src/node/ready.rs`, `contract/write.rs`). Before
+PR #1650 (a Ready batch is atomic), the contract did not say that a batch is
+atomic. A store that applies the ops
 one by one and crashes before the fsync keeps a prefix of the batch. The
 models treat one batch as one atomic step (`specs/tla/node/Node.tla`), and
 the walk persists and syncs a `MustSync::Sync` batch as one step
@@ -114,7 +115,7 @@ comes: the controller holds on rule 2, and rule 2 counts every fresh node,
 members or not (`paros-controller/src/rules.rs`, `leadership_moves`). In
 seed 777159, no leader campaigned above `4.3` in 200 settle rounds.
 
-**Open: why the whole batch converges.** The same seed with node 3's whole
+**Not followed up: why the whole batch converges.** The same seed with node 3's whole
 batch on disk (a crash between persist and send, which the contract
 allows) passes, and node 3 also holds promise `4.3` in that run. So the
 lost `RegistrationFence(4.3)` changes the run, and it is not yet known how.
@@ -122,7 +123,9 @@ The step that decides it: run seed 777159 with and without that write and
 compare node 3's probes and the controller's view, settle round by settle
 round.
 
-**Open: is a batch atomic?** Pierre decides.
+**Decided: a batch is atomic** (Pierre, 2026-12-05). The contract of `Ready`,
+`WriteOp` and `MemStorage` and §5 of `docs/architecture/` say so. The torn fault is
+outside the contract, and the walk stays as it is. The two answers were:
 
 - If yes, the contract of `Ready` and `MemStorage` says so, and a store must
   make each batch atomic (for example, one checksummed log record for each
