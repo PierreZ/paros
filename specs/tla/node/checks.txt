@@ -6,8 +6,8 @@
 # A pass checks every invariant of the model; a control or a reach checks one.
 #
 # The log of plain Multi-Paxos: two ballots and two slots, a restart, a
-# 2 x 2 grid. Three ballots: `faults_three` below (its runs include every
-# run with no fault, so that case needs no check of its own).
+# 2 x 2 grid. Three ballots: `faults_three` of node-more/ (its runs include
+# every run with no fault, so that case needs no check of its own).
 log              pass       ci
 restart          pass       ci
 grid             pass       ci
@@ -27,10 +27,6 @@ mm_gone_any      violation  ci
 mm_gc_early      violation  ci
 mm_retire_one    violation  ci
 mm_reach_retire  violation  ci
-# A retired node takes no step (`RetiredStill`): one check with the floors
-# and step-downs, one with a restart and a rotten record.
-retire_floors    pass       ci
-retire_faults    pass       ci
 # The compaction floor and the trim jump (one ballot for the pass).
 # `compact_any` and `release_none` turn the release by the fold off: the
 # first finds a floor above a slot that is not chosen, the second a floor
@@ -41,28 +37,14 @@ floor_guard_off  violation  ci
 compact_any      violation  ci
 release_none     violation  ci
 trim_any         violation  ci
-# Two ballots on two nodes: a record of a lower ballot, a promise of a node
-# that compacted or jumped.
-floors_two       pass       ci
-# The faulty records of CTRL, the tri-state tally and the repair probe
-# (three ballots for the pass, a promise in one page).
-faults_three     pass       ci
-tally_none       violation  ci
-reach_blocked    violation  ci
-# A promise in pages, two ballots on two nodes.
-paged_two        pass       ci
 # The read replica and the leaderless reads (one ballot for the pass).
 replica_nb1      pass       ci
 replica_one      violation  ci
 reach_serve      violation  ci
-# The walk and the floor of the replica over two slots, on two nodes.
-replica_ns2      pass       ci
 # The leaderless reads of a node: `replica_nb1` above runs them (its runs
 # include every run with no replica). The read fence is checked by reads/
 # (see `Fence` in Node.tla).
 reads_watermark  violation  ci
-# A read of a node that a higher ballot passed: two ballots on two nodes.
-reads_two        pass       ci
 # The rounds of a proxy leader: a delegation, the fan-out, the `Commit`, a
 # close on a `Nack` or an eviction, a crash. Each control breaks one rule of
 # `proxy-leader/` and a proxy commits a value that is not chosen: one vote
