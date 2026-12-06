@@ -12,11 +12,19 @@
 (* a promise, the frontier of a win and the slots it knew learned, the     *)
 (* read fence of a basis, the index of a served read. Four events are no   *)
 (* step when the model already holds what they say: a `propose` of a slot  *)
-(* whose `Accept` a win or a probe sent, an `accept` of the leader's own    *)
+(* whose `Accept` a win or a probe sent, an `accept` of the leader's own   *)
 (* round that the model recorded when the round opened (`Allocate`), a     *)
 (* `learn` of a slot the node learned, and a `rejoin` of a node that       *)
 (* never retired (it lingered). A `direct` is the check `Direct`. This     *)
 (* module defines no step of its own.                                      *)
+(*                                                                         *)
+(* An event also asks for each check of the code that no rule of `Node`    *)
+(* needs, so that TLC judges `Node` without it: a step the node already    *)
+(* took (a vote, a record, a GC ask or ack, a step down, a fan-out, a      *)
+(* close, a retire), the order of the learns of a node, the leader of a    *)
+(* delegation, the prefix that a restart keeps, a compaction below the     *)
+(* chosen prefix, a basis that moves forward, and a reader that did not    *)
+(* retire and the members its read counts.                                *)
 (*                                                                         *)
 (* Each trace spec of this folder extends this module, and its             *)
 (* configuration names the invariants its walk must keep. The walk writes  *)
@@ -143,15 +151,23 @@ TPropose ==
      \/ /\ [type |-> "2a", bal |-> e.bal, slot |-> e.slot, val |-> e.val] \in msgs
         /\ UNCHANGED vars
 
+\* A learn of a slot the node holds is no step. A new learn grows the
+\* chosen prefix of the node, or comes from the tally of its leader.
 TLearn ==
   /\ e.event = "learn" /\ IsNode("node") /\ IsSlot /\ IsValue
-  /\ IF learned[e.node][e.slot] = e.val THEN UNCHANGED vars ELSE Learn(e.node, e.slot, e.val)
+  /\ IF learned[e.node][e.slot] = e.val
+     THEN UNCHANGED vars
+     ELSE /\ learned[e.node][e.slot] = None
+          /\ (\/ \A t \in Slots : t < e.slot => Holds(e.node, t)
+              \/ leads[e.node] # 0 /\ ChosenAt(leads[e.node], e.slot, e.val)) = TRUE
+          /\ Learn(e.node, e.slot, e.val)
 
 \* A vote; the first record of the leader's own round, which the model
 \* wrote when the round opened, is no step.
 TAccept ==
   /\ e.event = "accept" /\ IsNode("acc") /\ IsBallot /\ IsSlot /\ IsValue
-  /\ \/ Accept(e.acc, e.bal, e.slot, e.val)
+  /\ \/ /\ vote[e.acc][e.slot] # [bal |-> e.bal, val |-> e.val]
+        /\ Accept(e.acc, e.bal, e.slot, e.val)
      \/ /\ Has("own") /\ e.own = TRUE
         /\ ~TracedBefore("accept", {"acc", "bal", "slot"})
         /\ vote[e.acc][e.slot] = [bal |-> e.bal, val |-> e.val]
@@ -174,6 +190,7 @@ TRejoin ==
 \* The read basis of a node, with the fence the code holds.
 TBasis ==
   /\ e.event = "basis" /\ IsNode("node") /\ IsBallot /\ Has("fence")
+  /\ rbasis[e.node].bal <= e.bal
   /\ Basis(e.node, e.bal)
   /\ rbasis'[e.node].fence = e.fence
 
@@ -182,6 +199,7 @@ TBasis ==
 TReadStart ==
   /\ e.event = "readstart" /\ IsNode("node") /\ IsBallot /\ IsCtx /\ Has("fence")
   /\ rbasis[e.node] = [bal |-> e.bal, fence |-> e.fence]
+  /\ Live(e.node)
   /\ ReadStart(e.node, e.ctx)
   /\ IF Has("own")
      THEN rds'[e.ctx].answers = {[acc |-> e.node, wm |-> e.own]}
@@ -189,6 +207,7 @@ TReadStart ==
 
 TReadServe ==
   /\ e.event = "readserve" /\ IsNode("node") /\ IsCtx /\ Has("index")
+  /\ Live(e.node)
   /\ ReadServe(e.node, e.ctx)
   /\ rds'[e.ctx].index = e.index
 
@@ -206,33 +225,40 @@ Step ==
   \/ TPropose
   \/ TAccept
   \/ e.event = "record" /\ IsNode("node") /\ IsBallot /\ IsSlot /\ IsValue
+       /\ vote[e.node][e.slot] # [bal |-> e.bal, val |-> e.val]
        /\ Record(e.node, e.bal, e.slot, e.val)
   \/ TLearn
   \/ e.event = "restart" /\ IsNode("node") /\ Has("upto") /\ e.upto \in 0..NS
        /\ Has("led") /\ e.led = leads[e.node]
+       /\ \A s \in Slots : s < e.upto => Holds(e.node, s)
        /\ Restart(e.node, e.upto)
-  \/ e.event = "stepdown" /\ IsNode("node") /\ StepDown(e.node)
+  \/ e.event = "stepdown" /\ IsNode("node") /\ leads[e.node] # 0 /\ StepDown(e.node)
   \/ e.event = "direct" /\ IsBallot /\ IsSlot /\ IsValue /\ Direct(e.bal, e.slot, e.val)
   \/ e.event = "delegate" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
-       /\ Proposed(e.bal, e.slot) = e.val
+       /\ Led(e.bal) /\ Proposed(e.bal, e.slot) = e.val
        /\ Delegate(e.bal, e.slot, e.proxy)
   \/ e.event = "fanout" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
+       /\ round[e.proxy][e.slot] # [bal |-> e.bal, val |-> e.val]
        /\ Fanout(e.proxy, e.bal, e.slot, e.val)
   \/ e.event = "commit" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
        /\ round[e.proxy][e.slot] = [bal |-> e.bal, val |-> e.val]
        /\ Decide(e.proxy, e.slot)
-  \/ e.event = "close" /\ IsSlot /\ IsProxy /\ Close(e.proxy, e.slot)
+  \/ e.event = "close" /\ IsSlot /\ IsProxy /\ round[e.proxy][e.slot] # NoRound
+       /\ Close(e.proxy, e.slot)
   \/ e.event = "crash" /\ IsProxy /\ Crash(e.proxy)
   \/ e.event = "select" /\ IsBallot /\ Has("cfg") /\ e.cfg \in Configs /\ Select(e.bal, e.cfg)
   \/ e.event = "register" /\ IsMatchmaker /\ IsBallot /\ Register(e.mm, e.bal)
-  \/ e.event = "gcask" /\ IsBallot /\ GcAsk(e.bal)
-  \/ e.event = "gcack" /\ IsMatchmaker /\ IsBallot /\ GcAck(e.mm, e.bal)
-  \/ e.event = "retire" /\ IsNode("node") /\ Shutdown(e.node)
+  \/ e.event = "gcask" /\ IsBallot /\ [type |-> "ga", bal |-> e.bal] \notin msgs /\ GcAsk(e.bal)
+  \/ e.event = "gcack" /\ IsMatchmaker /\ IsBallot
+       /\ [type |-> "gb", mm |-> e.mm, bal |-> e.bal] \notin msgs /\ GcAck(e.mm, e.bal)
+  \/ e.event = "retire" /\ IsNode("node") /\ Live(e.node) /\ Shutdown(e.node)
   \/ TRejoin
   \/ e.event = "fold" /\ IsSlot /\ Has("high") /\ Has("first")
        /\ e.high \in 0..MaxPos /\ e.first \in 0..MaxPos
        /\ Fold(e.slot, e.high, e.first)
-  \/ e.event = "compact" /\ IsNode("node") /\ IsFloor /\ Compact(e.node, e.floor)
+  \/ e.event = "compact" /\ IsNode("node") /\ IsFloor
+       /\ \A s \in Slots : s < e.floor => Holds(e.node, s)
+       /\ Compact(e.node, e.floor)
   \/ e.event = "trim" /\ IsNode("node") /\ IsFloor /\ Trim(e.node, e.floor)
   \/ e.event = "rot" /\ IsNode("node") /\ IsSlot /\ IsBallot /\ Rot(e.node, e.slot, e.bal)
   \/ e.event = "hole" /\ IsNode("node") /\ Has("slot") /\ e.slot \in -1..(NS - 1)
@@ -249,7 +275,8 @@ Step ==
   \/ TReadAck
   \/ TBasis
   \/ TReadStart
-  \/ e.event = "readfold" /\ IsNode("node") /\ IsNode("acc") /\ IsCtx
+  \/ e.event = "readfold" /\ IsNode("node") /\ IsNode("acc") /\ IsCtx /\ Live(e.node)
+       /\ e.acc \in cfg[rds[e.ctx].b]
        /\ ReadFold(e.node, e.acc, e.ctx)
   \/ TReadServe
   \/ e.event = "applied" /\ IsSlot /\ Applied(e.slot)

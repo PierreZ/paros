@@ -74,8 +74,6 @@
 (*               a new ballot can hear a configuration that needs it.      *)
 (*   FloorGuard  "nack": a promise asks from at or above the floor.        *)
 (*               "ignore": it may ask from below.                          *)
-(*   CompactWhen "prefix": a compaction holds every slot below its floor.  *)
-(*               "any": it may skip a slot.                                *)
 (*   Release     "fold": the fold released the records below the floor.    *)
 (*               "none": the floor ignores the fold.                       *)
 (*   TrimPoint   "floor": a jump goes to a floor some peer holds. "any":   *)
@@ -122,7 +120,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Replicas, Ctxs,
           Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, StepDowns, Reads,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
-          FloorGuard, CompactWhen, Release, TrimPoint, Watermark, Tally, RecordAt,
+          FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
           RepRead, Fence,
           Hear, Count, CloseBelow
 
@@ -146,7 +144,6 @@ ASSUME Gone \in {"owner", "any"}
 ASSUME Gc \in {"learned", "early"}
 ASSUME Retire \in {"effective", "oneAck"}
 ASSUME FloorGuard \in {"nack", "ignore"}
-ASSUME CompactWhen \in {"prefix", "any"}
 ASSUME Release \in {"fold", "none"}
 ASSUME TrimPoint \in {"floor", "any"}
 ASSUME Watermark \in {"floor", "votes"}
@@ -161,8 +158,8 @@ Vote == [bal : 0..NB, val : Values \cup {None, Lost}]
 NoVote == [bal |-> 0, val |-> None]
 NoBasis == [bal |-> 0, fence |-> -1]
 NoRead == [state |-> "none", node |-> None, b |-> 0, fence |-> -1, snap |-> -1,
-           answers |-> {}, index |-> -1]
-NoRRead == [state |-> "none", rep |-> None, snap |-> -1, index |-> -1]
+           answers |-> {}, index |-> -1, held |-> -1]
+NoRRead == [state |-> "none", rep |-> None, snap |-> -1, index |-> -1, held |-> -1]
 NoRound == [bal |-> 0, val |-> None]
 
 Maj(S) == {Q \in SUBSET S : 2 * Cardinality(Q) > Cardinality(S)}
@@ -355,7 +352,6 @@ Phase1Quorum(b, A) ==
 
 \* The owner of ballot b selects its configuration.
 Select(b, c) ==
-  /\ Matchmaking
   /\ cfg[b] = {}
   /\ cfg' = [cfg EXCEPT ![b] = c]
   /\ UNCHANGED <<logVars, reg, wm, answers, matched, hist, retired, floorVars, repVars, readVars,
@@ -385,17 +381,17 @@ PromiseMsg(a, b, f) ==
 
 \* The owner of ballot b closes its matchmaking on a matchmaker quorum (with
 \* matchmakers) and opens Phase 1 from where its campaign starts. It is its
-\* own first acceptor. A leader that campaigns stops leading.
+\* own first acceptor. A leader that campaigns stops leading. The promise
+\* of the owner is below b, so b did not start yet (`PromisedPhase`), and
+\* its matchmaking did not close; a closed quorum of answers implies that b
+\* selected its configuration (`AnsweredSelected`).
 Prepare(b) ==
   LET o == Owner[b]
       f == From(o)
-  IN /\ phase[b] = "idle"
-     /\ Live(o)
+  IN /\ Live(o)
      /\ prom[o] < b
      /\ IF Matchmaking
-        THEN /\ ~matched[b]
-             /\ cfg[b] # {}
-             /\ \E S \in SUBSET answers[b] :
+        THEN /\ \E S \in SUBSET answers[b] :
                   /\ {r.mm : r \in S} \in MQuorums
                   /\ hist' = [hist EXCEPT ![b] = Union(S)]
              /\ matched' = [matched EXCEPT ![b] = TRUE]
@@ -483,6 +479,7 @@ Refill(S, b, s) ==
 \* that made one (`on_prepare`). The owner leads at b, from the frontier.
 Win(b) ==
   /\ phase[b] = "p1"
+  /\ Live(Owner[b])
   /\ prom[Owner[b]] = b
   /\ \E S \in PromiseSets(b) :
        LET acc == Complete(S)
@@ -542,7 +539,7 @@ Probe(b, s, v) ==
        /\ Phase1Quorum(b, Complete(S))
        /\ Decidable(b, S, s)
        /\ Refill(S, b, s).val = v
-       /\ msgs' = msgs \cup {Refill(S, b, s)}
+  /\ msgs' = msgs \cup {[type |-> "2a", bal |-> b, slot |-> s, val |-> v]}
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
@@ -557,7 +554,6 @@ Accept(a, b, s, v) ==
   /\ Live(a)
   /\ s >= floor[a]
   /\ prom[a] <= b
-  /\ vote[a][s] # r
   /\ vote' = [vote EXCEPT ![a][s] = r]
   /\ IF a \in cfg[b] \/ a = Owner[b]
      THEN /\ [type |-> "2a", bal |-> b, slot |-> s, val |-> v] \in msgs
@@ -585,7 +581,6 @@ Record(n, b, s, v) ==
   /\ Live(n)
   /\ s >= floor[n]
   /\ b < prom[n]
-  /\ vote[n][s] # [bal |-> b, val |-> v]
   /\ RecordAt = "chosen" => \E c \in 1..b : ChosenAt(c, s, v)
   /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> v]]
   /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
@@ -600,11 +595,7 @@ Record(n, b, s, v) ==
 Learn(n, s, v) ==
   /\ n \in Learners
   /\ Live(n)
-  /\ s >= floor[n]
-  /\ learned[n][s] = None
   \* Each test is a value, so TLC does not branch on its witnesses.
-  /\ (\/ \A t \in Slots : t < s => Holds(n, t)
-      \/ leads[n] # 0 /\ ChosenAt(leads[n], s, v)) = TRUE
   /\ Chosen(s, v) = TRUE
   /\ vote[n][s].val = v
   /\ learned' = [learned EXCEPT ![n][s] = v]
@@ -632,7 +623,6 @@ Restart(n, upto) ==
   /\ Live(n)
   /\ restarts < Restarts
   /\ restarts' = restarts + 1
-  /\ \A s \in Slots : s < upto => Holds(n, s)
   /\ learned' = [learned EXCEPT ![n] = kept]
   /\ phase' = [b \in Ballots |-> IF Owner[b] = n /\ phase[b] = "p1" THEN "dead" ELSE phase[b]]
   /\ leads' = [leads EXCEPT ![n] = 0]
@@ -649,7 +639,6 @@ Restart(n, upto) ==
 \* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
 StepDown(n) ==
   /\ StepDowns
-  /\ leads[n] # 0
   /\ leads' = [leads EXCEPT ![n] = 0]
   /\ UNCHANGED <<logVars, nxt, proxyVars, mmVars, floorVars, repVars, readVars>>
 
@@ -675,11 +664,9 @@ Exercises(n) == leads[n] # 0 /\ prom[n] = leads[n]
 \* b (`node/gc.rs`): it won, and a Phase-2 quorum of `C_b` holds every slot
 \* below the frontier of its Phase 1.
 GcAsk(b) ==
-  /\ Matchmaking
   /\ Led(b)
   /\ Gc = "learned" =>
        \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)
-  /\ [type |-> "ga", bal |-> b] \notin msgs
   /\ msgs' = msgs \cup {[type |-> "ga", bal |-> b]}
   /\ UNCHANGED <<prom, vote, learned, phase, front, won, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
@@ -687,7 +674,6 @@ GcAsk(b) ==
 \* Matchmaker m raises its watermark to b, forgets what is below, and acks.
 GcAck(m, b) ==
   /\ [type |-> "ga", bal |-> b] \in msgs
-  /\ [type |-> "gb", mm |-> m, bal |-> b] \notin msgs
   /\ LET w == IF b > wm[m] THEN b ELSE wm[m]
      IN /\ wm' = [wm EXCEPT ![m] = w]
         /\ reg' = [reg EXCEPT ![m] = {e \in @ : e[1] >= w}]
@@ -709,8 +695,6 @@ Unnamed(a, f) == \A m \in Matchmakers : \A e \in reg[m] : e[1] >= f => a \notin 
 \* at or above names (`ColocatedNode::may_retire`, `may_retire_heard`); it
 \* shuts down and takes no step.
 Shutdown(a) ==
-  /\ Matchmaking
-  /\ Live(a)
   /\ \E f \in Effective : Unnamed(a, f)
   /\ retired' = retired \cup {a}
   /\ UNCHANGED <<logVars, cfg, reg, wm, answers, matched, hist, floorVars, repVars, readVars,
@@ -720,7 +704,6 @@ Shutdown(a) ==
 \* It boots from its disk at its next incarnation: it keeps its promise and
 \* its records, and a configuration may name it again.
 Rejoin(a) ==
-  /\ a \in retired
   /\ retired' = retired \ {a}
   /\ UNCHANGED <<logVars, cfg, reg, wm, answers, matched, hist, floorVars, repVars, readVars,
                  leadVars, proxyVars>>
@@ -739,10 +722,10 @@ Direct(b, s, v) ==
 
 \* The leader of ballot b delegates its round at slot s to proxy p (an
 \* `Accept` with `reply_to = Party::Proxy`). A driver may name any proxy,
-\* and the leader delegates a round again on each re-send.
+\* and the leader delegates a round again on each re-send. A delegation of
+\* a ballot whose leader stepped down needs no rule here: a proxy judges a
+\* round by its ballot, so only the trace binding asks for the leader.
 Delegate(b, s, p) ==
-  /\ Proxies # {}
-  /\ Led(b)
   /\ Proposed(b, s) # None
   /\ msgs' = msgs \cup
        {[type |-> "del", bal |-> b, slot |-> s, val |-> Proposed(b, s), proxy |-> p]}
@@ -758,7 +741,6 @@ Fanout(p, b, s, v) ==
   /\ [type |-> "del", bal |-> b, slot |-> s, val |-> v, proxy |-> p] \in msgs
   /\ b >= pbal[p]
   /\ done[p][s] # b
-  /\ round[p][s] # [bal |-> b, val |-> v]
   /\ pbal' = [pbal EXCEPT ![p] = b]
   /\ pcfg' = [pcfg EXCEPT ![p] = IF b > @ THEN b ELSE @]
   /\ round' = [round EXCEPT ![p] =
@@ -767,12 +749,10 @@ Fanout(p, b, s, v) ==
                                   ELSE @[t]]]
   /\ UNCHANGED <<logVars, leadVars, done, crashes, mmVars, floorVars, repVars, readVars>>
 
-\* The control of `Hear = "any"`: proxy p hears the configuration of a
-\* ballot that started, and keeps its rounds open.
+\* The control of `Hear = "any"`: proxy p hears the configuration of any
+\* ballot, and keeps its rounds open.
 Hears(p, b) ==
   /\ Hear = "any"
-  /\ phase[b] # "idle"
-  /\ b > pcfg[p]
   /\ pcfg' = [pcfg EXCEPT ![p] = b]
   /\ UNCHANGED <<logVars, leadVars, pbal, round, done, crashes, mmVars, floorVars, repVars,
                  readVars>>
@@ -785,7 +765,7 @@ Belief(p) == IF pcfg[p] = 0 THEN Static ELSE cfg[pcfg[p]]
 \* over configuration c: a Phase-2 quorum, or one vote short of it with the
 \* control `Count = "short"`.
 Counted(c, b, s, v) ==
-  \E Q \in P2Quorums(c) :
+  b > 0 /\ \E Q \in P2Quorums(c) :
     LET Voted(a) == [type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v] \in msgs
     IN IF Count = "quorum" THEN \A a \in Q : Voted(a)
        ELSE \E x \in Q : \A a \in Q \ {x} : Voted(a)
@@ -797,8 +777,7 @@ Counted(c, b, s, v) ==
 Decide(p, s) ==
   LET r == round[p][s]
       c == Belief(p)
-  IN /\ r # NoRound
-     /\ Counted(c, r.bal, s, r.val) = TRUE
+  IN /\ Counted(c, r.bal, s, r.val) = TRUE
      /\ round' = [round EXCEPT ![p][s] = NoRound]
      /\ done' = [done EXCEPT ![p][s] = r.bal]
      /\ msgs' = msgs \cup {[type |-> "commit", bal |-> r.bal, slot |-> s, val |-> r.val]}
@@ -810,7 +789,6 @@ Decide(p, s) ==
 \* reached its retention budget (`expire_stale`). A later delegation opens
 \* it again.
 Close(p, s) ==
-  /\ round[p][s] # NoRound
   /\ round' = [round EXCEPT ![p][s] = NoRound]
   /\ UNCHANGED <<logVars, leadVars, pbal, pcfg, done, crashes, mmVars, floorVars, repVars,
                  readVars>>
@@ -840,7 +818,6 @@ NextSeq == Max({0} \cup {F(s).high : s \in 0..(Len(fold) - 1)})
 \* `next_seq`. The fold is an input of this model: the replica's journal
 \* fold.
 Fold(s, high, first) ==
-  /\ Floors
   /\ s = Len(fold)
   /\ IsChosen(s)
   /\ high = 0 \/ high >= NextSeq
@@ -866,26 +843,30 @@ Raise(n, f) ==
   /\ floor' = [floor EXCEPT ![n] = f]
   /\ vote' = [vote EXCEPT ![n] = [s \in Slots |-> IF s < f THEN NoVote ELSE @[s]]]
   /\ learned' = [learned EXCEPT ![n] = [s \in Slots |-> IF s < f THEN None ELSE @[s]]]
-  /\ UNCHANGED <<prom, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars, fold,
+  /\ UNCHANGED <<prom, phase, front, won, msgs, restarts, leads, proxyVars, mmVars, fold,
                  rotted, hole, faults, repVars, readVars>>
 
-\* Node n compacts below f (`ColocatedNode::compact`).
+\* Node n compacts below f (`ColocatedNode::compact`). The code compacts
+\* only below its chosen prefix. A floor that the fold released holds only
+\* chosen slots whose records the journal dropped, so a compaction over a
+\* slot the node does not hold is as safe as a trim jump there: that rule is
+\* in the trace binding.
 Compact(n, f) ==
-  /\ Floors
   /\ Live(n)
-  /\ f > floor[n] /\ f <= NS
-  /\ CompactWhen = "prefix" => \A s \in Slots : s < f => Holds(n, s)
+  /\ f > floor[n]
   /\ Released(n, f)
   /\ Raise(n, f)
+  /\ UNCHANGED nxt
 
 \* Node n jumps to the trim point f of a peer (`TrimmedTo`): some peer holds
-\* a floor at least as high. The jump carries no ballot.
+\* a floor at least as high. The jump carries no ballot. The allocator
+\* frontier of the node moves up to the trim point (`raise_next_slot`).
 Trim(n, f) ==
-  /\ Floors
   /\ Live(n)
-  /\ f > floor[n] /\ f <= NS
+  /\ f > floor[n]
   /\ TrimPoint = "floor" => \E p \in Acceptors : floor[p] >= f
   /\ Raise(n, f)
+  /\ nxt' = [nxt EXCEPT ![n] = IF @ < f THEN f ELSE @]
 
 \* A boot of node n reads its record of slot s faulty (CTRL): the record
 \* keeps its ballot b and loses its value. The node keeps its chosen index
@@ -934,7 +915,7 @@ RApply(r, s) ==
 
 \* Replica r moves its floor to f, and its walk to f when it was below.
 RRaise(r, f) ==
-  /\ f > rfloor[r] /\ f <= NS
+  /\ f > rfloor[r]
   /\ \A s \in Slots : s < f => IsChosen(s)
   /\ rfloor' = [rfloor EXCEPT ![r] = f]
   /\ rlearned' = [rlearned EXCEPT ![r] = [s \in Slots |-> IF s < f THEN None ELSE @[s]]]
@@ -959,7 +940,6 @@ RTrim(r, f) == RReleased(f, Len(fold)) /\ RRaise(r, f)
 \* Replica r boots again and folds its prefix again from its disk: its walk
 \* is at `from`, it holds every slot below, and its open reads end.
 RBoot(r, from) ==
-  /\ from <= NS
   /\ \A s \in Slots : s < from => RHolds(r, s)
   /\ rnext' = [rnext EXCEPT ![r] = from]
   /\ rrds' = [c \in Ctxs |-> IF rrds[c].state = "open" /\ rrds[c].rep = r
@@ -973,7 +953,7 @@ DropAnswers(c) == racks' = {k \in racks : k.ctx # c}
 \* the writes that completed before it.
 RRead(r, c) ==
   /\ rrds[c].state = "none" /\ rds[c].state = "none"
-  /\ rrds' = [rrds EXCEPT ![c] = [state |-> "open", rep |-> r, snap |-> acked, index |-> -1]]
+  /\ rrds' = [rrds EXCEPT ![c] = [NoRRead EXCEPT !.state = "open", !.rep = r, !.snap = acked]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rnext, rfloor,
                  readVars>>
 
@@ -988,7 +968,7 @@ RServe(r, c, i) ==
             \A a \in Q : \E k \in racks : k.acc = a /\ k.ctx = c /\ k.wm <= i
      ELSE \E k \in racks : k.ctx = c /\ k.wm <= i
   /\ i < rnext[r]
-  /\ rrds' = [rrds EXCEPT ![c].state = "done", ![c].index = i]
+  /\ rrds' = [rrds EXCEPT ![c].state = "done", ![c].index = i, ![c].held = rnext[r] - 1]
   /\ DropAnswers(c)
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, rlearned, rnext, rfloor, rbasis,
                  rds, acked>>
@@ -1021,27 +1001,30 @@ ReadAck(a, c, fence) ==
 
 \* Node n learns the read basis of the leadership that won ballot b, with
 \* its fence: one below the frontier of its Phase 1. Its promise is not
-\* above b, and its basis only moves forward.
+\* above b. The code moves a basis only forward; a basis of a lower ballot
+\* that won is as safe to read on (a read checks the promise and the read
+\* fences again), so that rule is in the trace binding.
 Basis(n, b) ==
   /\ Reads
   /\ b \in won
   /\ prom[n] <= b
-  /\ rbasis[n].bal <= b
   /\ rbasis' = [rbasis EXCEPT ![n] = [bal |-> b, fence |-> front[b] - 1]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, racks, rds, acked>>
 
 \* Node n opens read c on its basis. Its promise is not above the basis. A
-\* reader of the configuration counts its own watermark at once.
+\* reader of the configuration counts its own watermark at once. A read is
+\* safe whoever serves it, so the reads of a node that retired need no rule
+\* here: only the trace binding asks that the reader did not retire.
 ReadStart(n, c) ==
   LET b == rbasis[n].bal IN
   /\ rds[c].state = "none" /\ rrds[c].state = "none"
-  /\ Live(n)
   /\ b > 0
   /\ prom[n] <= b
   /\ rds' = [rds EXCEPT ![c] =
-               [state |-> "open", node |-> n, b |-> b, fence |-> rbasis[n].fence, snap |-> acked,
-                answers |-> IF n \in cfg[b] THEN {[acc |-> n, wm |-> VoteWatermark(n)]} ELSE {},
-                index |-> -1]]
+               [NoRead EXCEPT !.state = "open", !.node = n, !.b = b, !.fence = rbasis[n].fence,
+                              !.snap = acked,
+                              !.answers = IF n \in cfg[b] THEN {[acc |-> n, wm |-> VoteWatermark(n)]}
+                                          ELSE {}]]
   /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, racks, acked>>
 
 \* The answers of read q hold a Phase-1 quorum of its configuration.
@@ -1049,11 +1032,12 @@ Whole(q) == \E Q \in P1Quorums(cfg[q.b]) : Q \subseteq {x.acc : x \in q.answers}
 
 \* Node n folds the answer of acceptor a to its read c. An answer whose
 \* fence is above the basis ends the read; any other counts while the
-\* answers hold no Phase-1 quorum yet.
+\* answers hold no Phase-1 quorum yet. The code counts only the members of
+\* the configuration of the basis; an answer of another acceptor only
+\* raises the index, so that rule is in the trace binding.
 ReadFold(n, a, c) ==
   LET q == rds[c] IN
   /\ q.state = "open" /\ q.node = n
-  /\ a \in cfg[q.b]
   /\ \E k \in racks :
        /\ k.acc = a /\ k.ctx = c
        /\ IF k.fence > q.b
@@ -1071,18 +1055,18 @@ ReadFold(n, a, c) ==
 ReadServe(n, c) ==
   LET q == rds[c]
       i == Max({x.wm : x \in q.answers} \cup {q.fence})
-  IN /\ q.state = "open" /\ q.node = n
+  IN /\ q.state = "open"
+     /\ q.node = n
      /\ prom[n] <= q.b
      /\ Whole(q)
      /\ \A s \in Slots : s <= i => Holds(n, s)
-     /\ rds' = [rds EXCEPT ![c].state = "done", ![c].index = i]
+     /\ rds' = [rds EXCEPT ![c].state = "done", ![c].index = i, ![c].held = FirstUnheld(n) - 1]
      /\ DropAnswers(c)
      /\ UNCHANGED <<logVars, leadVars, proxyVars, mmVars, floorVars, repVars, rbasis, acked>>
 
 \* A party applied every slot up to s: those writes completed. Some node or
 \* replica holds each of them.
 Applied(s) ==
-  /\ Reads
   /\ s > acked
   /\ \A u \in 0..s : (\E n \in Acceptors : Holds(n, u)) \/ \E r \in Replicas : RHolds(r, u)
   /\ acked' = s
@@ -1091,9 +1075,10 @@ Applied(s) ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ \E b \in Ballots, c \in Configs : Select(b, c)
+  \/ Matchmaking /\ \E b \in Ballots, c \in Configs : Select(b, c)
   \/ \E m \in Matchmakers, b \in Ballots : Register(m, b) \/ GcAck(m, b)
-  \/ \E b \in Ballots : Prepare(b) \/ Win(b) \/ GcAsk(b)
+  \/ \E b \in Ballots : Prepare(b) \/ Win(b)
+  \/ Matchmaking /\ \E b \in Ballots : GcAsk(b)
   \/ \E a \in Acceptors, b \in Ballots, lo \in 0..NS, hi \in 0..NS : Page(a, b, lo, hi)
   \/ \E b \in Ballots, s \in Slots, v \in Values : Probe(b, s, v)
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
@@ -1106,9 +1091,10 @@ Next ==
   \/ \E p \in Proxies, b \in Ballots : Hears(p, b)
   \/ \E p \in Proxies, s \in Slots : Decide(p, s) \/ Close(p, s)
   \/ \E p \in Proxies : Crash(p)
-  \/ \E a \in Acceptors : Shutdown(a) \/ Rejoin(a)
-  \/ \E s \in Slots, high, first \in 0..MaxPos : Fold(s, high, first)
-  \/ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
+  \/ Matchmaking /\ \E a \in Acceptors : Shutdown(a)
+  \/ \E a \in Acceptors : Rejoin(a)
+  \/ Floors /\ \E s \in Slots, high, first \in 0..MaxPos : Fold(s, high, first)
+  \/ Floors /\ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
   \/ \E a \in Acceptors, s \in -1..(NS - 1) : Hole(a, s)
   \/ \E r \in Replicas, b \in Ballots, s \in Slots, v \in Values : RLearn(r, b, s, v)
@@ -1121,7 +1107,7 @@ Next ==
   \/ \E n \in Acceptors, b \in Ballots : Basis(n, b)
   \/ \E n \in Acceptors, c \in Ctxs : ReadStart(n, c) \/ ReadServe(n, c)
   \/ \E n, a \in Acceptors, c \in Ctxs : ReadFold(n, a, c)
-  \/ \E s \in Slots : Applied(s)
+  \/ Reads /\ \E s \in Slots : Applied(s)
 
 Spec == Init /\ [][Next]_vars
 
@@ -1163,10 +1149,13 @@ NoFillChosen ==
       ~\E b \in 1..(m.bal - 1), v \in Commands : ChosenAt(b, m.slot, v)
 
 \* A read of a node or of a replica covers each write that completed before
-\* it started.
+\* it started, and its reader held (a replica: folded) every slot up to
+\* the index it served.
 ReadSeesAcked ==
   /\ \A c \in Ctxs : rds[c].state = "done" => rds[c].snap <= rds[c].index
   /\ \A c \in Ctxs : rrds[c].state = "done" => rrds[c].snap <= rrds[c].index
+  /\ \A c \in Ctxs : rds[c].state = "done" => rds[c].index <= rds[c].held
+  /\ \A c \in Ctxs : rrds[c].state = "done" => rrds[c].index <= rrds[c].held
 
 \* The history that a matchmaker quorum Q would answer a new ballot.
 HistoryOf(Q) == Union({[mm |-> m, hist |-> reg[m], w |-> wm[m]] : m \in Q})
@@ -1209,6 +1198,149 @@ OwnRecorded ==
 \* What a replica holds is chosen.
 ReplicaChosen ==
   \A r \in Replicas, s \in Slots : rlearned[r][s] # None => Chosen(s, rlearned[r][s])
+
+-----------------------------------------------------------------------------
+(* The meaning of the steps: what each rule of the code keeps true. A pass *)
+(* check of `checks.txt` names each one that its runs can break.           *)
+
+\* Prepare: a ballot that started is one whose owner promised it, and a
+\* ballot whose matchmakers answered selected its configuration.
+PromisedPhase == \A b \in Ballots : phase[b] # "idle" => prom[Owner[b]] >= b
+AnsweredSelected == \A b \in Ballots : answers[b] # {} \/ matched[b] => cfg[b] # {}
+
+\* A matchmaker answers a ballot once, and keeps no registration below its
+\* watermark (it refuses a ballot below it).
+OneAnswer == \A b \in Ballots : \A r, q \in answers[b] : r.mm = q.mm => r = q
+RegAboveWatermark == \A m \in Matchmakers : \A e \in reg[m] : e[1] >= wm[m]
+
+\* A configuration is bound to its ballot and never edited.
+CfgFixed == [][\A b \in Ballots : cfg[b] # {} => cfg'[b] = cfg[b]]_vars
+
+\* With matchmakers, only the configurations of a ballot answer its
+\* `Prepare`: the members of `H_b` and of `C_b`, and its owner.
+PromiseAddressed ==
+  Matchmaking =>
+    \A m \in msgs :
+      m.type = "1b" => m.acc \in UNION hist[m.bal] \cup cfg[m.bal] \cup {Owner[m.bal]}
+
+\* The promise of a node that its ballot names (a member or the owner) is
+\* the promise of a ballot that started; without pages or matchmakers, the
+\* node answered it (a keep-alive, which answers nothing, is a step of a
+\* paged promise only; with matchmakers, a node can take the record of a
+\* chosen value at a ballot that has no configuration yet). Each answer
+\* covers its records from `from` up to `upto`.
+Named(a, b) == a \in cfg[b] \cup {Owner[b]}
+PromiseAsked == \A a \in Acceptors : prom[a] > 0 /\ Named(a, prom[a]) => phase[prom[a]] # "idle"
+PromiseAnswered ==
+  ~Paged /\ ~Matchmaking =>
+    \A a \in Acceptors :
+      prom[a] > 0 /\ Named(a, prom[a]) =>
+        \E m \in msgs : m.type \in {"1b", "2b"} /\ m.acc = a /\ m.bal = prom[a]
+PageOrdered ==
+  \A m \in msgs :
+    m.type = "1b" =>
+      /\ m.from <= m.upto
+      /\ \A s \in Slots : s < m.from \/ s >= m.upto => m.rep[s] = NoVote
+
+\* A promise never goes down, and a promise asks from at or above the floor
+\* (`FloorGuard`: a lower page is refused with a nack).
+PromGrows == [][\A a \in Acceptors : prom'[a] >= prom[a]]_vars
+PromiseAboveFloor ==
+  [][\A m \in msgs' \ msgs : m.type = "1b" => m.from >= floor[m.acc]]_vars
+
+\* A node that becomes the leader of b holds the promise b: a higher
+\* promise closed its campaign (`on_prepare`).
+LeadAtPromise ==
+  [][\A n \in Acceptors : leads'[n] # 0 /\ leads'[n] # leads[n] => prom'[n] = leads'[n]]_vars
+
+\* The frontier of a leader that can exercise its ballot is above each of
+\* its own records (`assert_leader_invariants`).
+LeaderCoversOwn ==
+  \A n \in Acceptors : Exercises(n) => \A s \in Slots : vote[n][s].bal > 0 => s < nxt[n]
+
+\* No record below a floor, and no record above the promise.
+NoRecordBelowFloor == \A a \in Acceptors, s \in Slots : s < floor[a] => vote[a][s] = NoVote
+PromiseCoversRecords == \A a \in Acceptors, s \in Slots : vote[a][s].bal <= prom[a]
+
+\* A floor never goes down.
+FloorGrows == [][\A a \in Acceptors : floor'[a] >= floor[a]]_vars
+
+\* A delegation carries the value that its ballot proposed at its slot.
+DelegatedProposed ==
+  \A m \in msgs : m.type = "del" => m.val \in Values /\ m.val = Proposed(m.bal, m.slot)
+
+\* A proxy never opens again a round it decided at that ballot.
+NoReopenDecided ==
+  \A p \in Proxies, s \in Slots :
+    round[p][s].bal > 0 /\ done[p][s] > 0 => round[p][s].bal > done[p][s]
+
+\* The fold: in slot order, of chosen slots; the records of a slot end at
+\* or above those of the slots before it, and `first_seq` grows and never
+\* passes `next_seq`.
+FoldChosen == \A s \in 0..(Len(fold) - 1) : IsChosen(s)
+FoldOrdered ==
+  \A s \in 0..(Len(fold) - 1) :
+    LET before == Max({0} \cup {F(t).high : t \in 0..(s - 1)}) IN
+    /\ F(s).high = 0 \/ F(s).high >= before
+    /\ s > 0 => F(s).first >= F(s - 1).first
+    /\ F(s).first <= Max({before, F(s).high})
+
+\* The read replica holds nothing below its floor, holds each slot its walk
+\* folded, and its floor never goes down.
+RNoLearnBelowFloor == \A r \in Replicas, s \in Slots : s < rfloor[r] => rlearned[r][s] = None
+RFoldedHeld == \A r \in Replicas, s \in Slots : s < rnext[r] => RHolds(r, s)
+RFloorGrows == [][\A r \in Replicas : rfloor'[r] >= rfloor[r]]_vars
+
+\* A read that ran belongs to the reader that opened it.
+ReadOwned ==
+  /\ \A c \in Ctxs : rds[c].state # "none" => rds[c].node \in Acceptors
+  /\ \A c \in Ctxs : rrds[c].state # "none" => rrds[c].rep \in Replicas
+
+\* A read that was served or that ended stays as it is.
+ReadsEnd ==
+  [][\A c \in Ctxs :
+       /\ rds[c].state \in {"done", "ended"} => rds'[c] = rds[c]
+       /\ rrds[c].state \in {"done", "ended"} => rrds'[c] = rrds[c]]_vars
+
+\* The answers of a read of a node: one for each acceptor, and the fold
+\* stops at a Phase-1 quorum.
+ReadAnswers ==
+  \A c \in Ctxs :
+    LET q == rds[c] IN
+    /\ \A x, y \in q.answers : x.acc = y.acc => x = y
+    /\ q.answers # {} => \E x \in q.answers : ~Whole([q EXCEPT !.answers = @ \ {x}])
+
+\* A read basis is the one of a won leadership, at or above the promise
+\* when it was learned.
+BasisWon == \A n \in Acceptors : rbasis[n].bal > 0 => rbasis[n].bal \in won
+BasisSteps ==
+  [][\A n \in Acceptors :
+       rbasis'[n] # rbasis[n] /\ rbasis'[n].bal > 0 => prom[n] <= rbasis'[n].bal]_vars
+
+\* A read opens on a basis that its promise did not pass, and a read is
+\* served by a reader whose promise did not pass its basis.
+ReadAtPromise ==
+  [][\A c \in Ctxs :
+       /\ rds'[c].state # rds[c].state /\ rds'[c].state \in {"open", "done"} =>
+            prom[rds'[c].node] <= rds'[c].b]_vars
+
+\* The completed writes only grow.
+AckedGrows == [][acked' >= acked]_vars
+
+\* The GC request waits for a Phase-2 quorum of `C_b` that holds the prefix
+\* below the frontier (`node/gc.rs`).
+GcLearned ==
+  [][\A b \in Ballots :
+       [type |-> "ga", bal |-> b] \in msgs' \ msgs =>
+         \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)]_vars
+
+\* A retired node takes no step of the log: its promise, records, learns,
+\* floor and leadership stay as they are until it rejoins.
+RetiredStill ==
+  [][\A a \in retired \cap retired' :
+       /\ prom'[a] = prom[a] /\ vote'[a] = vote[a] /\ learned'[a] = learned[a]
+       /\ floor'[a] = floor[a] /\ leads'[a] = leads[a] /\ nxt'[a] = nxt[a]
+       /\ rotted'[a] = rotted[a]]_vars
 
 \* Reachability controls: each must be violated.
 NoChoice == ~\E s \in Slots, v \in Values : Chosen(s, v)
