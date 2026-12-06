@@ -47,6 +47,9 @@ live_move         pass       ci
 live_nomove       violation  ci
 # The code, three ballots (about 2 minutes).
 code_three        pass       long
+# Three ballots, one proxy, one command (a few seconds): an acceptor that
+# promised the third ballot does not promise the second (`PromGrows`).
+prom_three        pass       ci
 # The rule, three ballots (about 6 minutes).
 safety_three      pass       long
 # The rule, two slots, one command: a higher delegation closes the round of

@@ -21,7 +21,8 @@
 (* An event also asks for each check of the code that no rule of `Node`    *)
 (* needs, so that TLC judges `Node` without it: a step the node already    *)
 (* took (a vote, a record, a GC ask or ack, a step down, a fan-out, a      *)
-(* close, a retire), the order of the learns of a node, the leader of a    *)
+(* close, a retire, a registration), the order of the learns of a node,    *)
+(* a registration below the watermark of a matchmaker, the leader of a     *)
 (* delegation, the prefix that a restart keeps, a compaction below the     *)
 (* chosen prefix, a basis that moves forward, and a reader that did not    *)
 (* retire and the members its read counts.                                *)
@@ -247,7 +248,10 @@ Step ==
        /\ Close(e.proxy, e.slot)
   \/ e.event = "crash" /\ IsProxy /\ Crash(e.proxy)
   \/ e.event = "select" /\ IsBallot /\ Has("cfg") /\ e.cfg \in Configs /\ Select(e.bal, e.cfg)
-  \/ e.event = "register" /\ IsMatchmaker /\ IsBallot /\ Register(e.mm, e.bal)
+  \/ e.event = "register" /\ IsMatchmaker /\ IsBallot
+       /\ ~(\E r \in answers[e.bal] : r.mm = e.mm)
+       /\ e.bal >= wm[e.mm]
+       /\ Register(e.mm, e.bal)
   \/ e.event = "gcask" /\ IsBallot /\ RunMatchmaking
      /\ [type |-> "ga", bal |-> e.bal] \notin msgs /\ GcAsk(e.bal)
   \/ e.event = "gcack" /\ IsMatchmaker /\ IsBallot

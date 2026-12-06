@@ -341,14 +341,15 @@ Retire(n, w) ==
                    belief, fence, prom, eff, acks, restarts>>
     /\ UNCHANGED rvars
 
-\* A later booking starts the journal of a retired node again, from its kept
-\* store: its promise and its fence are as they were. Its incarnation grows.
+\* A later booking starts the journal of a node again, from its kept store:
+\* its promise and its fence are as they were. Its incarnation grows. The
+\* node need not have retired: a journal booked again while it still runs
+\* there (it lingered, or a matchmaker holds it retired at its incarnation
+\* and refuses its campaign as `Retired`, #1065) rejoins the same way
+\* (`ColocatedNode::rejoin`, called whether or not a check was asked). The
+\* model lets a crashed node come back too; no check has both crashes and
+\* comebacks.
 Comeback(n) ==
-    /\ \/ n \in retired
-       \* With Abandon (#1065): a node that runs on while a matchmaker
-       \* holds it retired at its incarnation rejoins as well, as when a
-       \* matchmaker refuses its own campaign as `Retired`.
-       \/ Abandon /\ \E m \in Matchmakers : \E t \in tomb[m] : t[1] = n /\ t[3] = inc[n]
     /\ Cardinality(back) < Comebacks
     /\ retired' = retired \ {n}
     /\ back' = back \cup {n}
