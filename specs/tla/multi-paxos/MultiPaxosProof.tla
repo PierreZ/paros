@@ -64,7 +64,7 @@ THEOREM StepInv ==
     BY <2>4, <2>5, <2>6, <2>7 DEF Inv
 <1> QED
   BY <1>1, PrepareInv, WinInv, AllocateInv, PromiseInv, AcceptInv, DecideInv, CatchUpInv,
-     RestartInv, WipeInv DEF Next
+     RestartInv, WipeInv, RestartableType DEF Next
 
 -----------------------------------------------------------------------------
 (* The theorem. `InitInv` and `StepInv` are the two premises of the TLA   *)

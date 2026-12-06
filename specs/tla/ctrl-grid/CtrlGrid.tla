@@ -532,4 +532,9 @@ NoCrossDecide ==
      /\ \E x \in 1..(b - 1) : Cfg[x] = Cfg[1] /\ \E v \in Commands : ChosenAt(x, s, v)
      /\ \E a \in Members[Cfg[1]] : Faulty(vote[a][s])
      /\ \E v \in Values : ChosenAt(b, s, v)
+
+\* Each promise answers the `Prepare` of its ballot.
+PromiseAsked ==
+  \A m \in msgs : m.type = "1b" => [type |-> "1a", bal |-> m.bal] \in msgs
+
 =============================================================================

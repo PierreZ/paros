@@ -27,7 +27,7 @@ read-replica 0
 reads 40
 reads-rows4 0
 retire-fence 18
-truncation 6
+truncation 7
 truncation-reconfig 6
 truncation-retries 0
 experiments/stale-stopped/restart 10

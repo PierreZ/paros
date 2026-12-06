@@ -362,9 +362,11 @@ Comeback(n) ==
 \* m takes it while n is still retired. With "tagged", it drops only the
 \* records of earlier incarnations: a record of the incarnation that rejoins
 \* is a new retirement of the node that came back.
-\* With Rejoin "off" no node comes back, so no rejoin is taken.
+\* With Rejoin "off" no node comes back, so no rejoin is taken. A matchmaker
+\* that took the rejoin already holds no record that the rule of the code
+\* ("tagged") would drop (`Nameable`), so a second take of it changes
+\* nothing.
 RejoinOne(n, m) ==
-    /\ m \notin joined[n]
     /\ IF Rejoin = "early"
        THEN n \in retired /\ Cardinality(back) < Comebacks
        ELSE n \in back /\ n \notin retired

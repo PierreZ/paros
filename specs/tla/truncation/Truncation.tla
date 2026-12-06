@@ -256,12 +256,12 @@ PromiseMsg(a, b, f) ==
 MayPromise(a, f) == FloorGuard = "ignore" \/ f >= floor[a]
 
 \* The owner of ballot b opens a campaign from its first unchosen slot. It
-\* is its own first acceptor. Its own floor is never above that slot.
+\* is its own first acceptor. Its own floor is never above that slot. The
+\* promise of the owner is below b, so b did not start (`PromisedPhase`).
 Prepare(b) ==
   LET o == Owner[b]
       f == FirstUnchosen(o)
-  IN /\ phase[b] = "idle"
-     /\ prom[o] < b
+  IN /\ prom[o] < b
      /\ phase' = [phase EXCEPT ![b] = "p1"]
      /\ from' = [from EXCEPT ![b] = f]
      /\ prom' = [prom EXCEPT ![o] = b]
@@ -272,14 +272,15 @@ Prepare(b) ==
 \* ballot b during its Phase 1: the owner asks again from there. It does so
 \* when a floor refused the campaign (an acceptor above whose floor it asks
 \* has not promised it), but the model lets it ask again at any such time:
-\* a `1a` from a later slot is safe whenever it is sent.
+\* a `1a` from a later slot is safe whenever it is sent. The first
+\* unchosen slot of the owner never goes below `from` during its Phase 1
+\* (`FromHeld`), so a step from the same slot sends what was sent.
 AskAgain(b) ==
   LET o == Owner[b]
       f == FirstUnchosen(o)
   IN /\ Retry = "jump"
      /\ phase[b] = "p1"
      /\ prom[o] = b
-     /\ f > from[b]
      /\ from' = [from EXCEPT ![b] = f]
      /\ SendAll({[type |-> "1a", bal |-> b, from |-> f], PromiseMsg(o, b, f)})
      /\ UNCHANGED <<prom, vote, floor, dfloor, learned, phase, next, blocked, restarts, faults>>
@@ -288,7 +289,10 @@ AskAgain(b) ==
 \* that moves nothing; the model sends nothing). A promise at its own ballot
 \* answers too (`Acceptor::prepare` re-affirms it): the repair probe of a
 \* leader with a blocked slot asks again an acceptor that took an `Accept`
-\* of the ballot before its `Prepare` reached it.
+\* of the ballot before its `Prepare` reached it. The model lets such an
+\* acceptor answer whatever the leader asks: its promise holds b, so the
+\* answer is one more promise of b. It answers b once (`OnePromise`), and
+\* only while the repair probe has a blocked slot (`ReaskBlocked`).
 Promise(a, b) ==
   /\ \/ prom[a] < b
      \/ /\ prom[a] = b
@@ -391,24 +395,24 @@ Accept(a, b, s) ==
 -----------------------------------------------------------------------------
 (* Commit, catch-up, compaction and the trim jump *)
 
-\* The leader of ballot b learns slot s at a Phase-2 quorum. A slot below
-\* its floor is not learned again (`mark_chosen`).
+\* The owner of ballot b learns slot s at a Phase-2 quorum of b. A slot below
+\* its floor is not learned again (`mark_chosen`, `NoLearnBelowFloor`). A
+\* Phase-2 quorum chose the value, so the step is safe whatever the phase of
+\* b: a restart that ended the campaign needs no guard here.
 Decide(b, s) ==
   LET o == Owner[b]
-  IN /\ phase[b] = "p2"
-     /\ ~Holds(o, s)
+  IN /\ ~Holds(o, s)
      /\ \E v \in Values, Q \in Q2[s] :
           /\ \A a \in Q : [type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v] \in msgs
           /\ learned' = [learned EXCEPT ![o][s] = v]
      /\ UNCHANGED <<prom, vote, floor, dfloor, phase, from, next, blocked, restarts, faults, msgs>>
 
-\* Node n catches up from peer p, asking from its first unchosen slot. The
-\* peer is at or below that slot, so it replays what it learned (the model
-\* reads the learned values; a learned value is stable).
+\* Node n catches up from peer p: it learns each slot it does not hold that
+\* p learned (the model reads the learned values; a learned value is
+\* stable). The code asks from its first unchosen slot, and a peer whose
+\* floor is above that slot answers with a `TrimmedTo` (`TrimTo`); a copy
+\* above a hole is as safe, since each value it copies is chosen.
 CatchUp(n, p) ==
-  /\ n \in Learners
-  /\ FirstUnchosen(n) >= floor[p]
-  /\ \E s \in Slots : ~Holds(n, s) /\ learned[p][s] # None
   /\ learned' = [learned EXCEPT ![n] = [s \in Slots |->
                    IF ~Holds(n, s) THEN learned[p][s] ELSE @[s]]]
   /\ UNCHANGED <<prom, vote, floor, dfloor, phase, from, next, blocked, restarts, faults, msgs>>
@@ -426,7 +430,6 @@ TrimPoints(p) ==
 \* prefix): it jumps there. The jump carries no ballot. The store drops the
 \* records and records the floor in one write.
 TrimTo(n, p) ==
-  /\ n \in Learners
   /\ \E f \in TrimPoints(p) :
        /\ f > floor[n]
        /\ floor' = [floor EXCEPT ![n] = f]
@@ -453,7 +456,6 @@ Compact(a, t) ==
 
 \* The late write of a floor (the control `FloorWrite = "late"`).
 PersistFloor(a) ==
-  /\ dfloor[a] # floor[a]
   /\ dfloor' = [dfloor EXCEPT ![a] = floor[a]]
   /\ UNCHANGED <<prom, vote, floor, learned, phase, from, next, blocked, restarts, faults, msgs>>
 
@@ -494,7 +496,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots : Promise(a, b)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E b \in Ballots, s \in Slots : Decide(b, s) \/ Probe(b, s)
-  \/ \E n, p \in Acceptors : CatchUp(n, p) \/ TrimTo(n, p)
+  \/ \E n \in Learners, p \in Acceptors : CatchUp(n, p) \/ TrimTo(n, p)
   \/ \E a \in Acceptors, t \in Slots : Compact(a, t)
   \/ \E a \in Acceptors : Restart(a) \/ (FloorWrite = "late" /\ PersistFloor(a))
   \/ \E a \in Acceptors, s \in Slots : Rot(a, s)
@@ -567,6 +569,33 @@ FloorReleased ==
 \* With `FloorGuard = "ignore"` a member whose floor is above the slot
 \* promises and reports nothing, so a quorum of such members recovers no
 \* value.
+\* A ballot that started is one whose owner promised it; during its Phase 1
+\* the owner holds every slot below `from`.
+PromisedPhase == \A b \in Ballots : phase[b] # "idle" => prom[Owner[b]] >= b
+FromHeld == \A b \in Ballots : phase[b] = "p1" => from[b] <= FirstUnchosen(Owner[b])
+
+\* An acceptor that does not own a ballot answers it once.
+OnePromise ==
+  \A a \in Acceptors, b \in Ballots :
+    a # Owner[b] => Cardinality({m \in msgs : m.type = "1b" /\ m.acc = a /\ m.bal = b}) <= 1
+
+\* A promise goes out at the promise of its acceptor, and an `Accept` only
+\* while its ballot leads.
+PromiseAtBallot == [][\A m \in msgs' \ msgs : m.type = "1b" => prom'[m.acc] = m.bal]_vars
+ProposeLeading == [][\A m \in msgs' \ msgs : m.type = "2a" => phase'[m.bal] = "p2"]_vars
+
+\* Once its leader won, an acceptor answers a ballot again only while the
+\* repair probe of the ballot has a blocked slot: the leader asks again
+\* only then. In Phase 1 no acceptor holds a promise of the ballot that it
+\* did not answer, since an `Accept` of it needs the win.
+ReaskBlocked ==
+  [][\A m \in msgs' \ msgs :
+       m.type = "1b" /\ prom[m.acc] = m.bal /\ phase[m.bal] = "p2" => blocked[m.bal] # {}]_vars
+
+\* Nothing is learned below a floor, and a faulty record keeps its ballot.
+NoLearnBelowFloor == \A a \in Acceptors, s \in Slots : s < floor[a] => learned[a][s] = None
+LostHasBallot == \A a \in Acceptors, s \in Slots : vote[a][s].val = Lost => vote[a][s].bal > 0
+
 Recoverable ==
   \A s \in Slots, Q \in Q1 :
     IsChosen(s) => \E a \in Q : vote[a][s].bal > 0 \/ ~MayPromise(a, s)
