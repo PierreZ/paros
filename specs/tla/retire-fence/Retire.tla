@@ -346,7 +346,9 @@ Retire(n, w) ==
 \* node need not have retired: a journal booked again while it still runs
 \* there (it lingered, or a matchmaker holds it retired at its incarnation
 \* and refuses its campaign as `Retired`, #1065) rejoins the same way
-\* (`ColocatedNode::rejoin`, called whether or not a check was asked).
+\* (`ColocatedNode::rejoin`, called whether or not a check was asked). The
+\* model lets a crashed node come back too; no check has both crashes and
+\* comebacks.
 Comeback(n) ==
     /\ Cardinality(back) < Comebacks
     /\ retired' = retired \ {n}
