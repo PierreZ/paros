@@ -291,13 +291,13 @@ AskAgain(b) ==
 \* leader with a blocked slot asks again an acceptor that took an `Accept`
 \* of the ballot before its `Prepare` reached it. The model lets such an
 \* acceptor answer whatever the leader asks: its promise holds b, so the
-\* answer is one more promise of b. It answers b once (`OnePromise`), and
-\* only while the repair probe has a blocked slot (`ReaskBlocked`).
+\* answer is one more promise of b, as often as it is asked (`Acceptor::prepare`
+\* answers a duplicate or a next page too). The model bounds it: it answers
+\* again only while the repair probe has a blocked slot (`ReaskBlocked`).
 Promise(a, b) ==
   /\ \/ prom[a] < b
      \/ /\ prom[a] = b
         /\ blocked[b] # {}
-        /\ ~\E n \in msgs : n.type = "1b" /\ n.acc = a /\ n.bal = b
   /\ \E m \in msgs :
        /\ m.type = "1a" /\ m.bal = b
        /\ MayPromise(a, m.from)
@@ -518,7 +518,8 @@ Fairness ==
      /\ \A a \in Acceptors :
           /\ WF_vars(Promise(a, NB))
           /\ \A s \in Slots : WF_vars(Accept(a, NB, s))
-     /\ \A p \in Acceptors : WF_vars(CatchUp(o, p)) /\ WF_vars(TrimTo(o, p))
+     /\ o \in Learners =>
+          \A p \in Acceptors : WF_vars(CatchUp(o, p)) /\ WF_vars(TrimTo(o, p))
 
 LiveSpec == Spec /\ Fairness
 
@@ -574,20 +575,16 @@ FloorReleased ==
 PromisedPhase == \A b \in Ballots : phase[b] # "idle" => prom[Owner[b]] >= b
 FromHeld == \A b \in Ballots : phase[b] = "p1" => from[b] <= FirstUnchosen(Owner[b])
 
-\* An acceptor that does not own a ballot answers it once.
-OnePromise ==
-  \A a \in Acceptors, b \in Ballots :
-    a # Owner[b] => Cardinality({m \in msgs : m.type = "1b" /\ m.acc = a /\ m.bal = b}) <= 1
-
 \* A promise goes out at the promise of its acceptor, and an `Accept` only
 \* while its ballot leads.
 PromiseAtBallot == [][\A m \in msgs' \ msgs : m.type = "1b" => prom'[m.acc] = m.bal]_vars
 ProposeLeading == [][\A m \in msgs' \ msgs : m.type = "2a" => phase'[m.bal] = "p2"]_vars
 
-\* Once its leader won, an acceptor answers a ballot again only while the
-\* repair probe of the ballot has a blocked slot: the leader asks again
-\* only then. In Phase 1 no acceptor holds a promise of the ballot that it
-\* did not answer, since an `Accept` of it needs the win.
+\* A bound of the model: once its leader won, an acceptor answers a ballot
+\* again only while the repair probe of the ballot has a blocked slot (the
+\* code also answers a duplicate `Prepare`; without the bound the checks
+\* grow two times). In Phase 1 no acceptor holds a promise of the ballot
+\* that it did not answer, since an `Accept` of it needs the win.
 ReaskBlocked ==
   [][\A m \in msgs' \ msgs :
        m.type = "1b" /\ prom[m.acc] = m.bal /\ phase[m.bal] = "p2" => blocked[m.bal] # {}]_vars

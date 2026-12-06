@@ -363,9 +363,10 @@ Next ==
   \/ \E n, p \in Acceptors : CatchUp(n, p)
   \/ \E a \in Acceptors : Persist(a)
   \* `Restartable` names the nodes that a run may restart or wipe. Only a
-  \* `Live` node loses its disk: a node that is not `Live` (down, or wiped
-  \* under `Identity`) holds no promise and no vote that it could use again,
-  \* so its wipe would only spend the budget.
+  \* `Live` node loses its disk: a wiped node is not `Live`, so each wipe
+  \* adds one node to `wiped` (the step `WipeInv` of the proof needs it).
+  \* These are domains of `Next`: the guard mutation of
+  \* scripts/mutate-tla.py does not judge them.
   \/ \E a \in Restartable : Restart(a) \/ (Live(a) /\ Wipe(a))
 
 Spec == Init /\ [][Next]_vars

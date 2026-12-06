@@ -67,10 +67,9 @@ live_wipe_two         violation  ci
 # random states where Inv holds (`IndInit`, MC.tla) and checks Inv after one
 # step from each. The seed makes each run draw the same states. Its controls:
 # a prefix allocator and a Phase 1 that takes the lowest report break Inv in
-# one step. `inductive_three` (three ballots) stays in CI although
-# MultiPaxosProof.tla proves Inv at every size: without it, three guard
-# mutants of MultiPaxos.tla survive (the `vote` guard of `Accept`, and the
-# `Live` and `Restartable` guards of `Wipe`).
+# one step. `inductive_three` (three ballots) draws states with a third
+# ballot: MultiPaxosProof.tla proves Inv at every size, and this check
+# tests the same step in TLC, with no LS4.
 inductive             pass       ci  seed=1
 inductive_three       pass       ci  seed=1
 inductive_grid        pass       ci  seed=1
