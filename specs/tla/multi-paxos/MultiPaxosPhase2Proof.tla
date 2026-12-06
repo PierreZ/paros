@@ -154,7 +154,6 @@ THEOREM AcceptInv ==
       /\ UNCHANGED <<learned, phase, next, front, wiped, restarts>>
   BY DEF Accept, Live, Hyp, InvApplies
 <1>2. PICK m0 \in msgs : /\ m0.type = "2a" /\ m0.bal = b /\ m0.slot = s
-                         /\ vote[a][s] # [bal |-> b, val |-> m0.val]
                          /\ prom' = [prom EXCEPT ![a] = b]
                          /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m0.val]]
                          /\ dprom' = [dprom EXCEPT ![a] = b]

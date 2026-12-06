@@ -281,6 +281,19 @@ EffCarried ==
 \* (`b >= wm`), and the GC and the activation drop them.
 RegsAboveFloor == \A m \in Pool : \A r \in regs[m] : r >= wm[m]
 
+\* Each GC floor is a ballot that a majority of a generation registered:
+\* the GC follows a matched ballot (`node/gc.rs`), and the activation takes
+\* the floor of the reports.
+FloorMatched == \A m \in Pool : wm[m] > 0 => \E g \in Gens : <<wm[m], g>> \in matched
+
+\* A member that does not serve holds what it held: an inactive member of
+\* M1 holds no floor and no registration, and a frozen member of M0 holds
+\* the floor and the registrations that it reported.
+NoServeNoChange ==
+  /\ \A m \in Pool : phase[m] = "inactive" => wm[m] = 0 /\ regs[m] = {}
+  /\ \A m \in Pool : phase[m] = "frozen" =>
+       \E r \in reports : r[1] = m /\ r[3] = wm[m] /\ r[4] = regs[m]
+
 \* An active matchmaker serves a generation whose set holds it.
 ActiveInSet == \A m \in Pool : phase[m] = "active" => m \in Set(gen[m])
 

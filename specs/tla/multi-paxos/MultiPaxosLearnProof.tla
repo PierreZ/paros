@@ -91,7 +91,7 @@ THEOREM RestartInv ==
   BY <1>5, <1>6, <1>7, <1>8, <1>9 DEF Inv
 
 THEOREM WipeInv ==
-  ASSUME Inv, Hyp, NEW a \in Acceptors, Wipe(a)
+  ASSUME Inv, Hyp, NEW a \in Acceptors, Live(a), Wipe(a)
   PROVE  Inv'
 <1>0. TypeOK
   BY DEF Inv

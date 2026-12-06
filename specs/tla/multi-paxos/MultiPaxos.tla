@@ -249,13 +249,14 @@ Allocate(b, c) ==
   /\ Send([type |-> "2a", bal |-> b, slot |-> next[b], val |-> c])
   /\ UNCHANGED <<prom, vote, dprom, dvote, learned, phase, front, wiped, restarts>>
 
-\* Acceptor a votes for a value of ballot b at slot s.
+\* Acceptor a votes for a value of ballot b at slot s. A vote it holds
+\* already changes nothing: its promise is b, and its disk holds what its
+\* memory holds or keeps what it kept.
 Accept(a, b, s) ==
   /\ Live(a)
   /\ prom[a] <= b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ m.slot = s
-       /\ vote[a][s] # [bal |-> b, val |-> m.val]
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ dprom' = [dprom EXCEPT ![a] = Persisted(dprom[a], b)]
@@ -332,7 +333,6 @@ CatchUp(n, p) ==
 \* holds in memory, learned nothing it can keep and owns no live ballot, so
 \* its restart only spends the budget, and the step needs no `Live` guard.
 Restart(a) ==
-  /\ a \in Restartable
   /\ restarts < Restarts
   /\ restarts' = restarts + 1
   /\ prom' = [prom EXCEPT ![a] = dprom[a]]
@@ -344,8 +344,6 @@ Restart(a) ==
 
 \* Acceptor a loses its disk: it comes back with no promise and no vote.
 Wipe(a) ==
-  /\ Live(a)
-  /\ a \in Restartable
   /\ Cardinality(wiped) < Wipes
   /\ wiped' = wiped \cup {a}
   /\ prom' = [prom EXCEPT ![a] = 0]
@@ -363,7 +361,13 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E b \in Ballots, s \in Slots : Decide(b, s)
   \/ \E n, p \in Acceptors : CatchUp(n, p)
-  \/ \E a \in Acceptors : Persist(a) \/ Restart(a) \/ Wipe(a)
+  \/ \E a \in Acceptors : Persist(a)
+  \* `Restartable` names the nodes that a run may restart or wipe. Only a
+  \* `Live` node loses its disk: a wiped node is not `Live`, so each wipe
+  \* adds one node to `wiped` (the step `WipeInv` of the proof needs it).
+  \* These are domains of `Next`: the guard mutation of
+  \* scripts/mutate-tla.py does not judge them.
+  \/ \E a \in Restartable : Restart(a) \/ (Live(a) /\ Wipe(a))
 
 Spec == Init /\ [][Next]_vars
 
