@@ -320,6 +320,38 @@ fn faulty_chosen_slot_heals_via_catchup() {
     assert_eq!(n.replica().journal(), nodes[0].replica().journal());
 }
 
+/// A candidate with a faulty record inside its chosen prefix heals it at
+/// the win, from the promise quorum's report alone: the value was chosen,
+/// so its Phase-2 quorum meets the promise quorum and the highest-ballot
+/// report is the chosen value. No `Commit`, `Accept` or catch-up reaches the
+/// candidate here, so only the heal of the win can fill the hole.
+#[test]
+fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
+    let mut nodes = cluster_with_three_chosen();
+    let expected = nodes[0].replica().journal();
+    let mut storage = MemStorage::from_node(&nodes[1]);
+    storage.rot(Slot(1));
+    nodes[1] = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(nodes[1].replica().fold_hole(), Some(Slot(1)));
+    assert_eq!(nodes[1].acceptor().faulty().len(), 1);
+
+    campaign(&mut nodes[1]);
+    let q = drain(&mut nodes[1]);
+    deliver_filtered(&mut nodes, q, |_, m| {
+        matches!(m, Message::Prepare { .. } | Message::Promise { .. })
+    });
+
+    let n = &nodes[1];
+    assert!(n.is_leader(), "node 1 won on the promises of 0 and 2");
+    assert_eq!(
+        chosen_at(n, 1),
+        Some(val(20)),
+        "slot 1 holds its chosen value"
+    );
+    assert_eq!(n.replica().fold_hole(), None, "the fold runs to the end");
+    assert_eq!(n.replica().journal(), expected);
+}
+
 /// A faulty record inside the chosen prefix is a hole in the journal fold:
 /// what it decided is unknown here until it heals, so every later slot's
 /// outcome is too. The walk holds meanwhile — judging a later write against

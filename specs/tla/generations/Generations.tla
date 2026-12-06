@@ -214,6 +214,16 @@ RegsCarried ==
   \A m \in Matchmakers, g \in Gens, b \in Ballots :
     phase[m] = "active" /\ g < gen[m] /\ Kept(g, b) /\ b >= wm[m] => b \in reg[m]
 
+\* A member freezes only the state of a generation that it serves: the
+\* close of generation g reads the frozen records of members of g.
+FrozenByMembers == \A r \in frozen : r.mm \in Set(r.gen)
+
+\* One decree ballot of a generation votes for one set: the Paxos rule that
+\* a proposer sends one value at a ballot (`decree/`), which the decree of
+\* the code keeps.
+OneSetPerBallot ==
+  \A v, w \in votes : v.gen = w.gen /\ v.bal = w.bal => v.set = w.set
+
 \* Reachability controls: each must be violated.
 NoActivation == \A m \in Matchmakers : gen[m] = 0
 NoSkip == \A m \in Matchmakers : gen[m] <= 1 \/ \E r \in frozen : r.mm = m /\ r.gen = gen[m] - 1
