@@ -27,8 +27,8 @@ mm_gone_any      violation  ci
 mm_gc_early      violation  ci
 mm_retire_one    violation  ci
 mm_reach_retire  violation  ci
-# A retired node takes no step (`RetiredStill`): one check with the floors,
-# one with a restart and a rotten record.
+# A retired node takes no step (`RetiredStill`): one check with the floors
+# and step-downs, one with a restart and a rotten record.
 retire_floors    pass       ci
 retire_faults    pass       ci
 # The compaction floor and the trim jump (one ballot for the pass).
@@ -67,10 +67,10 @@ reads_two        pass       ci
 # close on a `Nack` or an eviction, a crash. Each control breaks one rule of
 # `proxy-leader/` and a proxy commits a value that is not chosen: one vote
 # short of a quorum; over the configuration of the highest ballot it heard
-# (from any ballot that started, or from a delegation that left a lower
-# round open), on a move to {a1}. `proxy_shrink1` decides one slot over
-# that move; `proxy_shrink` decides two, so a lower round stays open while
-# the belief moves (about 20 minutes on four cores).
+# (from any ballot, one that did not start too, or from a delegation that
+# left a lower round open), on a move to {a1}. `proxy_shrink1` decides one
+# slot over that move; `proxy_shrink` decides two, so a lower round stays
+# open while the belief moves (about 20 minutes on four cores).
 proxies          pass       ci
 proxy_crash      pass       ci
 proxy_shrink1    pass       ci

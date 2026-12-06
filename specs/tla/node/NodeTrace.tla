@@ -248,7 +248,8 @@ Step ==
   \/ e.event = "crash" /\ IsProxy /\ Crash(e.proxy)
   \/ e.event = "select" /\ IsBallot /\ Has("cfg") /\ e.cfg \in Configs /\ Select(e.bal, e.cfg)
   \/ e.event = "register" /\ IsMatchmaker /\ IsBallot /\ Register(e.mm, e.bal)
-  \/ e.event = "gcask" /\ IsBallot /\ [type |-> "ga", bal |-> e.bal] \notin msgs /\ GcAsk(e.bal)
+  \/ e.event = "gcask" /\ IsBallot /\ RunMatchmaking
+     /\ [type |-> "ga", bal |-> e.bal] \notin msgs /\ GcAsk(e.bal)
   \/ e.event = "gcack" /\ IsMatchmaker /\ IsBallot
        /\ [type |-> "gb", mm |-> e.mm, bal |-> e.bal] \notin msgs /\ GcAck(e.mm, e.bal)
   \/ e.event = "retire" /\ IsNode("node") /\ Live(e.node) /\ Shutdown(e.node)

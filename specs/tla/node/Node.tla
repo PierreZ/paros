@@ -637,8 +637,10 @@ Restart(n, upto) ==
 
 \* Leader n stops leading: a higher promise, `CheckQuorum`, a beat, a `Nack`
 \* that a proxy relayed, or its driver (`step_down`). It keeps its frontier.
+\* A retired node takes no step (`RetiredStill`).
 StepDown(n) ==
   /\ StepDowns
+  /\ Live(n)
   /\ leads' = [leads EXCEPT ![n] = 0]
   /\ UNCHANGED <<logVars, nxt, proxyVars, mmVars, floorVars, repVars, readVars>>
 
