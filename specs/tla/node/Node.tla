@@ -358,11 +358,13 @@ Select(b, c) ==
                  leadVars, proxyVars>>
 
 \* Matchmaker m registers ballot b and answers with its registrations below
-\* b. It refuses a configuration that names a retired node.
+\* b. It refuses a configuration that names a retired node. The code also
+\* refuses a ballot that it answered or that is below its watermark; no rule
+\* of the model needs these two, so the trace binding asks them: with
+\* `MatchCheck` a matchmaker holds each ballot that it answered, and the
+\* ballot of its watermark when it registered that ballot.
 Register(m, b) ==
   /\ cfg[b] # {}
-  /\ ~\E r \in answers[b] : r.mm = m
-  /\ b >= wm[m]
   /\ MatchCheck => ~\E e \in reg[m] : e[1] >= b
   /\ cfg[b] \cap retired = {}
   /\ reg' = [reg EXCEPT ![m] = @ \cup {<<b, cfg[b]>>}]
@@ -1211,7 +1213,9 @@ PromisedPhase == \A b \in Ballots : phase[b] # "idle" => prom[Owner[b]] >= b
 AnsweredSelected == \A b \in Ballots : answers[b] # {} \/ matched[b] => cfg[b] # {}
 
 \* A matchmaker answers a ballot once, and keeps no registration below its
-\* watermark (it refuses a ballot below it).
+\* watermark: with `MatchCheck` it refuses a ballot at or below one that it
+\* holds. The checks that name these have one matchmaker, which registered
+\* the ballot of its watermark.
 OneAnswer == \A b \in Ballots : \A r, q \in answers[b] : r.mm = q.mm => r = q
 RegAboveWatermark == \A m \in Matchmakers : \A e \in reg[m] : e[1] >= wm[m]
 
