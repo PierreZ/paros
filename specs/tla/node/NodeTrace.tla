@@ -230,7 +230,7 @@ Step ==
   \/ TLearn
   \/ e.event = "restart" /\ IsNode("node") /\ Has("upto") /\ e.upto \in 0..NS
        /\ Has("led") /\ e.led = leads[e.node]
-       /\ \A s \in Slots : s < e.upto => Holds(e.node, s)
+       /\ (\A s \in Slots : s < e.upto => Holds(e.node, s))
        /\ Restart(e.node, e.upto)
   \/ e.event = "stepdown" /\ IsNode("node") /\ leads[e.node] # 0 /\ StepDown(e.node)
   \/ e.event = "direct" /\ IsBallot /\ IsSlot /\ IsValue /\ Direct(e.bal, e.slot, e.val)
@@ -258,7 +258,7 @@ Step ==
        /\ e.high \in 0..MaxPos /\ e.first \in 0..MaxPos
        /\ Fold(e.slot, e.high, e.first)
   \/ e.event = "compact" /\ IsNode("node") /\ IsFloor
-       /\ \A s \in Slots : s < e.floor => Holds(e.node, s)
+       /\ (\A s \in Slots : s < e.floor => Holds(e.node, s))
        /\ Compact(e.node, e.floor)
   \/ e.event = "trim" /\ IsNode("node") /\ IsFloor /\ Trim(e.node, e.floor)
   \/ e.event = "rot" /\ IsNode("node") /\ IsSlot /\ IsBallot /\ Rot(e.node, e.slot, e.bal)
