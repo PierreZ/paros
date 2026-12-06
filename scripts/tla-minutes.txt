@@ -31,6 +31,6 @@ read-replica 1
 reads 16
 reads-rows4 9
 retire-fence 18.5
-truncation 7.5
+truncation 8.5
 truncation-reconfig 15
 truncation-retries 1
