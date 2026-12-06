@@ -342,7 +342,7 @@ fn a_fresh_leader_heals_a_faulty_chosen_slot_from_its_promises() {
     });
 
     let n = &nodes[1];
-    assert!(n.is_leader(), "node 1 won on the promises of 0 and 2");
+    assert!(n.is_leader(), "node 1 won on a promise quorum");
     assert_eq!(
         chosen_at(n, 1),
         Some(val(20)),
