@@ -1,0 +1,34 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# A pass checks every invariant of the model; a control or a reach checks one.
+#
+# More checks of the model `Node.tla` of node/ (a link): node/ alone does not
+# fit in one CI job of the TLA workflow. These are the retirement, the faulty
+# records of CTRL, and the checks on two acceptors.
+#
+# A retired node takes no step (`RetiredStill`): one check with the floors
+# and step-downs, one with a restart and a rotten record.
+retire_floors    pass       ci
+retire_faults    pass       ci
+#
+# Two ballots on two nodes: a record of a lower ballot, a promise of a node
+# that compacted or jumped.
+floors_two       pass       ci
+#
+# The faulty records of CTRL, the tri-state tally and the repair probe
+# (three ballots for the pass, a promise in one page).
+faults_three     pass       ci
+tally_none       violation  ci
+reach_blocked    violation  ci
+#
+# A promise in pages, two ballots on two nodes.
+paged_two        pass       ci
+#
+# The walk and the floor of the replica over two slots, on two nodes.
+replica_ns2      pass       ci
+#
+# A read of a node that a higher ballot passed: two ballots on two nodes.
+reads_two        pass       ci

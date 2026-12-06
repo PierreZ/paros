@@ -6,8 +6,8 @@
 # A pass checks every invariant of the model; a control or a reach checks one.
 #
 # The log of plain Multi-Paxos: two ballots and two slots, a restart, a
-# 2 x 2 grid. Three ballots: `faults_three` below (its runs include every
-# run with no fault, so that case needs no check of its own).
+# 2 x 2 grid. Three ballots: `faults_three` of node-more/ (its runs include
+# every run with no fault, so that case needs no check of its own).
 log              pass       ci
 restart          pass       ci
 grid             pass       ci
@@ -28,18 +28,15 @@ mm_gc_early      violation  ci
 mm_retire_one    violation  ci
 mm_reach_retire  violation  ci
 # The compaction floor and the trim jump (one ballot for the pass).
-# `compact_any` turns the release by the fold off too (`Release = "none"`).
+# `compact_any` and `release_none` turn the release by the fold off: the
+# first finds a floor above a slot that is not chosen, the second a floor
+# that the fold did not release.
 floors_nb1       pass       ci
 reach_compaction violation  ci
 floor_guard_off  violation  ci
 compact_any      violation  ci
 release_none     violation  ci
 trim_any         violation  ci
-# The faulty records of CTRL, the tri-state tally and the repair probe
-# (three ballots for the pass, a promise in one page).
-faults_three     pass       ci
-tally_none       violation  ci
-reach_blocked    violation  ci
 # The read replica and the leaderless reads (one ballot for the pass).
 replica_nb1      pass       ci
 replica_one      violation  ci
@@ -52,10 +49,10 @@ reads_watermark  violation  ci
 # close on a `Nack` or an eviction, a crash. Each control breaks one rule of
 # `proxy-leader/` and a proxy commits a value that is not chosen: one vote
 # short of a quorum; over the configuration of the highest ballot it heard
-# (from any ballot that started, or from a delegation that left a lower
-# round open), on a move to {a1}. `proxy_shrink1` decides one slot over
-# that move; `proxy_shrink` decides two, so a lower round stays open while
-# the belief moves (about 20 minutes on four cores).
+# (from any ballot, one that did not start too, or from a delegation that
+# left a lower round open), on a move to {a1}. `proxy_shrink1` decides one
+# slot over that move; `proxy_shrink` decides two, so a lower round stays
+# open while the belief moves (about 20 minutes on four cores).
 proxies          pass       ci
 proxy_crash      pass       ci
 proxy_shrink1    pass       ci

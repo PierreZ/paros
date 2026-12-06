@@ -21,7 +21,8 @@ handover-gc 1
 handover-scalars 2
 matchmaker 3
 multi-paxos 14
-node 42
+node 52
+node-more 0
 proxy-leader 1
 read-replica 0
 reads 40
