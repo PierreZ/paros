@@ -41,6 +41,13 @@ pub struct Flavor {
     /// Matchmakers in the matchmaker pool outside the bootstrap set, that a
     /// handover ([`Action::Handover`]) may name.
     pub matchmaker_spares: u64,
+    /// How many of the matchmaker spares (the last ones) join the
+    /// matchmaker pool late: no node boots knowing them, [`Action::Admit`]
+    /// admits them at node 0 only, and every node admits them when the
+    /// settle rounds start (`ColocatedNode::extend_matchmaker_pool`). Until then, a handover
+    /// that names one leaves that node with a successor set it cannot
+    /// learn, and a GC refusal that names that set counts for nothing.
+    pub late_matchmakers: u64,
     /// The page sizes of every party.
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
@@ -154,6 +161,7 @@ impl Flavor {
             late: 0,
             steer: Steer::None,
             matchmaker_spares: 0,
+            late_matchmakers: 0,
             limits: Limits::DEFAULT,
             mutant: None,
             controllers: false,
@@ -465,14 +473,23 @@ impl Flavor {
     }
 
     /// Matchmakers with reconfiguration and the matchmaker set handover
-    /// (`MatchmakerReconfigurer`) over a matchmaker pool of five.
+    /// (`MatchmakerReconfigurer`) over a matchmaker pool of five. The last
+    /// matchmaker joins the pool late: a node learns a successor set that
+    /// names it only once it admitted it, so a leader's GC meets refusals
+    /// that name a set outside its pool.
     #[must_use]
     pub fn handover() -> Self {
         Self {
             name: "handover",
             matchmaker_spares: 2,
-            options: &[Action::Reconfigure, Action::Handover],
-            reach: &[reach::RECONFIGURED, reach::GC_ACKED, reach::HANDED_OVER],
+            late_matchmakers: 1,
+            options: &[Action::Reconfigure, Action::Handover, Action::Admit],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::HANDED_OVER,
+                reach::MATCHMAKER_ADMITTED,
+            ],
             ..Self::matchmakers()
         }
     }

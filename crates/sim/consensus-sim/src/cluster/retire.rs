@@ -13,7 +13,7 @@
 //! operator books it again: it then boots from its disk and rejoins.
 
 use moonpool_walk::{Cx, sometimes};
-use paros_consensus::membership::ProxyId;
+use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{Ballot, NodeId};
 
 use super::{Cluster, ClusterEvent, Mutant, Steer, reach};
@@ -152,9 +152,43 @@ impl Cluster {
             .flat_map(|who| late.iter().map(move |l| (who, *l)))
             .filter(|(who, l)| !self.admits(*who, *l))
             .collect();
-        let Some(&(who, late)) = cx.rng().pick(&pairs) else {
+        // A node's matchmaker pool lags on its own too. Only node 0 admits a
+        // late matchmaker before the settle rounds: the other nodes lag
+        // until `Cluster::tick_all` admits it, so a leader among them meets a handover it
+        // cannot learn, and its GC meets refusals that name a set outside
+        // its pool.
+        let late_matchmakers = self.late_matchmaker_ids();
+        let matchmaker_pairs: Vec<(NodeId, MatchmakerId)> = self
+            .nodes
+            .iter()
+            .filter(|site| site.live.is_some() && site.id == NodeId(0))
+            .flat_map(|site| late_matchmakers.iter().map(move |m| (site.id, *m)))
+            .filter(|(id, m)| {
+                !self
+                    .matchmakers_admitted
+                    .get(id)
+                    .is_some_and(|known| known.contains(m))
+            })
+            .collect();
+        // One draw over both lists: with no late matchmaker it is the draw
+        // of a pick over the late nodes alone.
+        let Some(pick) = cx.rng().index(pairs.len() + matchmaker_pairs.len()) else {
             return;
         };
+        if let Some(&(id, matchmaker)) = pick
+            .checked_sub(pairs.len())
+            .and_then(|i| matchmaker_pairs.get(i))
+        {
+            let node = self.node_mut(id).live.as_mut().expect("a live node");
+            let grew = node.extend_matchmaker_pool(&[matchmaker]);
+            sometimes!(grew, reach::MATCHMAKER_ADMITTED);
+            self.matchmakers_admitted
+                .entry(id)
+                .or_default()
+                .insert(matchmaker);
+            return;
+        }
+        let (who, late) = pairs[pick];
         match who {
             Admitter::Node(id) => {
                 let node = self.node_mut(id).live.as_mut().expect("a live node");
@@ -192,12 +226,23 @@ impl Cluster {
     }
 
     /// Every node, replica and proxy leader admits every late node.
+    /// Every node also admits every late matchmaker: a matchmaker pool lags
+    /// through the quiet phase, where leaders stand and collect.
     pub(super) fn admit_all(&mut self) {
-        let late = self.late_ids();
-        if late.is_empty() {
-            return;
-        }
         self.admit_nodes_and_replicas();
+        let late_matchmakers = self.late_matchmaker_ids();
+        if !late_matchmakers.is_empty() {
+            for site in &mut self.nodes {
+                self.matchmakers_admitted
+                    .entry(site.id)
+                    .or_default()
+                    .extend(late_matchmakers.iter().copied());
+                if let Some(node) = site.live.as_mut() {
+                    let _ = node.extend_matchmaker_pool(&late_matchmakers);
+                }
+            }
+        }
+        let late = self.late_ids();
         for site in &mut self.proxies {
             self.proxy_admitted
                 .entry(site.id)

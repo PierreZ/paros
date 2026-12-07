@@ -44,9 +44,14 @@ old configuration chose, so it fills the slot with a `Noop`.
    it on the driver's cadence (`ColocatedNode::resend_gc`).
 3. **Ack.** Each matchmaker deletes every registration below `b`, raises `w` to `b` durably, and
    acks with its durable watermark.
-4. **Effective.** On a matchmaker quorum of acks the floor is effective
+4. **Effective.** On a matchmaker quorum of applied acks the floor is effective
    (`GcStep::Effective`), and the leader names the retirable acceptors: the members of `H_b`
-   outside `C_b`.
+   outside `C_b`. A refusal never counts, whatever floor it reports ([MMP §3.4]: f + 1
+   `GarbageB`). The refuser serves a later generation, and a majority of that generation can
+   still hold a lower floor (`specs/tla/handover-gc/`: `collector_watermark` breaks
+   `FloorCarried`, `collector_applied` holds). A refusal that names a later set teaches it, and
+   the tally starts over there; a set that names a matchmaker outside the leader's pool is
+   learned only once the pool grows.
 5. **Retire.** The operator reads the watermark from `Inspect` (`gc_watermark`) and sends `Retire`
    with it. The node checks `ColocatedNode::may_retire` and shuts its journal down. The first
    `Retire` is refused `unchecked`: the node asks the matchmakers which registrations name it
@@ -141,7 +146,11 @@ operator retires no node that a reconfiguration it asked for above the floor nam
 **A released slot is not a retirement.** The leader's beat carries the floor it made effective
 (`Heartbeat::gc_floor`). A node whose slot the coordinator released without a `Retire` keeps
 answering the journal until `may_retire` holds on a floor it heard
-(`ColocatedNode::may_retire_heard`); then it stops (`paros-roles`, `SystemCtx::settle_lingering`, at the tag `v0.2.0-alpha.1`).
+(`ColocatedNode::may_retire_heard`); then its driver stops it. While the matchmakers have not
+checked it, the node reports the heard floor (`NodeFeedback::retirement_unchecked`), and rule 6
+of the journal controller (`paros-controller`) orders its `Retire` on that floor. The heard
+floor is one that a leader made effective, so the model of the retirement is the `Shutdown`
+step of `specs/tla/node/`, which needs an effective floor.
 A lingering node whose other legs hold asks the matchmakers on its next beat
 (`ColocatedNode::check_retirement_heard`), and the probe is asked again on its own clock while
 the node follows a leader.
@@ -180,7 +189,7 @@ A node that stopped at the release instead left every later campaign short of a 
 | The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `AgreementCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
-| A released slot that keeps answering | `paros-roles/src/node/control.rs`: `keeps_answering`, `settle_lingering` |
+| A released slot that keeps answering | `paros-consensus/src/node/feedback.rs`: `retirement_unchecked`; `paros-controller/src/rules.rs`: rule 6; `consensus-sim/src/cluster/retire.rs`: `retire` |
 | The matchmaker's watermark and effective scalar | `paros-consensus/src/matchmaker/state.rs`: `MatchmakerHardState` |
 | The client | `paros-client/src/lib.rs`: `retire` |
 | The node's answer | `paros-roles/src/node/operator.rs`: `retire_refusal` |
@@ -200,7 +209,9 @@ The rows that name `paros-client`, `paros-coordinator`, `paros-roles` point to c
   "cluster: the operator booked a retired node again".
 - Controls refused by the trace check: `Mutant::EarlyGc` (`MatchmakerTrace.tla`) and
   `Mutant::RetireUnchecked` (`RetireTrace.tla`).
-- Core probes of `node/gc.rs` ("gc: a refused ack teaches the successor") and
+- Core probes of `node/gc.rs` ("gc: a refused ack teaches the successor", "gc: a refused ack
+  names a set outside the pool"; the second is reached by the late matchmaker of
+  `Flavor::handover`, `Flavor::late_matchmakers`) and
   `node/matchmaking.rs` ("gc: every matchmaker agreed the node may retire", "rejoin: every
   matchmaker took the rejoin").
 

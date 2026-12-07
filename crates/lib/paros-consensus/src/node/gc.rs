@@ -712,12 +712,13 @@ impl ColocatedNode {
         Some((prior, current))
     }
 
-    /// Fold one matchmaker's GC ack. A refusal that names a later set
-    /// teaches it first (`learn_matchmakers`: the tally starts over and asks
-    /// the new set). An ack for another generation, another watermark, or a
-    /// matchmaker outside the current set is ignored whole (wire input,
-    /// never asserted). A quorum makes the floor effective and names the
-    /// retirable acceptors.
+    /// Fold one matchmaker's GC ack. Only an applied ack counts toward the
+    /// floor (MMP §3.4, [`Collector::fold_ack`]). A refusal that names a
+    /// later set teaches it first (`learn_matchmakers`: the tally starts
+    /// over and asks the new set). A refusal that teaches nothing, an ack
+    /// for another generation, another watermark, or a matchmaker outside
+    /// the current set is ignored whole (wire input, never asserted). A
+    /// quorum makes the floor effective and names the retirable acceptors.
     ///
     /// # Panics
     ///
@@ -731,25 +732,33 @@ impl ColocatedNode {
         if self.role != NodeRole::Leader || !believed.contains(ack.matchmaker) {
             return GcStep::Ignored;
         }
+        let believed_generation = believed.generation;
         // A stopped generation's refusal names its successor, as a
         // matchmaking refusal does: a stable leader learns a handover only
-        // here, and its GC would otherwise ask the stopped set for ever
-        // (#475 (re-place after the Down bound), witness
-        // 8294513438102428762 on 8986321: a set handed over while a
-        // journal's move waited on its GC watermark).
+        // here, and its GC would otherwise ask the stopped set for ever.
         if !ack.applied
             && let Some(newer) = &ack.newer
             && newer.generation > ack.generation
-            && self.learn_matchmakers(newer)
         {
-            probe!(reachable, "gc: a refused ack teaches the successor");
-            assert!(
-                self.matchmakers
-                    .as_ref()
-                    .is_some_and(|m| m.generation == newer.generation),
-                "a taught successor is believed"
+            if self.learn_matchmakers(newer) {
+                probe!(reachable, "gc: a refused ack teaches the successor");
+                assert!(
+                    self.matchmakers
+                        .as_ref()
+                        .is_some_and(|m| m.generation == newer.generation),
+                    "a taught successor is believed"
+                );
+                self.assert_invariants();
+                return GcStep::Ignored;
+            }
+            // A later set that names a matchmaker this node has not admitted
+            // yet is not learned. The refusal still counts for nothing: the
+            // floor waits until the pool grows and a refusal teaches the set.
+            probe!(
+                sometimes,
+                newer.generation > believed_generation,
+                "gc: a refused ack names a set outside the pool"
             );
-            self.assert_invariants();
             return GcStep::Ignored;
         }
         // A frozen generation with no successor (a handover abandoned after

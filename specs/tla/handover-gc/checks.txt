@@ -9,15 +9,15 @@
 # `NoHandoverAfterFloor`, a reachability control: an effective floor at
 # generation 0 with a full generation 1.
 reach                       violation  ci
-# The `watermark` collector, and the leader cannot learn the later set:
-# `FloorCarried` breaks.
+# The control: the `watermark` collector, and the leader cannot learn the
+# later set: `FloorCarried` breaks.
 collector_watermark         violation  ci
 # The successor floor is the floor of one report: `FloorCarried` breaks.
 close_floor_one             violation  ci
 # A frozen matchmaker registers a ballot: `RegCarried` breaks.
 frozen_registers            violation  ci
-# The `applied` collector, and the leader cannot learn the later set:
-# `FloorCarried` holds.
+# The `applied` collector (the rule of `Collector::fold_ack`), and the
+# leader cannot learn the later set: `FloorCarried` holds.
 collector_applied           pass       ci
 # The `watermark` collector, and the leader learns the later set:
 # `FloorCarried` holds.

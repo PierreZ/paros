@@ -583,7 +583,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   pool-based, never configuration-based).
 - **GC**: a configuration is forgotten only once no future leader can need its Phase-1 quorum. A
   floor is **effective only once a matchmaker quorum acked it durably** (`GcStep::Effective`);
-  only then are acceptors retirable. The compaction floor and the GC watermark never wait on
+  only then are acceptors retirable. Only an applied ack counts (MMP §3.4, f + 1 `GarbageB`): a
+  refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
+  later generation can still hold a lower floor (`specs/tla/handover-gc/`, #1666 (count only
+  applied acks)). A refusal that names a later set teaches it, and the tally starts over there. The compaction floor and the GC watermark never wait on
   each other.
 - **Retire carries the evidence**: the operator sends the effective watermark and
   `ColocatedNode::may_retire` checks six legs (matchmakers, not a member, not the leader,
@@ -594,8 +597,12 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   (decided on 2026-11-07; witness `3055323747627105565 515957:2164842326828835157` on 2949e4e). A leader's beat carries the floor it made effective
   (`Heartbeat::gc_floor`), and a node whose slot was **released** without a `Retire` keeps
   answering the journal until `may_retire` holds on a floor it heard
-  (`ColocatedNode::may_retire_heard`, `SystemCtx::settle_lingering`): a released slot is not a
-  retirement. The fence is durable and covers registrations of other nodes too (decided on
+  (`ColocatedNode::may_retire_heard`): a released slot is not a retirement. The node reports
+  that floor to the journal controller while the matchmakers have not checked it
+  (`NodeFeedback::retirement_unchecked`), and rule 6 of `paros-controller` orders its `Retire`
+  on it. The heard floor is a floor that a leader made effective, so the retirement on it is
+  the `Shutdown` step of `specs/tla/node/`, which needs an effective floor (#1667 (the lingering
+  released node)). The fence is durable and covers registrations of other nodes too (decided on
   2026-11-11, #1002 (retire fence gaps), option (b)): the registration fence is a node scalar
   (`WriteOp::RegistrationFence`, read back at boot), and a sixth leg needs every matchmaker
   of the set in force to have agreed, under the node's belief, that no registration at or above

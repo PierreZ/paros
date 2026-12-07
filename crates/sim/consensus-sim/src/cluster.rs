@@ -177,6 +177,8 @@ pub mod reach {
     pub const REPLICA_ADMITTED: &str = "cluster: a replica admitted a late node to its pool";
     /// A proxy leader admitted a late node to its pool.
     pub const PROXY_ADMITTED: &str = "cluster: a proxy admitted a late node to its pool";
+    /// A node admitted a late matchmaker to its matchmaker pool.
+    pub const MATCHMAKER_ADMITTED: &str = "cluster: a node admitted a late matchmaker";
     /// A handover chose a new matchmaker set.
     pub const HANDED_OVER: &str = "cluster: a handover chose a new matchmaker set";
 }
@@ -340,6 +342,9 @@ pub struct Cluster {
     /// The late nodes each proxy leader admitted to its pool, read again
     /// when the proxy boots.
     proxy_admitted: BTreeMap<ProxyId, BTreeSet<NodeId>>,
+    /// The late matchmakers each node admitted to its matchmaker pool, read
+    /// again when the node boots.
+    matchmakers_admitted: BTreeMap<NodeId, BTreeSet<MatchmakerId>>,
     /// The FNV-1a fold of every batch a party of the core handed this
     /// driver ([`Cluster::ready_digest`]).
     ready_digest: u64,
@@ -795,6 +800,7 @@ impl Cluster {
             checking: None,
             admitted: BTreeMap::new(),
             proxy_admitted: BTreeMap::new(),
+            matchmakers_admitted: BTreeMap::new(),
             ready_digest: paros_consensus::types::FNV_OFFSET,
             control: control::Controllers::default(),
             pool,
@@ -866,6 +872,15 @@ impl Cluster {
     /// The matchmaker set of generation 0.
     fn bootstrap_matchmakers(&self) -> Vec<MatchmakerId> {
         (0..self.flavor.matchmakers).map(MatchmakerId).collect()
+    }
+
+    /// The matchmakers that join the matchmaker pool late: the last
+    /// matchmaker spares.
+    fn late_matchmaker_ids(&self) -> Vec<MatchmakerId> {
+        let all = self.flavor.matchmakers + self.flavor.matchmaker_spares;
+        (all - self.flavor.late_matchmakers..all)
+            .map(MatchmakerId)
+            .collect()
     }
 
     /// The nodes that join the pool late: the last spares.
@@ -972,7 +987,14 @@ impl Cluster {
                     .filter(|n| *n == id || !late.contains(n))
                     .collect()
             },
-            matchmaker_pool: self.matchmaker_ids(),
+            // No node boots knowing a late matchmaker.
+            matchmaker_pool: {
+                let late = self.late_matchmaker_ids();
+                self.matchmaker_ids()
+                    .into_iter()
+                    .filter(|m| !late.contains(m))
+                    .collect()
+            },
             matchmakers,
             proxy_count: usize::try_from(self.flavor.proxies).expect("a few proxies"),
             replica_count: usize::try_from(self.flavor.replicas).expect("a few replicas"),
@@ -1093,6 +1115,16 @@ impl Cluster {
         let admitted: Vec<NodeId> = self.admitted(id).into_iter().collect();
         if !admitted.is_empty() {
             let _ = node.extend_pool(&admitted);
+        }
+        let matchmakers: Vec<MatchmakerId> = self
+            .matchmakers_admitted
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        if !matchmakers.is_empty() {
+            let _ = node.extend_matchmaker_pool(&matchmakers);
         }
         let site = self.node_mut(id);
         // A party never boots below its disk: the disk is the floor.
