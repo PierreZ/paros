@@ -577,6 +577,17 @@ BeliefGrows ==
 \* An effective floor is a ballot that led.
 EffLed == \A b \in eff : status[b] = "leading"
 
+\* A watermark is a ballot that led: only a leader raises it.
+WmLed == \A m \in Matchmakers : wm[m] > 0 => status[wm[m]] = "leading"
+
+\* A node believes the configuration of a ballot that led, or of a
+\* reconfiguration that a matchmaker registered (a probe or a stale
+\* campaign adopts it).
+BeliefStarted ==
+  \A n \in Nodes :
+    LET b == belief[n][1]
+    IN  b > 0 => status[b] = "leading" \/ (kind[b] = Reconf /\ status[b] # "idle")
+
 \* The status of a ballot moves only forward: it opens, matching ends in
 \* matched, stale or abandoned, and a matched ballot leads.
 StatusSteps ==
