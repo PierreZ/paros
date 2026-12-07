@@ -101,10 +101,9 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 
 | What | Where |
 |---|---|
-| The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step`, `tick`, `quorum_read_in`, `read_log`, `ready`, `reply_owner` |
+| The replica's state machine | `paros-consensus/src/replica_node.rs`: `ReplicaNode`, `step`, `tick`, `quorum_read_in`, `read_log`, `ready` |
 | The prefix and the fold (shared with nodes) | `paros-consensus/src/replica.rs`: `Replica`, `Replica::from_boot` |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
-| The reply owner | `paros-consensus/src/membership/ids.rs`: `ReplicaId::of` (`slot % replica_count`); `paros-consensus/src/membership/acceptor_config.rs`: `AcceptorConfig::reply_owner` |
 | The driver | `paros-roles/src/replica.rs`: `run_replica`; a machine runs the replica of each `Role::Replica` booking the registry holds for it (PR #780 (machine replicas), #765) |
 
 The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
@@ -132,8 +131,10 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 **Divergences from the sources:**
 
 - [SRSM §3.3] replicas execute every command, and only one replica replies per command.
-  paros runs no application: a replica folds the journal state and serves reads.
-  `reply_owner` names the owner (`slot % replica_count`), but nothing routes on it yet (the `replica_node.rs` module doc).
+  paros runs no application: a paros replica is a **read replica**. It folds the journal state
+  and serves reads; it executes no command and sends no write reply, and the node that took a
+  write acks it. The core has no reply owner (#1672 (remove reply_owner); the `replica_node.rs`
+  module doc).
 - [SRSM §3.4] sends the read to "any one replica" after the client collects the watermarks. In
   paros the replica runs the pre-read itself, on the client's behalf.
 - frankenpaxos's `ProxyReplica` forwards replies; paros has no proxy replica.

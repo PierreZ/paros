@@ -249,10 +249,6 @@ impl ColocatedNode {
             "only a matchmaker deployment reads without a basis"
         );
         assert!(
-            counters.membership.pre_reads_refused_unheard == 0,
-            "only a matchmaker deployment refuses a pre-read for an unheard belief"
-        );
-        assert!(
             counters.matchmaking_timeouts == 0,
             "only a matchmaker deployment matchmakes"
         );

@@ -447,34 +447,43 @@ fn a_campaign_configuration_is_no_read_basis() {
     );
 }
 
-/// A rebooted acceptor whose belief is still the bootstrap default answers
-/// no `PreRead` on a matchmaker deployment (#260): its configuration ballot
-/// would name nothing it promised before the crash.
+/// Every acceptor answers a `PreRead` (Compartmentalized Paxos §3.4), a
+/// rebooted one whose belief is still the bootstrap default too. Its answer
+/// carries its durable promise as the read fence, so a read on a basis below
+/// that promise ends (`specs/tla/reads/`, `reboot_promise_open`; the control
+/// `reboot_belief_open` fences on the belief alone and finds a stale read).
 #[test]
-fn an_unheard_acceptor_answers_no_pre_read() {
-    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+fn a_rebooted_acceptor_answers_a_pre_read_with_its_promise() {
+    let promised = ballot(3, 2);
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.hard_state.max_promised_ballot = promised;
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(n.belief_source(), BeliefSource::Bootstrap);
+    assert_eq!(
+        n.belief.since(),
+        Ballot::zero(),
+        "a reboot forgets the belief"
+    );
     n.step(Message::PreRead {
         reply_to: NodeId(0),
         ctx: 7,
     });
-    assert!(
-        drain(&mut n)
-            .iter()
-            .all(|(_, m)| !matches!(m, Message::PreReadAck { .. })),
-        "an unheard node stays silent"
-    );
-    assert_eq!(n.counters().membership.pre_reads_refused_unheard, 1);
-    n.step(beat(0, ballot(2, 0)).config(cfg(&[0, 1, 2])));
-    let _ = drain(&mut n);
-    n.step(Message::PreRead {
-        reply_to: NodeId(0),
-        ctx: 8,
-    });
-    assert!(
-        drain(&mut n)
-            .iter()
-            .any(|(_, m)| matches!(m, Message::PreReadAck { ctx: 8, .. })),
-        "a node that heard a leader answers"
+    let fences: Vec<_> = drain(&mut n)
+        .into_iter()
+        .filter_map(|(to, m)| match m {
+            Message::PreReadAck {
+                ctx: 7,
+                config_since,
+                ..
+            } => Some((to, config_since)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fences,
+        vec![(NodeId(0), Some(promised))],
+        "the answer carries the durable promise"
     );
 }
 

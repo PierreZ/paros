@@ -34,9 +34,6 @@ pub struct MembershipCounters {
     /// leadership heard this incarnation, or the node's belief bound above
     /// its basis.
     pub reads_without_basis: u64,
-    /// `PreRead`s left unanswered while this node's belief was still the
-    /// bootstrap default (#260).
-    pub pre_reads_refused_unheard: u64,
 }
 
 /// Every observability counter of a node, in one read

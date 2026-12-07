@@ -212,8 +212,8 @@ impl Run {
     fn new(layout: Layout) -> Self {
         let split = layout == Layout::Compartmentalized;
         // A proxy leader reads the deployment's bootstrap configuration and
-        // pool. The counts name the reply owner of a slot, which a proxy
-        // never names, so its configuration carries none.
+        // pool. It runs no proxy and no replica of its own, so its
+        // configuration counts none.
         let proxy_deployment = Config {
             proxy_count: 0,
             replica_count: 0,

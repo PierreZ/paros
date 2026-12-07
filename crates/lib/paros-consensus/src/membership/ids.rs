@@ -76,66 +76,6 @@ impl ProxyId {
     }
 }
 
-/// A **replica** of the deployment (#144, Compartmentalized Paxos §3.3):
-/// a rank among the [`crate::ReplicaNode`]s that learn and apply the chosen
-/// log without voting. Its own namespace, like [`ProxyId`]: a replica is
-/// never an acceptor, never in a configuration and never counted by a
-/// quorum. The id names **who owns a slot's reply**, nothing else — on the
-/// wire a replica speaks as the [`NodeId`] its deployment
-/// map gave it, because the learner messages it sends and receives
-/// (`CatchUpRequest`, `CatchUpResponse`, `TrimmedTo`) address nodes.
-///
-/// The core holds only the count of the configuration bound to the ballot
-/// (`AcceptorConfig::replica_count`, #754) and derives a
-/// slot's owner as `ReplicaId(slot % replica_count)` (`ReplicaId::of`):
-/// a pure function of the slot, so every replica, every node and a future
-/// client library agree on the owner without carrying it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct ReplicaId(pub u64);
-
-impl ReplicaId {
-    /// The replica that owns `slot`'s reply under a deployment of
-    /// `replica_count` replicas: `slot % replica_count`. `None` when the
-    /// count is zero — the plain deployment, where the node asked replies.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn of(slot: Slot, replica_count: usize) -> Option<Self> {
-        let replica = slot_rank(slot, replica_count).map(Self);
-        assert!(
-            replica.is_some() == (replica_count > 0),
-            "a slot has a replica iff replicas exist"
-        );
-        assert!(
-            replica.is_none_or(|r| r.is_in(replica_count)),
-            "a slot's replica is deployed"
-        );
-        replica
-    }
-
-    /// Whether this id names a replica of a deployment of `replica_count`.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn is_in(self, replica_count: usize) -> bool {
-        let deployed = rank_is_in(self.0, replica_count);
-        if deployed {
-            assert!(
-                replica_count > 0,
-                "a deployed replica belongs to a replica tier"
-            );
-        }
-        deployed
-    }
-}
-
 impl Fingerprint for Vec<MatchmakerId> {
     /// The identity a matchmaker set carries through Phase 2: an FNV-1a fold
     /// over the members, in their sorted order. The value a decree chooses is

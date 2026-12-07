@@ -98,10 +98,11 @@ sequenceDiagram
   quorum carry every fence (`specs/tla/reads/`, `learner_own`; the control `learner_own_serves`
   shows the read that the strict rule refuses). A restart forgets whether its last campaign
   prepared, so a rebooted node takes the strict rule again.
-- **A rebooted acceptor** on a matchmaker deployment answers no `PreRead` until it has heard what
-  configuration is in force. The reads model shows that this refusal is not necessary for safety
-  under the promise fence (`specs/tla/reads/`, `reboot_promise_open`, #1099 (rework 1.10)): it
-  only costs availability. It was necessary under the old belief fence (`reboot_belief_open`).
+- **A rebooted acceptor** answers a `PreRead` at once, before it has heard what configuration is
+  in force, as every acceptor does in [SRSM §3.4]. Its answer carries its durable promise as the
+  fence, so a read on a basis below a campaign that it promised before the crash ends
+  (`specs/tla/reads/`, `reboot_promise_open`, #1671 (every acceptor answers PreRead)). Under the
+  old belief fence the same answer gives a stale read (`reboot_belief_open`).
 - **A floor ahead of the fold.** A server that jumped to a trim point but has not applied the
   `Truncate` answers unserved, never `Truncated` (02 §2.5).
 
@@ -143,7 +144,13 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 ## 7. Liveness
 
 - A watermark raised by an accept that never decided makes the server wait for the next leader's
-  gap fill; the read may expire ambiguous. That is a longer wait, never a stale answer.
+  gap fill; the read may expire ambiguous. That is a longer wait, never a stale answer. A vote of
+  an earlier ballot outside the new leader's promise quorum (an orphan) is reported by no
+  promise, and on an idle log no client writes its slot again: a settled leader proposes a `Noop`
+  into each slot up to a watermark it hears (`fill_to_watermark`). [SRSM §3.4] says only that
+  the replica waits until it executed the entry; the fill is the paros rule that chooses it.
+  `specs/tla/reads/` checks it: `live` passes, and `live_no_fill` finds the read that waits for
+  ever (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).

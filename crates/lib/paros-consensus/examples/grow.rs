@@ -70,7 +70,7 @@ use paros_consensus::contract::{MemStorage, Party};
 use paros_consensus::journal::{Command, Control, JournalId, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{MatchmakerPhase, ReconfigurerStep};
 use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem, ReplicaId,
+    AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem,
 };
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::{ReadOpen, ReadState};
@@ -392,11 +392,10 @@ fn add_proxies_and_replicas(cluster: &mut Cluster, leader: NodeId) {
     let ballot = reconfigure(cluster, leader, &counted);
     println!("   leads at {ballot}, with 2 proxy leaders and 2 replicas");
 
-    // The count of replicas picks the replica that answers the client of
-    // each slot. The driver started the processes; every replica learns.
-    for (slot, owner) in [(Slot(0), 0), (Slot(1), 1)] {
-        assert_eq!(counted.reply_owner(slot), Some(ReplicaId(owner)));
-    }
+    // The counts are part of the configuration bound to the ballot. The
+    // driver started the processes; every replica learns the chosen log and
+    // serves reads. A replica executes nothing and answers no write.
+    assert_eq!(counted.replica_count(), 2);
 
     // The leader gives the slot to a proxy leader, and the proxy leader
     // sends the `Accept`s, counts the votes and sends the `Commit`.

@@ -30,8 +30,8 @@
 (*         to the bootstrap, bound to no ballot, and the node did not hear   *)
 (*         what is in force. A membership probe tells it again. A reader     *)
 (*         also forgets its read basis and its open read.                    *)
-(* Refuse : TRUE = an acceptor that did not hear answers no `PreRead`        *)
-(*         (`on_pre_read`, the code).                                        *)
+(*         Every acceptor answers a `PreRead`, a rebooted one too, as in      *)
+(*         SRSM §3.4 (`on_pre_read`): the answer carries the durable promise. *)
 (* Learner : the options of #890 (learner above the leader). A reader can   *)
 (*           campaign with a stale belief: it promises its own ballot, the   *)
 (*           matchmakers refuse the campaign, and it sends no Prepare.       *)
@@ -81,23 +81,36 @@
 (*         basis can be the late beat of an old leadership: a stale basis.   *)
 (*         Only the answers of the acceptors end a read on a stale basis.    *)
 (*                                                                           *)
+(* Fill : TRUE = a leader that won proposes a `Noop` into each free slot up *)
+(*         to the vote watermark of a member of its configuration            *)
+(*         (`fill_to_watermark`, the code). An orphan vote of an earlier     *)
+(*         ballot, outside the promise quorum, is then chosen on an idle     *)
+(*         log. FALSE = a control: only the recovery and the clients propose.*)
+(*                                                                           *)
 (* LiveLeader : TRUE = `LiveSpec` makes the campaign of the last ballot     *)
-(*         fair. FALSE = a control: no leader finishes the slots.            *)
+(*         fair: it registers, wins, proposes again each slot that its       *)
+(*         Phase 1 reported, fills (with `Fill`), and its configuration      *)
+(*         accepts each of its proposals. A client write is never fair.      *)
+(*         FALSE = a control: no leader finishes the slots.                  *)
+(*                                                                           *)
+(* A read expires (`ReadExpire`, `READ_TTL_TICKS` in the code): it ends at   *)
+(* any time and returns nothing. The step is not fair, so a liveness check  *)
+(* does not rest on it.                                                      *)
 (*                                                                           *)
 (* Not in the model: GC watermarks, matchmaker generations, the replicas    *)
-(* that only apply (the read replica is `Replicas`), a read that expires, an *)
-(* acceptor that loses its disk.                                             *)
+(* that only apply (the read replica is `Replicas`), an acceptor that loses  *)
+(* its disk.                                                                 *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner,
-          Readers, Basis, Fence, Laggers, Restarters, Refuse, Learner, Q1s, Q2s,
+          Readers, Basis, Fence, Laggers, Restarters, Fill, Learner, Q1s, Q2s,
           Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas
 
 ASSUME Seal \in {"quorum", "reads", "others"}
 ASSUME ReaderGate \in {"promise", "belief"}
 ASSUME Fence \in {"promise", "belief", "none"}
 ASSUME Laggers \cup Restarters \subseteq Acceptors
-ASSUME Refuse \in BOOLEAN
+ASSUME Fill \in BOOLEAN
 ASSUME ReadAgain \in BOOLEAN
 ASSUME LiveLeader \in BOOLEAN
 \* A read replica is a reader and no acceptor, and learns its basis from a beat.
@@ -112,6 +125,10 @@ ASSUME \A c \in Configs : \A T \in Targets[c] : \E P \in Q1s[c] : P \subseteq T
 
 Ballots == 1..NB
 Free    == "free"
+\* The value of a gap fill (`Control::Noop`). No client writes it.
+Noop    == "noop"
+ASSUME Noop \notin Values /\ Free \notin Values
+AllValues == Values \cup {Noop}
 
 VARIABLES status,    \* ballot -> "matching" | "matched" | "leading" | "abandoned"
           cfgOf,     \* ballot -> its configuration
@@ -281,7 +298,7 @@ Below(n, b) ==
 \* second ack of s changes nothing. A ballot with votes won its Phase 1, so
 \* each prior configuration has a Phase-1 quorum of its promises.
 Ack(b, s) ==
-    /\ \E v \in Values : \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
+    /\ \E v \in AllValues : \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
     /\ acked' = acked \cup {s}
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, basis, rd, own, since, heard, returned>>
@@ -330,14 +347,13 @@ AckFence(a) ==
       [] Fence = "none"    -> 0
 
 \* Acceptor a answers the PreRead with its vote watermark and its fence. An
-\* answer above the basis ends the read. With Refuse, an acceptor that did
-\* not hear answers nothing. The reader answers itself too; under
-\* ReaderGate = "belief" its own answer carries no fence.
+\* answer above the basis ends the read. Every acceptor answers, one that
+\* did not hear since its restart too (SRSM §3.4). The reader answers itself
+\* too; under ReaderGate = "belief" its own answer carries no fence.
 PreReadAck(a) ==
     /\ rd.state = "open"
     /\ a \in rd.to
     /\ ~ \E x \in rd.answers : x[1] = a
-    /\ Refuse => heard[a]
     /\ rd' = IF AckFence(a) > rd.b /\ ~ (ReaderGate = "belief" /\ a = rd.node)
              THEN NoRead
              ELSE [rd EXCEPT !.answers = @ \cup {<<a, Watermark(a)>>}]
@@ -361,9 +377,33 @@ ReadServe ==
     /\ \E Q \in Q1s[cfgOf[rd.b]] : Q \subseteq {x[1] : x \in rd.answers}
     /\ LET i == Max({x[2] : x \in rd.answers} \cup {rd.fence})
        IN  /\ \A s \in Slots : s <= i =>
-                  \E v \in Values : \E b \in Ballots :
+                  \E v \in AllValues : \E b \in Ballots :
                       \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
            /\ rd' = [rd EXCEPT !.state = "done", !.index = i]
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
+                   proposals, acked, basis, own, since, heard, returned>>
+
+\* The leader of b fills slot s with a Noop (`fill_to_watermark`): its
+\* Phase 1 is done, it has not proposed s, the Phase 1 reported nothing
+\* there, and a member of its configuration voted at s or above. In the code
+\* the leader learns that watermark from the answers to its own reads and
+\* from its own acceptor: it reads on its own leadership, so it asks its
+\* configuration. The fill is an ordinary proposal at a free slot.
+FillNoop(b, s) ==
+    /\ Fill
+    /\ status[b] = "leading"
+    /\ ~ \E p \in proposals : p[1] = b /\ p[2] = s
+    /\ safe[b][s] = Free
+    /\ \E a \in cfgOf[b] : Watermark(a) >= s
+    /\ proposals' = proposals \cup {<<b, s, Noop>>}
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked,
+                   basis, rd, own, since, heard, returned>>
+
+\* The open read expires (`READ_TTL_TICKS`): it returns nothing, and the
+\* client may ask again.
+ReadExpire ==
+    /\ rd.state = "open"
+    /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
                    proposals, acked, basis, own, since, heard, returned>>
 
@@ -414,7 +454,9 @@ Next ==
     \/ \E b \in Ballots, m \in Matchmakers : Register(b, m)
     \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b)
     \/ \E a \in Acceptors, b \in Ballots : Promise(a, b)
-    \/ \E b \in Ballots, s \in Slots, v \in Values : Propose(b, s, v)
+    \* A client value, or the value that the Phase 1 of b reported (a Noop too).
+    \/ \E b \in Ballots, s \in Slots : \E v \in Values \cup ({safe[b][s]} \ {Free}) : Propose(b, s, v)
+    \/ \E b \in Ballots, s \in Slots : FillNoop(b, s)
     \/ \E a \in Acceptors, p \in proposals : Accept(a, p[1], p[2], p[3])
     \/ \E b \in Ballots, s \in Slots : Ack(b, s)
     \/ \E n \in Readers, b \in Ballots : LearnBasis(n, b)
@@ -424,16 +466,20 @@ Next ==
     \/ Learner # "off" /\ \E n \in Readers, b \in Ballots : own[n] = 0 /\ OwnCampaign(n, b)
     \/ \E a \in Acceptors : PreReadAck(a)
     \/ \E a \in Acceptors : Restart(a) \/ Probe(a)
-    \/ ReadAbandon \/ ReadServe
+    \/ ReadAbandon \/ ReadServe \/ ReadExpire
     \/ ReadAgain /\ ReadClose
 
 Spec == Init /\ [][Next]_vars
 
 \* The read steps are fair: each asked acceptor answers, a node that did not
 \* hear probes, and an open read is served or abandoned. With LiveLeader, the
-\* campaign of the last ballot is fair too: it registers, wins and proposes
-\* every slot, and its configuration accepts. Without it, no leader finishes
-\* a slot that only a minority voted (a control). Restarts are not fair.
+\* campaign of the last ballot is fair too: it registers and wins, it
+\* proposes again each slot that its Phase 1 reported (the recovery), it
+\* fills with `Fill`, and each member of its configuration accepts each of
+\* its proposals. A client write is not fair: on an idle log, only the
+\* recovery and the fill propose. Without LiveLeader, no leader finishes a
+\* slot that only a minority voted (a control). Restarts and the expiry are
+\* not fair.
 LiveSpec ==
     /\ Spec
     /\ \A a \in Acceptors : WF_vars(PreReadAck(a)) /\ WF_vars(Probe(a))
@@ -442,21 +488,24 @@ LiveSpec ==
           /\ \A m \in Matchmakers : WF_vars(Register(NB, m))
           /\ WF_vars(MatchDone(NB)) /\ WF_vars(Phase1Done(NB))
           /\ \A a \in Acceptors : WF_vars(Promise(a, NB))
-          /\ \A s \in Slots : WF_vars(\E v \in Values : Propose(NB, s, v))
-          /\ \A a \in Acceptors, s \in Slots, v \in Values : WF_vars(Accept(a, NB, s, v))
+          /\ \A s \in Slots : WF_vars(safe[NB][s] # Free /\ Propose(NB, s, safe[NB][s]))
+          /\ \A s \in Slots : WF_vars(FillNoop(NB, s))
+          /\ \A a \in Acceptors, s \in Slots :
+                WF_vars(\E p \in proposals : p[1] = NB /\ p[2] = s /\ Accept(a, NB, s, p[3]))
 
 Chosen(s, v) ==
     \E b \in Ballots :
         \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
 
 \* Safety: one value for each slot.
-Agreement == \A s \in Slots : \A v, w \in Values : (Chosen(s, v) /\ Chosen(s, w)) => v = w
+Agreement == \A s \in Slots : \A v, w \in AllValues : (Chosen(s, v) /\ Chosen(s, w)) => v = w
 
 \* The read half of linearizability: a served read covers each slot that was
 \* acked, or that an earlier read returned, before the read started.
 ReadSeesAcked == rd.state = "done" => \A s \in rd.snap : s <= rd.index
 
-\* An open read ends: it is served, or a fence or a newer basis ends it.
+\* An open read ends with no expiry: it is served, or a fence or a newer
+\* basis ends it.
 ReadEnds == rd.state = "open" ~> rd.state # "open"
 
 \* Not a real invariant. TLC must find a trace where a read that started after
@@ -489,7 +538,7 @@ PromGrows == [][\A a \in Acceptors : promised'[a] >= promised[a]]_vars
 
 \* A served read answers its client only once it is served, so each slot
 \* that a read returned is chosen.
-ReturnedChosen == \A s \in returned : \E v \in Values : Chosen(s, v)
+ReturnedChosen == \A s \in returned : \E v \in AllValues : Chosen(s, v)
 
 \* One answer of each acceptor in a read (`quorum_read.rs` keeps one).
 OneAnswer == \A x, y \in rd.answers : x[1] = y[1] => x = y

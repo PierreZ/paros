@@ -699,7 +699,7 @@ Constants select the rule:
 | `Fence` | What a `PreReadAck` carries; an answer above the basis ends the read (#1099 (rework 1.10)). `promise`: the higher of the promise and the belief ballot of the acceptor (`wire_read_fence`, the code since PR #1074 (fence a leaderless read on the promise)). `belief`: the belief ballot alone (`acceptors_since`, the code before PR #1074), a control. `none`: no ballot, a control. |
 | `Laggers` | The acceptors whose pool can lag: such an acceptor can ignore the configuration of a ballot that it promises or accepts (`learn_config`), and its belief ballot stays where it was. Its promise moves all the same. |
 | `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers. A reader also forgets its read basis and its open read. |
-| `Refuse` | `TRUE`: an acceptor that did not hear answers no `PreRead` (`on_pre_read`, the code). |
+| `Fill` | `TRUE`: a leader that won proposes a `Noop` into each free slot up to the vote watermark of a member of its configuration (`fill_to_watermark`, the code). `FALSE`: a control, only the recovery and the clients propose. |
 | `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
 | `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: the partitions ask the whole membership, the full grid asks one row (`row_of`). |
 | `Seal` | `quorum`: Phase 1 takes a Phase-1 quorum of each prior configuration (the code). `reads`: a candidate rule, not in the code: Phase 1 also takes one promise in each read target of each prior configuration, so each row of an old full grid hears of the campaign. |
@@ -768,15 +768,13 @@ The fence of the `PreReadAck` (#1099 (rework 1.10), findings 1 and 11 of the rev
 With the promise in the ack (the code since PR #1074), the answer of `a2` carries ballot 2 and
 ends the read: `reboot_promise_open` passes with the same lagger.
 
-The refusal of a rebooted node, examined again. `on_pre_read` answers no `PreRead` until the
-node heard what is in force. Under the old fence, the refusal is necessary:
-`reboot_belief_open` finds the same stale read, where `a2` restarts after its promise of ballot
-2, in place of a lag, and its belief goes back to ballot 0. Under the fence of the code, the
-refusal is not necessary for safety: `reboot_promise_open` and `reboot_promise_open_reader` pass
-with no refusal, because the promise is durable and the ack of a rebooted node carries it. The
-refusal only costs availability: a rebooted acceptor does not help a read until its membership
-probe answers. The code keeps it today. To remove it is a change of `on_pre_read` with this
-check as its model; it is not part of this step.
+A rebooted node answers a `PreRead` (SRSM §3.4: every acceptor of the read quorum answers with
+its vote watermark). Under the old fence, that answer is not safe: `reboot_belief_open` finds the
+same stale read, where `a2` restarts after its promise of ballot 2, in place of a lag, and its
+belief goes back to ballot 0. Under the fence of the code it is safe: `reboot_promise_open` (the
+code) and `reboot_promise_open_reader` pass, because the promise is durable and the ack of a
+rebooted node carries it. So `on_pre_read` has no refusal of a node that did not hear since its
+boot (#1671 (every acceptor answers PreRead)).
 
 Two more controls show that the model reaches the case of #890. `learner_stranded` finds a
 leader and a reader outside its configuration whose own abandoned campaign is above it.
@@ -796,21 +794,37 @@ stale campaign of a removed node. The check of a node that ignores its promise (
 because an acceptor of the basis configuration always reports a later ballot. It is not a
 recommendation: the learner checks have only majority quorums.
 
-Not in the model: GC watermarks, matchmaker generations, the replicas that only apply, a read that expires,
+A read expires (`ReadExpire`, `READ_TTL_TICKS` in the code): it ends at any time and returns
+nothing. The step is in every check, so every safety check covers a read that expires and a client
+that asks again (`reads_plain_again`). It is not fair, so no liveness check rests on it.
+
+Not in the model: GC watermarks, matchmaker generations, the replicas that only apply,
 an acceptor that loses its disk (its promise is durable here), the `StaleConfiguration` path
 that binds the belief below the promise (the fence of the code covers it, because it takes the
 higher of the two), the registration of the abandoned campaign, and a move between a grid and a majority. Two slots
 (`reads_two_slots`) and three leaderships (`reads_three`) are `long` checks on the majority only
-(so a slot's column is any column), and no check has the leader's fill up to an orphan
-watermark (`fill_to_watermark`).
+(so a slot's column is any column).
 
-Liveness (#1230 (rules no check tests)), with `LiveSpec`: each asked acceptor answers, a node
-that did not hear probes, and an open read is served or abandoned; with `LiveLeader`, the
-campaign of the last ballot is fair too (it registers, wins, proposes every slot, and its
-configuration accepts). Restarts are not fair. `ReadEnds`: an open read ends.
+Liveness (#1230 (rules no check tests), #1673 (reads/ checks for the fill and the expiry)), with
+`LiveSpec`: each asked acceptor answers, a node that did not hear probes, and an open read is
+served or abandoned; with `LiveLeader`, the campaign of the last ballot is fair too: it registers
+and wins, proposes again each slot that its Phase 1 reported, fills with `Fill`, and each member
+of its configuration accepts each of its proposals. A client write is not fair, so on an idle
+log only the recovery and the fill propose. Restarts and the expiry are not fair. `ReadEnds`: an
+open read ends with no expiry.
 
-`reads/checks.txt` holds the two checks: `live` (`ReadEnds` passes) and its control
-`live_no_leader` (no fair campaign, `LiveLeader = FALSE`).
+`reads/checks.txt` holds three checks: `live` (`ReadEnds` passes) and its controls
+`live_no_leader` (no fair campaign, `LiveLeader = FALSE`) and `live_no_fill` (`Fill = FALSE`).
+The trace of `live_no_fill` is the orphan vote that `fill_to_watermark` names: `a3` votes slot 1
+at ballot 1, alone. Ballot 2 wins on a promise quorum without `a3`, so its Phase 1 reports
+nothing at slot 1. A read asks `a3`, its index is 1, and on an idle log no step proposes slot 1
+again: the read waits for ever. SRSM §3.4 has the reader wait until it executed the entry at the
+index; the paper does not say who chooses an entry that no client writes, and the fill is the
+paros rule for it.
+
+Before #1673, the fairness of `LiveSpec` let each member accept any value at the last ballot,
+with no proposal, and let the leader propose a client value into every slot: `live` passed with no
+fill. The fairness now covers only the proposals that the leader makes.
 
 **The read replica** (`replica_node.rs`, #1230 (rules no check tests)): the constant `Replicas`
 names the readers that are not acceptors. A replica has no promise, so nothing of its own gates

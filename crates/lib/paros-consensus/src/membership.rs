@@ -60,7 +60,7 @@ mod quorum_system;
 mod shape_error;
 
 pub use acceptor_config::AcceptorConfig;
-pub use ids::{MAX_ROLE_COUNT, MatchmakerId, ProxyId, ReplicaId};
+pub use ids::{MAX_ROLE_COUNT, MatchmakerId, ProxyId};
 pub use matchmaker_set::{MatchmakerGeneration, MatchmakerSet};
 pub use quorum_system::QuorumSystem;
 pub use shape_error::ShapeError;
