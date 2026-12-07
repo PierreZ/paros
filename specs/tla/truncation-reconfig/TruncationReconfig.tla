@@ -127,6 +127,7 @@ TypeOK ==
   /\ wm \in 0..NB
   /\ msgs \subseteq Msg
   /\ wiped \subseteq Acceptors
+  /\ Cardinality(wiped) <= Wipes
 
 Init ==
   /\ prom = [a \in Acceptors |-> 0]
