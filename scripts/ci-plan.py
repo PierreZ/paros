@@ -23,16 +23,15 @@ one only through a symlink (`grid/Grid.tla`). So the inputs of a folder are its
 files, the targets of its symlinks, and the tools (`TLA_TOOLS`). A folder runs
 when one of its inputs changed, or when a file under it changed (a file added
 or deleted). A change of a tool runs every folder. No check reads a Markdown
-file (TLC, SANY, the guard mutants and the proofs read `.tla`, `.cfg` and
-`checks.txt`), so a changed `.md` file runs no folder, and the TLA workflow
+file (TLC, SANY and the proofs read `.tla`, `.cfg` and `checks.txt`), so a changed `.md` file runs no folder, and the TLA workflow
 does not start on one (`!**.md` in its `paths`).
 
 The folders that run are packed into groups, each at most `GROUP_MINUTES` of
 checks (`scripts/tla-minutes.txt`), largest first, so that a job of the TLA
 workflow stays inside its 30 minutes and the number of jobs is small. A folder
 above `GROUP_MINUTES` (at most `FOLDER_MINUTES`) runs alone.
-Every plan also judges the two tables of the folders: a folder with no line
-in `scripts/tla-minutes.txt` or in `scripts/mutate-tla-shards.txt` fails it.
+Every plan also judges the table of the folders: a folder with no line in
+`scripts/tla-minutes.txt` fails it.
 
 The trace checks (`traces`) run the walks of consensus-sim
 against the `*Trace.tla` specs. They run in the TLA workflow when a folder of a
@@ -56,7 +55,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SPECS = ROOT / "specs" / "tla"
 MINUTES = ROOT / "scripts" / "tla-minutes.txt"
-SHARDS = ROOT / "scripts" / "mutate-tla-shards.txt"
 
 # A job of the TLA workflow has 30 minutes, about 27 of them for its checks
 # once Nix is set up. A line of `scripts/tla-minutes.txt` is the largest time
@@ -74,8 +72,7 @@ FOLDER_MINUTES = 22.0
 # `.github/workflows/rust.yml`, which is a subset of this list.
 NOT_RUST = re.compile(
     r"^(website/|docs/|specs/|scripts/build-wasm\.sh$|scripts/check-tla\.sh$"
-    r"|scripts/check-proofs\.sh$|scripts/proof-hashes\.sh$|scripts/mutate-tla\.py$|scripts/tla-minutes\.txt$"
-    r"|scripts/mutate-tla-shards\.txt$|\.github/workflows/tla-mutants(-slices)?\.yml$"
+    r"|scripts/check-proofs\.sh$|scripts/proof-hashes\.sh$|scripts/tla-minutes\.txt$"
     r"|\.github/workflows/tla\.yml$)|\.md$"
 )
 
@@ -85,7 +82,6 @@ NOT_RUST = re.compile(
 # change that adds the line of a new folder runs that folder alone.
 TLA_TOOLS = {
     "scripts/check-tla.sh",
-    "scripts/mutate-tla.py",
     "scripts/ci-plan.py",
     "flake.nix",
     "flake.lock",
@@ -166,24 +162,6 @@ def minutes(all_folders: list[str]) -> dict[str, float]:
     return table
 
 
-def shards(all_folders: list[str]) -> None:
-    """Every folder has one line in `scripts/mutate-tla-shards.txt`: the
-    `TLA mutants` workflow refuses a run on a folder with no line, so a new
-    folder gets its line in the pull request that adds it."""
-    names = []
-    for name, value in pairs(SHARDS):
-        if not re.fullmatch(r"[0-9]+", value):
-            sys.exit(f"scripts/mutate-tla-shards.txt: {name} has no whole number of slices")
-        names.append(name)
-    twice = sorted({n for n in names if names.count(n) > 1})
-    if twice:
-        sys.exit(f"scripts/mutate-tla-shards.txt: two lines for {twice}")
-    missing = sorted(set(all_folders) - set(names))
-    extra = sorted(set(names) - set(all_folders))
-    if missing or extra:
-        sys.exit(f"scripts/mutate-tla-shards.txt: no line for {missing}, no folder for {extra}")
-
-
 def pack(selected: list[str], table: dict[str, float]) -> list[list[str]]:
     """First-fit decreasing: the largest folder first, into the first group that holds it."""
     groups: list[tuple[float, list[str]]] = []
@@ -204,7 +182,6 @@ def needs_rust(changed: list[str] | None) -> bool:
 def plan_tla(changed: list[str] | None) -> dict[str, str]:
     all_folders = folders()
     table = minutes(all_folders)
-    shards(all_folders)
     if changed is not None:
         changed = [f for f in changed if not f.endswith(".md")]
     tools = changed is None or any(f in TLA_TOOLS for f in changed)

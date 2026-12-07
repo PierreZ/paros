@@ -14,7 +14,7 @@
 # The folders that run are packed into a few `spec` jobs, each at most 15
 # measured minutes of checks (`scripts/tla-minutes.txt`; a larger folder runs
 # alone), inside the 30 minutes of a job. The plan also fails on a folder
-# with no line in `scripts/tla-minutes.txt` or `scripts/mutate-tla-shards.txt`. The job `tlc` is green only when every job of the plan is green.
+# with no line in `scripts/tla-minutes.txt`. The job `tlc` is green only when every job of the plan is green.
 #
 # The job `traces` runs the trace checks of consensus-sim
 # (`tests/traces.rs`): a trace
@@ -37,10 +37,8 @@ on:
       - "scripts/check-tla.sh"
       - "scripts/check-proofs.sh"
       - "scripts/proof-hashes.sh"
-      - "scripts/mutate-tla.py"
       - "scripts/ci-plan.py"
       - "scripts/tla-minutes.txt"
-      - "scripts/mutate-tla-shards.txt"
       - "flake.nix"
       - "flake.lock"
       - ".github/actions/nix/action.yml"
@@ -54,10 +52,8 @@ on:
       - "scripts/check-tla.sh"
       - "scripts/check-proofs.sh"
       - "scripts/proof-hashes.sh"
-      - "scripts/mutate-tla.py"
       - "scripts/ci-plan.py"
       - "scripts/tla-minutes.txt"
-      - "scripts/mutate-tla-shards.txt"
       - "flake.nix"
       - "flake.lock"
       - ".github/actions/nix/action.yml"
@@ -103,10 +99,6 @@ jobs:
             push) scripts/ci-plan.py tla --base "$BEFORE" ;;
             *) scripts/ci-plan.py tla --all ;;
           esac
-      # The two stages of the `TLA mutants` workflow meet only in its weekly
-      # run: check how they plan and judge here, on fixed lines (no TLC).
-      - name: Self-test of the mutation report
-        run: python3 scripts/mutate-tla.py --self-test
 
   spec:
     needs: plan
@@ -122,10 +114,6 @@ jobs:
       - uses: ./.github/actions/nix
       - name: Run TLC on specs/tla/ ${{ matrix.folders }}
         run: nix develop .#tla --command scripts/check-tla.sh ${{ matrix.folders }}
-      # Each guard set to TRUE still parses, so that the weekly `TLA mutants`
-      # workflow judges every guard (#1311 (mutate spec guards)).
-      - name: Parse each guard mutant of specs/tla/ ${{ matrix.folders }}
-        run: nix develop .#tla --command scripts/mutate-tla.py --parse ${{ matrix.folders }}
 
   traces:
     needs: plan

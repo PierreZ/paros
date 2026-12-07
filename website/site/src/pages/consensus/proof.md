@@ -52,8 +52,7 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 - [`crates/sim/consensus-sim/`](https://github.com/PierreZ/paros/tree/main/crates/sim/consensus-sim):
   the walks (`tests/flavors.rs`), the trace checks (`tests/traces.rs`), the coverage gate
   (`tests/coverage.rs`) and the planted bugs (`tests/mutants.rs`). Its `AGENTS.md` has the rules.
-- [`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh) and
-  [`scripts/mutate-tla.py`](https://github.com/PierreZ/paros/blob/main/scripts/mutate-tla.py):
-  the mutants of the core and of the models.
+- [`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh):
+  the mutants of the core.
 - The step-through diagrams of the [Paxos pages](../../paxos/) and the
   [course map](../../paxos/#course) show the TLC state count of each lesson's model.
