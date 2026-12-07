@@ -83,7 +83,10 @@ TLAPS fails.
 
 ## Guard mutation
 
-The guard mutation of the models (#1311 (mutate spec guards): each guard of an action set to `TRUE`, and one check must fail) left the tree on 2026-12-07 (Pierre: one weekly run took 243 CI jobs). The invariants and controls that its survivors made the models add stay in each `checks.txt`. The script is in git history before that date.
+The guard mutation of the models (#1311 (mutate spec guards): each guard of an action set to
+`TRUE`, and one check must fail) left the tree on 2026-12-07 (Pierre: one weekly run took 243 CI
+jobs). The invariants and controls that its survivors made the models add stay in each
+`checks.txt`. The script is in git history before that date.
 
 ## Layout
 

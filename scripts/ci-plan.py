@@ -23,7 +23,8 @@ one only through a symlink (`grid/Grid.tla`). So the inputs of a folder are its
 files, the targets of its symlinks, and the tools (`TLA_TOOLS`). A folder runs
 when one of its inputs changed, or when a file under it changed (a file added
 or deleted). A change of a tool runs every folder. No check reads a Markdown
-file (TLC, SANY and the proofs read `.tla`, `.cfg` and `checks.txt`), so a changed `.md` file runs no folder, and the TLA workflow
+file (TLC, SANY and the proofs read `.tla`, `.cfg` and `checks.txt`), so a
+changed `.md` file runs no folder, and the TLA workflow
 does not start on one (`!**.md` in its `paths`).
 
 The folders that run are packed into groups, each at most `GROUP_MINUTES` of
