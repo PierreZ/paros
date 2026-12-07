@@ -627,9 +627,8 @@ RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
 \* shows that the model reaches a retirement.
 NoRetirement == retired = {}
 
-\* The state that each step keeps, for the guard mutants of #1311 (mutate
-\* spec guards): crash_small checks them, and ask_all_tomb checks WmFloor and
-\* Phase1Live.
+\* The state that each step keeps: crash_small checks them, and ask_all_tomb
+\* checks WmFloor and Phase1Live.
 
 \* A node has one open campaign at a time.
 OneCampaign ==

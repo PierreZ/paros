@@ -288,14 +288,11 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - `scripts/check-tla.sh` in the `tla` shell (`nix develop .#tla --command scripts/check-tla.sh`):
   TLC on the TLA+ models of `specs/tla/` (CI's `TLA` workflow: the folders that the change can break, packed into `spec` jobs of at
   most 15 minutes of measured checks (a larger folder alone, at most 22) by `scripts/ci-plan.py` and `scripts/tla-minutes.txt`, and the trace checks of consensus-sim, in four
-  `traces` shards, `--partition count:i/4`, #1340 (the traces job reaches its timeout)); each `spec` job also checks that
-  each guard mutant of its folders parses (`scripts/mutate-tla.py --parse`)
-- the `TLA mutants` workflow, each week and on demand: `scripts/mutate-tla.py` sets each guard
-  of each action of `specs/tla/` to `TRUE` and runs the folder's `ci` checks; one check must
-  fail. A survivor fails the run: remove the guard or add the check that needs it, never an
-  allow list (#1311 (mutate spec guards), `specs/tla/README.md`). A guard that no job judged
-  to the end is `unfinished` and fails the run too: no check is cut, a check that does not fit
-  in a job runs in the second stage (`--plan-units`)
+  `traces` shards, `--partition count:i/4`, #1340 (the traces job reaches its timeout)).
+  The guard mutation of the models (#1311 (mutate spec guards), the weekly `TLA mutants`
+  workflow) was removed on 2026-12-07 (Pierre: one run took 243 jobs, and its survivors
+  took a thread each week). The invariants and checks that it made the models add stay.
+  Do not bring it back without Pierre's go
 
 A pull request that touches only the browser side (`website/**`, `scripts/build-wasm.sh`,
 Markdown, `docs/`, `specs/`, the TLA+ scripts) runs only the `wasm` job of `rust.yml`
@@ -378,8 +375,8 @@ Other tools: `nix shell nixpkgs#<tool> -c …`; a missing tool goes into the fla
   the job (a TLA+ folder reads only its files and their symlink targets). A filter that skips a
   job whose inputs changed is a loosened judge (`REVIEW.md`). Put small checks of one kind as
   steps of one job (`checks`), not one job each, and keep each job inside its 30 minutes.
-  A new folder of `specs/tla/` gets its line in `scripts/tla-minutes.txt` and in
-  `scripts/mutate-tla-shards.txt` (the plan fails without them). A `spec` job prints the minutes of each folder and warns when a folder is far
+  A new folder of `specs/tla/` gets its line in `scripts/tla-minutes.txt` (the plan fails
+  without it). A `spec` job prints the minutes of each folder and warns when a folder is far
   from its line: measure it again and update the line in the same PR as the change that slowed it.
 - **Composing crates have examples** (Pierre, 2026-11-21: "I really like examples to review the
   abstraction and dev experience", "Composing crates only"). A composing crate is a library
@@ -741,5 +738,5 @@ notes), `docs/references/` (papers and source references; `docs/references/CLAUD
 them, with the shared-log prior art of the journal design: Delos, Northguard, LazyLog,
 SpecLog), `docs/archive/` (`v0.2.0-alpha.1/`: the recaps of the removed crates; `journal-design-a/`: what
 the second removal took, and the prompt of the work now; `paros-host/`: the host of actors, removed on 2026-11-25), `scripts/` (`build-wasm.sh`, `check-module-style.sh`,
-`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `mutate-tla.py`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
+`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
 diff), `.claude/skills/` and `.claude/agents/`.

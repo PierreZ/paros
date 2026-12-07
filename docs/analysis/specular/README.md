@@ -15,7 +15,7 @@ paros already has most of what the Specular pipeline builds:
 |---|---|
 | Spec generation (`base.tla`, `MC.tla`) | a model for each flavor in `specs/tla/`, with controls |
 | Harness and trace validation (`Trace.tla`) | the trace checks of `consensus-sim` against `specs/tla/node/` and its siblings (#1198 (trace checking), #1306 (trace specs extend the checked model)) |
-| Validation (TLC) | the `TLA` workflow, the weekly guard mutants (#1311 (mutate spec guards)) |
+| Validation (TLC) | the `TLA` workflow |
 | Confirmation (reproduce in code) | the random walks of `consensus-sim` and their oracles |
 
 Specular adds two things:

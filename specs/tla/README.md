@@ -83,37 +83,10 @@ TLAPS fails.
 
 ## Guard mutation
 
-`scripts/mutate-tla.py` tests the checks of each model (#1311 (mutate spec guards)). A guard is
-a conjunct of an action that changes no variable: a `/\` item of a definition that primes a
-variable, with no prime, no `UNCHANGED` and no call of an action. For each guard, the script
-sets that one item to `TRUE` in a copy of the specs and runs the `ci` checks of `checks.txt` on
-the copy, the `pass` lines first. The mutant is caught when one check does not give its listed
-result; a check of each folder that links the module counts too. A check that runs past 3 times
-its time on the specs as they are (at least 60 seconds) is stopped, and the mutant counts as
-caught: the guard bounds the state space of the check.
-
-A mutant that every check accepts is a survivor. The guard is not necessary, or a property is
-missing. Remove the guard, or add the check that fails without it (often a liveness check, or a
-control). There is no allow list.
-
-    nix develop .#tla --command scripts/mutate-tla.py decree            # every guard of a folder
-    nix develop .#tla --command scripts/mutate-tla.py --list decree     # the guards only
-    nix develop .#tla --command scripts/mutate-tla.py --parse decree    # each mutant parses
-
-The `spec` job of the `TLA` workflow runs `--parse` on each folder. The `TLA mutants` workflow
-runs every mutant each week and on demand, in jobs of 30 minutes, in two stages. In the first,
-each folder has its slices (`scripts/mutate-tla-shards.txt`, where every folder has a line), and
-a check starts only when its limit (3 times its baseline, at least 60 seconds) fits in what is left
-of the job, so no check is
-cut. A mutant whose next check does not fit is deferred: the second stage runs each check that
-it did not run, packed into jobs by those limits. A module that other folders link can need
-more than one job of checks (a mutant of `truncation/Truncation.tla` runs the checks of six
-folders). The `report` job gives the verdict of every guard from both stages. A guard that no
-job judged is `unfinished`, and the run fails on it as on a survivor. A run on demand can name
-its folders (`folders`) and hold each of its matrices to a number of jobs at a time
-(`max_parallel`). The `--help` of the script names the other options (`--shard`, `--budget`,
-`--baseline-out`, `--baseline-from`, `--out`, `--skip`, `--grep`, `--plan-units`, `--units`,
-`--report`). The trace specs (`*Trace.tla`) are not mutated: `checks.txt` does not run them.
+The guard mutation of the models (#1311 (mutate spec guards): each guard of an action set to
+`TRUE`, and one check must fail) left the tree on 2026-12-07 (Pierre: one weekly run took 243 CI
+jobs). The invariants and controls that its survivors made the models add stay in each
+`checks.txt`. The script is in git history before that date.
 
 ## Layout
 
@@ -345,7 +318,7 @@ the floor past it.
 | `crash_reach` | `NoCrash`, a reachability control | violation |
 | `crash_all_tomb` | the rule that ships (`allTomb`, durable fence), `q1 = n`, one crash | `Electable` violation |
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
-| `crash_small` | `crash_majority` with two matchmakers and no restart, and the step invariants that the guard mutants need (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
+| `crash_small` | `crash_majority` with two matchmakers and no restart, and the invariants that each step keeps (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
 | `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (true while no rejoin drops a record) | pass (`ci`, 43,500 states, 6 s) |
 | `rejoin_small` | `rejoin_tagged` with one matchmaker: `Nameable` needs the tagged ask, `IncBound` the bound on comebacks | pass (`ci`, about 2.5 min) |
 

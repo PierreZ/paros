@@ -174,10 +174,9 @@
         };
 
         # TLC alone, without the Rust toolchain: what CI's `tla` workflow enters
-        # (`nix develop .#tla --command scripts/check-tla.sh`). Python runs the
-        # guard mutation of the specs (`scripts/mutate-tla.py`, #1311).
+        # (`nix develop .#tla --command scripts/check-tla.sh`).
         devShells.tla = pkgs.mkShell {
-          buildInputs = [ pkgs.tlaplus pkgs.python3 ];
+          buildInputs = [ pkgs.tlaplus ];
         };
 
         # TLAPS, the TLA+ proof system, with Z3 (its default SMT backend) and

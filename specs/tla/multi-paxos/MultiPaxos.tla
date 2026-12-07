@@ -365,8 +365,6 @@ Next ==
   \* `Restartable` names the nodes that a run may restart or wipe. Only a
   \* `Live` node loses its disk: a wiped node is not `Live`, so each wipe
   \* adds one node to `wiped` (the step `WipeInv` of the proof needs it).
-  \* These are domains of `Next`: the guard mutation of
-  \* scripts/mutate-tla.py does not judge them.
   \/ \E a \in Restartable : Restart(a) \/ (Live(a) /\ Wipe(a))
 
 Spec == Init /\ [][Next]_vars
