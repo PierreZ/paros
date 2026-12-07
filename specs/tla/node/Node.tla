@@ -1172,7 +1172,6 @@ Electable ==
   Matchmaking =>
     \A Q \in MQuorums : \A c \in HistoryOf(Q) : \E P \in P1Quorums(c) : P \cap retired = {}
 
-\* A proxy commits only a value that is chosen at the round's ballot.
 \* A proxy's open round is a round that a leader delegated to it: it fans
 \* out only what a delegation names.
 RoundDelegated ==
@@ -1181,6 +1180,7 @@ RoundDelegated ==
       [type |-> "del", bal |-> round[p][s].bal, slot |-> s, val |-> round[p][s].val,
        proxy |-> p] \in msgs
 
+\* A proxy commits only a value that is chosen at the round's ballot.
 CommitBacked ==
   \A m \in msgs : m.type = "commit" => ChosenAt(m.bal, m.slot, m.val)
 
