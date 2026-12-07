@@ -245,8 +245,8 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     ///
     /// # Panics
     ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// If an assertion of `QuorumSystem::row_of` fails: a programmer error,
+    /// never an operating condition.
     #[must_use]
     pub fn row_of(&self, ctx: u64) -> Option<usize> {
         self.quorum_system.row_of(ctx)
@@ -257,8 +257,8 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     ///
     /// # Panics
     ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// If an assertion of [`QuorumSystem::read_row`] fails: a programmer
+    /// error, never an operating condition.
     #[must_use]
     pub(crate) fn read_row(&self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
         self.quorum_system.read_row(ctx, chosen)

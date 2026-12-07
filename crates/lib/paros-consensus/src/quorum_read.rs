@@ -192,7 +192,7 @@ impl<Id: Copy + Ord> QuorumRead<Id> {
     }
 
     /// The row this read was addressed to (`None`: no row). It is a row of
-    /// [`QuorumRead::config`]: [`AcceptorConfig::read_row`] chose it at open,
+    /// [`QuorumRead::config`]: `AcceptorConfig::read_row` chose it at open,
     /// and neither field changes after.
     #[must_use]
     pub fn row(&self) -> Option<usize> {
