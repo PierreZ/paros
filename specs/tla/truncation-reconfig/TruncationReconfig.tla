@@ -419,6 +419,11 @@ VoteAddressed == \A m \in msgs : m.type = "2b" => m.acc \in Conf(m.bal)
 \* One value for each slot, the compacted slots included.
 Agreement == \A s \in Slots, v, w \in Values : Chosen(s, v) /\ Chosen(s, w) => v = w
 
+\* The `Prepare` of ballot b goes to the members of the configurations that
+\* its campaign covers, so only they answer it (the owner answers itself).
+PromiseAddressed ==
+  \A m \in msgs : m.type = "1b" /\ m.acc # Owner[m.bal] => m.acc \in UNION Confs(m.bal)
+
 \* What a node learned is what was chosen.
 LearnedChosen == \A n \in Acceptors, s \in Slots : learned[n][s] # None => Chosen(s, learned[n][s])
 
