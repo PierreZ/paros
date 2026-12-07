@@ -2,11 +2,14 @@
 # every mutant of the core and of its journal controller, judged by the core's
 # tests and the simulation of consensus-sim.
 #
-# A full run has about 2,850 mutants, in two passes (`scripts/mutants.sh`).
+# A full run has 2,719 mutants (2026-12-07), in two passes (`scripts/mutants.sh`).
 # The first pass judges each mutant with the fast tests: an incremental build,
 # then a few seconds of tests. The second pass judges only the survivors of the
-# first pass with the trace checks (TLC, about 90 s each). The run is cut into
-# 48 shards and runs each week and on demand. Each night, the `Mutants
+# first pass with the trace checks (TLC, about 90 s each). The run is on
+# demand only, one module group at a time (`scripts/mutants-groups.sh`: five
+# groups of paros-consensus and the controller, 51 shards in all), so
+# each run is small (Pierre, 2026-12-07: no weekly full run). A release needs
+# a green run of each group on the release commit. Each night, the `Mutants
 # nightly` workflow (`mutants-nightly.yml`) runs the mutants of the lines that
 # main changed; a pull request runs none.
 #
@@ -18,9 +21,15 @@
 name: Mutants
 
 on:
-  schedule:
-    - cron: '23 3 * * 0'
   workflow_dispatch:
+    inputs:
+      group:
+        description: 'Module group (scripts/mutants-groups.sh --list)'
+        required: true
+        type: choice
+        options: [node, matchmaker, proposer, foundations, roles, controller]
+
+run-name: Mutants (${{ inputs.group }})
 
 permissions:
   contents: read
@@ -36,8 +45,19 @@ jobs:
   # a GNU mirror.
   devshell:
     runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.group.outputs.shards }}
+      files: ${{ steps.group.outputs.files }}
+      matrix: ${{ steps.group.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
+      # The files and the shards of the group.
+      - id: group
+        env:
+          GROUP: ${{ inputs.group }}
+        run: |
+          scripts/mutants-groups.sh --check
+          scripts/mutants-groups.sh "$GROUP"
       - uses: ./.github/actions/nix
       - run: nix develop --command cargo --version
 
@@ -51,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
+        shard: ${{ fromJSON(needs.devshell.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
       # Each cargo-mutants worker builds the workspace in a copy of its own,
@@ -68,7 +88,7 @@ jobs:
       # `shard.done` marks a shard whose two passes ran to the end: the
       # `score` job counts only those shards, because a shard that was cut
       # has first-pass misses that no second pass judged.
-      - name: Run shard ${{ matrix.shard }} of 48
+      - name: Run shard ${{ matrix.shard }} of ${{ needs.devshell.outputs.shards }} (${{ inputs.group }})
         # The memory and disk lines every five minutes show what a runner
         # that the host shuts down ran out of.
         # A mutant can make a test allocate without end (a loop that never
@@ -79,6 +99,8 @@ jobs:
         # the unmutated suite stays far below that bound. The build tools and
         # the runner are never chosen. `earlyoom.log` names each process that
         # it stops.
+        env:
+          FILES: ${{ needs.devshell.outputs.files }}
         run: |
           earlyoom=$(nix build --inputs-from . 'nixpkgs#earlyoom^out' --print-out-paths --no-link)/bin/earlyoom
           sudo "$earlyoom" -m 8 -s 100 -r 0 \
@@ -86,8 +108,10 @@ jobs:
             --avoid '^(java|cargo|rustc|nix|node|Runner\.|earlyoom)' \
             2>&1 | tee earlyoom.log > /dev/null &
           (while sleep 300; do echo "== $(date -u +%H:%M) $(free -m | awk '/Mem:/ {print "mem used " $3 " of " $2 " MB"}'), $(df -h / | awk 'NR==2 {print "disk used " $3 " of " $2}')"; done) &
-          nix develop --command scripts/mutants.sh \
-            --shard ${{ matrix.shard }}/48 --sharding round-robin \
+          files=()
+          while IFS= read -r f; do files+=(-f "$f"); done < <(jq -r '.[]' <<<"$FILES")
+          nix develop --command scripts/mutants.sh "${files[@]}" \
+            --shard ${{ matrix.shard }}/${{ needs.devshell.outputs.shards }} --sharding round-robin \
             || [ "$?" -eq 2 ]
           touch shard.done
       - name: Show the survivors of the shard
@@ -116,7 +140,7 @@ jobs:
           if-no-files-found: error
 
   score:
-    needs: shard
+    needs: [devshell, shard]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -129,6 +153,9 @@ jobs:
       # pass missed: those it misses too are the survivors, the others are
       # caught.
       - name: Score the run
+        env:
+          SHARDS: ${{ needs.devshell.outputs.shards }}
+          GROUP: ${{ inputs.group }}
         run: |
           set -euo pipefail
           # Only the shards that ran to the end count: a shard that was cut
@@ -146,9 +173,9 @@ jobs:
           caught=$((first_caught + first_missed - missed + timeout))
           viable=$((caught + missed))
           {
-            echo "## Mutants of paros-consensus"
+            echo "## Mutants of the group $GROUP"
             echo
-            echo "Shards that ran to the end: $shards of 48. Viable mutants: $viable. Unviable: $unviable."
+            echo "Shards that ran to the end: $shards of $SHARDS. Viable mutants: $viable. Unviable: $unviable."
             if [ -n "$cut" ]; then
               echo "Shards cut or failed (left out of the score): $(printf '%s' "$cut" | paste -sd, -)."
             fi
@@ -169,4 +196,4 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
-          [ "$shards" -eq 48 ] && [ "$missed" -eq 0 ]
+          [ "$shards" -eq "$SHARDS" ] && [ "$missed" -eq 0 ]

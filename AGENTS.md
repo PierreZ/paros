@@ -267,8 +267,13 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   judges those lines again. Before a pull request that changes `paros-consensus`, run
   `git diff origin/main -- crates/lib/paros-consensus/src > my.diff` and
   `scripts/mutants.sh --in-diff my.diff`. The
-  `Mutants` workflow runs every mutant of the core (about 2,850) in 48 shards each Sunday and on
-  demand, and fails on any survivor. A timeout counts as caught, and so does a test that
+  `Mutants` workflow runs every mutant of the core and the controller (2,719 on 2026-12-07) on
+  demand only, one module group at a time (`scripts/mutants-groups.sh`: `node`, `matchmaker`,
+  `proposer`, `foundations`, `roles`, `controller`; 51 shards in all), and fails on any
+  survivor. There is no weekly full run (Pierre, 2026-12-07). A release needs a green
+  `Mutants` run of each group on the release commit. The
+  `checks` job runs `scripts/mutants-groups.sh --check`: each module of `paros-consensus` is in
+  one group. A timeout counts as caught, and so does a test that
   earlyoom stops when the runner is short of memory. An `exclude_re` entry is only for an edit
   that changes nothing, with its reason. cargo-mutants 27.1 deletes the fields of some struct updates
   (`Self { a: x, ..self.clone() }`) in every run, whatever `--re` says, so each such mutant adds
@@ -311,7 +316,9 @@ draft GitHub release. release-plz creates and writes every changelog; none is wr
 `consensus-sim`, `paros-wasm` and `paros-authz-biscuit` stay `publish = false`. A push to `main`
 only opens or updates the release pull request. **Nothing publishes by itself**: only Pierre
 merges a release pull request, and only Pierre starts the `release` job (workflow_dispatch),
-which publishes. An agent never merges a release pull request and never starts that job. A new
+which publishes. An agent never merges a release pull request and never starts that job.
+Before a release, each group of the `Mutants` workflow is green on the release commit (the
+mutants gate under "Build, test, gates"). A new
 public crate (for example `parosd`) gets the crates.io metadata, a `version` on
 its workspace dependency line, and a `[[package]]` entry in the `paros` group of
 `release-plz.toml`, in the PR that creates it. The portability steps of the `checks` job check that the public
@@ -738,5 +745,5 @@ notes), `docs/references/` (papers and source references; `docs/references/CLAUD
 them, with the shared-log prior art of the journal design: Delos, Northguard, LazyLog,
 SpecLog), `docs/archive/` (`v0.2.0-alpha.1/`: the recaps of the removed crates; `journal-design-a/`: what
 the second removal took, and the prompt of the work now; `paros-host/`: the host of actors, removed on 2026-11-25), `scripts/` (`build-wasm.sh`, `check-module-style.sh`,
-`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
+`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh`, `mutants-plan.sh` and `mutants-groups.sh`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
 diff), `.claude/skills/` and `.claude/agents/`.

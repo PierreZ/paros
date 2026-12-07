@@ -74,6 +74,10 @@ jobs:
       # #722 (three products): foo.rs + foo/, no mod.rs, no #[path] includes.
       - name: Check the module style
         run: scripts/check-module-style.sh
+      # Each module of paros-consensus is in one group of the full mutants
+      # run (`.github/workflows/mutants.yml`), so no module is left out of it.
+      - name: Check the groups of the full mutants run
+        run: scripts/mutants-groups.sh --check
       # #730 (paros-consensus rework): foundations <- roles <- deployments.
       - name: Check the paros-consensus layers
         run: scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test

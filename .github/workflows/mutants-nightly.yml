@@ -11,8 +11,8 @@
 # shard of each changed crate (`scripts/mutants-plan.sh`), two passes for
 # paros-consensus (`scripts/mutants.sh`). A survivor fails
 # its shard and is a finding (AGENTS.md, the absolute rule): add the test
-# that sees it. The `Mutants` workflow (`mutants.yml`) still runs every
-# mutant of paros-consensus and paros-controller each week.
+# that sees it. The `Mutants` workflow (`mutants.yml`) runs every mutant of
+# paros-consensus and paros-controller on demand, one module group at a time.
 name: Mutants nightly
 
 on:
