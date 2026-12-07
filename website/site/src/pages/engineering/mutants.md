@@ -17,7 +17,8 @@ bug.
 returns a default, a `>` that becomes `>=`. For each edit, a test must fail. An edit that every
 test passes is a **survivor**, and it gets the test that sees it.
 
-Each night, the edits of the lines that main changed run. Before a release, every edit of the core runs, one group of modules at a time.
+Each night, the edits of the lines that main changed run; before a release, every edit of the core
+runs, one group of modules at a time.
 A survivor fails the run. There is no allow list
 ([`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh)).
 
