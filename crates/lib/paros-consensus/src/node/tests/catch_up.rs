@@ -543,6 +543,37 @@ fn a_leadership_a_higher_ballot_passed_proposes_nothing() {
     );
 }
 
+/// A leadership a higher ballot passed fills no watermark: a peer's
+/// `PreReadAck` that names a vote far past its frontier opens no `Noop`,
+/// because its allocator may sit below the floor (the guard of
+/// `fill_to_watermark` that `propose_command` refuses after).
+#[test]
+fn a_leadership_a_higher_ballot_passed_fills_no_watermark() {
+    let mut nodes = stale_leader_whose_floor_passed_its_frontier();
+    assert!(
+        nodes[0].leadership_settled(),
+        "node 0 is settled: only its passed ballot stops the fill"
+    );
+    let fills = nodes[0].counters().watermark_fills;
+    let frontier = nodes[0].proposer().next_slot();
+    nodes[0].step(Message::PreReadAck {
+        from: NodeId(1),
+        ctx: 77,
+        watermark: Some(Slot(100)),
+        config_since: None,
+    });
+    assert_eq!(
+        nodes[0].counters().watermark_fills,
+        fills,
+        "a passed leadership opens no fill"
+    );
+    assert_eq!(
+        nodes[0].proposer().next_slot(),
+        frontier,
+        "a passed leadership allocates nothing"
+    );
+}
+
 /// A follower behind the beats pulls from the beat's sender, and once its
 /// pulls at one chosen index outlast the fallback it asks the whole pool;
 /// a beat with no gap starts the count over.

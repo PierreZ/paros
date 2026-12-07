@@ -260,10 +260,11 @@ impl ColocatedNode {
         let Some(watermark) = watermark else {
             return;
         };
+        // A watermark below the frontier needs no guard: the loop below
+        // opens nothing there.
         if self.role != NodeRole::Leader
             || !self.leadership_settled()
             || self.ballot < self.acceptor.promised()
-            || watermark < self.proposer.next_slot()
         {
             return;
         }
