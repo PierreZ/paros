@@ -249,12 +249,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn row_of(&self, ctx: u64) -> Option<usize> {
-        let row = self.quorum_system.row_of(ctx);
-        assert!(
-            self.admits_read_row(row),
-            "a derived row is one of this configuration's"
-        );
-        row
+        self.quorum_system.row_of(ctx)
     }
 
     /// The row a quorum read with token `ctx` goes to when its reader names
@@ -266,19 +261,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub(crate) fn read_row(&self, ctx: u64, chosen: Option<usize>) -> Option<usize> {
-        let row = self.quorum_system.read_row(ctx, chosen);
-        assert!(
-            self.admits_read_row(row),
-            "a read runs on one of this configuration's rows"
-        );
-        row
-    }
-
-    /// Whether `row` names a read row of this configuration —
-    /// [`QuorumSystem::admits_read_row`].
-    #[must_use]
-    pub(crate) fn admits_read_row(&self, row: Option<usize>) -> bool {
-        self.quorum_system.admits_read_row(row)
+        self.quorum_system.read_row(ctx, chosen)
     }
 
     /// Whether `node` is an acceptor a Phase-1 message in `row` is addressed

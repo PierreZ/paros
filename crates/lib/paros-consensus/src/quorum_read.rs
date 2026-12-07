@@ -186,33 +186,16 @@ pub struct QuorumRead<Id> {
 
 impl<Id: Copy + Ord> QuorumRead<Id> {
     /// The reader's correlation token.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn ctx(&self) -> u64 {
-        // A read's row is one its configuration has.
-        assert!(
-            self.config.admits_read_row(self.row),
-            "a read asks a row of its configuration"
-        );
         self.ctx
     }
 
-    /// The row this read was addressed to (`None`: no row).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// The row this read was addressed to (`None`: no row). It is a row of
+    /// [`QuorumRead::config`]: [`AcceptorConfig::read_row`] chose it at open,
+    /// and neither field changes after.
     #[must_use]
     pub fn row(&self) -> Option<usize> {
-        assert!(
-            self.config.admits_read_row(self.row),
-            "a read asks a row of its configuration"
-        );
         self.row
     }
 

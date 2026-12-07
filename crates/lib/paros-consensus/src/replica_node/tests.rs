@@ -606,11 +606,21 @@ fn read_after_ticks(replica: &mut ReplicaNode, ctx: u64, ticks: u64) -> Vec<Read
     reads(replica)
 }
 
-/// The accessors give the boot configuration. Before a beat, the acceptors
-/// in force are the bootstrap membership.
+/// The accessors give the boot configuration and limits. Before a beat, the
+/// acceptors in force are the bootstrap membership.
 #[test]
 fn a_fresh_replica_names_its_boot_config_and_the_bootstrap_acceptors() {
-    let replica = plain_replica(Limits::DEFAULT);
+    let limits = Limits {
+        recovery_page: 7,
+        ..Limits::DEFAULT
+    };
+    assert_ne!(
+        limits,
+        Limits::default(),
+        "the limits differ from the default"
+    );
+    let replica = plain_replica(limits);
+    assert_eq!(replica.limits(), limits, "the limits are the boot limits");
     assert_eq!(replica.config(), &config(10));
     assert_eq!(replica.acceptors(), &majority(&ACCEPTORS).with_counts(0, 2));
     assert_eq!(replica.leader(), None);
