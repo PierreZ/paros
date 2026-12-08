@@ -216,6 +216,11 @@ impl MatchmakerSite {
         self.disk = MemRegistry::default();
     }
 
+    /// Whether the disk holds the bootstrap of a proposed set.
+    pub(super) fn holds_a_bootstrap(&self) -> bool {
+        !self.disk.hard_state().pending.is_empty()
+    }
+
     /// The generation on disk.
     pub(super) fn generation(&self) -> paros_consensus::membership::MatchmakerGeneration {
         self.disk.hard_state().generation

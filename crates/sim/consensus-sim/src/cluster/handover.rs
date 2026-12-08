@@ -218,14 +218,19 @@ impl Cluster {
 
     /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
     /// wipes, the faults are on, no disk was wiped yet, `id` is a member of
-    /// the bootstrap set, and no matchmaker holds a later generation. The
-    /// bootstrap set has three members, so one lost store leaves a quorum.
+    /// the bootstrap set, no matchmaker holds a later generation, and `id`
+    /// holds no bootstrap of a proposed set. The bootstrap set has three
+    /// members, so one lost store leaves a quorum. A proposed set can be
+    /// smaller: a set of one survives no loss, so a wipe of a member that
+    /// holds its bootstrap is a fault beyond the contract of the set, and
+    /// the chosen set could never activate.
     pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
         self.flavor.matchmaker_wipes
             && !self.calmed
             && !self.wiped
             && id.0 < self.flavor.matchmakers
             && self.matchmakers.iter().all(|site| site.generation().0 == 0)
+            && !self.matchmaker(id).holds_a_bootstrap()
     }
 
     /// Tell matchmaker `to` the set `set` that node `from` knows was chosen.
