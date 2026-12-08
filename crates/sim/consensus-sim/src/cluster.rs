@@ -342,7 +342,8 @@ pub struct Cluster {
     /// members it names.
     asked: Vec<(Ballot, Vec<NodeId>)>,
     /// The nodes that a configuration named and a later reconfiguration the
-    /// operator asked for left out. On a walk where a node may retire
+    /// operator asked for left out, and the nodes that the operator or a
+    /// controller asked the matchmakers to check for retirement. On a walk where a node may retire
     /// ([`Flavor::retires`]), a removed node id is never named again
     /// (`specs/tla/retire-fence`, `Rebook = FALSE`), since a retirement is
     /// final.
@@ -578,8 +579,8 @@ impl Model for Cluster {
     fn restart(&mut self, party: &Party, cx: &mut Cx<'_, Self>) {
         match *party {
             Party::Node(id) => {
-                // A retired node stays down until the operator books it,
-                // and a node that stopped for good stays down.
+                // A retired node stays down for good, and so does a node
+                // that stopped for good.
                 if self.node(id).live.is_none()
                     && !self.retired.contains(&id)
                     && self.control.dead != Some(id)
@@ -2142,7 +2143,10 @@ impl Cluster {
         let Some(leader) = self.pick_leader(cx) else {
             return;
         };
-        if self.flavor.steer == Steer::Reconfiguring && cx.rng().chance(1, 2) {
+        if self.flavor.steer == Steer::Reconfiguring
+            && cx.phase() == Phase::Chaos
+            && cx.rng().chance(1, 2)
+        {
             self.crash_a_voter(leader, cx);
         }
         let size = Self::index(self.flavor.acceptors);
@@ -2234,7 +2238,7 @@ impl Cluster {
 
     /// [`Steer::Reconfiguring`]: a member of the leader's configuration
     /// that holds a vote above its chosen prefix crashes as the operator
-    /// moves the journal. The new round's Phase 1 then asks the old
+    /// moves the journal, in the chaos phase. The new round's Phase 1 then asks the old
     /// configuration while that vote is still open, so a restart that lost
     /// it shows in a promise. A crash keeps what an fsync covered.
     fn crash_a_voter(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {

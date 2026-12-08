@@ -626,7 +626,8 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   **A retirement is final** (Pierre, 2026-12-08, bundle M: "no rebooking"; it replaced the
   rejoin of #1037): a removed node id is never booked again, so placement gives a machine
   that comes back a new id. A check writes a durable `RetireMark { checked }`, and a boot that
-  reads it stays checked and asks the matchmakers nothing. `specs/tla/retire-fence/` with
+  reads it stays checked and asks no matchmaker to take it back (it still probes its
+  membership, and a campaign on a stale belief that names it is refused). `specs/tla/retire-fence/` with
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the

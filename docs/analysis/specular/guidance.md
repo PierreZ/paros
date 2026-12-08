@@ -42,7 +42,7 @@ found. They are a floor, not a limit.
    matchmakers), can the controller hold for ever?
    Expected behavior: after the faults stop, the controller is `Steady` or
    holds for a true reason (`consensus-sim` oracle `HEALED`).
-3. When a node retires, rejoins, or is named by a reconfiguration that only
+3. When a node retires, or is named by a reconfiguration that only
    a minority of matchmakers stored, can it retire while a later Phase 1
    still needs its promise?
    Expected behavior: the six legs of `ColocatedNode::may_retire` hold, and
@@ -64,7 +64,7 @@ found. They are a floor, not a limit.
   and read back at boot (the registration fence, the retire mark, the
   promise, the chosen index, the floor and the sealed state).
 - Node ↔ matchmakers: matchmaking, the membership probe, the GC floor, the
-  retirement check, the rejoin, the generation handover.
+  retirement check, the generation handover.
 - `paros-controller::evaluate` ↔ the feedback of the deployments.
 - Consider: crashes before persist, between persist and send, and in the
   middle of a persist; lost, duplicated and reordered messages; a node that

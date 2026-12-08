@@ -1,7 +1,6 @@
 //! The operator's moves on the pool of a cluster with matchmakers: retire a
-//! node ([`Action::Retire`](super::Action::Retire)), book a node again
-//! ([`Action::Rejoin`](super::Action::Rejoin)), and admit a late node to the
-//! pool of one node ([`Action::Admit`](super::Action::Admit)).
+//! node ([`Action::Retire`](super::Action::Retire)) and admit a late node to
+//! the pool of one node ([`Action::Admit`](super::Action::Admit)).
 //!
 //! The operator retires a node only on the evidence the core asks for: a
 //! GC floor that a leader made effective at a matchmaker quorum
@@ -9,8 +8,10 @@
 //! whose slot was released (`ColocatedNode::may_retire_heard`). It keeps
 //! its own half of the contract (root `AGENTS.md`, *Retire carries the
 //! evidence*): it never retires a node that a reconfiguration it asked for
-//! above the floor names. A retired node is down for good, until the
-//! operator books it again: it then boots from its disk and rejoins.
+//! above the floor names. A retired node is down for good, and its id is
+//! never named again: once the operator asks the matchmakers to check a
+//! node, no later configuration it asks for names that node
+//! (`specs/tla/retire-fence`, `Rebook = FALSE`).
 
 use moonpool_walk::{Cx, sometimes};
 use paros_consensus::membership::{MatchmakerId, ProxyId};
@@ -81,6 +82,9 @@ impl Cluster {
             may
         };
         self.checking = (!may).then_some(id);
+        // A matchmaker that agreed holds the node retired for good: the
+        // operator never names it again.
+        self.removed.insert(id);
         if may || unchecked {
             sometimes!(true, reach::RETIRED);
             cx.record(ClusterEvent::Retire { node: id });

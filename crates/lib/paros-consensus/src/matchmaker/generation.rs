@@ -570,12 +570,7 @@ impl Matchmaker {
         }
         // The retired nodes cross it as a union (#1002 (retire fence
         // gaps)): a retirement is final.
-        let retired_before = held.retired.len();
         held.retired.extend(reconstructed.retired.iter().copied());
-        assert!(
-            held.retired.len() >= retired_before,
-            "an activation never forgets a retirement record"
-        );
         // The member's own records are dropped: the registry is replaced
         // whole by the reconstructed history at or above the higher floor.
         let registrations: BTreeMap<Ballot, Registration> = reconstructed
