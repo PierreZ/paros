@@ -287,9 +287,18 @@ impl MatchmakerHardState {
     /// with no marker, which boots inactive.
     #[must_use]
     pub fn formatted() -> Self {
+        // Each field by name: cargo-mutants cannot select a mutant of a
+        // struct update (`..Self::default()`).
         Self {
+            generation: MatchmakerGeneration::default(),
+            members: Vec::new(),
+            phase: MatchmakerPhase::default(),
             formatted: true,
-            ..Self::default()
+            successor: None,
+            target: None,
+            decree: DecreeRecord::default(),
+            pending: Vec::new(),
+            journal: JournalScalars::default(),
         }
     }
 
