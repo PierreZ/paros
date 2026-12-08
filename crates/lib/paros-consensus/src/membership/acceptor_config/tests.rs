@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
+use super::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
@@ -173,14 +173,12 @@ fn the_counts_are_part_of_the_configuration() {
     let plain = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority);
     assert!(!plain.has_proxies());
     assert!(!plain.has_replicas());
-    assert_eq!(plain.reply_owner(Slot(4)), None);
 
     let counted = plain.clone().with_counts(2, 3);
     assert!(counted.has_proxies());
     assert!(counted.has_replicas());
     assert_eq!(counted.proxy_count(), 2);
     assert_eq!(counted.replica_count(), 3);
-    assert_eq!(counted.reply_owner(Slot(4)), Some(ReplicaId(1)));
     assert_eq!(counted.members(), plain.members());
     assert_ne!(counted, plain);
 

@@ -69,12 +69,13 @@ pub struct Config {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub proxy_count: usize,
     /// How many **replicas** the bootstrap configuration names (#144,
-    /// Compartmentalized Paxos §3.3): `ReplicaId(0..replica_count)`, each a
-    /// [`crate::ReplicaNode`] that learns and applies but never votes.
-    /// **Zero is the plain deployment**, the `None` arm like a zero
-    /// `proxy_count`. As `proxy_count`: the count in force is the
-    /// configuration's ([`AcceptorConfig::reply_owner`] names a slot's reply
-    /// owner), and the format marker does not record it (#754).
+    /// Compartmentalized Paxos §3.3), each a [`crate::ReplicaNode`] that
+    /// learns the chosen log and serves reads but never votes, executes
+    /// nothing and owns no client reply. **Zero is the plain deployment**,
+    /// the `None` arm like a zero `proxy_count`. As `proxy_count`: the count
+    /// in force is the configuration's
+    /// ([`AcceptorConfig::replica_count`]), and the format marker does not
+    /// record it (#754).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub replica_count: usize,
     /// The journal this node serves (#184; the core knows no tenant, #1402):

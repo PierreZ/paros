@@ -12,7 +12,7 @@ use crate::journal::state::{JournalState, WriterMode};
 use std::collections::BTreeMap;
 
 use crate::journal::{Command, Control, Entry, LeaderUuid, Seq};
-use crate::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem, ReplicaId};
+use crate::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
 use crate::node::ColocatedNode;
 use crate::quorum_read::{ReadBasis, ReadState};
 use crate::replica::LogRead;
@@ -476,25 +476,6 @@ fn a_replica_below_the_floor_jumps_to_the_trim_point() {
     tier.write(1, 3, |_, _| true);
     assert_eq!(tier.applied_slots(0), vec![3, 4, 5]);
     assert_eq!(tier.replicas[0].replica().journal().next_seq, Seq(4));
-}
-
-#[test]
-fn the_reply_owner_is_the_slot_modulo_the_replica_count() {
-    let tier = Tier::new();
-    let replica = &tier.replicas[0];
-    assert_eq!(replica.reply_owner(Slot(0)), Some(ReplicaId(0)));
-    assert_eq!(replica.reply_owner(Slot(3)), Some(ReplicaId(1)));
-    assert_eq!(ReplicaId::of(Slot(7), 0), None, "the plain deployment");
-    assert!(ReplicaId(1).is_in(2));
-    assert!(!ReplicaId(2).is_in(2));
-    assert_eq!(
-        crate::membership::AcceptorConfig::new(
-            vec![NodeId(0)],
-            crate::membership::QuorumSystem::Majority
-        )
-        .reply_owner(Slot(5)),
-        None
-    );
 }
 
 #[test]
@@ -1107,18 +1088,6 @@ fn a_truncation_inside_the_first_write_keeps_that_write() {
         panic!("a read of a retained position is a page");
     };
     assert_eq!(page.records, vec![Value::from(vec![1])]);
-}
-
-/// A deployment that names no replica has no reply owner for a slot.
-#[test]
-fn no_slot_has_a_reply_owner_when_the_deployment_names_no_replica() {
-    let config = Config {
-        replica_count: 0,
-        ..config(10)
-    };
-    let replica = ReplicaNode::new(&MemStorage::new(config), Limits::DEFAULT);
-    assert_eq!(replica.reply_owner(Slot(0)), None);
-    assert_eq!(replica.reply_owner(Slot(3)), None);
 }
 
 /// A replica batch is empty until a `Commit` queues a learned record, and

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 #[cfg(doc)]
 use super::MatchmakerSet;
 use super::quorum_system::counted;
-use super::{MAX_ROLE_COUNT, QuorumSystem, ReplicaId, ShapeError};
+use super::{MAX_ROLE_COUNT, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 /// An acceptor configuration as registered with a matchmaker: a membership
@@ -52,9 +52,10 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// for wire checks: what is chosen never depends on it.
     proxies: usize,
     /// How many **replicas** learn this configuration's log beside its
-    /// acceptors (#144, Compartmentalized Paxos §3.3):
-    /// `ReplicaId(0..replicas)`. Zero is the plain arm. Bound to the ballot
-    /// like `proxies` (#754).
+    /// acceptors (#144, Compartmentalized Paxos §3.3). Zero is the plain
+    /// arm. Bound to the ballot like `proxies` (#754). A paros replica is a
+    /// read replica: it executes no command and owns no client reply (the
+    /// `replica_node` module doc).
     replicas: usize,
 }
 
@@ -466,8 +467,7 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         self.proxies
     }
 
-    /// How many replicas learn this configuration's log
-    /// (`ReplicaId(0..replica_count)`); zero is none.
+    /// How many replicas learn this configuration's log; zero is none.
     #[must_use]
     pub fn replica_count(&self) -> usize {
         self.replicas
@@ -483,24 +483,6 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     #[must_use]
     pub fn has_replicas(&self) -> bool {
         self.replicas > 0
-    }
-
-    /// The replica that owns `slot`'s client reply under this configuration
-    /// (Compartmentalized Paxos §3.3): `ReplicaId(slot % replica_count)`,
-    /// `ReplicaId::of`. `None` without a replica tier.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn reply_owner(&self, slot: Slot) -> Option<ReplicaId> {
-        let owner = ReplicaId::of(slot, self.replicas);
-        assert!(
-            owner.is_some() == self.has_replicas(),
-            "a slot has a reply owner iff replicas run"
-        );
-        owner
     }
 
     /// The quorum system this configuration's tallies are judged under.

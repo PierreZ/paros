@@ -46,10 +46,13 @@
 //! - **The walk:** [`ReplicaReady::committed`] in contiguous slot order, the
 //!   slots the prefix just moved over — reported by the driver, handed to no
 //!   application (#186: the client folds what it reads).
-//! - **The reply:** [`AcceptorConfig::reply_owner`] names the one replica that owns
-//!   a slot's client reply (§3.3, `slot % replica_count`). Nothing routes on
-//!   it yet: the node a client asked keeps acking what it serves, until a
-//!   client library that connects to replicas exists.
+//! - **No execution and no reply: a read replica.** In Compartmentalized
+//!   Paxos §3.3 a replica executes each chosen command, and one replica
+//!   (`slot % replica_count`) sends the result to the client. paros runs no
+//!   application (#186), so a `ReplicaNode` executes nothing and owns no
+//!   write reply: the node that took a write acks it. A `ReplicaNode` learns
+//!   the chosen log and serves leaderless reads on it (§3.4). This is a
+//!   recorded divergence from the paper.
 //!
 //! # The couplings: what forces an acceptor to keep a chosen index?
 //!
@@ -119,7 +122,7 @@ use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
-use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT};
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadOpen};
 use crate::replica::Replica;
 use crate::replica::catch_up::CatchUp;
@@ -1101,26 +1104,6 @@ impl ReplicaNode {
             assert!(self.in_pool(leader), "a replica follows only a pooled node");
         }
         self.leader
-    }
-
-    /// The replica that owns `slot`'s client reply
-    /// under the configuration it follows ([`AcceptorConfig::reply_owner`],
-    /// #754 (counts off the format marker)).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn reply_owner(&self, slot: Slot) -> Option<ReplicaId> {
-        let owner = self.belief.config().reply_owner(slot);
-        if let Some(owner) = owner {
-            assert!(
-                owner.is_in(self.belief.config().replica_count()),
-                "a reply owner is a deployed replica"
-            );
-        }
-        owner
     }
 
     /// Monotone counters this incarnation.

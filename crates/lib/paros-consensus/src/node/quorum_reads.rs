@@ -15,7 +15,7 @@
 //! [`Ready::read_states`]: crate::Ready::read_states
 //! [`QuorumReads`]: crate::quorum_read::QuorumReads
 
-use super::{BeliefSource, ColocatedNode, Message, NodeId, NodeRole, Slot};
+use super::{ColocatedNode, Message, NodeId, NodeRole, Slot};
 use crate::journal::{Command, Control};
 use crate::node::{Delegation, ProposeResult};
 use crate::quorum_read::{PreReadFold, ReadOpen};
@@ -143,37 +143,24 @@ impl ColocatedNode {
         ReadOpen::Opened
     }
 
-    /// Acceptor: answer a `PreRead` with this node's vote watermark. No
-    /// durable write and no promise moves — the ack claims only "I have
-    /// voted this high", which the durable log already holds. Answered by
-    /// every pooled node, member of the reader's configuration or not (the
-    /// reader's tally counts only its row; acceptor guards are pool-based),
-    /// to a pooled reader or a replica (#144: a replica reads the same way).
+    /// Acceptor: answer a `PreRead` with this node's vote watermark
+    /// (Compartmentalized Paxos §3.4: every acceptor of the read quorum
+    /// answers). No durable write and no promise moves — the ack claims
+    /// only "I have voted this high", which the durable log already holds.
+    /// Answered by every pooled node, member of the reader's configuration
+    /// or not (the reader's tally counts only its row; acceptor guards are
+    /// pool-based), to a pooled reader or a replica (#144: a replica reads
+    /// the same way).
+    ///
+    /// A rebooted node answers too, before its membership probe binds its
+    /// belief: the fence of its answer is its durable promise when that is
+    /// above its belief (`wire_read_fence`), so the answer ends every read
+    /// on a basis below a campaign it promised before the crash
+    /// (`specs/tla/reads/`, `reboot_promise_open`).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = reply_to.0, ctx)))]
     pub(super) fn on_pre_read(&mut self, reply_to: NodeId, ctx: u64) {
         // Wire hygiene: an ack never answers an arbitrary id.
         if !self.is_reply_addressable(reply_to) {
-            return;
-        }
-        // An answer carries this node's read fence (its promise, or its
-        // belief ballot when that is higher), which a reader reads as "no
-        // campaign above the read's basis reached me" (#260).
-        // A rebooted node's belief is the bootstrap default bound to no
-        // ballot, whatever it promised before the crash: it answers nothing
-        // until its membership probe (or a leader) has told it what is in
-        // force, or a read could complete over a promise it forgot.
-        if self.config.has_matchmakers() && self.belief_source == BeliefSource::Bootstrap {
-            probe!(
-                reachable,
-                "quorum read: a rebooted node answers no pre-read before it heard"
-            );
-            self.counters.membership.pre_reads_refused_unheard += 1;
-            // Negative space: an unheard belief is bound to no ballot, the
-            // very thing an answer would have misreported.
-            assert!(
-                self.belief.since() == crate::types::Ballot::zero(),
-                "an unheard belief is bound to no ballot"
-            );
             return;
         }
         // A leader's own vote may be the orphan the reader waits on: the
@@ -238,10 +225,9 @@ impl ColocatedNode {
     /// every slot past the frontier and reported nothing chosen there. An
     /// unsettled leader leaves it to its recovery; the read retries.
     ///
-    /// Red→green: hunt seed 9253735150370401629 (acceptors 1 and 4 held
-    /// votes at slots 4–7 outside the leader's promise quorum; no read that
-    /// asked either of them was ever served, no claim was ever sent, and the
-    /// run ended with four slots chosen).
+    /// `specs/tla/reads/` checks the rule: `live` passes with the fill, and
+    /// its control `live_no_fill` finds the read that waits for ever on an
+    /// orphan vote of an earlier ballot.
     ///
     /// The leader's own vote is filled too, when it reads or answers a
     /// `PreRead`: the leader's own acceptor need not sit in the promise

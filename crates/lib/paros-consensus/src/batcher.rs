@@ -1,4 +1,4 @@
-//! **Batchers and unbatchers** (#145, Compartmentalized Paxos §3.5,
+//! **Batchers and unbatchers** (#145, Compartmentalized Paxos §4.1-§4.2,
 //! `docs/architecture/02-data-plane.md` §2.4): the two roles that put many
 //! writers' writes of one **multi-writer** journal into one Paxos slot, and
 //! hand each write its own `seq` range back.

@@ -195,7 +195,7 @@ Test only: `publish = false`, never a dependency of another crate.
   with the rule a correct run keeps and the place it finds.
 - `trace.rs` → what every trace check shares: `spec` (a trace spec of `specs/tla/`),
   `require_tlc`, `Ranks` (the code's ballots as the model's `1..NB`), the names of nodes.
-- `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §3.5).
+- `batcher.rs` → `BatchModel`: the batcher and the unbatcher (Compartmentalized Paxos §4.1-§4.2).
   `BatchEvent` and `trace` are its steps for `specs/tla/batcher/BatcherTrace.tla`;
   `BatchMutant::ReverseLane` is the control.
 

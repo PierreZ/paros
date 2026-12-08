@@ -1,5 +1,5 @@
 //! The batcher and the unbatcher under the walk (#145 (batchers),
-//! Compartmentalized Paxos §3.5).
+//! Compartmentalized Paxos §4.1-§4.2).
 //!
 //! Writers push writes of two multi-writer journals into one [`Batcher`].
 //! Its batches travel to the journals over the walk's network, where each
