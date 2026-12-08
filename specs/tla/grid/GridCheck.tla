@@ -7,77 +7,68 @@
 (* Constants:                                                              *)
 (*   MinN   the smallest membership.                                       *)
 (*   MaxN   the largest membership.                                        *)
-(*   Slack  0: the Phase-1 count of the code. 1: a control, Phase 1 takes  *)
-(*          one acceptor less of each column.                              *)
-(*   Full   TRUE: only the full grids (`acks = rows`) with two columns or  *)
-(*          more. FALSE: every layout.                                     *)
+(*   Slack  0: the Phase-1 count of the code. 1: a control, Phase 1 asks   *)
+(*          for no acceptor of a column.                                   *)
 (***************************************************************************)
 EXTENDS Grid
 
-CONSTANTS MinN, MaxN, Slack, Full
+CONSTANTS MinN, MaxN, Slack
 
-VARIABLES n, cols, acks
+VARIABLES n, cols
 
-vars == <<n, cols, acks>>
+vars == <<n, cols>>
 
 M == [i \in 1..n |-> i]
 Rows == GridRows(M, cols)
-Q1 == GridQ1(M, cols, acks, Slack)
-Q2 == GridQ2(M, cols, acks)
+Q1 == GridQ1(M, cols, Slack)
+Q2 == GridQ2(M, cols)
 
+\* Every layout that `QuorumSystem::admits` takes: two rows and two columns
+\* at least, tiled.
 Init ==
   /\ n \in MinN..MaxN
-  /\ cols \in {c \in 1..n : n % c = 0}
-  /\ acks \in 1..(n \div cols)
-  /\ Full => acks = n \div cols /\ cols >= 2
+  /\ cols \in {c \in 2..n : n % c = 0 /\ n \div c >= 2}
 
 Next == UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
 
-\* Every layout of the check tiles its members (`QuorumSystem::admits`).
-Admits == GridAdmits(M, cols, acks)
+\* Every layout of the check is admitted (`QuorumSystem::admits`).
+Admits == GridAdmits(M, cols)
 
-\* The Phase-1 count is tight: with one acceptor less of each column, some
-\* Phase-1 quorum misses some Phase-2 quorum, on every layout.
-Tight == \E P \in GridQ1(M, cols, acks, 1), C \in Q2 : P \cap C = {}
+\* The Phase-1 count is tight: a set that misses one column misses that
+\* column's Phase-2 quorum, on every layout.
+Tight == \E P \in GridQ1(M, cols, 1), C \in Q2 : P \cap C = {}
 
 \* Paxos safety: every Phase-1 quorum meets every Phase-2 quorum
 \* (`cross_intersects`).
 CrossIntersect == \A P \in Q1, C \in Q2 : P \cap C # {}
 
 \* Each read target holds a Phase-1 quorum, so a read meets every Phase-2
-\* quorum. On the full grid a row is a Phase-1 quorum.
-ReadsArePhase1 == \A T \in GridReadTargets(M, cols, acks) : \E P \in Q1 : P \subseteq T
+\* quorum: a row is a Phase-1 quorum.
+ReadsArePhase1 == \A T \in GridReadTargets(M, cols) : \E P \in Q1 : P \subseteq T
 
-\* `tolerated_failures`: min(acks - 1, cols * (rows - acks + 1) - 1) is the
-\* largest f such that any f failures leave a Phase-1 and a Phase-2 quorum.
+\* `tolerated_failures`: min(rows - 1, cols - 1) is the largest f such that
+\* any f failures leave a Phase-1 and a Phase-2 quorum.
 Survives(f) ==
   \A F \in {S \in SUBSET GridMembers(M) : Cardinality(S) = f} :
     /\ \E P \in Q1 : P \cap F = {}
     /\ \E C \in Q2 : C \cap F = {}
-Tolerated ==
-  LET a == acks - 1
-      b == cols * (Rows - acks + 1) - 1
-  IN IF a <= b THEN a ELSE b
+Tolerated == IF Rows <= cols THEN Rows - 1 ELSE cols - 1
 ToleratedIsExact == Survives(Tolerated) /\ ~Survives(Tolerated + 1)
 
-\* #1257 (quorum everywhere): f acceptors down in every column at once leave
-\* a Phase-1 quorum and a Phase-2 quorum of some column exactly when
-\* f + 1 <= acks <= rows - f. The partitions `rows = 2F + 1, acks = F + 1`
-\* survive F down in every column; the full grid (`acks = rows`) survives no
-\* member down in every column, because a write needs a whole column.
-SurvivesPerColumn(f) ==
+\* One acceptor down in every column leaves a Phase-1 quorum and no Phase-2
+\* quorum: a write needs a whole column, so the grid survives no member down
+\* in every column (#1257 (quorum everywhere) counts the full column as the
+\* paper's write quorum).
+NoColumnSurvivesOneDownEach ==
   \A D \in {S \in SUBSET GridMembers(M) :
-            \A j \in 0..(cols - 1) : Cardinality(S \cap GridColumn(M, cols, j)) = f} :
+            \A j \in 0..(cols - 1) : Cardinality(S \cap GridColumn(M, cols, j)) = 1} :
     /\ \E P \in Q1 : P \cap D = {}
-    /\ \E C \in Q2 : C \cap D = {}
-PerColumnTolerance ==
-  \A f \in 0..Rows : SurvivesPerColumn(f) <=> (f + 1 <= acks /\ acks <= Rows - f)
+    /\ ~\E C \in Q2 : C \cap D = {}
 
-\* Not true of every grid. Two Phase-1 quorums meet only when
-\* 2 * (rows - acks + 1) > rows: on the partitions, not on the full grid.
-\* With Full = TRUE, TLC must find two rows that do not meet. This is why a
-\* row that did not hear of a campaign can still answer a read (`reads/`).
+\* Not true of the grid: two rows do not meet. This is why an election
+\* seals each row (`is_phase1_seal`, `reads/`). TLC must find two rows that
+\* do not meet.
 Phase1Meets == \A P, R \in Q1 : P \cap R # {}
 =============================================================================

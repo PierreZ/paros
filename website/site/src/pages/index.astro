@@ -54,7 +54,7 @@ const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1,
         <li><a href={url("paxos/multi-paxos/")}>Multi-Paxos</a><span class="desc">A log of slots with a stable leader.</span></li>
         <li><a href={url("paxos/matchmaker/")}>Matchmaker Paxos</a><span class="desc">Change the acceptors with no stop.</span></li>
         <li><a href={url("paxos/compartmentalized/")}>Compartmentalized Paxos</a><span class="desc">Split the leader into roles that scale alone.</span></li>
-        <li><a href={url("paxos/quorums/")}>Quorums</a><span class="desc">Majority, grid and partitions: who must answer.</span></li>
+        <li><a href={url("paxos/quorums/")}>Quorums</a><span class="desc">Majority and grid: who must answer.</span></li>
       </ol>
     </Panel>
 

@@ -171,7 +171,7 @@ fn naming_a_proxy_the_deployment_lacks_is_a_programmer_error() {
 /// `Accepted`s — the liveness under a dead proxy.
 #[test]
 fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
-    let mut nodes = proxied_cluster(1);
+    let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]); // the delegation, lost with the dead proxy
@@ -247,7 +247,7 @@ fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
 /// its Phase 1 reports it, and the P2c re-proposal runs colocated.
 #[test]
 fn a_fresh_leaderships_recovery_is_never_delegated() {
-    let mut nodes = proxied_cluster(1);
+    let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
     let delegation = raw(&mut nodes[0]);
@@ -297,7 +297,7 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
 /// A `Nack` a proxy relays deposes the leader by the ordinary rule.
 #[test]
 fn a_relayed_nack_deposes_the_delegating_leader() {
-    let mut nodes = proxied_cluster(1);
+    let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]);
@@ -330,7 +330,7 @@ fn a_relayed_nack_deposes_the_delegating_leader() {
 /// closes, the named proxy gets the next round.
 #[test]
 fn an_open_repair_probe_runs_new_rounds_colocated() {
-    let mut nodes = proxied_cluster(1);
+    let mut nodes = proxied_cluster(2);
     // Slot 0 reaches node 1 only, and is never decided.
     assert!(matches!(
         nodes[0].propose_in(entry(1, 1, 1), None, Delegation::Colocated),
@@ -395,7 +395,7 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
 /// stays where the `Commit` raised it.
 #[test]
 fn a_passed_leader_takes_a_round_back_without_recording_it() {
-    let mut nodes = proxied_cluster(1);
+    let mut nodes = proxied_cluster(2);
     let mine = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]);

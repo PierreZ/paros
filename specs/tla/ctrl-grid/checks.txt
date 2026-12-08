@@ -8,8 +8,8 @@
 # tally on a grid and across the configurations of H_b, the scrub and the
 # repair of a faulty record. Two commands, one slot, one damaged record.
 # `grid4_restart` is the 2 x 2 grid with one restart: it holds every run
-# of the same grid with no restart. The grid has two columns of two (acks 1), two ballots, and
-# the repair of a chosen value. `DeadSilent`: a ballot whose owner booted again proposes nothing.
+# of the same grid with no restart. The grid has two columns of two, two ballots, and the
+# repair of a chosen value. `DeadSilent`: a ballot whose owner booted again proposes nothing.
 grid4_restart   pass       ci
 # A majority of three, three ballots, so that a faulty report can sit above a readable one.
 majority        pass       ci
@@ -32,11 +32,13 @@ reach_block     violation  ci
 reach_repair    violation  ci
 reach_cross     violation  ci
 # Controls: each one breaks the property of its file.
-# The qualifying answers need a majority of the four members. Breaks `NoFillChosen`: ballot 1
-# chooses `v` on `a1`; a scrub finds `a1` damaged; ballot 2 hears `a1` faulty and three empty
-# answers, three is a majority, and it fills the slot with a `Noop`. The grid needs both
-# members of column 0 to qualify, and `a1` does not: the slot is blocked.
-grid4_majority  violation  ci
+# The qualifying answers need a majority of the six members of the 2 x 3 grid. Breaks
+# `NoFillChosen`: ballot 1 chooses `v` on column 0 (`a1`, `a4`); a scrub finds `a1` damaged;
+# ballot 2 hears `a1` faulty and the four empty answers of columns 1 and 2, four is a majority,
+# and it fills the slot with a `Noop`. The grid needs an answer of column 0 to qualify, and
+# `a1` does not: the slot is blocked. (On the 2 x 2 grid every majority of four holds an
+# acceptor of each column, so the control needs three columns.)
+grid_majority   violation  ci
 # The threshold is one above the highest readable report (item 5). Breaks `NoFillChosen`.
 plus_one        violation  ci
 # A faulty report counts as no vote. Breaks `NoFillChosen`.
@@ -54,8 +56,8 @@ repair_peer     violation  ci
 # The repair deletes the record, the node restarts before it writes the new one, and the slot
 # reads as a slot with no vote. Breaks `NoFillChosen`.
 drop_first      violation  ci
-# The long checks: two commands across two configurations, the default grid
-# of the journal (two columns of three), the repair variants.
+# The long checks: two commands across two configurations, the grid of 2 x 3, the repair
+# variants.
 # `two_one` with two commands.
 two             pass       long
 # A repair in two writes (delete, then write) with no restart.
@@ -64,10 +66,5 @@ drop_first_up   pass       long
 repair_none     pass       long
 # `Ends`: the last ballot settles and every faulty record of a learned slot is repaired.
 live            pass       long
-# A grid of two columns of three, acks 2. A bounded run: no violation in 60 minutes, not a
-# proof.
-# `grid`: bounded run: no violation in 10.9 million distinct states, to depth 19 (60 minutes); not a
-#  proof.
+# The grid of 2 x 3. A bounded run: no violation in 60 minutes, not a proof.
 grid            pass       long   60
-# The majority control on the default grid. Breaks `NoFillChosen`.
-grid_majority   violation  long

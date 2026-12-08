@@ -37,6 +37,7 @@ use paros_consensus::types::fnv1a;
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::Limits;
 use paros_consensus::collector::GcStep;
+use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -262,8 +263,10 @@ pub enum Action {
     StepDown,
     /// A leader moves the journal to another acceptor configuration.
     Reconfigure,
-    /// A leader moves a stuck round to another column of its grid.
-    MoveRound,
+    /// A leader's re-send timer fires a few times in a row, as a fast timer
+    /// does (`ColocatedNode::resend_pending`): a stalled round of a grid
+    /// moves to the next column.
+    Resend,
     /// A disk loses the value of one record and keeps its identity; a
     /// scrub may find it while the node runs.
     Rot,
@@ -288,7 +291,7 @@ const ACTIONS: &[Action] = &[
     Action::Truncate,
     Action::Read,
     Action::StepDown,
-    Action::MoveRound,
+    Action::Resend,
     Action::Rot,
     Action::Retire,
     Action::Rejoin,
@@ -384,7 +387,7 @@ impl Model for Cluster {
             Action::Claim
             | Action::Truncate
             | Action::Reconfigure
-            | Action::MoveRound
+            | Action::Resend
             | Action::Retire
             | Action::Rejoin
             | Action::Handover => [2, 1, 0],
@@ -422,10 +425,10 @@ impl Model for Cluster {
             Action::Claim => self.claim(cx),
             Action::StepDown => self.step_down(cx),
             Action::Usurp => self.usurp(cx),
+            Action::Resend => self.resend_burst(cx),
             Action::Truncate => self.truncate(cx),
             Action::Read => self.read(cx),
             Action::Reconfigure => self.reconfigure(cx),
-            Action::MoveRound => self.move_round(cx),
             Action::Rot => self.rot(cx),
             Action::Retire => self.retire(cx),
             Action::Rejoin => self.rejoin(cx),
@@ -1765,7 +1768,25 @@ impl Cluster {
                 node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
             }
             if resend {
+                // Per slot, so a round that closes in the same call does not
+                // hide another one's move.
+                let moves = |node: &ColocatedNode| -> Vec<(u64, u64)> {
+                    node.proposer()
+                        .rounds()
+                        .by_slot()
+                        .iter()
+                        .map(|(slot, round)| (slot.0, round.moves()))
+                        .collect()
+                };
+                let before = moves(node);
                 node.resend_pending();
+                let shifted = moves(node).iter().any(|(slot, after)| {
+                    before
+                        .iter()
+                        .find(|(s, _)| s == slot)
+                        .is_some_and(|(_, was)| after > was)
+                });
+                sometimes!(shifted, reach::MOVED_ROUND);
                 if matchmaking {
                     node.resend_matchmaking();
                     node.resend_gc();
@@ -2057,6 +2078,24 @@ impl Cluster {
         }
     }
 
+    /// A leader's re-send timer fires up to `2 * COLUMN_MOVE_RESENDS` times
+    /// in a row. The leader is a passed one first ([`Cluster::pick_leader`]):
+    /// a passed leader that moves a stalled round cannot record it.
+    fn resend_burst(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(leader) = self.pick_leader(cx) else {
+            return;
+        };
+        let times = 1 + cx.rng().below(2 * COLUMN_MOVE_RESENDS);
+        for _ in 0..times {
+            // A drain can crash the node (a fault of the disk).
+            let Some(node) = self.node_mut(leader).live.as_mut() else {
+                return;
+            };
+            node.resend_pending();
+            self.drain_node(leader, cx);
+        }
+    }
+
     fn step_down(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(leader) = self.pick_leader(cx) else {
             return;
@@ -2231,37 +2270,6 @@ impl Cluster {
         for (ballot, rule) in bound {
             self.ledger.bind(ballot, &rule);
         }
-    }
-
-    /// A leader moves one of its stuck rounds (open for at least one
-    /// re-send, not delegated) to another column of its grid.
-    fn move_round(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(leader) = self.pick_leader(cx) else {
-            return;
-        };
-        let node = self.node(leader).live.as_ref().expect("a leader is up");
-        let QuorumSystem::Grid { cols, .. } = node.acceptors().quorum_system() else {
-            return;
-        };
-        let stuck: Vec<(Slot, Option<usize>)> = node
-            .proposer()
-            .rounds()
-            .by_slot()
-            .iter()
-            .filter(|(_, round)| round.proxy().is_none() && round.resends() > 0)
-            .map(|(slot, round)| (*slot, round.column()))
-            .collect();
-        let Some(&(slot, from)) = cx.rng().pick(&stuck) else {
-            return;
-        };
-        let column = Self::index(cx.rng().below(cols as u64));
-        if Some(column) == from {
-            return;
-        }
-        let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
-        let moved = node.move_round(slot, column);
-        sometimes!(moved, reach::MOVED_ROUND);
-        self.drain_node(leader, cx);
     }
 }
 

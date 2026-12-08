@@ -123,7 +123,9 @@ pub enum HoldReason {
     /// quorum of it.
     Phase1Lost,
     /// Rule 8: the leadership is not settled (an election recovery or a
-    /// repair probe is open), so `ColocatedNode::reconfigure` would refuse.
+    /// repair probe is open). The core would start the reconfiguration, and
+    /// its new ballot would recover the same slots again; the controller
+    /// waits, so that an order does not throw away recovery work.
     Unsettled,
     /// Rule 9: a configuration other than the leader's is still in force:
     /// the GC floor is not effective, and a new configuration would add a

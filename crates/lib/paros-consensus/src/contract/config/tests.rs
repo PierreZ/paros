@@ -19,12 +19,13 @@ fn three_peers() -> Config {
 #[test]
 fn a_plain_bootstrap_carries_the_peers_and_counts() {
     let mut config = three_peers();
-    config.quorum_system = QuorumSystem::grid(1, 3);
+    config.peers = nodes([3, 1, 2, 4]);
+    config.quorum_system = QuorumSystem::grid(2, 2);
     config.proxy_count = 2;
     config.replica_count = 3;
     let bootstrap = config.bootstrap();
-    assert_eq!(bootstrap.members(), nodes([1, 2, 3]));
-    assert_eq!(bootstrap.quorum_system(), QuorumSystem::grid(1, 3));
+    assert_eq!(bootstrap.members(), nodes([1, 2, 3, 4]));
+    assert_eq!(bootstrap.quorum_system(), QuorumSystem::grid(2, 2));
     assert_eq!(bootstrap.proxy_count(), 2);
     assert_eq!(bootstrap.replica_count(), 3);
 }
@@ -54,7 +55,7 @@ fn the_recorded_configuration_drops_only_the_counts() {
     );
     // Two configurations that differ only in their counts record the same.
     let mut other = config.clone();
-    other.proxy_count = 1;
+    other.proxy_count = 2;
     other.replica_count = 0;
     assert_eq!(other.recorded(), recorded);
 }
@@ -71,9 +72,10 @@ fn with_peers_sorts_and_deduplicates() {
 }
 
 /// Proxies and replicas are opt-in counts: none by default, any count
-/// above zero runs the tier.
+/// above zero runs the tier (a count of one is refused when the bootstrap
+/// configuration is built).
 #[test]
-fn proxies_and_replicas_run_from_a_count_of_one() {
+fn proxies_and_replicas_run_from_a_count_above_zero() {
     let mut config = three_peers();
     assert!(!config.has_proxies());
     assert!(!config.has_replicas());

@@ -19,6 +19,7 @@ decree 2
 decree-restart 13.5
 generations 18
 grid 0.5
+grid-move 0.5
 handover 10
 handover-chain 1.5
 handover-gc 1.5
@@ -29,9 +30,9 @@ node 18
 node-more 6
 proxy-leader 3.5
 read-replica 1
+reconfig-guards 0.5
 reads 19
 reads-live 3.5
-reads-rows4 9
 retire-fence 18.5
 truncation 8.5
 truncation-reconfig 15

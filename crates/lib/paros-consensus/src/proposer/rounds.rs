@@ -27,8 +27,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::RESEND_BATCH;
+use crate::contract::limits::COLUMN_MOVE_BACKOFF_CAP;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, Fingerprint, Slot};
+
+/// The re-sends a colocated grid round waits in its column before the
+/// leader moves it, after `moves` earlier moves: `base * 2^moves`, the
+/// exponent capped at [`COLUMN_MOVE_BACKOFF_CAP`] and the product saturated.
+#[must_use]
+pub(crate) fn column_move_budget(base: u64, moves: u64) -> u64 {
+    let exponent = u32::try_from(moves)
+        .unwrap_or(u32::MAX)
+        .min(COLUMN_MOVE_BACKOFF_CAP);
+    let budget = base.saturating_mul(1u64 << exponent);
+    assert!(budget >= base, "the budget never shrinks below its base");
+    budget
+}
 
 /// **Who folds a round's `Accepted`s**: the opener itself, or a proxy leader
 /// it delegated the round to (#142). An explicit state beside the counted
@@ -283,6 +297,41 @@ impl<Id, V> Rounds<Id, V> {
         stalled
     }
 
+    /// The colocated rounds of a grid that waited for their column too long:
+    /// re-sent at least `base * 2^moves` times since they opened or last
+    /// moved, the exponent capped at [`COLUMN_MOVE_BACKOFF_CAP`]. What a
+    /// leader moves to the next column ([`Rounds::move_to`]). The budget
+    /// doubles with each move of the round, so a round whose columns are
+    /// all slow, not dead, waits longer at each column and stops moving
+    /// once the budget outlasts the delay, while a round whose column holds
+    /// a dead acceptor reaches a live column after at most `cols - 1` moves.
+    ///
+    /// # Panics
+    ///
+    /// If an assertion on its own invariants, preconditions or postconditions
+    /// fails: a programmer error, never an operating condition.
+    #[must_use]
+    pub(crate) fn stalled_in_column(&self, base: u64) -> Vec<Slot> {
+        let stalled: Vec<Slot> = self
+            .by_slot
+            .iter()
+            .filter(|(_, r)| {
+                r.column.is_some()
+                    && r.proxy().is_none()
+                    && r.resends >= column_move_budget(base, r.moves)
+            })
+            .map(|(s, _)| *s)
+            .collect();
+        assert!(
+            stalled.iter().all(|s| self
+                .by_slot
+                .get(s)
+                .is_some_and(|r| r.accepted_by().is_some())),
+            "a round that moves holds a colocated tally"
+        );
+        stalled
+    }
+
     /// Every round re-sent at least `after` times without closing, whatever
     /// its custody: what a tally that holds nothing durable **evicts** (a
     /// proxy leader's bounded retention in [`ProxyLeader::tick`]).
@@ -456,6 +505,10 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             return false;
         }
         round.custody = Custody::colocated(own_vote);
+        // The re-sends so far counted re-delegations to a proxy that did not
+        // answer, not waits on the column: the round waits its whole column
+        // budget before a move (`stalled_in_column`).
+        round.resends = 0;
         assert!(round.proxy().is_none(), "a round taken back is colocated");
         true
     }
@@ -636,12 +689,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             sometimes,
             round.moves > 0,
             "phase2: a moved round is chosen"
-        );
-        probe!(
-            sometimes,
-            round.column.is_some()
-                && accepted_by.len() < config.phase2_addressees(round.column).len(),
-            "phase2: a column decides on fewer than all its acceptors"
         );
         Some((round.ballot, round.command.clone()))
     }

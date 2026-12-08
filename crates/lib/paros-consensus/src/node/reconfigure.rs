@@ -78,11 +78,6 @@ pub enum ReconfigureRefusal {
     /// [`AcceptorConfig`], which cannot exist malformed — and carried here so
     /// a refusal is one type wherever it is judged.
     Malformed,
-    /// The leadership is not settled: a Phase-1-shaped recovery or a
-    /// repair probe is still open. A reconfiguration moves
-    /// a *settled* leadership to a new ballot; the caller retries once the
-    /// recovery closes.
-    Unsettled,
     /// The round space is exhausted: no strictly higher ballot exists.
     RoundExhausted,
     /// Nothing proves that each configuration in force still answers this
@@ -100,6 +95,13 @@ pub enum ReconfigureRefusal {
     /// current configuration credits a window, so while the GC of a prior
     /// configuration is not effective, the members that both share are its
     /// proof. The caller retries after the next window closes.
+    ///
+    /// Within the fault bound of the paper every configuration in force
+    /// still has a live seal, so the guard does not refuse for lack of live
+    /// members there (a slow member can still miss a window). It refuses when
+    /// more fail, for example a whole column of a full-column grid: Phase 2
+    /// still runs on the other columns, and a campaign would stop the
+    /// journal for good (`specs/tla/reconfig-guards/`, `no_proven`).
     Unproven,
 }
 
@@ -182,13 +184,12 @@ impl ColocatedNode {
         if config == self.belief.config() {
             return ReconfigureResult::Refused(ReconfigureRefusal::Unchanged);
         }
-        // A reconfiguration moves a *settled* leadership: Phase-1-shaped work
-        // still open (an inherited recovery, a CTRL repair probe) is tied to the quorum that reported it, and a
-        // leadership a higher `Prepare` already passed holds nothing worth
-        // moving.
-        if !self.leadership_settled() || self.ballot < self.acceptor.promised() {
-            return ReconfigureResult::Refused(ReconfigureRefusal::Unsettled);
-        }
+        // The leader simply advances to a fresh ballot (MMP §4.3), settled or
+        // not: an open recovery or repair probe dies with the old ballot, and
+        // the new ballot's Phase 1 over H_b' reports the same slots again
+        // (`specs/tla/reconfig-guards/`, `no_settled`). Safety never rests on
+        // a refusal here: `node/` checks `Agreement` with campaigns at any
+        // time.
         if !self.leadership_proven() {
             return ReconfigureResult::Refused(ReconfigureRefusal::Unproven);
         }

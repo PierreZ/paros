@@ -446,8 +446,8 @@ impl ColocatedNode {
         self.try_decide(slot);
     }
 
-    /// Move the leader's colocated round at `slot` to `column` (#533 (move a
-    /// stuck round)) and fan its `Accept` out there: the same ballot and
+    /// Move the leader's colocated round at `slot` to `column` (#1663 (the
+    /// leader picks a live column)) and fan its `Accept` out there: the same ballot and
     /// command, the tally started again in the new column with this node's
     /// own accept when it is a member of that column. Whether it moved.
     pub(super) fn move_round_to(&mut self, slot: Slot, column: usize) -> bool {

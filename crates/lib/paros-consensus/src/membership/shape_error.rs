@@ -19,11 +19,14 @@ pub enum ShapeError {
     /// The membership names no member: no quorum can form.
     NoMember,
     /// The quorum system does not admit the membership: a grid that does not
-    /// tile it, quorums that do not cross-intersect, or a grid that is not
-    /// full-column and whose Phase-1 quorums do not meet.
+    /// tile it, or a grid with fewer than two rows or two columns.
     QuorumNotAdmitted,
     /// A proxy or replica count is above [`super::MAX_ROLE_COUNT`].
     RoleCountOverCap,
+    /// A proxy or replica count is one: one proxy leader or one replica
+    /// survives no failure (Compartmentalized Paxos §3.1, §2.3: at least
+    /// `f + 1` of each).
+    RoleCountOfOne,
 }
 
 impl ShapeError {
@@ -34,6 +37,7 @@ impl ShapeError {
             Self::NoMember => "a membership names at least one member",
             Self::QuorumNotAdmitted => "an acceptor configuration admits its quorum system",
             Self::RoleCountOverCap => "a configuration's role counts are at most the cap",
+            Self::RoleCountOfOne => "a configuration deploys no role alone: zero, or two or more",
         }
     }
 }
@@ -57,6 +61,7 @@ mod tests {
             ShapeError::NoMember,
             ShapeError::QuorumNotAdmitted,
             ShapeError::RoleCountOverCap,
+            ShapeError::RoleCountOfOne,
         ];
         for (i, a) in all.iter().enumerate() {
             assert_eq!(a.to_string(), a.rule());

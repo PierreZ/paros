@@ -15,7 +15,7 @@ impl ColocatedNode {
         // the node's one copy of the chosen command, which the replica reads
         // back through its `ChosenLog` port, so no write may replace it with
         // another command. A wire `Accept` is judged before it gets here; a
-        // re-proposal, a `move_round` or a recovery of this node's own is
+        // re-proposal, a column move or a recovery of this node's own is
         // judged here.
         if self.replica.is_chosen(slot) {
             assert!(
@@ -443,7 +443,7 @@ impl ColocatedNode {
     /// probe. Both tallies were reported by a Phase-1 quorum and re-propose
     /// or decide on its strength, so only a settled leadership delegates a
     /// round (a proxy never runs a round that a fresh recovery depends on),
-    /// sets a GC floor, reconfigures and fills up to a vote watermark, and a
+    /// sets a GC floor and fills up to a vote watermark, and a
     /// removed leader resigns only once settled. Always true on a node that
     /// does not lead: Phase-1-shaped work dies with the leadership
     /// (`assert_leadership_state_invariants`).

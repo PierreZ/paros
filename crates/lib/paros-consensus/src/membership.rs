@@ -35,13 +35,12 @@
 //! the whole membership. The claims that rest on *any* Phase-2 quorum — a
 //! leader's standing authority, the GC fence — ask
 //! the column-less predicate and are satisfied by any column's quorum. The
-//! read side mirrors it (#143): on a full-column grid (`acks = rows`) a quorum
-//! read is addressed to **one row** (`QuorumSystem::row_of` — `ctx % rows`,
+//! read side mirrors it (#143): on a grid a quorum read is addressed to
+//! **one row** (`QuorumSystem::row_of` — `ctx % rows`,
 //! `QuorumSystem::phase1_addressees`) and judged by that row alone
-//! (`QuorumSystem::is_phase1_quorum_in`); on any other grid it asks the
-//! whole membership. An election's `Prepare` goes to the whole membership,
-//! and any Phase-1 quorum (one acceptor of every column on a full-column
-//! grid) completes it for its own configuration `C_b`. Every other
+//! (`QuorumSystem::is_phase1_quorum_in`). An election's `Prepare` goes to the
+//! whole membership, and any Phase-1 quorum (one acceptor of every column)
+//! completes it for its own configuration `C_b`. Every other
 //! configuration of `H_b` must be **sealed**
 //! (`QuorumSystem::is_phase1_seal`, decision 31, #1209): on a full-column
 //! grid that is also one promise in each row, so a quorum read over any of

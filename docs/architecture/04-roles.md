@@ -27,8 +27,8 @@ journal, and the journal's leader-uuid rules (section 2) sit on top, judged at a
 
 **The write path.** The leader only *sequences*: it gives each command a slot and hands it off.
 A proxy leader does the Phase-2 work for that slot, so the leader's CPU and network stop being the
-bottleneck. Acceptors may form acceptor partitions, so a Phase-2 quorum is a majority of one
-acceptor partition and not a majority of all (#532 (acceptor partitions)).
+bottleneck. Acceptors may form the grid of SRSM §3.2, so a Phase-2 quorum is one column and not
+a majority of all (#1662 (keep only the full-column grid)).
 Replicas learn chosen slots, walk the contiguous prefix and apply them; that apply is where the
 journal state machine judges each `Write`, `Truncate` and `SetLeader`. Batchers and unbatchers
 (multi-writer journals only, section 2.4) group many clients' writes into one slot and fan the
@@ -51,9 +51,8 @@ answers back out.
 `QuorumRead`). The server holding the journal's replica state asks one Phase-1 quorum (a row) for
 the highest slot each acceptor has voted in. Any chosen slot was voted by some acceptor in every
 row, so the maximum covers everything chosen. The server waits until its applied prefix reaches
-that maximum, then answers. The drawings show a full grid, where a row is a Phase-1 quorum. In
-the partitioned grid of the service, Phase 1 takes F+1 of every column (section 3.4). The row
-read on a full grid is safe across a change of members only with a Phase 1 that reaches each
+that maximum, then answers. On the grid a row is a Phase-1 quorum (section 3.4). The row
+read is safe across a change of members only with a Phase 1 that reaches each
 row of the old grid (decision 31, section 2.5).
 
 ```

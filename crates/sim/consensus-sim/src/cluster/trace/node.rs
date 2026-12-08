@@ -113,11 +113,10 @@ pub(super) fn trace(flavor: &Flavor, events: &[ClusterEvent]) -> Trace {
         "TraceOwner",
         Value::Seq(ballots.iter().map(|ballot| node(ballot.node)).collect()),
     );
-    let (cols, acks) = match flavor.quorum {
-        QuorumSystem::Majority => (0, 0),
-        QuorumSystem::Grid { cols, acks, .. } => (cols, acks),
+    let cols = match flavor.quorum {
+        QuorumSystem::Majority => 0,
+        QuorumSystem::Grid { cols, .. } => cols,
     };
     trace.define("TraceCols", int(cols));
-    trace.define("TraceAcks", int(acks));
     trace
 }

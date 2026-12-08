@@ -22,7 +22,7 @@ three_ballots_restart pass       ci
 # `NoLearnRecord`, a reachability control: a node learned a slot that it never
 # voted for, so its record comes from the learn.
 learn_record          violation  ci
-# A 2 x 2 full grid, a slot chosen in any column, one slot, two commands.
+# A 2 x 2 grid, a slot chosen in any column, one slot, two commands.
 full_grid_any         pass       ci
 # Controls that break `Agreement`: fresh commands start at `from` (two commands);
 # an acceptor answers before its write is on disk (one restart); a wiped acceptor
@@ -38,26 +38,23 @@ live_down             pass       ci
 live_restart          pass       ci
 lost                  violation  ci
 gap_skip              violation  ci
-# A 2 x 2 full grid. A Phase-1 quorum in one column breaks `Agreement`. One
+# A 2 x 2 grid. A Phase-1 quorum in one column breaks `Agreement`. One
 # acceptor down: its column cannot decide (`Ends` breaks). With a slot chosen in
-# any column, the other column decides (`Ends` passes): `move_round` restores this.
+# any column, the other column decides (`Ends` passes): the move of a stalled
+# round to the next column restores this (`resend_pending`; `grid-move/`
+# checks that the move reaches a whole column).
 full_grid_one_column  violation  ci
 full_grid_down        violation  ci
 full_grid_down_move   pass       ci
-# A 3 x 2 partitioned grid (F = 1), one acceptor down in each partition: `Ends`.
-partitions_down       pass       ci
 # One restart: the node keeps a prefix of what it learned (about 3 minutes).
 restart               pass       long
 # One wipe, the identity rule (about 2.5 minutes).
 wipe                  pass       long
 # Every node catches up: `Ends` and `Spreads` (about 15 minutes).
 spreads               pass       long
-# A 2 x 2 full grid, a slot chosen in any column (about 13 minutes, before the
+# A 2 x 2 grid, a slot chosen in any column (about 13 minutes, before the
 # learn record and the any-column quorums).
 full_grid             pass       long
-# A 3 x 2 partitioned grid, a slot chosen in any column. Bounded at 50 minutes:
-# no violation in 33 million distinct states, not a proof.
-partitions            pass       long  50
 # One wipe and one restart, of nodes that are not the last leader, the identity
 # rule: the run still ends (about 13 minutes, 2 workers). Two wipes leave only
 # the last leader, no majority: the control.

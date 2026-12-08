@@ -158,13 +158,13 @@ place that waits for the broken member, fails.
   that is gone, or with a member that did not prove it serves, starts a change.
 
 **Rule 2 at the control plane: the size changes only by a resize record.** A set has a durable
-size, 2F+1 for each acceptor partition, F the survive number of the journal that owns it. A
+size, 2F+1, F the survive number of the journal that owns it. A
 failure never changes the size: the size is the recorded number of members, and a member that is
 gone does not change it. A change of members replaces named members one for one, and the
 caller names the target set. The coordinator first writes the new size in the control journal.
 Three events cause it, and no other step changes a size:
 
-1. a `configure` for a journal (a new `survive` or `partitions`, section 3.4);
+1. a `configure` for a journal (a new `survive`, section 3.4);
 2. a cell that grows, for the sets of its own control journals only (decision 5, as decisions 17
    and 18 limit it);
 3. an operator who lowers a number.

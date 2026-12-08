@@ -6,23 +6,21 @@ EXTENDS CtrlGrid, Grid, TLC
 \* configurations set.
 CONSTANTS a1, a2, a3, a4, a5, a6, c1, c2
 
-\* The partitioned grid of the journal (§J5.1 of docs/journal/, at the git
-\* tag journal-design-a) with
-\* F = 1: two columns of 2F + 1 = 3 acceptors, a write on F + 1 = 2 of one
-\* column, Phase 1 on 3 - 2 + 1 = 2 of every column. Row-major: column 0 is
-\* a1, a3, a5 and column 1 is a2, a4, a6.
+\* The grid of 2 x 3: three columns of two acceptors, a write on a whole
+\* column, Phase 1 on one acceptor of every column. Row-major: column 0 is
+\* a1, a4; column 1 is a2, a5; column 2 is a3, a6. A majority of the six
+\* (four) can miss column 0 whole.
 G6 == <<a1, a2, a3, a4, a5, a6>>
 GridMembersOf == [c \in {c1} |-> GridMembers(G6)]
-GridQ1Of == [c \in {c1} |-> GridQ1(G6, 2, 2, 0)]
-GridQ2Of == [c \in {c1} |-> GridQ2(G6, 2, 2)]
+GridQ1Of == [c \in {c1} |-> GridQ1(G6, 3, 0)]
+GridQ2Of == [c \in {c1} |-> GridQ2(G6, 3)]
 
-\* A smaller grid for CI: two columns of two, a write on one acceptor,
-\* Phase 1 on both acceptors of each column. Column 0 is a1, a3; column 1
-\* is a2, a4. A majority of the four is three.
+\* A smaller grid for CI: 2 x 2, a write on a whole column, Phase 1 on one
+\* acceptor of each column. Column 0 is a1, a3; column 1 is a2, a4.
 G4 == <<a1, a2, a3, a4>>
 Grid4MembersOf == [c \in {c1} |-> GridMembers(G4)]
-Grid4Q1Of == [c \in {c1} |-> GridQ1(G4, 2, 1, 0)]
-Grid4Q2Of == [c \in {c1} |-> GridQ2(G4, 2, 1)]
+Grid4Q1Of == [c \in {c1} |-> GridQ1(G4, 2, 0)]
+Grid4Q2Of == [c \in {c1} |-> GridQ2(G4, 2)]
 
 \* A majority of three, for the checks that need three ballots.
 M3 == {a1, a2, a3}

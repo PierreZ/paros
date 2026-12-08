@@ -21,43 +21,37 @@ pub enum QuorumSystem {
     /// acceptor. The plain deployment's system and the default.
     #[default]
     Majority,
-    /// An **acceptor grid** (Compartmentalized Paxos §3.2, *Compartmentalization
-    /// 2*; Flexible Paxos §4, grid quorums), generalized to **acceptor
-    /// partitions** (#532 (acceptor partitions)): the sorted membership laid
-    /// out row-major in `rows × cols`, member `i` at `(i / cols, i % cols)`,
-    /// so the layout is a pure function of the configuration and every node
-    /// derives the same one. A column is a **partition**. **A Phase-2 quorum
-    /// is any `acks` acceptors of one column; a Phase-1 quorum is any
-    /// `rows - acks + 1` acceptors of every column.** Inside one column the
-    /// two counts add up to more than the column, so every Phase-1 quorum
-    /// meets every Phase-2 quorum by construction
-    /// (`QuorumSystem::cross_intersects`). Acks from two columns never add
+    /// The **acceptor grid** of Compartmentalized Paxos (§3.2,
+    /// *Compartmentalization 2*): the sorted membership laid out row-major in
+    /// `rows × cols`, member `i` at `(i / cols, i % cols)`, so the layout is a
+    /// pure function of the configuration and every node derives the same
+    /// one. **A Phase-2 quorum is a whole column; a Phase-1 quorum is one
+    /// acceptor of every column** (any whole row is one). A column and a set
+    /// that holds one acceptor of every column always meet, so every Phase-1
+    /// quorum meets every Phase-2 quorum by construction
+    /// (`QuorumSystem::cross_intersects`). Votes from two columns never add
     /// up.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
     /// ([`QuorumSystem::column_of`], `slot % cols`), so every acceptor sees
     /// `1 / cols` of the commands and the acceptor tier's throughput scales
-    /// with `cols`. What it costs: an election and a quorum read need
-    /// answers from every column. `acks = rows` is the full-column grid of
-    /// Compartmentalized Paxos: one dead acceptor freezes its column (until
-    /// the leader moves the round, #533 (move a stuck round)), and a Phase 1
-    /// needs one acceptor of every column (any full row is one). The
-    /// partitions of [`QuorumSystem::partitions`] are `rows = 2F+1`, `acks = F+1`: a
-    /// majority of one partition decides, a majority of every partition
-    /// elects. The `1 × n` and `n × 1` grids
-    /// are well formed here, and a deployment's own business.
+    /// with `cols`; each quorum read is addressed to one row
+    /// (`QuorumSystem::row_of`), so the read load scales with `rows`. What
+    /// it costs: an election needs an answer from every column, and one dead
+    /// acceptor freezes its column until the leader moves the round to the
+    /// next column ([`crate::ColocatedNode::resend_pending`]). Two rows do not
+    /// meet, so an election seals each row (`QuorumSystem::is_phase1_seal`).
     ///
-    /// Well-formed over `n` members when `rows >= 1`, `cols >= 1`,
-    /// `1 <= acks <= rows` and `rows * cols == n` ([`QuorumSystem::admits`]);
-    /// a configuration that does not admit its grid cannot be constructed.
+    /// Well-formed over `n` members when `rows >= 2`, `cols >= 2` and
+    /// `rows * cols == n` ([`QuorumSystem::admits`]): the paper's
+    /// `r, w >= f + 1` with `f >= 1`. A configuration that does not admit its
+    /// grid cannot be constructed.
     Grid {
-        /// Rows of the grid: the acceptors of one column (one partition).
+        /// Rows of the grid: the acceptors of one column, and the modulus a
+        /// read's row is drawn from.
         rows: usize,
-        /// Columns of the grid: the partitions, and the modulus a slot's
-        /// column is drawn from.
+        /// Columns of the grid: the modulus a slot's column is drawn from.
         cols: usize,
-        /// The accepts of one column that choose a value, `1..=rows`.
-        acks: usize,
     },
 }
 
@@ -151,23 +145,6 @@ pub(super) fn rank_is_in(rank: u64, count: usize) -> bool {
     inside
 }
 
-/// How many members of column `column` of a `cols`-wide grid laid
-/// row-major over `members` are in `voters`: the count a partition's quorum
-/// compares (#532 (acceptor partitions)).
-pub(super) fn column_votes<I: Ord>(
-    members: &[I],
-    cols: usize,
-    column: usize,
-    voters: &BTreeSet<I>,
-) -> usize {
-    let height = grid_column(members, cols, column).count();
-    let voted = grid_column(members, cols, column)
-        .filter(|m| voters.contains(*m))
-        .count();
-    assert!(voted <= height, "a column counts at most its own members");
-    voted
-}
-
 /// Whether every member of `group` voted.
 pub(super) fn all_voted<'a, I: Ord + 'a>(
     group: impl IntoIterator<Item = &'a I>,
@@ -177,8 +154,8 @@ pub(super) fn all_voted<'a, I: Ord + 'a>(
 }
 
 impl QuorumSystem {
-    /// The full-column grid of `rows × cols`: a slot is chosen once every
-    /// acceptor of its column accepted it (`acks = rows`).
+    /// The grid of `rows × cols`: a slot is chosen once every acceptor of
+    /// its column accepted it.
     ///
     /// ```
     /// use std::collections::BTreeSet;
@@ -203,51 +180,7 @@ impl QuorumSystem {
     /// ```
     #[must_use]
     pub const fn grid(rows: usize, cols: usize) -> Self {
-        QuorumSystem::Grid {
-            rows,
-            cols,
-            acks: rows,
-        }
-    }
-
-    /// `partitions` acceptor partitions of `2F+1` acceptors each, `F` being
-    /// `f`, Compartmentalized Paxos's `f` and the `machines` of a journal's
-    /// `survive` (#532 (acceptor partitions)): a grid of `2F+1` rows and one
-    /// column per partition, where a majority (`F+1`) of one partition
-    /// chooses a slot and a majority of every partition elects.
-    #[must_use]
-    pub const fn partitions(f: usize, partitions: usize) -> Self {
-        QuorumSystem::Grid {
-            rows: 2 * f + 1,
-            cols: partitions,
-            acks: f + 1,
-        }
-    }
-
-    /// The acceptors of every column a Phase-1 quorum holds under a grid:
-    /// `rows - acks + 1`, one more than a column can lose and still
-    /// choose. `None` under a majority.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn phase1_per_column(self) -> Option<usize> {
-        match self {
-            QuorumSystem::Majority => None,
-            QuorumSystem::Grid { rows, acks, .. } => {
-                let per_column = rows.saturating_sub(acks).saturating_add(1);
-                // With `acks` inside the column, the two counts overlap.
-                if (1..=rows).contains(&acks) {
-                    assert!(
-                        per_column + acks > rows,
-                        "inside a column a Phase-1 count meets a Phase-2 count"
-                    );
-                }
-                Some(per_column)
-            }
-        }
+        QuorumSystem::Grid { rows, cols }
     }
 
     /// The number of acceptors a **Phase-1** quorum over a membership of
@@ -264,17 +197,13 @@ impl QuorumSystem {
     pub fn phase1_quorum_size(self, members: usize) -> usize {
         let size = match self {
             QuorumSystem::Majority => majority_of(members),
-            // `rows - acks + 1` in each of the `cols` columns.
-            QuorumSystem::Grid { cols, .. } => {
-                cols.saturating_mul(self.phase1_per_column().unwrap_or(0))
-            }
+            // One acceptor of each column.
+            QuorumSystem::Grid { cols, .. } => cols,
         };
         // The guard is part of the assertion: a tiled grid only.
-        if let QuorumSystem::Grid { rows, cols, acks } = self {
+        if let QuorumSystem::Grid { rows, cols } = self {
             assert!(
-                !(1..=rows).contains(&acks)
-                    || rows.checked_mul(cols) != Some(members)
-                    || size <= members,
+                rows.checked_mul(cols) != Some(members) || rows == 0 || size <= members,
                 "a Phase-1 quorum fits inside a tiled membership"
             );
         }
@@ -292,14 +221,14 @@ impl QuorumSystem {
     pub fn phase2_quorum_size(self, members: usize) -> usize {
         let size = match self {
             QuorumSystem::Majority => majority_of(members),
-            // `acks` of one column.
-            QuorumSystem::Grid { acks, .. } => acks,
+            // One whole column.
+            QuorumSystem::Grid { rows, .. } => rows,
         };
         // The guard is part of the assertion: a tiled grid only.
-        if let QuorumSystem::Grid { rows, cols, .. } = self {
+        if let QuorumSystem::Grid { rows, cols } = self {
             assert!(
-                rows.checked_mul(cols) != Some(members) || size > rows || size <= members,
-                "a column's quorum fits inside a tiled membership"
+                rows.checked_mul(cols) != Some(members) || cols == 0 || size <= members,
+                "a column fits inside a tiled membership"
             );
         }
         size
@@ -322,13 +251,9 @@ impl QuorumSystem {
         }
         let tolerated = match self {
             QuorumSystem::Majority => members.saturating_sub(majority_of(members)),
-            // Phase 1 dies once one column loses `acks` acceptors; Phase 2
-            // once every column loses `rows - acks + 1`.
-            QuorumSystem::Grid { rows, cols, acks } => {
-                let phase1 = acks - 1;
-                let phase2 = cols.saturating_mul(rows - acks + 1) - 1;
-                phase1.min(phase2)
-            }
+            // Phase 1 dies once one column loses all its `rows` acceptors;
+            // Phase 2 once every column loses one.
+            QuorumSystem::Grid { rows, cols } => (rows - 1).min(cols - 1),
         };
         assert!(
             tolerated < members.max(1),
@@ -340,11 +265,9 @@ impl QuorumSystem {
     /// Whether every Phase-1 quorum of a membership of `members` intersects
     /// every Phase-2 quorum of it — the one fact Paxos safety rests on. For
     /// [`QuorumSystem::Majority`] it is arithmetic, `2q > n`: the two phases
-    /// take the same `q`. For [`QuorumSystem::Grid`]
-    /// it is **per column, true by construction**: a Phase-1 quorum holds
-    /// `rows - acks + 1` of every column and a Phase-2 quorum `acks` of one,
-    /// and those two counts overlap inside that column — whatever `rows` and
-    /// `cols` are, as long as `1 <= acks <= rows`.
+    /// take the same `q`. For [`QuorumSystem::Grid`] it is **true by
+    /// construction**: a Phase-1 quorum holds one acceptor of every column,
+    /// and a Phase-2 quorum is a whole column.
     ///
     /// # Panics
     ///
@@ -352,7 +275,7 @@ impl QuorumSystem {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub(crate) fn cross_intersects(self, members: usize) -> bool {
-        let intersects = match self {
+        match self {
             // Two majorities always meet: the arithmetic is the assertion.
             QuorumSystem::Majority => {
                 assert!(
@@ -363,50 +286,8 @@ impl QuorumSystem {
                 );
                 true
             }
-            QuorumSystem::Grid { rows, acks, .. } => (1..=rows).contains(&acks),
-        };
-        // Inside a column the two counts meet (`phase1_per_column` asserts
-        // the overlap).
-        if intersects && let QuorumSystem::Grid { rows, .. } = self {
-            assert!(
-                self.phase1_per_column()
-                    .is_some_and(|per_column| per_column <= rows),
-                "a grid's Phase-1 count fits in a column"
-            );
-        }
-        intersects
-    }
-
-    /// Whether every two Phase-1 quorums of one configuration meet. Paxos
-    /// safety does not need it (it needs [`QuorumSystem::cross_intersects`]),
-    /// but the read fence does: a read that asks a Phase-1 quorum sees a
-    /// campaign that ran over another one only when the two meet. A majority
-    /// meets itself. A grid meets itself when `2 * (rows - acks + 1) > rows`:
-    /// true of the partitions ([`QuorumSystem::partitions`]), false of a
-    /// full-column grid ([`QuorumSystem::grid`]), where two rows do not meet
-    /// and an election seals each row instead ([`QuorumSystem::is_phase1_seal`]).
-    /// `specs/tla/grid/` checks the formula (`Phase1Meets`, with its control
-    /// `grid_full_rows`).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error.
-    #[must_use]
-    pub(crate) fn phase1_quorums_meet(self) -> bool {
-        match self {
-            QuorumSystem::Majority => true,
-            QuorumSystem::Grid { rows, .. } => {
-                let per_column = self
-                    .phase1_per_column()
-                    .expect("a grid has a Phase-1 count per column");
-                let meet = per_column.saturating_mul(2) > rows;
-                // A full-column grid asks one acceptor per column: with two
-                // rows or more, two rows do not meet.
-                if per_column == 1 && rows >= 2 {
-                    assert!(!meet, "two rows of a full-column grid do not meet");
-                }
-                meet
-            }
+            // A grid with no row or no column has no quorum to meet.
+            QuorumSystem::Grid { rows, cols } => rows >= 1 && cols >= 1,
         }
     }
 
@@ -417,17 +298,13 @@ impl QuorumSystem {
     /// so a wire boundary can *refuse* a malformed configuration before
     /// constructing one, where the constructor would panic.
     ///
-    /// A majority admits every non-empty membership. A grid
-    /// admits `n` when `rows >= 1`, `cols >= 1`, `1 <= acks <= rows` and
-    /// `rows * cols == n` — the layout must tile the membership exactly, or some row or column would
-    /// be short and the set-membership predicates would answer for a member
-    /// that does not exist. A grid that is not full-column (`acks < rows`)
-    /// must also have Phase-1 quorums that meet
-    /// (`QuorumSystem::phase1_quorums_meet`): an election seals each row
-    /// only on a full-column grid, so on any other grid a leaderless read
-    /// sees a campaign only through a common acceptor. `rows = 4, acks = 3`
-    /// is refused: TLC finds a stale read across a change of members there
-    /// (#1483 (read fence on a grid whose Phase-1 quorums do not meet)).
+    /// A majority admits every non-empty membership. A grid admits `n` when
+    /// `rows >= 2`, `cols >= 2` and `rows * cols == n`. The layout must tile
+    /// the membership exactly, or some row or column would be short and the
+    /// set-membership predicates would answer for a member that does not
+    /// exist. The two minimums are the paper's `r, w >= f + 1` with `f >= 1`
+    /// (Compartmentalized Paxos §3.2): a `1 × n` grid survives no failure in
+    /// Phase 1, and an `n × 1` grid none in Phase 2.
     ///
     /// # Panics
     ///
@@ -437,12 +314,8 @@ impl QuorumSystem {
     pub fn admits(self, members: usize) -> bool {
         let admits = match self {
             QuorumSystem::Majority => members >= 1 && self.cross_intersects(members),
-            QuorumSystem::Grid { rows, cols, acks } => {
-                rows >= 1
-                    && cols >= 1
-                    && (1..=rows).contains(&acks)
-                    && rows.checked_mul(cols) == Some(members)
-                    && (acks == rows || self.phase1_quorums_meet())
+            QuorumSystem::Grid { rows, cols } => {
+                rows >= 2 && cols >= 2 && rows.checked_mul(cols) == Some(members)
             }
         };
         // Admission is exactly what Paxos safety needs: every admitted system
@@ -453,13 +326,6 @@ impl QuorumSystem {
                 "an admitted system cross-intersects"
             );
             assert!(members >= 1, "an admitted system has a member");
-            // The read fence: Phase-1 quorums meet, or an election seals
-            // each row of a full-column grid.
-            assert!(
-                self.phase1_quorums_meet()
-                    || matches!(self, QuorumSystem::Grid { rows, acks, .. } if acks == rows),
-                "an admitted grid seals its rows or its Phase-1 quorums meet"
-            );
         }
         admits
     }
@@ -527,12 +393,9 @@ impl QuorumSystem {
     }
 
     /// The **row** a quorum read is addressed to under this quorum system
-    /// (#143): `ctx % rows` on a full-column [`QuorumSystem::Grid`] (`acks =
-    /// rows`, where one acceptor of every column is a Phase-1 quorum and a
-    /// row is one), `None` — the whole membership — under a majority or a
-    /// grid whose column decides on fewer than all its
-    /// acceptors: there a read needs `rows - acks + 1` of every column, and
-    /// one row is not enough (#532 (acceptor partitions)).
+    /// (#143): `ctx % rows` on a [`QuorumSystem::Grid`], where one acceptor
+    /// of every column is a Phase-1 quorum and a row is one; `None` — the
+    /// whole membership — under a majority.
     /// The Phase-1 twin of [`QuorumSystem::column_of`]: a pure function of
     /// the read's token, so the core draws nothing (a driver that wants to
     /// perturb the choice does so through its own hook, never here).
@@ -548,11 +411,10 @@ impl QuorumSystem {
     pub(crate) fn row_of(self, ctx: u64) -> Option<usize> {
         let row = match self {
             QuorumSystem::Majority => None,
-            QuorumSystem::Grid { rows, acks, .. } => (acks == rows).then(|| residue(ctx, rows)),
+            QuorumSystem::Grid { rows, .. } => Some(residue(ctx, rows)),
         };
-        if let (QuorumSystem::Grid { rows, acks, .. }, Some(row)) = (self, row) {
+        if let (QuorumSystem::Grid { rows, .. }, Some(row)) = (self, row) {
             assert!(row < rows.max(1), "a read's row lies inside the grid");
-            assert!(acks == rows, "only a full-column grid reads one row");
         } else {
             assert!(row.is_none(), "only a grid names a row");
         }
@@ -589,13 +451,13 @@ impl QuorumSystem {
 
     /// Whether `row` names a read row of this system: `None` under a
     /// majority (the whole membership), and on a grid
-    /// either `None` or, on a full-column grid only, a row below `rows`.
+    /// either `None` or a row below `rows`.
     #[must_use]
     pub(crate) fn admits_read_row(self, row: Option<usize>) -> bool {
         match (self, row) {
             (_, None) => true,
             (QuorumSystem::Majority, Some(_)) => false,
-            (QuorumSystem::Grid { rows, acks, .. }, Some(row)) => acks == rows && row < rows,
+            (QuorumSystem::Grid { rows, .. }, Some(row)) => row < rows,
         }
     }
 
@@ -604,7 +466,7 @@ impl QuorumSystem {
     /// conclude anything about what an earlier ballot could have chosen.
     /// Identical to [`QuorumSystem::is_phase2_quorum`] under
     /// [`QuorumSystem::Majority`]. A voter outside `members` never counts.
-    /// Under a grid this is `rows - acks + 1` acceptors of every column — the
+    /// Under a grid this is one acceptor of every column — the
     /// row-less form an election asks; a quorum read addressed to one row is
     /// judged by [`QuorumSystem::is_phase1_quorum_in`] with that row.
     ///
@@ -628,9 +490,8 @@ impl QuorumSystem {
     /// Whether `voters` form a **Phase-1** quorum over `members` **in
     /// `row`**: the form a quorum read asks (#143), judged by the row it
     /// was addressed to. `None` names no row — the whole membership under a
-    /// majority, `rows - acks + 1` acceptors of every
-    /// column under a grid. A named row is a quorum when it is whole, on a
-    /// full-column grid only.
+    /// majority, one acceptor of every column under a grid. A named row is a
+    /// quorum when it is whole.
     ///
     /// # Panics
     ///
@@ -655,14 +516,14 @@ impl QuorumSystem {
                 Self::is_majority(members, voters)
             }
             // The named row lies wholly in `voters`, or every column holds
-            // `rows - acks + 1` of them.
-            QuorumSystem::Grid { rows, cols, acks } => {
+            // one of them.
+            QuorumSystem::Grid { rows, cols } => {
                 if let Some(row) = row {
-                    acks == rows && row < rows && all_voted(grid_row(members, cols, row), voters)
+                    row < rows && all_voted(grid_row(members, cols, row), voters)
                 } else {
-                    let per_column = self.phase1_per_column().unwrap_or(usize::MAX);
                     cols >= 1
-                        && (0..cols).all(|c| column_votes(members, cols, c, voters) >= per_column)
+                        && (0..cols)
+                            .all(|c| grid_column(members, cols, c).any(|m| voters.contains(m)))
                 }
             }
         };
@@ -676,19 +537,18 @@ impl QuorumSystem {
 
     /// Whether `voters` **seal** `members` for an election (decision 31,
     /// #1209): a Phase-1 quorum ([`QuorumSystem::is_phase1_quorum`]) and, on
-    /// a full-column grid (`acks = rows`), one voter in **each row**. An
+    /// a grid, one voter in **each row**. An
     /// election asks it of each configuration of `H_b` other than its own
     /// `C_b`.
     ///
-    /// On a full-column grid a quorum read asks one row, and two rows never
-    /// meet. A Phase 1 that one row alone completes leaves the other rows
+    /// On a grid a quorum read asks one row, and two rows never meet. A Phase 1 that one row alone completes leaves the other rows
     /// unaware of the new ballot, so a reader of such a row misses what a
     /// column of the new configuration chooses (`specs/tla/reads/`, check
     /// `grid_full`). With one promise in each row, each row holds an acceptor
     /// whose `PreReadAck` names the new ballot and ends the read (check
-    /// `grid_full_seal_others`). A majority and a partitioned grid read over
-    /// the whole membership, which meets every Phase-1 quorum: there the seal
-    /// is the Phase-1 quorum.
+    /// `grid_full_seal_others`). A majority reads over the whole membership,
+    /// which meets every Phase-1 quorum: there the seal is the Phase-1
+    /// quorum.
     ///
     /// # Panics
     ///
@@ -698,21 +558,14 @@ impl QuorumSystem {
     pub(crate) fn is_phase1_seal<I: Ord>(self, members: &[I], voters: &BTreeSet<I>) -> bool {
         let quorum = self.is_phase1_quorum(members, voters);
         let rows_heard = match self {
-            QuorumSystem::Grid { rows, cols, acks } if acks == rows => (0..rows).all(|row| {
+            QuorumSystem::Grid { rows, cols } => (0..rows).all(|row| {
                 grid_row(members, cols, row)
                     .iter()
                     .any(|m| voters.contains(m))
             }),
-            _ => true,
+            QuorumSystem::Majority => true,
         };
-        let seal = quorum && rows_heard;
-        // The seal asks more than a Phase-1 quorum, never less.
-        assert!(!seal || quorum, "a seal holds a Phase-1 quorum");
-        // Outside a full-column grid it asks nothing more.
-        if !matches!(self, QuorumSystem::Grid { rows, acks, .. } if acks == rows) {
-            assert!(seal == quorum, "only a full-column grid seals its rows");
-        }
-        seal
+        quorum && rows_heard
     }
 
     /// Whether `node` is one of the acceptors a Phase-1 message in `row` is
@@ -794,7 +647,7 @@ impl QuorumSystem {
     /// Whether `voters` form a **Phase-2** quorum over `members`: the accepts
     /// that choose a value, and every claim that rests on one — a leader's
     /// standing authority (`CheckQuorum`) and the GC fence's custody claim. A voter outside `members` never counts. Under a
-    /// grid this is `acks` acceptors of *any* one column — the column-less
+    /// grid this is *any* one whole column — the column-less
     /// form the standing claims ask; a round that was addressed to one
     /// column is judged by
     /// [`QuorumSystem::is_phase2_quorum_in`] with that column.
@@ -818,14 +671,13 @@ impl QuorumSystem {
     /// Whether `voters` form a **Phase-2** quorum over `members` **in
     /// `column`**: the form a decision asks, judged by the column the round
     /// was addressed to. `None` names no column — the whole membership under
-    /// a majority, `acks` acceptors of *any* one column
-    /// under a grid. Acks from two columns never add up.
+    /// a majority, *any* one whole column under a grid. Acks from two columns never add up.
     ///
     /// A vote from outside the column never counts here, even from a
     /// configured acceptor: an acceptor that received a misrouted or
     /// duplicated `Accept` may well have accepted it (acceptor guards are
     /// pool-based, never configuration-based), but the round's quorum is its
-    /// column, and only `acks` of that column prove the value chosen. The caller
+    /// column, and only that whole column proves the value chosen. The caller
     /// keeps such a vote out of the tally
     /// ([`QuorumSystem::is_phase2_addressee`]); the decision restates it.
     ///
@@ -851,11 +703,11 @@ impl QuorumSystem {
                 );
                 Self::is_majority(members, voters)
             }
-            QuorumSystem::Grid { cols, acks, .. } => match column {
+            QuorumSystem::Grid { cols, .. } => match column {
                 Some(column) => {
-                    column < cols && column_votes(members, cols, column, voters) >= acks
+                    column < cols && all_voted(grid_column(members, cols, column), voters)
                 }
-                None => (0..cols).any(|c| column_votes(members, cols, c, voters) >= acks),
+                None => (0..cols).any(|c| all_voted(grid_column(members, cols, c), voters)),
             },
         };
         // A quorum is never assembled out of strangers alone.

@@ -1,0 +1,27 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# `KeepsWriting`: the journal chooses slots for ever, whatever reconfiguration
+# the operator asks (#1665 (model the reconfigure guards)).
+# The code, with a whole column of the grid down, and within the fault bound.
+code         pass       ci
+code_f       pass       ci
+# Settled is not needed for liveness, with one reconfiguration: a
+# reconfiguration during the recovery opens a campaign whose Phase 1 recovers
+# the same slots again. Safety needs no guard: `node/` lets every ballot
+# campaign (`Prepare`) in any state, the recovery of another ballot open or
+# not, and checks `Agreement` (`mm.cfg` and the other matchmaker checks).
+no_settled   pass       ci
+# Proven is not needed within the fault bound of the paper, and the paper's
+# rule (neither guard) keeps writing there.
+no_proven_f  pass       ci
+paper        pass       ci
+# Proven is needed once a whole column is down: Phase 2 still runs on the
+# other columns, but the campaign needs a Phase 1 of the old grid, which no
+# live set forms, so the journal stops for ever.
+no_proven    violation  ci
+# Reach: the guard does refuse in that case.
+reach        violation  ci

@@ -239,10 +239,10 @@ the WPaxos read (section 10) established for one region with several availabilit
   is therefore not adopted.
 - paros's grid cannot express zone survival either: rows and columns are positional over sorted
   ids, and with column = zone a zone loss kills every row, with row = zone it kills every column.
-  Acceptor partitions stay the opt-in throughput layout (section 3.4, `partitions` above 1,
-  #532 (acceptor partitions)), with their cost (an election needs a majority of every acceptor
-  partition) stated to the tenant that picks them; one acceptor partition is the
-  zone-surviving default.
+  The grid of SRSM §3.2 is the opt-in throughput layout (section 3.4; the acceptor partitions
+  left on 2026-12-07, #1662 (keep only the full-column grid)), with its cost (a write waits for
+  a whole column, an election needs a member of every column) stated to the tenant that picks
+  it; the majority is the zone-surviving default.
 - What is adopted (decided on 2026-10-07, #215), detailed below: failure domains inside
   `AcceptorConfig`, a placement rule judged through `QuorumSystem` and never a count, the leader
   following its writer (WPaxos's steal, section 3.4; it used `relinquish_to`, and the cooperative handoff left the core on 2026-12-02, Pierre, `docs/archive/handoff/`),
@@ -293,8 +293,7 @@ a zone only when spread 2/2/1.
 
 - **Acceptors**: `survive=2` 2/2/1, the lone acceptor preferably in the zone that
   writes least (a later reconfiguration adjusts it); `survive=1` 1/1/1;
-  `survive=0` none (section 3.4); with `partitions` above 1 the rule applies to
-  each partition (amended on 2026-10-14, #532 (acceptor partitions); see grids below).
+  `survive=0` none (section 3.4); for a grid see grids below.
 - **Matchmakers**: 1/1/1 or 2/2/1, majorities only; a tenant's matchmaker preferably never
   shares a machine with its acceptors, while capacity permits.
 - **Stateless roles**: at least one frontend per zone. A journal with three proxy leaders or
@@ -313,18 +312,18 @@ where the region has one. Its status line says so (section 3.6): `wants 2 machin
 **Grids and failure domains** (decided on 2026-10-28, #748 (survive), #749 (configure plan),
 #755 (partitions leave durability)).
 
-- **The zone rule applies per acceptor partition** (per column). Each column spreads over the
-  zones like one majority. A column inside one zone is refused by the rule's second predicate
-  (no domain commits alone). Such a column would also block every later reconfiguration,
-  because Phase 1 needs a majority of every old column.
+- **The zone rule applies per column.** Each column spreads over the zones. A column inside one
+  zone is refused by the rule's second predicate (no domain commits alone). Such a column would
+  also block every later reconfiguration, because Phase 1 needs a member of every old column.
+  These bullets were written for the acceptor partitions, which left on 2026-12-07 (#1662); the
+  zones of the grid are designed again with L18 of §12.
 - **A zone loss strikes every column at the same time.** After it, each column has spent its
   margin, and one more failure in any of the `P` columns stops elections. The plan states it,
   for example `after a zone loss: 0 spare per column, 3 columns at risk`. The grid controller
   heals then only where a placement meets the zone rule; on three zones none does, so it holds
   and alerts once for the zone (section 5.1, #1260 (journal health measures)).
 - **Regions are the same.** With regions as the failure domain the same holds. Region survival
-  and AZ survival stay separate guarantees (below). For a multi-region journal with partitions,
-  the plan recommends 3/3/3 per column.
+  and AZ survival stay separate guarantees (below).
 
 **A zone loss, a region loss.** A regional cell serves through the loss of one zone. The loss of
 its region takes it down by design: cells are not failover domains (section 3.7), resolvers

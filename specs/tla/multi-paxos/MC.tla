@@ -10,37 +10,32 @@ CONSTANTS a1, a2, a3, a4, a5, a6
 Majorities == MajorityQuorums(Acceptors)
 MajQ2 == [s \in Slots |-> Majorities]
 
-\* A slot's Phase-2 quorums on a grid: `acks` acceptors of column s % cols
+\* A slot's Phase-2 quorum on a grid: the whole column s % cols
 \* (`column_of`).
-SlotQ2(M, cols, acks) == [s \in Slots |-> GridQ2At(M, cols, acks, s % cols)]
+SlotQ2(M, cols) == [s \in Slots |-> GridQ2At(M, cols, s % cols)]
 
-\* A slot's Phase-2 quorums when the round may move: `acks` acceptors of
-\* any one column (`move_round`, `propose_in`; the decision is judged in the
-\* round's current column, `proposer/rounds.rs`). It holds the home column.
-AnyQ2(M, cols, acks) == [s \in Slots |-> GridQ2(M, cols, acks)]
+\* A slot's Phase-2 quorums when the round may move: any one whole column
+\* (the move of a stalled round to the next column in `resend_pending`, and
+\* `propose_in`; the decision is judged in the round's current column,
+\* `proposer/rounds.rs`). It holds the home column. `grid-move/` checks
+\* that the move of the code reaches a whole column.
+AnyQ2(M, cols) == [s \in Slots |-> GridQ2(M, cols)]
 
-\* A control: a Phase-1 quorum is `rows - acks + 1` acceptors of one column
-\* only, not of every column.
-GridQ1OneColumn(M, cols, acks) ==
+\* A control: a Phase-1 quorum is one acceptor of one column only, not of
+\* every column.
+GridQ1OneColumn(M, cols) ==
   {Q \in SUBSET GridMembers(M) :
-     \E j \in 0..(cols - 1) :
-       Cardinality(Q \cap GridColumn(M, cols, j)) >= GridPhase1Count(M, cols, acks, 0)}
+     \E j \in 0..(cols - 1) : Q \cap GridColumn(M, cols, j) # {}}
 
 \* The owners of ballots 1 and 2.
 Own3 == [b \in Ballots |-> IF b % 3 = 1 THEN a1 ELSE IF b % 3 = 2 THEN a2 ELSE a3]
 
-\* Four acceptors in a 2 x 2 grid: the full grid (acks = rows).
+\* Four acceptors in a 2 x 2 grid.
 Layout4 == <<a1, a2, a3, a4>>
-FullQ1 == GridQ1(Layout4, 2, 2, 0)
-FullQ2 == SlotQ2(Layout4, 2, 2)
-FullQ2Any == AnyQ2(Layout4, 2, 2)
-FullQ1Bad == GridQ1OneColumn(Layout4, 2, 2)
-
-\* Six acceptors in a 3 x 2 grid: two partitions with F = 1 (acks = F + 1).
-Layout6 == <<a1, a2, a3, a4, a5, a6>>
-PartQ1 == GridQ1(Layout6, 2, 2, 0)
-PartQ2 == SlotQ2(Layout6, 2, 2)
-PartQ2Any == AnyQ2(Layout6, 2, 2)
+FullQ1 == GridQ1(Layout4, 2, 0)
+FullQ2 == SlotQ2(Layout4, 2)
+FullQ2Any == AnyQ2(Layout4, 2)
+FullQ1Bad == GridQ1OneColumn(Layout4, 2)
 
 \* Every acceptor may restart (safety checks).
 AllAcceptors == Acceptors

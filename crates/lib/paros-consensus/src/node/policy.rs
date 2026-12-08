@@ -6,6 +6,7 @@
 use super::{
     Ballot, ColocatedNode, MatchmakerId, NodeId, NodeRole, ProxyId, QuorumSystem, Round, Slot,
 };
+use crate::contract::limits::COLUMN_MOVE_RESENDS;
 
 impl ColocatedNode {
     /// Re-broadcast a fair bounded page of this leader's in-flight `Accept`
@@ -35,6 +36,27 @@ impl ColocatedNode {
     /// the proxy it was handed to, whose re-fan-out is P2b-idempotent, and
     /// the round counts the re-delegation so a proxy that never answers
     /// becomes visible ([`ColocatedNode::take_back_delegated`]).
+    ///
+    /// **A round that waits too long for its column moves to the next one**
+    /// (Compartmentalized Paxos §3.2: Phase 2 goes to "an arbitrary column").
+    /// On a grid one dead acceptor stops its column, so a colocated round
+    /// re-sent [`COLUMN_MOVE_RESENDS`] times without a decision moves to
+    /// column `(c + 1) % cols`: the same slot, ballot and command, its tally
+    /// started again in the new column. Each move doubles the wait before
+    /// the next one ([`COLUMN_MOVE_BACKOFF_CAP`]), so a round whose columns
+    /// are all slow stops moving once the wait outlasts the delay. The move
+    /// is always safe: inside one ballot a slot has one value, so the votes
+    /// left in the old column are harmless; every Phase-1 quorum meets every
+    /// column, so a later election finds the value or proves it was not
+    /// chosen. Slots are independent, so the new column needs no backfill.
+    /// A delegated round does not move: its votes are the proxy's, and the
+    /// leader takes it back first ([`ColocatedNode::take_back_delegated`]).
+    /// `specs/tla/grid-move/` checks that the rule ends a slot with any one
+    /// acceptor down, and its controls that a rule that skips a column does
+    /// not.
+    ///
+    /// [`COLUMN_MOVE_RESENDS`]: crate::contract::limits::COLUMN_MOVE_RESENDS
+    /// [`COLUMN_MOVE_BACKOFF_CAP`]: crate::contract::limits::COLUMN_MOVE_BACKOFF_CAP
     ///
     /// # Panics
     ///
@@ -67,8 +89,43 @@ impl ColocatedNode {
                 accept.proxy,
             );
         }
+        self.move_stalled_rounds();
         self.assert_marks_monotone(marks);
         self.assert_invariants();
+    }
+
+    /// Move each colocated grid round that waited out its budget in its
+    /// column to the next column (see [`ColocatedNode::resend_pending`]).
+    fn move_stalled_rounds(&mut self) {
+        let QuorumSystem::Grid { cols, .. } = self.belief.config().quorum_system() else {
+            return;
+        };
+        for slot in self
+            .proposer
+            .rounds()
+            .stalled_in_column(COLUMN_MOVE_RESENDS)
+        {
+            let Some(column) = self
+                .proposer
+                .rounds()
+                .by_slot()
+                .get(&slot)
+                .and_then(Round::column)
+            else {
+                continue;
+            };
+            assert!(column < cols, "a round runs in a column of the grid");
+            let next = (column + 1) % cols;
+            let moved = self.move_round_to(slot, next);
+            // A grid has two columns or more, so the next one is another.
+            assert!(moved, "a stalled colocated round moves to the next column");
+            if let Some(round) = self.proposer.rounds().by_slot().get(&slot) {
+                assert!(
+                    round.column() == Some(next),
+                    "a moved round runs in its new column"
+                );
+            }
+        }
     }
 
     /// **Take back** every delegated round re-delegated at least
@@ -147,58 +204,6 @@ impl ColocatedNode {
         self.assert_marks_monotone(marks);
         self.assert_invariants();
         taken
-    }
-
-    /// **Move a stuck round to another column** (#533 (move a stuck round)):
-    /// the leader's open, colocated Phase-2 round at `slot` is addressed from
-    /// here on to `column` of the grid in force — the same slot, ballot and
-    /// command — and its tally counts only the new column's accepts. Returns
-    /// whether it moved: `false` on a node that is not the leader, under a
-    /// majority (no column), with no round open at
-    /// `slot`, for a delegated round (its votes are the proxy's; take it
-    /// back first), or when the round already runs in `column`.
-    ///
-    /// **The driver calls this** for a round that stayed open for its own
-    /// budget of re-sends ([`Round::resends`]): a column that cannot reach
-    /// its quorum (one acceptor of a full-column grid down, a majority of a
-    /// partition down) otherwise holds its slots, and the apply walk stalls
-    /// behind the first one. Which column, and when, is driver policy.
-    ///
-    /// **Always safe**, like the column override of
-    /// [`ColocatedNode::propose_in`]: inside one ballot a slot has one value,
-    /// so the votes left in the old column are harmless; every column is a
-    /// Phase-2 quorum group and every Phase-1 quorum meets every column's
-    /// Phase-2 quorum, so a later election finds the value or proves it was
-    /// not chosen. Slots are independent, so the new column needs no
-    /// backfill.
-    ///
-    /// # Panics
-    ///
-    /// If `column` is not a column of the grid in force — the driver derives
-    /// it from [`ColocatedNode::acceptors`], so this is a programmer error —
-    /// or an internal invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, slot = slot.0, column)))]
-    pub fn move_round(&mut self, slot: Slot, column: usize) -> bool {
-        self.assert_landed();
-        if self.role != NodeRole::Leader {
-            return false;
-        }
-        let QuorumSystem::Grid { cols, .. } = self.belief.config().quorum_system() else {
-            return false;
-        };
-        assert!(column < cols, "a round moves to a column of the grid");
-        let marks = self.durable_marks();
-        let moved = self.move_round_to(slot, column);
-        // A moved round runs in its new column, or it decided at once.
-        if moved && let Some(round) = self.proposer.rounds().by_slot().get(&slot) {
-            assert!(
-                round.column() == Some(column),
-                "a moved round runs in its new column"
-            );
-        }
-        self.assert_marks_monotone(marks);
-        self.assert_invariants();
-        moved
     }
 
     /// Advance the next bounded page of deferred chosen-prefix application or

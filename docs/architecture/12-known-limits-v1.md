@@ -9,7 +9,7 @@ chapter now names the entry here. An entry says what v1 does, and what decides t
 An entry does not change a recorded decision.
 
 Entries L1, L2, L16 and L17 are about the consensus core, and L15 about the journal controller. Entries
-L3 to L14 are about the service above
+L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
 `journal-design-a`, and the parosd plan (#1409 (build the layered parosd)) decides each point
@@ -98,3 +98,10 @@ when its part is built again.
   whatever their values; v1 uses `max_age: 4` and `silent_windows: 2`, and the caller chooses
   its `Policy`. A walk where feedback arrives late in the quiet phase is not built. #1421 (the
   cell runs the controller of each journal) decides it.
+
+### 12.5 The grid in the service
+
+- **L18. How a person asks for a grid** (§3.4). The acceptor partitions and their `partitions`
+  word left on 2026-12-07 (#1662 (keep only the full-column grid)). The core builds the
+  full-column grid of SRSM §3.2; the `configure` word that sizes its rows and columns from the
+  survive number is decided when the service is built again above the core.

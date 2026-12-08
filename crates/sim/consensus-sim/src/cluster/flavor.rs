@@ -121,7 +121,7 @@ macro_rules! for_each_flavor {
     ($m:ident) => {
         $m! {
             multi_paxos,
-            partitions,
+            grid,
             proxies,
             compartments,
             compaction,
@@ -177,19 +177,17 @@ impl Flavor {
         }
     }
 
-    /// Acceptor partitions: three rows, two columns, a majority of one
-    /// column decides.
+    /// The grid of Compartmentalized Paxos with every Phase 2 colocated: two
+    /// rows, three columns, a whole column decides. A column with a node
+    /// down holds its rounds until the leader moves them to the next column
+    /// (`ColocatedNode::resend_pending`).
     #[must_use]
-    pub fn partitions() -> Self {
+    pub fn grid() -> Self {
         Self {
-            name: "partitions",
+            name: "grid",
             acceptors: 6,
-            quorum: QuorumSystem::Grid {
-                rows: 3,
-                cols: 2,
-                acks: 2,
-            },
-            options: &[Action::MoveRound],
+            quorum: QuorumSystem::grid(2, 3),
+            options: &[Action::Resend],
             reach: &[
                 reach::NAMED_COLUMN,
                 reach::MOVED_ROUND,
@@ -366,7 +364,7 @@ impl Flavor {
                 Action::Read,
                 Action::Truncate,
                 Action::Reconfigure,
-                Action::MoveRound,
+                Action::Resend,
                 Action::Admit,
             ],
             reach: &[
@@ -392,12 +390,7 @@ impl Flavor {
             name: "reconfiguring",
             steer: Steer::Reconfiguring,
             late: 0,
-            options: &[
-                Action::Read,
-                Action::Truncate,
-                Action::Reconfigure,
-                Action::MoveRound,
-            ],
+            options: &[Action::Read, Action::Truncate, Action::Reconfigure],
             reach: &[
                 reach::RECONFIGURED,
                 reach::CHOSEN_RECONFIGURED,
@@ -564,7 +557,7 @@ impl Flavor {
             Action::Read
             | Action::Truncate
             | Action::Reconfigure
-            | Action::MoveRound
+            | Action::Resend
             | Action::Rot
             | Action::Retire
             | Action::Rejoin

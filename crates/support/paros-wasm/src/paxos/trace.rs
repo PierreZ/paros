@@ -502,18 +502,10 @@ impl Recorder {
             return "a quorum of every older configuration".to_string();
         }
         match system {
-            QuorumSystem::Grid { rows, .. } if phase == "phase1" => {
-                match system.phase1_per_column() {
-                    Some(1) | None => "one acceptor of every column".to_string(),
-                    Some(per) => format!("{per} of the {rows} acceptors of every column"),
-                }
+            QuorumSystem::Grid { .. } if phase == "phase1" => {
+                "one acceptor of every column".to_string()
             }
-            QuorumSystem::Grid { rows, acks, .. } if acks == rows => {
-                "the full column of the slot".to_string()
-            }
-            QuorumSystem::Grid { rows, acks, .. } => {
-                format!("{acks} of the {rows} acceptors of the slot's column")
-            }
+            QuorumSystem::Grid { .. } => "the full column of the slot".to_string(),
             _ if phase == "phase1" => {
                 format!("{} of {members}", system.phase1_quorum_size(members))
             }

@@ -25,7 +25,7 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Flavor | Model | Trace spec | Walks |
 |---|---|---|---|
 | Single decree | `decree/` | `decree/DecreeTrace.tla` | the decree walk (`src/decree.rs`) |
-| Multi-Paxos on a majority, a grid, partitions | `multi-paxos/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `partitions` |
+| Multi-Paxos on a majority and a grid | `multi-paxos/`, `grid-move/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `grid` |
 | Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `compartments` |
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |

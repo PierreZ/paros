@@ -9,16 +9,6 @@
 use super::*;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::matchmaker::{MatchPurpose, MatchRefusal};
-use crate::membership::QuorumSystem;
-
-/// `members` as a `1 × n` grid: the one row is the only Phase-1 quorum,
-/// so every Phase 1 needs every member, and one acceptor decides.
-fn all_of(members: &[u64]) -> AcceptorConfig {
-    AcceptorConfig::new(
-        members.iter().copied().map(NodeId).collect(),
-        QuorumSystem::grid(1, members.len()),
-    )
-}
 
 /// Persist `n`'s ready batch into `storage`, as a driver does, and return
 /// the matchmaking requests it sends.
@@ -57,9 +47,10 @@ fn register(mms: &mut [Matchmaker], request: &MatchRequest) {
     }
 }
 
-/// Gap A. Configuration `{0,1,2,3}` as a `1 × n` grid. A reconfiguration to
-/// `{0,1,2}` wins at 12 and its floor is effective. Node 2 missed it, and
-/// its campaign registers the stale belief `(13, {0,1,2,3})`. Node 3 did
+/// Gap A. Configuration `{0,3}`, a majority of two: every Phase 1 needs both.
+/// A reconfiguration to `{0,1,2}` wins at 12 and its floor is effective.
+/// Node 2 missed it, and its campaign registers the stale belief
+/// `(13, {0,3})`. Node 3 did
 /// not campaign: its fence is its last membership, below 12. If it retired
 /// on the floor 12, every later campaign would need its promise and no
 /// leader would win again. The node must not retire on the floor alone.
@@ -71,9 +62,9 @@ fn a_stale_belief_of_another_node_holds_the_removed_member() {
         .matchmaker_set()
         .expect("a matchmaker deployment")
         .generation;
-    let old = all_of(&[0, 1, 2, 3]);
-    let new = all_of(&[0, 1, 2]);
-    // Node 0 led at 3 under `{0,1,2,3}`: node 3 was a member at 3.
+    let old = cfg(&[0, 3]);
+    let new = cfg(&[0, 1, 2]);
+    // Node 0 led at 3 under `{0,3}`: node 3 was a member at 3.
     let member_at = ballot(3, 0);
     register(
         &mut mms,
@@ -298,10 +289,10 @@ fn a_retirement_check_under_a_live_leader_is_asked_again() {
 
 /// The TLA+ trace of #1002 (retire fence gaps), found by the model of
 /// PR #1021: a slow registration reaches a matchmaker after that
-/// matchmaker answered the retire check. Configuration `{0,1,2}` with
-/// a `1 × n` grid. A reconfiguration to `{0,1}` wins at 12 at matchmakers 0 and
-/// 1, and its floor is effective there. Node 1's slow campaign registers
-/// the stale belief `(13, {0,1,2})` at matchmaker 0 first. Node 2 asks
+/// matchmaker answered the retire check. Configuration `{0,2}`, a majority
+/// of two: every Phase 1 needs both. A reconfiguration to `{0,1}` wins at 12
+/// at matchmakers 0 and 1, and its floor is effective there. Node 1's slow
+/// campaign registers the stale belief `(13, {0,2})` at matchmaker 0 first. Node 2 asks
 /// every matchmaker; matchmaker 1 answers first, and only then does the
 /// slow registration reach it; matchmaker 2 answers next. A quorum (1 and 2)
 /// said that nothing names node 2, but matchmakers 0 and 1 hold the stale
@@ -319,9 +310,9 @@ fn a_registration_after_the_check_does_not_strand_a_retired_member() {
         .matchmaker_set()
         .expect("a matchmaker deployment")
         .generation;
-    let old = all_of(&[0, 1, 2]);
-    let new = all_of(&[0, 1]);
-    // Node 0 led at 3 under `{0,1,2}`: node 2 was a member at 3.
+    let old = cfg(&[0, 2]);
+    let new = cfg(&[0, 1]);
+    // Node 0 led at 3 under `{0,2}`: node 2 was a member at 3.
     let member_at = ballot(3, 0);
     register(
         &mut mms,
@@ -405,8 +396,8 @@ fn retire_node_2(
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
     let mut n2 = ColocatedNode::new(storage, Limits::DEFAULT);
     let generation = n2.matchmaker_set().expect("a set").generation;
-    let old = all_of(&[0, 1, 2]);
-    let new = all_of(&[0, 1]);
+    let old = cfg(&[0, 1, 2]);
+    let new = cfg(&[0, 1]);
     // Node 0 led at 3 under `{0,1,2}`, then removed node 2 at 12; the floor
     // 12 is effective at every matchmaker.
     let member_at = ballot(3, 0);
@@ -808,8 +799,8 @@ fn a_running_journal_booked_again_rejoins() {
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
     let mut n2 = ColocatedNode::new(&storage, Limits::DEFAULT);
     let generation = n2.matchmaker_set().expect("a set").generation;
-    let old = all_of(&[0, 1, 2]);
-    let new = all_of(&[0, 1]);
+    let old = cfg(&[0, 1, 2]);
+    let new = cfg(&[0, 1]);
     let member_at = ballot(3, 0);
     register(
         &mut mms,
