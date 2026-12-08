@@ -9,8 +9,11 @@
 # The code, with a whole column of the grid down, and within the fault bound.
 code         pass       ci
 code_f       pass       ci
-# Settled is not needed: a reconfiguration during the recovery opens a
-# campaign whose Phase 1 recovers the same slots again.
+# Settled is not needed for liveness, with one reconfiguration: a
+# reconfiguration during the recovery opens a campaign whose Phase 1 recovers
+# the same slots again. Safety needs no guard: `node/` lets every ballot
+# campaign (`Prepare`) in any state, the recovery of another ballot open or
+# not, and checks `Agreement` (`mm.cfg` and the other matchmaker checks).
 no_settled   pass       ci
 # Proven is not needed within the fault bound of the paper, and the paper's
 # rule (neither guard) keeps writing there.

@@ -97,7 +97,8 @@ pub enum ReconfigureRefusal {
     /// proof. The caller retries after the next window closes.
     ///
     /// Within the fault bound of the paper every configuration in force
-    /// still forms a seal, so the guard never refuses there. It refuses when
+    /// still has a live seal, so the guard does not refuse for lack of live
+    /// members there (a slow member can still miss a window). It refuses when
     /// more fail, for example a whole column of a full-column grid: Phase 2
     /// still runs on the other columns, and a campaign would stop the
     /// journal for good (`specs/tla/reconfig-guards/`, `no_proven`).

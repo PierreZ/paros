@@ -140,11 +140,11 @@ fn a_delegated_round_is_the_proxys_until_taken_back() {
         rounds.stalled_delegations(0).is_empty(),
         "a taken-back round is no delegation"
     );
-    assert_eq!(
-        rounds.stalled(1),
-        vec![Slot(3)],
-        "the re-send count is the round's, whatever its custody"
+    assert!(
+        rounds.stalled(1).is_empty(),
+        "a taken-back round starts its re-send count again"
     );
+    assert_eq!(rounds.by_slot()[&Slot(3)].resends(), 0);
     assert!(rounds.fold_accepted(
         NodeId(1),
         ballot(1, 0),

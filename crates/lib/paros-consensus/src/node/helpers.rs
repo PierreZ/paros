@@ -443,7 +443,7 @@ impl ColocatedNode {
     /// probe. Both tallies were reported by a Phase-1 quorum and re-propose
     /// or decide on its strength, so only a settled leadership delegates a
     /// round (a proxy never runs a round that a fresh recovery depends on),
-    /// sets a GC floor, reconfigures and fills up to a vote watermark, and a
+    /// sets a GC floor and fills up to a vote watermark, and a
     /// removed leader resigns only once settled. Always true on a node that
     /// does not lead: Phase-1-shaped work dies with the leadership
     /// (`assert_leadership_state_invariants`).

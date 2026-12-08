@@ -46,7 +46,6 @@ use paros_consensus::matchmaker::{
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
 use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
-use paros_consensus::proposer::Round;
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
@@ -1737,17 +1736,25 @@ impl Cluster {
                 node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
             }
             if resend {
-                let moves = |node: &ColocatedNode| -> u64 {
+                // Per slot, so a round that closes in the same call does not
+                // hide another one's move.
+                let moves = |node: &ColocatedNode| -> Vec<(u64, u64)> {
                     node.proposer()
                         .rounds()
                         .by_slot()
-                        .values()
-                        .map(Round::moves)
-                        .sum()
+                        .iter()
+                        .map(|(slot, round)| (slot.0, round.moves()))
+                        .collect()
                 };
                 let before = moves(node);
                 node.resend_pending();
-                sometimes!(moves(node) > before, reach::MOVED_ROUND);
+                let shifted = moves(node).iter().any(|(slot, after)| {
+                    before
+                        .iter()
+                        .find(|(s, _)| s == slot)
+                        .is_some_and(|(_, was)| after > was)
+                });
+                sometimes!(shifted, reach::MOVED_ROUND);
                 if matchmaking {
                     node.resend_matchmaking();
                     node.resend_gc();

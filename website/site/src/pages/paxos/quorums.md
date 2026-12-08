@@ -47,7 +47,7 @@ acceptor, and two values are chosen.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots. After three re-sends with no answer, the leader moves the slot to the next column (<code>ColocatedNode::resend_pending</code>).</li>
+<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots. After a few re-sends with no answer, the leader moves the slot to the next column, and it waits twice as long before each later move of that slot (<code>ColocatedNode::resend_pending</code>).</li>
 <li>No other shape: a quorum system is a majority or the grid of Compartmentalized Paxos.</li>
 </ul>
 </aside>

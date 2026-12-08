@@ -17,8 +17,10 @@ the load, and each write gets more expensive, not cheaper.
 Lay the acceptors out in a grid of `r` rows and `w` columns, with `r, w >= 2`
 (Compartmentalized Paxos §3.2). Slot `s` goes to column `s mod w`. A write needs **every**
 acceptor of its column; an election needs **one** acceptor of every column, so it meets every
-write. When an acceptor is down, its column cannot take a write: the leader moves the slot to
-the next column after a few re-sends.
+write.
+
+When an acceptor is down, its column cannot take a write. The leader moves the slot to the next
+column after a few re-sends.
 
 ## Stop some acceptors
 

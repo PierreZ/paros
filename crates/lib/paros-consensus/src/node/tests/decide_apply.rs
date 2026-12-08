@@ -381,4 +381,23 @@ fn a_delegated_round_does_not_move() {
     assert_eq!(round.column(), Some(0));
     assert_eq!(round.moves(), 0);
     assert!(round.proxy().is_some());
+    // Taken back after many re-delegations, the round waits its whole budget
+    // in its own column before it moves: the proxy was the dead party.
+    let taken = nodes[0].take_back_delegated(1);
+    assert_eq!(taken.len(), 1, "the stalled delegated round is taken back");
+    let _ = drain(&mut nodes[0]);
+    for _ in 0..COLUMN_MOVE_RESENDS - 1 {
+        nodes[0].resend_pending();
+        let _ = drain(&mut nodes[0]);
+    }
+    let round = &nodes[0].proposer.rounds().by_slot()[&Slot(0)];
+    assert!(round.proxy().is_none(), "the round is colocated now");
+    assert_eq!(round.column(), Some(0), "a taken-back round waits first");
+    nodes[0].resend_pending();
+    let _ = drain(&mut nodes[0]);
+    assert_eq!(
+        nodes[0].proposer.rounds().by_slot()[&Slot(0)].column(),
+        Some(1),
+        "then it moves like any colocated round"
+    );
 }

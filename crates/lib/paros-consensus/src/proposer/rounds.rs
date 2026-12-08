@@ -505,6 +505,10 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             return false;
         }
         round.custody = Custody::colocated(own_vote);
+        // The re-sends so far counted re-delegations to a proxy that did not
+        // answer, not waits on the column: the round waits its whole column
+        // budget before a move (`stalled_in_column`).
+        round.resends = 0;
         assert!(round.proxy().is_none(), "a round taken back is colocated");
         true
     }
