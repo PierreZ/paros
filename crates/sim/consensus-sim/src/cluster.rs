@@ -36,6 +36,7 @@ use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::Limits;
+use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -257,6 +258,10 @@ pub enum Action {
     StepDown,
     /// A leader moves the journal to another acceptor configuration.
     Reconfigure,
+    /// A leader's re-send timer fires a few times in a row, as a fast timer
+    /// does (`ColocatedNode::resend_pending`): a stalled round of a grid
+    /// moves to the next column.
+    Resend,
     /// A disk loses the value of one record and keeps its identity; a
     /// scrub may find it while the node runs.
     Rot,
@@ -281,6 +286,7 @@ const ACTIONS: &[Action] = &[
     Action::Truncate,
     Action::Read,
     Action::StepDown,
+    Action::Resend,
     Action::Rot,
     Action::Retire,
     Action::Rejoin,
@@ -374,6 +380,7 @@ impl Model for Cluster {
             Action::Claim
             | Action::Truncate
             | Action::Reconfigure
+            | Action::Resend
             | Action::Retire
             | Action::Rejoin
             | Action::Handover => [2, 1, 0],
@@ -411,6 +418,7 @@ impl Model for Cluster {
             Action::Claim => self.claim(cx),
             Action::StepDown => self.step_down(cx),
             Action::Usurp => self.usurp(cx),
+            Action::Resend => self.resend_burst(cx),
             Action::Truncate => self.truncate(cx),
             Action::Read => self.read(cx),
             Action::Reconfigure => self.reconfigure(cx),
@@ -2043,6 +2051,24 @@ impl Cluster {
                 self.drain_replica(id, cx);
             }
             Party::Proxy(_) | Party::Matchmaker(_) => {}
+        }
+    }
+
+    /// A leader's re-send timer fires up to `2 * COLUMN_MOVE_RESENDS` times
+    /// in a row. The leader is a passed one first ([`Cluster::pick_leader`]):
+    /// a passed leader that moves a stalled round cannot record it.
+    fn resend_burst(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(leader) = self.pick_leader(cx) else {
+            return;
+        };
+        let times = 1 + cx.rng().below(2 * COLUMN_MOVE_RESENDS);
+        for _ in 0..times {
+            // A drain can crash the node (a fault of the disk).
+            let Some(node) = self.node_mut(leader).live.as_mut() else {
+                return;
+            };
+            node.resend_pending();
+            self.drain_node(leader, cx);
         }
     }
 

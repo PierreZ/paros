@@ -180,6 +180,7 @@ impl Flavor {
             name: "grid",
             acceptors: 6,
             quorum: QuorumSystem::grid(2, 3),
+            options: &[Action::Resend],
             reach: &[
                 reach::NAMED_COLUMN,
                 reach::MOVED_ROUND,
@@ -356,6 +357,7 @@ impl Flavor {
                 Action::Read,
                 Action::Truncate,
                 Action::Reconfigure,
+                Action::Resend,
                 Action::Admit,
             ],
             reach: &[
@@ -381,7 +383,12 @@ impl Flavor {
             name: "reconfiguring",
             steer: Steer::Reconfiguring,
             late: 0,
-            options: &[Action::Read, Action::Truncate, Action::Reconfigure],
+            options: &[
+                Action::Read,
+                Action::Truncate,
+                Action::Reconfigure,
+                Action::Resend,
+            ],
             reach: &[
                 reach::RECONFIGURED,
                 reach::CHOSEN_RECONFIGURED,
@@ -546,6 +553,7 @@ impl Flavor {
             Action::Read
             | Action::Truncate
             | Action::Reconfigure
+            | Action::Resend
             | Action::Rot
             | Action::Retire
             | Action::Rejoin
