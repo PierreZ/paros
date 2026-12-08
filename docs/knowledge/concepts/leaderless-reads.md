@@ -135,8 +135,8 @@ of that segment bounds the read below. On the partitioned grid two Phase-1 quoru
 promise fence alone ends a read on the old grid; on a full grid the row that it asks need not
 meet the Phase-1 quorum of the new grid's first leader, and the fence needs the seal of each row
 (decision 31, #1209). An acceptor of a retired segment that loses its state answers with promise
-0, so the promise alone no longer fences; the belief half of the fence and the refusal of an
-acceptor that did not hear close that case (`specs/tla/experiments/segments/reads/` (at the git tag `journal-design-a`), #1254
+0, so the promise alone no longer fences; in design A the belief half of the fence and the
+refusal of an acceptor that did not hear closed that case (`specs/tla/experiments/segments/reads/` (at the git tag `journal-design-a`), #1254
 (leaderless reads across a reshape): `part_fence`, `fence_rows` and `wipe_belief` pass;
 `part_bare`, `fence_only`, `seal_only` and `part_wipe_fence` fail). The journal keeps this fence
 and does not read the segment table at a matchmaker quorum on each read (decided on 2026-11-20).
@@ -150,7 +150,10 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   into each slot up to a watermark it hears (`fill_to_watermark`). [SRSM §3.4] says only that
   the replica waits until it executed the entry; the fill is the paros rule that chooses it.
   `specs/tla/reads/` checks it: `live` passes, and `live_no_fill` finds the read that waits for
-  ever (#1673 (reads/ checks for the fill and the expiry)).
+  ever (#1673 (reads/ checks for the fill and the expiry)). The leader hears a watermark only
+  from its own acceptor and its own reads, so a read at another node that waits on an orphan
+  vote of a third node ends when the leader reads, or expires; the model assumes the leader
+  hears it (`specs/tla/README.md`, `reads/`, **Open**).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).

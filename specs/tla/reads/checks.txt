@@ -87,11 +87,5 @@ reads_two_slots          pass       long  50
 # `reads_three`: bounded run: no violation in 33.4 million distinct states, to depth 25 (50 minutes,
 #  1 worker).
 reads_three              pass       long  50
-# Liveness (`ReadEnds`, with `LiveSpec`): an open read ends with no expiry.
-# Only the recovery and the leader's `Noop` fill propose; a client write is not
-# fair. The controls: no leader finishes a slot that a minority voted
-# (`LiveLeader = FALSE`), and no fill (`Fill = FALSE`): an orphan vote of
-# ballot 1, outside the promise quorum of ballot 2, holds the read for ever.
-live                     pass       ci
-live_no_leader           violation  ci
-live_no_fill             violation  ci
+# The liveness checks (`live`, `live_no_leader`, `live_no_fill`) run in
+# `reads-live/`, so that the `reads` job stays inside its minutes.

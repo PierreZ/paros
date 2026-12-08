@@ -92,8 +92,10 @@ read, the held answers of a deposed leader (#1232 (held writes)); #1190 (rework 
 Phase-2 quorum of the configuration that the round's `Accept` carried, a round that moves to
 another proxy when its proxy is gone; #1188 (rework 2.9)), leaderless reads
 (`specs/tla/reads/`: the read basis of a leadership that won, the fence of a `PreReadAck` on the
-promise with the old belief fence as a control, a lagging pool, a lagging reader gated on its promise (#1228 (stale read by a lagging reader)), a restart and the refusal of a
-rebooted node, and the read replica with a stale basis in `specs/tla/read-replica/`; #1016 (model of leaderless reads), #1099 (rework 1.10)), truncation on plain
+promise with the old belief fence as a control, a lagging pool, a lagging reader gated on its promise (#1228 (stale read by a lagging reader)), a restart, a
+rebooted node that answers on its durable promise, the leader's `Noop` fill and the read expiry
+with their liveness in `specs/tla/reads-live/`, and the read replica with a stale basis in
+`specs/tla/read-replica/`; #1016 (model of leaderless reads), #1099 (rework 1.10)), truncation on plain
 Multi-Paxos (`specs/tla/truncation/`: the decided `Truncate` and the floor as a fold of the
 journal, the floor guard of Phase 1 and the retry of a refused laggard, the trim-point jump that
 keeps the promise, the vote watermark over the floor, the faulty entries of CTRL with the

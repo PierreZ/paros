@@ -981,7 +981,7 @@ impl Cluster {
     }
 
     /// The deployment a proxy leader reads: the bootstrap configuration
-    /// with no counts (a proxy never names a reply owner), and the whole
+    /// with no counts (a proxy runs no proxy and no replica), and the whole
     /// pool, late nodes too. A proxy has no registry fold of its own here:
     /// it runs any configuration a leader of the deployment registered.
     fn proxy_config(&self, id: ProxyId) -> Config {

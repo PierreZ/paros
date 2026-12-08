@@ -29,7 +29,8 @@ node 18
 node-more 6
 proxy-leader 3.5
 read-replica 1
-reads 16
+reads 19
+reads-live 3.5
 reads-rows4 9
 retire-fence 18.5
 truncation 8.5

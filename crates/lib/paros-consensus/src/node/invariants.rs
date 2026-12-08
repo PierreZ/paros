@@ -219,8 +219,7 @@ impl ColocatedNode {
 
     /// The counters count only paths the deployment has: plain Multi-Paxos
     /// never moves its configuration, so it never skips a campaign, resigns
-    /// a non-member, reads without a basis, refuses a pre-read for an
-    /// unheard belief or matchmakes; and every `Noop` fill took a slot the
+    /// a non-member, reads without a basis or matchmakes; and every `Noop` fill took a slot the
     /// allocator handed out.
     fn assert_counter_invariants(&self) {
         let counters = &self.counters;

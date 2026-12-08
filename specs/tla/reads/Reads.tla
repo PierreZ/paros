@@ -385,10 +385,11 @@ ReadServe ==
 
 \* The leader of b fills slot s with a Noop (`fill_to_watermark`): its
 \* Phase 1 is done, it has not proposed s, the Phase 1 reported nothing
-\* there, and a member of its configuration voted at s or above. In the code
-\* the leader learns that watermark from the answers to its own reads and
-\* from its own acceptor: it reads on its own leadership, so it asks its
-\* configuration. The fill is an ordinary proposal at a free slot.
+\* there, and a member of its configuration voted at s or above. The fill is
+\* an ordinary proposal at a free slot. An assumption: the leader hears the
+\* watermark of each member with no message. In the code it hears it only
+\* from its own acceptor and from the answers to its own reads, which ask its
+\* configuration (`specs/tla/README.md`, `reads/`).
 FillNoop(b, s) ==
     /\ Fill
     /\ status[b] = "leading"

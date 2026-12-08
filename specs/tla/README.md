@@ -192,7 +192,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
 | `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors), since `node/` alone does not fit in one CI job | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
-| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica with a stale basis | #1016 (model of leaderless reads), #1099 (rework 1.10), done |
+| Leaderless reads | `quorum_read.rs`, `node/quorum_reads.rs` | `reads/`; `read-replica/` for the read replica with a stale basis; `reads-live/` for the liveness (the `Noop` fill) | #1016 (model of leaderless reads), #1099 (rework 1.10), #1673 (reads/ checks for the fill and the expiry), done |
 | Truncation: the compaction floor as a fold of the journal, the trim-point jump, the retry of a laggard, the gap fill, and the faulty entries of CTRL with the repair probe, on plain Multi-Paxos | `acceptor/retention.rs`, `node/catch_up.rs`, `node/acceptor.rs`, `node.rs` (`compact`), `replica.rs` (`compaction_target`), `proposer.rs` (`slot_decidable`), `proposer/probe.rs` | `truncation/` | #1017 (truncation model), #1216 (truncation model, part 2), done |
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
@@ -813,7 +813,8 @@ of its configuration accepts each of its proposals. A client write is not fair, 
 log only the recovery and the fill propose. Restarts and the expiry are not fair. `ReadEnds`: an
 open read ends with no expiry.
 
-`reads/checks.txt` holds three checks: `live` (`ReadEnds` passes) and its controls
+`reads-live/checks.txt` holds three checks (a folder of their own that links `Reads.tla` and
+`MC.tla`, so that the `reads` job stays inside its minutes): `live` (`ReadEnds` passes) and its controls
 `live_no_leader` (no fair campaign, `LiveLeader = FALSE`) and `live_no_fill` (`Fill = FALSE`).
 The trace of `live_no_fill` is the orphan vote that `fill_to_watermark` names: `a3` votes slot 1
 at ballot 1, alone. Ballot 2 wins on a promise quorum without `a3`, so its Phase 1 reports
@@ -822,9 +823,14 @@ again: the read waits for ever. SRSM §3.4 has the reader wait until it executed
 index; the paper does not say who chooses an entry that no client writes, and the fill is the
 paros rule for it.
 
-Before #1673, the fairness of `LiveSpec` let each member accept any value at the last ballot,
-with no proposal, and let the leader propose a client value into every slot: `live` passed with no
-fill. The fairness now covers only the proposals that the leader makes.
+The model takes one assumption about the fill: the leader hears the vote watermark of each
+member of its configuration (`FillNoop` reads it with no message). In the code, the leader
+hears a watermark only from its own acceptor and from the answers to its own reads
+(`fill_to_watermark` is called in `quorum_read_in`, `on_pre_read`, `on_pre_read_ack` and
+`tick_quorum_reads`). So the check shows that a read ends once the leader reads; a read at
+another node that waits on an orphan vote that only a third node holds ends when the leader
+reads, or it expires and the client asks again. **Open**: no rule makes the leader read, and no
+model judges that case.
 
 **The read replica** (`replica_node.rs`, #1230 (rules no check tests)): the constant `Replicas`
 names the readers that are not acceptors. A replica has no promise, so nothing of its own gates
@@ -1430,8 +1436,7 @@ than one journal (a lane never mixes journals, so one lane is enough), the `NotL
 the edge (it takes no slot, so it is the same case as `TooLarge`; this is a reading of the code,
 not a check; the `NotLeader` answer of a deposed leader for a held batch is `held_notleader`), a write
 over the limits alone, the byte limit, truncation and the trim-point jump, a faulty record that
-holds the walk, the reply owner (`slot % replica_count`, which nothing routes on), a read that
-expires, and a change of members.
+holds the walk, a read that expires, and a change of members.
 
 ### `truncation/`: the compaction floor, the trim-point jump and the faulty entries, for #1017 (truncation model) and #1216 (truncation model, part 2)
 
