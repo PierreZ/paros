@@ -380,24 +380,7 @@ const FAULTS: &[Rule] = &[
 ];
 
 /// The rules of `RetireTrace`.
-const RETIRE: &[Rule] = &[
-    exists!("a node retires", ClusterEvent::Retire { .. }),
-    exists!("a retired node rejoins", ClusterEvent::Rejoin { .. }),
-    Rule {
-        name: "a node that rejoined promises",
-        met: |events| {
-            let mut back = BTreeSet::new();
-            events.iter().any(|e| match e {
-                ClusterEvent::Rejoin { node } => {
-                    back.insert(*node);
-                    false
-                }
-                ClusterEvent::Promise { acceptor, .. } => back.contains(acceptor),
-                _ => false,
-            })
-        },
-    },
-];
+const RETIRE: &[Rule] = &[exists!("a node retires", ClusterEvent::Retire { .. })];
 
 /// The rules of `HandoverTrace`.
 const HANDOVER: &[Rule] = &[

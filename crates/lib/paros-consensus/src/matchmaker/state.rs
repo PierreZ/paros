@@ -5,7 +5,7 @@
 //! Everything here is what a reboot reads back through
 //! [`RegistryStorage`](super::RegistryStorage); nothing here decides anything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
@@ -51,59 +51,6 @@ pub enum MatchmakerPhase {
     Stopped,
 }
 
-/// One matchmaker's record of a node's retirement from a journal (#1002
-/// (retire fence gaps), #1037 (rejoin)): the latest incarnation of the node it
-/// heard of, and whether the node retired in it. A retirement check of the
-/// node records `retired`; a rejoin at a later incarnation clears it. The
-/// TLA+ model `specs/tla/retire-fence` (`Rejoin = "tagged"`) checks this
-/// rule, and its controls show that a rejoin with no incarnation, or one
-/// taken before the node is back, breaks it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Retirement {
-    /// The latest incarnation of the node this record heard of.
-    pub(crate) incarnation: u64,
-    /// Whether the node retired in `incarnation`.
-    pub(crate) retired: bool,
-}
-
-impl Retirement {
-    /// The merge of two records of one node: the later incarnation wins,
-    /// and at one incarnation a retirement wins (a rejoin clears only the
-    /// retirements of earlier incarnations).
-    ///
-    /// # Panics
-    ///
-    /// If the merge loses the later incarnation: a programmer error.
-    #[must_use]
-    pub(crate) fn merge(self, other: Self) -> Self {
-        let merged = match self.incarnation.cmp(&other.incarnation) {
-            core::cmp::Ordering::Less => other,
-            core::cmp::Ordering::Greater => self,
-            core::cmp::Ordering::Equal => Self {
-                incarnation: self.incarnation,
-                retired: self.retired || other.retired,
-            },
-        };
-        assert!(
-            merged.incarnation >= self.incarnation && merged.incarnation >= other.incarnation,
-            "a merge keeps the later incarnation"
-        );
-        merged
-    }
-
-    /// Merge every record of `from` into `into`, node by node.
-    pub(crate) fn merge_all(
-        into: &mut BTreeMap<NodeId, Retirement>,
-        from: &BTreeMap<NodeId, Retirement>,
-    ) {
-        for (node, record) in from {
-            let merged = into.get(node).map_or(*record, |held| held.merge(*record));
-            into.insert(*node, merged);
-        }
-    }
-}
-
 /// The journal's registry as a handover carries it: the watermark, every
 /// registration at or above it, the effective configuration, the retirement
 /// records. A matchmaker serves one journal
@@ -124,10 +71,10 @@ pub struct JournalRegistry {
     /// GC watermark never collects, while the record it was derived from may
     /// already be below `gc_watermark` and therefore absent here.
     pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
-    /// The retirement records of the journal (for a reconstruction: the
-    /// merge over the frozen quorum, see `JournalScalars::retired`).
+    /// The retired nodes of the journal (for a reconstruction: the union
+    /// over the frozen quorum, see `JournalScalars::retired`).
     #[cfg_attr(feature = "serde", serde(default))]
-    pub retired: BTreeMap<NodeId, Retirement>,
+    pub retired: BTreeSet<NodeId>,
 }
 
 impl JournalRegistry {
@@ -209,21 +156,21 @@ pub struct JournalScalars {
     /// Keeping the *record* would mean bounding GC by it; keeping this
     /// scalar keeps GC unconditional and costs one configuration.
     pub(crate) effective: Option<(Ballot, AcceptorConfig)>,
-    /// This matchmaker's retirement record of each node of the journal
-    /// (#1002 (retire fence gaps), decided on 2026-11-12): a node is
-    /// **retired** once it asked a retirement check
+    /// The nodes this matchmaker holds **retired** from the journal (#1002
+    /// (retire fence gaps), decided on 2026-11-12): a node is retired once it
+    /// asked a retirement check
     /// ([`MatchPurpose::Retire`](super::MatchPurpose::Retire)) and no
-    /// retained registration at or above the floor named it, and no longer
-    /// once it rejoined at a later incarnation
-    /// ([`MatchPurpose::Rejoin`](super::MatchPurpose::Rejoin), #1037 (rejoin)).
-    /// Written before the answer leaves, carried into every successor
-    /// generation ([`Retirement::merge`] over the frozen quorum). Every
+    /// retained registration at or above the floor named it. A retirement
+    /// is final: a removed node id is never booked again
+    /// (`specs/tla/retire-fence`, `Rebook = FALSE`). Written before the
+    /// answer leaves, carried into every successor generation (the union
+    /// over the frozen quorum). Every
     /// registration naming a retired node is refused
     /// ([`MatchRefusal::Retired`](super::MatchRefusal::Retired)): a node
     /// retires only once every matchmaker of the set holds it here, so no
     /// later registration can make a Phase 1 need its promise.
     #[cfg_attr(feature = "serde", serde(default))]
-    pub(crate) retired: BTreeMap<NodeId, Retirement>,
+    pub(crate) retired: BTreeSet<NodeId>,
 }
 
 /// The small, persisted-whole durable scalars of a matchmaker set — the
@@ -323,17 +270,14 @@ impl MatchmakerHardState {
         self.journal
             .retired
             .iter()
-            .find(|(n, record)| record.retired && config.contains(**n))
-            .map(|(n, _)| *n)
+            .copied()
+            .find(|n| config.contains(*n))
     }
 
     /// Whether this matchmaker holds `node` as retired.
     #[must_use]
     pub(crate) fn retired_in_record(&self, node: NodeId) -> bool {
-        self.journal
-            .retired
-            .get(&node)
-            .is_some_and(|record| record.retired)
+        self.journal.retired.contains(&node)
     }
 }
 

@@ -27,10 +27,29 @@ impl Cluster {
             let node = self.node(id).live.as_ref()?;
             node.gc_effective().map(|(floor, _)| floor)
         });
+        // The planted mutant retires one node with no evidence: while the
+        // leader holds no effective floor and no matchmaker checked it. A
+        // retired node stays down for good, so the mutant retires once, and
+        // only a node that the leader's configuration leaves out: a member
+        // that stays down could cost the walk its quorum before the trace
+        // check judges the retirement.
+        let leader_members = leader
+            .and_then(|id| self.node(id).live.as_ref())
+            .map(|node| node.acceptors().members().to_vec());
+        let unchecked = self.flavor.mutant == Some(Mutant::RetireUnchecked)
+            && floor.is_none()
+            && self.retired.is_empty()
+            && leader_members.is_some();
+        let members: Vec<NodeId> = if unchecked {
+            leader_members.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let candidates: Vec<NodeId> = self
             .nodes
             .iter()
             .filter(|site| Some(site.id) != leader && site.live.is_some())
+            .filter(|site| !members.contains(&site.id))
             .map(|site| site.id)
             .collect();
         let sticky = self
@@ -62,7 +81,7 @@ impl Cluster {
             may
         };
         self.checking = (!may).then_some(id);
-        if may || self.flavor.mutant == Some(Mutant::RetireUnchecked) {
+        if may || unchecked {
             sometimes!(true, reach::RETIRED);
             cx.record(ClusterEvent::Retire { node: id });
             self.retired.insert(id);
@@ -74,12 +93,12 @@ impl Cluster {
     }
 
     /// One operator move of a [`Steer::Retiring`](super::Steer::Retiring)
-    /// walk: a reconfiguration, a retirement or a rejoin.
+    /// walk: a reconfiguration or a retirement.
     pub(super) fn operate(&mut self, cx: &mut Cx<'_, Self>) {
-        match cx.rng().below(3) {
-            0 => self.reconfigure(cx),
-            1 => self.retire(cx),
-            _ => self.rejoin(cx),
+        if cx.rng().chance(1, 2) {
+            self.reconfigure(cx);
+        } else {
+            self.retire(cx);
         }
     }
 
@@ -89,32 +108,6 @@ impl Cluster {
         self.asked
             .iter()
             .any(|(ballot, members)| *ballot > floor && members.contains(&id))
-    }
-
-    /// Book a retired node again: it boots from its disk, and its boot
-    /// rejoins. Or book again a node that runs and is no member: it
-    /// rejoins with no reboot.
-    pub(super) fn rejoin(&mut self, cx: &mut Cx<'_, Self>) {
-        let retired: Vec<NodeId> = self.retired.iter().copied().collect();
-        if let Some(&id) = cx.rng().pick(&retired) {
-            sometimes!(true, reach::REBOOKED);
-            cx.record(ClusterEvent::Rejoin { node: id });
-            self.retired.remove(&id);
-            self.boot_node(id, true, cx);
-            return;
-        }
-        let running: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .filter(|site| site.live.as_ref().is_some_and(|node| !node.is_acceptor()))
-            .map(|site| site.id)
-            .collect();
-        let Some(&id) = cx.rng().pick(&running) else {
-            return;
-        };
-        let node = self.node_mut(id).live.as_mut().expect("a running node");
-        let _ = node.rejoin();
-        self.drain_node(id, cx);
     }
 
     /// One party admits one late node to its pool: a node, a replica or a

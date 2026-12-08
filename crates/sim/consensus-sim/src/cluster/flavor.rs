@@ -95,7 +95,7 @@ pub enum Steer {
     /// gathers.
     Compacting,
     /// Steered toward retirements: half the client moves are operator
-    /// moves (a reconfiguration, a retirement or a rejoin). A retirement
+    /// moves (a reconfiguration or a retirement). A retirement
     /// needs a reconfiguration, a GC floor that a matchmaker quorum acked,
     /// a check by every matchmaker and a second retire move, which a plain
     /// walk of 150 steps seldom gathers.
@@ -105,7 +105,9 @@ pub enum Steer {
     /// reconfiguration selected needs a reconfiguration that a matchmaker
     /// quorum registered, a leadership of the new configuration that
     /// settles, and a round it delegates, which a plain walk of 150 steps
-    /// seldom gathers.
+    /// seldom gathers. Half of the reconfigurations first crash a member
+    /// that holds a vote above its chosen prefix, so the new round's Phase 1
+    /// meets a restarted voter (`Cluster::crash_a_voter`).
     Reconfiguring,
 }
 
@@ -395,14 +397,15 @@ impl Flavor {
                 reach::RECONFIGURED,
                 reach::CHOSEN_RECONFIGURED,
                 reach::PROXY_COMMIT,
+                reach::VOTER_CRASHED,
             ],
             ..Self::reconfigured_compartments()
         }
     }
 
-    /// Matchmakers with reconfiguration, retirement and rejoin: the
-    /// operator retires a node the effective GC floor released, and books
-    /// a retired node again. The last spare joins the pool late, so a
+    /// Matchmakers with reconfiguration and retirement: the operator
+    /// retires a node the effective GC floor released, and never names a
+    /// removed node again. The last spare joins the pool late, so a
     /// configuration can name a node outside a pool.
     #[must_use]
     pub fn retirement() -> Self {
@@ -410,24 +413,18 @@ impl Flavor {
             name: "retirement",
             spares: 3,
             late: 1,
-            options: &[
-                Action::Reconfigure,
-                Action::Retire,
-                Action::Rejoin,
-                Action::Admit,
-            ],
+            options: &[Action::Reconfigure, Action::Retire, Action::Admit],
             reach: &[
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
                 reach::RETIRED,
-                reach::REBOOKED,
                 reach::ADMITTED,
             ],
             ..Self::matchmakers()
         }
     }
 
-    /// Retirement and rejoin, steered toward retirements
+    /// Retirement, steered toward retirements
     /// ([`Steer::Retiring`]): the walk of `matchmaker/`'s retirement trace
     /// spec.
     #[must_use]
@@ -435,12 +432,7 @@ impl Flavor {
         Self {
             name: "retiring",
             steer: Steer::Retiring,
-            reach: &[
-                reach::RECONFIGURED,
-                reach::GC_ACKED,
-                reach::RETIRED,
-                reach::REBOOKED,
-            ],
+            reach: &[reach::RECONFIGURED, reach::GC_ACKED, reach::RETIRED],
             ..Self::retirement()
         }
     }
@@ -560,10 +552,19 @@ impl Flavor {
             | Action::Resend
             | Action::Rot
             | Action::Retire
-            | Action::Rejoin
             | Action::Admit
             | Action::Handover => self.options.contains(&action),
         }
+    }
+
+    /// Whether a node may retire on this walk: the operator retires, or a
+    /// controller orders a retirement. Only then is a removed node id never
+    /// named again; with no retirement, a node that a reconfiguration left
+    /// out is an ordinary node of the pool, and a later configuration may
+    /// name it (MMP §3).
+    #[must_use]
+    pub fn retires(&self) -> bool {
+        self.allows(Action::Retire) || self.controllers
     }
 
     /// This flavor with `mutant` planted in the driver.
@@ -675,9 +676,10 @@ pub enum Mutant {
     /// a faulty record (`FaultsTrace.tla`).
     HideFaulty,
     /// The operator retires a node with no evidence: no effective floor,
-    /// no check by the matchmakers. A retired node is only a node that
-    /// stays down, so no oracle sees it; the trace check refuses the
-    /// retirement (`RetireTrace.tla`).
+    /// no check by the matchmakers. It retires once, and only a node that
+    /// the leader's configuration leaves out, so the walk keeps its quorum
+    /// and no oracle sees it; the trace check refuses the retirement
+    /// (`RetireTrace.tla`).
     RetireUnchecked,
     /// The network drops the lowest record from each bootstrap of a
     /// handover. The successor generation then lacks a

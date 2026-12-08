@@ -287,7 +287,6 @@ fn membership(
             ballot,
         } => ("gcack", vec![("mm", matchmaker(*m)), ("bal", bal(*ballot))]),
         ClusterEvent::Retire { node: id } => ("retire", vec![("node", node(*id))]),
-        ClusterEvent::Rejoin { node: id } => ("rejoin", vec![("node", node(*id))]),
         _ => return None,
     })
 }

@@ -18,14 +18,6 @@ ask_quorum_tomb_weak      pass       long
 ask_all_tomb_no_operator  pass       long
 quorum_prune_safe         pass       long
 quorum_prune_all          pass       long
-rejoin_reach              violation  ci
-rejoin_ignored            violation  ci
-rejoin_early              violation  ci
-rejoin_untagged           violation  ci
-rejoin_tagged             pass       long
-# rejoin_tagged with one matchmaker, about 2.5 min: the ci check of the
-# rejoin rules (the tagged ask and the bound on comebacks).
-rejoin_small              pass       ci
 crash_reach               violation  ci
 crash_all_tomb            violation  ci
 crash_majority            pass       long
@@ -38,11 +30,11 @@ two_controllers_operator  pass       long
 two_controllers_livelock  violation  ci
 two_controllers_live      pass       long
 # A removed node id is never booked again (`Rebook = FALSE`, bundle M,
-# 2026-12-08; docs/architecture/04-roles.md rule 5): with no rejoin, no
-# reconfiguration that opens names a node that a matchmaker holds retired
-# (`NoTombNamed`), so no node needs a rejoin. `rebook_refused` is the control
-# (a booked-back node is named), and `no_rebook_live` checks that no
-# reconfiguration stays blocked by a refusal (`NoRetiredLivelock`).
+# 2026-12-08; docs/architecture/04-roles.md rule 5): a retirement is final,
+# and no reconfiguration that opens names a node that a matchmaker holds
+# retired (`NoTombNamed`). `rebook_refused` is the control (a booked-back node
+# is named), and `no_rebook_live` checks that no reconfiguration stays blocked
+# by a refusal (`NoRetiredLivelock`).
 rebook_refused            violation  ci
 no_rebook_small           pass       ci
 no_rebook_live            pass       ci

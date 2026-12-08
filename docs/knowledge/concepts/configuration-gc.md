@@ -170,10 +170,9 @@ A node that stopped at the release instead left every later campaign short of a 
 - One durable scalar per node (the registration fence) and one round trip to every matchmaker
   for each retirement (#1002 (retire fence gaps)). A node that a stale belief names stays up
   until a later leader raises the floor above that belief. A retirement waits while a
-  matchmaker of the set is down. A retired node that placement books again must first
-  rejoin: it asks every matchmaker to drop its record, at a new incarnation, before a
-  configuration can name it (#1037 (rejoin)). One more durable scalar per node holds that
-  incarnation.
+  matchmaker of the set is down. A retirement is final: a removed node id is never booked
+  again, so a machine that comes back gets a new id (2026-12-08, bundle M; `specs/tla/retire-fence`,
+  `Rebook = FALSE`). One more durable scalar per node, the checked retire mark, records it.
 
 - One round trip to the matchmakers per leadership, off the critical path.
 - [MMP §7.1]: old acceptors were collected within 5 ms, so the matchmakers returned one
@@ -186,7 +185,7 @@ A node that stopped at the release instead left every later campaign short of a 
 |---|---|
 | The tally | `paros-consensus/src/collector.rs`: `Collector`, `covered`, `fold_ack`, `effective`, `GcStep` |
 | The wiring and retirement | `paros-consensus/src/node/gc.rs`: `resend_gc`, `gc_effective`, `may_retire`, `may_retire_heard`, `check_retirement`, `fence_registration` |
-| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `AgreementCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
+| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `RetireCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
 | A released slot that keeps answering | `paros-consensus/src/node/feedback.rs`: `retirement_unchecked`; `paros-controller/src/rules.rs`: rule 6; `consensus-sim/src/cluster/retire.rs`: `retire` |
@@ -204,16 +203,15 @@ The rows that name `paros-client`, `paros-coordinator`, `paros-roles` point to c
 - The models `specs/tla/matchmaker/` (GC and retirement), `specs/tla/retire-fence/`,
   `specs/tla/truncation-reconfig/` and the trace spec `specs/tla/node/RetireTrace.tla`.
 - `consensus-sim`'s flavors `Flavor::retirement` and `Flavor::retiring` and the walk moves
-  `Action::Retire`, `Action::Rejoin` and `Action::Admit` (`cluster/retire.rs`), with the sites
-  "cluster: a matchmaker raised its GC watermark", "cluster: the operator retired a node" and
-  "cluster: the operator booked a retired node again".
+  `Action::Retire` and `Action::Admit` (`cluster/retire.rs`), with the sites
+  "cluster: a matchmaker raised its GC watermark" and "cluster: the operator retired a node".
+  The walk never names a removed node id again.
 - Controls refused by the trace check: `Mutant::EarlyGc` (`MatchmakerTrace.tla`) and
   `Mutant::RetireUnchecked` (`RetireTrace.tla`).
 - Core probes of `node/gc.rs` ("gc: a refused ack teaches the successor", "gc: a refused ack
   names a set outside the pool"; the second is reached by the late matchmaker of
   `Flavor::handover`, `Flavor::late_matchmakers`) and
-  `node/matchmaking.rs` ("gc: every matchmaker agreed the node may retire", "rejoin: every
-  matchmaker took the rejoin").
+  `node/matchmaking.rs` ("gc: every matchmaker agreed the node may retire").
 
 **Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/matchmaking.rs` unless named):
 

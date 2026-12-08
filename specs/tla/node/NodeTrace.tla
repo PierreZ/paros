@@ -10,13 +10,12 @@
 (* nothing to guess. The other fields of an event are what the code        *)
 (* observed, and the binding asks that they are the model's: the report of *)
 (* a promise, the frontier of a win and the slots it knew learned, the     *)
-(* read fence of a basis, the index of a served read. Four events are no   *)
+(* read fence of a basis, the index of a served read. Three events are no  *)
 (* step when the model already holds what they say: a `propose` of a slot  *)
 (* whose `Accept` a win or a probe sent, an `accept` of the leader's own   *)
 (* round that the model recorded when the round opened (`Allocate`), a     *)
-(* `learn` of a slot the node learned, and a `rejoin` of a node that       *)
-(* never retired (it lingered). A `direct` is the check `Direct`. This     *)
-(* module defines no step of its own.                                      *)
+(* `learn` of a slot the node learned. A `direct` is the check `Direct`.   *)
+(* This module defines no step of its own.                                 *)
 (*                                                                         *)
 (* An event also asks for each check of the code that no rule of `Node`    *)
 (* needs, so that TLC judges `Node` without it: a step the node already    *)
@@ -184,10 +183,6 @@ TWin ==
   /\ Has("known") =>
        (\A k \in e.known : k.slot \in Slots /\ k.val \in Values /\ Chosen(k.slot, k.val)) = TRUE
 
-TRejoin ==
-  /\ e.event = "rejoin" /\ IsNode("node")
-  /\ IF e.node \in retired THEN Rejoin(e.node) ELSE UNCHANGED vars
-
 \* The read basis of a node, with the fence the code holds.
 TBasis ==
   /\ e.event = "basis" /\ IsNode("node") /\ IsBallot /\ Has("fence")
@@ -257,7 +252,6 @@ Step ==
   \/ e.event = "gcack" /\ IsMatchmaker /\ IsBallot
        /\ [type |-> "gb", mm |-> e.mm, bal |-> e.bal] \notin msgs /\ GcAck(e.mm, e.bal)
   \/ e.event = "retire" /\ IsNode("node") /\ Live(e.node) /\ Shutdown(e.node)
-  \/ TRejoin
   \/ e.event = "fold" /\ IsSlot /\ Has("high") /\ Has("first")
        /\ e.high \in 0..MaxPos /\ e.first \in 0..MaxPos
        /\ Fold(e.slot, e.high, e.first)

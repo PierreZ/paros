@@ -117,8 +117,9 @@ open successor.** Each configuration has an epoch, the high part of its ballot.
   section 3.3). There is no retire check and no retire mark.
 
 This deletes the retire stack (step 2.4): the registration fence scalar, the sixth leg of
-`may_retire`, `retire_check.rs`, `MatchRefusal::Retired`, `RetireMark` and its incarnations,
-`MatchPurpose::Rejoin`, the owner testimony and the skip of an abandoned registration (section
+`may_retire`, `retire_check.rs`, `MatchRefusal::Retired`, `RetireMark`, the owner testimony
+and the skip of an abandoned registration (the rejoin and its incarnations left on 2026-12-08,
+bundle M: a removed node id is never booked again; section
 11 keeps them). The models `retire-fence` and `abandoned-ballot` leave CI with their rules; their
 traces stay as controls of `config-register`, and the 2x2 grid of `abandoned-ballot` moves to
 `config-register` first (step 1.13).

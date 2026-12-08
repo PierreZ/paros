@@ -124,14 +124,12 @@
 
 use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
 use crate::collector::GcStep;
-use crate::contract::{RetireMark, WriteOp};
+use crate::contract::WriteOp;
 use crate::matchmaker::{
     FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
     RegistrationKind,
 };
-use crate::matchmaking::{
-    AgreementCheck, CheckPurpose, MatchFold, Matchmaking, MembershipProbe, RegisteredPage,
-};
+use crate::matchmaking::{MatchFold, Matchmaking, MembershipProbe, RegisteredPage};
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
 /// What one matchmaker answer did to the node, returned by
@@ -402,12 +400,11 @@ impl ColocatedNode {
             probe.believed().clone(),
             matchmakers.generation,
         );
-        // A probe a check rides on asks the check's question: whether this
-        // node may retire (#1002 (retire fence gaps)), or, for a node back
-        // with its store, to drop its retirement record (#1037 (rejoin)).
+        // A probe a retirement check rides on asks whether this node may
+        // retire (#1002 (retire fence gaps)).
         if let Some(check) = self
             .query
-            .check()
+            .retire()
             .filter(|check| check.tag() == probe.ballot())
         {
             request = check.ask(request);
@@ -491,12 +488,7 @@ impl ColocatedNode {
             .start(MembershipProbe::new(tag, self.belief.config().clone()));
         // An open check moves to the fresh tag: the matchmakers that agreed
         // to a retirement hold the node as retired already and agree again.
-        // A rejoin's new incarnation is durable before its first request
-        // leaves (persist before send, #1037 (rejoin)).
-        if let Some(check) = self.query.check().map(|check| check.retagged(tag)) {
-            if check.is_rejoin() {
-                self.persist_incarnation(check.incarnation());
-            }
+        if let Some(check) = self.query.retire().map(|check| check.retagged(tag)) {
             self.query.set_check(Some(check));
         }
         // The tag that fences the probe's answers is its own fresh round
@@ -522,25 +514,14 @@ impl ColocatedNode {
     /// (retire fence gaps)): the leader's beats hold the election clock, so
     /// a retirement check whose answers were lost would never be asked
     /// again. With no leader the election clock re-asks it
-    /// (`probe_membership`). A rejoin that a boot opened and that no probe
-    /// staged yet is staged here for the same reason
-    /// ([`ColocatedNode::rejoin`]).
+    /// (`probe_membership`).
     pub(super) fn tick_probe(&mut self) {
         let open = self.query.is_open();
-        if !open && self.query.check().is_none() {
+        if !open && self.query.retire().is_none() {
             self.query.reset_clock();
             return;
         }
-        // A staged rejoin with no open probe (its probe closed, or this
-        // clock or the driver staged it) is asked again on its own clock,
-        // leader or not: a campaign naming this node is refused until every
-        // matchmaker took it.
-        let unstaged = self
-            .query
-            .check()
-            .map(|check| check.tag() == Ballot::zero());
-        let rejoin_alone = !open && self.query.rejoin().is_some() && unstaged == Some(false);
-        if self.leader.is_none() && !rejoin_alone {
+        if self.leader.is_none() {
             return;
         }
         if self.query.tick_clock(self.election_timeout) {
@@ -550,17 +531,6 @@ impl ColocatedNode {
             );
             if open {
                 self.queue_probe_requests(true);
-            } else if self.query.rejoin().is_some() && unstaged == Some(true) {
-                // A rejoin that a boot opened waits for a probe to carry it,
-                // and the beats of a followed leader hold the election clock
-                // that opens a probe. This clock stages it, so the node does
-                // not stay retired at the matchmakers for as long as a
-                // leader stands.
-                probe!(
-                    reachable,
-                    "rejoin: a boot's rejoin under a followed leader leaves on the clock"
-                );
-                let _ = self.rejoin();
             } else {
                 self.queue_check_requests();
             }
@@ -573,30 +543,19 @@ impl ColocatedNode {
 
     /// Ask again every matchmaker of the set that has not agreed to the open
     /// check whose probe closed: the probe needed a quorum, the check needs
-    /// every matchmaker. A retirement check (#1002 (retire fence gaps))
-    /// waits for all of them. A rejoin (#1037 (rejoin)) goes on in the
-    /// background and nothing waits for it: a matchmaker quorum that took
-    /// it lets a configuration name the node, and a retirement check takes
-    /// its place. A rejoin that no probe carried yet is staged by
-    /// [`ColocatedNode::rejoin`] first, never asked here.
+    /// every matchmaker (#1002 (retire fence gaps)).
     fn queue_check_requests(&mut self) {
-        let Some(check) = self.query.check() else {
+        let Some(check) = self.query.retire() else {
             return;
         };
         assert!(
             check.tag() != Ballot::zero(),
             "a check is asked again only on a probe's tag"
         );
-        match check.purpose() {
-            CheckPurpose::Retire { .. } => probe!(
-                reachable,
-                "gc: a retirement check asks the matchmakers that did not agree"
-            ),
-            CheckPurpose::Rejoin => probe!(
-                reachable,
-                "rejoin: a rejoin asks the matchmakers that did not take it"
-            ),
-        }
+        probe!(
+            reachable,
+            "gc: a retirement check asks the matchmakers that did not agree"
+        );
         let matchmakers = self.deployment_matchmakers();
         let request = check.ask(MatchRequest::probe(
             self.config.id,
@@ -608,133 +567,6 @@ impl ColocatedNode {
             self.pending_match_requests
                 .push((matchmaker, request.clone()));
         }
-    }
-
-    /// One matchmaker took this node's rejoin (#1037 (rejoin)): it dropped its
-    /// retirement record of every earlier incarnation. Once every
-    /// matchmaker of the set took it, the rejoin is done.
-    fn fold_rejoin_answer(&mut self, matchmaker: MatchmakerId, tag: Ballot) {
-        let matchmakers = self.deployment_matchmakers().clone();
-        let Some(rejoin) = self.query.check_mut().filter(|check| check.is_rejoin()) else {
-            return;
-        };
-        if rejoin.tag() != tag || !matchmakers.contains(matchmaker) {
-            return;
-        }
-        rejoin.agree(matchmaker, matchmakers.generation);
-        if !rejoin.all_agreed(&matchmakers) {
-            return;
-        }
-        probe!(reachable, "rejoin: every matchmaker took the rejoin");
-        let incarnation = rejoin.incarnation();
-        self.query.set_check(None);
-        assert!(
-            self.retire_mark.incarnation == incarnation,
-            "a finished rejoin is at the durable incarnation"
-        );
-        assert!(
-            !self.retire_mark.checked,
-            "a rejoined node has no checked retirement"
-        );
-    }
-
-    /// Rejoin the journal while it runs (#1037 (rejoin)): a booking started
-    /// it again on this node while it still awaited its retirement (a
-    /// released slot that lingered, or a tenant that moved out and came
-    /// back). The matchmakers that agreed to a retirement check refuse every
-    /// registration that names this node, and a node that boots reads only
-    /// a checked mark, so the driver calls this instead of a reboot. It
-    /// drops an open retirement check, stages the next incarnation (persist
-    /// before send) and asks every matchmaker of the set to drop its
-    /// record, on a fresh tag; the tick asks again whoever did not take it.
-    /// A rejoin open already stays as it is, unless a boot opened it and
-    /// no probe staged it yet: it is staged here, at the incarnation the
-    /// boot chose. The node's own clock calls this for such a rejoin while
-    /// a leader's beats hold the election clock (`tick_probe`). A node that
-    /// heard its belief on the wire campaigns with no probe, and every
-    /// matchmaker that holds it retired refuses that campaign until the
-    /// rejoin leaves. Returns whether a rejoin is open;
-    /// plain Multi-Paxos never rejoins.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or
-    /// postconditions fails: a programmer error, never an operating
-    /// condition.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0)))]
-    pub fn rejoin(&mut self) -> bool {
-        self.assert_landed();
-        if !self.config.has_matchmakers() {
-            assert!(
-                self.query.check().is_none(),
-                "plain Multi-Paxos never rejoins"
-            );
-            return false;
-        }
-        let rejoining = self.query.rejoin().is_some();
-        let unstaged = self
-            .query
-            .rejoin()
-            .filter(|rejoin| rejoin.tag() == Ballot::zero())
-            .map(AgreementCheck::incarnation);
-        if rejoining && unstaged.is_none() {
-            return true;
-        }
-        let Some(round) = self.next_campaign_round() else {
-            return rejoining;
-        };
-        if unstaged.is_none() {
-            probe!(reachable, "rejoin: a running journal booked again rejoins");
-        }
-        let me = self.config.id;
-        let tag = Ballot { round, node: me };
-        // The tag is a round this node never campaigns at, as a probe's.
-        self.round_floor = self.round_floor.max(round);
-        // The check of the earlier incarnation no longer lets this node
-        // retire: a matchmaker that takes the rejoin forgets it.
-        self.registrations_checked = None;
-        // A boot's rejoin keeps the incarnation the boot chose: one above
-        // a checked mark, or the one a stop left staged.
-        let incarnation = unstaged.unwrap_or(self.retire_mark.incarnation + 1);
-        self.persist_incarnation(incarnation);
-        let generation = self.deployment_matchmakers().generation;
-        self.query
-            .set_check(Some(AgreementCheck::rejoin(tag, incarnation, generation)));
-        self.queue_check_requests();
-        self.query.reset_clock();
-        assert!(
-            self.retire_mark.incarnation == incarnation,
-            "a rejoin stages its incarnation"
-        );
-        assert!(!self.retire_mark.checked, "a rejoined node is unchecked");
-        assert!(
-            self.registrations_checked.is_none(),
-            "a rejoined node has no check that lets it retire"
-        );
-        assert!(
-            self.next_campaign_round().is_none_or(|next| next > round),
-            "the next campaign opens above the rejoin's tag"
-        );
-        self.assert_invariants();
-        true
-    }
-
-    /// Raise the durable incarnation to `incarnation` (#1037 (rejoin)), staged
-    /// before anything this batch sends. A no-op at the incarnation held.
-    fn persist_incarnation(&mut self, incarnation: u64) {
-        if self.retire_mark.incarnation >= incarnation {
-            return;
-        }
-        self.retire_mark = RetireMark {
-            incarnation,
-            checked: false,
-        };
-        self.pending_writes
-            .push(WriteOp::RetireMark(self.retire_mark));
-        assert!(
-            self.retire_mark.incarnation == incarnation,
-            "the incarnation is raised"
-        );
     }
 
     /// Whether a matchmaking phase or a membership probe is open — the
@@ -899,16 +731,6 @@ impl ColocatedNode {
             let step = self.fold_open_probe_answer(matchmaker, ballot, answer);
             self.assert_invariants();
             return step;
-        }
-        // A rejoin's answer after its probe closed with this node inside,
-        // or a re-ask's (#1037 (rejoin)).
-        if self.query.rejoin().is_some_and(|r| r.tag() == ballot) {
-            if let Answer::Probed(_, named) = answer {
-                self.hear_named(named);
-                self.fold_rejoin_answer(matchmaker, ballot);
-            }
-            self.assert_invariants();
-            return MatchStep::Ignored;
         }
         if self
             .matchmaking
@@ -1230,7 +1052,7 @@ impl ColocatedNode {
     fn fold_retire_answer(&mut self, matchmaker: MatchmakerId, tag: Ballot, named: Option<Ballot>) {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
-        let Some(check) = self.query.check_mut().filter(|check| !check.is_rejoin()) else {
+        let Some(check) = self.query.check_mut() else {
             return;
         };
         // `on_match_reply` hands an outsider's answer to
@@ -1247,13 +1069,10 @@ impl ColocatedNode {
             return;
         }
         check.agree(matchmaker, matchmakers.generation);
-        let watermark = check
-            .watermark()
-            .expect("a retirement check names its floor");
+        let watermark = check.watermark();
         if !check.all_agreed(&matchmakers) {
             return;
         }
-        let incarnation = check.incarnation();
         // A check opens under a belief bound to its floor that leaves this
         // node outside, and every belief adopted since drops it
         // (`adopt_configuration`): the node is still outside on that floor.
@@ -1267,12 +1086,8 @@ impl ColocatedNode {
         );
         probe!(reachable, "gc: every matchmaker agreed the node may retire");
         self.registrations_checked = Some(watermark);
-        // Durable: a boot that reads it is a node that comes back after
-        // it retired, and rejoins (#1037 (rejoin)).
-        assert!(
-            incarnation == self.retire_mark.incarnation,
-            "a retirement is checked at the durable incarnation"
-        );
+        // Durable: the driver may shut the node down on it, and a boot
+        // reads it back.
         if !self.retire_mark.checked {
             self.retire_mark.checked = true;
             self.pending_writes
@@ -1342,7 +1157,6 @@ impl ColocatedNode {
             Answer::Probed(effective, named) => {
                 self.hear_named(named);
                 self.fold_retire_answer(matchmaker, tag, named);
-                self.fold_rejoin_answer(matchmaker, tag);
                 self.fold_late_probe_answer(effective)
             }
             Answer::Refused(_) | Answer::Page(_) => MatchStep::Ignored,
@@ -1366,14 +1180,7 @@ impl ColocatedNode {
                 self.hear_named(named);
                 let step = self.fold_probe_answer(matchmaker, effective);
                 self.fold_retire_answer(matchmaker, tag, named);
-                self.fold_rejoin_answer(matchmaker, tag);
                 step
-            }
-            Answer::Refused(MatchRefusal::Rejoined { .. }) => {
-                // A retirement check of an incarnation older than the
-                // matchmaker's record: it ends, and the probe goes on.
-                self.query.drop_retire();
-                MatchStep::Ignored
             }
             Answer::Refused(refusal) => {
                 self.query.end_open();
@@ -1644,10 +1451,11 @@ impl ColocatedNode {
     /// the set it addresses was replaced, and a frozen generation never
     /// completes it (`learn_matchmakers`).
     ///
-    /// A refusal that names this node as retired also starts its rejoin: a
-    /// matchmaker took its retirement check, but the node did not stop (its
-    /// belief named it again), and a running member rejoins on no booking
-    /// (#1037 (rejoin)).
+    /// A refusal that names a retired node, this one included, is no
+    /// answer like any other: a retirement is final, and a removed node id
+    /// is never booked again (`specs/tla/retire-fence`, `Rebook = FALSE`).
+    /// A belief that still names a retired node is stale, and the campaign
+    /// on it ends once no quorum of the matchmakers can take it.
     fn fold_campaign_refusal(
         &mut self,
         matchmaker: MatchmakerId,
@@ -1659,13 +1467,6 @@ impl ColocatedNode {
             .is_some_and(|set| self.accepts_matchmakers(set))
         {
             return self.fold_refusal(refusal);
-        }
-        if refusal
-            == (MatchRefusal::Retired {
-                node: self.config.id,
-            })
-        {
-            let _ = self.rejoin();
         }
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             return MatchStep::Ignored;
@@ -1707,8 +1508,7 @@ impl ColocatedNode {
             MatchRefusal::Stopped { .. }
             | MatchRefusal::Generation { .. }
             | MatchRefusal::Inactive
-            | MatchRefusal::Retired { .. }
-            | MatchRefusal::Rejoined { .. } => {}
+            | MatchRefusal::Retired { .. } => {}
         }
     }
 

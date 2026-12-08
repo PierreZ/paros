@@ -68,11 +68,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::SuccessorDecree;
 use super::{
     JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureOutcome,
     ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, raise_effective,
 };
-use super::{Retirement, SuccessorDecree};
 use crate::decree::{AcceptFold, DecreePromise};
 use crate::membership::{AcceptorConfig, QuorumSystem};
 use crate::types::{Ballot, NodeId};
@@ -739,12 +739,11 @@ impl MatchmakerReconfigurer {
             if let Some((ballot, config)) = &frozen.effective {
                 raise_effective(&mut registry.effective, *ballot, config);
             }
-            // The retirement records merge over the frozen members
-            // (#1002 (retire fence gaps)): the later incarnation wins,
-            // and at one incarnation a retirement wins. A node retires
-            // only once every member of the old set holds it, so every
-            // frozen quorum reports it.
-            Retirement::merge_all(&mut registry.retired, &frozen.retired);
+            // The retired nodes are the union over the frozen members
+            // (#1002 (retire fence gaps)). A node retires only once every
+            // member of the old set holds it, so every frozen quorum
+            // reports it.
+            registry.retired.extend(frozen.retired.iter().copied());
         }
         let mut disagreements: u64 = 0;
         let gc_watermark = registry.gc_watermark;

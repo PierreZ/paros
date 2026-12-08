@@ -119,7 +119,7 @@ no checked model takes. The trace specs today are:
 - `node/`: the implementation model of `ColocatedNode`, `Node.tla`: the log (Phase 1 from the
   first slot the owner does not hold, the frontier, the recovery with the `Noop` gap fill, the
   learns and the records of a learn, a restart that loses a suffix of the chosen index),
-  matchmaking, the GC, the retirement and the rejoin, the quorums of a configuration (a
+  matchmaking, the GC, the retirement, the quorums of a configuration (a
   majority or a grid), the compaction floor and the trim jump, the faulty entries of CTRL with
   the pages of a promise, the tri-state tally and the repair probe, the read replica, the
   leaderless reads, the rounds of the proxy leaders (a delegation, the fan-out, the `Commit` on
@@ -219,7 +219,6 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `retire-fence/ask_all_tomb_no_operator` | pass | 3.3 million | 5 min |
 | `retire-fence/quorum_prune_safe` | pass | 3.7 million | 7 min |
 | `retire-fence/quorum_prune_all` | pass | 3.7 million | 6 min |
-| `retire-fence/rejoin_tagged` | pass | 4.6 million | 4 min |
 | `retire-fence/crash_majority` | pass | 7.8 million | 16 min |
 | `retire-fence/retired_abandon` | pass | 9.4 million | 15 min |
 | `retire-fence/retired_abandon_live` | pass | 17.7 million | 53 min |
@@ -280,36 +279,16 @@ member that still believes the old configuration registers it at a matchmaker af
 matchmaker said yes. The last row also passes with `OperatorRule = FALSE`: the matchmakers then
 check the operator's half of the retirement contract.
 
-The rejoin (added on 2026-11-12 for #1037 (rejoin)). Placement can book a retired node again,
-and every matchmaker then refuses each configuration that names it. The `Rejoin` constant
-selects how the node comes back; `Comebacks` bounds how often, and `Kinds` fixes which ballot
-is a reconfiguration so the state space stays small (two matchmakers, three ballots).
-
-| `Rejoin` | Rule | Check | Result |
-|---|---|---|---|
-| `off` (reach) | no rejoin: a booked-back node stays refused | `NoRenamed`, a reachability control | violation |
-| `ignored` | the node comes back, and the matchmakers keep the record | `Nameable` | violation |
-| `early` | the node is named before every matchmaker took the rejoin | `Electable` | violation |
-| `untagged` | a rejoin drops the record; a check carries no incarnation | `Nameable` | violation |
-| `tagged` | the rejoin and the check carry the incarnation; a matchmaker refuses a check of an earlier one, and a rejoin keeps the record of its own incarnation | `Electable`, `Nameable` | pass (`long`) |
-
-`Nameable`, judged per matchmaker: a matchmaker that took the rejoin of a node that came back
-holds no record of an earlier incarnation, so it lets a configuration name the node. Because it
-holds for any set of matchmakers, a quorum that took the rejoin is enough to name the node,
-and nothing waits for the rest (decided on 2026-11-12: Pierre did not want a rejoin to need the
-whole set). A retirement check may open while the rejoin is still on its way, as `SendAsk`
-does not wait for it. The
-`untagged` control fails because a retirement check of the old incarnation that arrives after
-the rejoin records the node retired again.
-
 No rebooking (added on 2026-12-08 for bundle M, after #1675 and #1676 were closed as not shown
 safe). The `Rebook` constant says whether a reconfiguration may name again a node id that an
 earlier configuration named and a later one removed. `FALSE` is rule 5 of
 `docs/architecture/04-roles.md`: a machine that left a configuration comes back only under a new
 id, with a new store. The guard reads the rule strictly: an id counts as removed once any
-reconfiguration that opened left it out, not only one in force. With `Rebook = FALSE` and
-`Rejoin = "off"`, no reconfiguration that opens names a node that a matchmaker holds retired
-(`NoTombNamed`, an action property), so no reconfiguration needs a rejoin. A reconfiguration
+reconfiguration that opened left it out, not only one in force. A retirement is final: no node
+comes back, and no matchmaker drops a retirement it recorded (the rejoin of #1037 and its
+incarnations left the model and the code on 2026-12-08). With `Rebook = FALSE`, no
+reconfiguration that opens names a node that a matchmaker holds retired (`NoTombNamed`, an
+action property). A reconfiguration
 that opened before the record can still be refused, and #1065 (retired reconfiguration) abandons
 it. An ordinary campaign of a stale belief can still name such a node and be refused; it then
 counts as no answer (#1677 (wait for f + 1 `MatchB`)).
@@ -333,8 +312,7 @@ the floor past it.
 | `crash_all_tomb` | the rule that ships (`allTomb`, durable fence), `q1 = n`, one crash | `Electable` violation |
 | `crash_majority` | the same with majorities, one crash | pass (`long`, 7.7 million states) |
 | `crash_small` | `crash_majority` with two matchmakers and no restart, and the invariants that each step keeps (`OneCampaign`, `NeededLive`, `GoneStill`, `Phase1Live`, `ReconfNamesLive`, `ReconfByLeader` and more) | pass (`ci`, 130,000 states) |
-| `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (true while no rejoin drops a record) | pass (`ci`, 43,500 states, 6 s) |
-| `rejoin_small` | `rejoin_tagged` with one matchmaker: `Nameable` needs the tagged ask, `IncBound` the bound on comebacks | pass (`ci`, about 2.5 min) |
+| `refuse_true` | `two_controllers_operator` with two ballots: `RefusedNamesTomb`, each refusal of a reconfiguration names a node that the matchmaker holds retired (no matchmaker drops a record) | pass (`ci`, 43,500 states, 6 s) |
 
 The trace of `crash_all_tomb`: `n0` shrinks `{n0,n1,n2}` to `{n0,n1}` at ballot 1 and its floor is
 effective. `n1` missed the change and its campaign registers the old configuration at ballot 2 at
@@ -346,28 +324,23 @@ crashes. With three members under majorities, one crash leaves the stale configu
 so `crash_majority` passes.
 
 The abandoned reconfiguration (added on 2026-11-14 for #1065 (retired reconfiguration)). A
-leader can ask for a reconfiguration that names a node that came back before the rejoin reached
-the matchmakers. If that node is down, the rejoin never comes, and every matchmaker that holds the
-record refuses the registration (`MatchRefusal::Retired`). The `Abandon` constant selects what
+leader can ask for a reconfiguration that names a node whose retirement check a matchmaker took
+(with `Rebook = TRUE`, or before the node retired), and every matchmaker that holds the record
+refuses the registration (`MatchRefusal::Retired`). The `Abandon` constant selects what
 the leader does: `FALSE` ignores the refusal (the rule before #1065), `TRUE` records it and
 abandons the campaign once the matchmakers that did not refuse cannot make a quorum. These two
 checks use `LiveSpec`: fairness on the answers of the matchmakers, on the close at a quorum and
-on the leader's reaction to a refusal, and none on a rejoin.
-
-With `Abandon = TRUE`, a node that runs on while a matchmaker holds it retired at its
-incarnation also rejoins (`Comeback`): this is the node whose own campaign is refused as
-`Retired` because its retirement check was taken but its belief named it again.
+on the leader's reaction to a refusal.
 
 | Check | `Abandon` | Spec | Invariant or property | Result |
 |---|---|---|---|---|
 | `retired_livelock` | `FALSE` | `LiveSpec` | `NoRetiredLivelock`: no reconfiguration stays blocked by refusals for ever | violation |
 | `retired_abandon_live` | `TRUE` | `LiveSpec` | `NoRetiredLivelock` | pass (`long`) |
-| `retired_abandon` | `TRUE` | `Spec` | `Electable`, `Nameable` | pass (`long`, 9.4 million states) |
+| `retired_abandon` | `TRUE` | `Spec` | `Electable` | pass (`long`) |
 
 The control shows the livelock of the witness: the campaign stays open, so its leader opens no
 other campaign. With the rule, the campaign ends, and `Electable` still holds: an abandoned
-campaign only leaves its registrations where they are, as a slow campaign does. A node that
-rejoins while it runs keeps `Electable` and `Nameable` too.
+campaign only leaves its registrations where they are, as a slow campaign does.
 
 Two journal controllers (added on 2026-11-26 for open point 1 of #1564 (journal controller,
 version 1), `docs/architecture/04-8-journal-controller.md` §4.8.1). Two controllers with views of
@@ -488,14 +461,10 @@ cross the handover, and this model checks both. It is the same handover, from `{
 `{Y, Z, W}`: a member of `M0` freezes and reports, the successor state is built from a majority
 of reports (`close_stop`), and a member of `M1` activates with that state merged into its own.
 
-- **The retirement record** of each node (#1002 (retire fence gaps), #1037 (rejoin)): an
-  incarnation and a flag. A retirement check of incarnation `i` records `[i, retired]`; a rejoin
-  of incarnation `j` clears it to `[j, not retired]`; a check of an incarnation below the
-  record is refused (`Rejoined`), and a check of an earlier incarnation can arrive late. Each
-  completes only when every matchmaker of one generation
-  agreed (`AgreementCheck`). The close merges the records node by node
-  (`Retirement::merge`: the later incarnation wins, equal ones OR their flags). The node
-  retires and rejoins once each (`NI = 2`).
+- **The retired nodes** (#1002 (retire fence gaps)): a retirement check records the node as
+  retired, for good (a removed node id is never booked again, `retire-fence/`,
+  `Rebook = FALSE`). A check completes only when every matchmaker of one generation agreed
+  (`RetireCheck`). The close takes the union of the retired nodes of the reports.
 - **The effective configuration**: the highest ballot of a reconfiguration registration that a
   matchmaker took. The GC floor drops registrations but never this scalar, and the close takes
   the maximum of the reports. Two ballots; ballot 1 reconfigures.
@@ -504,13 +473,12 @@ of reports (`close_stop`), and a member of `M1` activates with that state merged
 |---|---|
 | `Ask` | `all`: a check completes when every matchmaker of its generation agreed (the code). `quorum`: a majority is enough. |
 | `Frozen` | `FALSE`: a frozen member answers no check (`generation_refusal`, the code). `TRUE`: it answers, after its report left. |
-| `Close` | `merge`: the records of every report of the stop quorum, merged (the code). `one`: the records of one report. |
+| `Close` | `merge`: the retired nodes of every report of the stop quorum (the code). `one`: the retired nodes of one report. |
 | `Eff` | `scalar`: the successor's effective configuration is the maximum of the reports' scalars (the code). `history`: it is the highest reconfiguration among the registrations carried above the floor. |
 
-The invariants: `RetireHeld` (a completed retirement of `i` is held by every member that serves
-its generation or a later one, unless a later incarnation came back), `RetireCarried` (the same,
-for the later generation only), `RejoinHeld` (after a completed rejoin of `j`, no serving member
-holds an earlier incarnation) and `EffCarried` (a reconfiguration registered at a majority is
+The invariants: `RetireHeld` (a completed retirement is held by every member that serves its
+generation or a later one), `RetireCarried` (the same, for the later generation only) and
+`EffCarried` (a reconfiguration registered at a majority is
 the effective configuration, or a later one, at each member of a later generation and at a
 member of each serving majority of its own generation). The `pass` checks also check
 `RegsAboveFloor`, `ActiveInSet` and `ChosenOnce`, which make each guard of the model necessary
@@ -520,12 +488,12 @@ Results (`handover-scalars/checks.txt`):
 
 | Check | Rule | Result |
 |---|---|---|
-| `retire` | the code | `RetireHeld`, `RetireCarried`, `RejoinHeld` pass (570 thousand states) |
-| `retire_one` | the close takes the records of one report | pass (704 thousand states) |
+| `retire` | the code | `RetireHeld`, `RetireCarried` pass (1,164 states) |
+| `retire_one` | the close takes the retired nodes of one report | pass (1,192 states) |
 | `retire_frozen` | a frozen member answers a check | `RetireCarried` violation |
 | `quorum_merge` | a majority completes a check, the close merges | `RetireCarried` pass |
 | `quorum_one` | a majority completes a check, the close takes one report | `RetireCarried` violation |
-| `reach_retire`, `reach_rejoin` | reachability: a retirement, then a rejoin, completes at generation 0 and every member of `M1` is active | violation (reached) |
+| `reach_retire` | reachability: a retirement completes at generation 0 and every member of `M1` is active | violation (reached) |
 | `effective` | the code | `EffCarried` pass (246 thousand states) |
 | `eff_history` | the successor rebuilds the effective configuration from the registrations | `EffCarried` violation |
 | `reach_eff` | reachability: a report whose floor passed the matched reconfiguration | violation (reached) |

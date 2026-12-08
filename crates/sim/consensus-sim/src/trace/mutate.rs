@@ -575,11 +575,6 @@ fn same_tok(a: &Value, b: &Value) -> bool {
     field(a, "tok") == field(b, "tok")
 }
 
-/// Whether `a` and `b` name the same node.
-fn same_node(a: &Value, b: &Value) -> bool {
-    field(a, "node") == field(b, "node")
-}
-
 /// Whether `a` is of the generation before the one of `b`.
 fn gen_before(a: &Value, b: &Value) -> bool {
     num(b, "gen").is_some_and(|g| num(a, "gen") == Some(g - 1))
@@ -995,10 +990,6 @@ const EDITS: &[Edit] = &[
     Edit::named("repeat a gc ack").each("gcack").repeat(),
     // A node retires once.
     Edit::named("repeat a retirement").each("retire").repeat(),
-    // A node rejoins after it retired.
-    Edit::named("move a rejoin before its retirement")
-        .each("retire")
-        .hoist_next("rejoin", same_node),
     // --- Reads, folds and replicas ---
     // The fold applies the chosen slots in order.
     Edit::named("skip a slot in an apply")

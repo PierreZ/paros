@@ -16,8 +16,6 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use super::Retirement;
-
 use super::{
     DecreeRecord, Matchmaker, MatchmakerPhase, MatchmakerWriteOp, PendingBootstrap,
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, Registration,
@@ -570,11 +568,10 @@ impl Matchmaker {
         if let Some((theirs, other)) = &reconstructed.effective {
             raise_effective(&mut held.effective, *theirs, other);
         }
-        // The retirement records cross it merged (#1002 (retire fence
-        // gaps)): the later incarnation wins, and at one incarnation a
-        // retirement wins, so only a rejoin ever clears one.
+        // The retired nodes cross it as a union (#1002 (retire fence
+        // gaps)): a retirement is final.
         let retired_before = held.retired.len();
-        Retirement::merge_all(&mut held.retired, &reconstructed.retired);
+        held.retired.extend(reconstructed.retired.iter().copied());
         assert!(
             held.retired.len() >= retired_before,
             "an activation never forgets a retirement record"

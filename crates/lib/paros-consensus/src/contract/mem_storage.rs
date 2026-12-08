@@ -46,7 +46,7 @@ pub struct MemStorage {
     pub(crate) sealed: JournalState,
     /// The registration fence (#1002 (retire fence gaps)).
     pub(crate) registration_fence: Ballot,
-    /// The retire mark (#1037 (rejoin)).
+    /// The retire mark (#1002 (retire fence gaps)).
     pub(crate) retire_mark: RetireMark,
 }
 
@@ -123,11 +123,8 @@ impl MemStorage {
                 self.registration_fence = *ballot;
             }
             WriteOp::RetireMark(mark) => {
-                // Write half of the mark pair: the incarnation never falls.
-                assert!(
-                    mark.incarnation >= self.retire_mark.incarnation,
-                    "a persisted incarnation never falls"
-                );
+                // Write half of the mark pair: a check is final.
+                assert!(mark.checked, "only a completed check writes the mark");
                 self.retire_mark = *mark;
             }
         }

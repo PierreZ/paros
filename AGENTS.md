@@ -67,10 +67,10 @@ then the replica of a segment (`bind_segment`, `ReplicaNode::join_segment`, the 
 the segments of `specs/tla/compartments/`), then the `Roll`, the chain and the publisher (the
 models `segment-roll/`, `multi-paxos-roll/` and the chain of `handover-scalars/`), then the
 leader handoff, then the tenant id (#1402 (remove the tenant from the core), 2026-12-03). The
-rejoin of a retired node is still in the tree: its removal (step R3 of the plan) waits for
-`specs/tla/retire-fence/` to show, with `Rejoin = "off"`, that a node the matchmakers refuse
-cannot strand the journal. The rejoin closes that liveness hole today. If the model does not
-show it, the removal stops and Pierre decides. What the core does not do in v1 is in
+rejoin of a retired node and its incarnations left on 2026-12-08 (bundle M of the paper
+alignment, Pierre's choice "no rebooking"): a removed node id is never booked again, and
+`specs/tla/retire-fence/` (`Rebook = FALSE`, `no_rebook*`) shows that no reconfiguration then
+names a node that a matchmaker holds retired. What the core does not do in v1 is in
 `docs/architecture/12-known-limits-v1.md`.
 
 **The order of work.** First, a TLA+ model for every Paxos flavor that `paros-consensus` builds
@@ -141,12 +141,12 @@ node model)), which nine trace specs extend; `generations/` (the chain of matchm
 handovers); and `batcher/`. `proxy-leader/` stays as a design model with its own checks, the
 liveness checks too. Each trace spec names the steps its checked walks must take (a `Noop` gap
 fill, a reconfiguration, GC above frontier 0, a compaction that keeps a record, a promise that
-reports a faulty record, a node that retires and rejoins, and more; #1231 (traced walks reach the
+reports a faulty record, a node that retires, and more; #1231 (traced walks reach the
 rules)). The trace checks are tested too: each trace spec must refuse about 20 named edits of
 its recorded walks at the edited event or after it (#1308 (mutate recorded traces),
 `trace/mutate.rs`). Coverage-driven simulation is there (#1199, `tests/coverage.rs`): the walks
 branch from the runs that reach a new probe or a new edge of the core, and a gate judges every
-`probe!` of the core over all the walks. The walks also rot disks, retire and rejoin nodes,
+`probe!` of the core over all the walks. The walks also rot disks, retire nodes,
 admit late nodes, hand the matchmaker set over and move stuck rounds (#1225 (walk moves for the
 unreached probes)). Every probe of the core is reached in CI, with no list of excused probes
 (Pierre, 2026-11-19: no excuses in simulation, no allow lists; each job of the gate has 30 minutes of CI, Pierre 2026-11-20).
@@ -623,20 +623,14 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   owner testimony (`Promise::prepared`, the highest ballot it sent a `Prepare` at) below it.
   A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner (a page that hid one chose two values on the canary).
-  A retired node that placement books again rejoins (decided on 2026-11-12, #1037
-  (rejoin)): its boot reads a checked `RetireMark`, moves to the next incarnation durably and
-  asks every matchmaker to drop the record (`MatchPurpose::Rejoin`), a quorum enough to name it
-  again and nothing waiting for the rest. A boot that reads an unchecked mark above incarnation
-  0 asks again at that incarnation: the mark is durable before the first `Rejoin` leaves, so a
-  stop between the two would leave the node retired at every matchmaker (PR #1064 (gone-node
-  gap)). The rejoin of a boot leaves with the first membership probe of the node, or on the
-  node's own clock while the beats of a leader hold the election clock (`tick_probe`): a
-  rejoin that waited for a probe never left under a leader that stands, and the node could
-  not be checked for a retirement again. A journal booked again while it still runs there
-  (it lingered) rejoins the same way with no reboot
-  (`ColocatedNode::rejoin`, called whether or not a check was asked); a check of an earlier
-  incarnation is refused (`MatchRefusal::Rejoined`), and the later incarnation wins a handover.
-  The plain path writes and sends nothing new. The operator's half: retire no node a
+  **A retirement is final** (Pierre, 2026-12-08, bundle M: "no rebooking"; it replaced the
+  rejoin of #1037): a removed node id is never booked again, so placement gives a machine
+  that comes back a new id. A check writes a durable `RetireMark { checked }`, and a boot that
+  reads it stays checked and asks the matchmakers nothing. `specs/tla/retire-fence/` with
+  `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds
+  retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
+  a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
+  campaign ends once no quorum can take it. The plain path writes and sends nothing new. The operator's half: retire no node a
   reconfiguration it asked for above the floor names.
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is

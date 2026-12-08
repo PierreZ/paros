@@ -1,8 +1,8 @@
 //! [`MatchQuery`]: what a follower asks the matchmakers outside a campaign.
-//! The membership probe, open or closed, the [`AgreementCheck`] that rides
+//! The membership probe, open or closed, the [`RetireCheck`] that rides
 //! on a probe's tag, and the clock that asks them again under a leader.
 
-use crate::matchmaking::{AgreementCheck, MembershipProbe};
+use crate::matchmaking::{MembershipProbe, RetireCheck};
 use crate::types::Ballot;
 
 /// The state of the membership probe ([`MembershipProbe`], #173).
@@ -21,15 +21,14 @@ enum Probe {
 }
 
 /// What a follower asks the matchmakers outside a campaign (#173, #278,
-/// #1002 (retire fence gaps), #1037 (rejoin)).
+/// #1002 (retire fence gaps)).
 ///
-/// A probe is open or closed, never both. One check rides on it at most: a
-/// retirement check or a rejoin, never both, since a rejoining node opens no
-/// retirement check. Volatile; idle on plain Multi-Paxos, always.
+/// A probe is open or closed, never both. One retirement check rides on it
+/// at most. Volatile; idle on plain Multi-Paxos, always.
 #[derive(Clone, Debug, Default)]
 pub(super) struct MatchQuery {
     probe: Probe,
-    check: Option<AgreementCheck>,
+    check: Option<RetireCheck>,
     /// Ticks since the query was last asked while the node follows a
     /// leader: the leader's beats hold the election clock, so this is the
     /// query's own re-ask cadence (`ColocatedNode::tick_probe`).
@@ -37,16 +36,6 @@ pub(super) struct MatchQuery {
 }
 
 impl MatchQuery {
-    /// The query of a node that boots: idle, or the rejoin its retire mark
-    /// asks for (`boot_rejoin`).
-    pub(super) fn boot(rejoin: Option<AgreementCheck>) -> Self {
-        Self {
-            probe: Probe::Idle,
-            check: rejoin,
-            elapsed: 0,
-        }
-    }
-
     /// The open probe.
     pub(super) fn open(&self) -> Option<&MembershipProbe> {
         match &self.probe {
@@ -101,43 +90,30 @@ impl MatchQuery {
     }
 
     /// Forget the probe, open or closed, and a retirement check: the belief
-    /// moved, or a campaign opened. A rejoin stays: its matchmakers still
-    /// hold the node retired.
+    /// moved, or a campaign opened.
     pub(super) fn forget(&mut self) {
         self.probe = Probe::Idle;
         self.drop_retire();
     }
 
-    /// The check that rides on the probe.
-    pub(super) fn check(&self) -> Option<&AgreementCheck> {
-        self.check.as_ref()
-    }
-
     /// The check, to fold an answer.
-    pub(super) fn check_mut(&mut self) -> Option<&mut AgreementCheck> {
+    pub(super) fn check_mut(&mut self) -> Option<&mut RetireCheck> {
         self.check.as_mut()
     }
 
     /// The open retirement check.
-    pub(super) fn retire(&self) -> Option<&AgreementCheck> {
-        self.check.as_ref().filter(|check| !check.is_rejoin())
-    }
-
-    /// The open rejoin.
-    pub(super) fn rejoin(&self) -> Option<&AgreementCheck> {
-        self.check.as_ref().filter(|check| check.is_rejoin())
+    pub(super) fn retire(&self) -> Option<&RetireCheck> {
+        self.check.as_ref()
     }
 
     /// Replace the check.
-    pub(super) fn set_check(&mut self, check: Option<AgreementCheck>) {
+    pub(super) fn set_check(&mut self, check: Option<RetireCheck>) {
         self.check = check;
     }
 
-    /// End an open retirement check. A rejoin stays.
+    /// End an open retirement check.
     pub(super) fn drop_retire(&mut self) {
-        if self.retire().is_some() {
-            self.check = None;
-        }
+        self.check = None;
     }
 
     /// Restart the re-ask clock.
@@ -202,23 +178,15 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_the_probe_keeps_a_rejoin_and_drops_a_retirement_check() {
+    fn forgetting_the_probe_drops_a_retirement_check() {
         let generation = MatchmakerGeneration(0);
-        let mut query = MatchQuery::boot(Some(AgreementCheck::rejoin(tag(0), 1, generation)));
+        let mut query = MatchQuery::default();
         query.start(probe(4));
-        query.forget();
-        assert!(!query.is_open());
-        assert!(query.rejoin().is_some(), "a rejoin outlives the probe");
-        query.drop_retire();
-        assert!(
-            query.rejoin().is_some(),
-            "only a retirement check is dropped"
-        );
-        query.set_check(Some(AgreementCheck::retire(tag(4), tag(2), 1, generation)));
-        assert!(query.rejoin().is_none());
+        query.set_check(Some(RetireCheck::retire(tag(4), tag(2), generation)));
         assert!(query.retire().is_some());
         query.forget();
-        assert!(query.check().is_none(), "a moved belief ends the check");
+        assert!(!query.is_open());
+        assert!(query.retire().is_none(), "a moved belief ends the check");
     }
 
     #[test]

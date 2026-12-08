@@ -135,7 +135,7 @@ pub use self::reconfigurer::{
 };
 pub use self::state::{
     DecreeRecord, JournalRegistry, JournalScalars, MatchmakerConfig, MatchmakerHardState,
-    MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind, Retirement,
+    MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind,
 };
 pub(crate) use self::state::{raise_effective, resolved_phase, resolved_set};
 pub use self::storage::{MemRegistry, RegistryStorage};
@@ -628,7 +628,7 @@ impl Matchmaker {
         } = request;
         let kind = match purpose {
             MatchPurpose::Register(kind) => kind,
-            MatchPurpose::Probe | MatchPurpose::Retire { .. } | MatchPurpose::Rejoin { .. } => {
+            MatchPurpose::Probe | MatchPurpose::Retire { .. } => {
                 self.answer_probe(from, ballot, generation, purpose);
                 return;
             }
@@ -774,10 +774,7 @@ impl Matchmaker {
     /// gaps)) names only the registrations at or above its floor; when none
     /// names the prober, the prober is recorded as retired, in the scalars
     /// staged before the answer, and every later registration naming it is
-    /// refused. A check of an incarnation older than the record is refused
-    /// ([`MatchRefusal::Rejoined`]). A rejoin ([`MatchPurpose::Rejoin`], PR
-    /// #1037) clears the retirement of every earlier incarnation, in the
-    /// scalars staged before the answer. A plain probe stages no write.
+    /// refused. A plain probe stages no write.
     fn answer_probe(
         &mut self,
         from: NodeId,
@@ -788,33 +785,19 @@ impl Matchmaker {
         assert!(purpose.is_probe(), "only a probe is answered as one");
         let writes = self.pending_writes.len();
         let registered = self.registry().contains_key(&ballot);
-        let held = self.retirement(from);
         let outcome = if let Some(refusal) = self.generation_refusal(generation) {
             MatchOutcome::Refused(refusal)
-        } else if let MatchPurpose::Retire { incarnation, .. } = purpose
-            && incarnation < held.incarnation
-        {
-            probe!(
-                reachable,
-                "matchmaker: a retirement check of an earlier incarnation is refused"
-            );
-            MatchOutcome::Refused(MatchRefusal::Rejoined {
-                incarnation: held.incarnation,
-            })
         } else {
             let named = match purpose {
-                MatchPurpose::Retire { watermark, .. } => self
+                MatchPurpose::Retire { watermark } => self
                     .highest_naming(from)
                     .filter(|named| *named >= watermark),
                 _ => self.highest_naming(from),
             };
-            match purpose {
-                MatchPurpose::Retire {
-                    watermark,
-                    incarnation,
-                } if named.is_none() => self.retire(from, watermark, incarnation),
-                MatchPurpose::Rejoin { incarnation } => self.rejoin(from, incarnation),
-                _ => {}
+            if let MatchPurpose::Retire { watermark } = purpose
+                && named.is_none()
+            {
+                self.retire(from, watermark);
             }
             MatchOutcome::Probed {
                 effective: self.hard_state.effective().cloned(),
@@ -822,7 +805,7 @@ impl Matchmaker {
             }
         };
         // A probe leaves the ledger as it found it; only a retirement check
-        // that agreed, or a rejoin, stages one write, the scalars.
+        // that agreed stages one write, the scalars.
         assert!(
             self.pending_writes.len() <= writes + 1,
             "a membership probe stages at most its retirement record"
@@ -852,78 +835,23 @@ impl Matchmaker {
     /// stop, and from now on no registration naming it lands here. The
     /// scalars are staged before the answer that agrees, so the agreement
     /// never escapes a record that is not durable.
-    fn retire(&mut self, node: NodeId, watermark: Ballot, incarnation: u64) {
+    fn retire(&mut self, node: NodeId, watermark: Ballot) {
         assert!(
             self.highest_naming(node)
                 .is_none_or(|named| named < watermark),
             "a node retires only when nothing at or above its floor names it"
         );
-        let held = self.retirement(node);
-        assert!(
-            incarnation >= held.incarnation,
-            "a retirement is recorded only at the latest incarnation"
-        );
-        let record = Retirement {
-            incarnation,
-            retired: true,
-        };
-        if record != held {
+        if !self.hard_state.retired_in_record(node) {
             probe!(
                 reachable,
                 "matchmaker: a retirement check records the node as retired"
             );
-            self.record_retirement(node, record);
+            self.hard_state.journal.retired.insert(node);
+            self.stage_scalars();
         }
         assert!(
             self.hard_state.retired_in_record(node),
             "a retired node is held"
-        );
-    }
-
-    /// Clear the retirement of `node` from the journal for every incarnation
-    /// below `incarnation` (#1037 (rejoin)): the node came back with its store, a
-    /// later booking started the journal on it again, and it answers Phase
-    /// 1 with its kept promise. A retirement of `incarnation` itself, a new
-    /// one of the node that came back, stays. Staged before the answer.
-    fn rejoin(&mut self, node: NodeId, incarnation: u64) {
-        let held = self.retirement(node);
-        if incarnation <= held.incarnation {
-            return;
-        }
-        if held.retired {
-            probe!(reachable, "matchmaker: a rejoin clears a retired node");
-        }
-        self.record_retirement(
-            node,
-            Retirement {
-                incarnation,
-                retired: false,
-            },
-        );
-        assert!(
-            !self.hard_state.retired_in_record(node),
-            "a rejoined node is not retired"
-        );
-    }
-
-    /// This matchmaker's retirement record of `node`, the default
-    /// (incarnation 0, not retired) when it holds none.
-    fn retirement(&self, node: NodeId) -> Retirement {
-        self.hard_state
-            .journal
-            .retired
-            .get(&node)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    /// Hold `record` for `node`, staged with the scalars.
-    fn record_retirement(&mut self, node: NodeId, record: Retirement) {
-        self.hard_state.journal.retired.insert(node, record);
-        self.stage_scalars();
-        assert!(
-            self.retirement(node) == record,
-            "a retirement record is held as staged"
         );
     }
 

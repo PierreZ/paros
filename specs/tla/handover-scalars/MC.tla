@@ -5,7 +5,7 @@ EXTENDS HandoverScalars, TLC
 \* The handover replaces X with W.
 Old == {"X", "Y", "Z"}
 New == {"Y", "Z", "W"}
-\* The one node that retires and rejoins.
+\* The one node that retires.
 OneNode == {"n"}
 NoNode == {}
 ReconfOne == {1}

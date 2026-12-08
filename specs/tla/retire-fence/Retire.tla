@@ -27,18 +27,8 @@
 (* OperatorRule : TRUE = the operator retires no node that a                 *)
 (*         reconfiguration above the watermark names, and names no retired   *)
 (*         node in a reconfiguration (the operator's half, #198).            *)
-(* Rejoin : what a retired node does when a later booking starts it again   *)
-(*         from its kept store (#1002, PR #1037). "off" = it never comes     *)
-(*         back (the model before PR #1037). "ignored" = it comes back and   *)
-(*         asks every matchmaker to drop its record, and each ignores the    *)
-(*         ask (a control). "early" = a matchmaker drops the record before   *)
-(*         the node is back (a control). "untagged" = the node is back, then *)
-(*         each matchmaker drops the record; an ask of an earlier            *)
-(*         incarnation can still arrive late (a control). "tagged" = the     *)
-(*         same, and a matchmaker ignores an ask of an incarnation older     *)
-(*         than the last rejoin it took.                                     *)
 (* Kinds : ballot -> the kind a campaign at it may have ("any", "belief" or  *)
-(*         "reconf"). It keeps the rejoin checks small: a shrink, a stale   *)
+(*         "reconf"). It keeps the refusal checks small: a shrink, a stale  *)
 (*         campaign of the old configuration, then a regrow.                *)
 (* Abandon : what a leader does when matchmakers refuse its                 *)
 (*         reconfiguration because it names a node they hold retired        *)
@@ -63,18 +53,18 @@
 (*         named again: a machine that comes back gets a new id. The guard   *)
 (*         is a strict reading of rule 5 of docs/architecture/04-roles.md:   *)
 (*         an id counts as removed once any reconfiguration that opened left *)
-(*         it out, not only one in force. With FALSE and Rejoin = "off",     *)
-(*         `NoTombNamed` holds: no reconfiguration that opens names a node   *)
-(*         that a matchmaker holds retired, so no reconfiguration needs a    *)
-(*         rejoin. An ordinary campaign of a stale belief can still name    *)
-(*         such a node and be refused.                                       *)
+(*         it out, not only one in force. With FALSE, `NoTombNamed` holds:   *)
+(*         no reconfiguration that opens names a node that a matchmaker      *)
+(*         holds retired. A retirement is final: no node comes back, and no  *)
+(*         matchmaker drops a retirement it recorded. An ordinary campaign   *)
+(*         of a stale belief can still name such a node and be refused.      *)
 (*                                                                           *)
 (* Not in the model: values and votes, the promises of the acceptors,        *)
 (* matchmaker generations, the pages of an answer, lost matchmaker state.    *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Comebacks, Rebook,
-          Fence, Ask, OperatorRule, Phase1All, Rejoin, Kinds, Crashes, Abandon
+CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Rebook,
+          Fence, Ask, OperatorRule, Phase1All, Kinds, Crashes, Abandon
 
 Ballots == 1..NB
 Belief  == "belief"
@@ -86,7 +76,7 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           kind,     \* ballot -> Belief | Reconf
           reg,      \* matchmaker -> set of <<ballot, config, kind>>
           wm,       \* matchmaker -> GC watermark
-          tomb,     \* matchmaker -> set of <<node, watermark, incarnation>>: the retirements it said yes to
+          tomb,     \* matchmaker -> set of <<node, watermark>>: the retirements it said yes to
           replied,  \* ballot -> matchmakers that answered its registration
           hist,     \* ballot -> union of the records in those answers
           hwm,      \* ballot -> maximum watermark in those answers
@@ -97,18 +87,12 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           acks,     \* node -> set of <<matchmaker, watermark>>: yes answers to its ask
           retired,  \* the nodes that shut down
           restarts, \* the number of restarts (the model allows `Restarts`)
-          inc,      \* node -> its incarnation: one more at each comeback
-          asks,     \* the retirement asks in flight: <<node, watermark, incarnation>>
-          gone,     \* matchmaker -> node -> the incarnation of the last rejoin it took
-          joined,   \* node -> the matchmakers that took its rejoin
-          back,     \* the nodes that came back after a retirement
           crashed,  \* the nodes that crashed for good
           refused   \* ballot -> matchmakers that refused it as naming a retired node
 
-rvars == <<inc, asks, gone, joined, back, crashed, refused>>
+rvars == <<crashed, refused>>
 vars == <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-          belief, fence, prom, eff, acks, retired, restarts, inc, asks, gone, joined, back,
-          crashed, refused>>
+          belief, fence, prom, eff, acks, retired, restarts, crashed, refused>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
@@ -139,11 +123,6 @@ Init == /\ status = [b \in Ballots |-> "idle"]
         /\ acks = [n \in Nodes |-> {}]
         /\ retired = {}
         /\ restarts = 0
-        /\ inc = [n \in Nodes |-> 0]
-        /\ asks = {}
-        /\ gone = [m \in Matchmakers |-> [n \in Nodes |-> 0]]
-        /\ joined = [n \in Nodes |-> {}]
-        /\ back = {}
         /\ crashed = {}
         /\ refused = [b \in Ballots |-> {}]
 
@@ -318,34 +297,20 @@ MayRetire(n, w) ==
     /\ w > fence[n]
     /\ belief[n][1] = w
 
-\* The ask of #1002: m says yes if no record above w names n. With Rejoin
-\* "off", m judges the ask while n may still retire. Otherwise the ask is a
-\* message: n sends it while it may retire, and m judges it at any later time.
-\* With Ask "none" no matchmaker judges an ask, and a second ask is the same
-\* message, so the model lets n send it at any time it may retire.
-SendAsk(n, w) ==
+\* The ask of #1002: m says yes if no record above w names n. m judges the
+\* ask while n may still retire. No guard on <<m, w>> \notin acks[n]: a
+\* second yes adds nothing.
+AskOne(n, w, m) ==
     /\ MayRetire(n, w)
-    /\ asks' = asks \cup {<<n, w, inc[n]>>}
-    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, inc, gone, joined, back,
-                   crashed, refused>>
-
-\* No guard on <<m, w, e>> \notin acks[n]: a second yes adds nothing to acks.
-\* It can write the record of tomb[m] again after a rejoin that m took: with
-\* "tagged" (the code) the guard on gone below refuses it; "early" is a
-\* control.
-AskOne(n, w, e, m) ==
-    /\ IF Rejoin = "off" THEN MayRetire(n, w) /\ e = inc[n] ELSE <<n, w, e>> \in asks
     /\ \A r \in reg[m] : ~ (r[1] > w /\ n \in r[2])
-    /\ Rejoin = "tagged" => e >= gone[m][n]
-    /\ acks' = [acks EXCEPT ![n] = @ \cup {<<m, w, e>>}]
-    /\ tomb' = [tomb EXCEPT ![m] = IF Ask # "quorum" THEN @ \cup {<<n, w, e>>} ELSE @]
+    /\ acks' = [acks EXCEPT ![n] = @ \cup {<<m, w>>}]
+    /\ tomb' = [tomb EXCEPT ![m] = IF Ask # "quorum" THEN @ \cup {<<n, w>>} ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, replied, hist, hwm,
                    belief, fence, prom, eff, retired, restarts>>
     /\ UNCHANGED rvars
 
 Asked(n, w) ==
-    LET A == {m \in Matchmakers : <<m, w, inc[n]>> \in acks[n]}
+    LET A == {m \in Matchmakers : <<m, w>> \in acks[n]}
     IN  CASE Ask = "none" -> TRUE
           [] Ask = "allTomb" -> A = Matchmakers
           [] OTHER -> A \in MMQuorums
@@ -359,46 +324,6 @@ Retire(n, w) ==
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, restarts>>
     /\ UNCHANGED rvars
-
-\* A later booking starts the journal of a node again, from its kept store:
-\* its promise and its fence are as they were. Its incarnation grows. The
-\* node need not have retired: a journal booked again while it still runs
-\* there (it lingered, or a matchmaker holds it retired at its incarnation
-\* and refuses its campaign as `Retired`, #1065) rejoins the same way
-\* (`ColocatedNode::rejoin`, called whether or not a check was asked). The
-\* model lets a crashed node come back too; no check has both crashes and
-\* comebacks.
-Comeback(n) ==
-    /\ Cardinality(back) < Comebacks
-    /\ retired' = retired \ {n}
-    /\ back' = back \cup {n}
-    /\ inc' = [inc EXCEPT ![n] = @ + 1]
-    /\ joined' = [joined EXCEPT ![n] = IF Rejoin = "early" THEN @ ELSE {}]
-    /\ acks' = [acks EXCEPT ![n] = {}]
-    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, restarts, asks, gone, crashed, refused>>
-
-\* m takes the rejoin of n: it drops each record that names n. With "early",
-\* m takes it while n is still retired. With "tagged", it drops only the
-\* records of earlier incarnations: a record of the incarnation that rejoins
-\* is a new retirement of the node that came back.
-\* With Rejoin "off" no node comes back, so no rejoin is taken. A matchmaker
-\* that took the rejoin already holds no record that the rule of the code
-\* ("tagged") would drop (`Nameable`), so a second take of it changes
-\* nothing.
-RejoinOne(n, m) ==
-    /\ IF Rejoin = "early"
-       THEN n \in retired /\ Cardinality(back) < Comebacks
-       ELSE n \in back /\ n \notin retired
-    /\ joined' = [joined EXCEPT ![n] = @ \cup {m}]
-    /\ tomb' = [tomb EXCEPT ![m] =
-          CASE Rejoin = "ignored" -> @
-            [] Rejoin = "tagged" -> {t \in @ : t[1] # n \/ t[3] >= inc[n]}
-            [] OTHER -> {t \in @ : t[1] # n}]
-    /\ gone' = [gone EXCEPT ![m][n] = IF Rejoin = "tagged" THEN inc[n] ELSE @]
-    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, inc, asks, back, crashed,
-                   refused>>
 
 MaxEff == IF eff = {} THEN 0 ELSE Max(eff)
 
@@ -423,8 +348,7 @@ Crash(n) ==
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, inc, asks, gone, joined, back,
-                   refused>>
+                   belief, fence, prom, eff, acks, retired, restarts, refused>>
 
 
 \* Matchmaker m holds retired a node that the configuration of b names.
@@ -443,8 +367,7 @@ RefuseRetired(b, m) ==
     /\ TombNames(m, b)
     /\ refused' = [refused EXCEPT ![b] = @ \cup {m}]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, inc, asks, gone, joined, back,
-                   crashed>>
+                   belief, fence, prom, eff, acks, retired, restarts, crashed>>
 
 \* The matchmakers that did not refuse cannot make a quorum
 \* (`Matchmaking::quorum_reachable`): the leader abandons the campaign. It
@@ -467,13 +390,9 @@ Next ==
     \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b) \/ Effective(b)
     \/ \E n \in Nodes : Restart(n)
     \/ \E n \in Nodes, Q \in MMQuorums : Probe(n, Q)
-    \* The switches Rejoin and Ask take or leave whole steps here.
+    \* The switch Ask takes or leaves whole steps here.
     \/ \E n \in Nodes, w \in Ballots : Retire(n, w)
-    \/ Rejoin # "off" /\ \E n \in Nodes, w \in Ballots : SendAsk(n, w)
-    \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, e \in 0..Comebacks, m \in Matchmakers :
-          AskOne(n, w, e, m)
-    \/ Rejoin # "off" /\ \E n \in Nodes : Comeback(n)
-    \/ \E n \in Nodes, m \in Matchmakers : RejoinOne(n, m)
+    \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, m \in Matchmakers : AskOne(n, w, m)
     \/ \E n \in Nodes : Crash(n)
     \/ \E b \in Ballots, m \in Matchmakers : RefuseRetired(b, m)
     \/ \E b \in Ballots : AbandonRetired(b)
@@ -481,8 +400,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 \* The liveness checks: the matchmakers answer a campaign, the campaign
-\* closes at a quorum, and the leader acts on refusals. No fairness on a
-\* rejoin: the node that a reconfiguration names may be down for good.
+\* closes at a quorum, and the leader acts on refusals.
 Fairness ==
     /\ \A b \in Ballots, m \in Matchmakers : WF_vars(Register(b, m))
     /\ \A b \in Ballots : WF_vars(MatchDone(b))
@@ -539,20 +457,6 @@ PruneSafe ==
     \A A \in SUBSET Matchmakers : A # {} =>
         \A r \in Records(A) :
             (r[1] > 0 /\ PrunedBy(A, r)) => status[r[1]] \in {"idle", "matching"}
-
-\* A node that came back holds, at each matchmaker that took its rejoin, no
-\* record of an earlier incarnation. Judged per matchmaker, so it holds for
-\* any set of them: once a matchmaker quorum took the rejoin, a
-\* reconfiguration naming the node registers there. Nothing waits for the
-\* rejoin to reach every matchmaker (#1037 (rejoin), 2026-11-12).
-Nameable ==
-    \A n \in back : n \notin retired =>
-        \A m \in joined[n] : \A t \in tomb[m] : t[1] = n => t[3] = inc[n]
-
-\* Not a real invariant. TLC must find a trace where a reconfiguration that
-\* names a node that came back leads.
-NoRenamed ==
-    ~ \E b \in Ballots : status[b] = "leading" /\ kind[b] = Reconf /\ cfgOf[b] \cap back # {}
 
 \* A reconfiguration that a matchmaker quorum refuses as naming a retired
 \* node: no matchmaker quorum can register it.
@@ -624,9 +528,6 @@ RefusedReconf == \A b \in Ballots : refused[b] # {} => kind[b] = Reconf
 AbandonedRefused ==
     \A b \in Ballots : status[b] = "abandoned" => ~ \E Q \in MMQuorums : Q \subseteq Matchmakers \ refused[b]
 
-\* Each node comes back at most Comebacks times.
-IncBound == \A n \in Nodes : inc[n] <= Comebacks
-
 \* A retired node is not the leader, and with no restart it keeps the
 \* belief it retired under: outside its configuration, at an effective floor
 \* above its fence.
@@ -638,14 +539,13 @@ RetiredOut ==
                            /\ belief[n][1] > fence[n]
 
 \* A refusal is true: the matchmaker that refused b holds retired a node
-\* that the configuration of b names. It holds while no node rejoins
-\* (Rejoin = "off"): only a rejoin drops a record of tomb.
+\* that the configuration of b names. No matchmaker drops a record of
+\* tomb: a retirement is final.
 RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
 
 \* No reconfiguration that opens names a node that a matchmaker holds
-\* retired. A rejoin exists only to name such a node again, so with this
-\* property no reconfiguration needs a rejoin. A reconfiguration that opened before the
-\* record can still be refused; #1065 (retired reconfiguration) abandons it.
+\* retired. A reconfiguration that opened before the record can still be
+\* refused; #1065 (retired reconfiguration) abandons it.
 NoTombNamed ==
     [][\A b \in Ballots :
           (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)

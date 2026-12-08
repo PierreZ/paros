@@ -14,7 +14,6 @@ retire_frozen   violation  ci
 quorum_merge    pass       ci
 quorum_one      violation  ci
 reach_retire    violation  ci
-reach_rejoin    violation  ci
 # The effective configuration across a handover, with a GC floor above it.
 effective       pass       ci
 eff_history     violation  ci

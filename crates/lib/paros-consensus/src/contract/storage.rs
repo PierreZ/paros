@@ -106,10 +106,10 @@ pub trait Storage {
         Ballot::zero()
     }
 
-    /// The durable **retire mark** (#1002 (retire fence gaps), #1037 (rejoin),
+    /// The durable **retire mark** (#1002 (retire fence gaps),
     /// [`crate::contract::WriteOp::RetireMark`]). Read once at construction.
     /// A plain deployment never writes it, and a store that never held one
-    /// returns `RetireMark::default()`: incarnation 0, unchecked.
+    /// returns `RetireMark::default()`: unchecked.
     ///
     /// # Panics
     ///

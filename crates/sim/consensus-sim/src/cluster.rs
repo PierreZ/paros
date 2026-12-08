@@ -173,8 +173,9 @@ pub mod reach {
     pub const SCRUBBED: &str = "cluster: a scrub wrote a rotted record again";
     /// The operator retired a node.
     pub const RETIRED: &str = "cluster: the operator retired a node";
-    /// The operator booked a retired node again.
-    pub const REBOOKED: &str = "cluster: the operator booked a retired node again";
+    /// A member with a vote above its chosen prefix crashed as the
+    /// operator moved the journal.
+    pub const VOTER_CRASHED: &str = "cluster: a member with an open vote crashed in a move";
     /// A node admitted a late node to its pool.
     pub const ADMITTED: &str = "cluster: a node admitted a late node to its pool";
     /// A replica admitted a late node to its pool.
@@ -272,8 +273,6 @@ pub enum Action {
     Rot,
     /// The operator retires a node the effective GC floor released.
     Retire,
-    /// The operator books a retired node again.
-    Rejoin,
     /// A node admits a late node to its pool.
     Admit,
     /// A node replaces the matchmaker set (`MatchmakerReconfigurer`).
@@ -294,7 +293,6 @@ const ACTIONS: &[Action] = &[
     Action::Resend,
     Action::Rot,
     Action::Retire,
-    Action::Rejoin,
     Action::Admit,
     Action::Handover,
     Action::Usurp,
@@ -338,11 +336,17 @@ pub struct Cluster {
     reconfigurers: Vec<MatchmakerReconfigurer>,
     /// Each node's decree round on disk, by node id: it survives a crash.
     decree_rounds: Vec<u64>,
-    /// The nodes the operator retired: down until it books them again.
+    /// The nodes the operator retired: down for good.
     retired: BTreeSet<NodeId>,
     /// The reconfigurations the operator asked for: each ballot and the
     /// members it names.
     asked: Vec<(Ballot, Vec<NodeId>)>,
+    /// The nodes that a configuration named and a later reconfiguration the
+    /// operator asked for left out. On a walk where a node may retire
+    /// ([`Flavor::retires`]), a removed node id is never named again
+    /// (`specs/tla/retire-fence`, `Rebook = FALSE`), since a retirement is
+    /// final.
+    removed: BTreeSet<NodeId>,
     /// The node a [`Steer::Retiring`] operator asked the matchmakers to
     /// check, and retires on its next retire moves while it may still.
     checking: Option<NodeId>,
@@ -389,7 +393,6 @@ impl Model for Cluster {
             | Action::Reconfigure
             | Action::Resend
             | Action::Retire
-            | Action::Rejoin
             | Action::Handover => [2, 1, 0],
             Action::StepDown | Action::Rot | Action::Usurp => [2, 0, 0],
             // A late node stays outside most pools for a while: a pool
@@ -431,7 +434,6 @@ impl Model for Cluster {
             Action::Reconfigure => self.reconfigure(cx),
             Action::Rot => self.rot(cx),
             Action::Retire => self.retire(cx),
-            Action::Rejoin => self.rejoin(cx),
             Action::Admit => self.admit(cx),
             Action::Handover => self.handover(cx),
         }
@@ -824,6 +826,7 @@ impl Cluster {
             decree_rounds: Vec::new(),
             retired: BTreeSet::new(),
             asked: Vec::new(),
+            removed: BTreeSet::new(),
             checking: None,
             admitted: BTreeMap::new(),
             proxy_admitted: BTreeMap::new(),
@@ -2139,6 +2142,9 @@ impl Cluster {
         let Some(leader) = self.pick_leader(cx) else {
             return;
         };
+        if self.flavor.steer == Steer::Reconfiguring && cx.rng().chance(1, 2) {
+            self.crash_a_voter(leader, cx);
+        }
         let size = Self::index(self.flavor.acceptors);
         // The leader draws from the pool it knows.
         let node = self.node(leader).live.as_ref().expect("a leader is up");
@@ -2154,7 +2160,25 @@ impl Cluster {
         {
             return;
         }
-        let mut members = node.pool().to_vec();
+        // On a walk where a node may retire, the operator never names a
+        // removed node id again.
+        let retires = self.flavor.retires();
+        let mut members: Vec<NodeId> = node
+            .pool()
+            .iter()
+            .copied()
+            .filter(|id| !retires || !self.removed.contains(id))
+            .collect();
+        if members.len() < size {
+            return;
+        }
+        let named: BTreeSet<NodeId> = node
+            .acceptors()
+            .members()
+            .iter()
+            .copied()
+            .chain(self.asked.iter().flat_map(|(_, m)| m.iter().copied()))
+            .collect();
         // A late node the leader admitted is a new machine: the operator
         // moves the journal onto it half of the time.
         let late: Vec<NodeId> = self
@@ -2201,9 +2225,41 @@ impl Cluster {
             reach::RECONFIGURED
         );
         if let ReconfigureResult::Started(ballot) = result {
+            self.removed
+                .extend(named.into_iter().filter(|id| !config.contains(*id)));
             self.asked.push((ballot, config.members().to_vec()));
         }
         self.drain_node(leader, cx);
+    }
+
+    /// [`Steer::Reconfiguring`]: a member of the leader's configuration
+    /// that holds a vote above its chosen prefix crashes as the operator
+    /// moves the journal. The new round's Phase 1 then asks the old
+    /// configuration while that vote is still open, so a restart that lost
+    /// it shows in a promise. A crash keeps what an fsync covered.
+    fn crash_a_voter(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
+        let Some(node) = self.node(leader).live.as_ref() else {
+            return;
+        };
+        let voters: Vec<NodeId> = node
+            .acceptors()
+            .members()
+            .iter()
+            .copied()
+            .filter(|id| *id != leader && self.node(*id).live.is_some())
+            .filter(|id| {
+                let disk = &self.node(*id).disk;
+                let chosen = disk.hard_state().chosen_index;
+                paros_consensus::Storage::last_slot(disk)
+                    .is_some_and(|last| chosen.is_none_or(|c| last > c))
+            })
+            .collect();
+        let Some(&id) = cx.rng().pick(&voters) else {
+            return;
+        };
+        sometimes!(true, reach::VOTER_CRASHED);
+        self.crash_node(id, cx);
+        cx.crashed(&Party::Node(id));
     }
 
     /// A matchmaker answers a registration: step, persist, reply.

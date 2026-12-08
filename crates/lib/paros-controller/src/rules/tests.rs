@@ -460,10 +460,7 @@ fn rule_6_orders_a_new_check_of_a_node_checked_on_an_earlier_floor() {
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     with_floor(&mut view, &config, LEADS);
     view.observe_node(NodeFeedback {
-        retire_mark: RetireMark {
-            incarnation: 0,
-            checked: true,
-        },
+        retire_mark: RetireMark { checked: true },
         ..outside(4, &config, Some(LEADS))
     });
     assert_eq!(
@@ -494,10 +491,7 @@ fn rule_6_orders_nothing_without_an_effective_floor_or_on_another_floor() {
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     with_floor(&mut view, &config, LEADS);
     view.observe_node(NodeFeedback {
-        retire_mark: RetireMark {
-            incarnation: 0,
-            checked: true,
-        },
+        retire_mark: RetireMark { checked: true },
         ..outside(4, &config, None)
     });
     assert_eq!(decide(&view), Decision::Steady);
@@ -693,10 +687,7 @@ fn rule_10_holds_without_a_spare_that_can_replace() {
     // A retired spare.
     let (config, mut view) = silent_three(&[]);
     view.observe_node(NodeFeedback {
-        retire_mark: RetireMark {
-            incarnation: 0,
-            checked: true,
-        },
+        retire_mark: RetireMark { checked: true },
         ..follower(4, &config)
     });
     assert_eq!(evaluate(&view, &[spare(4)], &POLICY), no_spare, "retired");
