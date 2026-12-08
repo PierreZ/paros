@@ -437,7 +437,7 @@ Constants select the rule:
 | Constant | Values |
 |---|---|
 | `Collector` | `applied`: the collector counts only an ack that applied the request (`Collector::fold_ack`, MMP §3.4). `watermark`: it counts each ack whose watermark is at or above the floor, applied or refused (the control; the code before #1666 (count only applied acks)). |
-| `PoolLag` | `TRUE`: the leader cannot learn the later set from a refusal, because a member of `M1` is not in its pool yet. The refusal goes to the collector. `FALSE`: the leader learns the later set and drops the ack. |
+| `PoolLag` | `TRUE`: the leader cannot learn the later set from a refusal, because a member of `M1` is not in its pool yet. The rule of the collector decides whether the refusal counts (the code drops it in `on_gc_ack`, which has the effect of `applied`). `FALSE`: the leader learns the later set and drops the ack. |
 | `CloseFloor` | `max`: the successor floor is the maximum of the reports. `one`: it is the floor of one report. |
 | `FrozenRegisters` | `TRUE`: a frozen matchmaker still registers a ballot. |
 

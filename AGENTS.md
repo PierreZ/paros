@@ -586,7 +586,8 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   only then are acceptors retirable. Only an applied ack counts (MMP §3.4, f + 1 `GarbageB`): a
   refusal counts for nothing, whatever floor it reports, because a majority of the refuser's
   later generation can still hold a lower floor (`specs/tla/handover-gc/`, #1666 (count only
-  applied acks)). A refusal that names a later set teaches it, and the tally starts over there. The compaction floor and the GC watermark never wait on
+  applied acks)). A refusal that names a later set teaches it, and the tally starts over there.
+  The compaction floor and the GC watermark never wait on
   each other.
 - **Retire carries the evidence**: the operator sends the effective watermark and
   `ColocatedNode::may_retire` checks six legs (matchmakers, not a member, not the leader,

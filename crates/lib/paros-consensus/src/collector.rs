@@ -383,6 +383,10 @@ impl Collector {
             config.members().iter().all(|m| !retired.contains(m)),
             "a floor never retires a member of the configuration in force"
         );
+        assert!(
+            ack.applied,
+            "a floor is effective on applied acks only (MMP §3.4)"
+        );
         self.effective = Some((ballot, retired.clone()));
         self.assert_invariants();
         GcStep::Effective {

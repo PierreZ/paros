@@ -751,9 +751,12 @@ impl ColocatedNode {
                 self.assert_invariants();
                 return GcStep::Ignored;
             }
-            // A later set that names a matchmaker this node has not admitted
-            // yet is not learned. The refusal still counts for nothing: the
-            // floor waits until the pool grows and a refusal teaches the set.
+            // The set is not learned: it names a matchmaker this node has not
+            // admitted yet (the probe), or it is at or below the generation
+            // the node believes already (a stale refusal). Either way the
+            // refusal counts for nothing (`Collector::fold_ack`): the
+            // refuser stays unacked, a re-send asks it again, and once the
+            // pool grows a refusal teaches the set.
             probe!(
                 sometimes,
                 newer.generation > believed_generation,
