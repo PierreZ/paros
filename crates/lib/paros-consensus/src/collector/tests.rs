@@ -116,3 +116,35 @@ fn an_ack_for_a_set_the_tally_did_not_address_is_ignored() {
     }
     assert!(gc.effective().is_none());
 }
+
+/// A refusal never counts, even with a floor at or above the ballot: one
+/// applied ack and one refusal are not a quorum (MMP §3.4,
+/// `specs/tla/handover-gc/` `collector_applied`).
+#[test]
+fn a_refusal_is_never_counted() {
+    let mut gc = Collector::new(MatchmakerGeneration(0), None, &[config(&[0, 1, 2])]);
+    gc.request();
+    let b = ballot(3);
+    let c = config(&[0, 1]);
+    assert_eq!(
+        gc.fold_ack(&ack(0, 0, b), &set(0), b, &c),
+        GcStep::Acked { remaining: 1 }
+    );
+    let refusal = GcAck {
+        applied: false,
+        ..ack(1, 0, ballot(9))
+    };
+    assert_eq!(gc.fold_ack(&refusal, &set(0), b, &c), GcStep::Ignored);
+    assert!(
+        gc.effective().is_none(),
+        "a refusal made the floor effective"
+    );
+    assert_eq!(
+        gc.fold_ack(&ack(1, 0, b), &set(0), b, &c),
+        GcStep::Effective {
+            watermark: b,
+            retired: vec![NodeId(2)],
+        },
+        "the same matchmaker's applied ack still counts"
+    );
+}

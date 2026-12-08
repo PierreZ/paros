@@ -436,8 +436,8 @@ Constants select the rule:
 
 | Constant | Values |
 |---|---|
-| `Collector` | `watermark`: the collector counts each ack whose watermark is at or above the floor, applied or refused (`Collector::fold_ack` today). `applied`: it counts only an ack that applied the request. |
-| `PoolLag` | `TRUE`: the leader cannot learn the later set from a refusal, because a member of `M1` is not in its pool yet. The refusal goes to the collector. `FALSE`: the leader learns the later set and drops the ack. |
+| `Collector` | `applied`: the collector counts only an ack that applied the request (`Collector::fold_ack`, MMP §3.4). `watermark`: it counts each ack whose watermark is at or above the floor, applied or refused (the control; the code before #1666 (count only applied acks)). |
+| `PoolLag` | `TRUE`: the leader cannot learn the later set from a refusal, because a member of `M1` is not in its pool yet. The rule of the collector decides whether the refusal counts (the code drops it in `on_gc_ack`, which has the effect of `applied`). `FALSE`: the leader learns the later set and drops the ack. |
 | `CloseFloor` | `max`: the successor floor is the maximum of the reports. `one`: it is the floor of one report. |
 | `FrozenRegisters` | `TRUE`: a frozen matchmaker still registers a ballot. |
 
@@ -457,7 +457,9 @@ generation 0. The handover closes on the reports of `Y` and `Z`, with the floor 
 raises the floor of `Y` at generation 1. `Y` then refuses the request of ballot 1 for generation
 0, and its refusal carries the watermark 2. The collector of ballot 1 counts `X` and `Y`: the
 floor 1 is effective, but `Z` and `W` hold the floor 0. This is class 5 of item 4 of #903
-(matchmaker safety and liveness).
+(matchmaker safety and liveness). The code counts only applied acks (`collector_applied`), and
+`consensus-sim` reaches the refusal that names a set outside the pool with the late matchmaker
+of `Flavor::handover`.
 
 Not in the model: the decree that chooses the successor, lost matchmaker state, the effective
 configuration and the retirement records (`handover-scalars/`) and the size of the successor set.

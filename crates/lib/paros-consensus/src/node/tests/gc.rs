@@ -222,6 +222,41 @@ fn a_refused_ack_teaches_the_successor_set() {
     );
 }
 
+/// A refusal counts for nothing in the tally, even when its own floor sits
+/// at or above the ballot (MMP §3.4: the floor is effective at f + 1
+/// `GarbageB`, the acks of matchmakers that applied it). Here the
+/// successor names a matchmaker outside the leader's pool, so the leader
+/// cannot learn it: the refusal must not stand in for an applied ack
+/// (`specs/tla/handover-gc/`, `collector_watermark` breaks `FloorCarried`).
+#[test]
+fn a_refusal_whose_successor_is_outside_the_pool_is_not_counted() {
+    let (mut nodes, mut mms) = shrunk_cluster();
+    let requests = gc_requests(&mut nodes[0]);
+    let applied = answer(&mut mms, &requests[1..2]).remove(0);
+    assert_eq!(nodes[0].on_gc_ack(&applied), GcStep::Acked { remaining: 1 });
+    let successor = crate::membership::MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(9)],
+    );
+    stop(&mut mms[0], Some(&successor));
+    let mut refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
+    assert!(!refusal.applied);
+    // A leader of the later generation raised this matchmaker's floor above
+    // the ballot of node 0.
+    refusal.watermark = ballot(nodes[0].ballot().round + 1, 1);
+    assert_eq!(nodes[0].on_gc_ack(&refusal), GcStep::Ignored);
+    assert_eq!(
+        nodes[0].matchmaker_set().map(|m| m.generation),
+        Some(MatchmakerGeneration(0)),
+        "a set outside the pool is not learned"
+    );
+    assert!(
+        nodes[0].gc_effective().is_none(),
+        "one applied ack is no quorum"
+    );
+    assert!(nodes[0].gc_pending(), "the floor still waits");
+}
+
 /// A generation frozen with no successor refuses for ever: the leader
 /// reports it so the driver can finish the handover.
 #[test]

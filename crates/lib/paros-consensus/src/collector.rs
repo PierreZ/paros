@@ -326,9 +326,19 @@ impl Collector {
     /// Fold one matchmaker's GC ack at `ballot` over `config` (the
     /// configuration in force, which decides what the floor retires), against
     /// `matchmakers` — the set whose generation this campaign addressed and
-    /// whose quorum makes the floor effective. An ack for another generation,
-    /// a lower floor, or one already counted is ignored whole — wire input,
-    /// never asserted.
+    /// whose quorum makes the floor effective. Only an applied ack counts
+    /// (MMP §3.4: the floor holds once f + 1 matchmakers sent `GarbageB`). A
+    /// refusal, an ack for another generation, a lower floor, or one already
+    /// counted is ignored whole — wire input, never asserted.
+    ///
+    /// A refusal never counts, even when its own floor sits at or above
+    /// `ballot`: the refuser serves a later generation, and its floor says
+    /// nothing of the other members of that generation. A majority of the
+    /// later generation can still hold a lower floor, so a future campaign
+    /// would see the old configurations again (`specs/tla/handover-gc/`,
+    /// `collector_watermark` breaks `FloorCarried`; `collector_applied`
+    /// holds). The wiring learns the later set from the refusal and asks
+    /// it again (`node/gc.rs`).
     ///
     /// # Panics
     ///
@@ -345,20 +355,11 @@ impl Collector {
         let generation = matchmakers.generation;
         if !self.requested
             || self.effective.is_some()
+            || !ack.applied
             || ack.generation != generation
             || self.generation != generation
+            || ack.watermark < ballot
         {
-            return GcStep::Ignored;
-        }
-        // An applied ack, or a refusal whose own floor already sits at or
-        // above ours, both mean this matchmaker holds a floor >= ours — and
-        // that is all the tally needs. `applied` is deliberately not
-        // consulted: a refusal comes from a matchmaker that has moved to a
-        // later generation, and it still proves a durable floor at or above
-        // `ballot`. The two quorums that matter are both majorities of the
-        // generation addressed, so they intersect whatever the refuser now
-        // serves.
-        if ack.watermark < ballot {
             return GcStep::Ignored;
         }
         if !self.acked_by.insert(ack.matchmaker) {
@@ -383,8 +384,8 @@ impl Collector {
             "a floor never retires a member of the configuration in force"
         );
         assert!(
-            ack.watermark >= ballot,
-            "an effective floor rests on acks at or above the ballot"
+            ack.applied,
+            "a floor is effective on applied acks only (MMP §3.4)"
         );
         self.effective = Some((ballot, retired.clone()));
         self.assert_invariants();
