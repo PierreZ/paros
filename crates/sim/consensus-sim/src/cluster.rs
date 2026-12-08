@@ -173,9 +173,9 @@ pub mod reach {
     pub const SCRUBBED: &str = "cluster: a scrub wrote a rotted record again";
     /// The operator retired a node.
     pub const RETIRED: &str = "cluster: the operator retired a node";
-    /// A member with a vote above its chosen prefix crashed as the
+    /// A member with a vote above its chosen prefix rebooted as the
     /// operator moved the journal.
-    pub const VOTER_CRASHED: &str = "cluster: a member with an open vote crashed in a move";
+    pub const VOTER_REBOOTED: &str = "cluster: a member with an open vote rebooted in a move";
     /// A node admitted a late node to its pool.
     pub const ADMITTED: &str = "cluster: a node admitted a late node to its pool";
     /// A replica admitted a late node to its pool.
@@ -2143,11 +2143,8 @@ impl Cluster {
         let Some(leader) = self.pick_leader(cx) else {
             return;
         };
-        if self.flavor.steer == Steer::Reconfiguring
-            && cx.phase() == Phase::Chaos
-            && cx.rng().chance(1, 2)
-        {
-            self.crash_a_voter(leader, cx);
+        if self.flavor.steer == Steer::Reconfiguring && cx.rng().chance(1, 2) {
+            self.reboot_a_voter(leader, cx);
         }
         let size = Self::index(self.flavor.acceptors);
         // The leader draws from the pool it knows.
@@ -2237,11 +2234,14 @@ impl Cluster {
     }
 
     /// [`Steer::Reconfiguring`]: a member of the leader's configuration
-    /// that holds a vote above its chosen prefix crashes as the operator
-    /// moves the journal, in the chaos phase. The new round's Phase 1 then asks the old
+    /// that holds a vote above its chosen prefix reboots as the operator
+    /// moves the journal. The new round's Phase 1 then asks the old
     /// configuration while that vote is still open, so a restart that lost
-    /// it shows in a promise. A crash keeps what an fsync covered.
-    fn crash_a_voter(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
+    /// it shows in a promise. A crash keeps what an fsync covered. The node
+    /// boots again at once, so the move leaves no node down: like the
+    /// operator's other moves it may come in the quiet phase, which still
+    /// heals.
+    fn reboot_a_voter(&mut self, leader: NodeId, cx: &mut Cx<'_, Self>) {
         let Some(node) = self.node(leader).live.as_ref() else {
             return;
         };
@@ -2261,9 +2261,10 @@ impl Cluster {
         let Some(&id) = cx.rng().pick(&voters) else {
             return;
         };
-        sometimes!(true, reach::VOTER_CRASHED);
+        sometimes!(true, reach::VOTER_REBOOTED);
         self.crash_node(id, cx);
         cx.crashed(&Party::Node(id));
+        self.boot_node(id, true, cx);
     }
 
     /// A matchmaker answers a registration: step, persist, reply.

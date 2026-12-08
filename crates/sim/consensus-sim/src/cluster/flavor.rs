@@ -105,9 +105,9 @@ pub enum Steer {
     /// reconfiguration selected needs a reconfiguration that a matchmaker
     /// quorum registered, a leadership of the new configuration that
     /// settles, and a round it delegates, which a plain walk of 150 steps
-    /// seldom gathers. Half of the reconfigurations first crash a member
-    /// that holds a vote above its chosen prefix, so the new round's Phase 1
-    /// meets a restarted voter (`Cluster::crash_a_voter`).
+    /// seldom gathers. Half of the reconfigurations first
+    /// reboot a member that holds a vote above its chosen prefix, so the
+    /// new round's Phase 1 meets a restarted voter (`Cluster::reboot_a_voter`).
     Reconfiguring,
 }
 
@@ -397,7 +397,7 @@ impl Flavor {
                 reach::RECONFIGURED,
                 reach::CHOSEN_RECONFIGURED,
                 reach::PROXY_COMMIT,
-                reach::VOTER_CRASHED,
+                reach::VOTER_REBOOTED,
             ],
             ..Self::reconfigured_compartments()
         }
