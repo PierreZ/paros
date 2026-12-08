@@ -67,8 +67,10 @@ sequenceDiagram
 ## 5. Recovery flow
 
 - **A refusal.** A matchmaker that holds a ballot at or above `b` refuses and names its highest
-  ballot. The campaign is abandoned and re-runs above it ("a refused candidate re-campaigns above
-  the refuser's highest round").
+  ballot. The refusal counts as no answer: the paper's matchmaker ignores a stale `MatchA`, and
+  the proposer waits for f + 1 `MatchB` (Matchmaker Paxos §3.2, Algorithm 1). The campaign ends
+  only once the matchmakers that did not refuse cannot make a quorum, and the next one opens
+  above the refuser's highest round (#1677 (wait for f + 1 MatchB)).
 - **A slow matchmaker.** A slow phase is re-asked on each election timeout and never abandoned by
   the clock (root `AGENTS.md`).
 - **A stale belief.** If the histories name a reconfiguration to another configuration, the

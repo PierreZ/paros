@@ -302,6 +302,25 @@ does not wait for it. The
 `untagged` control fails because a retirement check of the old incarnation that arrives after
 the rejoin records the node retired again.
 
+No rebooking (added on 2026-12-08 for bundle M, after #1675 and #1676 were closed as not shown
+safe). The `Rebook` constant says whether a reconfiguration may name again a node id that an
+earlier configuration named and a later one removed. `FALSE` is rule 5 of
+`docs/architecture/04-roles.md`: a machine that left a configuration comes back only under a new
+id, with a new store. The guard reads the rule strictly: an id counts as removed once any
+reconfiguration that opened left it out, not only one in force. With `Rebook = FALSE` and
+`Rejoin = "off"`, no reconfiguration that opens names a node that a matchmaker holds retired
+(`NoTombNamed`, an action property), so no reconfiguration needs a rejoin. A reconfiguration
+that opened before the record can still be refused, and #1065 (retired reconfiguration) abandons
+it. An ordinary campaign of a stale belief can still name such a node and be refused; it then
+counts as no answer (#1677 (wait for f + 1 `MatchB`)).
+
+| Check | `Rebook` | Spec | Invariant or property | Result |
+|---|---|---|---|---|
+| `rebook_refused` | `TRUE` | `Spec` | `NoTombNamed` (control: a booked-back node is named), two ballots | violation |
+| `no_rebook_small` | `FALSE` | `Spec` | `NoTombNamed`, `Electable`, two ballots | pass (`ci`, 45,000 states) |
+| `no_rebook_live` | `FALSE` | `LiveSpec` | `NoRetiredLivelock`, two ballots | pass (`ci`, 63,000 states) |
+| `no_rebook` | `FALSE` | `Spec` | `NoTombNamed`, `Electable`, three ballots | pass (`long`, 8.6 million states, 16 min) |
+
 The crash (added on 2026-11-14, the review of the gone-node gap). The fence protects a node that
 retires. A node that crashes for good never runs the retire check, so no matchmaker records it
 and nothing refuses a registration that names it. A stale belief that registers a configuration

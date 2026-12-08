@@ -37,3 +37,14 @@ two_controllers           pass       long
 two_controllers_operator  pass       long
 two_controllers_livelock  violation  ci
 two_controllers_live      pass       long
+# A removed node id is never booked again (`Rebook = FALSE`, bundle M,
+# 2026-12-08; docs/architecture/04-roles.md rule 5): with no rejoin, no
+# reconfiguration that opens names a node that a matchmaker holds retired
+# (`NoTombNamed`), so no node needs a rejoin. `rebook_refused` is the control
+# (a booked-back node is named), and `no_rebook_live` checks that no
+# reconfiguration stays blocked by a refusal (`NoRetiredLivelock`).
+rebook_refused            violation  ci
+no_rebook_small           pass       ci
+no_rebook_live            pass       ci
+# `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.
+no_rebook                 pass       long

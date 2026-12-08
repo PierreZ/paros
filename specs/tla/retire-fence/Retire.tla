@@ -57,11 +57,23 @@
 (*         live Phase-1 quorum. A removed node whose floor is effective may *)
 (*         crash, as the paper allows.                                       *)
 (*                                                                           *)
+(* Rebook : TRUE = a reconfiguration may name again a node that an earlier  *)
+(*         configuration named and a later one removed (placement books it   *)
+(*         again under the same id). FALSE = a removed node id is never      *)
+(*         named again: a machine that comes back gets a new id. The guard   *)
+(*         is a strict reading of rule 5 of docs/architecture/04-roles.md:   *)
+(*         an id counts as removed once any reconfiguration that opened left *)
+(*         it out, not only one in force. With FALSE and Rejoin = "off",     *)
+(*         `NoTombNamed` holds: no reconfiguration that opens names a node   *)
+(*         that a matchmaker holds retired, so no reconfiguration needs a    *)
+(*         rejoin. An ordinary campaign of a stale belief can still name    *)
+(*         such a node and be refused.                                       *)
+(*                                                                           *)
 (* Not in the model: values and votes, the promises of the acceptors,        *)
 (* matchmaker generations, the pages of an answer, lost matchmaker state.    *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Comebacks,
+CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Comebacks, Rebook,
           Fence, Ask, OperatorRule, Phase1All, Rejoin, Kinds, Crashes, Abandon
 
 Ballots == 1..NB
@@ -158,6 +170,12 @@ Open(n, b, c, k) ==
     /\ UNCHANGED <<reg, wm, tomb, replied, hist, hwm, belief, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
 
+\* The nodes that a configuration named and a later reconfiguration that
+\* opened left out: the ids that `Rebook = FALSE` never names again.
+Removed ==
+    {x \in UNION ({C0} \cup {cfgOf[b] : b \in {y \in Ballots : status[y] # "idle"}}) :
+        \E r \in Ballots : status[r] # "idle" /\ kind[r] = Reconf /\ x \notin cfgOf[r]}
+
 \* An ordinary campaign: a member of its own belief registers that belief.
 Campaign(n, b) ==
     /\ n \in belief[n][2]
@@ -170,6 +188,7 @@ Campaign(n, b) ==
 Reconfigure(n, b, c) ==
     /\ IsLeader(n)
     /\ OperatorRule => c \cap retired = {}
+    /\ ~Rebook => c \cap Removed = {}
     /\ Live(c)
     /\ Open(n, b, c, Reconf)
 
@@ -622,6 +641,15 @@ RetiredOut ==
 \* that the configuration of b names. It holds while no node rejoins
 \* (Rejoin = "off"): only a rejoin drops a record of tomb.
 RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
+
+\* No reconfiguration that opens names a node that a matchmaker holds
+\* retired. A rejoin exists only to name such a node again, so with this
+\* property no reconfiguration needs a rejoin. A reconfiguration that opened before the
+\* record can still be refused; #1065 (retired reconfiguration) abandons it.
+NoTombNamed ==
+    [][\A b \in Ballots :
+          (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
+              => \A m \in Matchmakers : \A t \in tomb[m] : t[1] \notin cfgOf'[b]]_vars
 
 \* Not a real invariant. TLC must find a trace where a node retires: this
 \* shows that the model reaches a retirement.
