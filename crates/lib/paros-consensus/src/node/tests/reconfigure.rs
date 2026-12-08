@@ -302,8 +302,8 @@ fn a_refusal_ends_when_the_matchmaker_registers() {
         cfg(&[0, 1, 2, 3]),
         RegistrationKind::Reconfiguration,
     );
-    m.refuse_retired(MatchmakerId(0));
-    m.refuse_retired(MatchmakerId(1));
+    m.refuse(MatchmakerId(0));
+    m.refuse(MatchmakerId(1));
     assert!(
         !m.quorum_reachable(&set),
         "two refusals of three leave no quorum"
@@ -343,14 +343,14 @@ fn a_refusal_after_a_registration_is_ignored() {
         effective: None,
     };
     assert_eq!(m.fold(MatchmakerId(0), page), MatchFold::Registered);
-    m.refuse_retired(MatchmakerId(0));
-    m.refuse_retired(MatchmakerId(1));
+    m.refuse(MatchmakerId(0));
+    m.refuse(MatchmakerId(1));
     m.assert_invariants();
     assert!(
         m.quorum_reachable(&set),
         "the registered matchmaker and the silent one still make a quorum"
     );
-    m.refuse_retired(MatchmakerId(2));
+    m.refuse(MatchmakerId(2));
     assert!(
         !m.quorum_reachable(&set),
         "the refusals of the two others leave no quorum"

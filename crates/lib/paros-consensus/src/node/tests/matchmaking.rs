@@ -190,8 +190,10 @@ fn a_matchmaker_quorum_opens_phase_one() {
     assert_eq!(n.on_match_reply(replies[2].clone()), MatchStep::Ignored);
 }
 
-/// Invariant 4: a refusal abandons the campaign — follower again, no
-/// `Prepare`, and the next campaign runs at a strictly higher round.
+/// Invariant 4: refusals from a quorum abandon the campaign — follower
+/// again, no `Prepare`, and the next campaign runs at a strictly higher
+/// round. The first refusal is only a missing answer (#1677 (wait for
+/// f + 1 `MatchB`)).
 #[test]
 fn a_refused_registration_never_becomes_a_leadership() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
@@ -210,8 +212,13 @@ fn a_refused_registration_never_becomes_a_leadership() {
     campaign(&mut n);
     let first_round = n.ballot().round;
     let steps = run_matchmaking(&mut n, &mut mms);
-    assert!(matches!(
+    assert_eq!(
         steps[0],
+        MatchStep::Ignored,
+        "one refusal is one missing answer"
+    );
+    assert!(matches!(
+        steps[1],
         MatchStep::Refused(MatchRefusal::Stale { .. })
     ));
     assert_eq!(n.role(), NodeRole::Follower);
@@ -1461,15 +1468,23 @@ fn reply_at(to: u64, tag: Ballot, outcome: MatchOutcome) -> MatchReply {
     }
 }
 
-/// A `BelowWatermark` refusal stops the campaign. The next campaign opens
-/// above the round of the watermark, not one round above its own.
+/// A `BelowWatermark` refusal from a quorum stops the campaign. The next
+/// campaign opens above the round of the watermark, not one round above
+/// its own.
 #[test]
 fn a_below_watermark_refusal_lifts_the_next_campaign_above_the_watermark() {
     let (mut n, b) = campaigning();
     let refusal = MatchRefusal::BelowWatermark {
         watermark: ballot(20, 1),
     };
-    let step = n.on_match_reply(refused(0, b, refusal.clone()));
+    let first = n.on_match_reply(refused(0, b, refusal.clone()));
+    assert_eq!(
+        first,
+        MatchStep::Ignored,
+        "one refusal is one missing answer"
+    );
+    assert!(n.matchmaking_pending());
+    let step = n.on_match_reply(refused(1, b, refusal.clone()));
     assert_eq!(step, MatchStep::Refused(refusal));
     assert_eq!(n.role(), NodeRole::Follower);
     assert!(!n.matchmaking_pending());
@@ -1496,7 +1511,9 @@ fn a_refusal_without_a_successor_keeps_the_set_and_the_round_floor() {
         MatchRefusal::Generation { current: set_at(0) },
     ] {
         let (mut n, b) = campaigning();
-        let step = n.on_match_reply(refused(1, b, refusal.clone()));
+        let first = n.on_match_reply(refused(1, b, refusal.clone()));
+        assert_eq!(first, MatchStep::Ignored, "{refusal:?}");
+        let step = n.on_match_reply(refused(2, b, refusal.clone()));
         assert_eq!(step, MatchStep::Refused(refusal.clone()), "{refusal:?}");
         assert_eq!(n.role(), NodeRole::Follower, "{refusal:?}");
         assert!(!n.matchmaking_pending(), "{refusal:?}");
@@ -1560,6 +1577,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         },
     ] {
         let (mut n, b) = campaigning();
+        let _ = n.on_match_reply(refused(1, b, MatchRefusal::Inactive));
         let first = n.on_match_reply(refused(2, b, MatchRefusal::Inactive));
         assert_eq!(first, MatchStep::Refused(MatchRefusal::Inactive));
         assert!(!n.matchmaking_pending(), "{late:?}");
@@ -1586,6 +1604,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         MatchRefusal::Inactive,
     ] {
         let (mut n, b) = campaigning();
+        let _ = n.on_match_reply(refused(1, b, MatchRefusal::Inactive));
         let _ = n.on_match_reply(refused(2, b, MatchRefusal::Inactive));
         let step = n.on_match_reply(refused(0, b, late.clone()));
         assert_eq!(step, MatchStep::Ignored, "{late:?}");
@@ -1598,6 +1617,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
 #[test]
 fn a_late_refusal_leaves_a_newer_campaign_alone() {
     let (mut n, b) = campaigning();
+    let _ = n.on_match_reply(refused(1, b, MatchRefusal::Inactive));
     let _ = n.on_match_reply(refused(2, b, MatchRefusal::Inactive));
     campaign(&mut n);
     drain_match_requests(&mut n);
@@ -1626,6 +1646,7 @@ fn a_successor_set_outside_the_pool_is_a_plain_refusal() {
         successor: Some(outside),
         target: None,
     };
+    let _ = n.on_match_reply(refused(1, b, refusal.clone()));
     let step = n.on_match_reply(refused(0, b, refusal.clone()));
     assert_eq!(step, MatchStep::Refused(refusal));
     assert_eq!(n.role(), NodeRole::Follower);
@@ -2066,4 +2087,35 @@ fn a_registration_at_the_floor_is_never_dropped() {
     );
     n.step(testifying_promise(3, b, None));
     assert!(n.is_leader(), "a quorum of the floor's configuration wins");
+}
+
+/// #1677 (wait for f + 1 `MatchB`): one refusal is one missing answer. The
+/// two matchmakers that did not refuse still make a quorum, and the
+/// campaign completes on their pages (MMP §3.2, Algorithm 1). The refusal
+/// still lifts the round floor of a later campaign.
+#[test]
+fn a_campaign_completes_on_the_quorum_that_did_not_refuse() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    let mut mms = registries(3);
+    let above = MatchRequest::new(
+        NodeId(1),
+        ballot(7, 1),
+        cfg(&[0, 1, 2]),
+        MatchmakerGeneration(0),
+    );
+    mms[0].step(above);
+    mms[0].ready().advance();
+    campaign(&mut n);
+    let steps = run_matchmaking(&mut n, &mut mms);
+    assert!(
+        steps.contains(&MatchStep::Ignored),
+        "the refusal of matchmaker 0 is folded as a missing answer: {steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, MatchStep::Completed { .. })),
+        "matchmakers 1 and 2 complete the campaign: {steps:?}"
+    );
+    assert!(!n.matchmaking_pending());
 }

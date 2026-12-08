@@ -194,10 +194,11 @@ pub struct Matchmaking {
     /// Distinct disagreements seen while unioning (two configurations at one
     /// ballot) — observability for the driver's audit report.
     disagreements: u64,
-    /// Matchmakers that refused this campaign because its configuration
-    /// names a node they let retire (`MatchRefusal::Retired`). A
-    /// reconfiguration is abandoned once the others cannot make a quorum.
-    refused_retired: BTreeSet<MatchmakerId>,
+    /// Matchmakers that refused this campaign. A refusal counts as no
+    /// answer (MMP §3.2, Algorithm 1: a matchmaker ignores a stale `MatchA`,
+    /// and the proposer waits for f + 1 `MatchB`). The campaign ends only
+    /// once the others cannot make a quorum.
+    refused: BTreeSet<MatchmakerId>,
 }
 
 impl Matchmaking {
@@ -219,7 +220,7 @@ impl Matchmaking {
             effective: None,
             watermark: Ballot::zero(),
             disagreements: 0,
-            refused_retired: BTreeSet::new(),
+            refused: BTreeSet::new(),
         };
         matchmaking.assert_invariants();
         matchmaking
@@ -257,10 +258,10 @@ impl Matchmaking {
             "every extra configuration at a ballot was counted as a disagreement"
         );
         assert!(
-            self.refused_retired
+            self.refused
                 .iter()
                 .all(|m| !self.registered_by.contains(m) && !self.page_next.contains_key(m)),
-            "a matchmaker that refused a retired node registered nothing"
+            "a matchmaker that refused the campaign registered nothing"
         );
     }
 
@@ -411,9 +412,10 @@ impl Matchmaking {
         if !self.accepts(matchmaker, &page) {
             return MatchFold::Ignored;
         }
-        // A matchmaker that refused a retired node and registers now took
-        // the node's rejoin since (#1037 (rejoin)): its refusal is over.
-        self.refused_retired.remove(&matchmaker);
+        // A matchmaker that refused and registers now changed its answer
+        // (a retired node it held took a rejoin, #1037 (rejoin)): its
+        // refusal is over.
+        self.refused.remove(&matchmaker);
         let watermark = self.watermark;
         let disagreements = self.disagreements;
         let RegisteredPage {
@@ -553,32 +555,31 @@ impl Matchmaking {
         unanswered
     }
 
-    /// Record that `matchmaker` refused this campaign because its
-    /// configuration names a node it let retire (#1002 (retire fence gaps)).
+    /// Record that `matchmaker` refused this campaign: from now on it counts
+    /// as a matchmaker that will not answer (#1677 (wait for f + 1 `MatchB`)).
     /// A matchmaker that already registered the campaign, or sent part of an
     /// answer, cannot also refuse it; such a reply is ignored. A later
-    /// registration of the same matchmaker (it took a rejoin since) ends
-    /// its refusal ([`Self::fold`]).
+    /// registration of the same matchmaker ends its refusal
+    /// ([`Self::fold`]).
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants fails: a programmer error.
-    pub(crate) fn refuse_retired(&mut self, matchmaker: MatchmakerId) {
+    pub(crate) fn refuse(&mut self, matchmaker: MatchmakerId) {
         if self.registered_by.contains(&matchmaker) || self.page_next.contains_key(&matchmaker) {
             return;
         }
-        self.refused_retired.insert(matchmaker);
+        self.refused.insert(matchmaker);
         assert!(
-            self.refused_retired.contains(&matchmaker),
+            self.refused.contains(&matchmaker),
             "the refusal is recorded"
         );
         self.assert_invariants();
     }
 
-    /// Whether the matchmakers that did not refuse a retired node can still
-    /// make a quorum of `matchmakers`. A quorum that took a node's rejoin is
-    /// enough (#1037 (rejoin), decided on 2026-11-12), so a minority that
-    /// still holds the node retired does not end the campaign.
+    /// Whether the matchmakers that did not refuse can still make a quorum
+    /// of `matchmakers`. While they can, a refusal is only a missing answer,
+    /// and the campaign waits (MMP §3.2).
     ///
     /// # Panics
     ///
@@ -589,10 +590,10 @@ impl Matchmaking {
             .members()
             .iter()
             .copied()
-            .filter(|m| !self.refused_retired.contains(m))
+            .filter(|m| !self.refused.contains(m))
             .collect();
         let reachable = matchmakers.has_quorum(&open);
-        if self.refused_retired.is_empty() {
+        if self.refused.is_empty() {
             assert!(reachable, "with no refusal, every member is open");
         }
         reachable

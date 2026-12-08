@@ -561,8 +561,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
 - **Matchmaking, then Phase 1.** A candidate registers `(b, C_b)` at a matchmaker quorum before
   any `Prepare`; histories are unioned above the **maximum** watermark into `H_b`. Phase 1 needs
   a promise quorum of **every** configuration in `H_b` — never `quorum(union)` — and Phase 2
-  addresses `C_b` alone. A refusal abandons the campaign; a slow one is re-asked on election
-  timeouts, never abandoned by the clock.
+  addresses `C_b` alone. A refusal counts as no answer (MMP §3.2, f + 1 `MatchB`; #1677 (wait
+  for f + 1 MatchB)): the campaign ends only once the matchmakers that did not refuse cannot make
+  a quorum, or at once when the refusal names a later matchmaker set. A refusal raises the round
+  floor at once. A slow campaign is re-asked on election timeouts, never abandoned by the clock.
 - **A belief is not a fact.** A registration is a belief (an ordinary campaign) or a
   reconfiguration; the **effective configuration** is the highest-ballot reconfiguration the
   matchmakers report: a candidate takes the maximum over the answers it heard, and a handover's

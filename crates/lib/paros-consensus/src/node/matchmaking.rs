@@ -183,8 +183,9 @@ pub enum MatchStep {
         /// by the time the driver reports it (#269).
         disagreements: u64,
     },
-    /// A matchmaker refused the registration: the campaign is abandoned and
-    /// this node is a follower again.
+    /// The matchmakers that did not refuse the registration can no longer
+    /// make a quorum: the campaign is abandoned and this node is a follower
+    /// again. The refusal carried is the one that ended it.
     Refused(MatchRefusal),
     /// The matchmaker set this campaign addressed has a chosen successor
     /// (#125): the campaign is abandoned, the successor adopted as this
@@ -849,15 +850,17 @@ impl ColocatedNode {
     ///   configuration instead — `StaleConfiguration`, the rule that keeps a
     ///   superseded configuration from being reinstated by a candidate that
     ///   missed the change (see [`crate::matchmaker::Registration`]).
-    /// - `Refused`: the campaign is abandoned and this node steps back to
-    ///   follower; a refusal's ballot is diagnostic only (a `Stale` or
+    /// - A refusal counts as no answer (#1677 (wait for f + 1 `MatchB`)): the
+    ///   campaign waits while the matchmakers that did not refuse can still
+    ///   make a quorum (`Ignored`), and is abandoned once they cannot
+    ///   (`Refused`); this node then steps back to follower. A `Stale` or
     ///   `BelowWatermark` refusal raises the round floor the next campaign
-    ///   opens above). A refusal naming a **chosen successor set** (#125:
+    ///   opens above at once. A refusal naming a **chosen successor set** (#125:
     ///   `Stopped { successor }`, or `Generation` from a later generation) is
     ///   adopted through [`ColocatedNode::learn_matchmakers`] and reported as
     ///   `Superseded`; the next campaign asks the new set. So is such a
-    ///   refusal that arrives after another refusal abandoned the campaign,
-    ///   while the node is still an idle follower. A refused registration
+    ///   refusal that arrives after the campaign was abandoned, while the
+    ///   node is still an idle follower. A refused registration
     ///   never becomes a leadership (invariant 4).
     /// - A membership probe's answer (#173) is folded into the open probe
     ///   (`ProbeAnswered`, `ProbeClosed`); one that arrives after the probe
@@ -918,10 +921,7 @@ impl ColocatedNode {
         }
         let step = match answer {
             Answer::Page(page) => self.fold_registration(matchmaker, page),
-            Answer::Refused(refusal @ MatchRefusal::Retired { .. }) => {
-                self.fold_retired(matchmaker, refusal)
-            }
-            Answer::Refused(refusal) => self.fold_refusal(refusal),
+            Answer::Refused(refusal) => self.fold_campaign_refusal(matchmaker, refusal),
             // A probe's answer at a campaign's ballot: never asked for.
             Answer::Probed(..) => MatchStep::Ignored,
         };
@@ -1548,8 +1548,8 @@ impl ColocatedNode {
     ///   pool grows from the registry fold, and a later re-ask counts it
     ///   then.
     /// - A **member** of the believed set, after the campaign it answers
-    ///   was abandoned: the first refusal of a quorum abandons the campaign,
-    ///   so a second one that names a chosen successor (`Stopped` or
+    ///   was abandoned: the refusal that leaves no quorum ends the campaign,
+    ///   so a later one that names a chosen successor (`Stopped` or
     ///   `Generation`) would otherwise be lost. It counts while the node is
     ///   a follower (so no campaign is open) with no probe open. Without it, a member of the believed
     ///   set that is not yet active (`Inactive`) or stopped with no
@@ -1631,45 +1631,35 @@ impl ColocatedNode {
         step
     }
 
-    /// A refusal that names a node a matchmaker let retire.
+    /// A member's refusal of the open campaign (#1677 (wait for f + 1
+    /// `MatchB`)).
     ///
-    /// A belief naming such a node (#1002 (retire fence gaps)): that
-    /// matchmaker never counts toward this campaign. The others' answers
-    /// carry the configuration in force (`StaleConfiguration`), and the
-    /// campaign that cannot gather a quorum is abandoned on its own clock.
+    /// MMP §3.2, Algorithm 1: a matchmaker ignores a stale `MatchA`, and the
+    /// proposer waits for f + 1 `MatchB`. So a refusal counts as no answer:
+    /// the campaign goes on while the matchmakers that did not refuse can
+    /// still make a quorum, and ends only once they cannot. A refusal still
+    /// raises the round floor at once, so the next campaign opens above it.
     ///
-    /// A reconfiguration is different: the configuration is the one asked
-    /// for, not a belief, and no answer ever carries another. A matchmaker
-    /// that let the node retire refuses it until the node rejoins (#1037
-    /// (rejoin)). A quorum that took the rejoin is enough, so the campaign
-    /// skips a minority of such refusals. Once the matchmakers that did not
-    /// refuse cannot make a quorum, a re-ask cannot win, and the campaign
-    /// is abandoned like any refused one: the node keeps the belief it led
-    /// under, and its next campaign runs that one. Abandoning a campaign
-    /// costs availability, never safety. Without the abandon, a
-    /// reconfiguration onto re-booked nodes that a quorum still holds as
-    /// retired is re-asked for ever, and the journal has no leader.
-    fn fold_retired(&mut self, matchmaker: MatchmakerId, refusal: MatchRefusal) -> MatchStep {
-        assert!(
-            matches!(refusal, MatchRefusal::Retired { .. }),
-            "only a retired-node refusal folds here"
-        );
-        probe!(
-            reachable,
-            "matchmaking: a campaign meets a matchmaker that refuses a retired node"
-        );
-        // The retired node is this one: a matchmaker took its retirement
-        // check, but the node did not stop. Its check ended without its
-        // mark (its belief named it again), and a running journal that is
-        // a member rejoins on no booking. It is running with its store and
-        // campaigns, so it rejoins now, as a booking would make it (#1037
-        // (rejoin)); the campaign waits for the matchmakers to take it.
-        // Witness `replay-main 13727873074255889094` on b90808f: every
-        // matchmaker held node 0 retired, nodes 0, 3 and 4 campaigned with a
-        // belief naming node 0 for minutes, and the journal never converged.
-        // No probe of its own: the sweep reaches this branch too rarely to
-        // gate it (#1065's CI); `rejoin` probes the rejoin it opens, and the
-        // unit test `a_node_refused_as_retired_itself_rejoins` pins it.
+    /// A refusal that names a later matchmaker set ends the campaign at once:
+    /// the set it addresses was replaced, and a frozen generation never
+    /// completes it (`learn_matchmakers`).
+    ///
+    /// A refusal that names this node as retired also starts its rejoin: a
+    /// matchmaker took its retirement check, but the node did not stop (its
+    /// belief named it again), and a running member rejoins on no booking
+    /// (#1037 (rejoin)).
+    fn fold_campaign_refusal(
+        &mut self,
+        matchmaker: MatchmakerId,
+        refusal: MatchRefusal,
+    ) -> MatchStep {
+        self.raise_round_floor(&refusal);
+        if refusal
+            .successor()
+            .is_some_and(|set| self.accepts_matchmakers(set))
+        {
+            return self.fold_refusal(refusal);
+        }
         if refusal
             == (MatchRefusal::Retired {
                 node: self.config.id,
@@ -1680,29 +1670,28 @@ impl ColocatedNode {
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             return MatchStep::Ignored;
         };
-        let Some(matchmaking) = self
-            .matchmaking
-            .as_mut()
-            .filter(|m| m.kind().is_reconfiguration())
-        else {
+        let Some(matchmaking) = self.matchmaking.as_mut() else {
             return MatchStep::Ignored;
         };
-        matchmaking.refuse_retired(matchmaker);
+        matchmaking.refuse(matchmaker);
         if matchmaking.quorum_reachable(matchmakers) {
+            probe!(
+                reachable,
+                "matchmaking: a refusal counts as no answer while a quorum can still answer"
+            );
             return MatchStep::Ignored;
         }
         probe!(
             reachable,
-            "matchmaking: a reconfiguration naming a retired node is abandoned"
+            "matchmaking: a campaign ends once the matchmakers that did not refuse cannot make a quorum"
         );
         self.fold_refusal(refusal)
     }
 
-    /// The refusal half of [`ColocatedNode::on_match_reply`]: raise the round floor
-    /// the next campaign opens above, adopt a chosen successor set when the
-    /// refusal names one, and abandon the campaign either way.
-    fn fold_refusal(&mut self, refusal: MatchRefusal) -> MatchStep {
-        match &refusal {
+    /// Raise the round floor that the next campaign opens above, from what a
+    /// refusal reports.
+    fn raise_round_floor(&mut self, refusal: &MatchRefusal) {
+        match refusal {
             MatchRefusal::Stale { highest } => {
                 // The next campaign opens above the round that
                 // refused this one (see `round_floor`).
@@ -1721,10 +1710,17 @@ impl ColocatedNode {
             | MatchRefusal::Retired { .. }
             | MatchRefusal::Rejoined { .. } => {}
         }
+    }
+
+    /// The refusal half of [`ColocatedNode::on_match_reply`]: raise the round floor
+    /// the next campaign opens above, adopt a chosen successor set when the
+    /// refusal names one, and abandon the campaign either way.
+    fn fold_refusal(&mut self, refusal: MatchRefusal) -> MatchStep {
+        self.raise_round_floor(&refusal);
         // `learn_matchmakers` takes only a set later than the believed one.
         let successor = refusal.successor().cloned();
         self.become_follower(None);
-        // A refusal abandons the campaign whole.
+        // The campaign is abandoned whole.
         assert!(
             self.matchmaking.is_none(),
             "a refused campaign leaves no matchmaking"
@@ -1775,6 +1771,21 @@ impl ColocatedNode {
             .expect("the matchmaker plane runs only on a matchmaker deployment")
     }
 
+    /// Whether `set` is a matchmaker set that [`Self::learn_matchmakers`]
+    /// would take: later than the believed one, and inside the pool.
+    fn accepts_matchmakers(&self, set: &MatchmakerSet) -> bool {
+        let Some(believed) = self.matchmakers.as_ref() else {
+            return false;
+        };
+        // Wire hygiene: a set naming a matchmaker outside the pool is not one
+        // this deployment can reach; ignore it whole.
+        set.generation > believed.generation
+            && set
+                .members()
+                .iter()
+                .all(|m| self.matchmaker_pool.binary_search(m).is_ok())
+    }
+
     /// Adopt `set` as the authoritative matchmaker set if it is a strictly
     /// later generation than the one believed (#125): a refusal naming a
     /// successor, a reconfiguration this node's driver completed, or a reply
@@ -1790,19 +1801,7 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, generation = set.generation.0)))]
     pub fn learn_matchmakers(&mut self, set: &MatchmakerSet) -> bool {
         self.assert_landed();
-        let Some(believed) = self.matchmakers.as_ref() else {
-            return false;
-        };
-        if set.generation <= believed.generation {
-            return false;
-        }
-        // Wire hygiene: a set naming a matchmaker outside the pool is not one
-        // this deployment can reach; ignore it whole.
-        if !set
-            .members()
-            .iter()
-            .all(|m| self.matchmaker_pool.binary_search(m).is_ok())
-        {
+        if !self.accepts_matchmakers(set) {
             return false;
         }
         self.matchmakers = Some(set.clone());
