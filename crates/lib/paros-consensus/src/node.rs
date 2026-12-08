@@ -884,11 +884,32 @@ impl ColocatedNode {
             if self.election_timeout != 0 && self.election_elapsed >= self.election_timeout {
                 self.election_elapsed = 0;
                 self.needs_election_timeout = true;
-                if self.matchmaking.is_some() {
-                    // A campaign still waiting on its matchmakers is not
-                    // abandoned by the clock: its ballot is promised and
-                    // registered, and only a refusal or a higher ballot on
-                    // the wire retires it. The timeout is
+                if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {
+                    // A `Stale` or `BelowWatermark` refusal raised the round
+                    // floor to this campaign's round or above: that
+                    // matchmaker never registers this ballot, so a quorum
+                    // needs every other one (#1677 (wait for f + 1
+                    // `MatchB`)). The paper's proposer timeout applies: the
+                    // campaign is abandoned, and the next one opens above
+                    // the floor. Without it, one matchmaker down and one
+                    // refusal leave the campaign waiting for good.
+                    probe!(
+                        reachable,
+                        "matchmaking: a timeout ends a campaign that a matchmaker refused for good"
+                    );
+                    self.become_follower(None);
+                    assert!(
+                        self.matchmaking.is_none(),
+                        "a refused campaign ends at the timeout"
+                    );
+                    self.on_check_leader();
+                    self.assert_invariants();
+                } else if self.matchmaking.is_some() {
+                    // A campaign still waiting on its matchmakers, with no
+                    // refusal that rules its ballot out, is not abandoned by
+                    // the clock: its ballot is promised and registered, and
+                    // only refusals that leave no quorum of the others, or a
+                    // higher ballot on the wire, retire it. The timeout is
                     // the retry cadence — re-ask every matchmaker that has
                     // not answered — never a new round. Abandoning here made
                     // a matchmaker link slower than one election timeout an

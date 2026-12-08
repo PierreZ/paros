@@ -60,10 +60,14 @@
 (* Rebook : TRUE = a reconfiguration may name again a node that an earlier  *)
 (*         configuration named and a later one removed (placement books it   *)
 (*         again under the same id). FALSE = a removed node id is never      *)
-(*         named again: a machine that comes back gets a new id. With FALSE  *)
-(*         and Rejoin = "off", `NoTombNamed` holds: no reconfiguration that  *)
-(*         opens names a node that a matchmaker holds retired, so no node    *)
-(*         needs a rejoin.                                                   *)
+(*         named again: a machine that comes back gets a new id. The guard   *)
+(*         is a strict reading of rule 5 of docs/architecture/04-roles.md:   *)
+(*         an id counts as removed once any reconfiguration that opened left *)
+(*         it out, not only one in force. With FALSE and Rejoin = "off",     *)
+(*         `NoTombNamed` holds: no reconfiguration that opens names a node   *)
+(*         that a matchmaker holds retired, so no reconfiguration needs a    *)
+(*         rejoin. An ordinary campaign of a stale belief can still name    *)
+(*         such a node and be refused.                                       *)
 (*                                                                           *)
 (* Not in the model: values and votes, the promises of the acceptors,        *)
 (* matchmaker generations, the pages of an answer, lost matchmaker state.    *)
@@ -640,7 +644,7 @@ RefusedNamesTomb == \A b \in Ballots : \A m \in refused[b] : TombNames(m, b)
 
 \* No reconfiguration that opens names a node that a matchmaker holds
 \* retired. A rejoin exists only to name such a node again, so with this
-\* property no node needs a rejoin. A reconfiguration that opened before the
+\* property no reconfiguration needs a rejoin. A reconfiguration that opened before the
 \* record can still be refused; #1065 (retired reconfiguration) abandons it.
 NoTombNamed ==
     [][\A b \in Ballots :

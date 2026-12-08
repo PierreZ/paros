@@ -392,6 +392,39 @@ fn the_election_clock_re_sends_a_stuck_matchmaking() {
     assert_eq!(n.ballot(), first);
 }
 
+/// #1677 (wait for f + 1 `MatchB`): a `Stale` refusal is for good at its
+/// ballot, so a campaign that one refused needs every other matchmaker. With
+/// matchmaker 1 down and matchmaker 2 registered, the campaign cannot
+/// complete. The election timeout ends it, as the paper's proposer timeout
+/// does, and the next campaign opens above the refuser's round.
+#[test]
+fn a_timeout_ends_a_campaign_a_matchmaker_refused_for_good() {
+    let (mut n, b) = campaigning();
+    n.on_match_reply(registered(2, b, &[], Ballot::zero()));
+    let step = n.on_match_reply(refused(
+        0,
+        b,
+        MatchRefusal::Stale {
+            highest: ballot(6, 1),
+        },
+    ));
+    assert_eq!(
+        step,
+        MatchStep::Ignored,
+        "one refusal is one missing answer"
+    );
+    assert!(n.matchmaking_pending());
+    n.set_election_timeout(2);
+    n.tick();
+    n.tick();
+    assert!(
+        n.ballot().round > 6,
+        "the next campaign opens above the refuser's round: {:?}",
+        n.ballot()
+    );
+    assert_eq!(n.counters().matchmaking_timeouts, 0, "nothing was re-asked");
+}
+
 // ---- cross-configuration Phase 1 (#121) --------------------------------------
 
 /// Drive `n` through matchmaking with an explicit history and return the
