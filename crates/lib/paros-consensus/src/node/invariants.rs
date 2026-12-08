@@ -427,18 +427,12 @@ impl ColocatedNode {
                 "a plain deployment checks no registrations"
             );
             assert!(
-                self.query.check().is_none(),
-                "a plain deployment asks no matchmaker to retire or to rejoin"
+                self.query.retire().is_none(),
+                "a plain deployment asks no matchmaker to retire"
             );
             assert!(
                 self.retire_mark == RetireMark::default(),
                 "a plain deployment holds no retire mark"
-            );
-        }
-        if let Some(rejoin) = self.query.rejoin() {
-            assert!(
-                rejoin.incarnation() >= self.retire_mark.incarnation,
-                "a rejoin is never below the durable incarnation"
             );
         }
         if let Some(check) = self.query.retire() {
@@ -447,7 +441,7 @@ impl ColocatedNode {
                 "a retirement check runs on a follower"
             );
             assert!(
-                check.watermark() == Some(self.belief.since()),
+                check.watermark() == self.belief.since(),
                 "a retirement check runs under the belief bound to its floor"
             );
             assert!(
@@ -682,9 +676,10 @@ impl ColocatedNode {
     /// on.
     ///
     /// The round floor is not checked here: it bounds the campaigns that open
-    /// later (`open_campaign` asserts it), and a rejoin that opens during a
-    /// campaign raises it above the open campaign's round on purpose
-    /// (`fold_retired`), while the campaign waits for the matchmakers.
+    /// later (`open_campaign` asserts it), and a matchmaker's refusal raises
+    /// it above the open campaign's round on purpose
+    /// (`fold_campaign_refusal`), while the campaign waits for the other
+    /// matchmakers.
     fn assert_candidate_invariants(&self) {
         if !self.config.has_matchmakers() {
             return;

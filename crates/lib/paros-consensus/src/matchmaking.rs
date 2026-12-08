@@ -65,7 +65,7 @@
 pub mod probe;
 pub use probe::MembershipProbe;
 pub mod retire_check;
-pub use retire_check::{AgreementCheck, CheckPurpose};
+pub use retire_check::RetireCheck;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -412,9 +412,8 @@ impl Matchmaking {
         if !self.accepts(matchmaker, &page) {
             return MatchFold::Ignored;
         }
-        // A matchmaker that refused and registers now changed its answer
-        // (a retired node it held took a rejoin, #1037 (rejoin)): its
-        // refusal is over.
+        // A matchmaker whose page lands after its refusal answered the
+        // registration: the latest answer counts.
         self.refused.remove(&matchmaker);
         let watermark = self.watermark;
         let disagreements = self.disagreements;

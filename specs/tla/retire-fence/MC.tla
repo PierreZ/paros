@@ -11,7 +11,7 @@ Symmetry == Permutations(Matchmakers)
 
 \* Each ballot may have either kind.
 AnyKind == [b \in 1..3 |-> "any"]
-\* The rejoin checks: a shrink, a stale campaign of the old configuration,
-\* then a regrow that names the node that came back.
-RejoinKinds == <<"reconf", "belief", "reconf">>
+\* The refusal checks: a shrink, a stale campaign of the old configuration,
+\* then a regrow that names the node that left.
+RefuseKinds == <<"reconf", "belief", "reconf">>
 =============================================================================

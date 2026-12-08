@@ -1253,8 +1253,7 @@ impl World {
             }
             MatchRefusal::Stale { .. }
             | MatchRefusal::BelowWatermark { .. }
-            | MatchRefusal::Retired { .. }
-            | MatchRefusal::Rejoined { .. } => {}
+            | MatchRefusal::Retired { .. } => {}
         }
     }
 

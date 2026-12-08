@@ -188,14 +188,10 @@ fn a_second_reconfiguration_needs_a_proof_for_the_configuration_still_in_force()
 }
 
 /// A reconfiguration that matchmakers refuse as naming a retired node
-/// (#1002 (retire fence gaps)) skips a minority of such refusals, because a
-/// quorum that took the node's rejoin is enough (#1037 (rejoin)). Once the
-/// others cannot make a quorum, it is abandoned: the leader steps down with
-/// the belief it led under, and its next campaign registers that belief,
-/// not the refused configuration. Before the fix every such refusal was
-/// ignored and the campaign was re-asked until the node rejoined (witness
-/// `replay-recipe 1516240296740112277 121760:12518854452560519938` on
-/// b90808f).
+/// (#1002 (retire fence gaps)) counts each such refusal as no answer
+/// (#1677 (wait for f + 1 `MatchB`)). Once the others cannot make a quorum,
+/// it is abandoned: the leader steps down with the belief it led under, and
+/// its next campaign registers that belief, not the refused configuration.
 #[test]
 fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned() {
     let (mut nodes, _) = deployed_cluster_with(3);
@@ -249,12 +245,11 @@ fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned()
 }
 
 /// A node whose own campaign a matchmaker refuses as naming this very node
-/// retired rejoins (#1037 (rejoin)): the matchmaker took its retirement
-/// check, but the node runs on and campaigns. The incarnation is durable
-/// before the rejoin leaves, and the campaign stays open (one refusal of
-/// three). Witness `replay-main 13727873074255889094` on b90808f.
+/// retired does not come back: a retirement is final, and a removed node id
+/// is never booked again (`specs/tla/retire-fence`, `Rebook = FALSE`). The
+/// refusal counts as no answer, and the node writes and asks nothing new.
 #[test]
-fn a_node_refused_as_retired_itself_rejoins() {
+fn a_node_refused_as_retired_itself_asks_nothing_new() {
     let (mut nodes, _) = deployed_cluster_with(3);
     let new = cfg(&[0, 1, 2, 3]);
     let ReconfigureResult::Started(b) = nodes[0].reconfigure(&new) else {
@@ -262,7 +257,6 @@ fn a_node_refused_as_retired_itself_rejoins() {
     };
     let _ = drain_match_requests(&mut nodes[0]);
     let set = nodes[0].matchmaker_set().cloned().expect("a set");
-    assert_eq!(nodes[0].retire_mark().incarnation, 0);
     let step = nodes[0].on_match_reply(MatchReply {
         generation: set.generation,
         ..match_reply(
@@ -274,21 +268,17 @@ fn a_node_refused_as_retired_itself_rejoins() {
     });
     assert!(matches!(step, MatchStep::Ignored), "{step:?}");
     assert!(nodes[0].matchmaking_pending(), "the campaign stays open");
-    assert_eq!(nodes[0].retire_mark().incarnation, 1, "the node rejoins");
     let ready = nodes[0].ready();
-    let rejoins = ready
-        .match_requests()
-        .iter()
-        .filter(|(_, q)| q.purpose == MatchPurpose::Rejoin { incarnation: 1 })
-        .count();
+    let writes = ready.writes().len();
+    let requests = ready.match_requests().len();
     ready.advance();
-    assert_eq!(rejoins, 3, "every matchmaker is asked to drop its record");
+    assert_eq!(writes, 0, "a refusal writes nothing");
+    assert_eq!(requests, 0, "a refusal asks nothing new");
 }
 
 /// A matchmaker that refused a reconfiguration as naming a retired node
-/// and registers it later (it took the node's rejoin since) no longer
-/// counts as refusing. Before the fix a node panicked on its own
-/// invariant here.
+/// and registers it later (its page lands after its refusal) no longer
+/// counts as refusing.
 #[test]
 fn a_refusal_ends_when_the_matchmaker_registers() {
     use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
@@ -447,26 +437,19 @@ fn a_constructed_configuration_is_well_formed() {
     assert!(cfg(&[2, 0, 1, 1]).is_well_formed());
 }
 
-/// A node booked again boots on a checked retire mark with its rejoin
-/// unstaged: the first probe stages it (#1037 (rejoin)). A node that heard
-/// its belief from a leader's beat before that probe campaigns with no
-/// probe at all, so its rejoin stays unstaged while it campaigns. A
-/// retirement check asked of it then must not panic, and a matchmaker that
-/// refuses its campaign as naming it retired stages the rejoin: the
-/// incarnation is durable and every matchmaker is asked to drop its
-/// record. Before the fix the check asserted that the node followed, and
-/// the refusal left the rejoin unstaged, so every matchmaker refused the
-/// node for good. Witness: consensus-sim, flavor `retirement`, seed 68.
+/// A node that restarts on a checked retire mark and hears its belief from
+/// a leader's beat campaigns with no probe. A retirement check asked of it
+/// then is no panic, and the matchmakers that hold it retired refuse its
+/// campaign: each refusal counts as no answer, and once the others cannot
+/// make a quorum the campaign ends, with no write. Witness of the panic:
+/// consensus-sim, flavor `retirement`, seed 68.
 #[test]
-fn a_campaign_with_an_unstaged_rejoin_stages_it_on_a_retired_refusal() {
-    use crate::contract::write::{RetireMark, WriteOp};
+fn a_retired_node_campaigning_on_a_heard_belief_is_refused() {
+    use crate::contract::write::RetireMark;
     let (mut nodes, _) = deployed_cluster_with(3);
     // Node 1 restarts on a disk whose retirement every matchmaker took.
     let mut disk = MemStorage::from_node(&nodes[1]);
-    disk.retire_mark = RetireMark {
-        incarnation: 0,
-        checked: true,
-    };
+    disk.retire_mark = RetireMark { checked: true };
     let mut n = ColocatedNode::new(&disk, Limits::DEFAULT);
     assert_eq!(n.belief_source(), BeliefSource::Bootstrap);
     // The leader's beat teaches the belief before any probe runs.
@@ -485,37 +468,33 @@ fn a_campaign_with_an_unstaged_rejoin_stages_it_on_a_retired_refusal() {
     assert!(n.membership_probe().is_none(), "a campaign, not a probe");
     let requests = drain_match_requests(&mut n);
     let b = requests.first().expect("the campaign registers").1.ballot;
-    assert_eq!(n.retire_mark().incarnation, 0, "the rejoin is unstaged");
     // An operator's retirement check on the candidate is no panic.
     let _ = n.check_retirement(ballot(1, 0));
-    // A matchmaker refuses the campaign: this node is retired there.
     let set = n.matchmaker_set().cloned().expect("a set");
-    let _ = n.on_match_reply(MatchReply {
-        generation: set.generation,
-        ..match_reply(
-            0,
-            1,
-            b,
-            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(1) }),
-        )
-    });
-    assert_eq!(n.retire_mark().incarnation, 1, "the rejoin is staged");
-    let ready = n.ready();
-    let staged = ready
-        .writes()
-        .iter()
-        .any(|w| matches!(w, WriteOp::RetireMark(m) if m.incarnation == 1 && !m.checked));
-    let rejoins = ready
-        .match_requests()
-        .iter()
-        .filter(|(_, q)| q.purpose == MatchPurpose::Rejoin { incarnation: 1 })
-        .count();
-    ready.advance();
+    let refuse = |n: &mut ColocatedNode, mm: u64| {
+        n.on_match_reply(MatchReply {
+            generation: set.generation,
+            ..match_reply(
+                mm,
+                1,
+                b,
+                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(1) }),
+            )
+        })
+    };
+    let step = refuse(&mut n, 0);
+    assert!(matches!(step, MatchStep::Ignored), "{step:?}");
+    let step = refuse(&mut n, 1);
     assert!(
-        staged,
-        "the incarnation is durable before the rejoin leaves"
+        matches!(step, MatchStep::Refused(MatchRefusal::Retired { .. })),
+        "{step:?}"
     );
-    assert_eq!(rejoins, 3, "every matchmaker is asked to drop its record");
+    assert_eq!(n.role(), NodeRole::Follower);
+    assert_eq!(n.retire_mark(), RetireMark { checked: true });
+    let ready = n.ready();
+    let writes = ready.writes().len();
+    ready.advance();
+    assert_eq!(writes, 0, "the refused campaign writes nothing");
 }
 
 /// Node 0 leads `deployed_cluster`, then learns slot 40 chosen at a ballot

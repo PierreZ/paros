@@ -76,8 +76,7 @@ Test only: `publish = false`, never a dependency of another crate.
   answers itself, a read after a completed write, an answer above the basis; a compaction that
   keeps a record, a trim jump, a promise after a compaction; a replica that boots again, moves
   its floor and serves a read after a completed write; a boot that reads a faulty record, a
-  promise in pages that reports one, a win over it; a node that retires, rejoins and promises
-  again; a matchmaker that freezes, a bootstrap that carries a registration, a vote in the
+  promise in pages that reports one, a win over it; a node that retires; a matchmaker that freezes, a bootstrap that carries a registration, a vote in the
   successor decree, an activation, a registration after a handover, and two handovers in one
   walk; a proxy commit under a configuration that a reconfiguration selected, and a win on half
   of a grid). TLC accepting a walk that never takes a
@@ -139,8 +138,7 @@ Test only: `publish = false`, never a dependency of another crate.
     holds one peer beside the candidate.
   - `cluster/retire.rs` → `Action::Retire` (the operator retires a node on an effective GC floor or
     on the floor a beat carried, and never one that a reconfiguration it asked for above the
-    floor names), `Action::Rejoin` (a retired node boots again, or a running non-member
-    rejoins), `Action::Admit` (a node, a replica or a proxy leader admits a late spare to its pool; until
+    floor names; the walk never names a removed node id again), `Action::Admit` (a node, a replica or a proxy leader admits a late spare to its pool; until
     then a configuration that names the spare is outside that party's pool, and a proxy ignores
     a delegation that carries it; `reconfigured-compartments` has a late spare for this). The
     pools of the nodes and replicas catch up at the calm, and those of the proxy leaders at the
@@ -216,7 +214,7 @@ Test only: `publish = false`, never a dependency of another crate.
   (`compartments_compacting`), disk faults (on five and on three), matchmakers with
   reconfiguration, matchmakers with every compartment (`reconfigured_compartments`), and the
   same steered toward reconfigurations (`reconfiguring`, `Steer::Reconfiguring`: a quarter of
-  the client moves are reconfigurations), retirement and rejoin, and the same steered toward
+  the client moves are reconfigurations), retirement, and the same steered toward
   retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
   operator retries the node it asked the matchmakers to check), leaderless reads on matchmakers
   whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set

@@ -349,9 +349,6 @@ pub enum ClusterEvent {
     /// The operator retired `node` on the evidence the core asks for, and
     /// it shut down (`Shutdown`).
     Retire { node: NodeId },
-    /// The operator booked the retired `node` again: it boots from its
-    /// disk and rejoins (`MatchPurpose::Rejoin`).
-    Rejoin { node: NodeId },
     /// `acceptor` sent a page of its promise of `ballot`: the readable
     /// `votes` and the `faulty` records from `from` up to `next` (none: the
     /// last page). The first page, each continuation, and an answer again
@@ -887,7 +884,7 @@ pub enum Spec {
     Faults,
     /// `specs/tla/node/RetireTrace.tla`: `MatchmakerTrace` and the
     /// retirement: a node retires on an effective floor that no
-    /// registration above names, and a retired node rejoins.
+    /// registration above names.
     Retire,
     /// `specs/tla/generations/HandoverTrace.tla`: the matchmaker set
     /// handover over many generations: each freeze, bootstrap, decree vote
@@ -930,11 +927,7 @@ impl Spec {
             Self::Matchmaker | Self::MatchmakerGrid => node || matchmaker::keeps(event),
             Self::Handover => handover::keeps(event),
             Self::Retire => {
-                node || matchmaker::keeps(event)
-                    || matches!(
-                        event,
-                        ClusterEvent::Retire { .. } | ClusterEvent::Rejoin { .. }
-                    )
+                node || matchmaker::keeps(event) || matches!(event, ClusterEvent::Retire { .. })
             }
             Self::Reads => node || matchmaker::keeps(event) || reads::keeps(event),
             Self::Truncation => node || multi_paxos::keeps(event) || truncation::keeps(event),

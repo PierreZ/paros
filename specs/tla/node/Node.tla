@@ -20,7 +20,7 @@
 (*     quorum of every configuration of `H_b` but the ones that only       *)
 (*     abandoned ballots registered (`Election::drop_abandoned`); Phase 2  *)
 (*     is in `C_b`; the GC request of `node/gc.rs`, the GC acks, the       *)
-(*     retirement on an effective floor and the rejoin. With               *)
+(*     retirement on an effective floor, which is final. With              *)
 (*     `Matchmaking = FALSE` every ballot runs on the configuration        *)
 (*     `Static` and no matchmaker step is enabled (plain Multi-Paxos);     *)
 (*   - the quorums of a configuration are the constants `P1Quorums` and    *)
@@ -705,14 +705,6 @@ Shutdown(a) ==
   /\ UNCHANGED <<logVars, cfg, reg, wm, answers, matched, hist, floorVars, repVars, readVars,
                  leadVars, proxyVars>>
 
-\* The operator books the retired node a again (`MatchPurpose::Rejoin`).
-\* It boots from its disk at its next incarnation: it keeps its promise and
-\* its records, and a configuration may name it again.
-Rejoin(a) ==
-  /\ retired' = retired \ {a}
-  /\ UNCHANGED <<logVars, cfg, reg, wm, answers, matched, hist, floorVars, repVars, readVars,
-                 leadVars, proxyVars>>
-
 -----------------------------------------------------------------------------
 (* The proxy leaders *)
 
@@ -1097,7 +1089,6 @@ Next ==
   \/ \E p \in Proxies, s \in Slots : Decide(p, s) \/ Close(p, s)
   \/ \E p \in Proxies : Crash(p)
   \/ Matchmaking /\ \E a \in Acceptors : Shutdown(a)
-  \/ \E a \in Acceptors : Rejoin(a)
   \/ Floors /\ \E s \in Slots, high, first \in 0..MaxPos : Fold(s, high, first)
   \/ Floors /\ \E a \in Acceptors, f \in 1..NS : Compact(a, f) \/ Trim(a, f)
   \/ \E a \in Acceptors, s \in Slots, b \in Ballots : Rot(a, s, b)
@@ -1352,7 +1343,7 @@ GcLearned ==
          \E Q \in P2Quorums(cfg[b]) : \A a \in Q, s \in Slots : s < front[b] => Holds(a, s)]_vars
 
 \* A retired node takes no step of the log: its promise, records, learns,
-\* floor and leadership stay as they are until it rejoins.
+\* floor and leadership stay as they are for good.
 RetiredStill ==
   [][\A a \in retired \cap retired' :
        /\ prom'[a] = prom[a] /\ vote'[a] = vote[a] /\ learned'[a] = learned[a]

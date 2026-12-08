@@ -114,7 +114,7 @@ use super::{Ballot, ColocatedNode, NodeId, NodeRole, Slot};
 use crate::collector::{Collector, GcStep};
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::matchmaker::{GcAck, GcRequest};
-use crate::matchmaking::AgreementCheck;
+use crate::matchmaking::RetireCheck;
 use crate::membership::{AcceptorConfig, MatchmakerId};
 
 impl ColocatedNode {
@@ -450,48 +450,20 @@ impl ColocatedNode {
         let asking = self
             .query
             .retire()
-            .is_some_and(|check| check.watermark() == Some(watermark));
-        // A node back with its store first makes its new incarnation durable
-        // (#1037 (rejoin)): a check of the old one would be refused, and the
-        // new one is staged when the rejoin's first probe leaves. After that
-        // nothing waits for the rejoin to reach every matchmaker: a check at
-        // the new incarnation replaces a record of an earlier one at each
-        // matchmaker it reaches, so the check takes the rejoin's place
-        // (`rejoin_tagged` of `specs/tla/retire-fence`, Nameable judged per
-        // matchmaker; Pierre, 2026-11-12).
-        let rejoining = self
-            .query
-            .rejoin()
-            .is_some_and(|rejoin| rejoin.tag() == Ballot::zero());
-        if !self.query.is_open()
-            && idle
-            && !asking
-            && !rejoining
-            && self.retirement_unchecked(watermark)
-        {
+            .is_some_and(|check| check.watermark() == watermark);
+        if !self.query.is_open() && idle && !asking && self.retirement_unchecked(watermark) {
             probe!(
                 reachable,
                 "gc: a retirement asks the matchmakers which registrations name the node"
             );
             // The check rides on a fresh probe's tag: its requests ask every
             // matchmaker whether this node may retire on `watermark`.
-            if let Some(rejoin) = self.query.rejoin() {
-                assert!(
-                    rejoin.incarnation() == self.retire_mark.incarnation,
-                    "a rejoin gives way only once its incarnation is staged"
-                );
-                probe!(
-                    reachable,
-                    "rejoin: a retirement check takes a rejoin's place"
-                );
-            }
             self.query.set_check(None);
             self.probe_membership();
             if let Some(tag) = self.query.open_tag() {
-                self.query.set_check(Some(AgreementCheck::retire(
+                self.query.set_check(Some(RetireCheck::retire(
                     tag,
                     watermark,
-                    self.retire_mark.incarnation,
                     self.deployment_matchmakers().generation,
                 )));
                 self.pending_match_requests
@@ -501,16 +473,13 @@ impl ColocatedNode {
             self.query.reset_clock();
             self.assert_invariants();
         }
-        // A probe or a check runs only on a follower. A rejoin a boot
-        // opened is staged by the first probe, and a node that heard its
-        // belief on the wire may campaign before that probe: such a rejoin
-        // is open on a candidate too.
+        // A probe or a check runs only on a follower.
         assert!(
             self.role == NodeRole::Follower
                 || (!self.query.is_open() && self.query.retire().is_none()),
             "a retirement check runs on a follower"
         );
-        self.query.is_open() || self.query.retire().is_some() || rejoining
+        self.query.is_open() || self.query.retire().is_some()
     }
 
     /// [`ColocatedNode::check_retirement`] at the floor a followed
@@ -540,21 +509,10 @@ impl ColocatedNode {
         self.registration_fence
     }
 
-    /// The durable retire mark (#1002 (retire fence gaps)): this node's
-    /// incarnation in the journal and whether every matchmaker let it retire
-    /// there. The default on plain Multi-Paxos.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error.
+    /// The durable retire mark (#1002 (retire fence gaps)): whether every
+    /// matchmaker let this node retire. The default on plain Multi-Paxos.
     #[must_use]
     pub fn retire_mark(&self) -> RetireMark {
-        assert!(
-            self.query
-                .rejoin()
-                .is_none_or(|rejoin| rejoin.incarnation() >= self.retire_mark.incarnation),
-            "an open rejoin never names an incarnation below the mark"
-        );
         self.retire_mark
     }
 

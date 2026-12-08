@@ -474,15 +474,12 @@ fn write_view(op: &WriteOp) -> WriteView {
         ),
         WriteOp::RetireMark(mark) => (
             "RetireMark",
-            format!(
-                "incarnation {}, {}",
-                mark.incarnation,
-                if mark.checked {
-                    "checked"
-                } else {
-                    "not checked"
-                }
-            ),
+            if mark.checked {
+                "checked"
+            } else {
+                "not checked"
+            }
+            .to_string(),
         ),
     };
     WriteView {

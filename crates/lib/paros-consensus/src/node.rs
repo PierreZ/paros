@@ -311,10 +311,9 @@ pub struct ColocatedNode {
     /// [`ColocatedNode::may_retire`] needs it to equal the watermark.
     /// Volatile: `None` at boot and on plain Multi-Paxos.
     registrations_checked: Option<Ballot>,
-    /// The durable retire mark (#1037 (rejoin), [`WriteOp::RetireMark`]): this
-    /// node's incarnation in the journal and whether every matchmaker agreed
-    /// it may retire in it. Read back at boot; incarnation 0, unchecked, on
-    /// plain Multi-Paxos.
+    /// The durable retire mark (#1002 (retire fence gaps),
+    /// [`WriteOp::RetireMark`]): whether every matchmaker agreed this node
+    /// may retire. Read back at boot; unchecked on plain Multi-Paxos.
     retire_mark: RetireMark,
     /// The highest GC floor a followed leadership's beat carried
     /// ([`Message::Heartbeat::gc_floor`]): evidence this node heard from a
@@ -418,9 +417,7 @@ pub struct ColocatedNode {
     /// or leaves it outside, open or closed with its late answers still
     /// folded (#278, [`ColocatedNode::on_match_reply`]); the **retirement
     /// check** that [`ColocatedNode::check_retirement`] opens on a probe's
-    /// tag (#1002 (retire fence gaps)), or the **rejoin** of a node back with
-    /// its store after it retired (#1037 (rejoin); its tag is zero until a
-    /// probe carries it); and the clock that asks them again under a
+    /// tag (#1002 (retire fence gaps)); and the clock that asks them again under a
     /// leader. Never coexists with a campaign; idle on a plain deployment,
     /// always.
     query: query::MatchQuery,

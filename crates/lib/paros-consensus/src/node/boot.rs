@@ -15,7 +15,6 @@ use super::{
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
 use crate::contract::write::RetireMark;
-use crate::matchmaking::AgreementCheck;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
 use crate::replica::catch_up::CatchUp;
@@ -80,7 +79,6 @@ impl ColocatedNode {
         let ballot = hard_state.max_promised_ballot;
         let registration_fence = read_registration_fence(storage, &config);
         let retire_mark = read_retire_mark(storage, &config);
-        let rejoin = boot_rejoin(&config, retire_mark);
 
         let (first_slot, accepted, faulty) =
             read_back_log(storage, config.id, hard_state.max_promised_ballot);
@@ -161,7 +159,7 @@ impl ColocatedNode {
                 proposer
             },
             matchmaking: None,
-            query: super::query::MatchQuery::boot(rejoin),
+            query: super::query::MatchQuery::default(),
             pending_match_requests: Vec::new(),
             pending_gc_requests: Vec::new(),
             matchmakers,
@@ -207,9 +205,11 @@ fn read_registration_fence<S: Storage>(storage: &S, config: &Config) -> Ballot {
     fence
 }
 
-/// Read half of the retire mark pair (#1037 (rejoin)): a plain deployment never
-/// wrote one. The write half is
-/// [`WriteOp::RetireMark`](crate::contract::WriteOp::RetireMark).
+/// Read half of the retire mark pair (#1002 (retire fence gaps)): a plain
+/// deployment never wrote one, and a written mark is checked. The write half
+/// is [`WriteOp::RetireMark`](crate::contract::WriteOp::RetireMark). A node
+/// that boots on a checked mark stays retirable: a removed node id is never
+/// booked again, so nothing asks the matchmakers to take it back.
 fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
     let mark = storage.retire_mark();
     if !config.has_matchmakers() {
@@ -220,49 +220,6 @@ fn read_retire_mark<S: Storage>(storage: &S, config: &Config) -> RetireMark {
         );
     }
     mark
-}
-
-/// The rejoin a boot opens (#1037 (rejoin)). A checked mark read at
-/// boot means every matchmaker let this node retire, and a later booking
-/// started the journal on it again from its kept store. It rejoins at the
-/// next incarnation before a reconfiguration naming it can register; the
-/// first probe carries the rejoin and makes the incarnation durable first.
-///
-/// An unchecked mark above incarnation 0 is a rejoin that was staged: the
-/// mark is durable before the first `Rejoin` request leaves, so a stop
-/// between the two leaves matchmakers that still hold this node retired at
-/// the earlier incarnation. The boot asks again at the staged incarnation.
-/// A matchmaker that took it already ignores the repeat, and the staged
-/// incarnation needs no new write. Witness of the stall it fixes:
-/// `sim-paros-hunt replay-main 3069338247747008104` on 689e9ae.
-fn boot_rejoin(config: &Config, mark: RetireMark) -> Option<AgreementCheck> {
-    let incarnation = if mark.checked {
-        Some(mark.incarnation + 1)
-    } else if mark.incarnation > 0 {
-        Some(mark.incarnation)
-    } else {
-        None
-    };
-    let rejoin = incarnation
-        .filter(|_| config.has_matchmakers())
-        .map(|incarnation| {
-            AgreementCheck::rejoin(Ballot::zero(), incarnation, MatchmakerGeneration(0))
-        });
-    assert!(
-        rejoin.is_none() || config.has_matchmakers(),
-        "plain Multi-Paxos never rejoins"
-    );
-    assert!(
-        rejoin
-            .as_ref()
-            .is_none_or(|rejoin| rejoin.incarnation() > 0),
-        "a rejoin is above the first incarnation"
-    );
-    assert!(
-        rejoin.is_some() || !config.has_matchmakers() || mark.incarnation == 0,
-        "a staged incarnation always asks the matchmakers again"
-    );
-    rejoin
 }
 
 /// The read-back log against the durable write ordering, asserted once at

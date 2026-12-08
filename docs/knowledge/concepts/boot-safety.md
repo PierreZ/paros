@@ -137,7 +137,8 @@ The rows that name `paros-machine`, `paros-roles`, `paros-storage` point to code
 
 - In the tree today, only the core's half: `ColocatedNode::new` boots from its `Storage`
   (`paros-consensus/src/node/boot.rs`, probe "boot: the fold stops at a hole under the chosen
-  prefix"), and a retired node rejoins through its `RetireMark` at the next incarnation. The
+  prefix"), and a retired node that boots again keeps its checked `RetireMark` and never
+  rejoins: a removed node id is never booked again. The
   walks restart nodes from their disks ("cluster: a node restarted from a disk with a promise").
 - The on-disk format of the journal of design A refused a damaged entry
   (`paros-journal-io/src/layout.rs`, `Damage`, at the git tag `journal-design-a`).

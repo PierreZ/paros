@@ -251,6 +251,7 @@ impl Cluster {
                     return;
                 }
                 let _ = node.check_retirement(watermark);
+                self.removed.insert(id);
                 self.control
                     .retiring
                     .entry(id)
@@ -293,6 +294,7 @@ impl Cluster {
         sometimes!(true, reach::CONTROL_RETIRED);
         cx.record(ClusterEvent::Retire { node: id });
         self.retired.insert(id);
+        self.removed.insert(id);
         self.control.retiring.remove(&id);
         self.crash_node(id, cx);
         cx.crashed(&super::Party::Node(id));

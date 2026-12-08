@@ -769,7 +769,7 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
     };
     mm.step(
         MatchRequest::probe(NodeId(node), tag, believed, MatchmakerGeneration(g))
-            .retiring(watermark, 0),
+            .retiring(watermark),
     );
     let ready = mm.ready();
     let replies = ready.match_replies().to_vec();
@@ -807,11 +807,7 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
         assert_eq!(*pool[i].set(), set(1, &[0, 1, 3]));
         let retired = &pool[i].hard_state().journal.retired;
         assert_eq!(
-            retired
-                .iter()
-                .filter(|(_, record)| record.retired)
-                .map(|(n, _)| n.0)
-                .collect::<Vec<_>>(),
+            retired.iter().map(|n| n.0).collect::<Vec<_>>(),
             vec![8, 9],
             "member {i} holds the union of the retired nodes"
         );
@@ -1018,7 +1014,7 @@ fn one_registration(round: u64) -> JournalRegistry {
             )),
         )]),
         effective: None,
-        retired: BTreeMap::new(),
+        retired: BTreeSet::new(),
     }
 }
 
