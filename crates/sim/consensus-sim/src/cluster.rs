@@ -2083,12 +2083,15 @@ impl Cluster {
     }
 
     /// A leader's re-send timer fires up to `2 * COLUMN_MOVE_RESENDS` times
-    /// in a row. The leader is a passed one first ([`Cluster::pick_leader`]):
-    /// a passed leader that moves a stalled round cannot record it.
+    /// in a row, each beat as a driver makes it: `resend_pending`, then
+    /// `take_back_delegated`. The leader is a passed one first
+    /// ([`Cluster::pick_leader`]): a passed leader that moves a stalled
+    /// round, or takes a delegated one back, cannot record it.
     fn resend_burst(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(leader) = self.pick_leader(cx) else {
             return;
         };
+        let after = self.take_back_after;
         let times = 1 + cx.rng().below(2 * COLUMN_MOVE_RESENDS);
         for _ in 0..times {
             // A drain can crash the node (a fault of the disk).
@@ -2096,6 +2099,8 @@ impl Cluster {
                 return;
             };
             node.resend_pending();
+            let taken = node.take_back_delegated(after);
+            sometimes!(!taken.is_empty(), reach::TAKE_BACK);
             self.drain_node(leader, cx);
         }
     }

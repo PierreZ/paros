@@ -199,12 +199,15 @@ impl Flavor {
         }
     }
 
-    /// Two proxy leaders over a majority of three.
+    /// Two proxy leaders over a majority of three. A burst of re-sends
+    /// ([`Action::Resend`]) takes stalled delegated rounds back, at a passed
+    /// leader first.
     #[must_use]
     pub fn proxies() -> Self {
         Self {
             name: "proxy-leaders",
             proxies: 2,
+            options: &[Action::Resend],
             reach: &[
                 reach::PROXY_COMMIT,
                 reach::TAKE_BACK,
