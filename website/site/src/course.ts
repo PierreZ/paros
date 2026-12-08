@@ -69,7 +69,7 @@ export const LESSONS: Lesson[] = [
     page: "quorums",
     runs: ["majority", "break-the-rule"],
     labs: ["majority"],
-    tlc: { model: "grid", config: "grid", states: 69, checks: "every Phase 1 quorum meets every Phase 2 quorum, in every grid of up to nine acceptors" },
+    tlc: { model: "grid", config: "grid", states: 6, checks: "every Phase 1 quorum meets every Phase 2 quorum, in every grid of two rows and two columns or more, up to nine acceptors" },
   },
   {
     id: "the-log",
@@ -94,9 +94,9 @@ export const LESSONS: Lesson[] = [
     title: "Grids",
     goal: "pick a write quorum and an election quorum on a grid, and say what each shape costs.",
     page: "quorums",
-    runs: ["base", "election", "column-down", "stuck-column", "two-shapes", "partitions"],
+    runs: ["base", "election", "column-down", "stuck-column", "two-shapes"],
     labs: ["grid-column"],
-    tlc: { model: "multi-paxos", config: "partitions_down", states: 176882, checks: "the last leader always learns every slot that it proposed, on a 3 x 2 grid in two partitions with one acceptor down in each partition" },
+    tlc: { model: "grid-move", config: "move", states: 710, checks: "a round that a down acceptor stalls is chosen in the end, on a 2 x 3 grid, once the leader moves it column by column with a doubling wait" },
   },
   {
     id: "compartments",

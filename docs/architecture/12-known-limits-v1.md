@@ -83,3 +83,10 @@ when its part is built again.
   whatever their values; v1 uses `max_age: 4` and `silent_windows: 2`, and the caller chooses
   its `Policy`. A walk where feedback arrives late in the quiet phase is not built. #1421 (the
   cell runs the controller of each journal) decides it.
+
+### 12.5 The grid in the service
+
+- **L16. How a person asks for a grid** (§3.4). The acceptor partitions and their `partitions`
+  word left on 2026-12-07 (#1662 (keep only the full-column grid)). The core builds the
+  full-column grid of SRSM §3.2; the `configure` word that sizes its rows and columns from the
+  survive number is decided when the service is built again above the core.

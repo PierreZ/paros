@@ -274,8 +274,8 @@ fn tlc_accepts_the_multi_paxos_walks() {
 }
 
 #[test]
-fn tlc_accepts_the_partition_walks() {
-    accepts(Spec::MultiPaxos, &Flavor::partitions());
+fn tlc_accepts_the_grid_walks() {
+    accepts(Spec::MultiPaxos, &Flavor::grid());
 }
 
 // Each flavor below is plain Multi-Paxos for the log, so its walks are

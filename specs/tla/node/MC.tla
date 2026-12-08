@@ -23,12 +23,12 @@ Move1 == {A1, B1}
 \* The quorums of a configuration: its majorities.
 MajQ(c) == Maj(c)
 
-\* Four acceptors in a 2 x 2 grid (the full grid, acks = rows).
+\* Four acceptors in a 2 x 2 grid (the full grid of Compartmentalized Paxos).
 Layout4 == <<a1, a2, a3, a4>>
 Four == GridMembers(Layout4)
-GridP1(c) == GridQ1(Layout4, 2, 2, 0)
-GridP2(c) == GridQ2(Layout4, 2, 2)
-ASSUME GridAdmits(Layout4, 2, 2)
+GridP1(c) == GridQ1(Layout4, 2, 0)
+GridP2(c) == GridQ2(Layout4, 2)
+ASSUME GridAdmits(Layout4, 2)
 
 \* The owners of the ballots: they take turns.
 Own3 == [b \in Ballots |-> IF b % 3 = 1 THEN a1 ELSE IF b % 3 = 2 THEN a2 ELSE a3]

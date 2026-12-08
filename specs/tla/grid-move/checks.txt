@@ -1,0 +1,16 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# `Ends`: a round that a down acceptor stalls is chosen in the end, on the
+# grid of 2 x 3, with any set of down acceptors that leaves a live column.
+# The rule of the code: the next column, with the doubling wait.
+move        pass       ci
+# The controls. No move: a down acceptor of column 0 holds the slot for
+# ever. Two columns only: down acceptors in columns 0 and 1 hold it. No
+# doubling: the leader moves before a live column can finish its vote.
+move_none   violation  ci
+move_two    violation  ci
+move_flat   violation  ci

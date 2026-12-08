@@ -32,7 +32,7 @@
 (*   - The leader delegates a slot to a proxy (`Message::Accept` with      *)
 (*     `reply_to = Party::Proxy`). With `Move`, the same round can reach   *)
 (*     a second proxy at any time: a driver can name the proxy             *)
-(*     (`Delegation::To`). `move_round` itself refuses a delegated round,  *)
+(*     (`Delegation::To`). The column move refuses a delegated round,      *)
 (*     so `Move` is a superset of the code for safety.                     *)
 (*   - A proxy works for the highest ballot it was handed: a higher one    *)
 (*     closes every lower round (`close_below`), a lower one is ignored.   *)

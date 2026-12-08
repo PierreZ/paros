@@ -176,10 +176,10 @@ fn a_page_from_a_registered_matchmaker_is_ignored() {
 // `ProxyId::is_in` and `rank_is_in`: an `Accept`'s reply address.
 // ---------------------------------------------------------------------------
 
-/// A follower of a three-node deployment with one proxy leader.
+/// A follower of a three-node deployment with two proxy leaders.
 fn proxied_follower() -> ColocatedNode {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
-    storage.config.proxy_count = 1;
+    storage.config.proxy_count = 2;
     ColocatedNode::new(&storage, Limits::DEFAULT)
 }
 

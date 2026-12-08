@@ -160,8 +160,8 @@ fn an_untiled_grid_is_unconstructible() {
 /// grid that tiles the *deduplicated* size is what counts.
 #[test]
 fn well_formedness_is_judged_over_the_deduplicated_membership() {
-    let config = AcceptorConfig::new(nodes([2, 1, 2, 1]), QuorumSystem::grid(1, 2));
-    assert_eq!(config.members(), nodes([1, 2]));
+    let config = AcceptorConfig::new(nodes([4, 2, 1, 3, 2, 1]), QuorumSystem::grid(2, 2));
+    assert_eq!(config.members(), nodes([1, 2, 3, 4]));
     assert!(config.is_well_formed());
 }
 
@@ -182,9 +182,33 @@ fn the_counts_are_part_of_the_configuration() {
     assert_eq!(counted.members(), plain.members());
     assert_ne!(counted, plain);
 
-    let proxies_only = plain.clone().with_counts(1, 0);
+    let proxies_only = plain.clone().with_counts(2, 0);
     assert!(proxies_only.has_proxies());
     assert!(!proxies_only.has_replicas());
+}
+
+/// A role count of one is refused: Compartmentalized Paxos deploys at
+/// least `f + 1` proxy leaders (§3.1) and replicas (§2.3). Zero stays legal.
+#[test]
+fn a_role_count_of_one_is_refused() {
+    let plain = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority);
+    assert_eq!(
+        plain.clone().try_with_counts(1, 0),
+        Err(ShapeError::RoleCountOfOne)
+    );
+    assert_eq!(
+        plain.clone().try_with_counts(0, 1),
+        Err(ShapeError::RoleCountOfOne)
+    );
+    assert!(plain.clone().try_with_counts(0, 0).is_ok());
+    assert!(plain.try_with_counts(2, 2).is_ok());
+}
+
+/// The panicking form names the rule.
+#[test]
+#[should_panic(expected = "a configuration deploys no role alone")]
+fn a_role_count_of_one_panics_when_the_program_builds_it() {
+    let _ = AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority).with_counts(0, 1);
 }
 
 /// A role count above the cap is refused.
@@ -205,13 +229,13 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
     let counted = AcceptorConfig::try_from(SerdeAcceptorConfig {
         members: nodes([3, 1, 2]),
         quorum_system: QuorumSystem::Majority,
-        proxies: 1,
-        replicas: 2,
+        proxies: 2,
+        replicas: 3,
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
         counted,
-        AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority).with_counts(1, 2)
+        AcceptorConfig::new(nodes(1..=3), QuorumSystem::Majority).with_counts(2, 3)
     );
 
     let plain = AcceptorConfig::try_from(SerdeAcceptorConfig {

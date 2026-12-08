@@ -73,11 +73,6 @@ grid_full_seal_others  pass    ci
 # `grid_full_seal_others3`: bounded run: no violation in 16.1 million distinct states (30 minutes, 2
 #  workers).
 grid_full_seal_others3 pass    long  30
-# The partitions (F = 1, a grid of 3 x 2 with acks = 2), a change of members.
-# A bounded run of 2 hours.
-# `grid_partitions`: bounded run: no violation in 71.2 million distinct states, to depth 23 (2
-#  hours, 2 workers).
-grid_partitions     pass       long  120
 # A second read: a served read also covers what an earlier read returned.
 reads_plain_again        pass       ci
 # Two slots, and three leaderships with a reader on the middle one.

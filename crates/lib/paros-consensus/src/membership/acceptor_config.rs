@@ -158,7 +158,9 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// membership admits ([`QuorumSystem::admits`]: each phase's quorum
     /// between one acceptor and the whole membership, and the two phases'
     /// quorums always intersecting, `QuorumSystem::cross_intersects` —
-    /// `2q > n` for a majority, and for a grid a layout that tiles the membership, `rows * cols == n`). This
+    /// `2q > n` for a majority, and for a grid a layout of two rows and two
+    /// columns or more that tiles the membership, `rows * cols == n`), and no
+    /// role deployed alone (a proxy or replica count of one). This
     /// is the invariant
     /// [`AcceptorConfig::new`] establishes — asserted there, once, since it
     /// is the only constructor (deserialisation included) — and every quorum
@@ -173,7 +175,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         let n = self.members.len();
-        self.quorum_system.admits(n) && self.members.windows(2).all(|w| w[0] < w[1])
+        self.quorum_system.admits(n)
+            && self.members.windows(2).all(|w| w[0] < w[1])
+            && self.proxies != 1
+            && self.replicas != 1
     }
 
     /// Whether `voters` hold a **Phase-1** quorum of this configuration —
@@ -428,7 +433,8 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     ///
     /// # Panics
     ///
-    /// If a count is above [`MAX_ROLE_COUNT`].
+    /// If a count is above [`MAX_ROLE_COUNT`] or is one
+    /// ([`AcceptorConfig::try_with_counts`]).
     #[must_use]
     pub fn with_counts(self, proxies: usize, replicas: usize) -> Self {
         self.try_with_counts(proxies, replicas)
@@ -441,7 +447,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// # Errors
     ///
     /// [`ShapeError::RoleCountOverCap`] if a count is above
-    /// [`MAX_ROLE_COUNT`].
+    /// [`MAX_ROLE_COUNT`]; [`ShapeError::RoleCountOfOne`] if a count is one:
+    /// Compartmentalized Paxos deploys at least `f + 1` proxy leaders (§3.1)
+    /// and at least `f + 1` replicas (§2.3), `f >= 1`. Zero stays legal: the
+    /// role is then colocated with the node, or absent.
     ///
     /// # Panics
     ///
@@ -450,6 +459,9 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     pub fn try_with_counts(mut self, proxies: usize, replicas: usize) -> Result<Self, ShapeError> {
         if proxies > MAX_ROLE_COUNT || replicas > MAX_ROLE_COUNT {
             return Err(ShapeError::RoleCountOverCap);
+        }
+        if proxies == 1 || replicas == 1 {
+            return Err(ShapeError::RoleCountOfOne);
         }
         self.proxies = proxies;
         self.replicas = replicas;

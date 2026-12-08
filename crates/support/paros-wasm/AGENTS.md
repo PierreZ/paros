@@ -146,8 +146,8 @@ calls the core (a core `assert!` in wasm is an abort): every refusal a script ca
   `ColocatedNode`s on the game's `Disk`, a wire driven by hand (`timeout`, `tick`, `deliver`,
   `drop`, `write`), and each `Ready` an input gave, bucket by bucket. A driver, no protocol logic.
 - `src/paxos/quorum_reach.rs` → `reach` (wasm `quorum_reach`) → the grid-quorums page's picker (#951):
-  `QuorumSystem::partitions` and `AcceptorConfig::has_phase1_quorum` / `has_phase2_quorum_in` over
-  the acceptors that are up.
+  `QuorumSystem::grid` (2 to 4 rows and columns) and `AcceptorConfig::has_phase1_quorum` /
+  `has_phase2_quorum_in` over the acceptors that are up.
 - `tests/paxos_traces.rs` → writes `website/site/src/traces/*.json` (committed, diffed in CI).
 - `src/steps.rs` + `src/steps/story.rs` → the JSON shape of every step-through (`Trace`,
   `Scenario`, `Step`, `Beat`, …) and `assemble`.

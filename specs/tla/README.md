@@ -14,7 +14,7 @@ completely, and the simulation tests the code that ships.
 when a spec, the script or the flake changes.
 
 A long check that does not finish has a time bound in minutes as a fourth word of its line in
-`checks.txt` (`partitions pass long 50`). TLC stops at the bound, and the line is `ok` when no
+`checks.txt` (`reads_three pass long 50`). TLC stops at the bound, and the line is `ok` when no
 violation was found until then. A line with no bound must finish. Every bounded line is a
 bounded run, never a proof: its table line in this file says so.
 
@@ -185,10 +185,12 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Flavor | Code | Model | Step |
 |---|---|---|---|
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
-| Plain Multi-Paxos, with the majority, the partitioned grid and the full grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
+| Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
+| The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
+| The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
 | `ColocatedNode` as one implementation model: the log, the leadership, the rounds of the proxy leaders, matchmaking, the GC and the retirement, the floor and CTRL, the read replica and the leaderless reads, as the code runs them together | `node.rs`, `proxy_leader.rs` and the roles they wire | `node/`, which every trace spec of a cluster walk but `generations/` extends; `node-more/` links its model and holds more of its checks (the retirement, the faulty records of CTRL, the checks on two acceptors), since `node/` alone does not fit in one CI job | #1306 (trace specs extend the checked model), #1343 (merge proxy and handoff into the node model), done |
@@ -227,7 +229,6 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `retire-fence/crash_majority` | pass | 7.8 million | 16 min |
 | `retire-fence/retired_abandon` | pass | 9.4 million | 15 min |
 | `retire-fence/retired_abandon_live` | pass | 17.7 million | 53 min |
-| `reads/grid_partitions` | no violation in a bounded run of 2 hours (2026-11-19, #1102 (rework 1.13)); the size is in the comment of its `checks.txt` | | |
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
@@ -703,7 +704,7 @@ Constants select the rule:
 | `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers. A reader also forgets its read basis and its open read. |
 | `Fill` | `TRUE`: a leader that won proposes a `Noop` into each free slot up to the vote watermark of a member of its configuration (`fill_to_watermark`, the code). `FALSE`: a control, only the recovery and the clients propose. |
 | `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
-| `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: the partitions ask the whole membership, the full grid asks one row (`row_of`). |
+| `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: a reader asks one row (`row_of`). |
 | `Seal` | `quorum`: Phase 1 takes a Phase-1 quorum of each prior configuration (the code). `reads`: a candidate rule, not in the code: Phase 1 also takes one promise in each read target of each prior configuration, so each row of an old full grid hears of the campaign. |
 | `ReadAgain` | `TRUE`: a client gets the answer of a served read (`ReadClose`), and a second read can start. `ReadSeesAcked` then also orders reads: a served read covers each slot that an earlier read returned. |
 | `ReaderGate` | What gates the reader itself, to open, keep and serve a read (#1228 (stale read by a lagging reader)). `promise`: the rule of `Learner` on the promise of the reader (the code: `read_basis` and `fence_quorum_reads` use the read fence). `belief`: the belief ballot of the reader alone, and the reader counts its own answer with no fence (the code before #1228), a control. |
@@ -720,9 +721,7 @@ The grid checks (#1102 (rework 1.13)) have a change of members, one matchmaker, 
 ballots and the reader `a1`, the member that leaves:
 
 - the full grid of 2 x 2: `G` over `a1..a4` (rows `{a1, a2}` and `{a3, a4}`, columns `{a1, a3}`
-  and `{a2, a4}`), then `H` over `a2..a5`, where `a5` replaces `a1`;
-- the partitions with `F = 1` and two partitions (a grid of 3 x 2 with `acks = 2`): `P` over
-  `a1..a6`, then `R` over `a2..a7`.
+  and `{a2, a4}`), then `H` over `a2..a5`, where `a5` replaces `a1`.
 
 `reads/checks.txt` lists the checks; a comment above each line says what it shows.
 
@@ -742,9 +741,8 @@ a completed successor"):
    watermark is 0. The read is served at index 0 and misses slot 1.
 
 The `PreReadAck` catch (`AckBallot`) needs one acceptor of the row that promised the later
-ballot. Under a majority, and on the partitions, two Phase-1 quorums of one configuration always
-meet, so the read finds that acceptor. On the full grid two rows do not meet
-(`grid/grid_full_rows`). Two rules close the gap, and each check passes: a full grid that
+ballot. Under a majority two Phase-1 quorums of one configuration always meet, so the read
+finds that acceptor. On the grid two rows do not meet (`grid/grid_rows`). Two rules close the gap, and each check passes: a full grid that
 refuses a change of members (`grid_full_static`), and a seal that reaches each row
 (`grid_full_seal`). Pierre chose the seal that reaches each row on 2026-11-19 (#1102, decision 31
 in `docs/journal/02-data-plane.md` §J2.5 (tag `journal-design-a`)). The code is #1209 (seal each row of a full grid):
@@ -851,28 +849,6 @@ two Phase-1 quorums meet, so the answers that close a read on the old basis hold
 the basis, and that answer ends the read. On the grid, two Phase-1 quorums need not meet; the
 seal rule of the code (`Seal = "others"`, decision 31) puts a promise of the newer ballot in each
 read target, and `replica_grid` checks it.
-
-**A grid whose Phase-1 quorums do not meet** (#1483): `QuorumSystem::admits` lets in every grid
-with `1 <= acks <= rows`. A grid that is not full (`acks < rows`) gets no row seal, and a reader
-asks every member and closes on a Phase-1 quorum of the answers. When `2 * (rows - acks + 1)
-<= rows`, two Phase-1 quorums of one column can be disjoint. The checks run in their own folder,
-`reads-rows4/`, which links `Reads.tla` and `MC.tla`: four rows, one column, the members
-`a1..a4` and then `a2..a5`, reader `a1`.
-
-`reads-rows4/checks.txt` lists the checks; a comment above each line says what it shows.
-
-The trace of `grid_rows4`: ballot 1 leads on `a1..a4`. Ballot 2 (the members `a2..a5`) wins
-with the Phase-1 quorum `{a2, a3}` of the old members, and `{a2, a3, a5}` choose slot 1; the
-leader acks it. `a1` hears the beat of ballot 1 and takes it as its basis, asks every member of
-`a1..a4`, and closes on the answers of `a1` and `a4`, a Phase-1 quorum of the old members that
-misses `{a2, a3}`. No answer holds a fence above 1 or a vote, so the read serves index 0 after
-the ack. A write at the new members meets every Phase-1 quorum of the new members, but not of the
-old ones. The rule that the checks select is candidate rule 1 of #1483: a grid that is not full
-must have Phase-1 quorums that meet (`2 * (rows - acks + 1) > rows`), and `admits` must refuse
-the others. **Open**: the code does not have this rule yet; `QuorumSystem::admits` still admits
-`grid(4, 1, 3)`, and #1483 tracks the change. `grid_rows4_reach` shows that under `acks = 2` a
-read that started after an ack is served. Rule 2 (seal each row) would make a one-column grid wait for every
-member at an election, against quorum everywhere (#1257).
 
 `live_no_leader` shows what a leaderless read rests on: a read whose index is a slot that only a
 minority voted waits until a leader finishes that slot.
@@ -996,7 +972,7 @@ the code, and a preempted ballot only stops. The model has:
   slot. `MC.tla` builds the majority and takes the grid from `grid/Grid.tla` (linked): a slot's
   Phase 2 goes to column `slot % cols` (`GridQ2At`), and `GridQ1` elects. The checks whose name
   has `any` or `move` let a slot be chosen in any column (`AnyQ2`): the code can move an open
-  round to another column (`move_round`) or name its column (`propose_in`).
+  round to another column (the column move of `resend_pending`) or name its column (`propose_in`).
 
 | Constant | Values |
 |---|---|
@@ -1087,7 +1063,7 @@ model has:
   (`docs/architecture/04-roles.md`).
 - **The delegation** (`Message::Accept` with `reply_to = Party::Proxy`) to `ProxyOf[s]`
   (`ProxyId::of`). With `Move`, the same round can reach a second proxy: a driver can name the
-  proxy (`Delegation::To`). `move_round` itself refuses a delegated round, so `Move` is a superset of the code for safety.
+  proxy (`Delegation::To`). The column move refuses a delegated round, so `Move` is a superset of the code for safety.
 - **The take-back** (`take_back_delegated`): the leader takes a stalled delegated round back,
   sends its `Accept` itself and decides it on a Phase-2 quorum of its ballot's configuration. It
   is how the code stays live when a proxy is gone (`live`).
@@ -1251,34 +1227,76 @@ and liveness.
 
 ### `grid/`: the quorums of a grid, for #1102 (rework 1.13)
 
-`Grid.tla` is the quorums of `QuorumSystem::Grid { rows, cols, acks }`
-(`membership/quorum_system.rs`) as sets, so the models that run a grid and the code agree on one
-layout. A configuration is the tuple of its members in sorted order, laid out row-major: member
-`i` sits at row `(i - 1) \div cols` and column `(i - 1) % cols`.
+`Grid.tla` is the quorums of `QuorumSystem::Grid { rows, cols }`
+(`membership/quorum_system.rs`), the grid of Compartmentalized Paxos §3.2, as sets, so the
+models that run a grid and the code agree on one layout. A configuration is the tuple of its
+members in sorted order, laid out row-major: member `i` sits at row `(i - 1) \div cols` and
+column `(i - 1) % cols`.
 
-- Phase 2: `acks` acceptors of one column.
-- Phase 1: `rows - acks + 1` acceptors of every column.
-- A read: one row when `acks = rows` (the full grid, `row_of`), the whole membership else. It
-  completes on a Phase-1 quorum of the answers.
+- Phase 2: every acceptor of one column.
+- Phase 1: one acceptor of every column.
+- A read: one row (`row_of`). It completes on the whole row.
 
-The full grid of Compartmentalized Paxos is `acks = rows`. The partitions of #532 (acceptor
-partitions) are `rows = 2F + 1` and `acks = F + 1`. `reads/` and `multi-paxos/` take their
-grids from this module; a later model of the journal's grids can take them too.
+The grid is the only one (Pierre, 2026-12-07, #1662 (keep only the full-column grid)): the
+acceptor partitions of #532 and the free `acks` value left the code and the models, with the
+checks `multi-paxos/partitions*`, `reads/grid_partitions` and the folder `reads-rows4/` (#1483,
+a read fence on a grid whose Phase-1 quorums do not meet, which no grid of the code has now).
+`reads/` and `multi-paxos/` take their grids from this module.
 
-`GridCheck.tla` checks the arithmetic of the code on every layout of one to nine members, each
-layout one initial state. `grid/checks.txt` lists the checks; a comment above each line says
-what it shows.
+`GridCheck.tla` checks the arithmetic of the code on every layout that `QuorumSystem::admits`
+takes, two rows and two columns at least, of four to nine members, each layout one initial
+state. `grid/checks.txt` lists the checks; a comment above each line says what it shows.
 
-`grid` also checks `Tight` (with one acceptor less of each column, some Phase-1 quorum misses
-some Phase-2 quorum, on every layout: `rows - acks + 1` is the smallest count) and `Admits`
-(every layout tiles its members, `QuorumSystem::admits`). Each `MC.tla` that takes a grid from
-this module, and each trace spec, assumes `GridAdmits` of its layouts, so a layout that does not
-tile (five members on two columns) is refused before TLC runs.
+`grid` also checks `Tight` (a set that misses one column misses that column's Phase-2 quorum)
+and `Admits` (every layout tiles its members, `QuorumSystem::admits`). Each `MC.tla` that takes
+a grid from this module, and each trace spec, assumes `GridAdmits` of its layouts, so a layout
+that does not tile (five members on two columns) is refused before TLC runs.
 
-`Phase1Meets` is not a rule of Paxos. It is the fact that the read of `reads/grid_full` needs:
-two Phase-1 quorums of one configuration meet when `2 * (rows - acks + 1) > rows`, which holds
-on the partitions and not on the full grid.
+`Phase1Meets` is not a rule of Paxos. It is the fact that the read of `reads/grid_full` needs,
+and it fails on the grid: two rows do not meet (`grid_rows`). That is why an election seals each
+row of an old grid (#1209).
 
+### `grid-move/`: the move of a stalled round, for #1663 (move a stalled round in the core)
+
+A Phase-2 quorum of the grid is a whole column, so one acceptor down stalls each round sent to
+its column. `ColocatedNode::resend_pending` moves a colocated round that waited
+`COLUMN_MOVE_RESENDS * 2^min(moves, COLUMN_MOVE_BACKOFF_CAP)` re-sends to column
+`(c + 1) % cols`; the move starts a new tally. `GridMove.tla` has one leader, one slot, a grid
+of 2 x 3 and a set of down acceptors chosen at the start (at most one in each column, and one
+column whole). The network is partly synchronous: a live acceptor votes within `Delay`
+re-sends, a bound that the leader does not know. `Ends`: the slot is chosen.
+
+| Check | Rule | Result |
+|---|---|---|
+| `move` | the code: the next column, with the doubling wait | pass |
+| `move_none` | no move | violation: a down acceptor of column 0 holds the slot |
+| `move_two` | moves between columns 0 and 1 only | violation: down acceptors in both hold it |
+| `move_flat` | no doubling: the wait stays below `Delay` | violation: the round moves before a live column votes |
+
+The safety of a move is the safety of a Phase 2 in any column: `multi-paxos/` (`AnyQ2`, the
+checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen in any column.
+
+### `reconfig-guards/`: the guards of `reconfigure`, for #1665 (model the reconfigure guards)
+
+Matchmaker Paxos §4.3: the leader "simply advances to round i + 1 and selects the new
+configuration". paros had two refusals in front of it. Both only refuse, so they never change
+what is chosen (`node/` checks `Agreement` with campaigns at any time and with any
+configuration); `ReconfigGuards.tla` checks the liveness that they buy, `KeepsWriting`: the
+journal chooses slots for ever, whatever reconfiguration the operator asks. The model has one
+leader, the grid of 2 x 3 in force, a new configuration of live spares, and a set of down
+acceptors chosen at the start: at most one (`Faults = "f"`, the fault bound of the paper), or a
+whole column (`Faults = "column"`).
+
+| Check | Guards | Faults | Result |
+|---|---|---|---|
+| `code`, `code_f` | `Settled` and `Proven` | column, f | pass |
+| `no_settled` | `Proven` only | column | pass: `Unsettled` is not needed, so it left the code |
+| `no_proven_f`, `paper` | `Settled` only, neither | f | pass: within the fault bound no guard is needed |
+| `no_proven` | `Settled` only | column | violation: the campaign needs a Phase 1 of the old grid, which no live set forms, and the journal stops for good |
+| `reach` | both | column | violation of `NoRefusedReconfig`: the guard does refuse there |
+
+So `ReconfigureRefusal::Unproven` stays: with a whole column down, Phase 2 still runs on the
+other columns, and the guard keeps the journal writing.
 
 ### `compartments/`: the batcher, the replica and the read replica, for #1190 (rework 6.10)
 

@@ -364,9 +364,8 @@ impl<Id: Copy + Ord> QuorumReads<Id> {
         } = basis;
         let row = config.read_row(ctx, row);
         assert!(
-            row.is_some()
-                == matches!(config.quorum_system(), QuorumSystem::Grid { rows, acks, .. } if acks == rows),
-            "a read names a row exactly under a grid with full columns"
+            row.is_some() == matches!(config.quorum_system(), QuorumSystem::Grid { .. }),
+            "a read names a row exactly under a grid"
         );
         let mut watermarks = BTreeMap::new();
         let mut addressees = config.phase1_addressees(row);

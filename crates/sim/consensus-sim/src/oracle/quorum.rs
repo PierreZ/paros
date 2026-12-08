@@ -7,10 +7,10 @@
 //!
 //! - **Majority** (Lamport, *Paxos Made Simple*): more than half of the
 //!   members.
-//! - **Grid** (Compartmentalized Paxos §3.2; Flexible Paxos §4): the sorted
-//!   members laid out row-major in `rows × cols`, member `i` at
-//!   `(i / cols, i % cols)`. A Phase-2 quorum is `acks` members of one
-//!   column. Votes of two columns never add up.
+//! - **Grid** (Compartmentalized Paxos §3.2): the sorted members laid out
+//!   row-major in `rows × cols`, member `i` at `(i / cols, i % cols)`. A
+//!   Phase-2 quorum is every member of one column. Votes of two columns
+//!   never add up.
 
 use std::collections::BTreeSet;
 
@@ -29,7 +29,7 @@ pub struct Phase2Rule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Rule {
     Majority,
-    Grid { cols: usize, acks: usize },
+    Grid { rows: usize, cols: usize },
 }
 
 impl Phase2Rule {
@@ -47,10 +47,9 @@ impl Phase2Rule {
         members.dedup();
         let rule = match system {
             QuorumSystem::Majority => Rule::Majority,
-            QuorumSystem::Grid { rows, cols, acks } => {
+            QuorumSystem::Grid { rows, cols } => {
                 assert!(rows * cols == members.len(), "a grid has full rows");
-                assert!((1..=rows).contains(&acks), "a column can decide");
-                Rule::Grid { cols, acks }
+                Rule::Grid { rows, cols }
             }
         };
         Self { members, rule }
@@ -69,8 +68,8 @@ impl Phase2Rule {
             .collect();
         match self.rule {
             Rule::Majority => positions.len() * 2 > self.members.len(),
-            Rule::Grid { cols, acks } => {
-                (0..cols).any(|col| positions.iter().filter(|p| *p % cols == col).count() >= acks)
+            Rule::Grid { rows, cols } => {
+                (0..cols).any(|col| positions.iter().filter(|p| *p % cols == col).count() == rows)
             }
         }
     }
@@ -124,17 +123,15 @@ mod tests {
     }
 
     #[test]
-    fn grid_partitions_decide_on_a_majority_of_one_column() {
-        // 3 × 2 with acks 2: column 0 is {0, 2, 4}, column 1 is {1, 3, 5}.
-        let system = QuorumSystem::Grid {
-            rows: 3,
-            cols: 2,
-            acks: 2,
-        };
-        let rule = Phase2Rule::new(&members(6), system);
-        assert!(rule.chooses(&ids(&[0, 4])));
-        assert!(rule.chooses(&ids(&[3, 5])));
-        assert!(!rule.chooses(&ids(&[0, 1])), "one vote per column");
+    fn a_grid_column_needs_every_member() {
+        // 3 × 2: column 0 is {0, 2, 4}, column 1 is {1, 3, 5}.
+        let rule = Phase2Rule::new(&members(6), QuorumSystem::grid(3, 2));
+        assert!(rule.chooses(&ids(&[0, 2, 4])));
+        assert!(!rule.chooses(&ids(&[0, 4])), "two of three decide nothing");
+        assert!(
+            !rule.chooses(&ids(&[0, 1, 2, 3])),
+            "one vote short per column"
+        );
     }
 
     /// The rule agrees with the core's on every subset of small
@@ -146,14 +143,8 @@ mod tests {
             (5, QuorumSystem::Majority),
             (4, QuorumSystem::grid(2, 2)),
             (6, QuorumSystem::grid(2, 3)),
-            (
-                6,
-                QuorumSystem::Grid {
-                    rows: 3,
-                    cols: 2,
-                    acks: 2,
-                },
-            ),
+            (6, QuorumSystem::grid(3, 2)),
+            (9, QuorumSystem::grid(3, 3)),
         ];
         for (n, system) in systems {
             let all = members(n);

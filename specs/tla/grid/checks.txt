@@ -3,22 +3,23 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
-# `GridCheck.tla` checks the arithmetic of the code on every layout of one to
-# nine members, each layout one initial state.
+# `GridCheck.tla` checks the arithmetic of the code on every layout that
+# `QuorumSystem::admits` takes, two rows and two columns at least, of four to
+# nine members (2 x 2, 2 x 3, 3 x 2, 2 x 4, 4 x 2, 3 x 3), each layout one
+# initial state.
 #
 # The rules: `CrossIntersect`, every Phase-1 quorum meets every Phase-2 quorum
-# (`cross_intersects`). `ReadsArePhase1`, each read target holds a Phase-1
-# quorum. `ToleratedIsExact`, `tolerated_failures`
-# (`min(acks - 1, cols * (rows - acks + 1) - 1)`) is the largest number of
-# failures, wherever they are, that leaves a Phase-1 and a Phase-2 quorum.
-# `PerColumnTolerance` (#1257 (quorum everywhere)): `f` down in every column
-# leaves both quorums exactly when `f + 1 <= acks <= rows - f`. Also `Tight`
-# and `Admits`. 69 layouts.
+# (`cross_intersects`). `ReadsArePhase1`, each read target (a row) holds a
+# Phase-1 quorum. `ToleratedIsExact`, `tolerated_failures`
+# (`min(rows - 1, cols - 1)`) is the largest number of failures, wherever they
+# are, that leaves a Phase-1 and a Phase-2 quorum.
+# `NoColumnSurvivesOneDownEach` (#1257 (quorum everywhere)): one acceptor down
+# in every column leaves a Phase-1 quorum and no Phase-2 quorum. Also `Tight`
+# and `Admits`.
 grid            pass       ci
-# Control: Phase 1 takes one acceptor less of each column, on layouts of four
-# members or more (on one member the empty set would be the first quorum).
-# `CrossIntersect` fails.
+# Control: Phase 1 asks for no acceptor of a column, on layouts of four
+# members or more. `CrossIntersect` fails.
 grid_slack      violation  ci
-# `Phase1Meets` on the full grids with two columns or more: two Phase-1
-# quorums meet. It fails: two rows of a 2 x 2 grid do not meet.
-grid_full_rows  violation  ci
+# `Phase1Meets`: two Phase-1 quorums meet. It fails: two rows of a 2 x 2 grid
+# do not meet.
+grid_rows       violation  ci

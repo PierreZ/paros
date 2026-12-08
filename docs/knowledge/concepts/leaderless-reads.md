@@ -42,9 +42,8 @@ to serve one ([SRSM §3.4]).
 
 1. A client's `Read` reaches a node or a replica. The server opens a quorum read
    (`ColocatedNode::quorum_read`, or `quorum_read_in` with a row; `ReplicaNode::quorum_read_in`).
-2. It sends `PreRead` to a Phase-1 quorum's addressees: the whole membership under a majority
-   or a partition grid (`acks < rows`), **one row** on a full-column grid
-   (`phase1_addressees`).
+2. It sends `PreRead` to a Phase-1 quorum's addressees: the whole membership under a majority,
+   **one row** on a grid (`phase1_addressees`).
 3. Each acceptor answers `PreReadAck` with its vote watermark (`on_pre_read`).
 4. When the answers form a Phase-1 quorum in that row (`has_phase1_quorum_in`), the read's index
    is `max(max watermark, the basis's fence)`.
@@ -131,8 +130,8 @@ ack, so a reader that promised above its basis opens no read and ends the reads 
 
 **Across a reshape of the segmented journal** (design A of #1213, the segment table in the
 matchmakers), the reader holds the record of a segment in place of a read basis, and the start
-of that segment bounds the read below. On the partitioned grid two Phase-1 quorums meet, so the
-promise fence alone ends a read on the old grid; on a full grid the row that it asks need not
+of that segment bounds the read below. On a majority two Phase-1 quorums meet, so the
+promise fence alone ends a read on the old configuration; on a grid the row that it asks need not
 meet the Phase-1 quorum of the new grid's first leader, and the fence needs the seal of each row
 (decision 31, #1209). An acceptor of a retired segment that loses its state answers with promise
 0, so the promise alone no longer fences; in design A the belief half of the fence and the

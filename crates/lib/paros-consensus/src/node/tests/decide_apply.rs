@@ -1,4 +1,5 @@
 use super::*;
+use crate::contract::limits::COLUMN_MOVE_RESENDS;
 
 #[test]
 fn leader_streams_multiple_slots_and_all_nodes_agree() {
@@ -260,11 +261,23 @@ fn a_driver_named_column_is_the_round_s_column() {
     );
 }
 
-/// A stuck round moves to another column (#533 (move a stuck round)): the
-/// same slot, ballot and command go to the new column, the old column's
-/// votes stop counting, and the new column decides it.
+/// Re-send the leader's open rounds `times` times and return what it sent
+/// on the last call.
+fn resend(node: &mut ColocatedNode, times: u64) -> Vec<(NodeId, Message)> {
+    let mut sent = Vec::new();
+    for _ in 0..times {
+        node.resend_pending();
+        sent = drain(node);
+    }
+    sent
+}
+
+/// A stuck round moves to the next column (#1663 (the leader picks a live
+/// column)): after `COLUMN_MOVE_RESENDS` re-sends with no decision the same
+/// slot, ballot and command go to column `c + 1`, the old column's votes
+/// stop counting, and the new column decides it.
 #[test]
-fn a_stuck_round_moves_to_another_column() {
+fn a_stuck_round_moves_to_the_next_column() {
     let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
     make_leader(&mut nodes, 0);
     // Slot 0 goes to column 0 = {0, 3}; node 3 never answers.
@@ -274,15 +287,10 @@ fn a_stuck_round_moves_to_another_column() {
     ));
     let first = drain(&mut nodes[0]);
     assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
-    assert!(
-        !nodes[0].move_round(Slot(0), 0),
-        "it runs in column 0 already"
-    );
-    assert!(
-        !nodes[1].move_round(Slot(0), 1),
-        "only the leader moves a round"
-    );
-    assert!(nodes[0].move_round(Slot(0), 1));
+    let waited = resend(&mut nodes[0], COLUMN_MOVE_RESENDS - 1);
+    assert_eq!(sent_to(&waited, "Accept"), vec![NodeId(3)], "it waits");
+    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(0)));
+    let moved = resend(&mut nodes[0], 1);
     assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(1)));
     assert_eq!(nodes[0].proposer.rounds().by_slot()[&Slot(0)].moves(), 1);
     assert!(
@@ -292,31 +300,63 @@ fn a_stuck_round_moves_to_another_column() {
             .is_empty(),
         "the leader's own vote was column 0's and does not count in column 1"
     );
-    let moved = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&moved, "Accept"), vec![NodeId(1), NodeId(4)]);
+    assert!(
+        sent_to(&moved, "Accept").ends_with(&[NodeId(1), NodeId(4)]),
+        "the move sends the Accept to the new column"
+    );
     // A late vote from the old column counts for nothing.
     let ballot = nodes[0].ballot();
     nodes[0].step(accepted(3, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert_eq!(chosen_at(&nodes[0], 0), None);
-    deliver_all(&mut nodes, moved);
-    for n in &nodes {
+    deliver_filtered(&mut nodes, moved, |to, _| to != NodeId(3));
+    for n in nodes.iter().filter(|n| n.config().id != NodeId(3)) {
         assert_eq!(chosen_at(n, 0), Some(val(10)));
     }
     assert!(
-        !nodes[0].move_round(Slot(0), 2),
+        nodes[0].proposer.rounds().by_slot().is_empty(),
         "a decided round is closed"
     );
 }
 
-/// A delegated round is its proxy's: the leader moves it only once it took
-/// it back, and a refused move writes nothing.
+/// Each move of a round doubles its wait, and the move wraps from the last
+/// column to the first: a round with two dead columns of three reaches the
+/// live one, and a round whose columns are all slow stops moving.
+#[test]
+fn each_move_doubles_the_wait_and_wraps_around() {
+    let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
+    make_leader(&mut nodes, 0);
+    // Slot 2 goes to column 2 = {2, 5}.
+    for i in 0..3 {
+        let _ = nodes[0].propose(entry(1, i + 1, 10 + u8::try_from(i).expect("small")));
+    }
+    let _ = drain(&mut nodes[0]);
+    let column = |n: &ColocatedNode| n.proposer.rounds().column(Slot(2));
+    let _ = resend(&mut nodes[0], COLUMN_MOVE_RESENDS);
+    assert_eq!(column(&nodes[0]), Some(Some(0)), "column 2 wraps to 0");
+    let _ = resend(&mut nodes[0], 2 * COLUMN_MOVE_RESENDS - 1);
+    assert_eq!(column(&nodes[0]), Some(Some(0)), "the second wait is twice");
+    let _ = resend(&mut nodes[0], 1);
+    assert_eq!(column(&nodes[0]), Some(Some(1)));
+    let _ = resend(&mut nodes[0], 4 * COLUMN_MOVE_RESENDS - 1);
+    assert_eq!(
+        column(&nodes[0]),
+        Some(Some(1)),
+        "the third wait is four times"
+    );
+    let _ = resend(&mut nodes[0], 1);
+    assert_eq!(column(&nodes[0]), Some(Some(2)));
+    assert_eq!(nodes[0].proposer.rounds().by_slot()[&Slot(2)].moves(), 3);
+}
+
+/// A delegated round is its proxy's: it never moves while it stays
+/// delegated, and the re-sends write nothing.
 #[test]
 fn a_delegated_round_does_not_move() {
     let mut nodes: Vec<ColocatedNode> = (0..6)
         .map(|id| {
             let mut storage = MemStorage::for_node(id, &[0, 1, 2, 3, 4, 5]);
             storage.config.quorum_system = crate::membership::QuorumSystem::grid(2, 3);
-            storage.config.proxy_count = 1;
+            storage.config.proxy_count = 2;
             ColocatedNode::new(&storage, Limits::DEFAULT)
         })
         .collect();
@@ -331,233 +371,14 @@ fn a_delegated_round_does_not_move() {
             .proxy()
             .is_some()
     );
-    assert!(!nodes[0].move_round(Slot(0), 1));
-    let ready = nodes[0].ready();
-    assert!(ready.writes().is_empty(), "a refused move writes nothing");
-    assert!(ready.messages().is_empty(), "a refused move sends nothing");
-    ready.advance();
-}
-
-#[test]
-#[should_panic(expected = "an accept round's column is a column of the active configuration")]
-fn a_column_the_grid_does_not_have_is_a_programmer_error() {
-    let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
-    make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose_in(entry(1, 1, 10), Some(3), Delegation::Auto);
-}
-
-#[test]
-#[should_panic(expected = "an accept round's column is a column of the active configuration")]
-fn a_column_under_a_majority_is_a_programmer_error() {
-    let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose_in(entry(1, 9, 10), Some(0), Delegation::Auto);
-}
-
-/// The mechanism behind #141's column addressing, pinned at the node: a
-/// slot's `Accept` goes to its column (`slot % cols`) and nowhere else, the
-/// re-send goes to the same column, a configured acceptor outside the
-/// column never counts toward the decision, and the column alone decides.
-#[test]
-fn a_grid_round_is_addressed_and_judged_by_its_column() {
-    let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
-    make_leader(&mut nodes, 0);
-    let ballot = nodes[0].ballot();
-
-    // Slot 0 -> column 0 = {0, 3}. The leader sits in it: its own vote is
-    // cast, and the only other addressee is node 3.
-    assert!(matches!(
-        nodes[0].propose(entry(1, 1, 10)),
-        ProposeResult::Accepted(_)
-    ));
-    let first = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
-    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(0)));
-    assert!(
-        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
-            .accepted_by()
-            .expect("colocated")
-            .contains(&NodeId(0))
-    );
-
-    // The re-send addresses exactly the column the round was opened
-    // against — the column is a function of the slot, never re-drawn.
-    nodes[0].resend_pending();
-    let resent = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&resent, "Accept"), vec![NodeId(3)]);
-
-    // A configured acceptor outside the column (node 1, column 1) that
-    // accepted a stray copy answers `Accepted`: the vote does not count,
-    // and the round is not decided by it.
-    nodes[0].step(accepted(1, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
-    assert!(
-        !nodes[0].proposer.rounds().by_slot()[&Slot(0)]
-            .accepted_by()
-            .expect("colocated")
-            .contains(&NodeId(1)),
-        "an out-of-column vote is never folded"
-    );
-    assert_eq!(chosen_at(&nodes[0], 0), None);
-
-    // The column's other member decides it.
-    deliver_all(&mut nodes, first);
-    for n in &nodes {
-        assert_eq!(chosen_at(n, 0), Some(val(10)));
+    for _ in 0..4 * COLUMN_MOVE_RESENDS {
+        nodes[0].resend_pending();
+        let ready = nodes[0].ready();
+        assert!(ready.writes().is_empty(), "a re-delegation writes nothing");
+        ready.advance();
     }
-
-    // Slot 1 -> column 1 = {1, 4}: the leader is not an addressee and casts
-    // no vote — both members must accept. It still records the round in its
-    // own log, a stray copy the column does not count: the allocator is
-    // durable by construction (`record_own_round`), so a reboot rederives
-    // the frontier this proposal moved.
-    assert!(matches!(
-        nodes[0].propose(entry(1, 2, 20)),
-        ProposeResult::Accepted(_)
-    ));
-    let second = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&second, "Accept"), vec![NodeId(1), NodeId(4)]);
-    assert_eq!(nodes[0].proposer.rounds().column(Slot(1)), Some(Some(1)));
-    assert!(
-        nodes[0].proposer.rounds().by_slot()[&Slot(1)]
-            .accepted_by()
-            .expect("colocated")
-            .is_empty(),
-        "the leader's own record outside the column is not a vote"
-    );
-    assert_eq!(
-        nodes[0].acceptor().record(Slot(1)),
-        Some(&(ballot, ucmd(1, 2, 20))),
-        "the leader records every round it opens, whichever column it went to"
-    );
-    // Only node 1 answers: half a column decides nothing.
-    let only_node_1: Vec<(NodeId, Message)> = second
-        .iter()
-        .filter(|(to, _)| *to == NodeId(1))
-        .cloned()
-        .collect();
-    deliver_all(&mut nodes, only_node_1);
-    assert_eq!(chosen_at(&nodes[0], 1), None);
-    let only_node_4: Vec<(NodeId, Message)> = second
-        .into_iter()
-        .filter(|(to, _)| *to == NodeId(4))
-        .collect();
-    deliver_all(&mut nodes, only_node_4);
-    for n in &nodes {
-        assert_eq!(chosen_at(n, 1), Some(val(20)));
-    }
-}
-
-/// A `Write` by leader uuid `leader` at `seq`.
-fn write(leader: u128, seq: u64, b: u8) -> Entry {
-    Entry {
-        leader: LeaderUuid(leader),
-        seq: Seq(seq),
-        records: vec![val(b)],
-    }
-}
-
-/// The journal state machine (#204) is judged at apply, on every node alike:
-/// a `SetLeader` claims the journal, the owner's writes take dense
-/// positions, a retry is answered from the log, and a superseded owner is
-/// refused in place — every outcome the same on every node.
-#[test]
-fn a_write_is_judged_at_apply_on_every_node() {
-    let mut nodes = cluster::<3>();
-    make_leader(&mut nodes, 0);
-    let ProposeResult::Accepted(claim) = nodes[0].propose_control(Control::SetLeader {
-        new: LeaderUuid(7),
-        old: None,
-    }) else {
-        panic!("the leader admits a SetLeader");
-    };
-    pump(&mut nodes, 0);
-    let mut slots = Vec::new();
-    for e in [
-        write(7, 0, 1),
-        write(7, 1, 2),
-        write(7, 0, 1), // a retry of position 0
-        write(7, 0, 9), // position 0 with other bytes
-        write(8, 2, 3), // a foreign writer
-    ] {
-        let ProposeResult::Accepted(slot) = nodes[0].propose(e) else {
-            panic!("the leader admits a write");
-        };
-        slots.push(slot);
-        pump(&mut nodes, 0);
-    }
-    for n in &nodes {
-        assert!(matches!(
-            n.replica().outcome_at(claim),
-            Some(crate::journal::Outcome::Leader(s)) if s.leader == Some(LeaderUuid(7))
-        ));
-        assert_eq!(
-            n.replica().outcome_at(slots[0]),
-            Some(&crate::journal::Outcome::Accepted {
-                seq: Seq(0),
-                count: 1
-            })
-        );
-        assert_eq!(
-            n.replica().outcome_at(slots[2]),
-            Some(&crate::journal::Outcome::Duplicate {
-                seq: Seq(0),
-                count: 1
-            })
-        );
-        assert!(matches!(
-            n.replica().outcome_at(slots[3]),
-            Some(crate::journal::Outcome::Refused(_))
-        ));
-        assert!(matches!(
-            n.replica().outcome_at(slots[4]),
-            Some(crate::journal::Outcome::Refused(_))
-        ));
-        assert_eq!(n.replica().journal().next_seq, Seq(2));
-    }
-}
-
-/// A decided `Truncate` keeps the slot holding the journal's first retained
-/// record, seals the state the dropped slots folded to, and a restart from
-/// the store folds the retained log back to the same state.
-#[test]
-fn a_truncation_seals_the_journal_state_a_restart_folds_from() {
-    let mut nodes = cluster::<3>();
-    make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose_control(Control::SetLeader {
-        new: LeaderUuid(7),
-        old: None,
-    });
-    pump(&mut nodes, 0);
-    for seq in 0..3 {
-        let _ = nodes[0].propose(write(7, seq, 10 + u8::try_from(seq).expect("small")));
-        pump(&mut nodes, 0);
-    }
-    let before: Vec<u64> = nodes.iter().map(ColocatedNode::retained_bytes).collect();
-    assert_eq!(before, vec![3; 3], "three one-byte writes are retained");
-    let _ = nodes[0].propose_control(Control::Truncate {
-        leader: LeaderUuid(7),
-        up_to: Seq(2),
-    });
-    pump(&mut nodes, 0);
-    for n in &nodes {
-        assert_eq!(
-            n.retained_bytes(),
-            1,
-            "a truncation drops the bytes of the writes below the floor"
-        );
-    }
-    // Slot 0 is the claim, slots 1..=3 hold positions 0..=2: position 2's
-    // slot (3) is the first retained one.
-    for n in &nodes {
-        assert_eq!(n.acceptor().first_slot(), Slot(3));
-        assert_eq!(n.replica().journal().first_seq, Seq(2));
-        assert_eq!(n.replica().journal_base().next_seq, Seq(2));
-    }
-    let storage = MemStorage::from_node(&nodes[1]);
-    let rebooted = ColocatedNode::new(&storage, Limits::DEFAULT);
-    assert_eq!(rebooted.replica().journal(), nodes[1].replica().journal());
-    assert_eq!(
-        rebooted.retained_bytes(),
-        nodes[1].retained_bytes(),
-        "a reboot after a truncation reads the retained bytes back"
-    );
+    let round = &nodes[0].proposer.rounds().by_slot()[&Slot(0)];
+    assert_eq!(round.column(), Some(0));
+    assert_eq!(round.moves(), 0);
+    assert!(round.proxy().is_some());
 }

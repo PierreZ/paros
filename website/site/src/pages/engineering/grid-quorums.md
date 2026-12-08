@@ -4,7 +4,7 @@ kicker: Engineering
 section: engineering/
 widget: true
 title: Grid quorums
-description: A journal can spread its acceptors over partitions. A write touches one partition; an election touches all of them. More acceptors, and each write still costs a majority of one small group.
+description: A journal can lay its acceptors out in a grid. A write touches one column; an election touches one acceptor of every column. More acceptors, and each write still costs one small column.
 ---
 
 ## The problem
@@ -14,9 +14,11 @@ the load, and each write gets more expensive, not cheaper.
 
 ## The technique
 
-Lay the acceptors out in a grid. Each column is a **partition** of `2F+1` acceptors, and slot
-`s` goes to column `s mod P`. A write needs a majority of its own partition; an election needs
-a majority of **every** partition, so it meets every write.
+Lay the acceptors out in a grid of `r` rows and `w` columns, with `r, w >= 2`
+(Compartmentalized Paxos §3.2). Slot `s` goes to column `s mod w`. A write needs **every**
+acceptor of its column; an election needs **one** acceptor of every column, so it meets every
+write. When an acceptor is down, its column cannot take a write: the leader moves the slot to
+the next column after a few re-sends.
 
 ## Stop some acceptors
 
@@ -29,11 +31,13 @@ a leader asks before it counts a vote.
 <aside class="callout" data-tag="What it does not do">
 <ul>
 <li>It does not make one machine faster. When all acceptors share one disk, a majority does less work.</li>
-<li>An election pays for the grid: it must reach a majority of every partition.</li>
+<li>An election pays for the grid: it must reach every column.</li>
+<li>One acceptor down stops its whole column until the leader moves the slot. A majority would not notice it.</li>
 </ul>
 </aside>
 
 ## In paros
 
-- [`QuorumSystem::partitions`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs) builds the grid, and `column_of` picks the column of a slot.
+- [`QuorumSystem::grid`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/membership/quorum_system.rs) builds the grid, and `column_of` picks the column of a slot.
+- [`ColocatedNode::resend_pending`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consensus/src/node/policy.rs) moves a stalled slot to the next column.
 - The [Quorums](../../paxos/quorums/) page steps through a grid run, message by message.

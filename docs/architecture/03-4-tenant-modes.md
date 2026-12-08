@@ -12,10 +12,9 @@ tenant modes, the tenant default and its "follow" code, `--layout` and the silen
 
 | Word | Means | At create |
 |---|---|---|
-| `survive` | how many machines the journal survives (F); each acceptor partition has `2F+1` acceptors | required, no default |
+| `survive` | how many machines the journal survives (F); a majority has `2F+1` acceptors | required, no default |
 | `zones` | how many zones the journal survives | off unless typed |
 | `regions` | how many regions the journal survives | off unless typed |
-| `partitions` | how many acceptor partitions the writes spread over | 1 |
 | `proxies` | proxy leaders, on stateless machines | 1 |
 | `batchers` | batchers, on stateless machines (multi-writer journals only) | 1 |
 | `replicas` | replicas, on storage machines apart from the acceptors | 1 |
@@ -29,8 +28,7 @@ Example: `parosctl configure acme/billing/invoices survive=1 zones=1`.
   survive number, which sizes its matchmaker set and its tenant control journal (section 3.3).
   The cell refuses a create or a `configure` of a journal with a survive number above that of
   its tenant, with a typed reason, so a person raises the tenant first.
-- **The other words have a default** (decision 22): 1 partition, and 1 proxy, 1 batcher and 1
-  replica, each apart from the acceptors, on a stateless machine. The cell refuses the create
+- **The other words have a default** (decision 22): 1 proxy, 1 batcher and 1 replica, each apart from the acceptors, on a stateless machine. The cell refuses the create
   when it has no stateless machine. A machine has the storage, stateless and frontend roles by
   default (section 3.2), so a cell of one machine can still place such a journal (decision 5).
 - **Zones and regions are words of their own** (decision 21). A missing `zones` or `regions`
@@ -72,24 +70,24 @@ survive number of its own control journals:
 - In both modes the cell never lowers the number by itself (decision 17): only an operator
   lowers it, with a resize record (rule 2, section 3.3).
 
-**Acceptor partitions are a grid** (decision 15, question 2 (a); decision 27). The service keeps
-two acceptor layouts, and the person chooses for each journal with `partitions`:
+**The grid is the full-column grid of Compartmentalized Paxos** (Pierre, 2026-12-07, #1662
+(keep only the full-column grid); this replaces the acceptor partitions of decision 15,
+question 2 (a), and #532). The core has two acceptor layouts:
 
-- **`partitions=1`**, the majority: `2F+1` acceptors, any F of them may fail.
-- **`partitions=P` above 1**, the partitioned grid: `QuorumSystem::Grid { rows: 2F+1, cols: P,
-  acks: F+1 }`. A write goes to one acceptor partition (a column) and is done at F+1 of it; an
-  election or a tail read needs F+1 of every column. Acks from two acceptor partitions never add
-  up. Elections and tail reads stop when any acceptor partition loses its majority, so their
-  availability is lower than one big majority. The plan states this cost in one line. Every
-  step still waits for a quorum only: with F down in every partition, writes, elections, reads
-  and the segment steps complete (section 2.11, #1257 (quorum everywhere)).
-- **A change of `partitions` is a full reconfiguration**; a change of another count changes no
-  quorum.
-- **A stuck round moves** (#533): a Phase-2 round that stays open for
-  `DriverTunables::partition_move_resends` re-sends moves to the next acceptor partition, with
-  the same slot, ballot and value. Inside one ballot a slot has one value, and every Phase-1
-  quorum meets every acceptor partition, so a later election finds the value or proves it was not
-  chosen.
+- **The majority**: `2F+1` acceptors, any F of them may fail.
+- **The grid** `QuorumSystem::Grid { rows, cols }` of SRSM §3.2, two rows and two columns at
+  least (#1664 (refuse grids below 2 x 2)). A write goes to one column and is done when the
+  whole column accepted it; an election needs one acceptor of every column; a tail read asks one
+  row. It survives `min(rows, cols) - 1` failures. A Phase 2 that waits for a whole column is
+  the paper's rule and the one exception to quorum everywhere (section 2.11, #1257 (quorum
+  everywhere)).
+- **A stuck round moves** (#1663 (move a stalled round in the core)): the core moves a Phase-2
+  round that stays open for `COLUMN_MOVE_RESENDS` re-sends, doubled at each move, to the next
+  column, with the same slot, ballot and value (`specs/tla/grid-move/`). Inside one ballot a
+  slot has one value, and every Phase-1 quorum meets every column, so a later election finds the
+  value or proves it was not chosen.
+- **The word that asks for a grid** in `configure` is not designed yet (§12, L16). The
+  `partitions` word left with the acceptor partitions.
 - **The quorum systems are the majority and the grid.** Flexible quorums are deleted from the
   service and from `paros-consensus` (decision 27, steps 0.11 and 0.12): the variant
   `QuorumSystem::Flexible`, `QUORUM_SYSTEM_FLEXIBLE` and `reconfigure --quorum flexible`. The
@@ -98,9 +96,7 @@ two acceptor layouts, and the person chooses for each journal with `partitions`:
   so `config-register` runs its safety also with a full grid, and the reads model takes the grid
   quorums as a parameter. A full grid keeps its change of members, and its Phase 1 reaches each
   row of the old grid (section 2.5).
-- **Derived numbers are shown, never typed, and the partition count is always shown**:
-  `survive 1 machine · 1 partition (any 1) · 3 acceptors`;
-  `survive 1 machine · 3 partitions (any 1, up to 3 spread) · 9 acceptors`.
+- **Derived numbers are shown, never typed**: `survive 1 machine · 3 acceptors`.
 
 **Stateless counts leave the Paxos configuration** (rule 7, step 6.5). `proxies` and `replicas`
 are not part of `AcceptorConfig`: the core binds to the ballot only what Phase 1 and Phase 2

@@ -58,6 +58,24 @@ pub const READ_TTL_TICKS: u64 = 20;
 // A read must outlive the tick it opened in, or no row could ever answer it.
 const _: () = assert!(READ_TTL_TICKS > 0);
 
+/// The re-sends ([`crate::ColocatedNode::resend_pending`]) a leader's open
+/// round on a grid waits for its column before the leader moves it to the
+/// next column (Compartmentalized Paxos §3.2: Phase 2 goes to "an arbitrary
+/// column"). One dead acceptor stops its column, so a round there never
+/// gets a Phase-2 quorum; the move reaches a live column after at most
+/// `cols - 1` moves. Each move of a round doubles its wait
+/// ([`COLUMN_MOVE_BACKOFF_CAP`]), so a round whose columns are slow, not
+/// dead, stops moving once the wait outlasts the delay.
+pub const COLUMN_MOVE_RESENDS: u64 = 3;
+// A round that moved on its first re-send would never wait for its column.
+const _: () = assert!(COLUMN_MOVE_RESENDS > 1);
+
+/// The largest exponent of the doubling wait between two moves of one round
+/// ([`COLUMN_MOVE_RESENDS`]): after this many moves the wait stays at
+/// `COLUMN_MOVE_RESENDS * 2^COLUMN_MOVE_BACKOFF_CAP` re-sends.
+pub const COLUMN_MOVE_BACKOFF_CAP: u32 = 6;
+const _: () = assert!(COLUMN_MOVE_BACKOFF_CAP < 32);
+
 /// The most registrations one `MatchB` page carries
 /// ([`crate::matchmaker::MatchOutcome::Registered`]). A registry retains one record per ballot
 /// above its watermark, and a cluster that elects often between two GC

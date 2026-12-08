@@ -163,15 +163,9 @@ pub(crate) fn phase1_note(system: QuorumSystem, members: usize) -> String {
             "A Phase-1 quorum here is {} of {members}.",
             system.phase1_quorum_size(members)
         ),
-        QuorumSystem::Grid { rows, cols, acks } if acks == rows => format!(
+        QuorumSystem::Grid { rows, cols } => format!(
             "A Phase-1 quorum here is one acceptor of every column of the {rows} by {cols} \
              grid. Any whole row is one, but not any {cols} acceptors."
-        ),
-        QuorumSystem::Grid {
-            rows, cols, acks, ..
-        } => format!(
-            "A Phase-1 quorum here is {} acceptors of every column of the {rows} by {cols} grid.",
-            rows - acks + 1
         ),
     }
 }
@@ -183,12 +177,9 @@ pub(crate) fn phase2_note(system: QuorumSystem, members: usize) -> String {
             "A Phase-2 quorum here is {} of {members}.",
             system.phase2_quorum_size(members)
         ),
-        QuorumSystem::Grid { rows, cols, acks } if acks == rows => format!(
+        QuorumSystem::Grid { rows, cols } => format!(
             "A Phase-2 quorum here is one whole column of the {rows} by {cols} grid. A column \
              holds {rows} named acceptors. Every row meets every column in exactly one acceptor."
-        ),
-        QuorumSystem::Grid { rows, cols, acks } => format!(
-            "A Phase-2 quorum here is {acks} acceptors of one column of the {rows} by {cols} grid."
         ),
     }
 }

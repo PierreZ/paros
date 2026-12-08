@@ -5,7 +5,7 @@ section: paxos/
 lab: true
 trace: quorums
 title: Quorums
-description: Which acceptors must answer. Majority, grids and partitions.
+description: Which acceptors must answer. Majority and grids.
 ---
 
 ## The problem
@@ -43,13 +43,12 @@ acceptor, and two values are chosen.
 | Shape | Phase 1 (election, read) | Phase 2 (write) |
 |---|---|---|
 | majority, 3 acceptors | 2 of 3 | 2 of 3 |
-| grid, rows × columns | one acceptor of every column | one full column |
-| partitions, `P` × `2F+1` | a majority of every partition | a majority of one partition |
+| grid, rows × columns, each at least 2 | one acceptor of every column | one full column |
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>In a grid where a write needs the full column, a column with a dead node chooses none of its slots. The driver must move a stuck slot to another column (<code>ColocatedNode::move_round</code>).</li>
-<li>No other shape: a quorum system is a majority or a grid. Partitions are a grid with one column per partition.</li>
+<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots. After three re-sends with no answer, the leader moves the slot to the next column (<code>ColocatedNode::resend_pending</code>).</li>
+<li>No other shape: a quorum system is a majority or the grid of Compartmentalized Paxos.</li>
 </ul>
 </aside>
 

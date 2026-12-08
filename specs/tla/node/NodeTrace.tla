@@ -63,15 +63,15 @@ RunReads == Events("basis") \cup Events("applied") # {}
 RunStatic == TraceAcceptors
 
 \* The quorums of configuration c: its majorities, or the grid of
-\* `TraceCols` columns and `TraceAcks` acks over its members in row-major
-\* order (`TraceLayouts`). A driver may name the column of a round, so a
-\* Phase-2 quorum is `acks` acceptors of any column. A ballot that selected
+\* `TraceCols` columns over its members in row-major order (`TraceLayouts`).
+\* A driver may name the column of a round and the leader moves a stalled
+\* round to the next column, so a Phase-2 quorum is any whole column. A ballot that selected
 \* no configuration yet has no quorum.
 Layout(c) == CHOOSE M \in TraceLayouts : GridMembers(M) = c
 RunP1(c) ==
-  IF c = {} THEN {} ELSE IF TraceCols = 0 THEN Maj(c) ELSE GridQ1(Layout(c), TraceCols, TraceAcks, 0)
+  IF c = {} THEN {} ELSE IF TraceCols = 0 THEN Maj(c) ELSE GridQ1(Layout(c), TraceCols, 0)
 RunP2(c) ==
-  IF c = {} THEN {} ELSE IF TraceCols = 0 THEN Maj(c) ELSE GridQ2(Layout(c), TraceCols, TraceAcks)
+  IF c = {} THEN {} ELSE IF TraceCols = 0 THEN Maj(c) ELSE GridQ2(Layout(c), TraceCols)
 
 \* Each grid configuration of the run has one layout, and it tiles its grid
 \* (`QuorumSystem::admits`).
@@ -79,7 +79,7 @@ ASSUME TraceCols = 0 \/
          \A c \in TraceConfigs \cup {TraceAcceptors} :
            c \in {GridMembers(M) : M \in TraceLayouts} =>
              /\ Cardinality({M \in TraceLayouts : GridMembers(M) = c}) = 1
-             /\ GridAdmits(Layout(c), TraceCols, TraceAcks)
+             /\ GridAdmits(Layout(c), TraceCols)
 
 -----------------------------------------------------------------------------
 (* The events *)

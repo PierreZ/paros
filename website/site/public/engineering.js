@@ -182,28 +182,28 @@ function quorums(mount) {
 
 function picker(mount, engine) {
   const ui = panel("01", "Stop some acceptors", null);
-  const fSel = el("select"); fSel.setAttribute("aria-label", "Failures per partition");
-  for (const f of [1, 2]) fSel.append(new Option(`F = ${f} (${2 * f + 1} per partition)`, String(f)));
-  const pSel = el("select"); pSel.setAttribute("aria-label", "Partitions");
-  for (const p of [1, 2, 3, 4]) pSel.append(new Option(`${p} partition${p > 1 ? "s" : ""}`, String(p)));
-  pSel.value = "3";
+  const rSel = el("select"); rSel.setAttribute("aria-label", "Rows");
+  for (const r of [2, 3, 4]) rSel.append(new Option(`${r} rows`, String(r)));
+  const cSel = el("select"); cSel.setAttribute("aria-label", "Columns");
+  for (const c of [2, 3, 4]) cSel.append(new Option(`${c} columns`, String(c)));
+  cSel.value = "3";
   const controls = el("div", "eng-controls");
-  controls.append(fSel, pSel);
+  controls.append(rSel, cSel);
   const grid = el("div", "qgrid");
   const result = el("div", "eng-top");
   ui.body.append(controls, grid, result);
   mount.replaceChildren(ui.panel);
   let down = new Set();
 
-  fSel.onchange = pSel.onchange = () => { down = new Set(); draw(); };
+  rSel.onchange = cSel.onchange = () => { down = new Set(); draw(); };
 
   function draw() {
-    const v = JSON.parse(engine.quorum_reach(JSON.stringify({ f: Number(fSel.value), partitions: Number(pSel.value), down: [...down] })));
+    const v = JSON.parse(engine.quorum_reach(JSON.stringify({ rows: Number(rSel.value), cols: Number(cSel.value), down: [...down] })));
     if (v.error) { result.replaceChildren(el("p", "callout", v.error)); return; }
     grid.style.setProperty("--cols", String(v.cols));
     grid.replaceChildren();
     for (let c = 0; c < v.cols; c++) {
-      const h = el("div", "qhead label", `partition ${c} ${v.phase2[c] ? "✓" : "✗"}`);
+      const h = el("div", "qhead label", `column ${c} ${v.phase2[c] ? "✓" : "✗"}`);
       h.classList.toggle("lost", !v.phase2[c]);
       h.style.gridColumn = String(c + 1);
       h.style.gridRow = "1";
@@ -222,11 +222,11 @@ function picker(mount, engine) {
     result.replaceChildren(
       strip([
         ["Election and tail read", chip(v.phase1 ? "CAN FINISH" : "BLOCKED", v.phase1 ? "done" : "gap")],
-        ["Partitions that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "" : "gap")],
+        ["Columns that take writes", chip(`${writes} OF ${v.cols}`, writes === v.cols ? "done" : writes ? "" : "gap")],
       ]),
-      el("p", "eng-verdict", `A write needs ${v.write_quorum} acceptors of its own partition. An election needs ${v.election_per_partition} acceptors of every partition. ${
-        v.phase1 ? (writes === v.cols ? "Every quorum still holds." : "The slots of a lost partition wait; the other partitions take writes, and an election can still finish and reconfigure.")
-          : writes ? "No election can finish: one partition lost its majority. The leader in place still writes to the partitions that hold one." : "Nothing can finish."}`),
+      el("p", "eng-verdict", `A write needs every acceptor of one column. An election needs one acceptor of every column. ${
+        v.phase1 ? (writes === v.cols ? "Every quorum still holds." : writes ? "A slot in a lost column moves to the next column that is whole; an election can still finish and reconfigure." : "No column is whole, so no write can finish. An election can still finish and reconfigure.")
+          : writes ? "No election can finish: a whole column is down. The leader in place still writes to the columns that are whole." : "Nothing can finish."}`),
     );
   }
   draw();

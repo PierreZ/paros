@@ -413,9 +413,10 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     );
 }
 
-/// A reconfiguration is refused while Phase-1-shaped work is open.
+/// A leader that reconfigures is a candidate until the new ballot wins, so a
+/// second request meanwhile is refused as not a leader.
 #[test]
-fn a_reconfiguration_waits_for_a_settled_leadership() {
+fn a_reconfiguring_leader_refuses_a_second_reconfiguration() {
     let (mut nodes, mut mms) = deployed_cluster();
     // Reconfigure once, and ask again mid-matchmaking: not a leader now.
     assert!(matches!(
@@ -531,15 +532,16 @@ fn passed_leader() -> ([ColocatedNode; 5], Ballot) {
     (nodes, mine)
 }
 
-/// A leadership whose promise a later ballot passed holds nothing worth
-/// moving: a reconfiguration is refused as unsettled.
+/// The leader simply advances (MMP §4.3): a leader whose promise a later
+/// ballot passed still reconfigures, at a ballot above that promise.
 #[test]
-fn a_leader_whose_promise_was_passed_refuses_a_reconfiguration() {
+fn a_leader_whose_promise_was_passed_advances_above_it() {
     let (mut nodes, _) = passed_leader();
-    assert_eq!(
-        nodes[0].reconfigure(&cfg(&[0, 1])),
-        ReconfigureResult::Refused(ReconfigureRefusal::Unsettled)
-    );
+    let passed = nodes[0].hard_state().max_promised_ballot;
+    let ReconfigureResult::Started(fresh) = nodes[0].reconfigure(&cfg(&[0, 1])) else {
+        panic!("a passed leader still advances");
+    };
+    assert!(fresh > passed, "the fresh ballot is above the promise");
 }
 
 /// On a full grid of 2 x 2 a `CheckQuorum` window holds on one column, a

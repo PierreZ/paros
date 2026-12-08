@@ -34,7 +34,7 @@ const CONSENSUS: Claim[] = [
     claim: "One value is chosen per slot.",
     models: [{ dir: "decree", inv: ["Agreement", "Inv"] }, { dir: "multi-paxos", inv: ["Agreement", "Inv"] }, { dir: "node", inv: ["Agreement"] }],
     trace: ["decree/DecreeTrace.tla", "node/MultiPaxosTrace.tla"],
-    walk: "decree walk, multi_paxos, compaction, partitions · ONE_VALUE",
+    walk: "decree walk, multi_paxos, compaction, grid · ONE_VALUE",
     controls: ["inductive_ignore", "wipe_revote", "lost"],
     mutants: ["ForgetVotes", "HideVotes", "decree: ForgetPromise, HideVote"],
     state: "checked",

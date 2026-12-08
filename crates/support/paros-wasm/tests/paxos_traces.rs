@@ -855,8 +855,8 @@ fn a_stuck_slot_moves_to_another_column_with_its_ballot_and_value() {
     let moved = run
         .steps
         .iter()
-        .position(|step| step.label.contains("moves slot 0 to column 1"))
-        .expect("the leader moves the round");
+        .rposition(|step| step.label == "the leader sends its open Accepts again")
+        .expect("the re-send that moves the round");
     let accepts: Vec<_> = run.steps[moved..]
         .iter()
         .filter(|step| step.label == "Accept 1.0 · slot 0" && step.kind == "deliver")
@@ -883,27 +883,6 @@ fn the_next_leader_finds_a_value_that_one_column_holds() {
         "the value node 3 reported"
     );
     assert!(run.outcome.contains("slot 0 = alpha"), "{}", run.outcome);
-}
-
-#[test]
-fn a_majority_of_one_partition_chooses() {
-    let trace = page("quorums");
-    let run = run(&trace, "partitions");
-    let first = run
-        .steps
-        .iter()
-        .find(|step| step.label == "Accept 1.0 · slot 0")
-        .expect("slot 0");
-    assert_eq!(
-        first.to.as_deref(),
-        Some("n2"),
-        "partition 0: nodes 0, 2, 4"
-    );
-    assert!(
-        run.outcome.contains("slot 0 = alpha, slot 1 = bravo"),
-        "{}",
-        run.outcome
-    );
 }
 
 #[test]

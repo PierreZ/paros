@@ -548,12 +548,6 @@ fn refusal_text(id: NodeId, refusal: ReconfigureRefusal, members: &str) -> Strin
             "{members} does not admit the quorum system asked for. Every configuration must \
              have a Phase-1 quorum and a Phase-2 quorum that meet."
         ),
-        ReconfigureRefusal::Unsettled => format!(
-            "{} still has Phase-1 work open: a slot to settle, a damaged record to repair, or \
-             an application prefix to complete. A reconfiguration moves a settled leadership. \
-             Ask again once the recovery closes.",
-            who(id)
-        ),
         ReconfigureRefusal::RoundExhausted => {
             "there is no higher ballot left to move to.".to_string()
         }
@@ -591,9 +585,6 @@ mod tests {
             text(ReconfigureRefusal::Malformed),
             "{1, 4} does not admit the quorum system asked for. Every configuration must have \
              a Phase-1 quorum and a Phase-2 quorum that meet."
-        );
-        assert!(
-            text(ReconfigureRefusal::Unsettled).starts_with("node 2 still has Phase-1 work open:")
         );
         assert_eq!(
             text(ReconfigureRefusal::RoundExhausted),

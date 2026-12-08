@@ -160,9 +160,9 @@ Test only: `publish = false`, never a dependency of another crate.
     `MatchmakerReconfigurer`, starts a handover to a target from the matchmaker pool, finishes
     a frozen generation it meets, adopts a chosen set, and republishes it to a matchmaker left
     behind.
-  - `cluster.rs` → `Action::MoveRound` (a leader moves a stuck round to another column,
-    `ColocatedNode::move_round`), and a client retry inside `Action::Propose` (the same records
-    at a position written before).
+  - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
+    written before). The core moves a stuck round to the next column by itself on a re-send
+    (`ColocatedNode::resend_pending`); the tick marks `reach::MOVED_ROUND` when a round moved.
   - `cluster.rs` → `Action::Usurp` (a node that does not lead campaigns while a leader stands,
     `ColocatedNode::campaign`) and two steers for the leadership that a higher ballot passed:
     before the faults stop, a leader misses every message that would depose it (`deafens`) but
@@ -207,7 +207,8 @@ Test only: `publish = false`, never a dependency of another crate.
   commits, take-backs and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
   again, ignore a delegation, close a superseded round and evict an unanswered one
   (`reach::PROXY_*`, read from `ProxyLeader::counters`). The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
-  partitions (`partitions`), proxy leaders on a majority
+  grid of `2 × 3` with every Phase 2 colocated (`grid`: a column with a node down holds its
+  rounds until the leader moves them to the next column), proxy leaders on a majority
   (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
   truncation), Multi-Paxos on five steered toward compactions (`compaction`,
   `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first
@@ -257,7 +258,7 @@ Test only: `publish = false`, never a dependency of another crate.
   control that the oracles pass. Single decree against `decree/`; every cluster flavor against
   `node/`, the implementation model of `ColocatedNode`: the proxy leaders against
   `node/ProxyLeaderTrace` (control: a proxy that keeps its rounds across a crash,
-  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `partitions`, `proxies`, `compartments` and `compaction` against
+  `Mutant::KeepProxyRounds`); the flavors `multi_paxos`, `grid`, `proxies`, `compartments` and `compaction` against
   `node/MultiPaxosTrace`; the matchmakers and the `healing` flavor against `node/MatchmakerTrace`; the lagging reads
   against `node/ReadsTrace` (controls: a read fence below the promise, a hidden watermark); the
   `compaction` flavor against `node/TruncationTrace` (control: a compaction past the fold);

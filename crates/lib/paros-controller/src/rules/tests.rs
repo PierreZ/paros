@@ -31,7 +31,7 @@ fn majority(members: &[u64]) -> AcceptorConfig {
     AcceptorConfig::new(ids(members), QuorumSystem::Majority)
 }
 
-/// Two rows of two, full columns (`acks = rows`): columns `{1, 3}` and
+/// Two rows of two: columns `{1, 3}` and
 /// `{2, 4}`, rows `{1, 2}` and `{3, 4}`.
 fn grid() -> AcceptorConfig {
     AcceptorConfig::new(ids(&[1, 2, 3, 4]), QuorumSystem::grid(2, 2))
@@ -790,12 +790,12 @@ fn rule_14_replaces_the_silent_member_of_a_grid() {
 
 #[test]
 fn rule_14_keeps_the_counts_of_proxy_leaders_and_replicas() {
-    let config = majority(&[1, 2, 3]).with_counts(2, 1);
+    let config = majority(&[1, 2, 3]).with_counts(2, 3);
     let mut view = view_of(&config, &[(3, 2)], &[1, 2]);
     view.observe_node(follower(4, &config));
     assert_eq!(
         evaluate(&view, &[spare(4)], &POLICY),
-        reconfigure_to(majority(&[1, 2, 4]).with_counts(2, 1))
+        reconfigure_to(majority(&[1, 2, 4]).with_counts(2, 3))
     );
 }
 
@@ -829,51 +829,23 @@ fn a_policy_with_no_silent_window_is_refused() {
     );
 }
 
-// ---- a swap that moves members to other columns ----------------------------
-
-/// A view of `config` where node 1 leads, the leader missed `silent` for
-/// two windows, and every node of `fresh` and every spare of `spares` runs
-/// the journal, each with the pool `1..=pool`.
-fn wide_view(config: &AcceptorConfig, silent: u64, fresh: &[u64], pool: u64) -> View {
-    let pool: Vec<NodeId> = (1..=pool).map(NodeId).collect();
-    let mut view = View::new();
-    view.observe_node(NodeFeedback {
-        pool: pool.clone(),
-        ..leader(config, &[(silent, 2)])
-    });
-    for &id in fresh {
-        if id != 1 {
-            view.observe_node(NodeFeedback {
-                pool: pool.clone(),
-                ..follower(id, config)
-            });
-        }
-    }
-    for id in 0..3 {
-        view.observe_matchmaker(matchmaker(id, config));
-    }
-    view
-}
+// ---- a grid needs every column whole ----------------------------------------
 
 #[test]
-fn rule_13_holds_when_the_swap_moves_two_missing_members_into_one_column() {
-    // Nodes 1 to 15 on a grid of five rows and three columns (`acks = 2`):
-    // a Phase-1 quorum needs four members of each column. Node 4 (column
-    // 0) is silent; nodes 2 (column 1) and 6 (column 2) sent no fresh
-    // feedback. So each column of the grid in force misses one member.
-    // With spare 16, the members after node 4 move one place down: node 6
-    // moves to column 1, beside node 2, and that column of the new grid
-    // has three fresh members only. Its Phase 2 still holds (two acks).
-    let grid = QuorumSystem::Grid {
-        rows: 5,
-        cols: 3,
-        acks: 2,
-    };
-    let config = AcceptorConfig::new((1..=15).map(NodeId).collect(), grid);
-    let fresh: Vec<u64> = (1..=16).filter(|id| ![2, 4, 6].contains(id)).collect();
-    let view = wide_view(&config, 4, &fresh, 16);
+fn rule_13_holds_when_another_member_of_the_new_grid_is_not_fresh() {
+    // The grid of 2 x 2 on nodes 1 to 4: columns {1, 3} and {2, 4}. Node 4
+    // is silent, and node 3 sent no fresh feedback. The fresh nodes 1 and 2
+    // still hold a Phase-1 quorum. Spare 5 takes the place of node 4, but
+    // the column {1, 3} of the new grid holds node 3: no Phase-2 quorum of
+    // that column is fresh.
+    let config = grid();
+    let mut view = view_of(&config, &[(4, 2)], &[1, 2]);
+    view.observe_node(NodeFeedback {
+        pool: ids(&[1, 2, 3, 4, 5]),
+        ..follower(5, &config)
+    });
     assert_eq!(
-        evaluate(&view, &[spare(16)], &POLICY),
+        evaluate(&view, &[spare(5)], &POLICY),
         Decision::Hold(HoldReason::NewConfigurationLost { node: NodeId(4) })
     );
 }
@@ -927,68 +899,6 @@ fn rule_11_holds_when_the_spare_would_not_vote_for_the_leader() {
             QuorumSystem::grid(2, 2)
         )),
         "the pool of the spare needs the leader and the members that stay, not the silent one"
-    );
-}
-
-#[test]
-fn rule_13_takes_the_first_spare_whose_new_grid_is_live() {
-    // The grid of five rows and three columns again, on the ids 10 to 150.
-    // Node 40 is silent; nodes 20 and 60 sent no fresh feedback. Spare 160
-    // sorts last and moves node 60 beside node 20; spare 45 sorts into the
-    // place of node 40 and moves nobody.
-    let grid = QuorumSystem::Grid {
-        rows: 5,
-        cols: 3,
-        acks: 2,
-    };
-    let members: Vec<u64> = (1..=15).map(|i| i * 10).collect();
-    let config = AcceptorConfig::new(ids(&members), grid);
-    let fresh: Vec<u64> = members
-        .iter()
-        .copied()
-        .chain([45, 160])
-        .filter(|id| ![20, 40, 60].contains(id))
-        .collect();
-    let pool: Vec<NodeId> = members
-        .iter()
-        .copied()
-        .chain([45, 160])
-        .map(NodeId)
-        .collect();
-    let mut view = View::new();
-    view.observe_node(NodeFeedback {
-        id: NodeId(10),
-        pool: pool.clone(),
-        ..leader(&config, &[(40, 2)])
-    });
-    for &id in &fresh {
-        if id != 10 {
-            view.observe_node(NodeFeedback {
-                pool: pool.clone(),
-                ..follower(id, &config)
-            });
-        }
-    }
-    for id in 0..3 {
-        view.observe_matchmaker(matchmaker(id, &config));
-    }
-    assert_eq!(
-        evaluate(&view, &[spare(160)], &POLICY),
-        Decision::Hold(HoldReason::NewConfigurationLost { node: NodeId(40) })
-    );
-    let next: Vec<u64> = members
-        .iter()
-        .copied()
-        .map(|id| if id == 40 { 45 } else { id })
-        .collect();
-    assert_eq!(
-        evaluate(&view, &[spare(160), spare(45)], &POLICY),
-        Decision::Order(Order::Reconfigure {
-            leader: NodeId(10),
-            ballot: LEADS,
-            since: SINCE,
-            config: AcceptorConfig::new(ids(&next), grid),
-        })
     );
 }
 

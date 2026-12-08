@@ -2,12 +2,14 @@
 //! `/paxos/quorums/`, each told as a story in beats.
 //!
 //! The story: a majority, then the one rule (a Phase 1 quorum meets every
-//! Phase 2 quorum), then the grid, where the two shapes differ, then the
-//! partitions of `QuorumSystem::partitions`. The base run ends with a screen of
+//! Phase 2 quorum), then the grid, where the two shapes differ. The base
+//! run ends with a screen of
 //! choices; every other run ends with a way back to it. There is no flexible
 //! run: step 0.12 of the rework deleted `QuorumSystem::Flexible` (decision 27).
 
 use super::{any, decree_outcome, kind, log_outcome, touches, voted};
+use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
+
 use crate::paxos::action::{Action, Phase};
 use crate::paxos::level::common::{crash, open, propose, start_election as elect};
 use crate::paxos::trace::{Recorder, Scenario, Trace, trace};
@@ -72,6 +74,19 @@ fn lead(run: &mut Recorder) {
 }
 
 /// End a run: a screen that goes back to the list of runs.
+/// The leader `node` re-sends its open `Accept`s until its stuck round
+/// moves to the next column (`COLUMN_MOVE_RESENDS` re-sends), with `down`
+/// silent all along.
+fn wait_out_the_column(run: &mut Recorder, node: u64, down: u64) {
+    for _ in 0..COLUMN_MOVE_RESENDS {
+        run.play(
+            Action::ResendPending { node },
+            "the leader sends its open Accepts again",
+        )
+        .settle_dropping(touches(down));
+    }
+}
+
 fn back(run: &mut Recorder, says: &str) {
     run.beat(says).choice("Choose another case", "base", TURN);
 }
@@ -88,7 +103,6 @@ pub(super) fn quorums() -> Trace {
             column_down(),
             stuck_column(),
             two_shapes(),
-            partitions(),
             tour_majority(),
             tour_grids(),
         ],
@@ -195,21 +209,11 @@ fn tour_grids() -> Scenario {
         .play(propose(0, "bravo"), "the client writes bravo")
         .settle_dropping(touches(4))
         .holds(open_slot(1), "slot 1 waits for node 4");
-    run.beat("The leader moves slot 1 to column 2: the same ballot and the same value, to nodes 2 and 5.")
-        .more("stuck-column")
-        .play(
-            Action::MoveRound {
-                node: 0,
-                slot: 1,
-                column: 2,
-            },
-            "the leader moves slot 1 to column 2",
-        )
-        .settle_dropping(touches(4))
-        .holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1");
+    run.beat("After three re-sends with no answer, the leader moves slot 1 to the next column: nodes 2 and 5.")
+        .more("stuck-column");
+    wait_out_the_column(&mut run, 0, 4);
+    run.holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1");
     run.beat("A node down stops the slots of its column only. The other columns go on.")
-        .beat("Partitions are another shape: a majority of one partition writes, a majority of each elects.")
-        .more("partitions")
         .beat("A grid writes to few acceptors. The price: each election must ask every column.");
     run.finish("tour-grids", "Grids", log_outcome)
 }
@@ -244,8 +248,7 @@ fn base() -> Scenario {
     .choice("Elect with half the nodes down", "election", 0)
     .choice("A node of a column is down", "column-down", 0)
     .choice("Move a stuck slot to another column", "stuck-column", 0)
-    .choice("The leader dies after a write", "two-shapes", 0)
-    .choice("Partitions", "partitions", 0);
+    .choice("The leader dies after a write", "two-shapes", 0);
     run.finish(
         "base",
         "Grid: one of each column, then a column",
@@ -464,18 +467,11 @@ fn stuck_column() -> Scenario {
         .play(propose(0, "alpha"), "the client writes alpha")
         .settle_dropping(touches(3));
     run.beat(
-        "The leader moves slot 0 to column 1: the same ballot and the same value, now sent to \
-         nodes 1 and 4.",
-    )
-    .play(
-        Action::MoveRound {
-            node: 0,
-            slot: 0,
-            column: 1,
-        },
-        "the leader moves slot 0 to column 1",
-    )
-    .settle_dropping(touches(3));
+        "The leader sends its Accept again. After three re-sends with no answer, it moves \
+         slot 0 to the next column: the same ballot and the same value, now sent to nodes 1 \
+         and 4.",
+    );
+    wait_out_the_column(&mut run, 0, 3);
     back(
         &mut run,
         "This is safe. A slot has one value in one ballot, so the old votes do no harm, and \
@@ -525,66 +521,15 @@ fn two_shapes() -> Scenario {
          column 0 is not complete: node 0 is down.",
     )
     .settle_dropping(touches(0));
-    run.beat("Node 1 moves slot 0 to column 1, and alpha is chosen again, not lost.")
-        .play(
-            Action::MoveRound {
-                node: 1,
-                slot: 0,
-                column: 1,
-            },
-            "node 1 moves slot 0 to column 1",
-        )
-        .settle_dropping(touches(0));
+    run.beat(
+        "Node 1 sends its Accept again. After three re-sends it moves slot 0 to column 1, and \
+         alpha is chosen again, not lost.",
+    );
+    wait_out_the_column(&mut run, 1, 0);
     back(
         &mut run,
         "This is the price of two shapes. A write touches one column, so an election must ask \
          every column.",
     );
     run.finish("two-shapes", "The leader dies after a write", log_outcome)
-}
-
-/// Two partitions of three acceptors: a majority of one partition chooses,
-/// a majority of every partition elects.
-fn partitions() -> Scenario {
-    let mut run = Recorder::new("act4/partitions");
-    run.beat(
-        "A journal can be split into partitions. Here: two partitions of three acceptors. \
-         Partition 0 is nodes 0, 2 and 4. Partition 1 is nodes 1, 3 and 5.",
-    )
-    .beat("Node 4 crashes.")
-    .play(crash(4), "node 4 crashes");
-    run.beat(
-        "Node 0 starts an election. Phase 1 needs a majority of every partition: 2 of 3, two \
-         times.",
-    )
-    .play(elect(0), "node 0 starts an election")
-    .settle_dropping(touches(4));
-    run.beat(
-        "Slot 0 goes to partition 0. Two votes of three choose alpha, so node 4 is not missed.",
-    )
-    .ask(
-        "Node 4 of partition 0 is down. Slot 0 goes to partition 0. Can alpha be chosen?",
-        &[
-            "No: partition 0 lost a node",
-            "Yes: 2 of its 3 nodes are a majority of the partition",
-        ],
-        1,
-        "A write needs a majority of one partition. Each partition survives one failure.",
-    )
-    .play(propose(0, "alpha"), "the client writes alpha")
-    .settle_dropping(touches(4))
-    .holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0");
-    run.beat("Slot 1 goes to partition 1, and 2 of its 3 nodes choose bravo.")
-        .play(propose(0, "bravo"), "the client writes bravo")
-        .settle_dropping(touches(4));
-    back(
-        &mut run,
-        "Each partition survives one failure. More partitions spread the writes, and each \
-         election asks all of them.",
-    );
-    run.finish(
-        "partitions",
-        "Partitions: 2 of 3, one or every partition",
-        log_outcome,
-    )
 }
