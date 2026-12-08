@@ -1,7 +1,8 @@
 //! The matchmaker set handover ([`Action::Handover`](super::Action::Handover)):
 //! each node's driver holds a `MatchmakerReconfigurer`. A node starts a
 //! handover to a target drawn from the matchmaker pool, finishes a frozen
-//! generation it meets with no successor, adopts the set a handover chose,
+//! generation it meets with no successor toward the target that its stop
+//! named (MMP §5), adopts the set a handover chose,
 //! and tells a matchmaker left behind the set it knows (the discovery rules of
 //! `paros_consensus::models::handover`). The reconfigurer keeps only its
 //! decree round on disk: a crash of its node loses the rest.
@@ -77,7 +78,7 @@ impl Cluster {
     }
 
     /// The driver's beat of node `id`'s handover: give up a stalled one,
-    /// close a freeze whose quorum answered, re-send what is unanswered.
+    /// re-send what is unanswered.
     pub(super) fn tick_reconfigurer(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
         let reconfigurer = &mut self.reconfigurers[Self::index(id.0)];
         if !reconfigurer.is_busy() {
@@ -88,7 +89,6 @@ impl Cluster {
             let _ = reconfigurer.abandon();
             return;
         }
-        let _ = reconfigurer.close_stop();
         reconfigurer.resend();
         self.flush_reconfigurer(id, cx);
     }
@@ -169,16 +169,12 @@ impl Cluster {
         else {
             return;
         };
-        let index = Self::index(id.0);
         match refusal {
-            MatchRefusal::Stopped { successor: None } => {
-                let reconfigurer = &mut self.reconfigurers[index];
-                if reply.generation == believed.generation
-                    && !reconfigurer.is_busy()
-                    && reconfigurer.finish(&believed).is_ok()
-                {
-                    self.flush_reconfigurer(id, cx);
-                }
+            MatchRefusal::Stopped {
+                successor: None,
+                target: Some(target),
+            } => {
+                self.finish(id, reply.generation, target.clone(), cx);
             }
             MatchRefusal::Generation { current }
                 if current.generation < believed.generation && believed.generation.0 > 0 =>
@@ -190,6 +186,51 @@ impl Cluster {
             }
             _ => {}
         }
+    }
+
+    /// Node `id` met `generation` frozen with no successor (a matchmaking
+    /// refusal or a GC ack): it finishes the handover toward `target`, the
+    /// target that the stop which froze it named, when it believes that
+    /// generation and runs no handover of its own.
+    pub(super) fn finish(
+        &mut self,
+        id: NodeId,
+        generation: MatchmakerGeneration,
+        target: Vec<MatchmakerId>,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(believed) = self
+            .node(id)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set().cloned())
+        else {
+            return;
+        };
+        let reconfigurer = &mut self.reconfigurers[Self::index(id.0)];
+        if generation == believed.generation
+            && !reconfigurer.is_busy()
+            && reconfigurer.start(&believed, target).is_ok()
+        {
+            self.flush_reconfigurer(id, cx);
+        }
+    }
+
+    /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
+    /// wipes, the faults are on, no disk was wiped yet, `id` is a member of
+    /// the bootstrap set, no matchmaker holds a later generation, and `id`
+    /// holds no bootstrap of a proposed set. The bootstrap set has three
+    /// members, so one lost store leaves a quorum. A proposed set can be
+    /// smaller: a set of one survives no loss, so a wipe of a member that
+    /// holds its bootstrap is a fault beyond the contract of the set, and
+    /// the chosen set could never activate.
+    pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
+        self.flavor.matchmaker_wipes
+            && !self.calmed
+            && !self.wiped
+            && id.0 < self.flavor.matchmakers
+            && self.matchmakers.iter().all(|site| site.generation().0 == 0)
+            && !self.matchmaker(id).holds_a_bootstrap()
     }
 
     /// Tell matchmaker `to` the set `set` that node `from` knows was chosen.

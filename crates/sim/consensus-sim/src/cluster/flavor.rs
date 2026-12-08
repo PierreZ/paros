@@ -48,6 +48,12 @@ pub struct Flavor {
     /// that names one leaves that node with a successor set it cannot
     /// learn, and a GC refusal that names that set counts for nothing.
     pub late_matchmakers: u64,
+    /// A crash of a matchmaker of the bootstrap set may wipe its disk, once
+    /// a walk and only while no handover activated a later generation: one
+    /// lost store in a set of three, the most a set survives. The wiped
+    /// matchmaker boots inactive (its store has no format marker) and waits
+    /// for a handover to bring it back.
+    pub matchmaker_wipes: bool,
     /// The page sizes of every party.
     /// [`Limits::DEFAULT`] runs each page at its ceiling;
     /// [`paged`](Flavor::paged) makes every page as small as it can be.
@@ -162,6 +168,7 @@ impl Flavor {
             steer: Steer::None,
             matchmaker_spares: 0,
             late_matchmakers: 0,
+            matchmaker_wipes: false,
             limits: Limits::DEFAULT,
             mutant: None,
             controllers: false,
@@ -481,12 +488,14 @@ impl Flavor {
             name: "handover",
             matchmaker_spares: 2,
             late_matchmakers: 1,
+            matchmaker_wipes: true,
             options: &[Action::Reconfigure, Action::Handover, Action::Admit],
             reach: &[
                 reach::RECONFIGURED,
                 reach::GC_ACKED,
                 reach::HANDED_OVER,
                 reach::MATCHMAKER_ADMITTED,
+                reach::MATCHMAKER_WIPED,
             ],
             ..Self::matchmakers()
         }

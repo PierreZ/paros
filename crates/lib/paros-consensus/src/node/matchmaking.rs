@@ -811,7 +811,7 @@ impl ColocatedNode {
     ///     applied: true,
     ///     watermark: Ballot::zero(),
     ///     newer: None,
-    ///     stopped: false,
+    ///     stopped: None,
     /// };
     /// let step = node.step_matchmaker(FromMatchmaker::Gc(ack));
     /// assert_eq!(step, MatchmakerStep::Gc(paros_consensus::collector::GcStep::Ignored));

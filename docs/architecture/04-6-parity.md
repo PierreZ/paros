@@ -58,7 +58,7 @@ The marks in the "Home" column:
 | F22 | `tenant create`, `tenant delete`; a re-run resumes; an interrupted creation says how to free its name | `cmd/tenant.rs`, `paros-client/src/fleet.rs` | #1430 (paros-tenant), #1432 (paros-universe), #1434 |
 | F23 | A tenant survives `az` or `region`, fixed at creation | `cmd/tenant.rs` | #1430 |
 | F24 | `journal create`, `journal delete` by name; the service draws the id; a deleted id is never used again | `cmd/journal.rs`, `tenant.rs` | #1430, #1419 (the tenancy wrapper and paros-names) |
-| F25 | `configure` of a journal or of a tenant's default: `--survive machines=M` (`F`), `--partitions P` (the acceptor partitions left the core on 2026-12-07, #1662; §12 L16) | `cmd/journal.rs`, `tenant/modes.rs` | #1430, #1434 |
+| F25 | `configure` of a journal or of a tenant's default: `--survive machines=M` (`F`), `--partitions P` (the acceptor partitions left the core on 2026-12-07, #1662; §12 L18) | `cmd/journal.rs`, `tenant/modes.rs` | #1430, #1434 |
 | F26 | `--writers single\|multi`, fixed for the journal's life | `cmd/journal.rs` | #1430; the two modes are journal v1 (§J2.4) |
 | F27 | A layout: `colocated` or `compartmentalized`, with counts of proxy leaders, replicas and batchers | `cmd/journal.rs`, `tenant/roles.rs` | Question 3 of §4.5 (who books the stateless roles). Counts by load: **after v1** (§J1.2) |
 | F28 | The commit mode of the stores: `ordered` (two syncs) or `batched` (one sync) (#599) | `cmd/journal.rs` | **Dropped** (Pierre, 2026-11-22: "Ordered vs batch is no more because we can set leader to none") |

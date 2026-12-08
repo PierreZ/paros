@@ -17,22 +17,17 @@ reach             violation  ci
 reach_sealed      violation  ci
 reach_moved       violation  ci
 reach_both        violation  ci
-# The code: `Tally = "belief"`, `Hear = "delegation"`, one crash.
+# The code: a proxy hears a configuration only from a delegation and decides
+# over the configuration it holds, one crash. (`node/proxy_belief` is the
+# control where a proxy hears a configuration from elsewhere.)
 code              pass       ci
 # The code, two slots, one command, no crash, no second proxy. The control:
 # a higher delegation does not close the round of the other slot, and
 # `CommitBacked` breaks.
 code_slots        pass       ci
 code_slots_noclose violation ci
-# The rule: `Tally = "round"`, `Hear = "any"`, one crash.
-safety            pass       ci
-# The rule, configuration 1 is the 2 x 2 full grid of `a1`..`a4`, one crash.
+# The code, configuration 1 is the 2 x 2 full grid of `a1`..`a4`, one crash.
 grid              pass       ci
-# `Tally = "belief"`, `Hear = "any"`: the proxy counts over a configuration it
-# did not check. `belief_any` breaks `CommitBacked`, `belief_any_agree` breaks
-# `CommitAgree`.
-belief_any        violation  ci
-belief_any_agree  violation  ci
 # `Count = "short"`: a `Commit` one vote short of a quorum breaks `CommitAgree`.
 # (A run that breaks `CommitAgree` also shows the `Commit` that no quorum
 # backs, so one control is enough; `node/proxy_short` is the same control
@@ -50,8 +45,6 @@ code_three        pass       long
 # Three ballots, one proxy, one command (a few seconds): an acceptor that
 # promised the third ballot does not promise the second (`PromGrows`).
 prom_three        pass       ci
-# The rule, three ballots (about 6 minutes).
-safety_three      pass       long
-# The rule, two slots, one command: a higher delegation closes the round of
-# the other slot (about 14 minutes).
+# The code, two slots, one command, and a round may reach the second proxy:
+# a higher delegation closes the round of the other slot.
 slots             pass       long

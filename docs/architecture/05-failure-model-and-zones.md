@@ -316,7 +316,7 @@ where the region has one. Its status line says so (section 3.6): `wants 2 machin
   zone is refused by the rule's second predicate (no domain commits alone). Such a column would
   also block every later reconfiguration, because Phase 1 needs a member of every old column.
   These bullets were written for the acceptor partitions, which left on 2026-12-07 (#1662); the
-  zones of the grid are designed again with L16 of §12.
+  zones of the grid are designed again with L18 of §12.
 - **A zone loss strikes every column at the same time.** After it, each column has spent its
   margin, and one more failure in any of the `P` columns stops elections. The plan states it,
   for example `after a zone loss: 0 spare per column, 3 columns at risk`. The grid controller

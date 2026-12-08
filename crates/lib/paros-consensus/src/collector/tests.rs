@@ -29,7 +29,7 @@ fn ack(matchmaker: u64, generation: u64, watermark: Ballot) -> GcAck {
         applied: true,
         watermark,
         newer: None,
-        stopped: false,
+        stopped: None,
     }
 }
 

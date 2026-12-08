@@ -17,28 +17,25 @@ fn pool(n: u64, bootstrap: &[u64]) -> Vec<Matchmaker> {
                     id: MatchmakerId(i),
                     bootstrap: ids(bootstrap),
                 },
-                &MemRegistry::default(),
+                &MemRegistry::formatted(),
                 Limits::DEFAULT,
             )
         })
         .collect()
 }
 
-/// One driver beat: deliver every queued request, fold the replies, then
-/// close a freeze whose quorum answered — the shape the driver has.
+/// One driver beat: deliver every queued request of `r` to the pool and
+/// fold the replies, returning the steps. `drop` names matchmakers that
+/// never answer.
 fn exchange(
     r: &mut MatchmakerReconfigurer,
     pool: &mut [Matchmaker],
     drop: &[u64],
 ) -> Vec<ReconfigurerStep> {
-    let steps = deliver(r, pool, drop);
-    r.close_stop();
-    steps
+    deliver(r, pool, drop)
 }
 
-/// Deliver every queued request of `r` to the pool and fold the replies,
-/// returning the steps, *without* the driver's closing beat. `drop`
-/// names matchmakers that never answer.
+/// [`exchange`] under the name the tests of one delivery use.
 fn deliver(
     r: &mut MatchmakerReconfigurer,
     pool: &mut [Matchmaker],
@@ -169,16 +166,19 @@ fn a_handover_replaces_one_matchmaker_by_a_spare() {
         .expect("start");
     assert!(r.is_busy());
     let steps = exchange(&mut r, &mut pool, &[]);
-    // Every member answers the freeze; the quorum-completing ack does
-    // not close it, the beat that follows does — so the third answer is
-    // still counted, not dropped on a phase that already moved on.
-    assert_eq!(
-        steps,
-        vec![
-            ReconfigurerStep::Stopped { remaining: 1 },
-            ReconfigurerStep::Stopped { remaining: 0 },
-            ReconfigurerStep::Stopped { remaining: 0 },
-        ]
+    // Every member answers the freeze; the second answer completes the
+    // quorum and closes it (MMP §5, f + 1 StopB), so the third moves
+    // nothing.
+    assert!(
+        matches!(
+            steps.as_slice(),
+            [
+                ReconfigurerStep::Stopped { remaining: 1 },
+                ReconfigurerStep::Closed { reconstruction },
+                ReconfigurerStep::Ignored,
+            ] if reconstruction.bootstrap.set == set(1, &[0, 1, 3])
+        ),
+        "{steps:?}"
     );
     assert!(matches!(r.phase(), ReconfigurerPhase::Bootstrapping { .. }));
     let steps = exchange(&mut r, &mut pool, &[]);
@@ -332,10 +332,10 @@ fn a_reconstruction_counts_same_ballot_disagreements() {
         disagreeing[i].ready().advance();
     }
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
-    r.finish(&set(0, &[0, 1, 2])).expect("finish");
-    // Freeze both disagreeing members before the beat closes the stop.
-    deliver(&mut r, &mut disagreeing, &[2]);
-    let reconstruction = r.close_stop().expect("the quorum closes");
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 2]))
+        .expect("start");
+    // The two disagreeing members close the stop.
+    let reconstruction = closed(&deliver(&mut r, &mut disagreeing, &[2]));
     assert_eq!(reconstruction.disagreements, 1);
     assert_eq!(reconstruction.bootstrap.registry.history.len(), 1);
     // A quorum that agrees counts nothing.
@@ -350,38 +350,87 @@ fn a_reconstruction_counts_same_ballot_disagreements() {
         mm.ready().advance();
     }
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
-    r.finish(&set(0, &[0, 1, 2])).expect("finish");
-    deliver(&mut r, &mut agreeing, &[2]);
-    assert_eq!(r.close_stop().expect("closes").disagreements, 0);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 2]))
+        .expect("start");
+    assert_eq!(
+        closed(&deliver(&mut r, &mut agreeing, &[2])).disagreements,
+        0
+    );
 }
 
-/// A finish proposes the members that answered its freeze, thinned to an
-/// odd count: two answerers of three become the one with the lower id (a
-/// set of two survives no loss, seed 6896547675157816584 on c377e64),
-/// three answerers stay three.
+/// The reconstruction of the step that closed a freeze.
+fn closed(steps: &[ReconfigurerStep]) -> Reconstruction {
+    steps
+        .iter()
+        .find_map(|step| match step {
+            ReconfigurerStep::Closed { reconstruction } => Some(reconstruction.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no step closed the freeze: {steps:?}"))
+}
+
+/// MMP §5: the `Stop` names the target, and a finish proposes it again. A
+/// reconfigurer freezes one member toward `{0, 1, 3}` and dies. A node that
+/// meets the frozen member reads the target from its refusal and finishes
+/// toward it: the successor is the target, with its size, never the members
+/// that answered the finisher's own freeze. A later `Stop` with another
+/// target does not change what the frozen member keeps.
 #[test]
-fn a_finish_thins_an_even_count_of_answerers_to_an_odd_successor() {
-    let mut two = pool(3, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
-    r.finish(&set(0, &[0, 1, 2])).expect("finish");
-    // Matchmaker 1 never answers: 0 and 2 do.
-    deliver(&mut r, &mut two, &[1]);
-    let reconstruction = r.close_stop().expect("the quorum closes");
-    assert_eq!(
-        reconstruction.bootstrap.set.members(),
-        ids(&[0]),
-        "two answerers are thinned to the first"
-    );
-    let mut three = pool(3, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
-    r.finish(&set(0, &[0, 1, 2])).expect("finish");
-    deliver(&mut r, &mut three, &[]);
-    let reconstruction = r.close_stop().expect("the quorum closes");
-    assert_eq!(
-        reconstruction.bootstrap.set.members(),
-        ids(&[0, 1, 2]),
-        "three answerers stay three"
-    );
+fn a_finish_proposes_the_target_its_stop_named() {
+    use crate::matchmaker::{MatchOutcome, MatchRefusal};
+    let mut pool = pool(4, &[0, 1, 2]);
+    let old = set(0, &[0, 1, 2]);
+    let mut first = MatchmakerReconfigurer::new(NodeId(7), 0);
+    first.start(&old, ids(&[0, 1, 3])).expect("start");
+    // Only matchmaker 0 hears the stop, then the reconfigurer dies.
+    let steps = deliver(&mut first, &mut pool, &[1, 2]);
+    assert_eq!(steps, vec![ReconfigurerStep::Stopped { remaining: 1 }]);
+    drop(first);
+    // A later stop toward {0, 1, 2} reaches matchmaker 0 too: it keeps the
+    // first target.
+    let mut other = MatchmakerReconfigurer::new(NodeId(8), 0);
+    other.start(&old, ids(&[0, 1, 2])).expect("start");
+    let _ = deliver(&mut other, &mut pool, &[1, 2]);
+    drop(other);
+    assert_eq!(pool[0].hard_state().target, Some(ids(&[0, 1, 3])));
+    // A campaign meets the frozen member: the refusal names the target.
+    pool[0].step(MatchRequest::new(
+        NodeId(9),
+        Ballot {
+            round: 5,
+            node: NodeId(9),
+        },
+        AcceptorConfig::new(vec![NodeId(9)], QuorumSystem::Majority),
+        MatchmakerGeneration(0),
+    ));
+    let ready = pool[0].ready();
+    let replies = ready.match_replies().to_vec();
+    ready.advance();
+    let MatchOutcome::Refused(MatchRefusal::Stopped {
+        successor: None,
+        target: Some(target),
+    }) = &replies[0].outcome
+    else {
+        panic!("a frozen member names its target: {:?}", replies[0]);
+    };
+    // The finisher hears only matchmakers 0 and 1, and still proposes the
+    // whole target.
+    let mut finisher = MatchmakerReconfigurer::new(NodeId(9), 0);
+    finisher.start(&old, target.clone()).expect("finish");
+    let reconstruction = closed(&deliver(&mut finisher, &mut pool, &[2]));
+    assert_eq!(reconstruction.bootstrap.set, set(1, &[0, 1, 3]));
+    for _ in 0..4 {
+        exchange(&mut finisher, &mut pool, &[2]);
+    }
+    assert!(!finisher.is_busy(), "the finish completed");
+    for i in [0, 1, 3] {
+        assert_eq!(*pool[i].set(), set(1, &[0, 1, 3]));
+        assert_eq!(
+            pool[i].hard_state().target,
+            None,
+            "an activation forgets the target"
+        );
+    }
 }
 
 /// Review finding P7b: a member of the *successor* that only recorded
@@ -735,7 +784,7 @@ fn ask_retire(mm: &mut Matchmaker, node: u64, watermark: Ballot, g: u64) -> bool
 
 /// #1002 (retire fence gaps): the retired nodes cross a handover. The
 /// frozen members' records are unioned in the reconstruction
-/// (`close_stop`), and every member of the successor holds the union once
+/// (the close of the freeze), and every member of the successor holds the union once
 /// it activates, the spare included, across a restart too. So a
 /// registration that names a retired node is refused in the new
 /// generation as in the old one.
@@ -836,8 +885,8 @@ fn raw(
 /// one used. The later incarnation starts from the round on disk, so it
 /// opens its decree above that round and never sends a second value at it.
 /// The schedule is the one of #1229 (a stale `Stopped` reply reuses a decree
-/// ballot) and of `specs/tla/experiments/stale-stopped/`, where the code
-/// without the round on disk sent `{0,2,4}` at `(1,7)`, which matchmaker 1
+/// ballot) and of the control `stale` of `specs/tla/decree-restart/`: with no
+/// round on disk, the code sent `{0,2,4}` at `(1,7)`, which matchmaker 1
 /// had voted `{0,1,3}` at.
 #[test]
 fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
@@ -854,10 +903,8 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
         .find(|s| s.matchmaker == MatchmakerId(1))
         .cloned()
         .expect("mm1 answered");
-    for s in stops {
-        r1.on_reply(s);
-    }
-    r1.close_stop().expect("closed");
+    let replies: Vec<ReconfigurerStep> = stops.into_iter().map(|s| r1.on_reply(s)).collect();
+    let _ = closed(&replies);
     for s in raw(&mut r1, &mut disk, &mut pool, &[0, 1, 3]) {
         r1.on_reply(s);
     }
@@ -877,12 +924,7 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     for s in raw(&mut r2, &mut disk, &mut pool, &[0]) {
         r2.on_reply(s);
     }
-    r2.on_reply(stale);
-    assert!(
-        r2.stop_quorum_reached(),
-        "the stale reply counts toward the stop quorum"
-    );
-    r2.close_stop().expect("closed");
+    let _ = closed(&[r2.on_reply(stale)]);
     for s in raw(&mut r2, &mut disk, &mut pool, &[0, 2, 4]) {
         r2.on_reply(s);
     }
@@ -909,10 +951,11 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     let mut disk8 = 0;
     let mut r3 = MatchmakerReconfigurer::new(NodeId(8), disk8);
     r3.start(&old, ids(&[1, 2, 3])).expect("start");
-    for s in raw(&mut r3, &mut disk8, &mut pool, &[0, 1]) {
-        r3.on_reply(s);
-    }
-    r3.close_stop().expect("closed");
+    let replies: Vec<ReconfigurerStep> = raw(&mut r3, &mut disk8, &mut pool, &[0, 1])
+        .into_iter()
+        .map(|s| r3.on_reply(s))
+        .collect();
+    let _ = closed(&replies);
     for s in raw(&mut r3, &mut disk8, &mut pool, &[1, 2, 3]) {
         r3.on_reply(s);
     }
@@ -1111,16 +1154,6 @@ fn a_history_below_its_watermark_is_caught() {
     assert!(registry.holds_nothing_below(), "at the watermark");
     registry.gc_watermark = ballot(4, 1);
     assert!(!registry.holds_nothing_below());
-}
-
-/// An even count of answerers drops one, an odd count none, and no
-/// answerer gives no member.
-#[test]
-fn odd_answerers_drop_one_of_an_even_count() {
-    assert_eq!(odd_answerers(ids(&[]).into_iter()), ids(&[]));
-    assert_eq!(odd_answerers(ids(&[1]).into_iter()), ids(&[1]));
-    assert_eq!(odd_answerers(ids(&[1, 2]).into_iter()), ids(&[1]));
-    assert_eq!(odd_answerers(ids(&[1, 2, 3]).into_iter()), ids(&[1, 2, 3]));
 }
 
 #[test]

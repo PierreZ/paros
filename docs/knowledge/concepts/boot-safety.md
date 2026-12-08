@@ -5,7 +5,9 @@ Group: Storage. Status: verified 2026-10-31.
 The code this card maps (the format marker, the boot claim and the amnesia refusal) was in
 `paros-storage`, `paros-roles` and `paros-machine`, which were removed on 2026-11-19. It is at
 the git tag `v0.2.0-alpha.1` (recaps in `docs/archive/v0.2.0-alpha.1/`). The rule stays: the
-journal v1 must build it again on its own storage. §9 says what the tree holds today.
+journal v1 must build it again on its own storage. The matchmaker's half is built again in
+`paros-consensus` (#1670 (wiped matchmaker guard), 2026-12-08). §9 says what the tree holds
+today.
 
 An acceptor's promise is a statement about its own future that no other node holds. A node that
 lost its disk and boots empty would answer a Phase 1 with "nothing accepted" for slots it once
@@ -81,7 +83,9 @@ sequenceDiagram
   ([reconfiguration](reconfiguration.md)). A trim-point jump restores the floor, never the
   promise ([truncation](truncation.md)).
 - **An amnesiac matchmaker.** It is replaced through a matchmaker-set handover, never rejoined
-  ([matchmaker generations](matchmaker-generations.md)).
+  ([matchmaker generations](matchmaker-generations.md)). In the core today, a bootstrap member
+  whose store has no format marker boots inactive: it serves nothing until a bootstrap of a
+  later generation reaches it (`MatchmakerHardState::formatted`).
 - **A wiped `parosd`.** Its `node_id` is minted at format, so a wiped disk is a new machine: "a
   wiped identity never rejoins" holds by construction. A disk with stores and no machine record
   is refused as amnesia (`paros-machine/src/lifecycle.rs`, at the tag `v0.2.0-alpha.1`).
@@ -137,8 +141,16 @@ The rows that name `paros-machine`, `paros-roles`, `paros-storage` point to code
   walks restart nodes from their disks ("cluster: a node restarted from a disk with a promise").
 - The on-disk format of the journal of design A refused a damaged entry
   (`paros-journal-io/src/layout.rs`, `Damage`, at the git tag `journal-design-a`).
-- The format marker and the amnesia refusal below were in `paros-storage` and `paros-roles`; they
-  are not built again yet.
+- The matchmaker's format marker is built again: the init of a deployment writes
+  `MatchmakerHardState::formatted` in the store of each bootstrap member
+  (`MemRegistry::formatted`), and a
+  bootstrap member whose store has no marker boots `Inactive`, not `Active` and empty
+  (`paros-consensus/src/matchmaker/state.rs`, `resolved_phase`; probe "matchmaker: a bootstrap
+  member whose store lost its contents boots inactive"). The handover flavor of the walks wipes
+  one bootstrap matchmaker's disk ("cluster: a wiped bootstrap matchmaker booted inactive"), and
+  `specs/tla/handover/` checks the rule (control `wipe_active`).
+- The node's format marker and the amnesia refusal below were in `paros-storage` and
+  `paros-roles`; they are not built again yet.
 
 **Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/process/node.rs` unless named):
 

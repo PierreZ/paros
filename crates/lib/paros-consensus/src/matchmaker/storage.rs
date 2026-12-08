@@ -43,7 +43,9 @@ use crate::types::Ballot;
 ///   pair of that write ordering, and the audit compares the two.
 ///
 /// Bootstrap and restart are the same path: a fresh matchmaker is an empty
-/// port. All methods are infallible: a record that fails its integrity check
+/// port. The format marker in the scalars
+/// ([`MatchmakerHardState::formatted`]) tells a new store from a store that
+/// lost its contents: only the first boots a bootstrap member active. All methods are infallible: a record that fails its integrity check
 /// never reaches the core (the scan withholds it, and crashes or classifies).
 pub trait RegistryStorage {
     /// The durable scalars to initialize the matchmaker with. Called once, at
@@ -84,6 +86,14 @@ impl MemRegistry {
             hard_state,
             registry: registrations,
         }
+    }
+
+    /// A new, empty store that the deployment's init formatted: the store of
+    /// a bootstrap member at its first boot. [`Default`] is a store with no
+    /// format marker: what a wiped or replaced disk reads as.
+    #[must_use]
+    pub fn formatted() -> Self {
+        Self::new(MatchmakerHardState::formatted(), BTreeMap::new())
     }
 
     /// The durable scalars as they stand.

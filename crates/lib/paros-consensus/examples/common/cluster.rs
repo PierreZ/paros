@@ -126,7 +126,7 @@ impl Cluster {
         }
         if deployment.has_matchmakers() {
             for id in deployment.matchmaker_pool() {
-                let disk = MemRegistry::default();
+                let disk = MemRegistry::formatted();
                 let config = MatchmakerConfig {
                     id: *id,
                     bootstrap: deployment.matchmakers.clone(),

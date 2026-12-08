@@ -166,15 +166,9 @@ uses it by a symbolic link: `grid/Grid.tla`, the quorums of a grid, is linked in
 not models of the plan, and no rule of `paros-consensus` comes from them until Pierre decides.
 Each experiment has one folder for each design, with the same layout as a model, and a
 `README.md` with the report. `scripts/check-tla.sh` runs an experiment only when it is named
-(`scripts/check-tla.sh experiments/stale-stopped/restart`); CI checks each experiment folder too.
-
-- `experiments/stale-stopped/`: #1229 (a stale `Stopped` reply reuses a decree ballot). The
-  ballot of the handover's decree across a restart of the reconfigurer (`restart/`): the rule of
-  the code today as the control, against a nonce of the incarnation in `Stop` and `Stopped`
-  and a decree round on disk. `Asked` (a matchmaker answers only a `Stop` or a `Prepare` that the
-  node sent) and `FoldOnce` (the stop quorum counts one reply of each member, in phase "stop")
-  hold in `nonce`, `durable` and `retry_one` (retries in one incarnation, nonce, 224 thousand
-  states).
+(`scripts/check-tla.sh experiments/<name>/<design>`); CI checks each experiment folder too. No
+experiment is open now: the last one, #1229 (a stale `Stopped` reply reuses a decree ballot),
+became `decree-restart/` when its rule shipped.
 
 ## The Paxos flavors and their models
 
@@ -187,7 +181,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree round across a restart of the reconfigurer | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
@@ -540,103 +534,88 @@ The traces of the controls:
 Not in the model: the registrations that block a retirement (`retire-fence/` checks that rule),
 Phase 1, the decree that chooses the successor, lost matchmaker state and more than one handover.
 
-### `handover/`: a matchmaker set handover onto a named target, for #1097 (rework 1.8)
+### `handover/`: a matchmaker set handover onto a named target, for #1097 (rework 1.8) and #1668 (named target in Stop, close at f+1)
 
-The model of rule 2 of the rework at the matchmakers: sets never shrink
-(`docs/architecture/04-roles.md`). It extends `handover-gc/`: the GC floor crosses the
-handover as there (with the `applied` collector, the rule that passed), and the register of
-rule 1 of the rework crosses it too, also while a journal has an open successor. The steps are
-those of `matchmaker/reconfigurer.rs`:
+The model of the handover of `matchmaker/reconfigurer.rs` (MMP §5). It extends `handover-gc/`:
+the GC floor crosses the handover as there (with the `applied` collector), and the
+registrations of the candidates cross it too. The steps:
 
-1. The coordinator names a target. The target has the size that the control journal records,
-   and only live members. It names a new target only when a member of the last one is down.
-2. A member of the old set `M0` freezes (`Stop`) and keeps the target durably.
-3. A reconfigurer closes the stop on a majority of frozen members. The successor state is the
-   maximum floor, the maximum read generation and the register of the highest write. The
-   reconfigurer of the coordinator proposes its target; a finish proposes the target that the
-   frozen members keep.
-4. Each member of the proposed set stores the state (`Bootstrap`).
-5. The decree over `M0` chooses one proposal (one step here; the decree is `decree/`).
-6. Each member of the chosen set activates and serves generation 1.
+1. A caller (the coordinator) starts a reconfigurer on a target of live members. It names a
+   new target only when a member of the last one is down.
+2. A member of the old set `M0` freezes (`Stop`) and keeps the target that its first `Stop`
+   named, durably. A later `Stop` changes nothing.
+3. A reconfigurer closes the stop at the `Stopped` that completes a majority of `M0` (f + 1
+   members, MMP §5 `StopB`). The successor state is the maximum floor and the union of the
+   registrations. The reconfigurer proposes its own target.
+4. A node that meets a frozen member with no chosen successor (`MatchRefusal::Stopped` with no
+   `successor`) finishes the handover: it starts a reconfigurer on the `target` that the member
+   keeps. So a finish proposes a target that a caller started, never a set of its own.
+5. Each member of the proposed set stores the state (`Bootstrap`).
+6. The decree over `M0` chooses one proposal (one step here; the decree is `decree/`).
+7. Each member of the chosen set activates and serves generation 1.
+8. A member of `M0` at generation 0 can lose its store (`Wipe`). The init of the deployment
+   writes a format marker in the store of each bootstrap member
+   (`MatchmakerHardState::formatted`, #1670 (wiped matchmaker guard)), and a wipe loses it, so
+   the member boots inactive and waits for a bootstrap of a later generation.
 
-Beside the handover, the clients of generation 0: a candidate reads the register (each
-member of a quorum raises its read generation), then writes it with a compare-and-set. Write 1
-announces a successor (`AB`: `A` in force, `B` open), and write 2 switches (`B`). A leader
-raises the GC floor. Each client step reaches a whole quorum at once. The operator can record
-a new size (3 to 5) before the handover, and a journal can then record a higher survive
-number.
+Beside the handover, the clients of generation 0: a candidate registers its ballot (a member
+refuses a ballot below one it holds), and a leader raises the GC floor. Each client step
+reaches a whole quorum at once.
 
-Constants select the rule. The first value of each is the rule of the rework.
+Constants select the rule. The first value of each is the rule of the code.
 
 | Constant | Values |
 |---|---|
-| `Finish` | `"target"`: a finish proposes the target that the frozen members keep. `"answerers"`: it proposes the members that answered the freeze, thinned to an odd count (`odd_answerers`, the code today). |
+| `Finish` | `"target"`: a finish proposes the target that the frozen member keeps. `"answerers"`: a control, it proposes the members that answered the freeze, thinned to an odd count (the rule of the code before #1668). |
 | `FirstWrite` | `"every"`: the decree chooses a proposal only when every member holds the bootstrap. `"majority"`: a majority of the proposed set is enough. |
-| `CloseState` | `"max"`: the maximum floor and read generation, the register of the highest write. `"inforce"`: the register keeps only the configuration in force and drops the open successor. `"noread"`: the read generation does not cross. |
-| `Retarget` | `TRUE`: the coordinator names a new target when a member of the last one is down. |
-| `JournalFirst` | `TRUE`: a journal records a higher survive number before its tenant's set has the size for it (decision 35). |
+| `WipeBoots` | `"inactive"`: a member of `M0` that lost its store boots inactive. `"active"`: a control, it boots active and empty, as a bootstrap member with no format marker would. |
+| `Retarget` | `TRUE`: the caller names a new target when a member of the last one is down. |
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still serves its clients. |
-| `ResizeGuard` | `TRUE`: the operator records a new size only while no target is named, so a resize and a handover never overlap. `FALSE`: a control, a resize during a handover. |
+| `Faults`, `Wipes` | how many machines can go down for good, and how many stores can be lost. |
 
-The invariants:
+The properties:
 
-- `SizeKept`: the chosen set has the size that the control journal records. Only a resize
-  record changes the size.
-- `FirstWriteFull`: every member of the chosen set holds the successor state.
-- `FloorCarried`: an effective floor is held by each serving quorum of generation 1.
-- `ReadCarried`: a completed read stays a fence in each serving quorum of generation 1.
-- `RegisterCarried`: a completed write, or a higher one, is in each serving quorum of
-  generation 1, with its value. The value of write 1 is an open successor.
-- `MatchmakersOutlive`: the journal never records a survive number above the one of its
-  tenant's set in force (decision 35).
+- `TargetKept`: the chosen set is a target that a caller started a reconfigurer on.
+- `StopKept`: a frozen member keeps a target that a caller started on.
+- `FirstWriteFull`: the decree chooses a set only when every member holds the successor state.
+- `FloorCarried`: an effective floor is held by each serving quorum of generation 0 and 1.
+- `RegistrationCarried`: a completed registration is in each serving quorum of generation 0
+  and 1 (MMP §3.3).
 - `ChosenOnce`: the decree chooses one set, one time.
 - `Ends` (with `LiveSpec`): from some point on, the decree chose a set and each live member
-  of it serves generation 1, active. The handover steps are fair, the clients and the crashes
+  of it serves generation 1, active. The handover steps are fair, the clients and the faults
   are not.
 
-The old set is `{X, Y, Z}`. The targets are `{Y, Z, W}`, `{Z, W, V}` and, for the resize, the
-five machines. One machine can go down for good. The liveness checks have four targets of
-three, so that one target of live machines is left whichever machine is down.
+The old set is `{X, Y, Z}`. The targets are `{Y, Z, W}` and `{Z, W, V}`. The liveness checks
+have four targets of three, so that one target of live machines is left whichever machine is
+down.
 
 `handover/checks.txt` lists the checks; a comment above each line says what it shows.
 
-The trace of `answerers`: the coordinator names `{Y, Z, W}`. `Y` and `Z` freeze, and a finish
-closes on them. It proposes the members that answered, thinned to an odd count: `{Z}`. `Z`
-stores the bootstrap, and the decree chooses a set of one where the control journal records
-three. This is #846 (finish shrinks a set) and #895 (odd sets). With `Finish = "target"`, the
-finish proposes `{Y, Z, W}`, which the frozen members keep.
+The trace of `answerers`: the caller names `{Y, Z, W}`. `Y` and `Z` freeze, and a finish closes
+on them. It proposes the members that answered, thinned to an odd count: `{Z}`. The decree
+chooses a set that no caller named (#846 (finish shrinks a set), #895 (odd sets)). With
+`Finish = "target"`, the finish proposes `{Y, Z, W}`, the target that the frozen members keep.
 
-The trace of `noread`: a candidate reads at generation 2 at `{X, Y}`. `X` and `Z` freeze, and the
-stop closes on them with no read generation. `Y`, `Z` and `W` activate; `Z` and `W` are a
-serving quorum with read generation 0, so a compare-and-set at generation 1, below the
-completed read, can complete. This is the bug of a stale read of the register, across a handover.
-The trace of `inforce`: write 1 (an open successor) completes at generation 0. `X` and `Y`
-freeze, and the stop closes on them with the configuration in force only. `Z` and `W` activate
-with `A` and no successor, so their quorum reports no open move, and a candidate can start a
-third configuration (an abandoned successor).
+The trace of `wipe_active`: a registration completes at `{X, Y}`. `X` loses its store and boots
+active and empty. `{X, Z}` is a serving quorum of generation 0 that holds no registration, so a
+later candidate's union misses it (MMP §3.3). With the format marker, `X` boots inactive and
+serves nothing until a bootstrap reaches it.
 
-`live_noretarget`: `W` goes down after the coordinator named `{Y, Z, W}`. The bootstrap waits
-for `W` for good, because the first write needs every new member. Only a new target of the
-coordinator ends the handover: a frozen set never picks its own successor.
+`live_noretarget`: `W` goes down after the caller named `{Y, Z, W}`. The bootstrap waits for `W`
+for good, because the first write needs every new member. Only a new target of the caller ends
+the handover: a frozen set never picks its own successor.
 
 Finding: the rule "the first write needs every new member" is not a safety rule. With
-`FirstWrite = "majority"`, the floor, the read generation and the register still cross
+`FirstWrite = "majority"`, the floor and the registrations still cross
 (`first_write_majority_safe` passes), because each majority of the new set meets the majority
-that holds the bootstrap. The rule is the size rule: a member that holds no state cannot serve,
-so a set chosen at a majority serves with fewer members than its size, and one more loss
-stops it (`first_write_majority` shows the chosen set with a member that holds nothing).
+that holds the bootstrap. A member that holds no state cannot serve, so a set chosen at a
+majority serves with fewer members than its size, and one more loss stops it
+(`first_write_majority` shows the chosen set with a member that holds nothing).
 
-Finding of #1230 (rules no check tests): `SizeKept` needs a rule that no design document
-writes. The decree runs over the old matchmakers, which do not read the control journal, so
-nothing in the handover sees a resize that the operator records after the target is named
-(`resize_during`). The model keeps the size with `ResizeGuard`: a resize waits until no target is
-named. This is the rule (Pierre, 2026-11-20): a resize waits for the handover
-(`docs/architecture/04-roles.md`, rule 2).
-
-Not in the model: the decree (`decree/`), lost matchmaker state and the registrations, which
-leave with rule 1. A client step that
-reaches a minority, the clients of generation 1 and a second handover are in
-`handover-chain/`.
+Not in the model: the decree (`decree/`; a restart of its reconfigurer is `decree-restart/`),
+a client step that reaches a minority, the clients of generation 1 and a second handover
+(`handover-chain/`).
 
 ### `handover-chain/`: a chain of handovers with clients that reach one member at a time, for #1230 (rules no check tests)
 
@@ -649,40 +628,40 @@ small.
 - Three generations: `{X, Y, Z}`, then `{Y, Z, W}`, then `{Z, W, V}`. The clients act at each
   generation. `Z` is in every set, so it can activate generation 2 with no stop at
   generation 1 (it skips a generation, as `matchmaker/generation.rs` lets it).
-- A client step reaches one member. A read, a compare-and-set write and the GC floor each keep
-  the set of members that acked, and complete on a majority of one generation. A step can stop
+- A client step reaches one member. A registration and the GC floor each keep the set of
+  members that acked, and complete on a majority of one generation. A step can stop
   at a minority, so two stop quorums can build two successor states.
 - A member keeps the first bootstrap of a generation that reaches it, and the decree chooses
   the set only (`reconfigurer.rs`: the decree value is the member list). So the members of one
   chosen set can activate with different states.
 
 The invariants are those of `handover/`, for every generation at or after the one where the
-client step completed: `FloorCarried`, `ReadCarried` and `RegisterCarried`.
+client step completed: `FloorCarried` and `RegistrationCarried`.
 
 | Constant | Values |
 |---|---|
 | `Fence` | `TRUE`: a client tally of generation `g` counts only the acks that members gave while they served `g` (`collector.rs` checks the generation before it counts a reply). `FALSE`: a control, an ack counts for each generation whose set names the member. |
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still acks. |
-| `Writes`, `Floor` | the write numbers (each with its read before it), and whether the leader raises the GC floor. |
+| `Ballots`, `Floor` | the ballots that the candidates register, and whether the leader raises the GC floor. |
 
 `handover-chain/checks.txt` lists the checks; a comment above each line says what it shows.
 
-The trace of `no_fence`: `X` acks a read at generation 0. `Y` and `Z` freeze, and the stop
-closes on them. Neither acked, so the bootstrap of `W` has read generation 0. The decree
-chooses `{Y, Z, W}`, and `Y` activates generation 1 and acks the read there. The tally of
-generation 0 counts `X` and `Y`, a majority of `{X, Y, Z}`, and the read completes. `Z` and `W`
-then serve generation 1 with read generation 0: a compare-and-set below the completed read can
-complete. This is the class of `handover-gc/collector_watermark`, for the read and the
-register.
+The trace of `no_fence`: `X` acks a registration at generation 0. `Y` and `Z` freeze, and the
+stop closes on them. Neither acked, so the bootstrap of `W` does not hold the registration. The
+decree chooses `{Y, Z, W}`, and `Y` activates generation 1 and acks the registration there. The
+tally of generation 0 counts `X` and `Y`, a majority of `{X, Y, Z}`, and the registration
+completes. `Z` and `W` then serve generation 1 with no such registration: a later candidate's
+union misses it. This is the class of `handover-gc/collector_watermark`, for the
+registrations.
 
 No design decision is refuted. With the two fences, a state that only a minority holds and
 two members with different bootstraps change nothing: a completed client step is at a majority
 of its generation, every frozen majority meets it, and a member that activates keeps its own
-state where it is higher. The floor moves as the read generation does (each member keeps the
-maximum), so the long chain leaves it out.
+floor where it is higher, and an activation installs the union of the registrations. The
+`chain` check leaves the floor out; `chain_floor` has it (a bounded run).
 
-Not in the model: the target rules, the size, the crashes (`handover/`), the decree (`decree/`),
-lost matchmaker state, and a late ack of a client that already completed (it only raises a
+Not in the model: the target rules, the crashes and a lost store (`handover/`), the decree
+(`decree/`), and a late ack of a client that already completed (it only raises a
 member's state, as a new ack does).
 
 ### `reads/`: leaderless reads, for #1016 (model of leaderless reads)
@@ -937,8 +916,38 @@ never answers blocks Phase 1 (`init_down`), and a wiped member that answers does
 
 Not in the model: the ballot floor of a retry (a ballot above every `Nack`), the matchmaker
 generation that fences a handover, the stop quorum that opens the handover's decree (it is in
-`experiments/stale-stopped/`, #1229 (a stale `Stopped` reply reuses a decree ballot)), the
-`cell_lost` refusal, and more than three acceptors.
+`decree-restart/`), the `cell_lost` refusal, and more than three acceptors.
+
+### `decree-restart/`: the decree round of a handover across a restart, for #1229 (a stale `Stopped` reply reuses a decree ballot)
+
+`DecreeRestart.tla`: one node runs the handover over three matchmakers under a majority. It
+sends `Stop`, counts the first `Stopped` of each member until a majority answered, and opens the
+successor decree at `max(round, floor) + 1`, where `floor` is the highest decree promise of the
+counted replies (`matchmaker/reconfigurer.rs`, `fold_stopping`). Then single-decree Paxos runs
+over the matchmakers. The node can restart: its volatile state is lost, and the new incarnation
+starts the handover again with another value. A message is never lost from `msgs`, so a
+`Stopped` reply sent to an earlier incarnation can reach a later one.
+
+| Constant | Values |
+|---|---|
+| `Bind` | `"durable"`: the decree round is on disk before the `Prepare` of that round leaves, and a new incarnation starts from it (the rule of the code, `ReconfigurerReady::round`; Pierre chose it on 2026-11-19). `"none"`: a control, nothing ties a `Stopped` reply to an incarnation. |
+| `NR`, `Restarts`, `Retries` | the highest round, how many times the node can restart, and whether one incarnation can open its decree again at a higher round. |
+
+The properties: `Agreement` (one successor is chosen), `LearnOnlyChosen`, `OneValuePerRound`
+(a break is the assertion of `acceptor.rs` on a second value at a voted ballot), `Asked` (a
+matchmaker answers only a request that the node sent), and the action properties `FoldOnce`
+(the stop quorum counts one reply of each member) and `DoneFromP2`.
+
+The trace of `stale_agreement`: incarnation 0 proposes `v1`. `m1` and `m2` answer `Stop` with
+promise 0, the decree opens at round 1, `m1` and `m3` promise, and the node sends
+`Accept(1, v1)`. The node restarts. Incarnation 1 proposes `v2`: it counts the two old
+`Stopped` replies (floor 0), opens at round 1 again, counts the two old promises of round 1, and
+sends `Accept(1, v2)`. `m1` and `m2` vote `v1`, then `v2`, and both values are chosen at round
+1. With the durable round, incarnation 1 opens at round 2.
+
+`decree-restart/checks.txt` lists the checks. The other candidate of #1229, a nonce of the
+incarnation in `Stop` and `Stopped`, was checked too and not chosen; its model is at commit
+`ee1d8f4` of main (`specs/tla/experiments/stale-stopped/`).
 
 ### `multi-paxos/`: plain Multi-Paxos, for #1185 (rework 1.14)
 
@@ -1059,8 +1068,7 @@ model has:
   holds when it boots (`ProxyLeader::new`).
 - **Phase 1 over the configuration of every lower ballot** (`H_b` of Matchmaker Paxos, with no
   GC). This Phase 1 is the seal of the older configurations: an acceptor that promised the new
-  ballot refuses every lower `Accept`, as the seal of rule 1 does
-  (`docs/architecture/04-roles.md`).
+  ballot refuses every lower `Accept`.
 - **The delegation** (`Message::Accept` with `reply_to = Party::Proxy`) to `ProxyOf[s]`
   (`ProxyId::of`). With `Move`, the same round can reach a second proxy: a driver can name the
   proxy (`Delegation::To`). The column move refuses a delegated round, so `Move` is a superset of the code for safety.
@@ -1069,8 +1077,8 @@ model has:
   is how the code stays live when a proxy is gone (`live`).
 - **The proxy of the code**: it works for the highest ballot it was handed; a higher one closes
   every lower round (`close_below`), a lower one is ignored. It learns the configuration only
-  from a delegation at a higher ballot (`learn_config`). It ignores the re-delegation of a round
-  it decided (`done`). A crash loses every round: the proxy boots empty with the bootstrap
+  from a delegation at a higher ballot (`learn_config`), and decides each open round over the
+  configuration it holds. It ignores the re-delegation of a round it decided (`done`). A crash loses every round: the proxy boots empty with the bootstrap
   configuration.
 - **The quorums as constants** for each configuration: `Members`, `Q1`, and `Q2` for each slot.
   `MC.tla` builds the majority and takes the full grid from `grid/Grid.tla` (linked): the
@@ -1083,8 +1091,6 @@ fixed); `node/` checks it (`OneProposal`).
 
 | Constant | Values |
 |---|---|
-| `Tally` | `"round"`: the proxy decides a round over the configuration that the round's `Accept` carried. `"belief"`: it decides over the configuration that it believes now. |
-| `Hear` | `"delegation"`: the proxy learns a configuration only from a delegation, which closes every lower round (the code today). `"any"`: it also learns the configuration of any ballot that started, as from the register of rule 1, and keeps its rounds open. |
 | `Count` | `"quorum"`: a decision needs a Phase-2 quorum of votes. `"short"`: a control, one vote less is enough. |
 | `Move` | `TRUE`: a round can reach another proxy than `ProxyOf[s]`. `FALSE`: it only goes to `ProxyOf[s]`, as with `Delegation::Auto`. |
 | `TakeBack` | `TRUE`: the leader may take a delegated round back. `FALSE`: a control for liveness. |
@@ -1098,17 +1104,13 @@ value, so two learners never learn two values) and `Agreement` (one value is cho
 slot). The liveness property is `Ends` under `LiveSpec`: the last ballot is the leader that no
 higher ballot preempts, one proxy is gone for good, and every slot gets a `Commit`.
 
-**The code is safe, and the rule makes it safe after rule 1 too.** Today a proxy learns a
-configuration only from a delegation, and that delegation closes every lower round, so the
-configuration it believes is always the configuration of its open rounds (`code` and
-`code_slots`, `Tally = "belief"`, pass). With one slot a higher delegation replaces the only
-round anyway, so the close of the other slots is checked by `code_slots` (two slots), and its
-control `code_slots_noclose` is red. Rule 1 (step 2.5) lets a node learn its configuration from the register.
-If a proxy learns it there and keeps its rounds, a tally over its belief is unsafe
-(`belief_any`), and a tally over the round's own configuration is safe (`safety`). This is the
-change that finding 10 proposes: bind the tally of a delegated round to the configuration that
-its `Accept` carried. The code needs it before a proxy learns a configuration from anything but
-a delegation.
+**The code is safe.** A proxy learns a configuration only from a delegation, and that
+delegation closes every lower round, so the configuration it holds is always the configuration
+of its open rounds (`code` and `code_slots` pass). With one slot a higher delegation replaces
+the only round anyway, so the close of the other slots is checked by `code_slots` (two slots),
+and its control `code_slots_noclose` is red. A proxy that learns a configuration from anything
+but a delegation and keeps its rounds open counts over a configuration it did not check:
+`node/proxy_belief` is that control, on the model of the code.
 
 `proxy-leader/checks.txt` lists the checks; a comment above each line says what it shows.
 The checks have three acceptors: configuration 0 is `{a1, a2, a3}` and configuration 1 is
@@ -1119,12 +1121,6 @@ and ran once on 2026-11-19 with 4 workers.
 
 The traces of the controls:
 
-- `belief_any_agree`: ballot 2 wins on `{a2, a3}`, a Phase-1 quorum of configuration 0, and
-  hears no vote. Ballot 1 proposes `c1` and ballot 2 proposes `c2`. `p1` opens the round of
-  ballot 1, then hears the configuration of ballot 2 and keeps the round. `a1` votes `c1` at
-  ballot 1, and `p1` counts that one vote as a quorum of `{a1}`: a `Commit` of `c1` that no
-  quorum of configuration 0 backs. `p1` then opens the round of ballot 2, `a1` votes `c2`, and
-  `p1` commits `c2`. Two learners learn two values.
 - `short_agree`: ballot 2 wins on `{a1, a2}` and hears no vote. `a3` votes `c1` at ballot 1,
   and `p1` commits it one vote short of a majority. Ballot 2 then commits `c2`.
 - `code_slots_noclose`: `p1` opens the round of ballot 1 at slot 0, then takes the delegation of
@@ -1326,7 +1322,8 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   answers. It answers a held batch `Unknown` at any time, or `ok` when the slot chose that batch.
   It never answers `NotLeader` for a batch that holds a slot. The batcher treats `Unknown` as an
   ambiguous batch. A single writer resolves an `Unknown` with a resend at the same
-  `expected_seq`; `multi-writer/` checks that half (`AckTrue`, `RefusalFinal`, `ExactlyOnce`).
+  `expected_seq`; `multi-writer/` checked that half (`AckTrue`, `RefusalFinal`, `ExactlyOnce`). It
+  left the tree with the journal of design A (`docs/archive/journal-design-a/README.md`).
 - **The unbatcher** (`Unbatcher::scatter`) cuts the answer in batch order, so each write gets
   its own dense range.
 - **An ambiguous batch**: a batch with no answer in time is answered unanswered, write by
@@ -1444,7 +1441,8 @@ The traces of the controls:
   slot 1: the replica gives `w1` two ranges.
 - `copies_onerange`: the transport delivers the batch of `w1` two times, and each copy gets a slot.
   This is the at-least-once of a multi-writer journal (§2.4). A single writer is exactly-once
-  because the fold judges its `expected_seq` (`multi-writer/`).
+  because the fold judges its `expected_seq` (`multi-writer/`, which left the tree with the journal
+  of design A).
 
 What the model does not find: no rule of the code is refuted, and no design decision is in
 question. The rule for held answers (#1232) is the decision of 2026-11-20 (`Unknown`, resolved

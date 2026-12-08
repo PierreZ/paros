@@ -86,7 +86,7 @@ question 2 (a), and #532). The core has two acceptor layouts:
   column, with the same slot, ballot and value (`specs/tla/grid-move/`). Inside one ballot a
   slot has one value, and every Phase-1 quorum meets every column, so a later election finds the
   value or proves it was not chosen.
-- **The word that asks for a grid** in `configure` is not designed yet (§12, L16). The
+- **The word that asks for a grid** in `configure` is not designed yet (§12, L18). The
   `partitions` word left with the acceptor partitions.
 - **The quorum systems are the majority and the grid.** Flexible quorums are deleted from the
   service and from `paros-consensus` (decision 27, steps 0.11 and 0.12): the variant

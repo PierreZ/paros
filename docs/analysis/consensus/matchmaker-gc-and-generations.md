@@ -271,7 +271,7 @@ quorum. That holds only when each reply of the stop quorum was written after the
 incarnation died. A `Stopped` carries no incarnation, so a reply sent to the earlier incarnation
 (a duplicate, or a late one) can complete the stop quorum of the later one with a floor below a
 round the earlier one used. TLC finds two values at one round in seconds
-(`specs/tla/experiments/stale-stopped/`, `stale`), and the unit test
+(`specs/tla/decree-restart/`, `stale`), and the unit test
 `a_stale_stopped_reply_does_not_reuse_a_decree_ballot` replays that schedule. The decree still
 opens above the floor: it skips rounds the matchmakers would refuse, and it is no longer what
 keeps a ballot to one value. Retries within one incarnation keep the counter; a Nack still

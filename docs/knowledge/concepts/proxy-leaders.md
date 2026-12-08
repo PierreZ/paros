@@ -106,7 +106,7 @@ The TLA+ model `specs/tla/proxy-leader/` (#1188 (rework 2.9)) checks the same ru
 state of a small deployment, with a reconfiguration, a new leader and a proxy crash: each
 `Commit` is backed by a Phase-2 quorum of the configuration that the round's `Accept` carried.
 A proxy that counts over a configuration that it learned with no check, while its round stays
-open, commits a value that no quorum chose (`belief_any`).
+open, commits a value that no quorum chose (`specs/tla/node/`, control `proxy_belief`).
 
 ## 7. Liveness
 

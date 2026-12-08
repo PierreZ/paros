@@ -1,105 +1,101 @@
 ------------------------------ MODULE Handover ------------------------------
-(* The handover of a matchmaker set onto a target that the caller names,     *)
-(* for #1097 (rework 1.8). It extends `handover-gc/` (#1014): the floor      *)
-(* crosses the handover as there, and the register of `config-register/`     *)
-(* (#1095) crosses it too, also while a journal has an open successor. It    *)
-(* adds rule 2 of the rework (`docs/architecture/04-roles.md`): sets never   *)
-(* shrink.                                                                   *)
+(* The handover of a matchmaker set onto a target that the caller names, as *)
+(* `matchmaker/reconfigurer.rs` builds it (MMP §5, #1097 (rework 1.8),       *)
+(* #1668 (named target in Stop, close at f+1)). It extends `handover-gc/`    *)
+(* (#1014): the floor crosses the handover as there, and the registrations  *)
+(* cross it too.                                                             *)
 (*                                                                           *)
-(* The set M0 (generation 0) is replaced by a set that the coordinator       *)
-(* names (generation 1). The steps are those of                              *)
-(* `matchmaker/reconfigurer.rs`:                                             *)
+(* The set M0 (generation 0) is replaced by a set that a caller names        *)
+(* (generation 1). The steps are those of `matchmaker/reconfigurer.rs`:     *)
 (*                                                                           *)
-(*   Issue      the coordinator names a target. The target has the size     *)
-(*              that the control journal records, and only live members.    *)
-(*   Stop       a member of M0 freezes and keeps the target durably.        *)
-(*   Close      a reconfigurer reads a majority of frozen members and       *)
-(*              builds the state of the successor: the maximum floor, the   *)
-(*              maximum read generation and the register of the highest     *)
-(*              write. It proposes a set.                                   *)
+(*   Issue      a caller (the coordinator) starts a reconfigurer on a       *)
+(*              target of live members. It can name a new target when a     *)
+(*              member of the last one is down.                             *)
+(*   Stop       a member of M0 freezes and keeps the target that the first  *)
+(*              `Stop` named, durably. A later `Stop` changes nothing.      *)
+(*   Close      a reconfigurer closes the stop at the `Stopped` that        *)
+(*              completes a majority of M0 (f + 1 members, MMP §5 `StopB`), *)
+(*              and builds the state of the successor: the maximum floor    *)
+(*              and the union of the registrations. It proposes its own     *)
+(*              target. A node that meets a frozen member with no chosen    *)
+(*              successor finishes the handover: it starts a reconfigurer   *)
+(*              on the target that the member keeps, so a finish proposes   *)
+(*              a target that a caller started.                             *)
 (*   Bootstrap  a member of the proposed set stores that state.             *)
 (*   Decide     the decree over M0 chooses one proposal (one step here; the *)
 (*              decree itself is `decree/`).                                *)
 (*   Activate   a member of the chosen set serves generation 1.             *)
+(*   Wipe       a member of M0 at generation 0 loses its store. The store   *)
+(*              has a format marker that the init writes, so the            *)
+(*              member boots inactive (`MatchmakerHardState::formatted`,    *)
+(*              #1670 (wiped matchmaker guard)).                            *)
 (*                                                                           *)
-(* Beside the handover, the clients of the matchmakers: a candidate reads    *)
-(* the register (it raises the read generation), writes it with a           *)
-(* compare-and-set, and a leader raises the GC floor. A write `1` announces *)
-(* a successor (`AB`: A in force, B open), and a write `2` switches (`B`).  *)
+(* Beside the handover, the clients of the matchmakers: a candidate          *)
+(* registers its ballot b (MMP §3.2; a member refuses a ballot below one it  *)
+(* holds), and a leader raises the GC floor (§3.4).                         *)
 (*                                                                           *)
-(* Constants select the rule. The first value is the rule of the rework.    *)
+(* Constants select the rule. The first value is the rule of the code.      *)
 (*                                                                           *)
-(* Finish     : "target"    = a reconfigurer proposes the target that the   *)
-(*                 frozen members keep (the highest one in its quorum).     *)
-(*              "answerers" = a finish proposes the members that answered   *)
-(*                 the freeze, thinned to an odd count (`odd_answerers`).   *)
+(* Finish     : "target"    = a finish proposes the target that the frozen  *)
+(*                 member keeps.                                            *)
+(*              "answerers" = a control: a finish proposes the members that *)
+(*                 answered the freeze, thinned to an odd count.            *)
 (* FirstWrite : "every"    = the decree chooses a proposal only when every  *)
 (*                 member of it holds the bootstrap.                        *)
 (*              "majority" = a majority of the proposed set is enough.      *)
-(* CloseState : "max"     = the floor and the read generation are the       *)
-(*                 maximum of the quorum, the register is the highest write.*)
-(*              "inforce" = the register keeps only the configuration in    *)
-(*                 force and drops the open successor.                      *)
-(*              "noread"  = the read generation does not cross.             *)
-(* Retarget   : TRUE = the coordinator names a new target when a member of  *)
-(*                 the current one is down.                                 *)
-(* Resize     : TRUE = the operator records a new size before the handover. *)
-(* JournalFirst : TRUE = a journal records a higher survive number before  *)
-(*                 its tenant's set has the size for it (decision 35).      *)
+(* WipeBoots  : "inactive" = a member of M0 that lost its store boots       *)
+(*                 inactive (the rule).                                     *)
+(*              "active"   = a control: it boots active and empty, as a     *)
+(*                 bootstrap member with no format marker would.            *)
+(* Retarget   : TRUE = the caller names a new target when a member of the   *)
+(*                 current one is down.                                     *)
 (* Clients    : TRUE = the candidates and the leader act (safety checks).   *)
 (* Faults     : the most machines that are down at one time, for good.      *)
+(* Wipes      : the most stores that are lost (in the whole run).           *)
 (* FrozenServes : FALSE = a frozen member serves nothing (the rule).        *)
 (*                 TRUE = a control: a frozen member still serves its       *)
 (*                 clients.                                                 *)
-(* ResizeGuard : TRUE = the operator records a new size only while no       *)
-(*                 target is named: a resize and a handover never overlap.  *)
-(*                 FALSE = a control: a resize during a handover.           *)
 EXTENDS Naturals, FiniteSets, Sequences
 
-CONSTANTS M0, Targets, Finish, FirstWrite, CloseState, Retarget, Resize,
-          JournalFirst, Clients, Faults, FrozenServes, ResizeGuard
+CONSTANTS M0, Targets, Finish, FirstWrite, WipeBoots, Retarget, Clients,
+          Faults, Wipes, FrozenServes
 
-Pool   == M0 \cup UNION {Targets[i] : i \in 1..Len(Targets)}
-TIdx   == 1..Len(Targets)
-Writes == {1, 2}
-Gens   == {0, 1}
-None   == <<>>
+ASSUME Finish \in {"target", "answerers"}
+ASSUME FirstWrite \in {"every", "majority"}
+ASSUME WipeBoots \in {"inactive", "active"}
 
-\* The value of each write: write 1 announces B, write 2 switches to B.
-Val(w) == IF w = 1 THEN "AB" ELSE "B"
-\* The register without its open successor.
-InForce(v) == IF v = "AB" THEN "A" ELSE v
+Pool    == M0 \cup UNION {Targets[i] : i \in 1..Len(Targets)}
+TIdx    == 1..Len(Targets)
+Ballots == {1, 2}
+Gens    == {0, 1}
+None    == <<>>
 
 VARIABLES gen,      \* machine -> its generation (0 or 1)
           phase,    \* machine -> "active" | "frozen" | "inactive"
           up,       \* machine -> FALSE once it is down for good
           wm,       \* machine -> GC floor
-          rg,       \* machine -> read generation of the register
-          reg,      \* machine -> <<write generation, value>> of the register
-          tgt,      \* machine -> index of the target it keeps (0: none)
-          issued,   \* index of the target that the coordinator named last
-          size,     \* the size of the set that the control journal records
-          survive,  \* the survive number that the journal records
+          regs,     \* machine -> the ballots it registered
+          tgt,      \* machine -> index of the target its first Stop named (0: none)
+          issued,   \* index of the target that the caller named last (0: none)
+          started,  \* the indexes of the targets that a reconfigurer started on
+          wiped,    \* the machines that lost their store
           props,    \* set of <<proposed set, successor state>>
           boot,     \* set of <<machine, proposal>>: bootstraps stored
           chosen,   \* None, or the proposal that the decree chose
-          readDone, \* set of <<w, g>>: a read at w completed at generation g
-          done,     \* set of <<w, g>>: the write w completed at generation g
+          done,     \* set of <<b, g>>: the registration of b completed at g
           floors    \* set of <<b, g>>: the floor b is effective at generation g
 
-vars == <<gen, phase, up, wm, rg, reg, tgt, issued, size, survive, props,
-          boot, chosen, readDone, done, floors>>
+vars == <<gen, phase, up, wm, regs, tgt, issued, started, wiped, props, boot,
+          chosen, done, floors>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
 Majorities(S) == {Q \in SUBSET S : 2 * Cardinality(Q) > Cardinality(S)}
-Survives(S) == (Cardinality(S) - 1) \div 2
+\* The smallest majorities: f + 1 members of a set of 2f + 1.
+Smallest(S) == {Q \in Majorities(S) : Cardinality(Q) = Cardinality(S) \div 2 + 1}
 
 \* The members of generation g.
 Set(g) == IF g = 0 THEN M0 ELSE IF chosen = None THEN {} ELSE chosen[1]
-
-\* The set in force for the journal of the tenant.
-InForceSet == IF chosen = None THEN M0 ELSE chosen[1]
 
 \* m serves generation g now.
 Serves(m, g) ==
@@ -115,185 +111,175 @@ Init == /\ gen = [m \in Pool |-> 0]
         /\ phase = [m \in Pool |-> IF m \in M0 THEN "active" ELSE "inactive"]
         /\ up = [m \in Pool |-> TRUE]
         /\ wm = [m \in Pool |-> 0]
-        /\ rg = [m \in Pool |-> 0]
-        /\ reg = [m \in Pool |-> <<0, "A">>]
+        /\ regs = [m \in Pool |-> {}]
         /\ tgt = [m \in Pool |-> 0]
         /\ issued = 0
-        /\ size = Cardinality(M0)
-        /\ survive = Survives(M0)
+        /\ started = {}
+        /\ wiped = {}
         /\ props = {}
         /\ boot = {}
         /\ chosen = None
-        /\ readDone = {}
         /\ done = {}
         /\ floors = {}
 
 -----------------------------------------------------------------------------
 (* The clients of the matchmakers. Each client step reaches a whole quorum   *)
-(* of generation 0 at once: a step that reaches a minority adds states and   *)
-(* no bug class here (`config-register/` checks it). The clients of         *)
-(* generation 1 follow the same rules and are left out: the properties only *)
-(* ask what generation 1 holds when it starts.                              *)
+(* of generation 0 at once: `handover-chain/` has the clients that reach one *)
+(* member at a time. The clients of generation 1 follow the same rules and   *)
+(* are left out: the properties only ask what generation 1 holds when it    *)
+(* starts.                                                                   *)
 
-\* A candidate reads the register at the quorum Q: each member raises its
-\* read generation to w. A second read at w is a read again.
-Read(w, Q) ==
+\* A candidate registers ballot b at the quorum Q. A member refuses a ballot
+\* below one it holds, and a refusal stops the registration.
+Register(b, Q) ==
     /\ Q \in Serving(0)
-    /\ rg' = [m \in Pool |-> IF m \in Q THEN Up(rg[m], w) ELSE rg[m]]
-    /\ readDone' = readDone \cup {<<w, 0>>}
-    /\ UNCHANGED <<gen, phase, up, wm, reg, tgt, issued, size, survive, props,
-                   boot, chosen, done, floors>>
-
-\* After its read at w, the candidate writes w at the quorum Q with a
-\* compare-and-set: a member refuses when it read or holds a later
-\* generation, and a refusal stops the write. The value of write w is
-\* Val(w) whatever the read saw, so the model lets a write come with no read
-\* of its own; a second write at w takes only members still below w.
-Write(w, Q) ==
-    /\ Q \in Serving(0)
-    /\ \A m \in Q : rg[m] <= w /\ reg[m][1] < w
-    /\ reg' = [m \in Pool |-> IF m \in Q THEN <<w, Val(w)>> ELSE reg[m]]
-    /\ done' = done \cup {<<w, 0>>}
-    /\ UNCHANGED <<gen, phase, up, wm, rg, tgt, issued, size, survive, props,
-                   boot, chosen, readDone, floors>>
+    /\ \A m \in Q : \A x \in regs[m] : x <= b
+    /\ regs' = [m \in Pool |-> IF m \in Q THEN regs[m] \cup {b} ELSE regs[m]]
+    /\ done' = done \cup {<<b, 0>>}
+    /\ UNCHANGED <<gen, phase, up, wm, tgt, issued, started, wiped, props,
+                   boot, chosen, floors>>
 
 \* The leader raises the GC floor to 1 at the quorum Q: the floor is
-\* effective (the `applied` collector of `handover-gc/`).
+\* effective (the applied acks of `handover-gc/`).
 Gc(Q) ==
     /\ Q \in Serving(0)
     /\ wm' = [m \in Pool |-> IF m \in Q THEN 1 ELSE wm[m]]
     /\ floors' = floors \cup {<<1, 0>>}
-    /\ UNCHANGED <<gen, phase, up, rg, reg, tgt, issued, size, survive, props,
-                   boot, chosen, readDone, done>>
+    /\ UNCHANGED <<gen, phase, up, regs, tgt, issued, started, wiped, props,
+                   boot, chosen, done>>
 
 -----------------------------------------------------------------------------
-(* The control plane: the size, the survive number and the target. *)
+(* The faults and the caller. *)
 
-\* The operator records a new size. Only this step changes the size. With
-\* ResizeGuard, it does so only before a target is named: nothing else keeps
-\* a resize and a handover apart, because the decree runs over the old
-\* matchmakers, which do not read the control journal.
-RecordSize ==
-    /\ Resize
-    /\ ResizeGuard => issued = 0
-    /\ size' = Cardinality(M0) + 2
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, issued, survive, props,
-                   boot, chosen, readDone, done, floors>>
-
-\* The journal records a survive number one higher. With the rule, the
-\* tenant's set in force has the size for it first (decision 35); the model
-\* lets the journal ask for it at any time.
-RaiseSurvive ==
-    /\ JournalFirst \/ Survives(InForceSet) > survive
-    /\ survive' = survive + 1
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, issued, size, props,
-                   boot, chosen, readDone, done, floors>>
-
-\* The coordinator names a target of the recorded size, with live members
-\* only. It names a new one only when a member of the last one is down.
+\* The caller starts a reconfigurer on a target of live members. It names a
+\* new one only when a member of the last one is down.
 Issue(i) ==
-    /\ Cardinality(Targets[i]) = size
     /\ \A m \in Targets[i] : up[m]
     /\ IF issued = 0 THEN TRUE
        ELSE Retarget /\ \E m \in Targets[issued] : ~ up[m]
     /\ issued' = i
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, size, survive, props,
-                   boot, chosen, readDone, done, floors>>
+    /\ started' = started \cup {i}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, wiped, props, boot, chosen,
+                   done, floors>>
 
 Crash(m) ==
     /\ Cardinality(Down) < Faults
     /\ up' = [up EXCEPT ![m] = FALSE]
-    /\ UNCHANGED <<gen, phase, wm, rg, reg, tgt, issued, size, survive, props,
-                   boot, chosen, readDone, done, floors>>
+    /\ UNCHANGED <<gen, phase, wm, regs, tgt, issued, started, wiped, props,
+                   boot, chosen, done, floors>>
+
+\* A member of M0 at generation 0 loses its store: the floor, the
+\* registrations, the stop and the bootstraps it stored. With the rule the
+\* store has no format marker, so the member boots inactive and waits for a
+\* bootstrap. The control boots it active and empty.
+Wipe(m) ==
+    /\ Cardinality(wiped) < Wipes
+    /\ m \in M0 /\ gen[m] = 0 /\ up[m] /\ m \notin wiped
+    /\ wiped' = wiped \cup {m}
+    /\ phase' = [phase EXCEPT ![m] = IF WipeBoots = "active" THEN "active"
+                                     ELSE "inactive"]
+    /\ wm' = [wm EXCEPT ![m] = 0]
+    /\ regs' = [regs EXCEPT ![m] = {}]
+    /\ tgt' = [tgt EXCEPT ![m] = 0]
+    /\ boot' = {x \in boot : x[1] # m}
+    /\ UNCHANGED <<gen, up, issued, started, props, chosen, done, floors>>
 
 -----------------------------------------------------------------------------
 (* The handover. *)
 
-\* m freezes at generation 0, or a frozen m takes the last target. A frozen
-\* member keeps its state as it is.
-Stop(m) ==
-    /\ issued # 0
-    /\ m \in M0 /\ gen[m] = 0 /\ up[m]
+\* A reconfigurer that started on target i stops m: m freezes at
+\* generation 0 and keeps i. A frozen member keeps its state and its first
+\* target, so a later `Stop` is a step that changes nothing.
+Stop(m, i) ==
+    /\ i \in started
+    /\ m \in M0 /\ gen[m] = 0 /\ up[m] /\ phase[m] = "active"
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ tgt' = [tgt EXCEPT ![m] = issued]
-    /\ UNCHANGED <<gen, up, wm, rg, reg, issued, size, survive, props, boot,
-                   chosen, readDone, done, floors>>
+    /\ tgt' = [tgt EXCEPT ![m] = i]
+    /\ UNCHANGED <<gen, up, wm, regs, issued, started, wiped, props, boot,
+                   chosen, done, floors>>
 
-\* The members that answered, thinned to an odd count.
+\* The members that answered, thinned to an odd count (the control).
 OddAnswerers(Q) ==
     IF Cardinality(Q) % 2 = 1 THEN Q ELSE Q \ {CHOOSE m \in Q : TRUE}
 
-\* The register of the highest write in Q.
-TopReg(Q) == LET w == Max({reg[m][1] : m \in Q})
-             IN  <<w, (CHOOSE m \in Q : reg[m][1] = w)>>
-
-\* The successor state that a frozen quorum Q gives.
+\* The successor state that a frozen quorum Q gives (MMP §5): the maximum
+\* floor and the union of the registrations.
 Reconstruct(Q) ==
-    LET top == TopReg(Q)
-        v   == reg[top[2]][2]
-    IN  <<Max({wm[m] : m \in Q}),
-          IF CloseState = "noread" THEN 0 ELSE Max({rg[m] : m \in Q}),
-          <<top[1], IF CloseState = "inforce" THEN InForce(v) ELSE v>>>>
+    <<Max({wm[m] : m \in Q}), UNION {regs[m] : m \in Q}>>
 
-\* A reconfigurer closes the stop on the frozen quorum Q. The coordinator's
-\* own reconfigurer proposes the target that it named; a finish proposes
-\* what the frozen members keep, or, with the answerer rule, the members
-\* that answered.
-Close(Q) ==
-    /\ Q \in Majorities(M0)
+\* A reconfigurer on target i closes the stop on the f + 1 frozen members
+\* Q and proposes its target.
+Close(Q, i) ==
+    /\ i \in started
+    /\ Q \in Smallest(M0)
     /\ \A m \in Q : phase[m] = "frozen" /\ up[m]
-    /\ \E P \in {Targets[issued],
-                 IF Finish = "target" THEN Targets[Max({tgt[m] : m \in Q})]
-                 ELSE OddAnswerers(Q)} :
-         props' = props \cup {<<P, Reconstruct(Q)>>}
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, issued, size, survive,
-                   boot, chosen, readDone, done, floors>>
+    /\ props' = props \cup {<<Targets[i], Reconstruct(Q)>>}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+                   boot, chosen, done, floors>>
+
+\* A node meets the frozen member m, which names no successor, and finishes
+\* the handover. With the rule it starts a reconfigurer on the target that m
+\* keeps (the `target` of `MatchRefusal::Stopped`), so its close is a
+\* `Close` on that target. The control closes on the f + 1 frozen members Q
+\* and proposes them, thinned to an odd count.
+FinishFrom(m, Q) ==
+    /\ m \in M0 /\ phase[m] = "frozen" /\ up[m] /\ chosen = None
+    /\ IF Finish = "target"
+       THEN /\ started' = started \cup {tgt[m]}
+            /\ UNCHANGED props
+       ELSE /\ Q \in Smallest(M0)
+            /\ \A x \in Q : phase[x] = "frozen" /\ up[x]
+            /\ props' = props \cup {<<OddAnswerers(Q), Reconstruct(Q)>>}
+            /\ UNCHANGED started
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, wiped, boot, chosen,
+                   done, floors>>
 
 Bootstrap(m, p) ==
     /\ m \in p[1] /\ up[m] /\ gen[m] = 0
     /\ boot' = boot \cup {<<m, p>>}
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, issued, size, survive,
-                   props, chosen, readDone, done, floors>>
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+                   props, chosen, done, floors>>
 
 Booted(p) == {m \in p[1] : <<m, p>> \in boot}
 
 \* The decree over M0 chooses p, once. Its acceptors are the members of M0,
-\* so it needs a live majority of them; every check keeps one up (Faults is
-\* at most 1 of 3), so the model does not test it again here.
+\* so it needs a live majority of them; every check keeps one up (one fault
+\* of three), so the model does not test it again here.
 Decide(p) ==
     /\ chosen = None
     /\ IF FirstWrite = "every" THEN Booted(p) = p[1]
        ELSE Booted(p) \in Majorities(p[1])
     /\ chosen' = p
-    /\ UNCHANGED <<gen, phase, up, wm, rg, reg, tgt, issued, size, survive,
-                   props, boot, readDone, done, floors>>
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+                   props, boot, done, floors>>
 
 \* A member of the chosen set activates with its bootstrap (only a member of
-\* the set holds one, and a bootstrap names a proposal, so the decree chose). It keeps its own floor, read generation and register
-\* if they are higher. Activating again changes nothing.
+\* the set holds one, and a bootstrap names a proposal, so the decree
+\* chose). It keeps its own floor if it is higher, and installs the
+\* registrations whole. Activating again changes nothing.
 Activate(m) ==
     /\ <<m, chosen>> \in boot
     /\ LET s == chosen[2] IN
        /\ gen' = [gen EXCEPT ![m] = 1]
        /\ phase' = [phase EXCEPT ![m] = "active"]
        /\ wm' = [wm EXCEPT ![m] = Up(@, s[1])]
-       /\ rg' = [rg EXCEPT ![m] = Up(@, s[2])]
-       /\ reg' = [reg EXCEPT ![m] = IF @[1] > s[3][1] THEN @ ELSE s[3]]
-    /\ UNCHANGED <<up, tgt, issued, size, survive, props, boot, chosen,
-                   readDone, done, floors>>
+       /\ regs' = [regs EXCEPT ![m] = s[2]]
+    /\ UNCHANGED <<up, tgt, issued, started, wiped, props, boot, chosen,
+                   done, floors>>
 
 -----------------------------------------------------------------------------
 
 ClientNext ==
     /\ Clients
     /\ \E Q \in SUBSET M0 :
-         \/ \E w \in Writes : Read(w, Q) \/ Write(w, Q)
+         \/ \E b \in Ballots : Register(b, Q)
          \/ Gc(Q)
 
 HandoverNext ==
     \/ \E i \in TIdx : Issue(i)
-    \/ \E m \in M0 : Stop(m)
-    \/ \E Q \in SUBSET M0 : Close(Q)
+    \/ \E m \in M0, i \in TIdx : Stop(m, i)
+    \/ \E Q \in SUBSET M0, i \in TIdx : Close(Q, i)
+    \/ \E m \in M0, Q \in SUBSET M0 : FinishFrom(m, Q)
     \/ \E m \in Pool, p \in props : Bootstrap(m, p)
     \/ \E p \in props : Decide(p)
     \/ \E m \in Pool : Activate(m)
@@ -301,17 +287,16 @@ HandoverNext ==
 Next ==
     \/ ClientNext
     \/ HandoverNext
-    \/ RecordSize \/ RaiseSurvive
-    \/ \E m \in Pool : Crash(m)
+    \/ \E m \in Pool : Crash(m) \/ Wipe(m)
 
 Spec == Init /\ [][Next]_vars
 
-\* The handover steps are fair; the clients and the crashes are not.
+\* The handover steps are fair; the clients and the faults are not.
 LiveSpec ==
     /\ Spec
     /\ WF_vars(\E i \in TIdx : Issue(i))
-    /\ \A m \in M0 : WF_vars(Stop(m))
-    /\ WF_vars(\E Q \in SUBSET M0 : Close(Q))
+    /\ \A m \in M0 : WF_vars(\E i \in TIdx : Stop(m, i))
+    /\ WF_vars(\E Q \in SUBSET M0, i \in TIdx : Close(Q, i))
     /\ \A m \in Pool : WF_vars(\E p \in props : Bootstrap(m, p))
     /\ WF_vars(\E p \in props : Decide(p))
     /\ \A m \in Pool : WF_vars(Activate(m))
@@ -324,18 +309,23 @@ TypeOK ==
     /\ phase \in [Pool -> {"active", "frozen", "inactive"}]
     /\ up \in [Pool -> BOOLEAN]
     /\ wm \in [Pool -> {0, 1}]
-    /\ rg \in [Pool -> {0} \cup Writes]
-    /\ reg \in [Pool -> ({0} \cup Writes) \X {"A", "AB", "B"}]
+    /\ regs \in [Pool -> SUBSET Ballots]
     /\ tgt \in [Pool -> {0} \cup TIdx]
     /\ issued \in {0} \cup TIdx
+    /\ started \subseteq TIdx
+    /\ wiped \subseteq M0
 
-\* Rule 2: only a resize record changes the size. The chosen set has the
-\* size that the control journal records.
-SizeKept == chosen # None => Cardinality(chosen[1]) = size
+\* The chosen set is a target that a caller started a reconfigurer on: a
+\* finish proposes a target, never a set of its own.
+TargetKept == chosen # None => \E i \in started : chosen[1] = Targets[i]
+
+\* A frozen member keeps a target that a caller started on.
+StopKept == \A m \in M0 : phase[m] = "frozen" => tgt[m] \in started
 
 \* The first write to a new set needs every new member: the decree chooses
 \* only a set where every member holds the state of the successor.
-FirstWriteFull == chosen # None => Booted(chosen) = chosen[1]
+FirstWriteFull ==
+    [][chosen = None /\ chosen' # None => Booted(chosen') = chosen'[1]]_vars
 
 \* An effective floor stays held: each serving quorum of the generation that
 \* reported it, and of each later generation, holds it.
@@ -343,24 +333,11 @@ FloorCarried ==
     \A f \in floors : \A g \in Gens : g >= f[2] =>
         \A Q \in Serving(g) : Max({wm[m] : m \in Q}) >= f[1]
 
-\* A completed read stays a fence: no serving quorum of a later generation
-\* takes a compare-and-set below it.
-ReadCarried ==
-    \A r \in readDone : \A g \in Gens : g >= r[2] =>
-        \A Q \in Serving(g) : Max({rg[m] : m \in Q}) >= r[1]
-
-\* A completed write stays the register: each serving quorum of a later
-\* generation reports it, or a higher write, with its value. The value of
-\* write 1 is an open successor, so this also holds while one is open.
-RegisterCarried ==
+\* A completed registration stays in every history (MMP §3.3): each serving
+\* quorum of that generation or a later one holds it.
+RegistrationCarried ==
     \A d \in done : \A g \in Gens : g >= d[2] =>
-        \A Q \in Serving(g) :
-            LET top == Max({reg[m][1] : m \in Q})
-            IN  /\ top >= d[1]
-                /\ \A m \in Q : reg[m][1] = top => reg[m][2] = Val(top)
-
-\* Decision 35: the matchmakers survive as many losses as the journal.
-MatchmakersOutlive == survive <= Survives(InForceSet)
+        \A Q \in Serving(g) : d[1] \in UNION {regs[m] : m \in Q}
 
 \* The decree chooses one set, one time.
 ChosenOnce == [][chosen # None => chosen' = chosen]_vars
@@ -370,12 +347,13 @@ ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 Ends == <>[](chosen # None /\ \A m \in chosen[1] : up[m] => gen[m] = 1 /\ phase[m] = "active")
 
 \* Not a real invariant. TLC must find a trace: the handover ends after a
-\* write with an open successor and an effective floor, and with a member of
-\* M0 down.
+\* registration and an effective floor, with a member of M0 down and a
+\* store lost.
 NoHandoverWithState ==
     ~ (/\ chosen # None
        /\ \A m \in chosen[1] : gen[m] = 1
        /\ <<1, 0>> \in done
        /\ <<1, 0>> \in floors
-       /\ Down # {})
+       /\ Down # {}
+       /\ wiped # {})
 =============================================================================

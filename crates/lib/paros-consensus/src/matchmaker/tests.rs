@@ -100,6 +100,9 @@ fn image(mm: &Matchmaker) -> MemRegistry {
 }
 
 const G0: MatchmakerGeneration = MatchmakerGeneration(0);
+
+/// The target the stops of these tests name.
+const TARGET: [MatchmakerId; 3] = [MatchmakerId(0), MatchmakerId(3), MatchmakerId(4)];
 /// A registry: its watermark, history and effective configuration.
 fn journal_registry(
     gc_watermark: Ballot,
@@ -124,7 +127,7 @@ fn mmconfig(id: u64, bootstrap: &[u64]) -> MatchmakerConfig {
 fn fresh(id: u64) -> Matchmaker {
     Matchmaker::new(
         &mmconfig(id, &[0, 1, 2]),
-        &MemRegistry::default(),
+        &MemRegistry::formatted(),
         Limits::DEFAULT,
     )
 }
@@ -257,7 +260,7 @@ fn a_losing_bootstrap_is_dropped_when_the_successor_is_learned() {
     // proposed {0, 1, 3} and of nothing else.
     let mut mm = Matchmaker::new(
         &mmconfig(3, &[0, 1, 2]),
-        &MemRegistry::default(),
+        &MemRegistry::formatted(),
         Limits::DEFAULT,
     );
     assert_eq!(mm.phase(), MatchmakerPhase::Inactive);
@@ -600,7 +603,7 @@ fn a_fresh_matchmaker_resolves_its_phase_from_the_bootstrap_set() {
     assert_eq!(*member.set(), set(0, &[0, 1, 2]));
     let mut spare = Matchmaker::new(
         &mmconfig(7, &[0, 1, 2]),
-        &MemRegistry::default(),
+        &MemRegistry::formatted(),
         Limits::DEFAULT,
     );
     assert_eq!(spare.phase(), MatchmakerPhase::Inactive);
@@ -647,7 +650,10 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     drain(&mut mm);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(
@@ -668,7 +674,10 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     // Idempotent: no second write.
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a re-sent stop writes nothing");
@@ -683,7 +692,10 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         assert!(writes.is_empty(), "a stopped matchmaker writes nothing");
         assert_eq!(
             replies[0].outcome,
-            MatchOutcome::Refused(MatchRefusal::Stopped { successor: None })
+            MatchOutcome::Refused(MatchRefusal::Stopped {
+                successor: None,
+                target: Some(TARGET.to_vec())
+            })
         );
     }
     // A stop for another generation is refused with what is known.
@@ -691,6 +703,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(4),
+            target: TARGET.to_vec(),
         },
     });
     let (_, replies) = drain_reconfigure(&mut mm);
@@ -765,7 +778,10 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     drain(&mut mm);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -880,7 +896,8 @@ fn a_departed_matchmaker_answers_with_its_successor() {
     assert_eq!(
         replies[0].outcome,
         MatchOutcome::Refused(MatchRefusal::Stopped {
-            successor: Some(successor.clone())
+            successor: Some(successor.clone()),
+            target: None
         })
     );
     // A second, different "chosen" for the same generation is refused
@@ -927,7 +944,7 @@ fn a_gc_ack_names_the_floor_in_force() {
             applied: true,
             watermark: ballot(5, 1),
             newer: None,
-            stopped: false,
+            stopped: None,
         }
     );
     let lower = answer_gc(&mut mm, &gc_request(G0, ballot(3, 1)));
@@ -949,7 +966,10 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -957,7 +977,10 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
     assert!(!ack.applied);
     assert_eq!(ack.newer, Some(successor));
-    assert!(!ack.stopped, "a generation with a successor is not frozen");
+    assert!(
+        ack.stopped.is_none(),
+        "a generation with a successor is not frozen"
+    );
     assert_eq!(ack.watermark, Ballot::zero(), "a refusal raises nothing");
 }
 
@@ -968,13 +991,16 @@ fn a_gc_ack_from_a_frozen_generation_says_it_is_stopped() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     drain_reconfigure(&mut mm);
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
     assert!(!ack.applied);
     assert_eq!(ack.newer, None);
-    assert!(ack.stopped);
+    assert_eq!(ack.stopped, Some(TARGET.to_vec()));
 }
 
 /// An active matchmaker behind or ahead of the addressed generation refuses
@@ -989,12 +1015,15 @@ fn a_gc_ack_names_the_set_in_force_only_to_a_request_behind_it() {
     );
     assert!(!ack.applied);
     assert_eq!(ack.newer, None, "an earlier set is not a later one");
-    assert!(!ack.stopped);
+    assert!(ack.stopped.is_none());
 
     let mut stopped = fresh(0);
     stopped.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop { generation: G0 },
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
     });
     drain_reconfigure(&mut stopped);
     assert_eq!(
@@ -1042,8 +1071,9 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
         generation: MatchmakerGeneration(2),
         members: [0, 1, 2].map(MatchmakerId).to_vec(),
         phase: MatchmakerPhase::Stopped,
+        target: successor.is_none().then(|| TARGET.to_vec()),
         successor,
-        ..MatchmakerHardState::default()
+        ..MatchmakerHardState::formatted()
     };
     Matchmaker::new(
         &mmconfig(0, &[0, 1, 2]),
@@ -1062,13 +1092,15 @@ fn a_frozen_generation_names_its_successor_to_every_request_behind_it() {
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(1)),
         Some(MatchRefusal::Stopped {
-            successor: Some(successor.clone())
+            successor: Some(successor.clone()),
+            target: None
         })
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(2)),
         Some(MatchRefusal::Stopped {
-            successor: Some(successor.clone())
+            successor: Some(successor.clone()),
+            target: None
         })
     );
     assert_eq!(
@@ -1098,7 +1130,10 @@ fn a_frozen_generation_with_no_successor_names_itself_to_a_request_behind_it() {
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(2)),
-        Some(MatchRefusal::Stopped { successor: None })
+        Some(MatchRefusal::Stopped {
+            successor: None,
+            target: Some(TARGET.to_vec())
+        })
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(3)),
@@ -1140,7 +1175,7 @@ fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
         registry_page: 2,
         ..Limits::DEFAULT
     };
-    let mut mm = Matchmaker::new(&mmconfig(1, &[0, 1, 2]), &MemRegistry::default(), limits);
+    let mut mm = Matchmaker::new(&mmconfig(1, &[0, 1, 2]), &MemRegistry::formatted(), limits);
     assert_eq!(mm.id(), MatchmakerId(1));
     assert_eq!(mm.limits(), limits);
     assert_eq!(mm.effective(), None);
@@ -1471,4 +1506,76 @@ fn a_watermark_write_that_raises_nothing_changes_nothing() {
         watermark: ballot(2, 1),
     });
     assert_eq!(store.initial_state().gc_watermark(), ballot(2, 1));
+}
+
+/// A bootstrap member whose store has no format marker lost its contents: it
+/// boots inactive, so it neither registers nor freezes. An empty member that
+/// served would drop a registration and the floor from a quorum (#1670
+/// (wiped matchmaker guard)).
+#[test]
+fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
+    let mut mm = Matchmaker::new(
+        &mmconfig(0, &[0, 1, 2]),
+        &MemRegistry::default(),
+        Limits::DEFAULT,
+    );
+    assert_eq!(mm.phase(), MatchmakerPhase::Inactive);
+    mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
+    let (writes, replies) = drain(&mut mm);
+    assert!(writes.is_empty(), "a wiped member writes nothing");
+    assert_eq!(
+        replies[0].outcome,
+        MatchOutcome::Refused(MatchRefusal::Inactive)
+    );
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(6),
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert!(writes.is_empty(), "a wiped member does not freeze");
+    assert!(
+        matches!(
+            replies[0],
+            ReconfigureOutcome::Refused {
+                phase: MatchmakerPhase::Inactive,
+                ..
+            }
+        ),
+        "a wiped member refuses the stop: {:?}",
+        replies[0]
+    );
+    // The same store with the marker is the first boot of a bootstrap member.
+    assert_eq!(fresh(0).phase(), MatchmakerPhase::Active);
+}
+
+/// A stop names the successor to propose: a stop with an empty target is
+/// refused, and the generation does not freeze.
+#[test]
+fn a_stop_with_no_target_is_refused() {
+    let mut mm = fresh(0);
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(6),
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: Vec::new(),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert!(writes.is_empty(), "a refused stop writes nothing");
+    assert!(
+        matches!(
+            replies[0],
+            ReconfigureOutcome::Refused {
+                phase: MatchmakerPhase::Active,
+                ..
+            }
+        ),
+        "an empty target is refused: {:?}",
+        replies[0]
+    );
+    assert_eq!(mm.phase(), MatchmakerPhase::Active);
+    assert_eq!(mm.hard_state().target, None);
 }

@@ -433,11 +433,16 @@ fn other_message(message: &Message) -> Content {
 
 fn reconfigure(request: &ReconfigureRequest) -> Content {
     match &request.purpose {
-        ReconfigurePurpose::Stop { generation, .. } => Content {
-            fields: vec![field("generation", generation.0.to_string())],
+        ReconfigurePurpose::Stop { generation, target } => Content {
+            fields: vec![
+                field("generation", generation.0.to_string()),
+                field("target", show_set(target)),
+            ],
             voice: format!(
-                "Stop serving generation {}, and give me what you hold.",
-                generation.0
+                "Stop serving generation {}, and give me what you hold. I propose {} as the \
+                 next set.",
+                generation.0,
+                show_set(target)
             ),
         },
         ReconfigurePurpose::Bootstrap { bootstrap, .. } => Content {
@@ -729,12 +734,17 @@ mod tests {
             from,
             purpose: ReconfigurePurpose::Stop {
                 generation: MatchmakerGeneration(3),
+                target: vec![MatchmakerId(0), MatchmakerId(3)],
             },
         });
-        assert_eq!(stop.fields, vec![field("generation", "3")]);
+        assert_eq!(
+            stop.fields,
+            vec![field("generation", "3"), field("target", "{0, 3}")]
+        );
         assert_eq!(
             stop.voice,
-            "Stop serving generation 3, and give me what you hold."
+            "Stop serving generation 3, and give me what you hold. I propose {0, 3} as the next \
+             set."
         );
         let bootstrap = reconfigure(&ReconfigureRequest {
             from,
@@ -1216,13 +1226,18 @@ mod tests {
         );
         assert_eq!(
             refused(MatchRefusal::Stopped {
-                successor: Some(set.clone())
+                successor: Some(set.clone()),
+                target: None,
             }),
             "No. I refuse ballot 2.0: it is frozen, and its successor is generation 2 = {0, 3}."
         );
         assert_eq!(
-            refused(MatchRefusal::Stopped { successor: None }),
-            "No. I refuse ballot 2.0: it is frozen, and no successor is chosen yet."
+            refused(MatchRefusal::Stopped {
+                successor: None,
+                target: Some(vec![MatchmakerId(0), MatchmakerId(3)]),
+            }),
+            "No. I refuse ballot 2.0: it is frozen, no successor is chosen yet, and its stop \
+             named {0, 3}."
         );
         assert_eq!(
             refused(MatchRefusal::Generation { current: set }),
@@ -1245,7 +1260,7 @@ mod tests {
                 applied,
                 watermark: ballot(2, 0),
                 newer: None,
-                stopped: false,
+                stopped: None,
             })
         };
         let done = ack(true);

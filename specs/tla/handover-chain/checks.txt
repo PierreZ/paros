@@ -4,29 +4,30 @@
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
 #
-# `NoChain`, a reachability control: the third generation serves after the
-# read and the write completed, the write at generation 1 or 2, and a member
-# skipped a generation.
+# `NoChain`, a reachability control: the third generation serves after a
+# registration completed at generation 1 or 2, and a member skipped a
+# generation.
 reach              violation  ci
 # `OneState`, a reachability control: two members of one chosen set keep
 # different bootstraps.
 one_state          violation  ci
-# Two generations, one write, the floor. Controls: a tally counts an ack of
-# another generation (`no_fence`), or a frozen member acks (`frozen_serves`).
-# Both break `ReadCarried`.
+# Two generations, one registration, the floor. Controls: a tally counts an
+# ack of another generation (`no_fence`), or a frozen member acks
+# (`frozen_serves`). Both break `RegistrationCarried`.
 no_fence           violation  ci
 frozen_serves      violation  ci
-# The rules: two generations, one write, the floor (`two`); three
-# generations, one write, no floor (`chain`).
+# The rules: two generations, one registration, the floor (`two`); three
+# generations, one registration, no floor (`chain`).
 two                pass       ci
 chain              pass       ci
-# The rules, two generations, two writes, no floor: a write that a member took
-# at a lower number than one it read or holds would lower the register
-# (`RegisterCarried`).
+# The rules, two generations, two registrations, no floor: a member takes no
+# registration below one it holds, and every completed registration reaches
+# the last generation (`RegistrationCarried`).
 two_writes         pass       ci
-# `chain` with the floor, and `chain` with two writes: bounded runs of
+# `chain` with the floor, and `chain` with two registrations: bounded runs of
 # 30 minutes, with no violation.
-# `chain_floor`: bounded run: no violation in 14.2 million distinct states (30 minutes, 2 workers).
+# `chain_floor`: bounded run: no violation in 13.3 million distinct states (30 minutes, 4 workers,
+#  2026-12-08).
 chain_floor        pass       long  30
 # `chain_two_writes`: bounded run: no violation in 12.7 million distinct states (30 minutes, 2
 #  workers).

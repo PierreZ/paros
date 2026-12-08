@@ -8,8 +8,9 @@
 //! Idle
 //!   | start(current = M_g, target)
 //!   v
-//! Stopping        Stop -> every member of M_g; wait for a quorum of StopB
-//!   |             (a StopB naming a successor means someone already won: adopt)
+//! Stopping        Stop{target} -> every member of M_g; close at the f+1-th
+//!   |             StopB (a StopB naming a successor means someone already
+//!   |             won: adopt)
 //!   v
 //! Bootstrapping   reconstruct (w = max watermark, H = union of histories >= w),
 //!   |             Bootstrap{g+1, target, w, H} -> every member of the target;
@@ -40,6 +41,14 @@
 //! a proposal: `Chosen` is sent only from the `Publishing` phase, which is
 //! entered only on a Phase-2 quorum.
 //!
+//! The `Stop` names the target (MMP §5: the proposer chooses `M_new`, then
+//! stops `M_old`), and the member it freezes keeps that target. A node that
+//! meets a generation frozen with no successor (a reconfigurer that died
+//! after the freeze) finishes the handover: it starts it again toward the
+//! target that the frozen member reports (`MatchRefusal::Stopped`,
+//! `GcAck::stopped`), so the successor has the members and the size that the
+//! reconfiguration chose (`specs/tla/handover/`, `TargetKept`).
+//!
 //! The reconfigurer's only durable state is its decree round. A crash loses
 //! the proposal, and the next attempt (this node's or another's) re-runs the
 //! same steps: the stop is idempotent, the bootstrap is keyed by the proposed
@@ -54,7 +63,7 @@
 //! alone: a `Stopped` carries no incarnation, so a reply sent to an earlier
 //! incarnation can complete the stop quorum of a later one with a floor below
 //! a round the earlier one used (#1229 (a stale `Stopped` reply reuses a
-//! decree ballot), `specs/tla/experiments/stale-stopped/`). The decree still
+//! decree ballot), `specs/tla/decree-restart/`). The decree still
 //! opens above the floor, which skips rounds the matchmakers would refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,9 +95,8 @@ pub enum ReconfigurerPhase {
     Stopping {
         /// The generation being replaced.
         old: MatchmakerSet,
-        /// The proposed successor membership; `None` for a *finish*, which
-        /// proposes the members that answered the freeze.
-        target: Option<Vec<MatchmakerId>>,
+        /// The proposed successor membership, named in every `Stop`.
+        target: Vec<MatchmakerId>,
         /// The frozen registries collected so far, one per member.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
         /// The highest decree ballot any frozen member reported promised:
@@ -141,6 +149,12 @@ pub enum ReconfigurerStep {
     Stopped {
         /// Stop acks still needed.
         remaining: usize,
+    },
+    /// The `f + 1`-th frozen registry closed the freeze (MMP §5): the
+    /// successor's initial state is reconstructed and the bootstrap opens.
+    Closed {
+        /// The reconstruction handed to every proposed member.
+        reconstruction: Reconstruction,
     },
     /// One more member holds the bootstrap; `remaining` more before all do.
     Bootstrapped {
@@ -241,7 +255,7 @@ impl ReconfigurerReady<'_> {
     /// give that: a `Stopped` reply carries no incarnation, so a reply sent to
     /// an earlier incarnation can complete the stop quorum of a later one with
     /// a floor below a round the earlier one used (#1229 (a stale `Stopped`
-    /// reply reuses a decree ballot), `specs/tla/experiments/stale-stopped/`).
+    /// reply reuses a decree ballot), `specs/tla/decree-restart/`).
     ///
     /// # Panics
     ///
@@ -348,9 +362,9 @@ fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
     *round
 }
 
-/// What [`MatchmakerReconfigurer::close_stop`] produced: the successor's
-/// initial state, and how many ballots the frozen registries disagreed on
-/// while it was unioned.
+/// What the close of a freeze produced ([`ReconfigurerStep::Closed`]): the
+/// successor's initial state, and how many ballots the frozen registries
+/// disagreed on while it was unioned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reconstruction {
     /// The reconstruction handed to every proposed member.
@@ -447,8 +461,12 @@ impl MatchmakerReconfigurer {
                     "a counted freeze report holds nothing below its watermark"
                 );
                 assert!(
-                    target.as_ref().is_none_or(|t| !t.is_empty()),
+                    !target.is_empty(),
                     "a reconfiguration targets a non-empty set"
+                );
+                assert!(
+                    !old.has_quorum(&acks.keys().copied().collect()),
+                    "a freeze closes at the ack that completes its quorum"
                 );
             }
             ReconfigurerPhase::Bootstrapping {
@@ -564,10 +582,13 @@ impl MatchmakerReconfigurer {
     }
 
     /// Replace `current` (the set this node believes authoritative) by
-    /// `target`: freeze `current` first. The target may equal the current
-    /// membership — that is how a node finishes a handover whose reconfigurer
-    /// died after freezing (the decree then adopts whatever was voted, or
-    /// re-chooses the same members under a fresh generation).
+    /// `target`: freeze `current` first, naming `target` in every `Stop`.
+    ///
+    /// A node that meets a generation frozen with no successor finishes the
+    /// handover with this call too: it passes the target that the frozen
+    /// member reports (`MatchRefusal::Stopped`, `GcAck::stopped`), so the
+    /// finish proposes what the reconfiguration chose. The decree then adopts
+    /// whatever an earlier reconfigurer got voted, or chooses the target.
     ///
     /// # Errors
     ///
@@ -597,48 +618,6 @@ impl MatchmakerReconfigurer {
             .members()
             .to_vec();
         assert!(!target.is_empty(), "a normalized target names a matchmaker");
-        self.begin_stopping(current, Some(target));
-        assert!(self.is_busy(), "a started handover is busy");
-        Ok(())
-    }
-
-    /// Finish a handover whose reconfigurer died after freezing `current`:
-    /// a frozen generation with no successor is a cluster that can elect no
-    /// leader, so any node that meets one drives it to completion. The
-    /// successor proposed is **the members that answer the freeze** — the
-    /// only liveness this node can vouch for — so a member that died since
-    /// (a lost registry, a machine gone) never blocks the bootstrap; the
-    /// decree still adopts whatever an earlier reconfigurer got voted, and
-    /// an operator can grow the set back afterwards. An even count of
-    /// answerers is thinned to an odd one (`odd_answerers`): a set of two
-    /// survives no loss and waits on both members at every bootstrap and
-    /// election, where a set of one waits on one.
-    ///
-    /// # Errors
-    ///
-    /// [`StartRefusal::Busy`] while a handover runs.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn finish(&mut self, current: &MatchmakerSet) -> Result<(), StartRefusal> {
-        if self.is_busy() {
-            return Err(StartRefusal::Busy);
-        }
-        self.begin_stopping(current, None);
-        assert!(self.is_busy(), "a finishing handover is busy");
-        assert!(
-            self.old().is_some_and(|old| old == current),
-            "a finish freezes the generation it was handed"
-        );
-        Ok(())
-    }
-
-    /// Enter the freeze of `current` toward `target` (`None`: the members
-    /// that answer it) and send its first requests — the opening
-    /// [`Self::start`] and [`Self::finish`] share.
-    fn begin_stopping(&mut self, current: &MatchmakerSet, target: Option<Vec<MatchmakerId>>) {
         self.phase = ReconfigurerPhase::Stopping {
             old: current.clone(),
             target,
@@ -651,7 +630,12 @@ impl MatchmakerReconfigurer {
             matches!(self.phase, ReconfigurerPhase::Stopping { .. }),
             "a handover opens by freezing"
         );
+        assert!(
+            self.old().is_some_and(|old| old == current),
+            "a handover freezes the generation it was handed"
+        );
         self.assert_invariants();
+        Ok(())
     }
 
     /// One driver tick while a handover runs: the running phase's stall
@@ -696,7 +680,8 @@ impl MatchmakerReconfigurer {
     /// was running). A proposed member that will never answer its
     /// bootstrap, or an old member that will never vote, must not hold a
     /// `Busy` refusal forever — the next node to meet the frozen generation
-    /// finishes it with the members that do answer. Abandoning is always
+    /// finishes it toward the target its stop named, and a node that names
+    /// another target replaces a member that is gone. Abandoning is always
     /// safe: the reconfigurer holds no durable state, the freeze and the
     /// bootstrap are idempotent, and the decree's votes stay durable at the
     /// matchmakers.
@@ -714,52 +699,32 @@ impl MatchmakerReconfigurer {
         true
     }
 
-    /// Whether the running freeze has the quorum it needs to be closed
-    /// ([`Self::close_stop`]). `false` in every other phase.
-    #[must_use]
-    pub fn stop_quorum_reached(&self) -> bool {
-        match &self.phase {
-            ReconfigurerPhase::Stopping { old, acks, .. } => {
-                old.has_quorum(&acks.keys().copied().collect())
-            }
-            _ => false,
-        }
-    }
-
-    /// Close the freeze: reconstruct the successor's initial state from the
-    /// members that answered so far and move to `Bootstrapping`, returning
-    /// the reconstruction the driver must report. `None` when no freeze is
-    /// running or the quorum is still short.
-    ///
-    /// **Closing is the driver's decision, not the quorum-completing ack's.**
-    /// A quorum is the *floor* the reconstruction rests on; every further ack
-    /// widens it, and — for a `finish`, whose proposal is "the members that
-    /// answered" — widens the successor set itself. Closing on the ack that
-    /// first reached the quorum made every finish propose exactly
-    /// `quorum(M_g)`: a five-member set became three, then two, then one
-    /// (review finding P5). Calling this from the same cadence that re-sends
-    /// the `Stop` gives the stragglers one full round to arrive, and calling
-    /// it late is always safe — the freeze is durable and idempotent.
+    /// Close the freeze at the `f + 1`-th frozen registry (MMP §5: "When the
+    /// proposer receives STOPB messages from f + 1 matchmakers, it knows
+    /// that the matchmakers have effectively been shut down"): reconstruct
+    /// the successor's initial state from the stop quorum and move to
+    /// `Bootstrapping`. The proposal is the target the `Stop` named, so an
+    /// ack after the quorum adds nothing that the reconstruction needs.
     ///
     /// # Panics
     ///
-    /// If the reconstruction breaks its own contract (a registration below
-    /// the watermark it computed, a proposed successor that does not admit
-    /// the matchmaker quorum system).
-    pub fn close_stop(&mut self) -> Option<Reconstruction> {
+    /// If the freeze has no quorum yet, or the reconstruction breaks its own
+    /// contract (a registration below the watermark it computed, a proposed
+    /// successor that does not admit the matchmaker quorum system).
+    fn close_stop(&mut self) -> Reconstruction {
         let ReconfigurerPhase::Stopping {
             old,
             target,
             acks,
             decree_floor,
-            ..
         } = &mut self.phase
         else {
-            return None;
+            unreachable!("close_stop runs in the Stopping phase");
         };
-        if !old.has_quorum(&acks.keys().copied().collect()) {
-            return None;
-        }
+        assert!(
+            old.has_quorum(&acks.keys().copied().collect()),
+            "a freeze closes on its stop quorum"
+        );
         // The reconstruction (§5): the maximum watermark, the union of
         // every frozen registry at or above it, and the maximum effective
         // configuration. A ballot reported twice carries one registration
@@ -804,14 +769,9 @@ impl MatchmakerReconfigurer {
                 }
             }
         }
-        // A finish proposes the members that answered the freeze, thinned to
-        // an odd count (`odd_answerers`).
-        let target = target
-            .clone()
-            .unwrap_or_else(|| odd_answerers(acks.keys().copied()));
         assert!(!target.is_empty(), "a reconstruction proposes a member");
         let bootstrap = PendingBootstrap {
-            set: MatchmakerSet::new(old.generation.next(), target),
+            set: MatchmakerSet::new(old.generation.next(), target.clone()),
             registry,
         };
         assert!(
@@ -838,13 +798,11 @@ impl MatchmakerReconfigurer {
             acks: BTreeSet::new(),
             decree_floor: *decree_floor,
         };
-        self.elapsed = 0;
         self.resend();
-        self.assert_invariants();
-        Some(Reconstruction {
+        Reconstruction {
             bootstrap,
             disagreements,
-        })
+        }
     }
 
     /// Re-queue the running phase's requests to every matchmaker that has not
@@ -941,7 +899,9 @@ impl MatchmakerReconfigurer {
         let me = self.node;
         let mut queue = Vec::new();
         match &self.phase {
-            ReconfigurerPhase::Stopping { old, acks, .. } => {
+            ReconfigurerPhase::Stopping {
+                old, target, acks, ..
+            } => {
                 for m in old.members().iter().filter(|m| !acks.contains_key(m)) {
                     queue.push((
                         *m,
@@ -949,6 +909,7 @@ impl MatchmakerReconfigurer {
                             from: me,
                             purpose: ReconfigurePurpose::Stop {
                                 generation: old.generation,
+                                target: target.clone(),
                             },
                         },
                     ));
@@ -1109,16 +1070,6 @@ impl MatchmakerReconfigurer {
         }
         *decree_floor = (*decree_floor).max(decree_promised);
         acks.insert(from, registry);
-        // The freeze does **not** close here. A quorum is what the
-        // reconstruction *needs*, never what it should settle for:
-        // closing on the ack that completed it made every `finish`
-        // propose exactly `quorum(M_g)` members, ratcheting a set of
-        // five to three to two to zero fault tolerance over a run
-        // (review finding P5). The driver closes it on its own
-        // cadence ([`Self::close_stop`]) once
-        // [`Self::stop_quorum_reached`], so every ack that arrives
-        // in between widens the reconstruction and a finish's
-        // proposal.
         // A counted freeze: the member is in, and the decree floor
         // covers its decree promise.
         assert!(acks.contains_key(&from), "a counted freeze is recorded");
@@ -1126,9 +1077,15 @@ impl MatchmakerReconfigurer {
             *decree_floor >= decree_promised,
             "the decree floor covers every frozen promise"
         );
-        let quorum = old.quorum_size();
-        ReconfigurerStep::Stopped {
-            remaining: quorum.saturating_sub(acks.len()),
+        let remaining = old.remaining(&acks.keys().copied().collect());
+        if remaining > 0 {
+            return ReconfigurerStep::Stopped { remaining };
+        }
+        // The f + 1-th StopB closes the freeze (MMP §5). `on_reply`, the
+        // caller, resets the stall clock and asserts the invariants after
+        // the move to `Bootstrapping`.
+        ReconfigurerStep::Closed {
+            reconstruction: self.close_stop(),
         }
     }
 
@@ -1368,39 +1325,6 @@ impl MatchmakerReconfigurer {
             "an aborted handover queues nothing"
         );
     }
-}
-
-/// The successor a finish proposes from the members that answered its
-/// freeze, in id order: all of them when their count is odd, else all but
-/// the last. A set of two survives no loss and waits on both members at
-/// every bootstrap and election, where a set of one waits on one: the rule
-/// the coordinator applies to every special set (#846 (set below 2F+1)),
-/// applied to the one other maker of sets. Witness seed 6896547675157816584
-/// on c377e64: a finish made the universe tenant's set `{a, b}` of three,
-/// `b`'s machine was wiped, and the universe journal elected no leader for
-/// the rest of the run (red on "resolve: every initial member answers
-/// after chaos"). The coordinator grows the set back to its size afterwards.
-/// No answerer gives no member: a finish closes only on a stop quorum, and
-/// the close asserts its proposal names one.
-pub(crate) fn odd_answerers(answerers: impl Iterator<Item = MatchmakerId>) -> Vec<MatchmakerId> {
-    let mut members: Vec<MatchmakerId> = answerers.collect();
-    let answered = members.len();
-    // An even count drops its last answerer; no answerer drops nothing.
-    if answered.is_multiple_of(2) && members.pop().is_some() {
-        probe!(
-            reachable,
-            "handover: a finish thins an even count of answerers to an odd successor"
-        );
-    }
-    assert!(
-        members.is_empty() || members.len() % 2 == 1,
-        "a finish proposes an odd set"
-    );
-    assert!(
-        members.len() == answered || members.len() + 1 == answered,
-        "a finish drops at most one answerer"
-    );
-    members
 }
 
 /// The handover's decree (#125): the successor set, proposed at `ballot`

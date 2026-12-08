@@ -271,6 +271,11 @@ quorum answered first. Two finishers meeting the same frozen generation must sti
 one successor, and a finish must propose the liveness it can vouch for — every member that
 answered its freeze, never fewer.
 
+*Superseded on 2026-12-08 by #1668 (named target in Stop, close at f+1): the `Stop` carries
+the target, the core closes at the `Stopped` that completes the quorum, and a finish proposes
+the target that the frozen member keeps, never the answerers. The text below is the rule of
+#134.*
+
 **What enforces it.** `stop_quorum_reached` (`reconfigurer.rs:435`) only *reports*;
 `close_stop` (`:464`) is called from the driver's beat (`driver/handover.rs:97`) and proposes
 the operator's target or, for a finish, every member that answered (`:511`). Two finishers
@@ -356,9 +361,9 @@ records the window the sweep reached (#165) and the freshness leg that closed it
 - The model has no acceptors and no `ColocatedNode`: the leader-side GC preconditions, the
   cross-configuration Phase 1 and the retirement window of §1 are the sweep's and the
   hunt's to reach, and remain so.
-- The matchmaker's registry still has no format marker (#147's parity item): a matchmaker
-  that lost its disk is parked by the harness, never rebooted amnesiac, so claim 9 says
-  nothing about a wiped matchmaker. Tracked in #69's on-deck list.
+- When this note was written, the matchmaker's registry had no format marker (#147's parity
+  item), so claim 9 said nothing about a wiped matchmaker. #1670 (wiped matchmaker guard)
+  added the marker on 2026-12-08: a bootstrap member whose store lost it boots inactive.
 - A model claim is judged at the model's granularity — one step, one seed schedule — and a
   claim's mutation going red on 400 seeds says the claim is load-bearing there, not that
   the model reaches every interleaving the swarm can. The reach counters make each claim
