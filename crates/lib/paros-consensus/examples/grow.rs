@@ -478,9 +478,6 @@ fn hand_over_the_matchmakers(cluster: &mut Cluster, leader: NodeId) {
                 }
             }
         }
-        // The driver calls `close_stop` on its cadence of re-sends. It
-        // closes once a majority answered.
-        let _ = reconfigurer.close_stop();
     }
     let successor = successor.expect("the handover is done");
     assert!(round_on_disk > 0);

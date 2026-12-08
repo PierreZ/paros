@@ -94,7 +94,7 @@ impl MatchmakerProcess {
     ) -> Self {
         let config = MatchmakerConfig { id, bootstrap };
         let disk = RegistryDisk {
-            store: MemRegistry::new(MatchmakerHardState::default(), registrations),
+            store: MemRegistry::new(MatchmakerHardState::formatted(), registrations),
             writes: 0,
             synced: 0,
         };

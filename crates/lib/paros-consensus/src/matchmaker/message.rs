@@ -349,11 +349,16 @@ pub enum MatchRefusal {
     },
     /// The addressed generation is frozen at this matchmaker: a successor is
     /// being chosen, or was chosen (`successor`), and nothing registers for
-    /// it again. The proposer adopts the successor if named, else retries
-    /// later.
+    /// it again. The proposer adopts the successor if named; else its
+    /// driver finishes the handover toward `target`.
     Stopped {
         /// The chosen successor, if this matchmaker has learned it.
         successor: Option<MatchmakerSet>,
+        /// The target that the `Stop` which froze the generation named
+        /// ([`super::MatchmakerHardState::target`]): what a finish proposes
+        /// again. `None` only when the generation froze because its
+        /// successor was learned, and then `successor` names it.
+        target: Option<Vec<MatchmakerId>>,
     },
     /// This matchmaker is active for a generation other than the addressed
     /// one: the proposer is stale (adopt `current` if it is higher) or ahead
@@ -391,6 +396,7 @@ impl MatchRefusal {
         match self {
             Self::Stopped {
                 successor: Some(set),
+                ..
             }
             | Self::Generation { current: set } => Some(set),
             _ => None,
@@ -499,11 +505,12 @@ pub struct GcAck {
     /// handover only from here: it re-campaigns for none (#475 (re-place
     /// after the Down bound)).
     pub newer: Option<MatchmakerSet>,
-    /// On a refusal, whether the matchmaker froze exactly the request's
-    /// generation and knows no successor (`MatchRefusal::Stopped { successor:
-    /// None }`). A stable leader meets an abandoned handover only here: it
-    /// finishes it, as a refused campaign does.
-    pub stopped: bool,
+    /// On a refusal, the target of the frozen generation when the matchmaker
+    /// froze exactly the request's generation and knows no successor
+    /// (`MatchRefusal::Stopped { successor: None, .. }`). A stable leader
+    /// meets an abandoned handover only here: it finishes it toward this
+    /// target, as a refused campaign does.
+    pub stopped: Option<Vec<MatchmakerId>>,
 }
 
 /// A reconfigurer's message to a matchmaker (#125): one step of the
@@ -525,6 +532,11 @@ pub enum ReconfigurePurpose {
     Stop {
         /// The generation to freeze.
         generation: MatchmakerGeneration,
+        /// The successor membership the reconfiguration proposes (MMP §5:
+        /// the proposer chooses `M_new` first). The member that this `Stop`
+        /// freezes keeps it ([`super::MatchmakerHardState::target`]), so a
+        /// node that meets the frozen generation proposes it again.
+        target: Vec<MatchmakerId>,
     },
     /// Hand a proposed successor's initial state to one of its members.
     Bootstrap {

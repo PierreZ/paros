@@ -1,16 +1,16 @@
 ---------------------------- MODULE HandoverChain ----------------------------
 (* A chain of matchmaker set handovers, with clients that reach one member   *)
 (* at a time, for #1230 (rules that no check tests). `handover/` checks one  *)
-(* handover with the target rules (a named target, the size, a machine      *)
-(* down). It has two generations, and each client step reaches a whole      *)
-(* quorum at once, so every stop quorum builds the same successor state.    *)
-(* This model checks what that leaves out:                                  *)
+(* handover with the target rules (the target that the stop names, a machine *)
+(* down, a lost store). It has two generations, and each client step reaches *)
+(* a whole quorum at once, so every stop quorum builds the same successor   *)
+(* state. This model checks what that leaves out:                           *)
 (*                                                                           *)
 (*   - Generation 0 to 1 to 2: the clients act at each generation, and a    *)
 (*     member can skip a generation when it activates (it takes the         *)
 (*     bootstrap of the later one, `matchmaker/generation.rs`).             *)
 (*   - A client step reaches one member at a time and keeps the set of the  *)
-(*     members that acked. A read, a write or a floor can stop at a         *)
+(*     members that acked. A registration or a floor can stop at a          *)
 (*     minority, so two stop quorums can build two successor states.        *)
 (*   - A member keeps the first bootstrap of a generation that reaches it,  *)
 (*     and the decree chooses the set only (`reconfigurer.rs`: the decree   *)
@@ -21,19 +21,19 @@
 (*     (`collector.rs`: the generation check before a reply is counted).    *)
 (*                                                                           *)
 (* The targets are fixed: generation g + 1 has the set Sets[g + 1]. The     *)
-(* target rules, the size and the crashes are `handover/`; they are left    *)
-(* out here to keep the chain small. The decree is one step (`decree/`).    *)
+(* target rules and the crashes are `handover/`; they are left out here to  *)
+(* keep the chain small. The decree is one step (`decree/`).                *)
 (*                                                                           *)
-(* The clients: a candidate reads the register at a write number w (each    *)
-(* member that acks raises its read generation to w), then writes w with a  *)
-(* compare-and-set (a member refuses when it read or holds w or later), and *)
-(* the leader raises the GC floor to 1. A client stops asking once its tally*)
-(* is complete.                                                             *)
+(* The clients are those of the code (`matchmaker.rs`): a candidate         *)
+(* registers its ballot b (MMP §3.2, `MatchA`; a member refuses a ballot at *)
+(* or below the highest one it holds), and the leader raises the GC floor   *)
+(* to 1 (§3.4, `GarbageA`). A client stops asking once its tally is         *)
+(* complete. The reconstruction is the maximum floor and the union of the   *)
+(* registrations of the stop quorum (§5), and an activation installs it     *)
+(* whole: the member's own registrations are dropped.                       *)
 (*                                                                           *)
-(* Writes       : the write numbers, each with its read before it.          *)
-(* Floor        : TRUE = the leader raises the GC floor too. The floor      *)
-(*                  moves as the read generation does (each member keeps    *)
-(*                  the maximum), so the long chain leaves it out.          *)
+(* Ballots      : the ballots that the candidates register.                 *)
+(* Floor        : TRUE = the leader raises the GC floor too.                *)
 (*                                                                           *)
 (* Fence        : TRUE  = a client tally of generation g counts only the    *)
 (*                  acks that members gave while they served g (the rule).  *)
@@ -43,7 +43,7 @@
 (*                TRUE  = a control: a frozen member still acks.            *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Sets, Writes, Floor, Fence, FrozenServes
+CONSTANTS Sets, Ballots, Floor, Fence, FrozenServes
 
 NG   == Len(Sets)
 Gens == 0..(NG - 1)
@@ -52,26 +52,25 @@ Handovers == 0..(NG - 2)
 \* Sets is a sequence; generation g has the set Sets[g + 1].
 Set(g) == Sets[g + 1]
 Pool == UNION {Set(g) : g \in Gens}
-Ops  == {<<"read", w>> : w \in Writes} \cup {<<"write", w>> : w \in Writes}
+Ops  == {<<"register", b>> : b \in Ballots}
         \cup (IF Floor THEN {<<"gc", 1>>} ELSE {})
 None == <<>>
 
 ASSUME NG >= 2
-ASSUME Writes \subseteq {1, 2}
+ASSUME Ballots \subseteq {1, 2}
 ASSUME Floor \in BOOLEAN
 
 VARIABLES gen,     \* machine -> the generation it belongs to (-1: none yet)
           phase,   \* machine -> "active" | "frozen"
           wm,      \* machine -> GC floor
-          rg,      \* machine -> read generation of the register
-          reg,     \* machine -> write number of the register (0: none)
+          regs,    \* machine -> the ballots it registered
           boot,    \* machine -> generation -> the bootstrap it keeps, or None
           chosen,  \* generation -> TRUE once the decree chose its set
           acks,    \* set of <<op, machine, generation it served>>
           done,    \* set of <<op, generation of the tally>>
           skipped  \* TRUE once a member activated past a generation
 
-vars == <<gen, phase, wm, rg, reg, boot, chosen, acks, done, skipped>>
+vars == <<gen, phase, wm, regs, boot, chosen, acks, done, skipped>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
@@ -95,8 +94,7 @@ OpDone(op) == \E g \in Gens : <<op, g>> \in done
 Init == /\ gen = [m \in Pool |-> IF m \in Set(0) THEN 0 ELSE -1]
         /\ phase = [m \in Pool |-> "active"]
         /\ wm = [m \in Pool |-> 0]
-        /\ rg = [m \in Pool |-> 0]
-        /\ reg = [m \in Pool |-> 0]
+        /\ regs = [m \in Pool |-> {}]
         /\ boot = [m \in Pool |-> [g \in Gens |-> None]]
         /\ chosen = [g \in Gens |-> g = 0]
         /\ acks = {}
@@ -107,20 +105,19 @@ Init == /\ gen = [m \in Pool |-> IF m \in Set(0) THEN 0 ELSE -1]
 (* The clients. Each step reaches one member. *)
 
 \* The member m acks the op. A member that does not serve answers nothing.
-\* A second ack of the same op changes nothing: the maximum and the set
-\* union are the same, and a write takes only a member below it.
+\* A member registers a ballot only above every ballot it holds; a second
+\* ack of the same op changes nothing (the code answers the same request
+\* again from what it holds).
 Ack(op, m) ==
     LET g == gen[m] IN
     /\ g >= 0 /\ Serves(m, g)
     /\ ~ OpDone(op)
-    /\ CASE op[1] = "read"  -> /\ rg' = [rg EXCEPT ![m] = Up(@, op[2])]
-                               /\ UNCHANGED <<wm, reg>>
-         [] op[1] = "write" -> /\ OpDone(<<"read", op[2]>>)
-                               /\ rg[m] <= op[2] /\ reg[m] < op[2]
-                               /\ reg' = [reg EXCEPT ![m] = op[2]]
-                               /\ UNCHANGED <<wm, rg>>
-         [] op[1] = "gc"    -> /\ wm' = [wm EXCEPT ![m] = 1]
-                               /\ UNCHANGED <<rg, reg>>
+    /\ CASE op[1] = "register" ->
+              /\ \A x \in regs[m] : x < op[2] \/ x = op[2]
+              /\ regs' = [regs EXCEPT ![m] = @ \cup {op[2]}]
+              /\ UNCHANGED wm
+         [] op[1] = "gc" -> /\ wm' = [wm EXCEPT ![m] = 1]
+                            /\ UNCHANGED regs
     /\ acks' = acks \cup {<<op, m, g>>}
     /\ UNCHANGED <<gen, phase, boot, chosen, done, skipped>>
 
@@ -133,7 +130,7 @@ Complete(op, g) ==
     /\ Counted(op, g) \in Majorities(Set(g))
     /\ done' = done \cup {<<op, g>>}
     /\ acks' = {x \in acks : x[1] # op}
-    /\ UNCHANGED <<gen, phase, wm, rg, reg, boot, chosen, skipped>>
+    /\ UNCHANGED <<gen, phase, wm, regs, boot, chosen, skipped>>
 
 -----------------------------------------------------------------------------
 (* The handovers. The handover of generation g to g + 1 starts once g is    *)
@@ -146,11 +143,11 @@ Stop(m) ==
     LET g == gen[m] IN
     /\ g >= 0 /\ g + 1 \in Gens
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ UNCHANGED <<gen, wm, rg, reg, boot, chosen, acks, done, skipped>>
+    /\ UNCHANGED <<gen, wm, regs, boot, chosen, acks, done, skipped>>
 
-\* The successor state that a frozen quorum Q gives.
-Reconstruct(Q) == <<Max({wm[m] : m \in Q}), Max({rg[m] : m \in Q}),
-                    Max({reg[m] : m \in Q})>>
+\* The successor state that a frozen quorum Q gives (MMP §5): the maximum
+\* floor and the union of the registrations.
+Reconstruct(Q) == <<Max({wm[m] : m \in Q}), UNION {regs[m] : m \in Q}>>
 
 \* A reconfigurer closes the stop of generation g on the frozen quorum Q,
 \* and sends the state to the member m of the target. The member keeps the
@@ -162,7 +159,7 @@ Bootstrap(g, Q, m) ==
     /\ \A n \in Q : gen[n] = g /\ phase[n] = "frozen"
     /\ m \in Set(g + 1)
     /\ boot' = [boot EXCEPT ![m][g + 1] = Reconstruct(Q)]
-    /\ UNCHANGED <<gen, phase, wm, rg, reg, chosen, acks, done, skipped>>
+    /\ UNCHANGED <<gen, phase, wm, regs, chosen, acks, done, skipped>>
 
 \* The decree over generation g chooses the set of g + 1. The first write
 \* needs every new member to hold a bootstrap; `handover/` checks that rule
@@ -171,11 +168,12 @@ Bootstrap(g, Q, m) ==
 \* only, so the decree may choose at any time. Choosing again changes nothing.
 Decide(g) ==
     /\ chosen' = [chosen EXCEPT ![g + 1] = TRUE]
-    /\ UNCHANGED <<gen, phase, wm, rg, reg, boot, acks, done, skipped>>
+    /\ UNCHANGED <<gen, phase, wm, regs, boot, acks, done, skipped>>
 
 \* m activates the chosen generation h with its own bootstrap of h. It can
-\* skip a generation. It keeps its own floor, read generation and register
-\* if they are higher. Only a member of the set of h holds a bootstrap of h.
+\* skip a generation. It keeps its own floor if it is higher, and installs
+\* the reconstructed registrations whole (`activate`). Only a member of the
+\* set of h holds a bootstrap of h.
 Activate(m, h) ==
     /\ chosen[h] /\ gen[m] < h
     /\ boot[m][h] # None
@@ -183,8 +181,7 @@ Activate(m, h) ==
        /\ gen' = [gen EXCEPT ![m] = h]
        /\ phase' = [phase EXCEPT ![m] = "active"]
        /\ wm' = [wm EXCEPT ![m] = Up(@, s[1])]
-       /\ rg' = [rg EXCEPT ![m] = Up(@, s[2])]
-       /\ reg' = [reg EXCEPT ![m] = Up(@, s[3])]
+       /\ regs' = [regs EXCEPT ![m] = s[2]]
     /\ skipped' = (skipped \/ (gen[m] >= 0 /\ gen[m] < h - 1))
     /\ UNCHANGED <<boot, chosen, acks, done>>
 
@@ -207,8 +204,7 @@ TypeOK ==
     /\ gen \in [Pool -> {-1} \cup Gens]
     /\ phase \in [Pool -> {"active", "frozen"}]
     /\ wm \in [Pool -> {0, 1}]
-    /\ rg \in [Pool -> {0} \cup Writes]
-    /\ reg \in [Pool -> {0} \cup Writes]
+    /\ regs \in [Pool -> SUBSET Ballots]
     /\ chosen \in [Gens -> BOOLEAN]
     /\ acks \subseteq Ops \X Pool \X Gens
     /\ done \subseteq Ops \X Gens
@@ -220,19 +216,13 @@ FloorCarried ==
         \A g \in Gens : g >= d[2] =>
             \A Q \in Serving(g) : Max({wm[m] : m \in Q}) >= 1
 
-\* A completed read stays a fence: no serving quorum of that generation or
-\* a later one takes a compare-and-set below it.
-ReadCarried ==
-    \A d \in done : d[1][1] = "read" =>
+\* A completed registration stays in every history (MMP §3.3, Appendix B):
+\* each serving quorum of that generation or a later one holds it, so a
+\* later candidate's union names it.
+RegistrationCarried ==
+    \A d \in done : d[1][1] = "register" =>
         \A g \in Gens : g >= d[2] =>
-            \A Q \in Serving(g) : Max({rg[m] : m \in Q}) >= d[1][2]
-
-\* A completed write stays the register: each serving quorum of that
-\* generation or a later one reports it or a higher write.
-RegisterCarried ==
-    \A d \in done : d[1][1] = "write" =>
-        \A g \in Gens : g >= d[2] =>
-            \A Q \in Serving(g) : Max({reg[m] : m \in Q}) >= d[1][2]
+            \A Q \in Serving(g) : d[1][2] \in UNION {regs[m] : m \in Q}
 
 \* Not a real invariant. TLC must find a trace: the members of one chosen
 \* set keep two different bootstraps.
@@ -242,12 +232,12 @@ OneState ==
             boot[m][g] = boot[n][g]
 
 \* Not a real invariant. TLC must find a trace: the last generation is
-\* chosen and serves after each op completed, the write at a generation
-\* above 0, and a member skipped a generation.
+\* chosen and serves after each op completed, a registration at a
+\* generation above 0, and a member skipped a generation.
 NoChain ==
     ~ (/\ chosen[NG - 1]
        /\ Serving(NG - 1) # {}
        /\ \A op \in Ops : OpDone(op)
-       /\ \E w \in Writes, g \in Gens : g > 0 /\ <<<<"write", w>>, g>> \in done
+       /\ \E b \in Ballots, g \in Gens : g > 0 /\ <<<<"register", b>>, g>> \in done
        /\ skipped)
 =============================================================================

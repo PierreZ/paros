@@ -8,7 +8,7 @@ lists what v1 does not do. Each entry was a point marked **Open** in another cha
 chapter now names the entry here. An entry says what v1 does, and what decides the point later.
 An entry does not change a recorded decision.
 
-Entries L1 and L2 are about the consensus core, and L15 about the journal controller. Entries
+Entries L1, L2, L16 and L17 are about the consensus core, and L15 about the journal controller. Entries
 L3 to L14 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -29,6 +29,21 @@ when its part is built again.
   (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
   the fix (§6, the proof rule). A replay of every trace that a model accepts on
   `paros-consensus` is not built; step 1.6 of §7 decides whether it is.
+- **L16. A matchmaker handover whose target lost a member waits for a new target.** The
+  `Stop` carries the target that the caller named, and a finish proposes that target again
+  (§4.1, rule 2; #1668 (named target in Stop, close at f+1)). The bootstrap needs every member
+  of the target, so when a member of the target is gone for good, the handover ends only when
+  a caller names a new target (`specs/tla/handover/`, `live_noretarget`). This is the rule of
+  the paper (MMP §5: the proposer chooses `M_new`). No component of the tree names a new
+  target today: `paros-controller` has no handover rule. The step that gives the controller a
+  rule for the matchmaker set decides it.
+- **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
+  resize record changes the size" and "a resize waits for the handover" (§4.1, rule 2; #1230
+  (rules no check tests)) need a control journal that records the size. The core proposes the
+  target that the caller names and does not check a size. The TLA+ check of the resize rule
+  (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
+  the register and the size of that model (#1669 (models judge the code)). It comes back with
+  the caller that records the size.
 
 ### 12.2 The simulation of the whole service
 

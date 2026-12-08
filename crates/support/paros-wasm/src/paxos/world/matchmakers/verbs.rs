@@ -501,12 +501,7 @@ impl World {
         Ok(())
     }
 
-    /// Re-issue a handover's current step, and close a freeze whose quorum has
-    /// answered.
-    ///
-    /// Closing on this cadence rather than on the ack that completed the
-    /// quorum is deliberate: a quorum is the floor the reconstruction rests on,
-    /// and every straggler that arrives before the close widens it.
+    /// Re-issue a handover's current step.
     ///
     /// # Errors
     ///
@@ -521,7 +516,6 @@ impl World {
             ));
         }
         self.reconfigurers[index].resend();
-        self.close_freeze(index);
         self.queue_reconfigurer(index);
         Ok(())
     }

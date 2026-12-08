@@ -20,24 +20,26 @@ And the matchmakers of `g` must not keep registering after the successor took th
 
 - `M_g` is `2f + 1` matchmakers; matchmaker quorums and the decree's quorums are **majorities
   only** (root `AGENTS.md`).
-- Matchmakers crash and restart from their disk. A wiped matchmaker never rejoins: a handover
-  replaces it.
+- Matchmakers crash and restart from their disk. A wiped matchmaker never serves empty: a
+  bootstrap member whose store has no format marker boots inactive, and a handover replaces it
+  ([boot safety](boot-safety.md), #1670 (wiped matchmaker guard)).
 - Any node may drive a handover, and two may run at once with different targets.
 
 ## 3. Roles and state
 
 | Role | State | Durable? |
 |---|---|---|
-| Matchmaker (`generation.rs`) | its generation and phase (active, `Stopped`), a pending bootstrap, its decree acceptor record, the chosen successor once learned | yes |
+| Matchmaker (`generation.rs`) | its generation and phase (active, `Stopped`), the target that its first `Stop` named, a pending bootstrap, its decree acceptor record, the chosen successor once learned, the format marker | yes |
 | Reconfigurer (`MatchmakerReconfigurer`) | the phase (`Idle`, `Stopping`, `Bootstrapping`, `Deciding`, `Publishing`), the stop answers, the reconstruction, the decree's proposer | no |
-| Node | the matchmaker set it believes in force, per tenant | learned from the wire |
+| Node | the matchmaker set it believes in force for its journal | learned from the wire |
 
 ## 4. Normal flow
 
-1. **Stop.** The reconfigurer sends `Stop` to every member of `M_g` and waits for a quorum of
-   answers. A stopped matchmaker freezes: it never registers again, and answers its registry, its
-   watermark and its decree promise.
-2. **Bootstrap.** It reconstructs: `w` = the maximum watermark, `H` = the union of the histories
+1. **Stop.** The reconfigurer sends `Stop { g, target }` to every member of `M_g`. A stopped
+   matchmaker freezes and keeps the target of its first `Stop` durably: it never registers
+   again, and answers its registry, its watermark and its decree promise.
+2. **Bootstrap.** At the `Stopped` that completes a quorum of `M_g` (f + 1 answers, [MMP §5]
+   `StopB`), it reconstructs: `w` = the maximum watermark, `H` = the union of the histories
    at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to **every** member of the target
    and waits for all of them: a set is chosen only once fully initialized.
 3. **Decide.** It runs single-decree Paxos with `M_g` as acceptors (`DecreePrepare`,
@@ -71,11 +73,11 @@ sequenceDiagram
   re-runs the steps: `Stop` is idempotent, the bootstrap is keyed by the proposed set, and the
   decree's votes are durable at `M_g`. The retry adopts what was chosen or completes what was
   started.
-- **A node meets a frozen generation.** `Stopped { successor: None }` means a handover stalled
-  mid-way. Any node that meets it finishes the handover (`MatchmakerReconfigurer::finish`), with
-  the members that answered its freeze as the target, thinned to an odd count: a set of two
-  survives no loss and waits on both members, so an even count drops its last member (paros's
-  rule, not the paper's; the coordinator grows the set back afterwards).
+- **A node meets a frozen generation.** `Stopped { successor: None, target }` means a handover
+  stalled mid-way. Any node that meets it finishes the handover: it starts a reconfigurer on the
+  `target` that the member keeps (#1668 (named target in Stop, close at f+1)). A finish never
+  picks a set of its own, so the set that the caller named is the set that is chosen. A leader
+  meets it in a refused GC ack (`GcAck::stopped`, `GcStep::Frozen`).
 - **A straggler.** A member that never heard `Chosen` is told again by any node that meets it:
   a candidate in the refusal of its registration, a stable leader in the refusal of its GC
   request (the leader campaigns for nothing, so it meets the member nowhere else).
@@ -121,7 +123,7 @@ generations in one quorum.
 | What | Where |
 |---|---|
 | The matchmaker side | `paros-consensus/src/matchmaker/generation.rs`; `matchmaker/state.rs` (the successor link, the pending bootstrap) |
-| The reconfigurer | `paros-consensus/src/matchmaker/reconfigurer.rs`: `MatchmakerReconfigurer`, `ReconfigurerPhase`, `start`, `finish`, `abandon` |
+| The reconfigurer | `paros-consensus/src/matchmaker/reconfigurer.rs`: `MatchmakerReconfigurer`, `ReconfigurerPhase`, `start`, `abandon`, `ReconfigurerStep::Closed` |
 | The decree | `paros-consensus/src/decree.rs`: `Decree<Id, V>` |
 | The model checker | `paros-consensus/src/models/handover.rs` |
 | The driver | `paros-roles/src/node/operator.rs`: `reconfigure_matchmakers`; `paros-roles/src/node/shared.rs` (the stall budget) |
@@ -131,14 +133,15 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
 
 **Judges today:**
 
-- The models `specs/tla/handover/`, `specs/tla/handover-chain/`, `specs/tla/handover-gc/` and
-  `specs/tla/generations/`, which traces the walks (`HandoverTrace.tla`).
+- The models `specs/tla/handover/` (the named target, the close at f + 1, the finish, a lost
+  store), `specs/tla/handover-chain/`, `specs/tla/handover-gc/`, `specs/tla/decree-restart/`
+  (the decree round across a restart) and `specs/tla/generations/`, which traces the walks
+  (`HandoverTrace.tla`).
 - `consensus-sim`'s flavor `Flavor::handover` and `Action::Handover` (`cluster/handover.rs`),
-  with the site "cluster: a handover chose a new matchmaker set". `Mutant::ShrinkBootstrap` is
-  refused by the trace check.
-- The core probe of `matchmaker/reconfigurer.rs` ("handover: a finish thins an even count of
-  answerers to an odd successor"). A matchmaker serves one journal (#1430 (tenant catalog in the
-  cell)), so a `Stopped` answer carries its whole registry and a `Bootstrap` the whole rebuilt one.
+  with the sites "cluster: a handover chose a new matchmaker set" and "cluster: a wiped bootstrap
+  matchmaker booted inactive". `Mutant::ShrinkBootstrap` is refused by the trace check.
+- A matchmaker serves one journal (#1430 (tenant catalog in the cell)), so a `Stopped` answer
+  carries its whole registry and a `Bootstrap` the whole rebuilt one.
 
 **Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
 
@@ -156,14 +159,13 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
 
 - [MMP §5] persists the successor in a name service such as DNS. paros keeps the link at the
   frozen matchmakers, and a node learns a set only from its matchmaker pool.
-- One matchmaker set per tenant keeps one registry per journal (#190); the model checker asserts
-  each journal's reconstruction separately.
 - The handover's decree is also what `cell init` uses to choose its plan (#277).
 - [MMP §5] does not say how a reconfigurer that restarts picks its next ballot. paros keeps the
   decree round on the node's disk (#1229).
 - [MMP §5] lets a new node learn the current set from the name service. In paros every
-  incarnation of a journal starts at its tenant's bootstrap set and walks the successor links
-  forward.
+  incarnation of a journal starts at its bootstrap set and walks the successor links forward.
+- [MMP §5] has the proposer that chose `M_new` drive the handover. paros lets any node finish a
+  stalled one; the `Stop` carries the target, so the finish proposes the same set.
 
 ## 10. Pitfalls
 
@@ -171,7 +173,7 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
   had a value accepted at: two values at one ballot (the handover model checker, seed 103). The
   floor of the stop quorum does not prevent it alone: a `Stopped` sent to the earlier incarnation
   can complete the stop quorum of the later one (#1229 (a stale `Stopped` reply reuses a decree
-  ballot), `specs/tla/experiments/stale-stopped/`). The reconfigurer writes its decree round to
+  ballot), `specs/tla/decree-restart/`). The reconfigurer writes its decree round to
   disk before the round's first request leaves (`ReconfigurerReady::round`), the rule of the
   allocator frontier in [persist before send](persist-before-send.md).
 - **Publishing a proposal.** A successor published before it was chosen could leave two sets
