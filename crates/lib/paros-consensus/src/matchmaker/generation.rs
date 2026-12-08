@@ -48,7 +48,7 @@ impl Matchmaker {
         let floor = self.hard_state.gc_watermark();
         let generation = self.hard_state.generation;
         let outcome = match request.purpose {
-            ReconfigurePurpose::Stop { generation } => self.on_stop(generation),
+            ReconfigurePurpose::Stop { generation, target } => self.on_stop(generation, target),
             ReconfigurePurpose::Bootstrap { bootstrap } => self.on_bootstrap(bootstrap),
             ReconfigurePurpose::DecreePrepare { generation, ballot } => {
                 self.on_decree_prepare(generation, ballot)
@@ -119,19 +119,26 @@ impl Matchmaker {
         serves
     }
 
-    /// `StopA`: freeze `generation` (durably, before the answer leaves) and
-    /// report the registry the successor is reconstructed from. A frozen
-    /// registry never changes, so two reports of one member agree whenever
-    /// they are asked.
-    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureOutcome {
-        if !self.serves_handover_of(generation) {
+    /// `StopA`: freeze `generation` (durably, before the answer leaves),
+    /// keep the `target` the stop names, and report the registry the
+    /// successor is reconstructed from. A frozen registry never changes, so
+    /// two reports of one member agree whenever they are asked. The first
+    /// stop's target stays: a later stop with another target changes
+    /// nothing here, and the decree serializes the proposals.
+    fn on_stop(
+        &mut self,
+        generation: MatchmakerGeneration,
+        target: Vec<MatchmakerId>,
+    ) -> ReconfigureOutcome {
+        // Wire hygiene: a stop names a successor to propose.
+        if !self.serves_handover_of(generation) || target.is_empty() {
             return self.refusal();
         }
         if self.phase() == MatchmakerPhase::Active {
-            // The freeze, durable before the answer leaves: a
-            // matchmaker that forgot it stopped and resumed
-            // registering would break the reconstruction the
-            // successor rests on.
+            // The freeze and its target, durable before the answer leaves:
+            // a matchmaker that forgot it stopped and resumed registering
+            // would break the reconstruction the successor rests on.
+            self.hard_state.target = Some(target);
             self.freeze();
         }
         // A stopped generation registers nothing more, ever.
@@ -596,6 +603,7 @@ impl Matchmaker {
         self.hard_state.members = successor.members().to_vec();
         self.hard_state.phase = MatchmakerPhase::Active;
         self.hard_state.successor = None;
+        self.hard_state.target = None;
         self.hard_state.decree = DecreeRecord::default();
         // Every caller pruned the settled bootstraps first, and the
         // successor's own was taken above: what stays is for later sets.

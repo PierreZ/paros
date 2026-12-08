@@ -1,11 +1,7 @@
 //! The wire: what a matchmaker-plane message does when it lands, what the
-//! world says about it, and the two decisions the **driver** owns rather than
-//! an ack.
-//!
-//! Closing a freeze ([`paros_consensus::MatchmakerReconfigurer::close_stop`]) and
-//! abandoning a stalled handover both happen on a **beat**, never on the reply
-//! that completed a quorum: a straggler that arrives before the close widens
-//! the reconstruction, exactly as `paros::roles::node::run_node` (at the tag `v0.2.0-alpha.1`) has it.
+//! world says about it, and the one decision the **driver** owns rather than
+//! an ack: abandoning a stalled handover happens on a **beat**. The freeze
+//! closes in the core, at the ack that completes its quorum (MMP §5).
 
 use paros_consensus::matchmaker::{
     MatchOutcome, MatchReply, MatchRequest, ReconfigureOutcome, ReconfigureReply,
@@ -22,9 +18,9 @@ use crate::paxos::world::matchmakers::{show_members, show_set, which, why};
 use crate::paxos::world::{Envelope, InFlight, Party, World};
 
 impl World {
-    /// One beat of a running handover: the stall clock advances, a freeze whose
-    /// quorum answered is closed, and a phase that has made no progress for
-    /// the handover stall timeout beats is abandoned.
+    /// One beat of a running handover: the stall clock advances, and a phase
+    /// that has made no progress for the handover stall timeout beats is
+    /// abandoned.
     ///
     /// The timeout is the **driver's** policy, never a constant inside the
     /// state machine, and it is a level tunable here. Its floor is structural:
@@ -36,7 +32,6 @@ impl World {
             return;
         }
         self.reconfigurers[index].tick();
-        self.close_freeze(index);
         let timeout = self.reconfigure_timeout_ticks;
         if timeout > 0 && self.reconfigurers[index].stalled_for() >= timeout {
             let id = self.pool[index];
@@ -55,32 +50,6 @@ impl World {
             }
         }
         self.queue_reconfigurer(index);
-    }
-
-    /// Close a freeze whose quorum has answered.
-    pub(super) fn close_freeze(&mut self, index: usize) {
-        if !self.reconfigurers[index].stop_quorum_reached() {
-            return;
-        }
-        let Some(reconstruction) = self.reconfigurers[index].close_stop() else {
-            return;
-        };
-        let id = self.pool[index];
-        self.narrate(
-            NarrationKind::Generation,
-            format!(
-                "{} closes the freeze. A quorum of the old generation answered. It takes the \
-                 highest watermark they reported, and the union of their registries above it: \
-                 {}. Every registration that ever completed reached a quorum of the old \
-                 generation. Any two quorums share a matchmaker, so nothing can be missing from \
-                 that union.",
-                who(id),
-                many(
-                    reconstruction.bootstrap.registry.history.len(),
-                    "registration"
-                )
-            ),
-        );
     }
 
     /// Drop the prior configurations a node's last campaign reported once it
@@ -303,11 +272,12 @@ impl World {
                  the floor is in force.",
                 who(id)
             ),
-            GcStep::Frozen { generation } => format!(
+            GcStep::Frozen { generation, target } => format!(
                 "{} meets a matchmaker set frozen at generation {} with no successor. The floor \
-                 waits until a node finishes the handover.",
+                 waits until a node finishes the handover toward {}, the target its stop named.",
                 who(id),
-                generation.0
+                generation.0,
+                show_set(target)
             ),
             GcStep::Effective { watermark, retired } => format!(
                 "The floor {} is in force: a matchmaker quorum wrote it down. Every later \
@@ -528,6 +498,19 @@ fn reconfigurer_step_text(id: NodeId, step: &ReconfigurerStep) -> Option<String>
             "{} counts one freeze. {remaining} more before a quorum of the old generation is \
              frozen.",
             who(id)
+        ),
+        ReconfigurerStep::Closed { reconstruction } => format!(
+            "{} closes the freeze: a quorum of the old generation answered. It takes the \
+             highest watermark they reported, and the union of their registries above it: \
+             {}. Every registration that ever completed reached a quorum of the old \
+             generation. Any two quorums share a matchmaker, so nothing can be missing from \
+             that union. It proposes {}, the target its stop named.",
+            who(id),
+            many(
+                reconstruction.bootstrap.registry.history.len(),
+                "registration"
+            ),
+            show_set(reconstruction.bootstrap.set.members())
         ),
         ReconfigurerStep::Bootstrapped { remaining } => format!(
             "{} counts one member that holds the proposed set. {remaining} more must hold it: \

@@ -31,16 +31,11 @@
 //!
 //! # What the world decides, and what it does not
 //!
-//! Two decisions here are the **driver's**, exactly as they are in
-//! `paros::roles::node::run_node`, and the game gives them to the player's clock rather than
-//! to an ack:
-//!
-//! - **closing a freeze** ([`paros_consensus::MatchmakerReconfigurer::close_stop`])
-//!   happens on a
-//!   beat, not on the ack that first completed the quorum, so a straggler that
-//!   arrives in between widens the reconstruction;
-//! - **abandoning a stalled handover** happens after
-//!   the handover stall timeout beats without progress.
+//! One decision here is the **driver's**, exactly as it is in
+//! `paros::roles::node::run_node`, and the game gives it to the player's clock rather than
+//! to an ack: **abandoning a stalled handover** happens after the handover
+//! stall timeout beats without progress. The freeze closes in the core, at
+//! the ack that completes its quorum (MMP §5).
 //!
 //! Everything else is the core's own answer.
 mod delivery;

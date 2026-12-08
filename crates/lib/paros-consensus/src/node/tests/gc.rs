@@ -178,6 +178,7 @@ fn stop(mm: &mut Matchmaker, successor: Option<&crate::membership::MatchmakerSet
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
         },
     });
     mm.ready().advance();
@@ -265,11 +266,13 @@ fn a_frozen_generation_is_reported_to_the_driver() {
     let requests = gc_requests(&mut nodes[0]);
     stop(&mut mms[0], None);
     let refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
-    assert!(refusal.stopped);
+    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)];
+    assert_eq!(refusal.stopped, Some(target.clone()));
     assert_eq!(
         nodes[0].on_gc_ack(&refusal),
         GcStep::Frozen {
-            generation: MatchmakerGeneration(0)
+            generation: MatchmakerGeneration(0),
+            target,
         }
     );
     assert!(nodes[0].gc_pending(), "the floor still waits");
@@ -401,7 +404,7 @@ fn the_successor_s_acks_make_the_floor_effective() {
         applied: true,
         watermark: ballot,
         newer: None,
-        stopped: false,
+        stopped: None,
     };
     assert_eq!(
         nodes[0].on_gc_ack(&ack(1)),

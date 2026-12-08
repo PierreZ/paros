@@ -142,8 +142,10 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 - [MMP §3.6] "Phase 1 bypassing" and [MMP §4.4] stall avoidance are not implemented: a leader
   stops issuing commands during a reconfiguration (reconfiguration card).
-- One matchmaker set per tenant keeps one registry per journal of that tenant (#190), and every
-  message names its journal.
+- One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
+  is one registry, and no matchmaking message names a journal. A host that serves many journals
+  runs one `Matchmaker` for each and routes by key, above the core. The paper has one
+  replicated state machine, so this is the paper's shape.
 - **An abandoned registration needs no Phase-1 quorum** (decided on 2026-11-14, PR #1064
   (gone-node gap)). [MMP §3.2] asks a Phase-1 quorum of every configuration in `H_b`. paros
   drops a configuration from `H_b` when every registration that names it lies strictly between

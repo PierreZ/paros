@@ -136,33 +136,49 @@ traces stay as controls of `config-register`, and the 2x2 grid of `abandoned-bal
  hold every recovered slot at a Phase-2 quorum of B, then switch the register: B in force.
 ```
 
-**Rule 2 at the matchmakers: sets never shrink** (#1045 (finish proposes the target); steps 1.8
-and 2.1). **Not proved** until the TLA+ gate of phase 2 is green: the model `handover` (extends
-`handover-gc`: only a resize record changes the size; the first write needs every new member;
-the floor and the register cross the handover, also while a journal has an open successor; a
-handover with at most F members down ends), whose control, the answerer rule, fails. The model
-passes and its controls fail (`specs/tla/handover/`, #1097 (rework 1.8)); the code comes with
-step 2.1. The model shows that the first-write rule is the size rule, not a safety rule: with a
-majority, the floor and the register still cross, but the set serves with a member that holds
-nothing.
+**Rule 2 at the matchmakers: the caller names the target** (#1045 (finish proposes the
+target); #1668 (named target in Stop, close at f+1), 2026-12-08). The handover is the one of
+the Matchmaker Paxos paper (MMP §5), as `matchmaker/reconfigurer.rs` builds it:
 
-- A set has a durable size, `2F+1` for each acceptor partition, and a failure never changes it.
-  The size is the recorded number of members; a member that is gone does not change it.
-- **The caller names the target set.** A generation handover's `Stop` carries the target set,
-  and a finish proposes it again. An answer to a freeze proves only that the old set stopped; it
-  never chooses the members. Every handover record asserts the size.
+- **The caller names the target set.** A generation handover's `Stop` carries the target set.
+  A member of the old set keeps the target of the first `Stop` that freezes it, durably, and a
+  later `Stop` changes nothing. An answer to a freeze proves only that the old set stopped; it
+  never chooses the members.
+- **The stop closes at f + 1 answers.** The reconfigurer builds the successor state at the
+  `Stopped` that completes a majority of the old set (MMP §5, `StopB`): the maximum GC floor,
+  the union of the registrations at or above it, the maximum effective configuration and the
+  merged retirement records. No driver step is needed for the close.
+- **A finish proposes the target again.** A node that meets a frozen member with no chosen
+  successor (`MatchRefusal::Stopped`, `GcAck::stopped`) starts a reconfigurer on the target
+  that the member keeps. A frozen set never picks its own successor.
+- **The first write to a new set needs every new member.** The decree chooses only a set
+  where every member holds the bootstrap.
+- **A store that lost its contents boots inactive** (#1670 (wiped matchmaker guard)). A
+  matchmaker store has a format marker that a bootstrap writes
+  (`MatchmakerHardState::formatted`). A bootstrap member whose store has no marker lost its
+  state, so it serves nothing until a bootstrap reaches it: an empty member that served would
+  drop registrations and the floor from a quorum.
+
+The model `specs/tla/handover/` checks these rules (#1669 (models judge the code)):
+`TargetKept`, `FloorCarried`, `RegistrationCarried` and `FirstWriteFull` hold, a handover
+with one member down ends, and the controls fail: a finish that proposes the members that
+answered (`answerers`, the rule of the code before #1668, #846 (finish shrinks a set)), a wiped
+member that boots active (`wipe_active`), and a frozen member that serves
+(`frozen_serves`). The model shows that the first-write rule is the size rule, not a safety
+rule: with a majority, the floor and the registrations still cross, but the set serves with a
+member that holds nothing.
+
+The size of a set is a rule of the caller, above the core:
+
+- A set has a durable size, `2F+1`, and a failure never changes it. The size is the recorded
+  number of members; a member that is gone does not change it.
 - A change that cannot fill the size waits and reports a typed reason.
-- The first write to a new set needs every new member.
-- Only a resize record changes the size (section 3.3). Rule 1 does not need the two sets to have
-  the same size.
+- Only a resize record changes the size (section 3.3).
 - **A resize waits for the handover** (Pierre, 2026-11-20, #1230 (rules no check tests)). The
   operator records a new size only while no handover target is named. The decree of a handover
   runs over the old matchmakers, which do not read the control journal, so a size recorded after
-  the target is named would be lost: the handover would choose a set of the old size. The model
-  `handover/` checks the rule (`ResizeGuard`), and its control `resize_during` breaks `SizeKept`.
-
-The answerer rule (`odd_answerers`, a finish that proposes the members that answered, pending
-bootstraps that grow) is deleted (step 2.1).
+  the target is named would be lost: the handover would choose a set of the old size. The core
+  does not check this rule: it proposes the target that the caller named.
 
 **Matchmaker sets are generations** (#563): every matchmaking message is fenced by generation,
 and so is each order of the coordinator to the matchmakers (rule 3); matchmaker quorums are
@@ -172,7 +188,7 @@ it writes the round before the `Prepare` of that round leaves, and a new incarna
 the round on disk (Pierre, 2026-11-19, #1229 (a stale `Stopped` reply reuses a decree ballot)).
 A `Stopped` reply carries no incarnation, so a reply sent to an earlier incarnation can reach a
 later one, and the floor of the stop quorum alone does not keep the round above the rounds of
-the earlier incarnation (`specs/tla/experiments/stale-stopped/`). The decree still opens above
+the earlier incarnation (`specs/tla/decree-restart/`). The decree still opens above
 that floor, which skips rounds that the matchmakers would refuse. With one set per journal
 (2026-11-19), a set holds the state of one journal, and one `Matchmaker` serves one journal
 (2026-11-26, #1430 (tenant catalog in the cell)): a `Stopped` answer carries the whole registry of

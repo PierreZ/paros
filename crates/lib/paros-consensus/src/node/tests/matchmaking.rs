@@ -1093,7 +1093,7 @@ fn a_page_leaves_out_a_belief_a_later_registration_repeats() {
             id: MatchmakerId(0),
             bootstrap: (0..1).map(MatchmakerId).collect(),
         },
-        &crate::matchmaker::MemRegistry::default(),
+        &crate::matchmaker::MemRegistry::formatted(),
         Limits {
             registry_page: 1,
             ..Limits::DEFAULT
@@ -1198,7 +1198,7 @@ fn a_page_keeps_every_owner_of_a_repeated_belief() {
             id: MatchmakerId(0),
             bootstrap: (0..1).map(MatchmakerId).collect(),
         },
-        &crate::matchmaker::MemRegistry::default(),
+        &crate::matchmaker::MemRegistry::formatted(),
         Limits::DEFAULT,
     );
     let c = cfg(&[0, 1, 2, 3, 4]);
@@ -1488,7 +1488,10 @@ fn a_below_watermark_refusal_lifts_the_next_campaign_above_the_watermark() {
 #[test]
 fn a_refusal_without_a_successor_keeps_the_set_and_the_round_floor() {
     for refusal in [
-        MatchRefusal::Stopped { successor: None },
+        MatchRefusal::Stopped {
+            successor: None,
+            target: Some(vec![MatchmakerId(0)]),
+        },
         MatchRefusal::Inactive,
         MatchRefusal::Generation { current: set_at(0) },
     ] {
@@ -1516,6 +1519,7 @@ fn a_refusal_naming_a_later_set_supersedes_the_believed_set() {
     for refusal in [
         MatchRefusal::Stopped {
             successor: Some(set_at(1)),
+            target: None,
         },
         MatchRefusal::Generation { current: set_at(1) },
     ] {
@@ -1552,6 +1556,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         MatchRefusal::Generation { current: set_at(1) },
         MatchRefusal::Stopped {
             successor: Some(set_at(1)),
+            target: None,
         },
     ] {
         let (mut n, b) = campaigning();
@@ -1574,7 +1579,10 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
     }
     for late in [
         MatchRefusal::Generation { current: set_at(0) },
-        MatchRefusal::Stopped { successor: None },
+        MatchRefusal::Stopped {
+            successor: None,
+            target: Some(vec![MatchmakerId(0)]),
+        },
         MatchRefusal::Inactive,
     ] {
         let (mut n, b) = campaigning();
@@ -1616,6 +1624,7 @@ fn a_successor_set_outside_the_pool_is_a_plain_refusal() {
     );
     let refusal = MatchRefusal::Stopped {
         successor: Some(outside),
+        target: None,
     };
     let step = n.on_match_reply(refused(0, b, refusal.clone()));
     assert_eq!(step, MatchStep::Refused(refusal));

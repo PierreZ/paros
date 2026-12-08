@@ -25,8 +25,7 @@
 (*   - Phase 1 of ballot b asks a Phase-1 quorum of the configuration of   *)
 (*     every lower ballot (`H_b` of Matchmaker Paxos, with no GC). This    *)
 (*     Phase 1 is the seal of the older configurations: an acceptor that   *)
-(*     promised b refuses every lower `Accept` (rule 1 seals the same way, *)
-(*     `docs/architecture/04-roles.md`).                                   *)
+(*     promised b refuses every lower `Accept`.                            *)
 (*   - A slot with no reported vote gets any command; a slot with one gets *)
 (*     the highest reported vote again.                                    *)
 (*   - The leader delegates a slot to a proxy (`Message::Accept` with      *)
@@ -37,8 +36,11 @@
 (*   - A proxy works for the highest ballot it was handed: a higher one    *)
 (*     closes every lower round (`close_below`), a lower one is ignored.   *)
 (*     It learns the configuration from the delegation (`learn_config`:    *)
-(*     only a higher ballot moves it). It remembers the rounds it decided  *)
-(*     (`done`) and ignores their re-delegation.                           *)
+(*     only a higher ballot moves it), and it decides each open round over *)
+(*     the configuration it holds: as a higher delegation closes every     *)
+(*     lower round, that is the configuration of the round's ballot. It    *)
+(*     remembers the rounds it decided (`done`) and ignores their          *)
+(*     re-delegation.                                                      *)
 (*   - A proxy crash loses every round: the proxy boots empty with the     *)
 (*     bootstrap configuration (nothing durable, `ProxyReady`).            *)
 (*   - A `Nack` only closes a round, so the model leaves it out: a round   *)
@@ -57,16 +59,6 @@
 (*   Cfg     the configuration of each ballot, 0..NB (0: the bootstrap).   *)
 (*   Members, Q1, Q2  for each configuration: its acceptors, its Phase-1   *)
 (*           quorums, and its Phase-2 quorums for each slot (`column_of`). *)
-(*   Tally   "round": the rule. A proxy decides a round over the           *)
-(*           configuration that the round's `Accept` carried.              *)
-(*           "belief": it decides over the configuration it believes now.  *)
-(*   Hear    "delegation": a proxy learns a configuration only from a      *)
-(*           delegation, which closes every lower round (the code today).  *)
-(*           "any": it also learns the configuration of any ballot that    *)
-(*           started (as from the register of rule 1), and keeps its       *)
-(*           rounds open. With Tally = "belief" this is the control of     *)
-(*           finding 10: a proxy counts over a configuration it did not    *)
-(*           check.                                                        *)
 (*   Count   "quorum": a proxy decides on a Phase-2 quorum of votes.       *)
 (*           "short": a control, it decides one vote short of a quorum,    *)
 (*           and the learners believe the `Commit`.                        *)
@@ -77,16 +69,15 @@
 (*           FALSE: a control for liveness, it never does.                 *)
 (*   CloseBelow TRUE: a higher delegation closes every lower round of the  *)
 (*           proxy (`close_below`). FALSE: a control, it closes only the  *)
-(*           round of its own slot. With `Tally = "belief"` and two slots, *)
-(*           the proxy then counts an open lower round over the new        *)
-(*           configuration.                                                *)
+(*           round of its own slot. With two slots, the proxy then counts  *)
+(*           an open lower round over the new configuration.               *)
 (*   Crashes how many proxy crashes may happen (in the whole run).         *)
 (*   Down    the proxies that never take a step (liveness checks only).    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Leaders, Proxies, Commands, NB, NS, Owner, Cfg,
-          Members, Q1, Q2, ProxyOf, Tally, Hear, Count, Move, TakeBack, CloseBelow,
+          Members, Q1, Q2, ProxyOf, Count, Move, TakeBack, CloseBelow,
           Crashes, Down
 
 Ballots == 1..NB
@@ -94,8 +85,6 @@ Slots == 0..(NS - 1)
 Configs == DOMAIN Members
 None == "none"
 
-ASSUME Tally \in {"round", "belief"}
-ASSUME Hear \in {"delegation", "any"}
 ASSUME Count \in {"quorum", "short"}
 ASSUME Move \in BOOLEAN
 ASSUME TakeBack \in BOOLEAN
@@ -254,14 +243,6 @@ Delegated(p, m) ==
   /\ Send([type |-> "2a", bal |-> m.bal, slot |-> m.slot, val |-> m.val])
   /\ UNCHANGED <<prom, vote, phase, safe, prop, done, crashes>>
 
-\* The control of Hear = "any": proxy p learns the configuration of a
-\* ballot that started, and keeps its rounds open.
-Hears(p, b) ==
-  /\ phase[b] # "idle"
-  /\ b > pcfg[p]
-  /\ pcfg' = [pcfg EXCEPT ![p] = b]
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, round, done, crashes, msgs>>
-
 \* Acceptor a votes for the value of ballot b at slot s.
 Accept(a, b, s) ==
   /\ a \in Addressees(b, s)
@@ -292,7 +273,7 @@ Counted(k, b, s, v) ==
 \* closes the round and remembers it decided.
 Decide(p, s) ==
   LET r == round[p][s]
-      k == IF Tally = "round" THEN Cfg[r.bal] ELSE Cfg[pcfg[p]]
+      k == Cfg[pcfg[p]]
   \* No guard on p \notin Down or on an open round: a proxy of Down never
   \* opens a round (Delegated), and no vote is at the ballot 0 of NoRound,
   \* so Counted is false on NoRound.
@@ -340,8 +321,7 @@ Next ==
   \/ \E b \in Ballots, s \in Slots, v \in Commands : Propose(b, s, v)
   \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
   \/ \E p \in Proxies, m \in msgs : Delegated(p, m)
-  \* The switches Hear and TakeBack take or leave whole steps here.
-  \/ Hear = "any" /\ \E p \in Proxies \ Down, b \in Ballots : Hears(p, b)
+  \* The switch TakeBack takes or leaves whole steps here.
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
   \/ \E p \in Proxies, s \in Slots : Decide(p, s)
   \/ TakeBack /\ \E b \in Ballots, s \in Slots : TakeBackRound(b, s) \/ LeaderDecide(b, s)

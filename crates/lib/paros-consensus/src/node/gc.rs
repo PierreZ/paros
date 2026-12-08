@@ -768,10 +768,12 @@ impl ColocatedNode {
         // its freeze) refuses every request for ever: the floor never
         // becomes effective, and a move or a mode change waiting on it never
         // ends. A stable leader campaigns for nothing, so it meets the frozen
-        // generation only here, and its driver finishes the handover, as a
-        // refused campaign's does. Without it, a generation frozen with no
+        // generation only here, and its driver finishes the handover toward
+        // the target the stop named, as a refused campaign's does. Without it, a generation frozen with no
         // successor holds the GC watermark for ever.
-        if !ack.applied && ack.stopped {
+        if !ack.applied
+            && let Some(target) = &ack.stopped
+        {
             assert!(
                 ack.newer.is_none(),
                 "a frozen generation names no successor"
@@ -780,10 +782,12 @@ impl ColocatedNode {
                 .matchmakers
                 .as_ref()
                 .is_some_and(|set| set.generation == ack.generation)
+                && !target.is_empty()
             {
                 probe!(reachable, "gc: a refused ack meets a frozen generation");
                 return GcStep::Frozen {
                     generation: ack.generation,
+                    target: target.clone(),
                 };
             }
             return GcStep::Ignored;

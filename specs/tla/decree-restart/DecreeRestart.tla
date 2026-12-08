@@ -1,4 +1,4 @@
------------------------------ MODULE StaleStopped -----------------------------
+----------------------------- MODULE DecreeRestart ----------------------------
 (***************************************************************************)
 (* The ballot of the handover's decree across a restart of the node that   *)
 (* runs it, for #1229 (a stale `Stopped` reply reuses a decree ballot).    *)
@@ -25,18 +25,13 @@
 (*                                                                         *)
 (* Constants:                                                              *)
 (*   Bind   how a new incarnation avoids a ballot of an earlier one.       *)
-(*          "none": nothing ties a `Stopped` reply to an incarnation (the  *)
-(*            code today, the control).                                    *)
-(*          "nonce": `Stop` carries a nonce of the incarnation and         *)
-(*            `Stopped` echoes it; only a reply with the current nonce     *)
-(*            counts.                                                      *)
 (*          "durable": the node writes its decree round to disk before it  *)
 (*            sends the `Prepare` of that round, and a new incarnation     *)
-(*            starts from it.                                              *)
-(*          "durable2a": the same write, made only before the first        *)
-(*            `Accept` of the round.                                       *)
-(*   Floor  TRUE: the decree opens above the stop quorum's floor.          *)
-(*          FALSE: a control, the floor is not used.                       *)
+(*            starts from it (the rule of the code: `ReconfigurerReady::  *)
+(*            round`, `MatchmakerReconfigurer::new`).                      *)
+(*          "none": a control, nothing ties a `Stopped` reply to an        *)
+(*            incarnation. A new incarnation counts the old replies and    *)
+(*            opens its decree at a round that an earlier one used.        *)
 (*   NR     the highest round of a decree.                                 *)
 (*   Restarts how many times the node may restart.                         *)
 (*   Retries  TRUE: an incarnation may open its decree again at a higher   *)
@@ -44,10 +39,9 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Acceptors, Values, NR, Restarts, Retries, Quorums, Bind, Floor
+CONSTANTS Acceptors, Values, NR, Restarts, Retries, Quorums, Bind
 
-ASSUME Bind \in {"none", "nonce", "durable", "durable2a"}
-ASSUME Floor \in BOOLEAN
+ASSUME Bind \in {"durable", "none"}
 ASSUME Retries \in BOOLEAN
 ASSUME \A Q, R \in Quorums : Q \cap R # {}
 
@@ -59,8 +53,8 @@ VARIABLES prom,    \* acceptor: the highest round it promised or voted at
           vbal,    \* acceptor: the round of its vote, 0 when it has none
           vval,    \* acceptor: the value of its vote
           msgs,    \* every message sent
-          inc,     \* node: its incarnation (a nonce is unique to one)
-          dround,  \* node, on disk: the decree round (Bind = "durable*")
+          inc,     \* node: its incarnation
+          dround,  \* node, on disk: the decree round (Bind = "durable")
           round,   \* node, volatile: the last round this incarnation used
           phase,   \* node, volatile: "idle", "stop", "p1", "p2", "done"
           target,  \* node, volatile: the value it proposes
@@ -120,7 +114,7 @@ Start(v) ==
   /\ UNCHANGED <<prom, vbal, vval, inc, dround, round, learned>>
 
 \* A matchmaker answers the `Stop` of incarnation i with its decree promise,
-\* at any time after the `Stop` was sent, and the answer echoes the nonce.
+\* at any time after the `Stop` was sent.
 \* The model sends one answer for each member and incarnation (the network
 \* can still deliver it late, two times, or to a later incarnation): a
 \* second answer to one incarnation is left out to keep the state space
@@ -138,7 +132,6 @@ FoldStopped ==
   /\ \E m \in msgs :
        /\ m.type = "stopped"
        /\ m.acc \notin acks
-       /\ Bind = "nonce" => m.inc = inc
        /\ acks' = acks \cup {m.acc}
        /\ floor' = Max(floor, m.prom)
   /\ UNCHANGED <<prom, vbal, vval, msgs, inc, dround, round, phase, target, learned>>
@@ -146,8 +139,7 @@ FoldStopped ==
 \* The round from which a new decree opens: the volatile round, the round on
 \* disk, and the stop quorum's floor.
 Base ==
-  Max(IF Bind \in {"durable", "durable2a"} THEN Max(round, dround) ELSE round,
-      IF Floor THEN floor ELSE 0)
+  Max(IF Bind = "durable" THEN Max(round, dround) ELSE round, floor)
 
 \* A majority answered `Stop`: the decree opens at Base + 1 and sends its
 \* `Prepare`. With Bind = "durable" the round is on disk first.
@@ -188,8 +180,7 @@ Selected(S) ==
 
 \* Phase 1 closes on one promise of each member of a majority, any promise
 \* at the round of this decree (the code counts them by sender and ballot),
-\* and Phase 2 sends `Accept`. With Bind = "durable2a" the round is on disk
-\* first.
+\* and Phase 2 sends `Accept`.
 Propose ==
   /\ phase = "p1"
   \* S can hold two promises of one member at this round (the code keeps
@@ -199,9 +190,8 @@ Propose ==
        /\ \E Q \in Quorums : Q = {m.acc : m \in S}
        /\ target' = Selected(S)
        /\ Send([type |-> "2a", bal |-> round, val |-> Selected(S)])
-  /\ dround' = IF Bind = "durable2a" THEN Max(dround, round) ELSE dround
   /\ phase' = "p2"
-  /\ UNCHANGED <<prom, vbal, vval, inc, round, acks, floor, learned>>
+  /\ UNCHANGED <<prom, vbal, vval, inc, dround, round, acks, floor, learned>>
 
 \* A matchmaker votes for the value of an `Accept` at round b. A vote for a
 \* second value at one round is the assertion of `acceptor.rs`; the model

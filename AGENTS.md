@@ -82,9 +82,11 @@ commit and catch-up, restarts; #1185 (rework 1.14)), grid quorums
 (`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
-matchmaker set handover (`specs/tla/handover/`: a target that the caller names, a size that
-only a resize record changes, the floor and the register across the handover; #1097 (rework
-1.8); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
+matchmaker set handover (`specs/tla/handover/`: a target that the caller names and the `Stop`
+carries, the close at f + 1 answers, a finish that proposes the kept target, a lost store, the
+floor and the registrations across the handover; #1097 (rework 1.8), #1668 (named target in
+Stop, close at f+1); `specs/tla/decree-restart/`: the decree round across a restart of the
+reconfigurer, #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
 and the two fences of the state transfer; `specs/tla/handover-scalars/`: the retirement records
 and the effective configuration across a handover; #1230 (rules no check tests)), the batcher, the replica and the read replica (`specs/tla/compartments/`: each write of a
 batch gets one range, the walk in slot order, the refold at boot, the read replica's leaderless
@@ -643,8 +645,11 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   (`ReconfigurerReady::round`; decided on 2026-11-19, #1229 (a stale `Stopped` reply reuses a
   decree ballot): a `Stopped` sent to an earlier incarnation can reach a later one, so the stop
   quorum's maximum decree promise alone does not keep two incarnations apart), and above that
-  maximum promise, which only skips rounds the matchmakers refuse; any node that meets `Stopped { successor: None }` finishes
-  the handover. `MatchmakerSet::new` / `AcceptorConfig::new` and their fallible `try_*` forms (for wire
+  maximum promise, which only skips rounds the matchmakers refuse; any node that meets `Stopped { successor: None, target }` finishes
+  the handover on that target: every `Stop` names the target, and a member keeps the first one
+  (#1668 (named target in Stop, close at f+1)). The stop closes at the `Stopped` that completes
+  a majority (MMP §5). A bootstrap member whose store has no format marker boots inactive
+  (`MatchmakerHardState::formatted`, #1670 (wiped matchmaker guard)). `MatchmakerSet::new` / `AcceptorConfig::new` and their fallible `try_*` forms (for wire
   and operator input) are the only constructors.
 
 Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure.rs`,
@@ -746,7 +751,7 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   it stays out of the facade.
 
 Elsewhere: `specs/tla/` (the TLA+ models; `specs/tla/README.md`; `specs/tla/experiments/`
-holds the models that compare candidate designs before Pierre decides, ), `website/site/` (the website,
+is where the models that compare candidate designs before Pierre decides go; none is open now), `website/site/` (the website,
 Astro, one style for every page; `website/site/AGENTS.md`, the `update-the-site` skill),
 `website/shared/` (the design system: tokens, fonts, logo), `scripts/build-wasm.sh` (builds the
 wasm bundle and stages it for the site), `docs/architecture/` (the target design of the service), `docs/knowledge/`

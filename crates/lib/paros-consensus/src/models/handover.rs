@@ -40,9 +40,10 @@
 //! 6. **a reply that moves nothing is `Ignored`, and `Ignored` moves
 //!    nothing** — the reconfigurer's stall clock resets exactly when the
 //!    fold changed the running phase's tally;
-//! 7. **the freeze closes only on the driver's beat**, and the close
-//!    proposes exactly the members that answered it (a finish) or the
-//!    operator's target;
+//! 7. **the freeze closes at the `f + 1`-th `Stopped`** (MMP §5), and the
+//!    close proposes the target that its `Stop` named; a finish proposes the
+//!    target that the frozen member keeps, so every activated generation
+//!    is a target that a node started a handover with;
 //! 8. **a publication finishes only once a majority of the successor is
 //!    durably at its generation**, and a re-sent `Chosen` is answered
 //!    idempotently by a member that already activated it;
@@ -54,7 +55,7 @@
 //! catalog in the cell)), so the model runs one registry per matchmaker.
 //!
 //! Then the faults stop, every matchmaker is restarted alive, and the model
-//! asserts the liveness claim behind `MatchmakerReconfigurer::finish`: with
+//! asserts the liveness claim behind the finish of a frozen generation: with
 //! nodes that keep meeting frozen generations, the pool converges on one
 //! active generation whose members all hold it — in particular, killing the
 //! reconfigurer at any point after its decree was chosen never leaves the
@@ -193,7 +194,9 @@ enum PhaseShape {
     Idle,
     Stopping {
         generation: MatchmakerGeneration,
+        target: Vec<MatchmakerId>,
         acks: Vec<MatchmakerId>,
+        quorum: usize,
         decree_floor: Ballot,
     },
     Bootstrapping {
@@ -218,12 +221,14 @@ impl PhaseShape {
             ReconfigurerPhase::Idle => Self::Idle,
             ReconfigurerPhase::Stopping {
                 old,
+                target,
                 acks,
                 decree_floor,
-                ..
             } => Self::Stopping {
                 generation: old.generation,
+                target: target.clone(),
                 acks: acks.keys().copied().collect(),
+                quorum: old.members().len() / 2 + 1,
                 decree_floor: *decree_floor,
             },
             ReconfigurerPhase::Bootstrapping {
@@ -308,10 +313,6 @@ struct Reach {
     /// A generation was activated carrying an effective configuration
     /// inherited from the one it replaced (review finding P1).
     inherited_effective: u64,
-    /// A `finish` closed its freeze with fewer members than the generation
-    /// it replaces — the ratchet review finding P5 is about, now bounded by
-    /// the driver's cadence instead of by the quorum-completing ack.
-    finish_shrank_the_set: u64,
     /// A batch reached the disk **torn**: a prefix of its writes landed and
     /// the matchmaker died before the rest. A real fsync does not tear a
     /// batch in the middle, but a driver that persists op by op and dies
@@ -370,7 +371,6 @@ impl Reach {
             ("killed_deciding", self.killed_deciding),
             ("pruned_losing_bootstrap", self.pruned_losing_bootstrap),
             ("inherited_effective", self.inherited_effective),
-            ("finish_shrank_the_set", self.finish_shrank_the_set),
             ("crash_torn_prefix", self.crash_torn_prefix),
             (
                 "activated_with_local_floor",
@@ -584,10 +584,10 @@ struct World {
     reach: Reach,
     /// Whether faults are still being injected.
     chaos: bool,
-    /// The smallest target an explicit `start` ever proposed. A `finish`
-    /// proposes the members that answered a freeze — a quorum of the old
-    /// set at least — so only an operator can take the set below that.
-    smallest_started: Option<usize>,
+    /// Every target a node started a handover with. A finish proposes the
+    /// target that its frozen member keeps, so every activated generation
+    /// is one of them (claim 7).
+    started: BTreeSet<Vec<MatchmakerId>>,
 }
 
 impl World {
@@ -608,7 +608,7 @@ impl World {
                 };
                 let mut site = Site {
                     config,
-                    disk: Disk::default(),
+                    disk: Disk::formatted(),
                     live: None,
                     restarted: false,
                     page,
@@ -638,7 +638,7 @@ impl World {
             ledger,
             reach: Reach::default(),
             chaos: true,
-            smallest_started: None,
+            started: BTreeSet::new(),
         }
     }
 
@@ -1108,13 +1108,37 @@ impl World {
                 "a counted reply restarts the stall clock"
             );
         }
-        // Claim 7: a freeze ack never closes the freeze — the driver's beat
-        // does, once the quorum holds, so every straggler before that beat
-        // widens the reconstruction.
+        // Claim 7: the f + 1-th freeze ack closes the freeze (MMP §5), and
+        // the close proposes the target its `Stop` named; an ack short of
+        // the quorum leaves it open.
         if matches!(step, ReconfigurerStep::Stopped { .. }) {
             assert!(
                 matches!(shape_after, PhaseShape::Stopping { .. }),
-                "a Stopped ack leaves the freeze open for the driver's beat"
+                "a Stopped ack short of the quorum leaves the freeze open"
+            );
+        }
+        if let ReconfigurerStep::Closed { reconstruction } = &step {
+            let PhaseShape::Stopping {
+                target,
+                acks,
+                quorum,
+                ..
+            } = &shape_before
+            else {
+                panic!("only a freeze closes: node{} was at {shape_before:?}", to.0);
+            };
+            assert!(
+                acks.len() + 1 == *quorum,
+                "a freeze closes at the ack that completes its quorum"
+            );
+            assert!(
+                reconstruction.bootstrap.set.members() == target.as_slice(),
+                "a close proposes the target its stop named: {:?} vs {target:?}",
+                reconstruction.bootstrap.set.members()
+            );
+            assert!(
+                self.started.contains(target),
+                "a close proposes a target that a node started"
             );
         }
         // Claim 8: a publication finishes only once a majority of the
@@ -1189,10 +1213,19 @@ impl World {
             return;
         };
         match refusal {
-            MatchRefusal::Stopped { successor: None } => {
+            MatchRefusal::Stopped {
+                successor: None,
+                target,
+            } => {
+                let target =
+                    target.expect("a generation frozen with no successor keeps its target");
+                assert!(
+                    self.started.contains(&target),
+                    "a frozen member keeps a target that a node started"
+                );
                 if !self.node(to).reconfigurer.is_busy()
                     && reply.generation == believed.generation
-                    && self.node(to).reconfigurer.finish(&believed).is_ok()
+                    && self.node(to).reconfigurer.start(&believed, target).is_ok()
                 {
                     self.reach.finished += 1;
                     self.queue_requests(to);
@@ -1200,6 +1233,7 @@ impl World {
             }
             MatchRefusal::Stopped {
                 successor: Some(set),
+                ..
             } => {
                 self.ledger.observe_authoritative(&set, "refusal");
                 self.node(to).adopt(&set);
@@ -1428,18 +1462,14 @@ impl World {
 
     fn start_handover(&mut self, node: NodeId) {
         let target = self.random_target();
-        let size = target.len();
         let believed = self.node(node).believed.clone();
         let started = self
             .node(node)
             .reconfigurer
-            .start(&believed, target)
+            .start(&believed, target.clone())
             .is_ok();
         if started {
-            // An operator may deliberately shrink the set; a `finish` may
-            // not (see `assert_converged`).
-            self.smallest_started =
-                Some(self.smallest_started.map_or(size, |s: usize| s.min(size)));
+            self.started.insert(target);
         }
         if std::env::var("HANDOVER_MODEL_TRACE").is_ok() {
             eprintln!(
@@ -1557,46 +1587,6 @@ impl World {
             if n.backoff > 0 {
                 n.backoff -= 1;
                 continue;
-            }
-            // The driver's beat closes a completed freeze (review finding
-            // P5): the quorum-completing ack only counts, and every
-            // straggler that arrives before this beat widens the
-            // reconstruction — and a finish's proposal.
-            let n = self.node(node);
-            let was = n.reconfigurer.old().map(|s| s.members().len());
-            // Claim 7, the other half: what the close proposes is exactly
-            // the operator's target, or — for a finish — every member that
-            // answered the freeze, thinned to an odd count, and the close
-            // needs the quorum.
-            let expected = match n.reconfigurer.phase() {
-                ReconfigurerPhase::Stopping { target, acks, .. } => Some((
-                    target
-                        .clone()
-                        .unwrap_or_else(|| crate::matchmaker::odd_answerers(acks.keys().copied())),
-                    n.reconfigurer.stop_quorum_reached(),
-                )),
-                _ => None,
-            };
-            let closed = n.reconfigurer.close_stop();
-            if let Some((proposed, quorum)) = expected {
-                match &closed {
-                    Some(reconstruction) => {
-                        assert!(quorum, "a freeze closes only once its quorum answered");
-                        assert!(
-                            reconstruction.bootstrap.set.members() == proposed.as_slice(),
-                            "a close proposes the target, or the odd count of members that answered a finish's freeze: {:?} vs {:?}",
-                            reconstruction.bootstrap.set.members(),
-                            proposed
-                        );
-                    }
-                    None => assert!(!quorum, "a freeze whose quorum answered closes on the beat"),
-                }
-            }
-            let shrank = closed.zip(was).is_some_and(|(reconstruction, len)| {
-                reconstruction.bootstrap.set.members().len() < len
-            });
-            if shrank {
-                self.reach.finish_shrank_the_set += 1;
             }
             let n = self.node(node);
             n.reconfigurer.resend();
@@ -1783,30 +1773,13 @@ impl World {
                 );
             }
         }
-        // Review finding P5: a `finish` proposes the members that answered
-        // its freeze — a quorum of the generation it replaces, never fewer —
-        // so nothing but an operator's explicit target can take the set
-        // below the bootstrap's own quorum. Closing the freeze on the
-        // quorum-completing ack made every finish propose exactly that
-        // quorum, and a run of them ratcheted five members to three to two.
-        // A finish also thins an even count of answerers to an odd one
-        // (`odd_answerers`, #846 (special sets never even)): a two-member
-        // set and a one-member set both survive zero losses, so the floor
-        // is the largest odd count at or below that quorum. Witness: seed
-        // 6896547675157816584 on c377e64, where a finish left the fleet
-        // tenant's set at two of three and a machine wipe took one of them.
-        let bootstrap_quorum = usize::try_from(BOOTSTRAP).expect("pool fits") / 2 + 1;
-        let floor = self
-            .smallest_started
-            .map_or(bootstrap_quorum, |started| started.min(bootstrap_quorum));
-        let floor = if floor.is_multiple_of(2) {
-            floor - 1
-        } else {
-            floor
-        };
+        // Claim 7 at rest: the top generation is a target that a node
+        // started a handover with (MMP §5: the proposer chooses `M_new`). A
+        // finish proposes the target its frozen member keeps, never the
+        // members that answered its own freeze.
         assert!(
-            top_set.members().len() >= floor,
-            "seed {seed}: the top generation {} keeps at least {floor} members; it has {:?}{}",
+            top.0 == 0 || self.started.contains(top_set.members()),
+            "seed {seed}: the top generation {} is a started target; it has {:?}{}",
             top.0,
             top_set.members(),
             self.dump()
@@ -1999,7 +1972,6 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.killed_deciding += reach.killed_deciding;
         total.pruned_losing_bootstrap += reach.pruned_losing_bootstrap;
         total.inherited_effective += reach.inherited_effective;
-        total.finish_shrank_the_set += reach.finish_shrank_the_set;
         total.crash_torn_prefix += reach.crash_torn_prefix;
         total.activated_with_local_floor += reach.activated_with_local_floor;
         total.concurrent_generations += reach.concurrent_generations;
@@ -2017,32 +1989,35 @@ fn handover_holds_under_seeded_chaos_and_converges() {
     total.assert_all();
 }
 
-/// The reviewer's directed two-finisher case: `M_0 = {A, B, C}` is frozen
-/// and its reconfigurer gone. Two nodes meet it and finish it — one hears
-/// `{A, B}`, the other `{B, C}`, each thinned to its first answerer — so
-/// they propose **different** well-formed successors over the same
-/// generation. The decree serializes them: exactly
-/// one set is authoritative for generation 1, the loser's Phase 1 finds the
-/// winner's vote and proposes it (P2c), and both nodes end up believing the
-/// same set.
+/// The directed two-reconfigurer case: `M_0 = {A, B, C}`. Two nodes start
+/// handovers to **different** targets, `{A}` and `{B}`, and freeze two
+/// different stop quorums of the same generation: one hears `{A, B}`, the
+/// other `{B, C}`. The decree serializes them: exactly one set is
+/// authoritative for generation 1, the loser's Phase 1 finds the winner's
+/// vote and proposes it (P2c), and both nodes end up believing the same set.
 ///
 /// The seeded campaign reaches this shape by luck; naming it pins the one
 /// interleaving where the two proposals are incompatible and both quorums
 /// exist.
 #[test]
-fn two_finishers_with_different_stop_quorums_choose_one_successor() {
+fn two_reconfigurers_with_different_stop_quorums_choose_one_successor() {
     let mut world = World::new(2_000);
     world.chaos = false;
     let (a, b, c) = (MatchmakerId(0), MatchmakerId(1), MatchmakerId(2));
     let (f1, f2) = (NodeId(0), NodeId(1));
     let believed = world.node(f1).believed.clone();
     assert_eq!(believed.members(), vec![a, b, c]);
-    world.node(f1).reconfigurer.finish(&believed).expect("f1");
-    world.node(f2).reconfigurer.finish(&believed).expect("f2");
-    world.queue_requests(f1);
-    world.queue_requests(f2);
-    // F1 reaches only A and B, F2 only B and C: two different stop quorums
-    // of the same generation.
+    for (node, target) in [(f1, vec![a]), (f2, vec![b])] {
+        world.started.insert(target.clone());
+        world
+            .node(node)
+            .reconfigurer
+            .start(&believed, target)
+            .expect("start");
+        world.queue_requests(node);
+    }
+    // F1's stops reach only A and B, F2's only B and C: two different stop
+    // quorums of the same generation, each closed at its second answer.
     let reachable = |from: NodeId, to: MatchmakerId| {
         if from == f1 {
             to == a || to == b
@@ -2051,33 +2026,33 @@ fn two_finishers_with_different_stop_quorums_choose_one_successor() {
         }
     };
     let mut pending: Vec<Envelope> = world.network.take_all();
+    let mut proposals = Vec::new();
     while let Some(envelope) = pending.first().cloned() {
         pending.remove(0);
         match &envelope {
-            Envelope::Reconfigure { to, request } if !reachable(request.from, *to) => {}
+            Envelope::Reconfigure { to, request }
+                if matches!(request.purpose, ReconfigurePurpose::Stop { .. })
+                    && !reachable(request.from, *to) => {}
             _ => world.deliver(envelope),
+        }
+        for node in [f1, f2] {
+            if let ReconfigurerPhase::Bootstrapping { bootstrap, .. } =
+                world.node(node).reconfigurer.phase()
+                && !proposals.contains(&bootstrap.set)
+            {
+                proposals.push(bootstrap.set.clone());
+            }
         }
         pending.append(&mut world.network.take_all());
     }
-    // Each closes its own freeze on its own beat, with what answered it.
-    let first = world
-        .node(f1)
-        .reconfigurer
-        .close_stop()
-        .expect("f1 froze a quorum");
-    let second = world
-        .node(f2)
-        .reconfigurer
-        .close_stop()
-        .expect("f2 froze a quorum");
-    // Each finish thins its two answerers to one: still two different
-    // well-formed successors over one generation.
-    assert_eq!(first.bootstrap.set.members(), vec![a]);
-    assert_eq!(second.bootstrap.set.members(), vec![b]);
-    assert_ne!(first.bootstrap.set, second.bootstrap.set);
-    // From here the partition heals and the recovery tail runs both
-    // finishers to completion — including the discovery a losing node needs
-    // (its own probe meets a frozen member that names the successor).
+    assert!(
+        proposals.contains(&MatchmakerSet::new(MatchmakerGeneration(1), vec![a]))
+            && proposals.contains(&MatchmakerSet::new(MatchmakerGeneration(1), vec![b])),
+        "each reconfigurer proposes its own target: {proposals:?}"
+    );
+    // The recovery tail runs both reconfigurers to completion, including
+    // the discovery a losing node needs (its own probe meets a frozen member
+    // that names the successor).
     for step in 0..400 {
         world.quiet_step(step);
     }
@@ -2089,11 +2064,11 @@ fn two_finishers_with_different_stop_quorums_choose_one_successor() {
         .expect("one successor is chosen")
         .clone();
     assert!(
-        chosen == first.bootstrap.set || chosen == second.bootstrap.set,
+        proposals.contains(&chosen),
         "the chosen set is one of the two proposals: {chosen:?}"
     );
     // `observe_authoritative` already asserted there is only one; both
-    // finishers must have converged on it.
+    // reconfigurers must have converged on it.
     for node in [f1, f2] {
         assert_eq!(
             world.node(node).believed,
@@ -2103,64 +2078,12 @@ fn two_finishers_with_different_stop_quorums_choose_one_successor() {
     }
 }
 
-/// Review finding P5, the other half: closing the freeze on the
-/// quorum-completing ack made every `finish` propose exactly `quorum(M_g)`
-/// members — a five-member set became three, then two, then one, each
-/// handover halving the fault tolerance with nobody asking. The freeze now
-/// closes on the driver's beat, so a third member answering before that
-/// beat is part of the proposal.
-#[test]
-fn a_straggler_that_answers_before_the_close_widens_the_finish() {
-    let mut world = World::new(0);
-    world.chaos = false;
-    let node = NodeId(0);
-    let believed = world.node(node).believed.clone();
-    assert_eq!(believed.members().len(), 3);
-    assert_eq!(believed.quorum_size(), 2);
-    world
-        .node(node)
-        .reconfigurer
-        .finish(&believed)
-        .expect("finish");
-    world.queue_requests(node);
-    // Every freeze answer arrives, and none of them closes the phase: the
-    // quorum is a floor, not a deadline.
-    while !world.network.is_empty() {
-        let envelope = world.network.pop_front().expect("checked above");
-        world.deliver(envelope);
-    }
-    assert!(matches!(
-        world.node(node).reconfigurer.phase(),
-        ReconfigurerPhase::Stopping { .. }
-    ));
-    assert!(world.node(node).reconfigurer.stop_quorum_reached());
-    let reconstruction = world
-        .node(node)
-        .reconfigurer
-        .close_stop()
-        .expect("the quorum closes on the beat");
-    assert_eq!(
-        reconstruction.bootstrap.set.members(),
-        believed.members(),
-        "every member that answered the freeze is in the finish's proposal"
-    );
-    assert_eq!(
-        reconstruction.disagreements, 0,
-        "no two frozen registries disagreed on a ballot"
-    );
-}
-
-/// The reviewer's directed case: `M_0 = {A, B, C}`; the stop quorum `{A, B}`
-/// answers with different histories while `C` is unreachable; a node
-/// finishes with `{A, B}`; `A` then disappears; `C`'s late stop reply
-/// arrives. The successor is `{A, B}` with the union of both histories, and
-/// the late reply changes nothing.
-///
-/// This is the *narrow* half of review finding P5, and it is narrow only
-/// because `C` never answers at all: the freeze closes on a driver beat
-/// (`tick_nodes`), so an ack that arrives before that beat widens both the
-/// reconstruction and the proposal — see
-/// [`a_straggler_that_answers_before_the_close_widens_the_finish`].
+/// The directed finish: `M_0 = {A, B, C}`; a reconfigurer stops `{A, B}`
+/// toward the target `{D}` and dies, while `C` is unreachable and `A` and
+/// `B` hold different histories. Another node meets the frozen generation
+/// and finishes it: it proposes `{D}`, the target that the frozen members
+/// keep (MMP §5), never the members that answered its own freeze. `A` then
+/// disappears and `C`'s late stop reply arrives: nothing changes.
 #[test]
 fn finish_with_a_partial_quorum_and_a_late_straggler() {
     let mut world = World::new(0);
@@ -2184,6 +2107,7 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     world.network.clear();
     // The original reconfigurer freezes A and B, then dies.
     let believed = world.node(node).believed.clone();
+    world.started.insert(vec![MatchmakerId(3)]);
     world
         .node(node)
         .reconfigurer
@@ -2201,8 +2125,8 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     world.network.clear();
     let round = world.node(node).decree_round;
     world.node(node).reconfigurer = MatchmakerReconfigurer::new(node, round);
-    // Another node meets the frozen generation: finish with whoever answers
-    // (C is still unreachable).
+    // Another node meets the frozen generation: finish toward the target the
+    // frozen members keep (C is still unreachable).
     let finisher = NodeId(1);
     world.probe_pool(finisher);
     let probes: Vec<Envelope> = world.network.take_all();
@@ -2237,13 +2161,12 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
         .get(&MatchmakerGeneration(1))
         .expect("the finisher chose a successor")
         .clone();
-    // The two answerers are thinned to one: a set of two survives no loss.
     assert_eq!(
         chosen.members(),
-        vec![a],
-        "finish proposes the members that answered the freeze, thinned to an odd count"
+        vec![MatchmakerId(3)],
+        "a finish proposes the target the stop named"
     );
-    let activated = world.sites[0].disk.registrations();
+    let activated = world.sites[3].disk.registrations();
     assert!(
         activated.contains_key(&Ballot { round: 1, node })
             && activated.contains_key(&Ballot { round: 2, node }),
@@ -2281,6 +2204,9 @@ fn killing_the_reconfigurer_after_chosen_cannot_change_the_outcome() {
         world.chaos = false;
         let node = NodeId(0);
         let believed = world.node(node).believed.clone();
+        world
+            .started
+            .insert(vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)]);
         world
             .node(node)
             .reconfigurer
@@ -2349,6 +2275,9 @@ fn a_second_handover_runs_on_the_activated_generation() {
             believed.generation.0, generation,
             "the node adopted the chosen set"
         );
+        world
+            .started
+            .insert(target.iter().copied().map(MatchmakerId).collect());
         world
             .node(node)
             .reconfigurer
@@ -2433,6 +2362,7 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                         let stop_to = |world: &mut World, m: u64| {
                             let believed = world.node(reconfigurer_node).believed.clone();
                             if !world.node(reconfigurer_node).reconfigurer.is_busy() {
+                                world.started.insert(vec![MatchmakerId(3)]);
                                 world
                                     .node(reconfigurer_node)
                                     .reconfigurer
@@ -2444,6 +2374,7 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                 from: reconfigurer_node,
                                 purpose: ReconfigurePurpose::Stop {
                                     generation: MatchmakerGeneration(0),
+                                    target: vec![MatchmakerId(3)],
                                 },
                             };
                             world.deliver(Envelope::Reconfigure {
@@ -2489,9 +2420,6 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                 .network
                                 .retain(|e| !matches!(e, Envelope::Reconfigure { .. }));
                         }
-                        // The driver's beat closes the freeze once its
-                        // quorum answered (review finding P5).
-                        world.node(reconfigurer_node).reconfigurer.close_stop();
                         let phase = world.node(reconfigurer_node).reconfigurer.phase().clone();
                         let ReconfigurerPhase::Bootstrapping { bootstrap, .. } = phase else {
                             panic!(

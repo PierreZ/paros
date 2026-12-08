@@ -1465,32 +1465,46 @@ fn a_removed_acceptor_retires_only_on_the_effective_watermark() {
 }
 
 #[test]
-fn a_freeze_closes_on_a_beat_and_not_on_the_ack_that_completed_it() {
-    // The ack that completes the quorum only makes the close possible. Closing
-    // is the **driver's** decision, taken on a beat, so a straggler that
-    // arrives in between widens the reconstruction the successor is built
-    // from. `paros::roles::node::run_node` closes the freeze under `resend_due` for exactly
-    // this reason, and the core's own P5 finding is about a driver that closed
-    // it early.
+fn a_freeze_closes_at_the_ack_that_completes_its_quorum() {
+    // MMP §5: "When the proposer receives STOPB messages from f + 1
+    // matchmakers, it knows that the matchmakers have effectively been shut
+    // down." The second answer of three closes the freeze and opens the
+    // bootstrap of the target that the stops named.
     let mut world = matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1, 2], &[3]);
     world.start_election(NodeId(0)).expect("node 0 campaigns");
     deliver_everything(&mut world);
     world
         .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[0, 1, 3]))
         .expect("started");
-    // Every freeze goes out and every answer comes back: two of three is a
-    // quorum of the old generation, and the third answers too.
-    deliver_everything(&mut world);
-    assert_eq!(
-        world.view().nodes[0].handover,
-        Some(paros_wasm::paxos::view::HandoverPhaseView::Stopping),
-        "the acks alone do not close the freeze"
-    );
-    world.tick(NodeId(0)).expect("a live node");
+    let stopping = Some(paros_wasm::paxos::view::HandoverPhaseView::Stopping);
+    let mut answers = 0;
+    while world.view().nodes[0].handover == stopping {
+        // Deliver the oldest stop or stop answer; nothing else is in flight.
+        let id = lowest(&world, |_, entry| {
+            matches!(
+                entry.envelope,
+                paros_wasm::paxos::world::Envelope::Reconfigure(_)
+                    | paros_wasm::paxos::world::Envelope::ReconfigureReply(_)
+            )
+        })
+        .expect("a stop or its answer is in flight");
+        if matches!(
+            world
+                .wire()
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|e| &e.envelope),
+            Some(paros_wasm::paxos::world::Envelope::ReconfigureReply(_))
+        ) {
+            answers += 1;
+        }
+        world.deliver(id).expect("a message that is in flight");
+    }
+    assert_eq!(answers, 2, "the second answer of three closes the freeze");
     assert_eq!(
         world.view().nodes[0].handover,
         Some(paros_wasm::paxos::view::HandoverPhaseView::Bootstrapping),
-        "the beat closes it"
+        "the close opens the bootstrap"
     );
 }
 

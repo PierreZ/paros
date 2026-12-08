@@ -1,0 +1,23 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# Three matchmakers, two values, rounds 1 and 2, one restart, unless the
+# comment says otherwise.
+#
+# The control `Bind = "none"`: a new incarnation counts the `Stopped` replies
+# of the earlier one and opens its decree at the same round. Two votes of one
+# round differ (`stale`), two values are chosen (`stale_agreement`), and the
+# node learns a value that is not chosen (`stale_learn`).
+stale             violation  ci
+stale_agreement   violation  ci
+stale_learn       violation  ci
+# `NoLearnAfterRestart`, a reachability control: a node learns after a restart.
+durable_reach     violation  ci
+# The rule: the decree round is on disk before its `Prepare` leaves, and a new
+# incarnation opens above it. Every safety property holds.
+durable           pass       ci
+# The rule, no restart, and an incarnation opens its decree again at a higher
+# round.
+retry_one         pass       ci

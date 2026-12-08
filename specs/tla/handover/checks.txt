@@ -3,41 +3,29 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
-# The old set is {X, Y, Z}; the targets are {Y, Z, W}, {Z, W, V} and, for the
-# resize, the five machines. One machine can go down for good. The liveness
-# checks have four targets of three.
+# The old set is {X, Y, Z}; the targets are {Y, Z, W} and {Z, W, V}. One
+# machine can go down for good, and one store of M0 can be lost. The
+# liveness checks have four targets of three.
 #
 # `NoHandoverWithState`, a reachability control: the handover ends after a
-# write with an open successor, with an effective floor and one machine down.
+# registration and an effective floor, with one machine down and one store
+# lost.
 reach                      violation  ci
-# A finish proposes the members that answered: `SizeKept` breaks.
+# A finish proposes the members that answered: `TargetKept` breaks.
 answerers                  violation  ci
 # The decree chooses a set that a majority holds: `FirstWriteFull` breaks.
 first_write_majority       violation  ci
-# The reconstruction drops the open successor: `RegisterCarried` breaks.
-inforce                    violation  ci
-# The read generation does not cross: `ReadCarried` breaks.
-noread                     violation  ci
-# The journal records survive 2 while the set has three members:
-# `MatchmakersOutlive` breaks.
-journal_first              violation  ci
-# The coordinator never names a new target: `Ends` breaks.
+# A member of M0 that lost its store boots active and empty: with one
+# target and no crash, `FloorCarried` or `RegistrationCarried` breaks.
+wipe_active                violation  ci
+# A frozen member serves nothing: the control lets it serve its clients
+# (one target, no crash), and `RegistrationCarried` breaks.
+frozen_serves              violation  ci
+# The caller never names a new target: `Ends` breaks.
 live_noretarget            violation  ci
-# The rules, one crash: every safety invariant holds.
+# The rules, one crash, one lost store: every safety property holds.
 handover                   pass       ci
-# `FirstWrite = "majority"`: every invariant but `FirstWriteFull` holds
-# (about 3 minutes).
-first_write_majority_safe  pass       long
-# The rules, a resize from three to five and survive 2.
-resize                     pass       ci
+# `FirstWrite = "majority"`: every property but `FirstWriteFull` holds.
+first_write_majority_safe  pass       ci
 # `LiveSpec`, the rules, one crash: `Ends` holds.
 live                       pass       ci
-# `LiveSpec`, the resize, no crash.
-live_resize                pass       ci
-# A frozen member serves nothing: the control lets it serve its clients
-# (one target, no crash), and `ReadCarried` breaks.
-frozen_serves              violation  ci
-# A resize and a handover never overlap: the control records the size 5 while
-# the target {Y, Z, W} is named, the decree chooses a set of the old size, and
-# `SizeKept` breaks.
-resize_during              violation  ci

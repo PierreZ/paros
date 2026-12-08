@@ -144,7 +144,7 @@ fn registries(n: u64) -> Vec<Matchmaker> {
                     id: MatchmakerId(i),
                     bootstrap: (0..n).map(MatchmakerId).collect(),
                 },
-                &crate::matchmaker::MemRegistry::default(),
+                &crate::matchmaker::MemRegistry::formatted(),
                 Limits::DEFAULT,
             )
         })

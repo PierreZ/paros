@@ -16,22 +16,18 @@
 //! matchmaker message, and a cluster deployed without matchmakers never
 //! constructs one (see AGENTS.md, *Plain Multi-Paxos is first-class*).
 //!
-//! # Keying: whole ballots, not bare rounds
+//! # Keying: one ballot, one proposer
 //!
-//! The paper keys its log by round because rounds are statically partitioned
-//! across proposers, so "one proposer owns round `i` and picks one config" is
-//! what keeps matchmakers from ever disagreeing about a round's configuration
-//! (§3.2). paros does not partition rounds that way: `on_check_leader` campaigns
-//! at `max(promised, ballot).round + 1` with the node id as tiebreak, so two
-//! nodes legitimately campaign at the *same* round with different ballots. The
-//! registry is therefore keyed on the whole [`Ballot`] (`{ round, node }`,
-//! totally ordered by `Ord for Ballot`): the ballot's `node` carries the
-//! proposer identity, and the paper's no-disagreement property holds for the
-//! same reason — **one ballot has exactly one proposer**. Concretely: two
-//! candidates at the same round, `{5, node 1}` and `{5, node 2}`, occupy two
-//! distinct registry keys (the lower one is a strict ancestor in the other's
-//! history), and no path in this module ever keys on a bare round. This is the
-//! one place paros diverges from the paper's model, and the tests pin it.
+//! The paper keys its log by round, and its rounds are partitioned among the
+//! proposers, so one proposer owns round `i` and picks one configuration for
+//! it (§3.2): that is what keeps the matchmakers from ever disagreeing about a
+//! round's configuration. A paros [`Ballot`] (`{ round, node }`, totally
+//! ordered by `Ord for Ballot`) is such a round: the usual `(r, id)` pair that
+//! partitions rounds among proposers, as in Paxos Made Simple. The registry is
+//! keyed on the whole ballot, so two candidates at the same `round`, `{5, node
+//! 1}` and `{5, node 2}`, are two distinct rounds of the paper and occupy two
+//! registry keys (the lower one is a strict ancestor in the other's history).
+//! No path in this module keys on the bare `round` field, and the tests pin it.
 //!
 //! # The contract, in one sentence each
 //!
@@ -119,8 +115,6 @@ mod generation;
 mod message;
 pub mod ready;
 mod reconfigurer;
-#[cfg(test)]
-pub(crate) use reconfigurer::odd_answerers;
 mod state;
 mod storage;
 
@@ -311,8 +305,11 @@ impl Matchmaker {
     /// port). Restart and first boot are the same path, so a rebooted
     /// matchmaker answers exactly as it would have without the crash. A
     /// [`MatchmakerPhase::Fresh`] store resolves against `config.bootstrap`
-    /// without a write: a bootstrap member is active for generation 0, any
-    /// other matchmaker inactive.
+    /// without a write: a bootstrap member whose store has the format marker
+    /// ([`MatchmakerHardState::formatted`]) is active for generation 0, any
+    /// other matchmaker inactive. A bootstrap member whose store lost its
+    /// contents therefore never answers from an empty registry: it waits,
+    /// inactive, for a handover to replace it.
     ///
     /// The matchmaker pages its answers by `limits.registry_page`.
     ///
@@ -358,6 +355,22 @@ impl Matchmaker {
             "a matchmaker deployment bootstraps at least one matchmaker"
         );
         let set = resolved_set(&hard_state, &bootstrap);
+        if hard_state.phase == MatchmakerPhase::Fresh
+            && !hard_state.formatted
+            && bootstrap.binary_search(&config.id).is_ok()
+        {
+            // A bootstrap member whose store has no format marker lost its
+            // contents: it registers nothing and answers no stop until a
+            // handover brings it into a later generation.
+            probe!(
+                reachable,
+                "matchmaker: a bootstrap member whose store lost its contents boots inactive"
+            );
+            assert!(
+                resolved_phase(&hard_state, config.id, &bootstrap) == MatchmakerPhase::Inactive,
+                "a store with no format marker boots inactive"
+            );
+        }
         let matchmaker = Self {
             config: MatchmakerConfig {
                 id: config.id,
@@ -533,7 +546,7 @@ impl Matchmaker {
     /// use paros_consensus::{Ballot, Matchmaker, NodeId};
     ///
     /// let config = MatchmakerConfig { id: MatchmakerId(0), bootstrap: vec![MatchmakerId(0)] };
-    /// let mut disk = MemRegistry::default();
+    /// let mut disk = MemRegistry::formatted();
     /// let mut matchmaker = Matchmaker::new(&config, &disk, Limits::DEFAULT);
     /// let leader = NodeId(1);
     /// matchmaker.step(ToMatchmaker::Gc(GcRequest {
@@ -947,7 +960,7 @@ impl Matchmaker {
     #[must_use]
     pub(crate) fn newer_set(&self, generation: MatchmakerGeneration) -> Option<MatchmakerSet> {
         let newer = match self.judge_generation(generation)? {
-            MatchRefusal::Stopped { successor } => successor,
+            MatchRefusal::Stopped { successor, .. } => successor,
             // An active matchmaker behind the request (a member of the
             // requester's generation too, not yet bootstrapped there)
             // refuses with the set it serves, an earlier one: that names
@@ -967,33 +980,41 @@ impl Matchmaker {
         newer
     }
 
-    /// Whether this matchmaker froze exactly `generation` and knows no
-    /// successor: the refusal a handover nobody finished leaves
-    /// (`MatchRefusal::Stopped { successor: None }`). The GC ack carries it
-    /// to a stable leader, which campaigns for nothing and so meets the
-    /// frozen generation nowhere else.
+    /// The target of `generation` when this matchmaker froze exactly
+    /// `generation` and knows no successor: the refusal a handover nobody
+    /// finished leaves (`MatchRefusal::Stopped { successor: None, .. }`).
+    /// The GC ack carries it to a stable leader, which campaigns for nothing
+    /// and so meets the frozen generation nowhere else.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub(crate) fn frozen_without_successor(&self, generation: MatchmakerGeneration) -> bool {
-        let frozen = matches!(
-            self.judge_generation(generation),
-            Some(MatchRefusal::Stopped { successor: None })
+    pub(crate) fn frozen_without_successor(
+        &self,
+        generation: MatchmakerGeneration,
+    ) -> Option<Vec<MatchmakerId>> {
+        let Some(MatchRefusal::Stopped {
+            successor: None,
+            target,
+        }) = self.judge_generation(generation)
+        else {
+            return None;
+        };
+        assert!(
+            self.phase() == MatchmakerPhase::Stopped,
+            "a frozen generation is a stopped matchmaker's"
         );
-        if frozen {
-            assert!(
-                self.phase() == MatchmakerPhase::Stopped,
-                "a frozen generation is a stopped matchmaker's"
-            );
-            assert!(
-                self.newer_set(generation).is_none(),
-                "a frozen generation with no successor names no later set"
-            );
-        }
-        frozen
+        assert!(
+            self.newer_set(generation).is_none(),
+            "a frozen generation with no successor names no later set"
+        );
+        assert!(
+            target.is_some(),
+            "a generation frozen with no successor keeps the target of its stop"
+        );
+        target
     }
 
     /// The generation fence for a matchmaking or GC request: `None` when
@@ -1043,6 +1064,7 @@ impl Matchmaker {
                     },
                     (Ordering::Equal | Ordering::Less, successor) => MatchRefusal::Stopped {
                         successor: successor.clone(),
+                        target: self.hard_state.target.clone(),
                     },
                 },
             ),
@@ -1133,14 +1155,16 @@ impl Matchmaker {
             applied: !refused,
             watermark: self.hard_state.gc_watermark(),
             newer: refused.then(|| self.newer_set(generation)).flatten(),
-            stopped: refused && self.frozen_without_successor(generation),
+            stopped: refused
+                .then(|| self.frozen_without_successor(generation))
+                .flatten(),
         };
         assert!(
             ack.applied || self.generation_refusal(generation).is_some(),
             "only a matchmaker not active for the generation refuses"
         );
         assert!(
-            !ack.stopped || ack.newer.is_none(),
+            ack.stopped.is_none() || ack.newer.is_none(),
             "a frozen generation names no successor"
         );
         assert!(
@@ -1277,6 +1301,22 @@ impl Matchmaker {
                     .all(|p| p.set.generation > successor.generation || p.set == *successor),
                 "a settled generation keeps no pending bootstrap but the successor's"
             );
+        }
+        // A frozen generation names its way out: its successor, or the
+        // target of the stop that froze it. Only a freeze writes a target.
+        if self.hard_state.phase == MatchmakerPhase::Stopped {
+            assert!(
+                self.hard_state.successor.is_some() || self.hard_state.target.is_some(),
+                "a frozen generation keeps its successor or the target of its stop"
+            );
+        } else {
+            assert!(
+                self.hard_state.target.is_none(),
+                "only a frozen generation keeps a stop target"
+            );
+        }
+        if let Some(target) = &self.hard_state.target {
+            assert!(!target.is_empty(), "a stop target names a matchmaker");
         }
         let current = self.set().generation;
         assert!(

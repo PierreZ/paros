@@ -36,6 +36,7 @@ use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::Limits;
+use paros_consensus::collector::GcStep;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -45,7 +46,9 @@ use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
-use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
+use paros_consensus::node::{
+    BeliefSource, Delegation, MatchmakerStep, ProposeResult, ReconfigureResult,
+};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
@@ -181,6 +184,8 @@ pub mod reach {
     pub const MATCHMAKER_ADMITTED: &str = "cluster: a node admitted a late matchmaker";
     /// A handover chose a new matchmaker set.
     pub const HANDED_OVER: &str = "cluster: a handover chose a new matchmaker set";
+    /// A matchmaker of the bootstrap set lost its disk, and booted inactive.
+    pub const MATCHMAKER_WIPED: &str = "cluster: a wiped bootstrap matchmaker booted inactive";
 }
 
 /// How long a node waits for its leader, in ticks: drawn per election.
@@ -312,6 +317,8 @@ pub struct Cluster {
     client: Client,
     /// The faults stopped (`Model::calm`): no steer drops a message.
     calmed: bool,
+    /// A crash wiped a matchmaker's disk ([`Flavor::matchmaker_wipes`]).
+    wiped: bool,
     /// The highest leader uuid a client used.
     next_uuid: u128,
     /// The rounds a proxy may swallow before its leader takes them back.
@@ -463,7 +470,13 @@ impl Model for Cluster {
                     }
                     Wire::GcAck(ack) => {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
-                        let _ = node.step_matchmaker(ack);
+                        // A stable leader meets an abandoned handover only
+                        // here: its driver finishes it.
+                        if let MatchmakerStep::Gc(GcStep::Frozen { generation, target }) =
+                            node.step_matchmaker(ack)
+                        {
+                            self.finish(id, generation, target, cx);
+                        }
                     }
                     Wire::Match(_)
                     | Wire::Gc(_)
@@ -546,7 +559,14 @@ impl Model for Cluster {
                 cx.record(event);
             }
             Party::Replica(id) => self.replica_mut(id).live = None,
-            Party::Matchmaker(id) => self.matchmaker_mut(id).live = None,
+            Party::Matchmaker(id) => {
+                if self.may_wipe(id) && cx.rng().chance(1, 3) {
+                    self.wiped = true;
+                    self.matchmaker_mut(id).wipe();
+                } else {
+                    self.matchmaker_mut(id).live = None;
+                }
+            }
         }
     }
 
@@ -589,7 +609,10 @@ impl Model for Cluster {
             // down until the member that stopped for good is replaced.
             Party::Matchmaker(id) => {
                 if self.control.held != Some(id) {
-                    self.matchmaker_mut(id).boot();
+                    let site = self.matchmaker_mut(id);
+                    let was_down = site.live.is_none();
+                    site.boot();
+                    sometimes!(was_down && site.lost_its_store(), reach::MATCHMAKER_WIPED);
                 }
             }
         }
@@ -787,6 +810,7 @@ impl Cluster {
             stepped_after_compaction: false,
             client: Client::default(),
             calmed: false,
+            wiped: false,
             next_uuid: 0,
             take_back_after,
             expire_after,

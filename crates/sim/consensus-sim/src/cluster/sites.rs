@@ -2,11 +2,10 @@
 
 use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::write::AcceptorWrite;
-use std::collections::BTreeMap;
 
 use paros_consensus::matchmaker::{
-    FromMatchmaker, GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig,
-    MatchmakerHardState, MemRegistry, ReconfigureReply, ReconfigureRequest,
+    FromMatchmaker, GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig, MemRegistry,
+    ReconfigureReply, ReconfigureRequest,
 };
 use paros_consensus::membership::{MatchmakerId, ProxyId};
 use paros_consensus::{ColocatedNode, Config, Limits, NodeId, ProxyLeader, ReplicaNode, WriteOp};
@@ -203,11 +202,38 @@ impl MatchmakerSite {
             id,
             config: MatchmakerConfig { id, bootstrap },
             limits,
-            disk: MemRegistry::new(MatchmakerHardState::default(), BTreeMap::new()),
+            disk: MemRegistry::formatted(),
             live: None,
         };
         site.boot();
         site
+    }
+
+    /// The disk is lost (a wiped or replaced store), and the matchmaker is
+    /// down: its next boot reads a store with no format marker.
+    pub(super) fn wipe(&mut self) {
+        self.live = None;
+        self.disk = MemRegistry::default();
+    }
+
+    /// The generation on disk.
+    pub(super) fn generation(&self) -> paros_consensus::membership::MatchmakerGeneration {
+        self.disk.hard_state().generation
+    }
+
+    /// Whether the matchmaker booted from a store that lost its contents:
+    /// nothing written and no format marker, so it is inactive.
+    pub(super) fn lost_its_store(&self) -> bool {
+        let state = self.disk.hard_state();
+        let lost =
+            state.phase == paros_consensus::matchmaker::MatchmakerPhase::Fresh && !state.formatted;
+        if lost && let Some(live) = &self.live {
+            assert!(
+                live.phase() == paros_consensus::matchmaker::MatchmakerPhase::Inactive,
+                "a matchmaker whose store lost its contents boots inactive"
+            );
+        }
+        lost
     }
 
     /// Boot from the registry on disk, when down.

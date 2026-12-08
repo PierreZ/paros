@@ -34,8 +34,10 @@ pub struct DecreeRecord {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MatchmakerPhase {
     /// A fresh store: nothing was ever written. Resolved at boot from the
-    /// deployment's bootstrap set — a bootstrap member is active for
-    /// generation 0, any other matchmaker is inactive (a spare, until a
+    /// deployment's bootstrap set and the format marker
+    /// ([`MatchmakerHardState::formatted`]) — a bootstrap member whose store
+    /// has the marker is active for generation 0; any other matchmaker is
+    /// inactive (a spare, or a store that lost its contents, until a
     /// bootstrap and a decree bring it into a later generation).
     #[default]
     Fresh,
@@ -245,9 +247,27 @@ pub struct MatchmakerHardState {
     pub(crate) members: Vec<MatchmakerId>,
     /// Where this matchmaker stands in `generation`.
     pub phase: MatchmakerPhase,
+    /// The format marker: the deployment's init wrote it on a new, empty
+    /// store. A store with no marker and nothing written lost its contents
+    /// (a wiped or replaced disk, MMP §2.1: a matchmaker that loses its
+    /// state is not the crash-recovery machine the protocol assumes), so it
+    /// boots [`MatchmakerPhase::Inactive`] and waits for a handover to
+    /// replace it. Only a marked fresh store of a bootstrap member boots
+    /// active at generation 0. Every write keeps the marker.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub formatted: bool,
     /// The chosen successor of `generation`, once learned: what a frozen
     /// matchmaker answers a late proposer with (the discovery chain).
     pub successor: Option<MatchmakerSet>,
+    /// The target that the `Stop` which froze `generation` named (MMP §5:
+    /// the proposer chooses `M_new` before it stops `M_old`). The first
+    /// `Stop` writes it with the freeze; a later `Stop` does not change it.
+    /// A node that meets the frozen generation with no successor proposes
+    /// this target again, so a finish keeps the size and the members that
+    /// the reconfiguration chose. `None` before a freeze, and after a freeze
+    /// that a learned successor made (the successor then answers).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub target: Option<Vec<MatchmakerId>>,
     /// This matchmaker's acceptor record in the decree that chooses
     /// `generation`'s successor. Reset at every activation.
     pub decree: DecreeRecord,
@@ -261,6 +281,18 @@ pub struct MatchmakerHardState {
 }
 
 impl MatchmakerHardState {
+    /// The scalars of a new, empty store that the deployment's init
+    /// formatted: nothing written yet, and the format marker on. A bootstrap
+    /// member boots active for generation 0 from it; [`Default`] is a store
+    /// with no marker, which boots inactive.
+    #[must_use]
+    pub fn formatted() -> Self {
+        Self {
+            formatted: true,
+            ..Self::default()
+        }
+    }
+
     /// The journal's GC watermark: [`Ballot::zero`] when nothing was
     /// collected.
     #[must_use]
@@ -324,8 +356,9 @@ pub(crate) fn resolved_set(
     set
 }
 
-/// Where `scalars` stand, resolved the same way: a fresh store makes a
-/// bootstrap member active for generation 0 and anyone else a spare.
+/// Where `scalars` stand, resolved the same way: a fresh store with the
+/// format marker makes a bootstrap member active for generation 0; any other
+/// fresh store (a spare, or a store that lost its contents) is inactive.
 ///
 /// `bootstrap` must be sorted (both callers keep it so).
 pub(crate) fn resolved_phase(
@@ -335,7 +368,7 @@ pub(crate) fn resolved_phase(
 ) -> MatchmakerPhase {
     let phase = match scalars.phase {
         MatchmakerPhase::Fresh => {
-            if bootstrap.binary_search(&id).is_ok() {
+            if scalars.formatted && bootstrap.binary_search(&id).is_ok() {
                 MatchmakerPhase::Active
             } else {
                 MatchmakerPhase::Inactive
