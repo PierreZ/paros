@@ -10,7 +10,7 @@
 //! (the seeds a flavor may search for its rules, 300), `TRACE_CHAOS`
 //! (chaos steps of a cluster walk, 150), `TRACE_QUIET` (quiet steps of a
 //! cluster walk, 10; 250 for a retiring or a reconfiguring walk, 120 for a healing walk), `TRACE_MAX_EVENTS` (the longest
-//! trace TLC checks, 200), and `TRACE_DUMP` (print every event of each
+//! trace TLC checks, 200; 400 for a walk of 250 quiet steps), and `TRACE_DUMP` (print every event of each
 //! checked cluster walk).
 
 use consensus_sim::batcher::{self, BatchEvent, BatchModel, BatchMutant};
@@ -189,7 +189,7 @@ fn tlc_refuses_an_acceptor_that_forgot_its_promise() {
 /// configuration that settles. In the chaos steps the leaders of a cluster
 /// with matchmakers seldom stand that long.
 fn cluster_walk_of(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
-    let quiet = if flavor.steer == Steer::Retiring || flavor.steer == Steer::Reconfiguring {
+    let quiet = if long_calm(&flavor) {
         250
     } else if flavor.controllers {
         120
@@ -201,6 +201,24 @@ fn cluster_walk_of(flavor: Flavor, chaos: u64) -> Walk<Cluster> {
         .quiet_steps(knob("TRACE_QUIET", quiet))
         .env_prefix(None)
         .model(move |cx| Cluster::build(flavor.clone(), cx))
+}
+
+/// Whether the walks of `flavor` have 250 quiet steps: a retirement and a
+/// round under a new configuration each follow a long calm.
+fn long_calm(flavor: &Flavor) -> bool {
+    flavor.steer == Steer::Retiring || flavor.steer == Steer::Reconfiguring
+}
+
+/// The longest trace of `flavor` that TLC checks: 200 events, and 400 for
+/// a walk of 250 quiet steps. The quiet steps of such a walk write, and
+/// each write on a grid keeps an `Accept` for every row of its column, so
+/// the walks that also fill a gap with a `Noop` are seldom shorter than
+/// 200 events.
+fn max_events(flavor: &Flavor) -> u64 {
+    knob(
+        "TRACE_MAX_EVENTS",
+        if long_calm(flavor) { 400 } else { 200 },
+    )
 }
 
 /// The events of one walk that `spec` keeps.
@@ -216,7 +234,7 @@ fn kept(spec: Spec, run: &moonpool_walk::Run<Cluster>) -> Vec<ClusterEvent> {
 /// judge it. TLC costs a second for a hundred events and grows faster
 /// than the trace, so it checks only the first `TRACE_SEEDS` seeds and
 /// each seed that meets a rule no checked seed met before, and it skips a
-/// walk of more than `TRACE_MAX_EVENTS` events. The test fails when the
+/// walk of more than [`max_events`] events. The test fails when the
 /// search ends with a rule unmet: the spec would accept the walks with
 /// that rule never judged.
 fn accepts(spec: Spec, flavor: &Flavor) {
@@ -235,7 +253,7 @@ fn accepts(spec: Spec, flavor: &Flavor) {
         &rules,
         first..first + knob("TRACE_SEARCH", 300),
         seeds(),
-        usize::try_from(knob("TRACE_MAX_EVENTS", 200)).expect("a size"),
+        usize::try_from(max_events(flavor)).expect("a size"),
         walk,
         |seed, events, met| {
             let trace = spec.trace(flavor, &events);

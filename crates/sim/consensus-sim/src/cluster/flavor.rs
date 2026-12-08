@@ -390,12 +390,7 @@ impl Flavor {
             name: "reconfiguring",
             steer: Steer::Reconfiguring,
             late: 0,
-            options: &[
-                Action::Read,
-                Action::Truncate,
-                Action::Reconfigure,
-                Action::Resend,
-            ],
+            options: &[Action::Read, Action::Truncate, Action::Reconfigure],
             reach: &[
                 reach::RECONFIGURED,
                 reach::CHOSEN_RECONFIGURED,
