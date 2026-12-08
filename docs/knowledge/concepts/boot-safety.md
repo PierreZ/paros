@@ -141,8 +141,9 @@ The rows that name `paros-machine`, `paros-roles`, `paros-storage` point to code
   walks restart nodes from their disks ("cluster: a node restarted from a disk with a promise").
 - The on-disk format of the journal of design A refused a damaged entry
   (`paros-journal-io/src/layout.rs`, `Damage`, at the git tag `journal-design-a`).
-- The matchmaker's format marker is built again: `MatchmakerHardState::formatted` is written
-  by a bootstrap (`MemRegistry::formatted` for a store of the first generation), and a
+- The matchmaker's format marker is built again: the init of a deployment writes
+  `MatchmakerHardState::formatted` in the store of each bootstrap member
+  (`MemRegistry::formatted`), and a
   bootstrap member whose store has no marker boots `Inactive`, not `Active` and empty
   (`paros-consensus/src/matchmaker/state.rs`, `resolved_phase`; probe "matchmaker: a bootstrap
   member whose store lost its contents boots inactive"). The handover flavor of the walks wipes

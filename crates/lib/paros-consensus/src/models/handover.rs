@@ -125,7 +125,7 @@ struct Site {
 
 impl Site {
     fn boot(&mut self) {
-        if self.live.is_none() && *self.disk.hard_state() != MatchmakerHardState::default() {
+        if self.live.is_none() && *self.disk.hard_state() != MatchmakerHardState::formatted() {
             self.restarted = true;
         }
         let limits = Limits {

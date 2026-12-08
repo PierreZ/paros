@@ -26,7 +26,7 @@
 (*              decree itself is `decree/`).                                *)
 (*   Activate   a member of the chosen set serves generation 1.             *)
 (*   Wipe       a member of M0 at generation 0 loses its store. The store   *)
-(*              has a format marker that only a bootstrap writes, so the    *)
+(*              has a format marker that the init writes, so the            *)
 (*              member boots inactive (`MatchmakerHardState::formatted`,    *)
 (*              #1670 (wiped matchmaker guard)).                            *)
 (*                                                                           *)

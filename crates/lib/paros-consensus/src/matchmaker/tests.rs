@@ -1507,3 +1507,75 @@ fn a_watermark_write_that_raises_nothing_changes_nothing() {
     });
     assert_eq!(store.initial_state().gc_watermark(), ballot(2, 1));
 }
+
+/// A bootstrap member whose store has no format marker lost its contents: it
+/// boots inactive, so it neither registers nor freezes. An empty member that
+/// served would drop a registration and the floor from a quorum (#1670
+/// (wiped matchmaker guard)).
+#[test]
+fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
+    let mut mm = Matchmaker::new(
+        &mmconfig(0, &[0, 1, 2]),
+        &MemRegistry::default(),
+        Limits::DEFAULT,
+    );
+    assert_eq!(mm.phase(), MatchmakerPhase::Inactive);
+    mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
+    let (writes, replies) = drain(&mut mm);
+    assert!(writes.is_empty(), "a wiped member writes nothing");
+    assert_eq!(
+        replies[0].outcome,
+        MatchOutcome::Refused(MatchRefusal::Inactive)
+    );
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(6),
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: TARGET.to_vec(),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert!(writes.is_empty(), "a wiped member does not freeze");
+    assert!(
+        matches!(
+            replies[0],
+            ReconfigureOutcome::Refused {
+                phase: MatchmakerPhase::Inactive,
+                ..
+            }
+        ),
+        "a wiped member refuses the stop: {:?}",
+        replies[0]
+    );
+    // The same store with the marker is the first boot of a bootstrap member.
+    assert_eq!(fresh(0).phase(), MatchmakerPhase::Active);
+}
+
+/// A stop names the successor to propose: a stop with an empty target is
+/// refused, and the generation does not freeze.
+#[test]
+fn a_stop_with_no_target_is_refused() {
+    let mut mm = fresh(0);
+    mm.step_reconfigure(ReconfigureRequest {
+        from: NodeId(6),
+        purpose: ReconfigurePurpose::Stop {
+            generation: G0,
+            target: Vec::new(),
+        },
+    });
+    let (writes, replies) = drain_reconfigure(&mut mm);
+    assert!(writes.is_empty(), "a refused stop writes nothing");
+    assert!(
+        matches!(
+            replies[0],
+            ReconfigureOutcome::Refused {
+                phase: MatchmakerPhase::Active,
+                ..
+            }
+        ),
+        "an empty target is refused: {:?}",
+        replies[0]
+    );
+    assert_eq!(mm.phase(), MatchmakerPhase::Active);
+    assert_eq!(mm.hard_state().target, None);
+}

@@ -150,12 +150,13 @@ the Matchmaker Paxos paper (MMP §5), as `matchmaker/reconfigurer.rs` builds it:
   merged retirement records. No driver step is needed for the close.
 - **A finish proposes the target again.** A node that meets a frozen member with no chosen
   successor (`MatchRefusal::Stopped`, `GcAck::stopped`) starts a reconfigurer on the target
-  that the member keeps. A frozen set never picks its own successor.
+  that the member keeps. A frozen set never picks its own successor, so a target that lost a member waits for a
+  new target from the caller (§12, L16).
 - **The first write to a new set needs every new member.** The decree chooses only a set
   where every member holds the bootstrap.
 - **A store that lost its contents boots inactive** (#1670 (wiped matchmaker guard)). A
-  matchmaker store has a format marker that a bootstrap writes
-  (`MatchmakerHardState::formatted`). A bootstrap member whose store has no marker lost its
+  matchmaker store has a format marker that the deployment's init writes when it creates the
+  store of a bootstrap member (`MatchmakerHardState::formatted`). A bootstrap member whose store has no marker lost its
   state, so it serves nothing until a bootstrap reaches it: an empty member that served would
   drop registrations and the floor from a quorum.
 
@@ -178,7 +179,7 @@ The size of a set is a rule of the caller, above the core:
   operator records a new size only while no handover target is named. The decree of a handover
   runs over the old matchmakers, which do not read the control journal, so a size recorded after
   the target is named would be lost: the handover would choose a set of the old size. The core
-  does not check this rule: it proposes the target that the caller named.
+  does not check this rule: it proposes the target that the caller named (§12, L17).
 
 **Matchmaker sets are generations** (#563): every matchmaking message is fenced by generation,
 and so is each order of the coordinator to the matchmakers (rule 3); matchmaker quorums are

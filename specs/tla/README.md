@@ -552,9 +552,10 @@ registrations of the candidates cross it too. The steps:
 5. Each member of the proposed set stores the state (`Bootstrap`).
 6. The decree over `M0` chooses one proposal (one step here; the decree is `decree/`).
 7. Each member of the chosen set activates and serves generation 1.
-8. A member of `M0` at generation 0 can lose its store (`Wipe`). A store has a format marker
-   that only a bootstrap writes (`MatchmakerHardState::formatted`, #1670 (wiped matchmaker
-   guard)), so the member boots inactive and waits for a bootstrap.
+8. A member of `M0` at generation 0 can lose its store (`Wipe`). The init of the deployment
+   writes a format marker in the store of each bootstrap member
+   (`MatchmakerHardState::formatted`, #1670 (wiped matchmaker guard)), and a wipe loses it, so
+   the member boots inactive and waits for a bootstrap of a later generation.
 
 Beside the handover, the clients of generation 0: a candidate registers its ballot (a member
 refuses a ballot below one it holds), and a leader raises the GC floor. Each client step

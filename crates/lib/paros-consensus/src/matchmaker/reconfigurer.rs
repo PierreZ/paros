@@ -1081,7 +1081,9 @@ impl MatchmakerReconfigurer {
         if remaining > 0 {
             return ReconfigurerStep::Stopped { remaining };
         }
-        // The f + 1-th StopB closes the freeze (MMP §5).
+        // The f + 1-th StopB closes the freeze (MMP §5). `on_reply`, the
+        // caller, resets the stall clock and asserts the invariants after
+        // the move to `Bootstrapping`.
         ReconfigurerStep::Closed {
             reconstruction: self.close_stop(),
         }
