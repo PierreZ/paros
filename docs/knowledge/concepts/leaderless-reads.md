@@ -109,7 +109,7 @@ sequenceDiagram
 
 From the `quorum_read.rs` module doc: a write acknowledged before the read began was chosen by a
 Phase-2 quorum `Q2` at slot `s`. The read's Phase-1 quorum `Q1` meets `Q2`
-(`QuorumSystem::cross_intersects`; under a grid a row meets every column in one cell), so some
+(`QuorumSystem`; under a grid a row meets every column in one cell), so some
 acceptor in `Q1` voted `s` and its watermark is at least `s`. The maximum is at least `s`, and the
 server serves only after it applied `s`. That is the read half of linearizability; [SRSM §3.5]
 proves the whole protocol linearizable by case analysis on pairs of operations.

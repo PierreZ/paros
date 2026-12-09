@@ -18,7 +18,7 @@
 //! configuration — never a rewrite of the tallies. The predicates are
 //! **phase-split** precisely so such a variant is expressible: Paxos safety
 //! needs every Phase-1 quorum to intersect every Phase-2 quorum (see
-//! `QuorumSystem::cross_intersects`), not each phase's quorums to
+//! [`QuorumSystem`]), not each phase's quorums to
 //! intersect each other, and a system that exploits the difference cannot be
 //! written against one un-tagged predicate. The majority is the plain
 //! deployment's system and stays the default: a grid system is

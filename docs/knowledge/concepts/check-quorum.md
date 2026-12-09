@@ -92,7 +92,7 @@ quorum (`Authority::holds`):
 
 - The authority claims that **no later ballot has decided anything behind this leader**.
 - A later ballot must win Phase 1 first. Every Phase-1 quorum intersects every Phase-2 quorum
-  (`QuorumSystem::cross_intersects`, [Flexible Paxos]). So if a Phase-2 quorum acked at `b` in
+  (`QuorumSystem`, [Flexible Paxos]). So if a Phase-2 quorum acked at `b` in
   this window, every successor's Phase-1 quorum met an acceptor that still held `b` at that
   time.
 - Under a majority system the two quorums are equal. Under a grid system the Phase-2 quorum is

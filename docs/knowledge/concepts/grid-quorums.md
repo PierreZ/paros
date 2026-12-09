@@ -95,7 +95,7 @@ A `3 × 2` grid: six acceptors, two columns of three.
 ## 6. Why it is safe
 
 The FPaxos argument ([FPaxos §3]) needs only Phase-1 ∩ Phase-2 ≠ ∅. In a grid that intersection
-is inside one column, true for any `rows` and `cols` (`cross_intersects`).
+is inside one column, true for any `rows` and `cols` (`CrossIntersect` of `specs/tla/grid/GridCheck.tla`).
 
 Moving a round is safe for the same reason (the doc of `move_round_to`, `node/phase2.rs`): inside one ballot a slot has one
 value, so votes left in the old column are harmless; every column is a Phase-2 quorum group and
@@ -141,7 +141,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | Moving a stuck round | `paros-consensus/src/node/policy.rs`: `ColocatedNode::resend_pending`, `move_stalled_rounds`; `proposer/rounds.rs`: `Rounds::stalled_in_column`, `column_move_budget`; `contract/limits.rs`: `COLUMN_MOVE_RESENDS`, `COLUMN_MOVE_BACKOFF_CAP` |
 | The column choice | `ColocatedNode::propose_in` (a column away from slow members, #361 (slow machines)) |
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
-| The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `cross_intersects` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-move/`: the column move |
+| The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-move/`: the column move |
 
 The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
 

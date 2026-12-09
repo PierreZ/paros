@@ -280,7 +280,7 @@ impl MatchmakerSet {
         if n == 0 {
             return false;
         }
-        QuorumSystem::Majority.cross_intersects(n) && self.members.windows(2).all(|w| w[0] < w[1])
+        QuorumSystem::Majority.admits(n) && self.members.windows(2).all(|w| w[0] < w[1])
     }
 }
 

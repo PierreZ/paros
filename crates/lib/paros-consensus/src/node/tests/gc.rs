@@ -278,6 +278,26 @@ fn a_frozen_generation_is_reported_to_the_driver() {
     assert!(nodes[0].gc_pending(), "the floor still waits");
 }
 
+/// A frozen refusal reports the handover only for the generation the leader
+/// holds: a late one that echoes another generation names a target the
+/// leader's set does not stand for, so it is ignored, and so is one whose
+/// frozen generation named no target.
+#[test]
+fn a_frozen_refusal_of_another_generation_is_ignored() {
+    let (mut nodes, mut mms) = shrunk_cluster();
+    let requests = gc_requests(&mut nodes[0]);
+    stop(&mut mms[0], None);
+    let refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
+    assert!(refusal.stopped.as_ref().is_some_and(|t| !t.is_empty()));
+    let mut other = refusal.clone();
+    other.generation = MatchmakerGeneration(1);
+    assert_eq!(nodes[0].on_gc_ack(&other), GcStep::Ignored);
+    let mut empty = refusal;
+    empty.stopped = Some(Vec::new());
+    assert_eq!(nodes[0].on_gc_ack(&empty), GcStep::Ignored);
+    assert!(nodes[0].gc_pending(), "the floor still waits");
+}
+
 /// The floor a leadership made effective rides its beats, and a follower
 /// keeps the highest one a beat it *followed* carried: a beat below its
 /// promise teaches nothing, a plain deployment keeps none, and the floor is
