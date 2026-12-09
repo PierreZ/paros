@@ -122,7 +122,13 @@ impl Cluster {
     /// walk: a reconfiguration or a retirement.
     pub(super) fn operate(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.rng().chance(1, 2) {
+            let asked = self.asked.len();
             self.reconfigure(cx);
+            // Half of the reconfigurations that start meet a campaign of a
+            // node that has not heard them yet (`Cluster::usurp`).
+            if self.asked.len() > asked && cx.rng().chance(1, 2) {
+                self.usurp(cx);
+            }
         } else {
             self.retire(cx);
         }

@@ -429,7 +429,9 @@ impl Flavor {
 
     /// Retirement, steered toward retirements
     /// ([`Steer::Retiring`]): the walk of `matchmaker/`'s retirement trace
-    /// spec.
+    /// spec. Half of its operator's reconfigurations that start are
+    /// followed by a campaign of a node that has not heard them
+    /// (`Cluster::usurp`).
     #[must_use]
     pub fn retiring() -> Self {
         Self {
