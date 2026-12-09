@@ -647,7 +647,7 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   (`MatchOutcome::Probed::latest`), else to the bootstrap. A leader refuses a reconfiguration
   onto such a configuration (`ReconfigureRefusal::Retired`). One
   refusal proves nothing: the others may still take the configuration (#1692 (no leader after a
-  check of a named node), `retire-fence/takeover_*`).
+  check of a named node), `retire-takeover/`).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is
   no longer in force, so a re-ask the read left stale never starts a second handover);

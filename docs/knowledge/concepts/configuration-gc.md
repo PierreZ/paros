@@ -152,7 +152,7 @@ while that matchmaker reports the reconfiguration as effective. A node records w
 holds which node retired, from each `Retired` refusal; it never adopts a configuration that those
 matchmakers leave with no quorum, and falls back from such a belief, never below a leadership it
 knows won (#1692 (no leader after a check of a named node),
-`specs/tla/retire-fence/takeover_*`). This rule is paros's, not the paper's: [MMP] has no
+`specs/tla/retire-takeover/`). This rule is paros's, not the paper's: [MMP] has no
 retirement record, and its effective configuration is the one a leader chose.
 
 **A released slot is not a retirement.** The leader's beat carries the floor it made effective

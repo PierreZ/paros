@@ -1,0 +1,28 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# The model is `../retire-fence/Retire.tla` (symlinks): these checks have a
+# folder of their own so that each folder fits one CI job.
+# #1692 (no leader after a check of a named node), three matchmakers. Two
+# controllers (`OperatorRule = FALSE`): one asks the check of a node that a
+# reconfiguration of the other names, which only a minority took. The
+# matchmakers that agreed hold the node retired, the reconfiguration stays
+# effective, and no live node can open a campaign that a matchmaker quorum
+# takes (`Takeover`, `TakeoverLive`): `takeover_reach` and
+# `takeover_none_live` are the controls. `takeover_operator`: one operator
+# keeps its half and names no node it removed (`Rebook = FALSE`), and the
+# takeover holds. `takeover_skip`: the rule of the
+# core (`Fix = "skip"`). `takeover_release`: the rule not taken, a failed
+# check released at each matchmaker (liveness, 23 min). The `skip_*` checks
+# run older pass checks with the rule on; `skip_falls_reach` (a control)
+# shows that a skipped belief does fall back below itself.
+takeover_reach            violation  ci
+takeover_none_live        violation  long
+takeover_operator         pass       ci
+takeover_skip             pass       ci
+skip_falls_reach          violation  ci
+skip_crash_small          pass       ci
+skip_no_rebook_small      pass       ci
+takeover_release          pass       long

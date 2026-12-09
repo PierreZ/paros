@@ -65,7 +65,7 @@ one names the reconfiguration, so the check fails and `n` never retires. The fir
 still reports the reconfiguration as its effective configuration, and a probe takes the maximum
 over its answers, so every node adopts it. Every campaign on it is refused `Retired`, and no
 leader is elected again (a coverage walk of 2026-12-09 found it). The checks
-`takeover_reach` and `takeover_none_live` of `specs/tla/retire-fence/` (three matchmakers) find
+`takeover_reach` and `takeover_none_live` of `specs/tla/retire-takeover/` (three matchmakers) find
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 
 The rule (`Fix = "skip"`, `takeover_skip`): a node records from each `Retired` refusal which
