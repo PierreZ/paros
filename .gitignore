@@ -9,6 +9,9 @@ target
 # Added by cargo
 
 /target
+# Every other Cargo target dir at the root (target2/, target-main/, target-*/):
+# build output is never project content.
+/target*/
 
 # Nix / direnv
 .direnv/
@@ -30,7 +33,6 @@ mutants.first/
 survivors.txt
 # The negative hunt's output (`cargo xtask negative`, #742)
 negative.out/
-/target-main
 
 # ub-mode tool output (crapper, dryer, mutator)
 .metrics/
