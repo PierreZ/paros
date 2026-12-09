@@ -9,6 +9,9 @@ target
 # Added by cargo
 
 /target
+# Every other Cargo target dir at the root (target2/, target-main/, target-*/):
+# build output is never project content.
+/target*/
 
 # Nix / direnv
 .direnv/
