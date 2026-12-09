@@ -135,13 +135,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         if !config.is_well_formed() {
             return Err(ShapeError::QuorumNotAdmitted);
         }
-        // Paxos safety, restated once at the only constructor: every Phase-1
-        // quorum meets every Phase-2 quorum, and both fit the membership.
+        // Both quorums fit the membership. That they meet is a property of
+        // the two quorum systems themselves (`QuorumSystem`), checked by
+        // brute force in its tests and by `specs/tla/grid/GridCheck.tla`.
         let n = config.members.len();
-        assert!(
-            config.quorum_system.cross_intersects(n),
-            "an acceptor configuration's quorums cross-intersect"
-        );
         assert!(
             config.quorum_system.phase1_quorum_size(n) <= n,
             "a Phase-1 quorum fits the membership"
@@ -156,10 +153,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// Whether this configuration can be run at all: at least one acceptor, a
     /// membership that is sorted and deduplicated, and a quorum system the
     /// membership admits ([`QuorumSystem::admits`]: each phase's quorum
-    /// between one acceptor and the whole membership, and the two phases'
-    /// quorums always intersecting, `QuorumSystem::cross_intersects` —
-    /// `2q > n` for a majority, and for a grid a layout of two rows and two
-    /// columns or more that tiles the membership, `rows * cols == n`), and no
+    /// between one acceptor and the whole membership — any non-empty
+    /// membership for a majority, and for a grid a layout of two rows and two
+    /// columns or more that tiles the membership, `rows * cols == n`; the two
+    /// phases' quorums then meet by construction), and no
     /// role deployed alone (a proxy or replica count of one). This
     /// is the invariant
     /// [`AcceptorConfig::new`] establishes — asserted there, once, since it

@@ -41,7 +41,7 @@ Admits == GridAdmits(M, cols)
 Tight == \E P \in GridQ1(M, cols, 1), C \in Q2 : P \cap C = {}
 
 \* Paxos safety: every Phase-1 quorum meets every Phase-2 quorum
-\* (`cross_intersects`).
+\* (the property `QuorumSystem` of paros-consensus rests on).
 CrossIntersect == \A P \in Q1, C \in Q2 : P \cap C # {}
 
 \* Each read target holds a Phase-1 quorum, so a read meets every Phase-2

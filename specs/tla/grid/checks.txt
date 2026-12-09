@@ -9,7 +9,7 @@
 # initial state.
 #
 # The rules: `CrossIntersect`, every Phase-1 quorum meets every Phase-2 quorum
-# (`cross_intersects`). `ReadsArePhase1`, each read target (a row) holds a
+# (`QuorumSystem` of paros-consensus rests on it). `ReadsArePhase1`, each read target (a row) holds a
 # Phase-1 quorum. `ToleratedIsExact`, `tolerated_failures`
 # (`min(rows - 1, cols - 1)`) is the largest number of failures, wherever they
 # are, that leaves a Phase-1 and a Phase-2 quorum.

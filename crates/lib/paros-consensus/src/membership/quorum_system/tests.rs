@@ -84,7 +84,7 @@ fn every_phase1_quorum_meets_every_column() {
         for cols in 2..=3usize {
             let grid = QuorumSystem::grid(rows, cols);
             let members: Vec<u32> = (0..u32::try_from(rows * cols).unwrap()).collect();
-            assert!(grid.cross_intersects(members.len()));
+            assert!(grid.admits(members.len()));
             let subsets: Vec<BTreeSet<u32>> = (0u32..(1 << members.len()))
                 .map(|mask| {
                     members
@@ -117,7 +117,9 @@ fn every_phase1_quorum_meets_every_column() {
 fn a_majority_admits_every_nonempty_membership() {
     for n in 1..=7 {
         assert!(QuorumSystem::Majority.admits(n));
-        assert!(QuorumSystem::Majority.cross_intersects(n));
+        // Two majorities always meet.
+        let q = QuorumSystem::Majority;
+        assert!(q.phase1_quorum_size(n) + q.phase2_quorum_size(n) > n);
     }
     assert!(!QuorumSystem::Majority.admits(0));
 }
@@ -134,6 +136,10 @@ fn a_system_survives_the_failures_both_phases_allow() {
     assert_eq!(QuorumSystem::grid(2, 2).tolerated_failures(4), 1);
     assert_eq!(QuorumSystem::grid(3, 2).tolerated_failures(6), 1);
     assert_eq!(QuorumSystem::grid(3, 3).tolerated_failures(9), 2);
+    // A short column bounds the grid: Phase 1 dies once both acceptors of
+    // one column are gone, however many columns there are.
+    assert_eq!(QuorumSystem::grid(2, 3).tolerated_failures(6), 1);
+    assert_eq!(QuorumSystem::grid(2, 4).tolerated_failures(8), 1);
     assert_eq!(QuorumSystem::grid(2, 2).tolerated_failures(5), 0, "untiled");
 }
 

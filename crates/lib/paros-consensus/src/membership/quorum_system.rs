@@ -10,9 +10,9 @@ use crate::types::Slot;
 /// Carried as a *value* in [`crate::Config`] so that a reconfiguration is a
 /// *data* change — a different quorum system per configuration — rather than
 /// a rewrite of the election/decide logic. Paxos safety rests on every
-/// Phase-1 quorum intersecting every Phase-2 quorum
-/// (`QuorumSystem::cross_intersects`); a simple majority and a grid satisfy
-/// it by construction ([`AcceptorConfig::new`] asserts it once).
+/// Phase-1 quorum intersecting every Phase-2 quorum; a simple majority and a
+/// grid satisfy it by construction: two majorities meet, and a column meets
+/// every set that holds one acceptor of each column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum QuorumSystem {
@@ -28,9 +28,8 @@ pub enum QuorumSystem {
     /// one. **A Phase-2 quorum is a whole column; a Phase-1 quorum is one
     /// acceptor of every column** (any whole row is one). A column and a set
     /// that holds one acceptor of every column always meet, so every Phase-1
-    /// quorum meets every Phase-2 quorum by construction
-    /// (`QuorumSystem::cross_intersects`). Votes from two columns never add
-    /// up.
+    /// quorum meets every Phase-2 quorum by construction. Votes from two
+    /// columns never add up.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
     /// ([`QuorumSystem::column_of`], `slot % cols`), so every acceptor sees
@@ -262,38 +261,11 @@ impl QuorumSystem {
         tolerated
     }
 
-    /// Whether every Phase-1 quorum of a membership of `members` intersects
-    /// every Phase-2 quorum of it — the one fact Paxos safety rests on. For
-    /// [`QuorumSystem::Majority`] it is arithmetic, `2q > n`: the two phases
-    /// take the same `q`. For [`QuorumSystem::Grid`] it is **true by
-    /// construction**: a Phase-1 quorum holds one acceptor of every column,
-    /// and a Phase-2 quorum is a whole column.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn cross_intersects(self, members: usize) -> bool {
-        match self {
-            // Two majorities always meet: the arithmetic is the assertion.
-            QuorumSystem::Majority => {
-                assert!(
-                    self.phase1_quorum_size(members)
-                        .saturating_add(self.phase2_quorum_size(members))
-                        > members,
-                    "two majorities cross-intersect by construction"
-                );
-                true
-            }
-            // A grid with no row or no column has no quorum to meet.
-            QuorumSystem::Grid { rows, cols } => rows >= 1 && cols >= 1,
-        }
-    }
-
     /// Whether this quorum system can be run over a membership of `members`
     /// at all: each phase's quorum is at least one acceptor and at most the
-    /// membership, and the two cross-intersect. This is the
+    /// membership. Every admitted system cross-intersects by construction
+    /// (two majorities meet; a column meets one acceptor of every column),
+    /// so admission checks only the shape. This is the
     /// well-formedness arm [`AcceptorConfig::new`] asserts once; it is public
     /// so a wire boundary can *refuse* a malformed configuration before
     /// constructing one, where the constructor would panic.
@@ -305,29 +277,14 @@ impl QuorumSystem {
     /// exist. The two minimums are the paper's `r, w >= f + 1` with `f >= 1`
     /// (Compartmentalized Paxos §3.2): a `1 × n` grid survives no failure in
     /// Phase 1, and an `n × 1` grid none in Phase 2.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn admits(self, members: usize) -> bool {
-        let admits = match self {
-            QuorumSystem::Majority => members >= 1 && self.cross_intersects(members),
+        match self {
+            QuorumSystem::Majority => members >= 1,
             QuorumSystem::Grid { rows, cols } => {
                 rows >= 2 && cols >= 2 && rows.checked_mul(cols) == Some(members)
             }
-        };
-        // Admission is exactly what Paxos safety needs: every admitted system
-        // cross-intersects, over a non-empty membership.
-        if admits {
-            assert!(
-                self.cross_intersects(members),
-                "an admitted system cross-intersects"
-            );
-            assert!(members >= 1, "an admitted system has a member");
         }
-        admits
     }
 
     /// The **column** a slot's Phase 2 is addressed to under this quorum

@@ -30,7 +30,6 @@ fn a_row_elects_and_a_column_decides() {
     assert!(grid.has_phase2_quorum_in(&voters([2, 5]), Some(1)));
     assert_eq!(grid.quorum_system().phase1_quorum_size(6), 3);
     assert_eq!(grid.quorum_system().phase2_quorum_size(6), 2);
-    assert!(grid.quorum_system().cross_intersects(6));
 }
 
 /// The negative space: a row is not a Phase-2 quorum, a column not a
