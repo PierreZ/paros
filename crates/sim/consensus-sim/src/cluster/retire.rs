@@ -60,15 +60,22 @@ impl Cluster {
             return;
         };
         let heard = floor.is_none() || cx.rng().chance(1, 3);
-        let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
         let may = if heard {
+            // The operator's half holds for the check as for the
+            // retirement: each matchmaker that agrees holds the node
+            // retired for good and refuses a reconfiguration that names it,
+            // so the operator asks no check of a node that a
+            // reconfiguration it asked for above the floor names.
+            let heard_floor = self.node(id).live.as_ref().and_then(|n| n.gc_floor_heard());
+            if heard_floor.is_some_and(|floor| self.asked_names(id, floor)) {
+                return;
+            }
+            let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
             let may = node.may_retire_heard();
             if !may {
                 let _ = node.check_retirement_heard();
             }
-            may && node
-                .gc_floor_heard()
-                .is_some_and(|floor| !self.asked_names(id, floor))
+            may
         } else {
             let floor = floor.expect("a floor on the operator's path");
             if self.asked_names(id, floor) {

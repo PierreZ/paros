@@ -435,6 +435,14 @@ impl ColocatedNode {
     /// `unchecked`, and on the floor a beat carried for a released slot
     /// ([`ColocatedNode::check_retirement_heard`]).
     ///
+    /// The operator's half of a retirement covers the check too: ask no
+    /// check of a node that a reconfiguration asked for above `watermark`
+    /// names. Each matchmaker that agrees holds the node retired for good
+    /// and refuses every registration that names it, so that
+    /// reconfiguration can never reach a matchmaker quorum, and a
+    /// matchmaker that took it before the check reports it as effective to
+    /// every later probe.
+    ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
