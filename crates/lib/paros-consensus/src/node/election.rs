@@ -67,7 +67,7 @@ impl ColocatedNode {
             // matchmaker quorum took runs on.
             probe!(
                 reachable,
-                "matchmaking: a belief that names a node held retired is probed again"
+                "matchmaking: a belief naming a retired node is probed again"
             );
             self.become_follower(None);
             self.probe_membership();

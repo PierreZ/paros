@@ -145,7 +145,14 @@ retired nodes cross a handover as a union (decided on 2026-11-11 with option (b)
 on 2026-11-12 for every matchmaker; pruning dead beliefs was not chosen). The
 **operator's half** (#198): the watermark proves
 every configuration below it forgotten, never that no configuration above it names the node. The
-operator retires no node that a reconfiguration it asked for above the floor names.
+operator retires no node that a reconfiguration it asked for above the floor names, and asks no
+check of one. Two operators can still do it: a check that fails at the one matchmaker that took a
+reconfiguration naming the node leaves the matchmakers that agreed holding the node retired,
+while that matchmaker reports the reconfiguration as effective. A node learns each node that a
+`Retired` refusal names, never adopts a configuration that names one, and falls back from a
+belief that names one (#1692 (no leader after a check of a named node),
+`specs/tla/retire-fence/takeover_*`). This rule is paros's, not the paper's: [MMP] has no
+retirement record, and its effective configuration is the one a leader chose.
 
 **A released slot is not a retirement.** The leader's beat carries the floor it made effective
 (`Heartbeat::gc_floor`). A node whose slot the coordinator released without a `Retire` keeps

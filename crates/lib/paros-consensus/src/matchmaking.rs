@@ -506,7 +506,7 @@ impl Matchmaking {
         {
             probe!(
                 reachable,
-                "matchmaking: a reconfiguration that names a node held retired is not effective"
+                "matchmaking: a campaign skips a config naming a retired node"
             );
             return;
         }

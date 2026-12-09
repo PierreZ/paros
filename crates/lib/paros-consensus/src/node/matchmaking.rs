@@ -841,7 +841,7 @@ impl ColocatedNode {
         probe!(
             sometimes,
             named_retired,
-            "matchmaking: an effective configuration that names a node held retired is skipped"
+            "matchmaking: a probe skips a config naming a retired node"
         );
         effective.filter(|_| !named_retired)
     }
@@ -1374,7 +1374,7 @@ impl ColocatedNode {
         if refused {
             probe!(
                 reachable,
-                "matchmaking: a belief that names a node held retired falls back"
+                "matchmaking: a belief naming a retired node falls back"
             );
         }
         match effective {

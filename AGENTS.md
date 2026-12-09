@@ -636,8 +636,12 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
   campaign ends once no quorum can take it. The plain path writes and sends nothing new. The operator's half: retire no node a
   reconfiguration it asked for above the floor names, and ask no retirement check of one
-  either (rule 6 of `paros-controller`; two controllers can still do it, #1692 (no leader
-  after a check of a named node)).
+  either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
+  at the one matchmaker that took a reconfiguration naming the node leaves the others holding
+  it retired, while that matchmaker reports the reconfiguration as effective. So a node learns
+  each node a `Retired` refusal names (`retired_heard`), never adopts a configuration that names
+  one, and a belief that names one is probed again and falls back (#1692 (no leader after a
+  check of a named node), `retire-fence/takeover_*`).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is
   no longer in force, so a re-ask the read left stale never starts a second handover);

@@ -431,13 +431,20 @@ impl Flavor {
     /// ([`Steer::Retiring`]): the walk of `matchmaker/`'s retirement trace
     /// spec. Half of its operator's reconfigurations that start are
     /// followed by a campaign of a node that has not heard them
-    /// (`Cluster::usurp`).
+    /// (`Cluster::usurp`), and a second controller asks the check of a
+    /// node that a reconfiguration of the first names (#1692 (no leader
+    /// after a check of a named node)).
     #[must_use]
     pub fn retiring() -> Self {
         Self {
             name: "retiring",
             steer: Steer::Retiring,
-            reach: &[reach::RECONFIGURED, reach::GC_ACKED, reach::RETIRED],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::SECOND_CONTROLLER,
+            ],
             ..Self::retirement()
         }
     }

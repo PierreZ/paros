@@ -9,8 +9,12 @@
 //! its own half of the contract (root `AGENTS.md`, *Retire carries the
 //! evidence*): it never retires a node that a reconfiguration it asked for
 //! above the floor names, and never asks the check of one either, as rule 6
-//! of `paros-controller` does not (#1692 (no leader after a check of a
-//! named node) is the case of two controllers). A retired node is down for good, and its id is
+//! of `paros-controller` does not. A [`Steer::Retiring`] walk also plays a
+//! second controller, which does not know the reconfigurations of the
+//! first and asks the check of a node that one names (#1692 (no leader
+//! after a check of a named node)): the matchmakers that agreed first hold
+//! the node retired, and the campaigns that name it must fall back. A
+//! retired node is down for good, and its id is
 //! never named again: once the operator asks the matchmakers to check a
 //! node, no later configuration it asks for names that node
 //! (`specs/tla/retire-fence`, `Rebook = FALSE`).
@@ -79,10 +83,16 @@ impl Cluster {
             let Some(heard_floor) = heard_floor else {
                 return;
             };
+            // The second controller of a retiring walk does not know what
+            // the first one asked.
+            let second = self.flavor.steer == Steer::Retiring && cx.rng().chance(1, 4);
             if self.asked_names(id, heard_floor) {
-                // A sticky pick would come back to this node for ever.
-                self.checking = None;
-                return;
+                sometimes!(second, reach::SECOND_CONTROLLER);
+                if !second {
+                    // A sticky pick would come back to this node for ever.
+                    self.checking = None;
+                    return;
+                }
             }
             let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
             let may = node.may_retire_heard();
