@@ -58,11 +58,12 @@ impl ColocatedNode {
         }
         if self.config.has_matchmakers()
             && (self.role == NodeRole::Follower || self.matchmaking.is_some())
-            && self.names_retired_heard(self.belief.config())
+            && self.quorum_refuses(self.belief.config())
         {
-            // A belief that names a node a matchmaker holds retired takes
-            // no campaign: probe again, and fall back (#1692 (no leader
-            // after a check of a named node), `retired_heard`). A candidate
+            // A belief that no matchmaker quorum can take (the matchmakers
+            // that hold a node of it retired leave no quorum) takes no
+            // campaign: probe again, and fall back (#1692 (no leader after a
+            // check of a named node), `retired_heard`). A candidate
             // still matching gives its campaign up first; a Phase 1 that a
             // matchmaker quorum took runs on.
             probe!(
@@ -195,7 +196,7 @@ impl ColocatedNode {
         );
         // No `Prepare` of this ballot has left yet; `start_phase1` clears it.
         self.unprepared_campaign = Some(self.ballot);
-        if self.matchmakers.is_some() {
+        if let Some(matchmakers) = self.matchmakers.clone() {
             // The registration this campaign sends stays in the matchmakers'
             // histories whether or not the campaign goes on: every later
             // Phase 1 covers `(b, C_b)` until a floor above `b` is
@@ -215,7 +216,8 @@ impl ColocatedNode {
             // fresh phase has answers from nobody, so the queue addresses
             // every member of the set from the start of its history.
             self.matchmaking = Some(
-                Matchmaking::new(self.ballot, config, kind).skipping(self.retired_heard.clone()),
+                Matchmaking::new(self.ballot, config, kind)
+                    .skipping(self.retired_heard.clone(), matchmakers),
             );
             self.queue_match_requests(false);
             // Negative space of invariant 1 (#120): nothing Phase-1-shaped

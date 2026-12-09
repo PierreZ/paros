@@ -148,9 +148,10 @@ every configuration below it forgotten, never that no configuration above it nam
 operator retires no node that a reconfiguration it asked for above the floor names, and asks no
 check of one. Two operators can still do it: a check that fails at the one matchmaker that took a
 reconfiguration naming the node leaves the matchmakers that agreed holding the node retired,
-while that matchmaker reports the reconfiguration as effective. A node learns each node that a
-`Retired` refusal names, never adopts a configuration that names one, and falls back from a
-belief that names one (#1692 (no leader after a check of a named node),
+while that matchmaker reports the reconfiguration as effective. A node records which matchmaker
+holds which node retired, from each `Retired` refusal; it never adopts a configuration that those
+matchmakers leave with no quorum, and falls back from such a belief, never below a leadership it
+knows won (#1692 (no leader after a check of a named node),
 `specs/tla/retire-fence/takeover_*`). This rule is paros's, not the paper's: [MMP] has no
 retirement record, and its effective configuration is the one a leader chose.
 

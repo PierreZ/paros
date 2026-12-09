@@ -464,9 +464,8 @@ impl ColocatedNode {
         );
         if self.belief_source == BeliefSource::Heard {
             assert!(
-                !self.belief.config().contains(me)
-                    || self.names_retired_heard(self.belief.config()),
-                "a node re-probes a heard belief only from outside it, or when it names a node held retired"
+                !self.belief.config().contains(me) || self.quorum_refuses(self.belief.config()),
+                "a node re-probes a heard belief only from outside it, or when no matchmaker quorum can take it"
             );
         }
         assert!(
@@ -718,12 +717,15 @@ impl ColocatedNode {
         self.assert_landed();
         let generation = reply.generation;
         let (matchmaker, to, ballot, answer) = split_reply(reply);
-        if to != self.config.id || self.matchmakers.is_none() {
+        if self.matchmakers.is_none() {
             return MatchStep::Ignored;
         }
-        let answer = self.screen_retired(answer);
-        let Some(matchmakers) = self.matchmakers.as_ref() else {
+        if to != self.config.id {
             return MatchStep::Ignored;
+        }
+        let answer = self.screen_retired(matchmaker, answer);
+        let Some(matchmakers) = self.matchmakers.as_ref() else {
+            unreachable!("a matchmaker deployment was checked above");
         };
         if !matchmakers.contains(matchmaker) {
             let step = self.fold_late_successor(matchmaker, ballot, answer);
@@ -807,18 +809,18 @@ impl ColocatedNode {
         step
     }
 
-    /// Learn a node held retired from a refusal, and drop from a probe's
-    /// answer an effective configuration that names a node held retired
-    /// (#1692 (no leader after a check of a named node), `retired_heard`).
-    /// The answer counts as before: only its effective configuration is
-    /// gone, as from a matchmaker that holds no reconfiguration.
-    fn screen_retired(&mut self, answer: Answer) -> Answer {
+    /// Learn from a refusal that a matchmaker holds a node retired, and drop
+    /// from a probe's answer an effective configuration that no matchmaker
+    /// quorum can take by what was heard (#1692 (no leader after a check of
+    /// a named node), `retired_heard`). A refusal is learned whatever it
+    /// answers, late or from outside the set: a matchmaker never drops a
+    /// node it holds retired, so the fact stays true. The answer counts as before: only its
+    /// effective configuration is gone, as from a matchmaker that holds no
+    /// reconfiguration.
+    fn screen_retired(&mut self, matchmaker: MatchmakerId, answer: Answer) -> Answer {
         match answer {
             Answer::Refused(MatchRefusal::Retired { node }) => {
-                self.retired_heard.insert(node);
-                if let Some(matchmaking) = self.matchmaking.as_mut() {
-                    matchmaking.hold_retired(node);
-                }
+                self.retired_heard.hear(matchmaker, node);
                 Answer::Refused(MatchRefusal::Retired { node })
             }
             Answer::Probed(effective, named, retiring) => {
@@ -837,7 +839,7 @@ impl ColocatedNode {
     ) -> Option<(Ballot, AcceptorConfig)> {
         let named_retired = effective
             .as_ref()
-            .is_some_and(|(_, config)| self.names_retired_heard(config));
+            .is_some_and(|(_, config)| self.quorum_refuses(config));
         probe!(
             sometimes,
             named_retired,
@@ -846,13 +848,12 @@ impl ColocatedNode {
         effective.filter(|_| !named_retired)
     }
 
-    /// Whether `config` names a node a matchmaker refused a campaign of this
-    /// node for, as held retired.
-    pub(super) fn names_retired_heard(&self, config: &AcceptorConfig) -> bool {
-        config
-            .members()
-            .iter()
-            .any(|node| self.retired_heard.contains(node))
+    /// Whether no matchmaker quorum can take a campaign on `config`, by the
+    /// nodes the matchmakers were heard to hold retired (`retired_heard`).
+    pub(super) fn quorum_refuses(&self, config: &AcceptorConfig) -> bool {
+        self.matchmakers
+            .as_ref()
+            .is_some_and(|matchmakers| self.retired_heard.blocks(config, matchmakers))
     }
 
     /// The `Registered` half of [`ColocatedNode::on_match_reply`]: union this
@@ -1065,9 +1066,8 @@ impl ColocatedNode {
         // on, the bootstrap default or a heard one leaving this node outside.
         if self.belief_source == BeliefSource::Heard {
             assert!(
-                !self.belief.config().contains(me)
-                    || self.names_retired_heard(self.belief.config()),
-                "a probe closes on a heard belief only from outside it, or when it names a node held retired"
+                !self.belief.config().contains(me) || self.quorum_refuses(self.belief.config()),
+                "a probe closes on a heard belief only from outside it, or when no matchmaker quorum can take it"
             );
         } else {
             assert!(
@@ -1352,10 +1352,14 @@ impl ColocatedNode {
     /// runs on a floor bound to it. The membership fence only rises, and the
     /// read basis is judged against `since`, which never falls.
     ///
-    /// A belief that names a node held retired (#1692 (no leader after a
-    /// check of a named node)) falls back to whatever the probe found, below
-    /// the floor too, or to the bootstrap when no answer held a
-    /// configuration free of retired nodes.
+    /// A belief that no matchmaker quorum can take (#1692 (no leader
+    /// after a check of a named node), `retired_heard`) falls back to what
+    /// the probe found, below the matched fact too, but never below a
+    /// leadership this node knows won: that leadership's configuration is
+    /// in force at its ballot. When no answer names one, it falls back to
+    /// the configuration of that won leadership, or to the bootstrap with
+    /// no leadership known won. When those are dead too, the belief stays,
+    /// and the next election timeout probes again.
     fn adopt_probed(
         &mut self,
         effective: Option<(Ballot, AcceptorConfig)>,
@@ -1365,33 +1369,49 @@ impl ColocatedNode {
         let fact = self.belief_fact;
         let floor = self.probe_floor();
         assert!(floor >= fact, "the probe floor covers the matched fact");
-        // A belief that names a node held retired takes no campaign: it
-        // falls back to what the probe found, even below the floor (#1692
-        // (no leader after a check of a named node)). The answers dropped
-        // each configuration that names such a node (`screen_retired`); with
-        // none left, the bootstrap is what any campaign could learn.
-        let refused = self.names_retired_heard(self.belief.config());
-        if refused {
-            probe!(
-                reachable,
-                "matchmaking: a belief naming a retired node falls back"
+        // A belief that no matchmaker quorum can take falls back to what
+        // the probe found, below the matched fact too, never below a won
+        // leadership (#1692 (no leader after a check of a named node)). The
+        // answers dropped each configuration that names such a node
+        // (`screen_retired`).
+        let refused = self.quorum_refuses(self.belief.config());
+        let won = self
+            .belief
+            .stored_basis()
+            .map_or(Ballot::zero(), |basis| basis.since);
+        let mut fell_back = false;
+        if let Some((ballot, config)) =
+            effective.filter(|(ballot, _)| *ballot > floor || refused && *ballot >= won)
+        {
+            fell_back = ballot <= floor;
+            assert!(
+                config.is_drawn_from(&self.pool),
+                "a probe adopts only a configuration drawn from the pool"
             );
-        }
-        match effective {
-            Some((ballot, config)) if ballot > floor || refused => {
+            self.adopt_configuration(config, ballot.max(since));
+            self.bind_fact(ballot);
+        } else if refused {
+            // No answer named a configuration to fall back to: the one a
+            // won leadership ran on is in force at its ballot, and with no
+            // leadership known won, the bootstrap is.
+            let fallback = self
+                .belief
+                .stored_basis()
+                .map_or_else(|| self.config.bootstrap(), |basis| basis.config.clone());
+            if !self.quorum_refuses(&fallback) {
+                fell_back = true;
                 assert!(
-                    config.is_drawn_from(&self.pool),
-                    "a probe adopts only a configuration drawn from the pool"
+                    fallback.is_drawn_from(&self.pool),
+                    "a fallback is drawn from the pool"
                 );
-                self.adopt_configuration(config, ballot.max(since));
-                self.bind_fact(ballot);
+                self.adopt_configuration(fallback, since);
             }
-            None if refused => {
-                let bootstrap = self.config.bootstrap();
-                self.adopt_configuration(bootstrap, since);
-            }
-            _ => {}
         }
+        probe!(
+            sometimes,
+            fell_back,
+            "matchmaking: a belief naming a retired node falls back"
+        );
         // No newer fact: the belief stands — the bootstrap is the
         // configuration in force as far as any campaign could learn — and
         // this node heard so.
@@ -1402,7 +1422,7 @@ impl ColocatedNode {
         );
         assert!(
             self.belief_fact >= fact || refused,
-            "a probe never moves the matched fact backwards, but from a belief that names a node held retired"
+            "a probe never moves the matched fact backwards, but from a belief no matchmaker quorum can take"
         );
         let adopted = (self.belief.since() != Ballot::zero()).then_some(self.belief.since());
         let member = self.belief.config().contains(me);
@@ -1572,7 +1592,11 @@ impl ColocatedNode {
         let Some(matchmaking) = self.matchmaking.as_mut() else {
             return MatchStep::Ignored;
         };
-        matchmaking.refuse(matchmaker);
+        if let MatchRefusal::Retired { node } = refusal {
+            matchmaking.refuse_retired(matchmaker, node);
+        } else {
+            matchmaking.refuse(matchmaker);
+        }
         if matchmaking.quorum_reachable(matchmakers) {
             probe!(
                 reachable,

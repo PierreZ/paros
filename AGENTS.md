@@ -638,9 +638,11 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   reconfiguration it asked for above the floor names, and ask no retirement check of one
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding
-  it retired, while that matchmaker reports the reconfiguration as effective. So a node learns
-  each node a `Retired` refusal names (`retired_heard`), never adopts a configuration that names
-  one, and a belief that names one is probed again and falls back (#1692 (no leader after a
+  it retired, while that matchmaker reports the reconfiguration as effective. So a node records
+  which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`); it
+  never adopts a configuration that those matchmakers leave with no quorum, and a belief that
+  no quorum can take is probed again and falls back, never below a leadership it knows won. One
+  refusal proves nothing: the others may still take the configuration (#1692 (no leader after a
   check of a named node), `retire-fence/takeover_*`).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is

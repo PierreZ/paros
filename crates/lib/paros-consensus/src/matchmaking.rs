@@ -199,12 +199,12 @@ pub struct Matchmaking {
     /// and the proposer waits for f + 1 `MatchB`). The campaign ends only
     /// once the others cannot make a quorum.
     refused: BTreeSet<MatchmakerId>,
-    /// Nodes the candidate heard held retired (`MatchRefusal::Retired`,
-    /// #1692 (no leader after a check of a named node)). A reconfiguration
-    /// that names one is never effective here: no campaign on it can take
-    /// a matchmaker quorum. Its registration stays in the history, and
-    /// Phase 1 covers it.
-    retired: BTreeSet<NodeId>,
+    /// The matchmakers the candidate heard hold a node retired, and the set
+    /// they belong to (#1692 (no leader after a check of a named node)). A
+    /// reconfiguration that no quorum of that set can take is never
+    /// effective here. Its registration stays in the history, and Phase 1
+    /// covers it.
+    retired: Option<(RetiredHeard, MatchmakerSet)>,
 }
 
 impl Matchmaking {
@@ -227,29 +227,34 @@ impl Matchmaking {
             watermark: Ballot::zero(),
             disagreements: 0,
             refused: BTreeSet::new(),
-            retired: BTreeSet::new(),
+            retired: None,
         };
         matchmaking.assert_invariants();
         matchmaking
     }
 
-    /// The same phase, with `retired` the nodes the candidate already heard
-    /// held retired: no reconfiguration that names one becomes effective.
+    /// The same phase, with what the candidate heard of the nodes that the
+    /// matchmakers of `matchmakers` hold retired: no reconfiguration that no
+    /// quorum of them can take becomes effective.
     #[must_use]
-    pub(crate) fn skipping(mut self, retired: BTreeSet<NodeId>) -> Self {
+    pub(crate) fn skipping(mut self, retired: RetiredHeard, matchmakers: MatchmakerSet) -> Self {
         assert!(
             self.effective.is_none(),
             "the retired nodes are set before any answer"
         );
-        self.retired = retired;
+        self.retired = Some((retired, matchmakers));
         self
     }
 
-    /// A matchmaker refused the campaign as naming `node`, which it holds
-    /// retired: no later answer makes a reconfiguration that names it
-    /// effective. An effective configuration taken before stays.
-    pub(crate) fn hold_retired(&mut self, node: NodeId) {
-        self.retired.insert(node);
+    /// `matchmaker` refused the campaign as naming `node`, which it holds
+    /// retired for good: the refusal counts as no answer
+    /// ([`Self::refuse`]), and the phase learns it. An effective
+    /// configuration taken before stays.
+    pub(crate) fn refuse_retired(&mut self, matchmaker: MatchmakerId, node: NodeId) {
+        self.refuse(matchmaker);
+        if let Some((retired, _)) = self.retired.as_mut() {
+            retired.hear(matchmaker, node);
+        }
     }
 
     /// The phase's own invariants: a matchmaker is mid-answer or done, never
@@ -499,10 +504,10 @@ impl Matchmaking {
     /// Raise the effective configuration to `(ballot, config)` when it is
     /// newer than the one held (monotone in the ballot).
     fn raise_effective(&mut self, ballot: Ballot, config: &AcceptorConfig) {
-        if config
-            .members()
-            .iter()
-            .any(|node| self.retired.contains(node))
+        if self
+            .retired
+            .as_ref()
+            .is_some_and(|(retired, matchmakers)| retired.blocks(config, matchmakers))
         {
             probe!(
                 reachable,
@@ -754,6 +759,49 @@ impl Matchmaking {
             "a reconfiguration is never stale"
         );
         Some((*newest, config.clone()))
+    }
+}
+
+/// What a node heard of the nodes that the matchmakers hold retired
+/// (`MatchRefusal::Retired`, #1692 (no leader after a check of a named
+/// node)): for each node, the matchmakers that refused a campaign of this
+/// node as naming it. A matchmaker never drops a node it holds retired, so
+/// each entry stays true. One refusal proves little: the others may still
+/// take the configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RetiredHeard {
+    by: BTreeMap<NodeId, BTreeSet<MatchmakerId>>,
+}
+
+impl RetiredHeard {
+    /// `matchmaker` refused a campaign as naming `node`, which it holds
+    /// retired.
+    pub(crate) fn hear(&mut self, matchmaker: MatchmakerId, node: NodeId) {
+        self.by.entry(node).or_default().insert(matchmaker);
+    }
+
+    /// Whether no campaign on `config` can register at a quorum of
+    /// `matchmakers`: the matchmakers heard to hold a node of `config`
+    /// retired leave no quorum.
+    #[must_use]
+    pub fn blocks(&self, config: &AcceptorConfig, matchmakers: &MatchmakerSet) -> bool {
+        let refusers: BTreeSet<MatchmakerId> = config
+            .members()
+            .iter()
+            .filter_map(|node| self.by.get(node))
+            .flatten()
+            .copied()
+            .collect();
+        if refusers.is_empty() {
+            return false;
+        }
+        let open: BTreeSet<MatchmakerId> = matchmakers
+            .members()
+            .iter()
+            .copied()
+            .filter(|m| !refusers.contains(m))
+            .collect();
+        !matchmakers.has_quorum(&open)
     }
 }
 

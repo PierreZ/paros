@@ -67,11 +67,15 @@
 (*         "none"    = the rule of #1002: a matchmaker that agreed keeps the *)
 (*                     record for good.                                      *)
 (*         "skip"    = a matchmaker refuses each campaign that names a node *)
-(*                     it holds retired, and the owner learns that node      *)
-(*                     (`MatchRefusal::Retired`). A probe and a stale        *)
-(*                     campaign of a node do not adopt a reconfiguration     *)
-(*                     that names a node it learned, and a node whose belief *)
-(*                     names one falls back to such a probe, even below.     *)
+(*                     it holds retired, and the owner learns which         *)
+(*                     matchmaker holds which node (`MatchRefusal::Retired`, *)
+(*                     `RetiredHeard`). A configuration is skipped when the  *)
+(*                     matchmakers learned to hold a node of it leave no     *)
+(*                     quorum. A node does not campaign on a skipped belief; *)
+(*                     a probe and a stale campaign do not adopt a skipped   *)
+(*                     reconfiguration; a skipped belief falls back to a     *)
+(*                     probe, below it too, never below the highest          *)
+(*                     leadership at or below it.                            *)
 (*         "release" = a node whose check heard a registration that names it *)
 (*                     ends the check and releases it: each matchmaker drops *)
 (*                     the record of that check, and refuses a late ask of   *)
@@ -110,7 +114,7 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           refused,  \* ballot -> matchmakers that refused it as naming a retired node
           failed,   \* the checks <<node, watermark>> that heard a registration naming the node
           released, \* matchmaker -> the checks <<node, watermark>> it released (Fix = "release")
-          learned   \* node -> the nodes it heard held retired in a refusal (Fix = "skip")
+          learned   \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip")
 
 rvars == <<crashed, refused, failed, released, learned>>
 vars == <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -181,9 +185,17 @@ Removed ==
     {x \in UNION ({C0} \cup {cfgOf[b] : b \in {y \in Ballots : status[y] # "idle"}}) :
         \E r \in Ballots : status[r] # "idle" /\ kind[r] = Reconf /\ x \notin cfgOf[r]}
 
+\* Fix = "skip": a node that heard L (which matchmaker holds which node
+\* retired) skips c when those matchmakers leave no quorum for c.
+SkippedBy(L, c) ==
+    /\ Fix = "skip"
+    /\ ~ \E Q \in MMQuorums : \A m \in Q : ~ \E x \in c : <<x, m>> \in L
+Skipped(n, c) == SkippedBy(learned[n], c)
+
 \* An ordinary campaign: a member of its own belief registers that belief.
 Campaign(n, b) ==
     /\ n \in belief[n][2]
+    /\ ~ Skipped(n, belief[n][2])
     /\ Open(n, b, belief[n][2], Belief)
 
 \* A reconfiguration is a round change of the leader with a new configuration.
@@ -218,9 +230,6 @@ Reconfs(b) == {r \in hist[b] : r[3] = Reconf}
 \* Matchmaker m holds retired a node that the configuration of b names.
 TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
 
-\* Fix = "skip": a node that heard the nodes L held retired skips c.
-SkippedBy(L, c) == Fix = "skip" /\ c \cap L # {}
-Skipped(n, c) == SkippedBy(learned[n], c)
 
 \* Some matchmaker quorum holds no node of c retired: a campaign of c can
 \* register.
@@ -318,12 +327,20 @@ EffCfgBy(L, Q) ==
     IN  IF B = {} THEN <<0, C0>> ELSE <<Max(B), cfgOf[Max(B)]>>
 EffCfg(n, Q) == EffCfgBy(learned[n], Q)
 
+\* The highest ballot at or below b that led: a leadership in force at b.
+WonBelow(b) ==
+    LET W == {x \in Ballots : x <= b /\ status[x] = "leading"}
+    IN  IF W = {} THEN 0 ELSE Max(W)
+
 \* A probe adopts a reconfiguration above the belief. With Fix = "skip", a
-\* node whose belief names a node it heard held retired also adopts a
-\* lower one.
+\* node whose belief is skipped also adopts a lower one, never below a
+\* leadership in force at its belief. The code keeps only the leadership
+\* this node knows won, which may be lower: the model lets fewer steps.
 ProbeTakesBy(L, n, e) ==
     \/ e[1] > belief[n][1]
-    \/ SkippedBy(L, belief[n][2]) /\ e # belief[n]
+    \/ /\ SkippedBy(L, belief[n][2])
+       /\ e # belief[n]
+       /\ e[1] >= WonBelow(belief[n][1])
 ProbeTakes(n, e) == ProbeTakesBy(learned[n], n, e)
 
 Probe(n, Q) ==
@@ -332,6 +349,26 @@ Probe(n, Q) ==
        IN  /\ ProbeTakes(n, e)
            /\ belief' = [belief EXCEPT ![n] = e]
            /\ fence' = [fence EXCEPT ![n] = IF n \in e[2] THEN Up(@, e[1]) ELSE @]
+    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
+                   prom, eff, acks, retired, restarts>>
+    /\ UNCHANGED rvars
+
+\* With Fix = "skip", a skipped belief that no answer of Q gives a
+\* configuration to fall back to (none at or above the leadership in force
+\* at it) falls back to that leadership's configuration
+\* (`adopt_probed`). The bootstrap case is `Probe`'s: EffCfg is <<0, C0>>.
+ProbeFallBack(n, Q) ==
+    /\ Fix = "skip"
+    /\ n \notin retired \cup crashed
+    /\ SkippedBy(learned[n], belief[n][2])
+    /\ LET w == WonBelow(belief[n][1])
+           c == cfgOf[w]
+       IN  /\ w > 0
+           /\ EffCfg(n, Q)[1] < w
+           /\ ~ SkippedBy(learned[n], c)
+           /\ c # belief[n][2]
+           /\ belief' = [belief EXCEPT ![n] = <<belief[n][1], c>>]
+           /\ fence' = [fence EXCEPT ![n] = IF n \in c THEN Up(@, belief[n][1]) ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
@@ -417,7 +454,9 @@ RefuseRetired(b, m) ==
     /\ TombNames(m, b)
     /\ refused' = [refused EXCEPT ![b] = @ \cup {m}]
     /\ learned' = [learned EXCEPT ![owner[b]] =
-                      IF Fix = "skip" THEN @ \cup ({t[1] : t \in tomb[m]} \cap cfgOf[b]) ELSE @]
+                      IF Fix = "skip"
+                      THEN @ \cup {<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in cfgOf[b]}}
+                      ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, crashed,
                    failed, released>>
@@ -467,6 +506,7 @@ Next ==
     \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b) \/ Effective(b)
     \/ \E n \in Nodes : Restart(n)
     \/ \E n \in Nodes, Q \in MMQuorums : Probe(n, Q)
+    \/ \E n \in Nodes, Q \in MMQuorums : ProbeFallBack(n, Q)
     \* The switch Ask takes or leaves whole steps here.
     \/ \E n \in Nodes, w \in Ballots : Retire(n, w)
     \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, m \in Matchmakers : AskOne(n, w, m)
@@ -587,6 +627,11 @@ BeliefUp(n) ==
 
 BeliefGrows == [][\A n \in Nodes : BeliefUp(n)]_vars
 
+\* Not a real property. With Fix = "skip", TLC must find a trace where a
+\* skipped belief falls back below itself (`skip_falls_reach`).
+NoFallBack ==
+    [][\A n \in Nodes : belief'[n][1] >= belief[n][1] \/ belief'[n] = <<0, C0>>]_vars
+
 \* An effective floor is a ballot that led.
 EffLed == \A b \in eff : status[b] = "leading"
 
@@ -699,19 +744,19 @@ Phase1Live ==
 \* #1692 (no leader after a check of a named node): some live node can
 \* still open a campaign that a matchmaker quorum registers. It may first
 \* follow a leadership above its belief or take a probe. With Fix = "skip",
-\* a node whose belief no matchmaker quorum takes is refused when it
-\* campaigns on it, and learns the nodes held retired that it names
-\* (`Taught`). When it fails,
+\* a campaign on a belief that no matchmaker quorum takes hears the refusal
+\* of each matchmaker that holds a node of it retired (`Taught`), and a
+\* skipped belief is no option. When it fails,
 \* every live node is held on a configuration that no matchmaker quorum
 \* takes: once the leader stops, no leader is elected again, since a belief
 \* only goes back at a restart.
 Taught(n) ==
     learned[n] \cup
-        IF Registrable(belief[n][2]) THEN {}
-        ELSE {t[1] : t \in UNION {tomb[m] : m \in Matchmakers}} \cap belief[n][2]
+        IF Registrable(belief[n][2]) \/ Fix # "skip" THEN {}
+        ELSE UNION {{<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in belief[n][2]}} : m \in Matchmakers}
 
 Options(n) ==
-    {belief[n]}
+    {o \in {belief[n]} : ~ SkippedBy(Taught(n), o[2])}
     \cup {<<b, cfgOf[b]>> : b \in {x \in Ballots : status[x] = "leading" /\ x > belief[n][1]}}
     \cup {e \in {EffCfgBy(Taught(n), Q) : Q \in MMQuorums} : ProbeTakesBy(Taught(n), n, e)}
 

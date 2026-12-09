@@ -764,3 +764,76 @@ fn a_belief_refused_for_a_retired_node_falls_back_to_the_configuration_below() {
         "a matchmaker quorum takes the campaign, and Phase 1 runs"
     );
 }
+
+/// The mirror of the case above (#1692): the reconfiguration to `{1,4,5}`
+/// reaches matchmakers 0 and 2, a quorum, and only matchmaker 1 answered
+/// the check of node 4 first and holds it retired. Matchmaker 1's refusal
+/// counts as no answer, and matchmakers 0 and 2 take every campaign on
+/// `{1,4,5}`. One refusal proves nothing: the node keeps the configuration
+/// and never falls back to `{0,1,2}`, which would roll the reconfiguration
+/// back.
+#[test]
+fn a_refusal_that_leaves_a_quorum_keeps_the_belief() {
+    let mut mms = registries(3);
+    let mut n1 = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    let generation = n1
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let old = cfg(&[0, 1, 2]);
+    let named = cfg(&[1, 4, 5]);
+    let w = ballot(2, 2);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(2), w, old.clone(), generation),
+    );
+    let mut ask = MatchRequest::probe(NodeId(4), ballot(1, 4), old.clone(), generation);
+    ask.purpose = MatchPurpose::Retire { watermark: w };
+    let _ = matchmake(&mut mms, vec![(MatchmakerId(1), ask)]);
+    let reconfigure = MatchRequest::reconfigure(NodeId(2), ballot(3, 2), named.clone(), generation);
+    for m in [0, 2] {
+        mms[m].step(reconfigure.clone());
+        mms[m].ready().advance();
+    }
+    let mut campaigned = Vec::new();
+    let mut retired_refusals = 0;
+    let mut prepared = 0;
+    for _ in 0..4 {
+        fire_election(&mut n1);
+        loop {
+            let (msgs, mut requests) = drain_with(&mut n1, |ready| ready.match_requests().to_vec());
+            if sends(&msgs, "Prepare") {
+                prepared += 1;
+            }
+            // Matchmaker 1 answers first.
+            requests.sort_by_key(|(m, _)| *m != MatchmakerId(1));
+            if requests.is_empty() {
+                break;
+            }
+            for (_, request) in &requests {
+                if !request.purpose.is_probe() && !campaigned.contains(&request.config) {
+                    campaigned.push(request.config.clone());
+                }
+            }
+            for reply in matchmake(&mut mms, requests) {
+                if matches!(
+                    reply.outcome,
+                    MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(4) })
+                ) {
+                    retired_refusals += 1;
+                }
+                let _ = n1.on_match_reply(reply);
+            }
+        }
+    }
+    assert!(retired_refusals > 1, "matchmaker 1 refuses each campaign");
+    assert_eq!(
+        campaigned,
+        vec![named],
+        "node 1 campaigns only on the effective configuration"
+    );
+    assert!(
+        prepared > 1,
+        "matchmakers 0 and 2 take each campaign, and Phase 1 runs"
+    );
+}

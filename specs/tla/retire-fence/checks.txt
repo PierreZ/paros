@@ -51,11 +51,13 @@ no_rebook                 pass       long
 # takeover holds. `takeover_skip`: the rule of the
 # core (`Fix = "skip"`). `takeover_release`: the rule not taken, a failed
 # check released at each matchmaker (liveness, 23 min). The `skip_*` checks
-# run older pass checks with the rule on.
+# run older pass checks with the rule on; `skip_falls_reach` (a control)
+# shows that a skipped belief does fall back below itself.
 takeover_reach            violation  ci
 takeover_none_live        violation  long
 takeover_operator         pass       ci
 takeover_skip             pass       ci
+skip_falls_reach          violation  ci
 skip_crash_small          pass       ci
 skip_no_rebook_small      pass       ci
 takeover_release          pass       long

@@ -68,12 +68,15 @@ leader is elected again (a coverage walk of 2026-12-09 found it). The checks
 `takeover_reach` and `takeover_none_live` of `specs/tla/retire-fence/` (three matchmakers) find
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 
-The rule (`Fix = "skip"`, `takeover_skip`): a node learns from each `Retired` refusal the node
-that the matchmaker holds retired (`ColocatedNode`, `retired_heard`). It never adopts a
-configuration that names such a node, from a probe or as the effective configuration of a
-campaign, and a belief that names one is probed again and falls back to the highest effective
-configuration that names none (or to the bootstrap). The registration stays in the history, and
-Phase 1 covers it. The rule is on the node only, in volatile state: no new message and no new
+The rule (`Fix = "skip"`, `takeover_skip`): a node records from each `Retired` refusal which
+matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops that record, so
+a configuration is dead when the matchmakers that hold a node of it retired leave no quorum. One
+refusal is not enough: the other matchmakers may still take the configuration, and falling back
+then would roll a reconfiguration back. A node never adopts a dead configuration, from a probe
+or as the effective configuration of a campaign, and does not campaign on a dead belief: it
+probes again and falls back to the highest effective configuration that is not dead, never
+below a leadership it knows won. The registration stays in the history, and Phase 1 covers
+it. The rule is on the node only, in volatile state: no new message and no new
 matchmaker state. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
 check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
 for the handover.
