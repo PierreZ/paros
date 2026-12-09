@@ -2120,7 +2120,7 @@ impl Cluster {
     /// A node that does not lead campaigns while a leader stands. With
     /// [`Cluster::deafens`], the leader it deposes may go on leading for a
     /// while and learn the new leader's decisions.
-    fn usurp(&mut self, cx: &mut Cx<'_, Self>) {
+    pub(super) fn usurp(&mut self, cx: &mut Cx<'_, Self>) {
         if self.leaders().is_empty() {
             return;
         }
@@ -2130,7 +2130,33 @@ impl Cluster {
             .filter(|s| s.live.as_ref().is_some_and(|node| !node.is_leader()))
             .map(|s| s.id)
             .collect();
-        let Some(&id) = cx.rng().pick(&others) else {
+        // A retiring walk prefers a node that has not heard the newest
+        // reconfiguration the operator asked for: its belief still names a
+        // node that this reconfiguration leaves out. Its campaign registers
+        // that belief, and once the operator retires the node, each
+        // matchmaker that holds it retired refuses a re-ask
+        // (`MatchRefusal::Retired`). On its own clock, a node seldom
+        // campaigns in that short window.
+        let newest = self.asked.last().map(|(_, members)| members.clone());
+        let stale: Vec<NodeId> = others
+            .iter()
+            .copied()
+            .filter(|id| {
+                let (Some(newest), Some(node)) = (&newest, self.node(*id).live.as_ref()) else {
+                    return false;
+                };
+                node.acceptors()
+                    .members()
+                    .iter()
+                    .any(|member| !newest.contains(member))
+            })
+            .collect();
+        let pool = if self.flavor.steer == Steer::Retiring && !stale.is_empty() {
+            &stale
+        } else {
+            &others
+        };
+        let Some(&id) = cx.rng().pick(pool) else {
             return;
         };
         sometimes!(true, reach::USURPED);

@@ -123,6 +123,11 @@ impl Cluster {
     pub(super) fn operate(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.rng().chance(1, 2) {
             self.reconfigure(cx);
+            // Half of the reconfigurations meet a campaign of a node that
+            // has not heard them yet (`Cluster::usurp`).
+            if cx.rng().chance(1, 2) {
+                self.usurp(cx);
+            }
         } else {
             self.retire(cx);
         }
