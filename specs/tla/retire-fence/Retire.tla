@@ -272,7 +272,7 @@ Phase1Done(b) ==
     /\ \A c \in PriorCfgs(b) : Alive(c)
     /\ Live(cfgOf[b])
     /\ status' = [status EXCEPT ![b] = "leading"]
-    /\ known' = [known EXCEPT ![owner[b]] = Up(@, b)]
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![owner[b]] = Up(@, b)] ELSE known
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
     /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
@@ -289,7 +289,7 @@ Hear(n, b) ==
     /\ b > belief[n][1]
     /\ belief' = [belief EXCEPT ![n] = <<b, cfgOf[b]>>]
     /\ fence' = [fence EXCEPT ![n] = IF n \in cfgOf[b] THEN Up(@, b) ELSE @]
-    /\ known' = [known EXCEPT ![n] = Up(@, b)]
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = Up(@, b)] ELSE known
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
     /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
@@ -324,8 +324,10 @@ Restart(n) ==
     /\ fence' = [fence EXCEPT ![n] = IF Fence = "durable" THEN @ ELSE 0]
     /\ acks' = [acks EXCEPT ![n] = {}]
     /\ learned' = [learned EXCEPT ![n] = {}]
-    /\ known' = [known EXCEPT ![n] = 0]
-    /\ stopped' = stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = 0] ELSE known
+    /\ stopped' = IF Fix = "skip"
+                  THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+                  ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, retired>>
     /\ UNCHANGED <<crashed, refused, failed, released>>
@@ -458,7 +460,9 @@ Crash(n) ==
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
-    /\ stopped' = stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+    /\ stopped' = IF Fix = "skip"
+                  THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+                  ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, refused,
                    failed, released, learned, known>>
