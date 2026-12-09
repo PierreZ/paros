@@ -2119,7 +2119,8 @@ impl Cluster {
 
     /// A node that does not lead campaigns while a leader stands. With
     /// [`Cluster::deafens`], the leader it deposes may go on leading for a
-    /// while and learn the new leader's decisions.
+    /// while and learn the new leader's decisions. A retiring walk prefers
+    /// a node whose belief is older than the newest reconfiguration asked.
     pub(super) fn usurp(&mut self, cx: &mut Cx<'_, Self>) {
         if self.leaders().is_empty() {
             return;
@@ -2137,25 +2138,22 @@ impl Cluster {
         // matchmaker that holds it retired refuses a re-ask
         // (`MatchRefusal::Retired`). On its own clock, a node seldom
         // campaigns in that short window.
-        let newest = self.asked.last().map(|(_, members)| members.clone());
-        let stale: Vec<NodeId> = others
-            .iter()
-            .copied()
-            .filter(|id| {
-                let (Some(newest), Some(node)) = (&newest, self.node(*id).live.as_ref()) else {
-                    return false;
-                };
-                node.acceptors()
-                    .members()
-                    .iter()
-                    .any(|member| !newest.contains(member))
-            })
-            .collect();
-        let pool = if self.flavor.steer == Steer::Retiring && !stale.is_empty() {
-            &stale
-        } else {
-            &others
+        let stale: Vec<NodeId> = match self.asked.last() {
+            Some((_, newest)) if self.flavor.steer == Steer::Retiring => others
+                .iter()
+                .copied()
+                .filter(|id| {
+                    self.node(*id).live.as_ref().is_some_and(|node| {
+                        node.acceptors()
+                            .members()
+                            .iter()
+                            .any(|member| !newest.contains(member))
+                    })
+                })
+                .collect(),
+            _ => Vec::new(),
         };
+        let pool = if stale.is_empty() { &others } else { &stale };
         let Some(&id) = cx.rng().pick(pool) else {
             return;
         };
