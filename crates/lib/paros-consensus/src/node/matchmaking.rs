@@ -828,7 +828,11 @@ impl ColocatedNode {
             }
             Answer::Probed(effective, latest, named, retiring) => Answer::Probed(
                 self.unretired(effective),
-                latest.filter(|(_, config)| !self.quorum_refuses(config)),
+                // Wire input: a registration that names a node outside
+                // this pool is never a fallback (the #189 guard).
+                latest.filter(|(_, config)| {
+                    config.is_drawn_from(&self.pool) && !self.quorum_refuses(config)
+                }),
                 named,
                 retiring,
             ),
@@ -1365,11 +1369,13 @@ impl ColocatedNode {
     /// the probe found, below the matched fact too, but never below a
     /// leadership this node knows won: that leadership's configuration is
     /// in force at its ballot. When no answer names an effective one, it
-    /// falls back to the highest registration of either kind that an
-    /// answer names (`latest`: a campaign on a belief that won is one, and
-    /// a node that restarted knows no leadership won), else to the
-    /// configuration of the leadership it knows won, else to the bootstrap.
-    /// When those are dead too, the belief stays, and the next election
+    /// falls back to the configuration of the leadership it knows won;
+    /// with none known (a node that restarted), to the highest
+    /// registration of either kind that an answer names (`latest`: a
+    /// campaign on a belief that won is one); else to the bootstrap. A
+    /// fallback binds at the belief's ballot, so it never moves the belief
+    /// backwards, and it matches no reconfiguration fact. When the
+    /// fallback is dead too, the belief stays, and the next election
     /// timeout probes again.
     fn adopt_probed(
         &mut self,
@@ -1402,16 +1408,18 @@ impl ColocatedNode {
             self.adopt_configuration(config, ballot.max(since));
             self.bind_fact(ballot);
         } else if refused {
-            // No effective configuration to fall back to: the highest
-            // registration a matchmaker holds, at or above the won
-            // leadership; else the configuration that leadership ran on,
-            // in force at its ballot; with no leadership known won, the
-            // bootstrap. A restart forgets the won leadership, so the
-            // registration of a campaign that won comes first.
-            let fallback = latest
-                .filter(|(ballot, _)| *ballot >= won)
-                .map(|(_, config)| config)
-                .or_else(|| self.belief.stored_basis().map(|basis| basis.config.clone()))
+            // No effective configuration to fall back to: the
+            // configuration of the leadership this node knows won, in force
+            // at its ballot. With none known (a restart forgets it), the
+            // highest registration a matchmaker holds: a campaign on a
+            // belief that won is one. Else the bootstrap. A belief
+            // registration may be a campaign that never won, so it never
+            // comes before a leadership this node knows won.
+            let fallback = self
+                .belief
+                .stored_basis()
+                .map(|basis| basis.config.clone())
+                .or_else(|| latest.map(|(_, config)| config))
                 .unwrap_or_else(|| self.config.bootstrap());
             if !self.quorum_refuses(&fallback) {
                 assert!(

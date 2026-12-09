@@ -211,6 +211,9 @@ Reconfigure(n, b, c) ==
     /\ OperatorRule => c \cap retired = {}
     /\ ~Rebook => c \cap Removed = {}
     /\ Live(c)
+    \* Fix = "skip": a leader refuses a configuration it skips
+    \* (`ReconfigureRefusal::Retired`).
+    /\ ~ Skipped(n, c)
     /\ Open(n, b, c, Reconf)
 
 \* Matchmaker m registers b if b is above each record it holds and not below
@@ -370,12 +373,13 @@ LatestOf(L, m) ==
 LatestBy(L, Q) == UNION {LatestOf(L, m) : m \in Q}
 
 \* The fallback of a skipped belief that no effective configuration of Q
-\* gives: the highest registration of Q at or above the leadership the node
-\* knows won, else that leadership's configuration, else the bootstrap.
+\* gives: the configuration of the leadership the node knows won; with none
+\* known, the highest registration of Q; else the bootstrap.
 FallBackBy(L, n, Q) ==
-    LET R == {r \in LatestBy(L, Q) : r[1] >= known[n]}
-    IN  IF R # {} THEN (CHOOSE r \in R : \A x \in R : x[1] <= r[1])[2]
-        ELSE IF known[n] = 0 THEN C0 ELSE cfgOf[known[n]]
+    LET R == LatestBy(L, Q)
+    IN  IF known[n] # 0 THEN cfgOf[known[n]]
+        ELSE IF R # {} THEN (CHOOSE r \in R : \A x \in R : x[1] <= r[1])[2]
+        ELSE C0
 
 ProbeFallBack(n, Q) ==
     /\ Fix = "skip"

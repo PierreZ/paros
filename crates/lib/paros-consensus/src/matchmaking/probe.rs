@@ -187,12 +187,6 @@ impl MembershipProbe {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    /// The highest registration of either kind the answers named.
-    #[must_use]
-    pub(crate) fn latest(&self) -> Option<&(Ballot, AcceptorConfig)> {
-        self.latest.as_ref()
-    }
-
     #[must_use]
     pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         // Only an answer names an effective configuration.
@@ -203,5 +197,11 @@ impl MembershipProbe {
             );
         }
         self.effective.as_ref()
+    }
+
+    /// The highest registration of either kind the answers named.
+    #[must_use]
+    pub(crate) fn latest(&self) -> Option<&(Ballot, AcceptorConfig)> {
+        self.latest.as_ref()
     }
 }

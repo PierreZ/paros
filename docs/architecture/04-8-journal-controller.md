@@ -76,11 +76,14 @@ then would roll a reconfiguration back. A node never adopts a dead configuration
 or as the effective configuration of a campaign, and does not campaign on a dead belief: it
 probes again and falls back, never below a leadership it knows won. The fallback is, in order:
 the highest effective configuration that a probe answer names and that is not dead; else the
-highest registration of either kind that a probe answer names (`MatchOutcome::Probed::latest`),
-since a campaign on a belief that won is registered at a quorum but never moves the effective
-configuration; else the configuration of the leadership it knows won; else the bootstrap. A
-node that restarts forgets the leadership it knew and the refusals it heard, so the second step
-is what lets it find the configuration in force after a restart. The registration stays in the
+configuration of the leadership it knows won; else, when it knows none, the highest
+registration of either kind that a probe answer names (`MatchOutcome::Probed::latest`), since a
+campaign on a belief that won is registered at a quorum but never moves the effective
+configuration; else the bootstrap. A node that restarts forgets the leadership it knew and the
+refusals it heard, so the third step is what lets it find the configuration in force after a
+restart. A belief registration may be a campaign that never won, so it never comes before a
+leadership the node knows won. A leader refuses a reconfiguration onto a dead configuration
+(`ReconfigureRefusal::Retired`). The registration stays in the
 history, and Phase 1 covers it. The rule is on the node, in volatile state, plus one field of
 the probe answer: no new message and no new matchmaker state. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
 check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule

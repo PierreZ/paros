@@ -69,6 +69,11 @@ pub enum ReconfigureRefusal {
     NoMatchmakers,
     /// The requested configuration is the one already in force.
     Unchanged,
+    /// The matchmakers that this node heard hold a node of the requested
+    /// configuration retired leave no matchmaker quorum to register it
+    /// (#1692 (no leader after a check of a named node)): its campaign
+    /// could never end.
+    Retired,
     /// The requested configuration names a node outside the addressable
     /// pool, which this deployment can neither reach nor prepare.
     UnknownMember,
@@ -183,6 +188,9 @@ impl ColocatedNode {
         }
         if config == self.belief.config() {
             return ReconfigureResult::Refused(ReconfigureRefusal::Unchanged);
+        }
+        if self.quorum_refuses(config) {
+            return ReconfigureResult::Refused(ReconfigureRefusal::Retired);
         }
         // The leader simply advances to a fresh ballot (MMP §4.3), settled or
         // not: an open recovery or repair probe dies with the old ballot, and

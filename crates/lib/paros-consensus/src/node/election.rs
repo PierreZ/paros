@@ -56,28 +56,23 @@ impl ColocatedNode {
             self.probe_membership();
             return;
         }
-        // The configuration this node would campaign on: the one its
-        // matching campaign registers (a reconfiguration's own), else its
-        // belief.
-        let asked = self
-            .matchmaking
-            .as_ref()
-            .map_or_else(|| self.belief.config(), Matchmaking::config);
+        // Every caller steps a node with no open campaign here.
+        assert!(
+            self.matchmaking.is_none(),
+            "a leader check meets no open matchmaking phase"
+        );
         if self.config.has_matchmakers()
-            && (self.role == NodeRole::Follower || self.matchmaking.is_some())
-            && self.quorum_refuses(asked)
+            && self.role == NodeRole::Follower
+            && self.quorum_refuses(self.belief.config())
         {
-            // A configuration that no matchmaker quorum can take (the
-            // matchmakers that hold a node of it retired leave no quorum)
-            // takes no campaign: probe again, and fall back (#1692 (no
-            // leader after a check of a named node), `retired_heard`). A
-            // candidate still matching gives its campaign up first; a
-            // Phase 1 that a matchmaker quorum took runs on.
+            // A belief that no matchmaker quorum can take (the matchmakers
+            // that hold a node of it retired leave no quorum) takes no
+            // campaign: probe again, and fall back (#1692 (no leader after
+            // a check of a named node), `retired_heard`).
             probe!(
                 reachable,
                 "matchmaking: a belief naming a retired node is probed again"
             );
-            self.become_follower(None);
             self.probe_membership();
             return;
         }

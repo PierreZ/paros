@@ -642,9 +642,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`); it
   never adopts a configuration that those matchmakers leave with no quorum, and a belief that
   no quorum can take is probed again and falls back, never below a leadership it knows won: to
-  an effective configuration a probe answer names, else to the highest registration of either
-  kind one names (`MatchOutcome::Probed::latest`, which a restarted node needs), else to the
-  won leadership's configuration, else to the bootstrap. One
+  an effective configuration a probe answer names, else to the won leadership's configuration,
+  else (a restarted node knows none) to the highest registration of either kind an answer names
+  (`MatchOutcome::Probed::latest`), else to the bootstrap. A leader refuses a reconfiguration
+  onto such a configuration (`ReconfigureRefusal::Retired`). One
   refusal proves nothing: the others may still take the configuration (#1692 (no leader after a
   check of a named node), `retire-fence/takeover_*`).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the

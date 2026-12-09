@@ -534,6 +534,10 @@ fn refusal_text(id: NodeId, refusal: ReconfigureRefusal, members: &str) -> Strin
         ReconfigureRefusal::Unchanged => {
             format!("{members} is the acceptor set already in force.")
         }
+        ReconfigureRefusal::Retired => format!(
+            "{members} names a node that the matchmakers hold retired. Too few matchmakers \
+             are left to register it, so its campaign could never end."
+        ),
         ReconfigureRefusal::UnknownMember => format!(
             "{members} names a node this deployment cannot reach. A new acceptor must be in \
              the pool before it can be added to a configuration."
