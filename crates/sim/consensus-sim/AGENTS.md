@@ -43,8 +43,9 @@ Test only: `publish = false`, never a dependency of another crate.
 - **A steer bends the walk, never the core.** A steer is a choice of the driver that makes a
   rare state likely: an aimed fault (`cluster/faults.rs` strikes the split floor), a
   flavor with a small quorum or small pages. It stays a legal move of a real deployment.
-- The moonpool rev of `moonpool-walk`, `moonpool-assertions` and `moonpool-tla` here is the rev
-  of the `moonpool-assertions` line of `paros-consensus`: one copy of the assertion table.
+- The moonpool version of `moonpool-walk`, `moonpool-assertions`, `moonpool-tla` and
+  `moonpool-explorer` here is the crates.io version of the `moonpool-assertions` line of
+  `paros-consensus`: one copy of the assertion table.
 - **A trace records only the steps that change the model's state** (#1198 (trace checking)). A
   step is recorded when its batch reached the disk; a message sent again is not a step. Each
   event names the action of the model it is, with every argument, so TLC follows the trace with

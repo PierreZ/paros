@@ -49,11 +49,10 @@ all-features = true
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
 tracing = { version = "0.1", optional = true }
-# Pure std, zero dependencies, wasm-safe. Pinned to the same moonpool rev as
+# Pure std, zero dependencies, wasm-safe. From crates.io, at the same version as
 # every other moonpool line (advanced together): the probes must land in the
 # simulation's own assertion table, so the workspace must resolve one copy.
-# `version` is what a crates.io publish of paros-consensus resolves instead.
-moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "989a5b784fdbffcc9c35c9ce3d0840f794fb7661", version = "0.8", optional = true }
+moonpool-assertions = { version = "0.9.0", optional = true }
 
 [lints]
 workspace = true
