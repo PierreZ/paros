@@ -241,9 +241,14 @@ pub enum MatchStep {
 /// configuration, or a refusal of either.
 enum Answer {
     Page(RegisteredPage),
-    /// The effective configuration, and the highest registration that names
-    /// the asker (#1002 (retire fence gaps)).
-    Probed(Option<(Ballot, AcceptorConfig)>, Option<Ballot>),
+    /// The effective configuration, the highest registration that names
+    /// the asker (#1002 (retire fence gaps)), and the floor of the
+    /// retirement check the probe asked, if any.
+    Probed(
+        Option<(Ballot, AcceptorConfig)>,
+        Option<Ballot>,
+        Option<Ballot>,
+    ),
     Refused(MatchRefusal),
 }
 
@@ -252,7 +257,11 @@ fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer) {
     let to = reply.to;
     let ballot = reply.ballot;
     let answer = match reply.outcome {
-        MatchOutcome::Probed { effective, named } => Answer::Probed(effective, named),
+        MatchOutcome::Probed {
+            effective,
+            named,
+            retiring,
+        } => Answer::Probed(effective, named, retiring),
         outcome => match RegisteredPage::from_outcome(outcome) {
             Some(Ok(page)) => Answer::Page(page),
             Some(Err(refusal)) => Answer::Refused(refusal),
@@ -1049,7 +1058,19 @@ impl ColocatedNode {
     /// (`registrations_checked`, leg 6 of [`ColocatedNode::may_retire`]). A
     /// registration named instead ends the check: the fence rose to it, so
     /// the node may not retire on this floor.
-    fn fold_retire_answer(&mut self, matchmaker: MatchmakerId, tag: Ballot, named: Option<Ballot>) {
+    ///
+    /// Only an answer that echoes the check's floor (`retiring`) answers
+    /// the check. The tag alone does not tell: a probe raises no durable
+    /// scalar, so after a restart the node can draw the tag of a plain probe
+    /// of its earlier life, whose late answer recorded nothing at the
+    /// matchmaker (#1686 (stale probe answer as a retirement agreement)).
+    fn fold_retire_answer(
+        &mut self,
+        matchmaker: MatchmakerId,
+        tag: Ballot,
+        named: Option<Ballot>,
+        retiring: Option<Ballot>,
+    ) {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
         let Some(check) = self.query.check_mut() else {
@@ -1061,7 +1082,7 @@ impl ColocatedNode {
             matchmakers.contains(matchmaker),
             "a retirement check folds only a member's answer"
         );
-        if check.tag() != tag {
+        if check.tag() != tag || retiring != Some(check.watermark()) {
             return;
         }
         if named.is_some() {
@@ -1154,9 +1175,9 @@ impl ColocatedNode {
     ) -> MatchStep {
         assert!(!self.query.is_open(), "a closed probe is no longer open");
         match answer {
-            Answer::Probed(effective, named) => {
+            Answer::Probed(effective, named, retiring) => {
                 self.hear_named(named);
-                self.fold_retire_answer(matchmaker, tag, named);
+                self.fold_retire_answer(matchmaker, tag, named, retiring);
                 self.fold_late_probe_answer(effective)
             }
             Answer::Refused(_) | Answer::Page(_) => MatchStep::Ignored,
@@ -1176,10 +1197,10 @@ impl ColocatedNode {
             "the answer is at the open probe's tag"
         );
         match answer {
-            Answer::Probed(effective, named) => {
+            Answer::Probed(effective, named, retiring) => {
                 self.hear_named(named);
                 let step = self.fold_probe_answer(matchmaker, effective);
-                self.fold_retire_answer(matchmaker, tag, named);
+                self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
             Answer::Refused(refusal) => {

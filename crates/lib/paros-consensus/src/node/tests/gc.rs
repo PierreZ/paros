@@ -495,7 +495,7 @@ fn a_check_outlives_its_probe() {
         .expect("a probe");
     let _ = drain_match_requests(&mut n);
     for m in [0, 1] {
-        let _ = n.on_match_reply(match_reply(m, 3, tag, probe_answer(None, None)));
+        let _ = n.on_match_reply(match_reply(m, 3, tag, retire_answer(w, None)));
     }
     n.ready().advance();
     assert!(
@@ -541,7 +541,7 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
         .map(crate::matchmaking::MembershipProbe::ballot)
         .expect("a probe");
     let _ = drain_match_requests(&mut n);
-    let agree = |m: u64| match_reply(m, 3, tag, probe_answer(None, None));
+    let agree = |m: u64| match_reply(m, 3, tag, retire_answer(w, None));
     for m in [0, 1] {
         let _ = n.on_match_reply(agree(m));
     }

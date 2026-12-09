@@ -1181,6 +1181,7 @@ mod tests {
         let fresh = match_reply(&reply(MatchOutcome::Probed {
             effective: None,
             named: None,
+            retiring: None,
         }));
         assert_eq!(fresh.fields[0], field("answer", "in use"));
         assert_eq!(fresh.fields[2], field("in use", "the first configuration"));
@@ -1191,6 +1192,7 @@ mod tests {
         let changed = match_reply(&reply(MatchOutcome::Probed {
             effective: Some((ballot(3, 1), acceptors(&[1, 4]))),
             named: None,
+            retiring: None,
         }));
         assert_eq!(changed.fields[2], field("in use", "{1, 4} since 3.1"));
         assert_eq!(

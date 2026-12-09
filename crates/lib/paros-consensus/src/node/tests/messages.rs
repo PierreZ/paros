@@ -240,11 +240,26 @@ pub(super) fn match_reply(mm: u64, to: u64, ballot: Ballot, outcome: MatchOutcom
     }
 }
 
-/// The answer to a membership probe: the effective configuration the
+/// The answer to a plain membership probe: the effective configuration the
 /// matchmaker holds, and the highest registration that names the node.
 pub(super) fn probe_answer(
     effective: Option<(Ballot, AcceptorConfig)>,
     named: Option<Ballot>,
 ) -> MatchOutcome {
-    MatchOutcome::Probed { effective, named }
+    MatchOutcome::Probed {
+        effective,
+        named,
+        retiring: None,
+    }
+}
+
+/// The answer to a retirement check on the floor `watermark`, with no
+/// reconfiguration held: `named` is the highest registration at or above
+/// the floor that names the node, and with `None` the matchmaker agreed.
+pub(super) fn retire_answer(watermark: Ballot, named: Option<Ballot>) -> MatchOutcome {
+    MatchOutcome::Probed {
+        effective: None,
+        named,
+        retiring: Some(watermark),
+    }
 }
