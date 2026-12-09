@@ -66,7 +66,11 @@ impl Cluster {
             // retired for good and refuses a reconfiguration that names it,
             // so the operator asks no check of a node that a
             // reconfiguration it asked for above the floor names.
-            let heard_floor = self.node(id).live.as_ref().and_then(|n| n.gc_floor_heard());
+            let heard_floor = self
+                .node(id)
+                .live
+                .as_ref()
+                .and_then(paros_consensus::ColocatedNode::gc_floor_heard);
             if heard_floor.is_some_and(|floor| self.asked_names(id, floor)) {
                 return;
             }
