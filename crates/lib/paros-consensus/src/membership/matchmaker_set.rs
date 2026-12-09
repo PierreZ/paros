@@ -276,11 +276,8 @@ impl MatchmakerSet {
     /// quorum system would have to satisfy too.
     #[must_use]
     pub(crate) fn is_well_formed(&self) -> bool {
-        let n = self.members.len();
-        if n == 0 {
-            return false;
-        }
-        QuorumSystem::Majority.admits(n) && self.members.windows(2).all(|w| w[0] < w[1])
+        QuorumSystem::Majority.admits(self.members.len())
+            && self.members.windows(2).all(|w| w[0] < w[1])
     }
 }
 

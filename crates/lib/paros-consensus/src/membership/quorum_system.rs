@@ -263,7 +263,9 @@ impl QuorumSystem {
 
     /// Whether this quorum system can be run over a membership of `members`
     /// at all: each phase's quorum is at least one acceptor and at most the
-    /// membership, and the two cross-intersect. This is the
+    /// membership. Every admitted system cross-intersects by construction
+    /// (two majorities meet; a column meets one acceptor of every column),
+    /// so admission checks only the shape. This is the
     /// well-formedness arm [`AcceptorConfig::new`] asserts once; it is public
     /// so a wire boundary can *refuse* a malformed configuration before
     /// constructing one, where the constructor would panic.

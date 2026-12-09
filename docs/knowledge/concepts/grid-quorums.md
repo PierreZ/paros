@@ -95,7 +95,8 @@ A `3 × 2` grid: six acceptors, two columns of three.
 ## 6. Why it is safe
 
 The FPaxos argument ([FPaxos §3]) needs only Phase-1 ∩ Phase-2 ≠ ∅. In a grid that intersection
-is inside one column, true for any `rows` and `cols` (`CrossIntersect` of `specs/tla/grid/GridCheck.tla`).
+is inside one column, true for any `rows` and `cols`: a Phase-1 quorum holds one acceptor of every
+column. `CrossIntersect` of `specs/tla/grid/GridCheck.tla` checks it on every layout up to nine members.
 
 Moving a round is safe for the same reason (the doc of `move_round_to`, `node/phase2.rs`): inside one ballot a slot has one
 value, so votes left in the old column are harmless; every column is a Phase-2 quorum group and

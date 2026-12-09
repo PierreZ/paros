@@ -288,14 +288,20 @@ fn a_frozen_refusal_of_another_generation_is_ignored() {
     let requests = gc_requests(&mut nodes[0]);
     stop(&mut mms[0], None);
     let refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
+    assert!(!refusal.applied);
     assert!(refusal.stopped.as_ref().is_some_and(|t| !t.is_empty()));
     let mut other = refusal.clone();
     other.generation = MatchmakerGeneration(1);
     assert_eq!(nodes[0].on_gc_ack(&other), GcStep::Ignored);
-    let mut empty = refusal;
+    let mut empty = refusal.clone();
     empty.stopped = Some(Vec::new());
     assert_eq!(nodes[0].on_gc_ack(&empty), GcStep::Ignored);
     assert!(nodes[0].gc_pending(), "the floor still waits");
+    // The control: the same refusal at the leader's generation reports it.
+    assert!(matches!(
+        nodes[0].on_gc_ack(&refusal),
+        GcStep::Frozen { .. }
+    ));
 }
 
 /// The floor a leadership made effective rides its beats, and a follower

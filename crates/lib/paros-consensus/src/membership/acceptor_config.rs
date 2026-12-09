@@ -153,10 +153,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// Whether this configuration can be run at all: at least one acceptor, a
     /// membership that is sorted and deduplicated, and a quorum system the
     /// membership admits ([`QuorumSystem::admits`]: each phase's quorum
-    /// between one acceptor and the whole membership, and the two phases'
-    /// quorums always intersecting —
-    /// `2q > n` for a majority, and for a grid a layout of two rows and two
-    /// columns or more that tiles the membership, `rows * cols == n`), and no
+    /// between one acceptor and the whole membership — any non-empty
+    /// membership for a majority, and for a grid a layout of two rows and two
+    /// columns or more that tiles the membership, `rows * cols == n`; the two
+    /// phases' quorums then meet by construction), and no
     /// role deployed alone (a proxy or replica count of one). This
     /// is the invariant
     /// [`AcceptorConfig::new`] establishes — asserted there, once, since it
