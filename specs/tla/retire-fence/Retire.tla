@@ -175,10 +175,6 @@ Open(n, b, c, k) ==
     /\ UNCHANGED <<reg, wm, tomb, replied, hist, hwm, belief, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
 
-\* The nodes whose retirement check the operator asked: a matchmaker
-\* agreed to it, or holds the node retired.
-Checked == {n \in Nodes : acks[n] # {}} \cup UNION {{t[1] : t \in tomb[m]} : m \in Matchmakers}
-
 \* The nodes that a configuration named and a later reconfiguration that
 \* opened left out: the ids that `Rebook = FALSE` never names again.
 Removed ==
@@ -196,7 +192,7 @@ Campaign(n, b) ==
 \* reconfiguration, and the retire rules must hold for it too.
 Reconfigure(n, b, c) ==
     /\ IsLeader(n)
-    /\ OperatorRule => c \cap (retired \cup Checked) = {}
+    /\ OperatorRule => c \cap retired = {}
     /\ ~Rebook => c \cap Removed = {}
     /\ Live(c)
     /\ Open(n, b, c, Reconf)

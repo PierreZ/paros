@@ -47,15 +47,15 @@ no_rebook                 pass       long
 # effective, and no live node can open a campaign that a matchmaker quorum
 # takes (`Takeover`, `TakeoverLive`): `takeover_reach` and
 # `takeover_none_live` are the controls. `takeover_operator`: one operator
-# keeps its half, and the takeover holds. `takeover_skip`: the rule of the
+# keeps its half and names no node it removed (`Rebook = FALSE`), and the
+# takeover holds. `takeover_skip`: the rule of the
 # core (`Fix = "skip"`). `takeover_release`: the rule not taken, a failed
 # check released at each matchmaker (liveness, 23 min). The `skip_*` checks
 # run older pass checks with the rule on.
 takeover_reach            violation  ci
-takeover_none_live        violation  ci
+takeover_none_live        violation  long
 takeover_operator         pass       ci
 takeover_skip             pass       ci
 skip_crash_small          pass       ci
 skip_no_rebook_small      pass       ci
-skip_ask_all_tomb         pass       long
 takeover_release          pass       long

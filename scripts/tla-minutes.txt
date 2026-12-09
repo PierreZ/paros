@@ -33,7 +33,7 @@ read-replica 1
 reconfig-guards 0.5
 reads 19
 reads-live 3.5
-retire-fence 18.5
+retire-fence 20
 truncation 8.5
 truncation-reconfig 15
 truncation-retries 1
