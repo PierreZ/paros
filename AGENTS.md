@@ -635,7 +635,9 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
   campaign ends once no quorum can take it. The plain path writes and sends nothing new. The operator's half: retire no node a
-  reconfiguration it asked for above the floor names.
+  reconfiguration it asked for above the floor names, and ask no retirement check of one
+  either (rule 6 of `paros-controller`; two controllers can still do it, #1692 (no leader
+  after a check of a named node)).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is
   no longer in force, so a re-ask the read left stale never starts a second handover);
