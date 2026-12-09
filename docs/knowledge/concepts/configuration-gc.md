@@ -136,7 +136,11 @@ slow registration can reach a matchmaker after it answered. So the check
 and a matchmaker that agrees records the node in its durable scalars
 (`JournalScalars::retired`) before it answers. From then on it refuses every registration whose
 configuration names the node (`MatchRefusal::Retired`), so no later Phase 1 can need the
-node's promise. Agreements of one matchmaker generation never add up with another's, and the
+node's promise. The answer echoes the check's floor (`MatchOutcome::Probed::retiring`), and
+the node counts only an answer to its own check: a probe raises no durable scalar, so a node
+that restarts can draw the tag of a plain probe of its earlier life, and that probe's late
+answer recorded nothing (#1686 (stale probe answer as a retirement agreement)). Agreements of
+one matchmaker generation never add up with another's, and the
 retired nodes cross a handover as a union (decided on 2026-11-11 with option (b) of #1002, and
 on 2026-11-12 for every matchmaker; pruning dead beliefs was not chosen). The
 **operator's half** (#198): the watermark proves

@@ -385,6 +385,16 @@ pub enum MatchOutcome {
         /// floor above it is effective, so a node raises its registration
         /// fence to it and never retires below it.
         named: Option<Ballot>,
+        /// The GC floor of the retirement check this probe asked
+        /// ([`MatchPurpose::Retire`]), echoed: `None` for a plain probe.
+        /// With `named` at `None`, the matchmaker recorded the prober as
+        /// retired on this floor before it answered. A node counts an
+        /// agreement only on the echo of its own floor: a probe raises no
+        /// durable scalar, so a node that restarts can draw the tag of a
+        /// plain probe of its earlier life, and that probe's late answer
+        /// recorded nothing (#1686 (stale probe answer as a retirement
+        /// agreement)).
+        retiring: Option<Ballot>,
     },
     /// The request was refused; nothing was registered.
     Refused(MatchRefusal),

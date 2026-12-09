@@ -558,3 +558,100 @@ fn a_crashed_member_named_by_a_stale_belief_stays_in_the_history() {
         "without the owner testimony, no campaign could win"
     );
 }
+
+/// #1686 (stale probe answer as a retirement agreement). A probe raises no
+/// durable scalar, so the tag a node draws after a crash can repeat a tag
+/// of its earlier life. Node 2 of `{0,1,2}` is removed at 12 and outside.
+/// Before a crash it re-probes its membership on the election clock: a
+/// plain probe, and matchmaker 2 answers that no registration names it. It
+/// records nothing. The answer is still in flight at the crash. After the
+/// restart the node checks its retirement on the floor 12 at the same tag;
+/// matchmakers 0 and 1 agree, and the ask to matchmaker 2 is lost. Then the
+/// old plain answer arrives. It is no agreement: matchmaker 2 does not hold
+/// the node retired and still takes a registration that names it, whose
+/// Phase 1 would need the retired node's promise (the trace of #1021
+/// (retire fence)).
+#[test]
+fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
+    let mut mms = registries(3);
+    let mut storage = MemStorage::for_node(2, &[0, 1, 2]);
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n2 = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let generation = n2.matchmaker_set().expect("a set").generation;
+    let old = cfg(&[0, 1, 2]);
+    let new = cfg(&[0, 1]);
+    let member_at = ballot(3, 0);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(0), member_at, old.clone(), generation),
+    );
+    n2.step(beat(0, member_at).config(old.clone()));
+    let _ = persist(&mut n2, &mut storage);
+    let w = ballot(12, 0);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(0), w, new.clone(), generation),
+    );
+    for mm in &mut mms {
+        let _ = mm.advance_gc_watermark(generation, w);
+        mm.ready().advance();
+    }
+    n2.step(beat(0, w).config(new.clone()));
+    let _ = persist(&mut n2, &mut storage);
+    // A plain re-probe on the election clock: the node is outside.
+    fire_election(&mut n2);
+    let plain = persist(&mut n2, &mut storage);
+    assert!(!plain.is_empty(), "an outsider re-probes");
+    assert!(plain.iter().all(|(_, q)| q.purpose == MatchPurpose::Probe));
+    let tag = plain[0].1.ballot;
+    let stale = matchmake(
+        &mut mms,
+        plain
+            .into_iter()
+            .filter(|(m, _)| *m == MatchmakerId(2))
+            .collect(),
+    );
+    assert!(!stale.is_empty(), "matchmaker 2 answers the plain probe");
+    assert!(
+        stale
+            .iter()
+            .all(|r| matches!(r.outcome, MatchOutcome::Probed { named: None, .. })),
+        "no registration names node 2 at matchmaker 2"
+    );
+    // The crash: the node boots again from its store.
+    let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
+    r.step(beat(0, w).config(new.clone()).gc_floor(w));
+    let _ = persist(&mut r, &mut storage);
+    assert!(r.check_retirement_heard());
+    let asks = persist(&mut r, &mut storage);
+    assert!(
+        asks.iter().all(|(_, q)| q.ballot == tag),
+        "the check after the crash reuses the tag of the plain probe"
+    );
+    // Matchmakers 0 and 1 agree; the ask to matchmaker 2 is lost.
+    let agreed = matchmake(
+        &mut mms,
+        asks.into_iter()
+            .filter(|(m, _)| *m != MatchmakerId(2))
+            .collect(),
+    );
+    for reply in agreed.into_iter().chain(stale) {
+        let _ = r.on_match_reply(reply);
+        let _ = persist(&mut r, &mut storage);
+    }
+    // Matchmaker 2 still takes a registration that names node 2.
+    let back = MatchRequest::new(NodeId(1), ballot(19, 1), old, generation);
+    let taken = matchmake(&mut mms, vec![(MatchmakerId(2), back)]);
+    assert!(matches!(
+        taken[..],
+        [MatchReply {
+            outcome: MatchOutcome::Registered { .. },
+            ..
+        }]
+    ));
+    assert!(
+        !r.may_retire(w),
+        "a plain probe answer is no agreement to a retirement"
+    );
+    assert_eq!(r.retire_mark(), RetireMark::default());
+}

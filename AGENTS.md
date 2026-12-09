@@ -613,7 +613,9 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   2026-11-11, #1002 (retire fence gaps), option (b)): the registration fence is a node scalar
   (`WriteOp::RegistrationFence`, read back at boot), and a sixth leg needs every matchmaker
   of the set in force to have agreed, under the node's belief, that no registration at or above
-  the floor names it (a membership probe whose answers carry `named`; `check_retirement`, a
+  the floor names it (a membership probe whose answers carry `named` and echo the check's
+  floor in `retiring`, so a plain probe's late answer at a tag that a restart drew again is
+  no agreement, #1686 (stale probe answer); `check_retirement`, a
   `Retire` refused `unchecked` until then). Each matchmaker that agrees records the node as
   retired, durably, before it answers, and refuses every later registration naming it
   (`MatchRefusal::Retired`, decided on 2026-11-12); the record crosses a handover as a union.

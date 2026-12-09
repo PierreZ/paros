@@ -774,7 +774,9 @@ impl Matchmaker {
     /// gaps)) names only the registrations at or above its floor; when none
     /// names the prober, the prober is recorded as retired, in the scalars
     /// staged before the answer, and every later registration naming it is
-    /// refused. A plain probe stages no write.
+    /// refused. The answer echoes the check's floor, so that the prober
+    /// never takes a plain probe's answer for an agreement. A plain probe
+    /// stages no write.
     fn answer_probe(
         &mut self,
         from: NodeId,
@@ -788,13 +790,14 @@ impl Matchmaker {
         let outcome = if let Some(refusal) = self.generation_refusal(generation) {
             MatchOutcome::Refused(refusal)
         } else {
-            let named = match purpose {
-                MatchPurpose::Retire { watermark } => self
-                    .highest_naming(from)
-                    .filter(|named| *named >= watermark),
-                _ => self.highest_naming(from),
+            let retiring = match purpose {
+                MatchPurpose::Retire { watermark } => Some(watermark),
+                _ => None,
             };
-            if let MatchPurpose::Retire { watermark } = purpose
+            let named = self
+                .highest_naming(from)
+                .filter(|named| retiring.is_none_or(|watermark| *named >= watermark));
+            if let Some(watermark) = retiring
                 && named.is_none()
             {
                 self.retire(from, watermark);
@@ -802,6 +805,7 @@ impl Matchmaker {
             MatchOutcome::Probed {
                 effective: self.hard_state.effective().cloned(),
                 named,
+                retiring,
             }
         };
         // A probe leaves the ledger as it found it; only a retirement check
