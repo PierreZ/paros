@@ -613,10 +613,15 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     );
     assert!(!stale.is_empty(), "matchmaker 2 answers the plain probe");
     assert!(
-        stale
-            .iter()
-            .all(|r| matches!(r.outcome, MatchOutcome::Probed { named: None, .. })),
-        "no registration names node 2 at matchmaker 2"
+        stale.iter().all(|r| matches!(
+            r.outcome,
+            MatchOutcome::Probed {
+                named: None,
+                retiring: None,
+                ..
+            }
+        )),
+        "no registration names node 2 at matchmaker 2, and it records nothing"
     );
     // The crash: the node boots again from its store.
     let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
@@ -629,19 +634,26 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
         "the check after the crash reuses the tag of the plain probe"
     );
     // Matchmakers 0 and 1 agree; the ask to matchmaker 2 is lost.
-    let agreed = matchmake(
-        &mut mms,
-        asks.into_iter()
-            .filter(|(m, _)| *m != MatchmakerId(2))
-            .collect(),
-    );
+    let (lost, asked): (Vec<_>, Vec<_>) =
+        asks.into_iter().partition(|(m, _)| *m == MatchmakerId(2));
+    let agreed = matchmake(&mut mms, asked);
+    assert!(agreed.iter().all(|r| matches!(
+        r.outcome,
+        MatchOutcome::Probed {
+            named: None,
+            retiring: Some(floor),
+            ..
+        } if floor == w
+    )));
     for reply in agreed.into_iter().chain(stale) {
         let _ = r.on_match_reply(reply);
         let _ = persist(&mut r, &mut storage);
     }
-    // Matchmaker 2 still takes a registration that names node 2.
+    // Matchmaker 2 still takes a registration that names node 2 (asked of
+    // a copy, so that the control below runs on the real one).
     let back = MatchRequest::new(NodeId(1), ballot(19, 1), old, generation);
-    let taken = matchmake(&mut mms, vec![(MatchmakerId(2), back)]);
+    let mut copy = vec![mms[0].clone(), mms[1].clone(), mms[2].clone()];
+    let taken = matchmake(&mut copy, vec![(MatchmakerId(2), back)]);
     assert!(matches!(
         taken[..],
         [MatchReply {
@@ -654,4 +666,14 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
         "a plain probe answer is no agreement to a retirement"
     );
     assert_eq!(r.retire_mark(), RetireMark::default());
+    // The control: the lost ask reaches matchmaker 2 at last. It agrees,
+    // and now every leg holds, so the node retires.
+    let late = matchmake(&mut mms, lost);
+    assert!(!late.is_empty(), "matchmaker 2 answers the check");
+    for reply in late {
+        let _ = r.on_match_reply(reply);
+        let _ = persist(&mut r, &mut storage);
+    }
+    assert!(r.may_retire(w), "every matchmaker agreed to the check");
+    assert_eq!(storage.retire_mark, RetireMark { checked: true });
 }
