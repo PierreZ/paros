@@ -326,9 +326,10 @@ mutants gate under "Build, test, gates"). A new
 public crate (for example `parosd`) gets the crates.io metadata, a `version` on
 its workspace dependency line, and a `[[package]]` entry in the `paros` group of
 `release-plz.toml`, in the PR that creates it. The portability steps of the `checks` job check that the public
-crates package and build as crates.io builds them (`cargo publish --dry-run --workspace`): each
-git dependency is replaced by its `version`, so a moonpool pin that needs an API not yet on
-crates.io turns that job red until moonpool publishes it.
+crates package and build as crates.io builds them (`cargo publish --dry-run --workspace`).
+moonpool comes from crates.io, one version for every moonpool line. A git dependency is
+replaced by its `version` there, so a moonpool git pin that needs an API not yet on crates.io
+turns that job red and blocks a release until moonpool publishes it.
 
 ## Environment & Nix
 

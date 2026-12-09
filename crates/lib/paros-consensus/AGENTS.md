@@ -198,8 +198,8 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
 ## Deps & constants
 
 - Features (`Cargo.toml`): `default = ["tracing", "assertions"]`; deps `serde`, `tracing` and
-  `moonpool-assertions` (git rev pinned), all optional. Zero deps with `--no-default-features`.
-  `consensus-sim` pins `moonpool-walk` to the same rev: advance both together.
+  `moonpool-assertions` (a crates.io version), all optional. Zero deps with `--no-default-features`.
+  `consensus-sim` uses the same moonpool version for every moonpool crate: advance them together.
 - `probe!` observes only and compiles to nothing with the `assertions` feature off. Never
   reword a probe's message (the slot is its hash).
 - Constants: the page ceilings and the read-window floor are in `contract::limits`;
