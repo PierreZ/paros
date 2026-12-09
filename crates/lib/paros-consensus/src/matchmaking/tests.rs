@@ -216,14 +216,18 @@ fn a_probe_folds_each_matchmaker_once_and_keeps_the_highest_fact() {
     let mut probe = MembershipProbe::new(b(4), majority(&[0, 1, 2]));
     assert_eq!(probe.ballot(), b(4));
     assert!(probe.effective().is_none());
-    assert!(probe.fold(MatchmakerId(0), Some((b(3), majority(&[1, 2, 3])))));
+    assert!(probe.fold(MatchmakerId(0), Some((b(3), majority(&[1, 2, 3]))), None));
     assert!(
-        !probe.fold(MatchmakerId(0), Some((b(9), majority(&[3, 4, 5])))),
+        !probe.fold(MatchmakerId(0), Some((b(9), majority(&[3, 4, 5]))), None),
         "a second answer of one matchmaker is ignored whole"
     );
     assert_eq!(probe.effective(), Some(&(b(3), majority(&[1, 2, 3]))));
     assert!(!probe.quorum_held(&set), "one answer of three is no quorum");
-    assert!(probe.fold(MatchmakerId(1), Some((b(2), majority(&[0, 1, 2])))));
+    assert!(probe.fold(
+        MatchmakerId(1),
+        Some((b(2), majority(&[0, 1, 2]))),
+        Some((b(5), majority(&[0, 1, 2]))),
+    ));
     assert_eq!(
         probe.effective(),
         Some(&(b(3), majority(&[1, 2, 3]))),
@@ -232,6 +236,14 @@ fn a_probe_folds_each_matchmaker_once_and_keeps_the_highest_fact() {
     assert!(probe.quorum_held(&set));
     assert_eq!(probe.answered_by(), 2);
     assert_eq!(probe.unanswered(&set), vec![MatchmakerId(2)]);
-    assert!(probe.fold(MatchmakerId(2), None), "an empty answer counts");
+    assert!(
+        probe.fold(MatchmakerId(2), None, Some((b(4), majority(&[1, 2, 3])))),
+        "an empty answer counts"
+    );
+    assert_eq!(
+        probe.latest(),
+        Some(&(b(5), majority(&[0, 1, 2]))),
+        "the highest registration of any answer stays"
+    );
     assert_eq!(probe.answered_by(), 3);
 }

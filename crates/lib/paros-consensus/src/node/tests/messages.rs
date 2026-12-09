@@ -248,6 +248,7 @@ pub(super) fn probe_answer(
 ) -> MatchOutcome {
     MatchOutcome::Probed {
         effective,
+        latest: None,
         named,
         retiring: None,
     }
@@ -259,6 +260,7 @@ pub(super) fn probe_answer(
 pub(super) fn retire_answer(watermark: Ballot, named: Option<Ballot>) -> MatchOutcome {
     MatchOutcome::Probed {
         effective: None,
+        latest: None,
         named,
         retiring: Some(watermark),
     }

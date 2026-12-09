@@ -241,10 +241,12 @@ pub enum MatchStep {
 /// configuration, or a refusal of either.
 enum Answer {
     Page(RegisteredPage),
-    /// The effective configuration, the highest registration that names
-    /// the asker (#1002 (retire fence gaps)), and the floor of the
-    /// retirement check the probe asked, if any.
+    /// The effective configuration, the highest registration of either
+    /// kind, the highest registration that names the asker (#1002 (retire
+    /// fence gaps)), and the floor of the retirement check the probe asked,
+    /// if any.
     Probed(
+        Option<(Ballot, AcceptorConfig)>,
         Option<(Ballot, AcceptorConfig)>,
         Option<Ballot>,
         Option<Ballot>,
@@ -259,9 +261,10 @@ fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer) {
     let answer = match reply.outcome {
         MatchOutcome::Probed {
             effective,
+            latest,
             named,
             retiring,
-        } => Answer::Probed(effective, named, retiring),
+        } => Answer::Probed(effective, latest, named, retiring),
         outcome => match RegisteredPage::from_outcome(outcome) {
             Some(Ok(page)) => Answer::Page(page),
             Some(Err(refusal)) => Answer::Refused(refusal),
@@ -823,9 +826,12 @@ impl ColocatedNode {
                 self.retired_heard.hear(matchmaker, node);
                 Answer::Refused(MatchRefusal::Retired { node })
             }
-            Answer::Probed(effective, named, retiring) => {
-                Answer::Probed(self.unretired(effective), named, retiring)
-            }
+            Answer::Probed(effective, latest, named, retiring) => Answer::Probed(
+                self.unretired(effective),
+                latest.filter(|(_, config)| !self.quorum_refuses(config)),
+                named,
+                retiring,
+            ),
             // A campaign's phase skips such a configuration itself
             // (`Matchmaking::skipping`), in the history and the scalar.
             answer @ (Answer::Page(_) | Answer::Refused(_)) => answer,
@@ -1030,19 +1036,21 @@ impl ColocatedNode {
         &mut self,
         matchmaker: MatchmakerId,
         effective: Option<(Ballot, AcceptorConfig)>,
+        latest: Option<(Ballot, AcceptorConfig)>,
     ) -> MatchStep {
         let me = self.config.id;
         let matchmakers = self.deployment_matchmakers().clone();
         let Some(probe) = self.query.open_mut() else {
             return MatchStep::Ignored;
         };
-        if !probe.fold(matchmaker, effective) {
+        if !probe.fold(matchmaker, effective, latest) {
             return MatchStep::Ignored;
         }
         if !probe.quorum_held(&matchmakers) {
             return MatchStep::ProbeAnswered;
         }
         let effective = probe.effective().cloned();
+        let latest = probe.latest().cloned();
         let tag = probe.ballot();
         let answered_by = probe.answered_by();
         assert!(answered_by > 0, "a closed probe was answered by someone");
@@ -1075,7 +1083,7 @@ impl ColocatedNode {
                 "a probe closes on a bootstrap belief bound to no ballot"
             );
         }
-        let (adopted, member) = self.adopt_probed(effective);
+        let (adopted, member) = self.adopt_probed(effective, latest);
         // Postconditions: the probe is spent, the belief is heard, and a
         // campaign opened exactly when the belief names this node; one that
         // closed outside keeps its tag for the late answers (#278).
@@ -1226,7 +1234,7 @@ impl ColocatedNode {
     ) -> MatchStep {
         assert!(!self.query.is_open(), "a closed probe is no longer open");
         match answer {
-            Answer::Probed(effective, named, retiring) => {
+            Answer::Probed(effective, _, named, retiring) => {
                 self.hear_named(named);
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 self.fold_late_probe_answer(effective)
@@ -1248,9 +1256,9 @@ impl ColocatedNode {
             "the answer is at the open probe's tag"
         );
         match answer {
-            Answer::Probed(effective, named, retiring) => {
+            Answer::Probed(effective, latest, named, retiring) => {
                 self.hear_named(named);
-                let step = self.fold_probe_answer(matchmaker, effective);
+                let step = self.fold_probe_answer(matchmaker, effective, latest);
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
@@ -1314,7 +1322,7 @@ impl ColocatedNode {
             return MatchStep::Ignored;
         }
         let since = self.belief.since();
-        let (adopted, member) = self.adopt_probed(effective);
+        let (adopted, member) = self.adopt_probed(effective, None);
         assert!(
             self.belief.since() >= since,
             "a late probe answer never moves a belief backwards"
@@ -1356,13 +1364,17 @@ impl ColocatedNode {
     /// after a check of a named node), `retired_heard`) falls back to what
     /// the probe found, below the matched fact too, but never below a
     /// leadership this node knows won: that leadership's configuration is
-    /// in force at its ballot. When no answer names one, it falls back to
-    /// the configuration of that won leadership, or to the bootstrap with
-    /// no leadership known won. When those are dead too, the belief stays,
-    /// and the next election timeout probes again.
+    /// in force at its ballot. When no answer names an effective one, it
+    /// falls back to the highest registration of either kind that an
+    /// answer names (`latest`: a campaign on a belief that won is one, and
+    /// a node that restarted knows no leadership won), else to the
+    /// configuration of the leadership it knows won, else to the bootstrap.
+    /// When those are dead too, the belief stays, and the next election
+    /// timeout probes again.
     fn adopt_probed(
         &mut self,
         effective: Option<(Ballot, AcceptorConfig)>,
+        latest: Option<(Ballot, AcceptorConfig)>,
     ) -> (Option<Ballot>, bool) {
         let me = self.config.id;
         let since = self.belief.since();
@@ -1375,15 +1387,14 @@ impl ColocatedNode {
         // answers dropped each configuration that names such a node
         // (`screen_retired`).
         let refused = self.quorum_refuses(self.belief.config());
+        let dead = refused.then(|| self.belief.config().clone());
         let won = self
             .belief
             .stored_basis()
             .map_or(Ballot::zero(), |basis| basis.since);
-        let mut fell_back = false;
         if let Some((ballot, config)) =
             effective.filter(|(ballot, _)| *ballot > floor || refused && *ballot >= won)
         {
-            fell_back = ballot <= floor;
             assert!(
                 config.is_drawn_from(&self.pool),
                 "a probe adopts only a configuration drawn from the pool"
@@ -1391,15 +1402,18 @@ impl ColocatedNode {
             self.adopt_configuration(config, ballot.max(since));
             self.bind_fact(ballot);
         } else if refused {
-            // No answer named a configuration to fall back to: the one a
-            // won leadership ran on is in force at its ballot, and with no
-            // leadership known won, the bootstrap is.
-            let fallback = self
-                .belief
-                .stored_basis()
-                .map_or_else(|| self.config.bootstrap(), |basis| basis.config.clone());
+            // No effective configuration to fall back to: the highest
+            // registration a matchmaker holds, at or above the won
+            // leadership; else the configuration that leadership ran on,
+            // in force at its ballot; with no leadership known won, the
+            // bootstrap. A restart forgets the won leadership, so the
+            // registration of a campaign that won comes first.
+            let fallback = latest
+                .filter(|(ballot, _)| *ballot >= won)
+                .map(|(_, config)| config)
+                .or_else(|| self.belief.stored_basis().map(|basis| basis.config.clone()))
+                .unwrap_or_else(|| self.config.bootstrap());
             if !self.quorum_refuses(&fallback) {
-                fell_back = true;
                 assert!(
                     fallback.is_drawn_from(&self.pool),
                     "a fallback is drawn from the pool"
@@ -1409,7 +1423,8 @@ impl ColocatedNode {
         }
         probe!(
             sometimes,
-            fell_back,
+            dead.as_ref()
+                .is_some_and(|dead| dead != self.belief.config()),
             "matchmaking: a belief naming a retired node falls back"
         );
         // No newer fact: the belief stands — the bootstrap is the

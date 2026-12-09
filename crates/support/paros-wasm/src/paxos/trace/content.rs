@@ -1180,6 +1180,7 @@ mod tests {
     fn a_probe_reply_names_the_set_in_use() {
         let fresh = match_reply(&reply(MatchOutcome::Probed {
             effective: None,
+            latest: None,
             named: None,
             retiring: None,
         }));
@@ -1191,6 +1192,7 @@ mod tests {
         );
         let changed = match_reply(&reply(MatchOutcome::Probed {
             effective: Some((ballot(3, 1), acceptors(&[1, 4]))),
+            latest: None,
             named: None,
             retiring: None,
         }));

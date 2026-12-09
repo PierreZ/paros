@@ -804,6 +804,11 @@ impl Matchmaker {
             }
             MatchOutcome::Probed {
                 effective: self.hard_state.effective().cloned(),
+                latest: self
+                    .registry()
+                    .iter()
+                    .next_back()
+                    .map(|(ballot, registration)| (*ballot, registration.config.clone())),
                 named,
                 retiring,
             }

@@ -378,6 +378,12 @@ pub enum MatchOutcome {
         /// `super::JournalScalars::effective`), `None` when no
         /// reconfiguration was ever registered here.
         effective: Option<(Ballot, AcceptorConfig)>,
+        /// The highest registration this matchmaker holds, of either kind:
+        /// a campaign on a belief that won is registered at a quorum, but
+        /// it never moves `effective`. A node whose belief no matchmaker
+        /// quorum can take falls back to it (#1692 (no leader after a check
+        /// of a named node)). `None` when GC left no registration here.
+        latest: Option<(Ballot, AcceptorConfig)>,
         /// The highest ballot of a registration this matchmaker holds, at
         /// or above its watermark, whose configuration names the prober
         /// (#1002 (retire fence gaps)); `None` when no such registration is

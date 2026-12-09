@@ -79,6 +79,8 @@ pub struct MembershipProbe {
     answered: BTreeSet<MatchmakerId>,
     /// The highest-ballot effective configuration any answer reported.
     effective: Option<(Ballot, AcceptorConfig)>,
+    /// The highest registration of either kind the answers named.
+    latest: Option<(Ballot, AcceptorConfig)>,
 }
 
 impl MembershipProbe {
@@ -90,6 +92,7 @@ impl MembershipProbe {
             believed,
             answered: BTreeSet::new(),
             effective: None,
+            latest: None,
         }
     }
 
@@ -116,6 +119,7 @@ impl MembershipProbe {
         &mut self,
         matchmaker: MatchmakerId,
         effective: Option<(Ballot, AcceptorConfig)>,
+        latest: Option<(Ballot, AcceptorConfig)>,
     ) -> bool {
         if !self.answered.insert(matchmaker) {
             return false;
@@ -123,6 +127,11 @@ impl MembershipProbe {
         let held = self.effective.as_ref().map(|(b, _)| *b);
         if let Some((ballot, config)) = effective {
             crate::matchmaker::raise_effective(&mut self.effective, ballot, &config);
+        }
+        if let Some((ballot, config)) = latest
+            && self.latest.as_ref().is_none_or(|(held, _)| ballot > *held)
+        {
+            self.latest = Some((ballot, config));
         }
         assert!(
             self.effective.as_ref().map(|(b, _)| *b) >= held,
@@ -178,6 +187,12 @@ impl MembershipProbe {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
+    /// The highest registration of either kind the answers named.
+    #[must_use]
+    pub(crate) fn latest(&self) -> Option<&(Ballot, AcceptorConfig)> {
+        self.latest.as_ref()
+    }
+
     #[must_use]
     pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         // Only an answer names an effective configuration.

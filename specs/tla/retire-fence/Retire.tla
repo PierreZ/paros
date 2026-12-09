@@ -114,12 +114,14 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           refused,  \* ballot -> matchmakers that refused it as naming a retired node
           failed,   \* the checks <<node, watermark>> that heard a registration naming the node
           released, \* matchmaker -> the checks <<node, watermark>> it released (Fix = "release")
-          learned   \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip")
+          learned,  \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip"; volatile)
+          known,    \* node -> the highest ballot it knows won, 0 for none (the read basis; volatile)
+          stopped   \* the ballots whose leader restarted or crashed since it won
 
-rvars == <<crashed, refused, failed, released, learned>>
+rvars == <<crashed, refused, failed, released, learned, known, stopped>>
 vars == <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
           belief, fence, prom, eff, acks, retired, restarts, crashed, refused,
-          failed, released, learned>>
+          failed, released, learned, known, stopped>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
@@ -155,6 +157,8 @@ Init == /\ status = [b \in Ballots |-> "idle"]
         /\ failed = {}
         /\ released = [m \in Matchmakers |-> {}]
         /\ learned = [n \in Nodes |-> {}]
+        /\ known = [n \in Nodes |-> 0]
+        /\ stopped = {}
 
 Leading == {b \in Ballots : status[b] = "leading"}
 \* n leads the highest ballot that won.
@@ -265,9 +269,10 @@ Phase1Done(b) ==
     /\ \A c \in PriorCfgs(b) : Alive(c)
     /\ Live(cfgOf[b])
     /\ status' = [status EXCEPT ![b] = "leading"]
+    /\ known' = [known EXCEPT ![owner[b]] = Up(@, b)]
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
 
 \* Node n follows the leadership of b: it learns the configuration, bound to b.
 \* No guard on b >= prom[n]. The code follows a beat only at or above its
@@ -281,9 +286,10 @@ Hear(n, b) ==
     /\ b > belief[n][1]
     /\ belief' = [belief EXCEPT ![n] = <<b, cfgOf[b]>>]
     /\ fence' = [fence EXCEPT ![n] = IF n \in cfgOf[b] THEN Up(@, b) ELSE @]
+    /\ known' = [known EXCEPT ![n] = Up(@, b)]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
 
 \* The leader of b raises the watermark of m to b. m drops the records below.
 Gc(b, m) ==
@@ -314,9 +320,12 @@ Restart(n) ==
     /\ belief' = [belief EXCEPT ![n] = <<0, C0>>]
     /\ fence' = [fence EXCEPT ![n] = IF Fence = "durable" THEN @ ELSE 0]
     /\ acks' = [acks EXCEPT ![n] = {}]
+    /\ learned' = [learned EXCEPT ![n] = {}]
+    /\ known' = [known EXCEPT ![n] = 0]
+    /\ stopped' = stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, retired>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released>>
 
 \* The membership probe: n adopts the reconfiguration that a matchmaker
 \* quorum reports as effective (the `effective` scalar, which GC keeps).
@@ -327,20 +336,16 @@ EffCfgBy(L, Q) ==
     IN  IF B = {} THEN <<0, C0>> ELSE <<Max(B), cfgOf[Max(B)]>>
 EffCfg(n, Q) == EffCfgBy(learned[n], Q)
 
-\* The highest ballot at or below b that led: a leadership in force at b.
-WonBelow(b) ==
-    LET W == {x \in Ballots : x <= b /\ status[x] = "leading"}
-    IN  IF W = {} THEN 0 ELSE Max(W)
-
 \* A probe adopts a reconfiguration above the belief. With Fix = "skip", a
-\* node whose belief is skipped also adopts a lower one, never below a
-\* leadership in force at its belief. The code keeps only the leadership
-\* this node knows won, which may be lower: the model lets fewer steps.
+\* node whose belief is skipped also adopts a lower one that it does not
+\* skip, never below the leadership it knows won (`known`, volatile, as
+\* the read basis of the code).
 ProbeTakesBy(L, n, e) ==
     \/ e[1] > belief[n][1]
     \/ /\ SkippedBy(L, belief[n][2])
+       /\ ~ SkippedBy(L, e[2])
        /\ e # belief[n]
-       /\ e[1] >= WonBelow(belief[n][1])
+       /\ e[1] >= known[n]
 ProbeTakes(n, e) == ProbeTakesBy(learned[n], n, e)
 
 Probe(n, Q) ==
@@ -357,14 +362,27 @@ Probe(n, Q) ==
 \* configuration to fall back to (none at or above the leadership in force
 \* at it) falls back to that leadership's configuration
 \* (`adopt_probed`). The bootstrap case is `Probe`'s: EffCfg is <<0, C0>>.
+\* The highest registration of either kind that matchmaker m holds
+\* (`MatchOutcome::Probed::latest`); a node drops it when it skips it.
+LatestOf(L, m) ==
+    LET R == {r \in reg[m] : \A x \in reg[m] : x[1] <= r[1]}
+    IN  {r \in R : ~ SkippedBy(L, r[2])}
+LatestBy(L, Q) == UNION {LatestOf(L, m) : m \in Q}
+
+\* The fallback of a skipped belief that no effective configuration of Q
+\* gives: the highest registration of Q at or above the leadership the node
+\* knows won, else that leadership's configuration, else the bootstrap.
+FallBackBy(L, n, Q) ==
+    LET R == {r \in LatestBy(L, Q) : r[1] >= known[n]}
+    IN  IF R # {} THEN (CHOOSE r \in R : \A x \in R : x[1] <= r[1])[2]
+        ELSE IF known[n] = 0 THEN C0 ELSE cfgOf[known[n]]
+
 ProbeFallBack(n, Q) ==
     /\ Fix = "skip"
     /\ n \notin retired \cup crashed
     /\ SkippedBy(learned[n], belief[n][2])
-    /\ LET w == WonBelow(belief[n][1])
-           c == cfgOf[w]
-       IN  /\ w > 0
-           /\ EffCfg(n, Q)[1] < w
+    /\ LET c == FallBackBy(learned[n], n, Q)
+       IN  /\ ~ ProbeTakes(n, EffCfg(n, Q))
            /\ ~ SkippedBy(learned[n], c)
            /\ c # belief[n][2]
            /\ belief' = [belief EXCEPT ![n] = <<belief[n][1], c>>]
@@ -436,9 +454,10 @@ Crash(n) ==
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
+    /\ stopped' = stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, refused,
-                   failed, released, learned>>
+                   failed, released, learned, known>>
 
 
 \* m refuses the reconfiguration b, as `MatchRefusal::Retired`, and the
@@ -459,7 +478,7 @@ RefuseRetired(b, m) ==
                       ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, crashed,
-                   failed, released>>
+                   failed, released, known, stopped>>
 
 \* The matchmakers that did not refuse cannot make a quorum
 \* (`Matchmaking::quorum_reachable`): the leader abandons the campaign. It
@@ -486,7 +505,7 @@ AskFail(n, w, m) ==
     /\ failed' = failed \cup {<<n, w>>}
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, crashed,
-                   refused, released, learned>>
+                   refused, released, learned, known, stopped>>
 
 \* n releases the failed check at m: m drops its record and refuses a late
 \* ask of that check.
@@ -497,7 +516,7 @@ Release(n, w, m) ==
     /\ released' = [released EXCEPT ![m] = @ \cup {<<n, w>>}]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts, crashed,
-                   refused, failed, learned>>
+                   refused, failed, learned, known, stopped>>
 
 Next ==
     \/ \E n \in Nodes, b \in Ballots : Campaign(n, b) \/ Hear(n, b)
@@ -757,8 +776,13 @@ Taught(n) ==
 
 Options(n) ==
     {o \in {belief[n]} : ~ SkippedBy(Taught(n), o[2])}
-    \cup {<<b, cfgOf[b]>> : b \in {x \in Ballots : status[x] = "leading" /\ x > belief[n][1]}}
+    \cup {<<b, cfgOf[b]>> : b \in {x \in Ballots : status[x] = "leading" /\ x \notin stopped /\ x > belief[n][1]}}
     \cup {e \in {EffCfgBy(Taught(n), Q) : Q \in MMQuorums} : ProbeTakesBy(Taught(n), n, e)}
+    \cup {<<belief[n][1], c>> :
+              c \in {FallBackBy(Taught(n), n, Q) :
+                        Q \in {P \in MMQuorums : /\ Fix = "skip"
+                                                 /\ SkippedBy(Taught(n), belief[n][2])
+                                                 /\ ~ SkippedBy(Taught(n), FallBackBy(Taught(n), n, P))}}}
 
 Takeover ==
     \E n \in Nodes \ (retired \cup crashed) :
