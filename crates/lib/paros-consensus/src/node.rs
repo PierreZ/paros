@@ -28,7 +28,7 @@ mod replication;
 mod view;
 
 use crate::replica::Committed;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
@@ -272,6 +272,17 @@ pub struct ColocatedNode {
     /// quorum that names it still adopts it. `Ballot::zero()` until then;
     /// volatile.
     refuted_fact: Ballot,
+    /// The nodes a matchmaker refused a campaign of this node for, as held
+    /// retired (`MatchRefusal::Retired`, #1692 (no leader after a check of
+    /// a named node)). A configuration that names one of them is never
+    /// adopted: no campaign on it can take a matchmaker quorum, since the
+    /// refusing matchmaker holds the node retired for good. A
+    /// reconfiguration that only a minority took can still be the effective
+    /// one, when a retirement check of a node it names ran at the other
+    /// matchmakers first; a belief that names such a node is probed again
+    /// and falls back to the highest effective configuration that names
+    /// none. Volatile: a restart learns it again from the next refusal.
+    retired_heard: BTreeSet<NodeId>,
     /// The highest ballot at which a configuration this node **belonged to**
     /// was in force here, or at which this node **registered** one that
     /// names it: `acceptors_since` restricted to the assignments that left

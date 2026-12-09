@@ -14,4 +14,7 @@ AnyKind == [b \in 1..3 |-> "any"]
 \* The refusal checks: a shrink, a stale campaign of the old configuration,
 \* then a regrow that names the node that left.
 RefuseKinds == <<"reconf", "belief", "reconf">>
+\* The checks of #1692 (no leader after a check of a named node): a
+\* shrink, a reconfiguration that names the node again, then a campaign.
+TakeoverKinds == <<"reconf", "reconf", "belief">>
 =============================================================================

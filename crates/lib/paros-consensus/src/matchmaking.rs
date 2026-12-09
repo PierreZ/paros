@@ -72,7 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::contract::limits::REGISTRY_PAGE;
 use crate::matchmaker::{MatchOutcome, MatchRefusal, MatchReply, Registration};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
-use crate::types::Ballot;
+use crate::types::{Ballot, NodeId};
 
 use crate::matchmaker::RegistrationKind;
 
@@ -199,6 +199,12 @@ pub struct Matchmaking {
     /// and the proposer waits for f + 1 `MatchB`). The campaign ends only
     /// once the others cannot make a quorum.
     refused: BTreeSet<MatchmakerId>,
+    /// Nodes the candidate heard held retired (`MatchRefusal::Retired`,
+    /// #1692 (no leader after a check of a named node)). A reconfiguration
+    /// that names one is never effective here: no campaign on it can take
+    /// a matchmaker quorum. Its registration stays in the history, and
+    /// Phase 1 covers it.
+    retired: BTreeSet<NodeId>,
 }
 
 impl Matchmaking {
@@ -221,9 +227,29 @@ impl Matchmaking {
             watermark: Ballot::zero(),
             disagreements: 0,
             refused: BTreeSet::new(),
+            retired: BTreeSet::new(),
         };
         matchmaking.assert_invariants();
         matchmaking
+    }
+
+    /// The same phase, with `retired` the nodes the candidate already heard
+    /// held retired: no reconfiguration that names one becomes effective.
+    #[must_use]
+    pub(crate) fn skipping(mut self, retired: BTreeSet<NodeId>) -> Self {
+        assert!(
+            self.effective.is_none(),
+            "the retired nodes are set before any answer"
+        );
+        self.retired = retired;
+        self
+    }
+
+    /// A matchmaker refused the campaign as naming `node`, which it holds
+    /// retired: no later answer makes a reconfiguration that names it
+    /// effective. An effective configuration taken before stays.
+    pub(crate) fn hold_retired(&mut self, node: NodeId) {
+        self.retired.insert(node);
     }
 
     /// The phase's own invariants: a matchmaker is mid-answer or done, never
@@ -473,6 +499,17 @@ impl Matchmaking {
     /// Raise the effective configuration to `(ballot, config)` when it is
     /// newer than the one held (monotone in the ballot).
     fn raise_effective(&mut self, ballot: Ballot, config: &AcceptorConfig) {
+        if config
+            .members()
+            .iter()
+            .any(|node| self.retired.contains(node))
+        {
+            probe!(
+                reachable,
+                "matchmaking: a reconfiguration that names a node held retired is not effective"
+            );
+            return;
+        }
         let held = self.effective.as_ref().map(|(b, _)| *b);
         crate::matchmaker::raise_effective(&mut self.effective, ballot, config);
         let now = self.effective.as_ref().map(|(b, _)| *b);

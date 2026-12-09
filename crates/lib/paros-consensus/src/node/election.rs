@@ -56,6 +56,23 @@ impl ColocatedNode {
             self.probe_membership();
             return;
         }
+        if self.config.has_matchmakers()
+            && (self.role == NodeRole::Follower || self.matchmaking.is_some())
+            && self.names_retired_heard(self.belief.config())
+        {
+            // A belief that names a node a matchmaker holds retired takes
+            // no campaign: probe again, and fall back (#1692 (no leader
+            // after a check of a named node), `retired_heard`). A candidate
+            // still matching gives its campaign up first; a Phase 1 that a
+            // matchmaker quorum took runs on.
+            probe!(
+                reachable,
+                "matchmaking: a belief that names a node held retired is probed again"
+            );
+            self.become_follower(None);
+            self.probe_membership();
+            return;
+        }
         if self.config.has_matchmakers() && !self.belief.config().contains(self.config.id) {
             probe!(
                 reachable,
@@ -197,7 +214,9 @@ impl ColocatedNode {
             // matchmaker quorum has answered (see `super::matchmaking`). A
             // fresh phase has answers from nobody, so the queue addresses
             // every member of the set from the start of its history.
-            self.matchmaking = Some(Matchmaking::new(self.ballot, config, kind));
+            self.matchmaking = Some(
+                Matchmaking::new(self.ballot, config, kind).skipping(self.retired_heard.clone()),
+            );
             self.queue_match_requests(false);
             // Negative space of invariant 1 (#120): nothing Phase-1-shaped
             // left this call — no `Prepare` before a matchmaker quorum.

@@ -9,8 +9,8 @@
 //! read back rather than persisted beside it.
 
 use super::{
-    Acceptor, BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Config, NodeCounters,
-    NodeRole, Proposer, Replica, Slot, Storage,
+    Acceptor, BTreeMap, BTreeSet, Ballot, BeliefSource, ColocatedNode, Command, Config,
+    NodeCounters, NodeRole, Proposer, Replica, Slot, Storage,
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
@@ -117,6 +117,7 @@ impl ColocatedNode {
             belief_source: BeliefSource::Bootstrap,
             belief_fact: Ballot::zero(),
             refuted_fact: Ballot::zero(),
+            retired_heard: BTreeSet::new(),
             // The bootstrap configuration is bound to `Ballot::zero()`, so a
             // node that boots inside it was a member at exactly that ballot —
             // and a node that boots as a spare has not been a member of
