@@ -33,7 +33,6 @@ mutants.first/
 survivors.txt
 # The negative hunt's output (`cargo xtask negative`, #742)
 negative.out/
-/target-main
 
 # ub-mode tool output (crapper, dryer, mutator)
 .metrics/
