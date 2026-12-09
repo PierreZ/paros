@@ -435,13 +435,15 @@ impl ColocatedNode {
     /// `unchecked`, and on the floor a beat carried for a released slot
     /// ([`ColocatedNode::check_retirement_heard`]).
     ///
-    /// The operator's half of a retirement covers the check too: ask no
-    /// check of a node that a reconfiguration asked for above `watermark`
-    /// names. Each matchmaker that agrees holds the node retired for good
-    /// and refuses every registration that names it, so that
-    /// reconfiguration can never reach a matchmaker quorum, and a
-    /// matchmaker that took it before the check reports it as effective to
-    /// every later probe.
+    /// One operator asks no check of a node that a reconfiguration it
+    /// asked for above `watermark` names (rule 6 of `paros-controller`
+    /// checks no spare of its own). Each matchmaker that agrees holds the
+    /// node retired for good and refuses every registration that names it,
+    /// so that reconfiguration can never reach a matchmaker quorum, while a
+    /// matchmaker that took it before the check still reports it as
+    /// effective to every later probe. With two controllers (§4.8.1 of
+    /// `docs/architecture/`) the check can still meet such a node: #1692
+    /// (no leader after a check of a named node).
     ///
     /// # Panics
     ///

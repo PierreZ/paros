@@ -8,7 +8,9 @@
 //! whose slot was released (`ColocatedNode::may_retire_heard`). It keeps
 //! its own half of the contract (root `AGENTS.md`, *Retire carries the
 //! evidence*): it never retires a node that a reconfiguration it asked for
-//! above the floor names. A retired node is down for good, and its id is
+//! above the floor names, and never asks the check of one either, as rule 6
+//! of `paros-controller` does not (#1692 (no leader after a check of a
+//! named node) is the case of two controllers). A retired node is down for good, and its id is
 //! never named again: once the operator asks the matchmakers to check a
 //! node, no later configuration it asks for names that node
 //! (`specs/tla/retire-fence`, `Rebook = FALSE`).
@@ -62,16 +64,24 @@ impl Cluster {
         let heard = floor.is_none() || cx.rng().chance(1, 3);
         let may = if heard {
             // The operator's half holds for the check as for the
-            // retirement: each matchmaker that agrees holds the node
+            // retirement, as rule 6 of `paros-controller` keeps it (it
+            // checks no spare of its own) and the controller path of
+            // `control.rs` does: each matchmaker that agrees holds the node
             // retired for good and refuses a reconfiguration that names it,
-            // so the operator asks no check of a node that a
+            // so one operator asks no check of a node that a
             // reconfiguration it asked for above the floor names.
             let heard_floor = self
                 .node(id)
                 .live
                 .as_ref()
                 .and_then(paros_consensus::ColocatedNode::gc_floor_heard);
-            if heard_floor.is_some_and(|floor| self.asked_names(id, floor)) {
+            // With no floor heard, no check is asked, so nothing is recorded.
+            let Some(heard_floor) = heard_floor else {
+                return;
+            };
+            if self.asked_names(id, heard_floor) {
+                // A sticky pick would come back to this node for ever.
+                self.checking = None;
                 return;
             }
             let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
@@ -83,6 +93,7 @@ impl Cluster {
         } else {
             let floor = floor.expect("a floor on the operator's path");
             if self.asked_names(id, floor) {
+                self.checking = None;
                 return;
             }
             let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
