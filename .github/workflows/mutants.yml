@@ -2,10 +2,10 @@
 # every mutant of the core and of its journal controller, judged by the core's
 # tests and the simulation of consensus-sim.
 #
-# A full run has 2,719 mutants (2026-12-07), in two passes (`scripts/mutants.sh`).
-# The first pass judges each mutant with the fast tests: an incremental build,
-# then a few seconds of tests. The second pass judges only the survivors of the
-# first pass with the trace checks (TLC, about 90 s each). The run is on
+# A full run has 2,719 mutants (2026-12-07), in one pass (`scripts/mutants.sh`):
+# each mutant is judged by the fast tests, an incremental build, then a few
+# seconds of tests. No mutant runs against the TLC trace checks (Pierre,
+# 2026-12-10: too costly). The run is on
 # demand only, one module group at a time (`scripts/mutants-groups.sh`: five
 # groups of paros-consensus and the controller, 51 shards in all), so
 # each run is small (Pierre, 2026-12-07: no weekly full run). A release needs
@@ -61,9 +61,7 @@ jobs:
       - uses: ./.github/actions/nix
       - run: nix develop --command cargo --version
 
-  # A shard has about 60 mutants for the first pass, then runs the trace
-  # checks once without a mutant (about 20 minutes) and once for each mutant
-  # that the first pass missed (about 17 minutes each, a handful a shard).
+  # A shard has about 60 mutants.
   shard:
     needs: devshell
     runs-on: ubuntu-latest
@@ -85,9 +83,9 @@ jobs:
       - uses: ./.github/actions/nix
       # The script exits with 2 when a mutant survives: the shard still
       # uploads its outcomes, and the `score` job judges them.
-      # `shard.done` marks a shard whose two passes ran to the end: the
-      # `score` job counts only those shards, because a shard that was cut
-      # has first-pass misses that no second pass judged.
+      # `shard.done` marks a shard that ran to the end: the `score` job
+      # counts only those shards, because a shard that was cut did not judge
+      # all its mutants.
       - name: Run shard ${{ matrix.shard }} of ${{ needs.devshell.outputs.shards }} (${{ inputs.group }})
         # The memory and disk lines every five minutes show what a runner
         # that the host shuts down ran out of.
@@ -120,10 +118,10 @@ jobs:
           df -h / /tmp
           echo "== processes that earlyoom stopped"; grep -i 'sending SIG' earlyoom.log || true
           echo "== mutants with a test stopped by a signal"
-          grep -l -E 'SIGTERM|SIGKILL' mutants.first/log/*.log mutants.out/log/*.log 2>/dev/null || true
-          echo "== survivors (missed by both passes)"; cat survivors.txt 2>/dev/null || true
-          for kind in missed timeout unviable; do
-            echo "== first pass: $kind"; cat mutants.first/$kind.txt 2>/dev/null || true
+          grep -l -E 'SIGTERM|SIGKILL' mutants.out/log/*.log 2>/dev/null || true
+          echo "== survivors"; cat survivors.txt 2>/dev/null || true
+          for kind in timeout unviable; do
+            echo "== $kind"; cat mutants.out/$kind.txt 2>/dev/null || true
           done
       - uses: actions/upload-artifact@v5
         if: always()
@@ -133,8 +131,6 @@ jobs:
             shard.done
             earlyoom.log
             survivors.txt
-            mutants.first/*.txt
-            mutants.first/outcomes.json
             mutants.out/*.txt
             mutants.out/outcomes.json
           if-no-files-found: error
@@ -148,10 +144,8 @@ jobs:
         with:
           pattern: mutants-shard-*
           path: shards
-      # A shard's first pass counts every mutant: caught, missed, timeout or
-      # unviable. Its second pass judges again the mutants that the first
-      # pass missed: those it misses too are the survivors, the others are
-      # caught.
+      # A shard counts every mutant: caught, missed (a survivor), timeout or
+      # unviable.
       - name: Score the run
         env:
           SHARDS: ${{ needs.devshell.outputs.shards }}
@@ -159,18 +153,17 @@ jobs:
         run: |
           set -euo pipefail
           # Only the shards that ran to the end count: a shard that was cut
-          # would add first-pass misses that no second pass judged.
+          # did not judge all its mutants.
           done_dirs=$(find shards -mindepth 2 -maxdepth 2 -name shard.done -printf '%h\n' | sort)
           lines() { for d in $done_dirs; do cat "$d/$1" 2>/dev/null || true; done | sed '/^$/d' | sort -u; }
           shards=$(printf '%s\n' "$done_dirs" | sed '/^$/d' | wc -l)
           cut=$(find shards -mindepth 1 -maxdepth 1 -type d | sort | comm -23 - <(printf '%s\n' "$done_dirs") | xargs -r -n1 basename)
-          first_caught=$(lines mutants.first/caught.txt | wc -l)
-          first_missed=$(lines mutants.first/missed.txt | wc -l)
-          timeout=$(lines mutants.first/timeout.txt | wc -l)
-          unviable=$(lines mutants.first/unviable.txt | wc -l)
+          tested_caught=$(lines mutants.out/caught.txt | wc -l)
+          timeout=$(lines mutants.out/timeout.txt | wc -l)
+          unviable=$(lines mutants.out/unviable.txt | wc -l)
           survivors=$(lines survivors.txt)
           missed=$(printf '%s\n' "$survivors" | sed '/^$/d' | wc -l)
-          caught=$((first_caught + first_missed - missed + timeout))
+          caught=$((tested_caught + timeout))
           viable=$((caught + missed))
           {
             echo "## Mutants of the group $GROUP"
@@ -179,8 +172,7 @@ jobs:
             if [ -n "$cut" ]; then
               echo "Shards cut or failed (left out of the score): $(printf '%s' "$cut" | paste -sd, -)."
             fi
-            echo "First pass (fast tests): $first_caught caught, $timeout timeouts, $first_missed missed."
-            echo "Second pass (trace checks, on the $first_missed): $((first_missed - missed)) caught, $missed survive."
+            echo "Fast tests: $tested_caught caught, $timeout timeouts, $missed survive."
             if [ "$viable" -gt 0 ]; then
               echo
               echo "**Score: $caught of $viable caught ($((caught * 1000 / viable / 10)).$((caught * 1000 / viable % 10)) %).** A timeout counts as caught."
@@ -192,7 +184,7 @@ jobs:
             echo '```'
             echo "### Timeouts"
             echo '```'
-            lines mutants.first/timeout.txt
+            lines mutants.out/timeout.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"

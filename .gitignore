@@ -29,7 +29,6 @@ target
 # cargo-mutants output (`scripts/mutants.sh`)
 mutants.out/
 mutants.out.old/
-mutants.first/
 survivors.txt
 # The negative hunt's output (`cargo xtask negative`, #742)
 negative.out/

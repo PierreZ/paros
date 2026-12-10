@@ -188,10 +188,6 @@ impl Config {
     /// fails: a programmer error, never an operating condition.
     #[must_use]
     pub fn recorded(&self) -> Self {
-        // Two assignments, not a struct update: cargo-mutants 27.1 deletes
-        // the fields of this struct update in every run, whatever `--re`
-        // says, which adds those mutants to each second pass of
-        // `scripts/mutants.sh`.
         let mut recorded = self.clone();
         recorded.proxy_count = 0;
         recorded.replica_count = 0;

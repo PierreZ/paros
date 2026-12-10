@@ -16,15 +16,15 @@
 #
 # - paros-journal, a crate removed on 2026-11-24 (PR #1470 (re-replication of
 #   a sealed segment's replica set)): 536 such lines gave 133 mutants, and the
-#   first pass took 85 minutes, about 0.16 minutes for each line (0.64 for each
-#   mutant). With 250 lines, the first pass of a shard takes about 40 minutes.
+#   run took 85 minutes, about 0.16 minutes for each line (0.64 for each
+#   mutant). With 250 lines, a shard takes about 40 minutes.
 # - paros-consensus (the comment of the old job): 70 mutants took 88 minutes,
 #   about 1.26 minutes for each mutant, twice as slow. Its number is half of
 #   the journal's, 125 lines, on the reading (not a measure) that its lines
 #   give mutants as densely. It keeps the two shards that it had at least.
 #
 # Each shard then ends inside the 90 minutes of the job on a runner 1.5 times
-# as slow, with the Nix setup, the build and the second pass. When a shard
+# as slow, with the Nix setup and the build. When a shard
 # nears the 90 minutes, measure its crate again and change its number here.
 set -euo pipefail
 

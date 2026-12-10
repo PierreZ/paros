@@ -1,105 +1,49 @@
 #!/usr/bin/env bash
-# Mutation testing of paros-consensus and paros-controller, in two passes
+# Mutation testing of paros-consensus and paros-controller
 # (`.cargo/mutants.toml`).
 #
 #   scripts/mutants.sh [ARGS...]
 #
-# ARGS go to the first pass and cut the set of mutants, for example
+# ARGS go to cargo-mutants and cut the set of mutants, for example
 # `--shard 3/8 --sharding round-robin`, `--in-diff pr.diff` or `-f <file>`.
 #
-# 1. The first pass runs every mutant against the fast tests: the tests of
-#    paros-consensus, paros-controller and consensus-sim, without the coverage gate and the
-#    trace checks (`.cargo/mutants.toml`). Its outcomes are kept in
-#    `mutants.first/`.
-# 2. The second pass runs only the mutants that the first pass missed, against
-#    the trace checks with TLC (`.cargo/mutants-tlc.toml`).
+# Each mutant runs against the fast tests: the tests of paros-consensus,
+# paros-controller and consensus-sim, without the coverage gate and the TLC
+# trace checks (`.cargo/mutants.toml`). There is no second pass against the
+# trace checks (Pierre, 2026-12-10: too costly for what it caught).
 #
-# `mutants.out/` holds the outcomes of the last pass that ran. A survivor is a
-# mutant that both passes missed: the script lists them in `survivors.txt`.
-# The exit status is
-# 0 when no mutant survives, 2 when one does, and the status of cargo-mutants
-# for any other error. A timeout counts as caught: a mutant that makes a test
-# loop for ever changed what the code does.
+# `mutants.out/` holds the outcomes. A survivor is a mutant that the tests
+# missed: the script lists them in `survivors.txt`. The exit status is 0 when
+# no mutant survives, 2 when one does, and the status of cargo-mutants for any
+# other error. A timeout counts as caught: a mutant that makes a test loop for
+# ever changed what the code does.
 #
-# Run it in the nix dev shell. `MUTANTS_JOBS` sets the parallel builds of the
-# first pass (default 2); the second pass runs one mutant at a time, because
-# each trace check starts TLC in a JVM of its own.
+# Run it in the nix dev shell. `MUTANTS_JOBS` sets the parallel builds
+# (default 2).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+rm -rf survivors.txt mutants.out
+rc=0
 # The mutated crates: the consensus core and its journal controller, judged
 # by the same tests.
-crates=(-p paros-consensus -p paros-controller)
-first=.cargo/mutants.toml
-second=.cargo/mutants-tlc.toml
-# The packages of the trace checks of the second pass, run once on the
-# unmutated tree. Their filter is read from the second pass's config below, so
-# the baseline runs every test that the second pass runs.
-baseline_args=(--features paros-consensus/serde -p paros-consensus -p paros-controller -p consensus-sim)
-
+cargo mutants -p paros-consensus -p paros-controller --config .cargo/mutants.toml \
+  -j "${MUTANTS_JOBS:-2}" "$@" || rc=$?
 # cargo-mutants exits with 2 when a mutant is missed and 3 on a timeout; both
 # are results, not errors.
-run() {
-  local rc=0
-  cargo mutants "${crates[@]}" "$@" || rc=$?
-  case "$rc" in
-    0 | 2 | 3) ;;
-    *) exit "$rc" ;;
-  esac
-}
-
-rm -rf survivors.txt mutants.out
-run --config "$first" -j "${MUTANTS_JOBS:-2}" "$@"
+case "$rc" in
+  0 | 2 | 3) ;;
+  *) exit "$rc" ;;
+esac
 touch survivors.txt
 # A cut with no mutant (`--in-diff` of a diff that changes only comments of
 # the core) runs nothing, and cargo-mutants writes no `mutants.out/`.
 if [ ! -d mutants.out ]; then
-  echo "First pass: the cut holds no mutant. Nothing to run."
+  echo "The cut holds no mutant. Nothing to run."
   exit 0
 fi
-rm -rf mutants.first
-cp -r mutants.out mutants.first
-
-if [ ! -s mutants.first/missed.txt ]; then
-  echo "First pass: no mutant missed. The second pass has nothing to run."
-  exit 0
-fi
-
-# One anchored regex for each missed mutant, matched on its whole name
-# (`file:line:col: replace ...`), so only those mutants run again.
-filters=()
-while IFS= read -r name; do
-  [ -n "$name" ] || continue
-  escaped=$(printf '%s' "$name" | sed 's/[][\.*^$()+?{}|\\/]/\\&/g')
-  filters+=(--re "^${escaped}\$")
-done < mutants.first/missed.txt
-
-echo "Second pass: $((${#filters[@]} / 2)) survivors of the first pass, against the trace checks."
-# A timeout counts as caught, so the timeout of this pass comes from a run of
-# the same trace checks on the unmutated tree (the `-E` filter of the second
-# pass's config, read from it): three times its time, and at
-# least 60 s. With a fixed timeout below that time, every mutant timed out
-# and was counted as caught. The run also proves that the trace checks pass
-# without a mutant, so a mutant that fails them is caught by its own change.
-filter=$(sed -n 's/^.*"-E", "\([^"]*\)".*$/\1/p' "$second")
-if [ -z "$filter" ] || [ "$(printf '%s\n' "$filter" | wc -l)" -ne 1 ]; then
-  echo "error: $second must hold one \"-E\" filter" >&2
-  exit 1
-fi
-start=$(date +%s)
-cargo nextest run --cargo-profile mutants "${baseline_args[@]}" -E "$filter" --test-threads 2
-baseline=$(($(date +%s) - start))
-timeout=$((baseline * 3 > 60 ? baseline * 3 : 60))
-echo "Second pass: the unmutated trace checks took ${baseline} s; the timeout of a mutant is ${timeout} s."
-run --config "$second" --baseline skip --timeout "$timeout" -j 1 "${filters[@]}"
-
-# cargo-mutants 27.1 keeps the struct-field deletions of the package whatever
-# `--re` says, so the second pass could test mutants that the first pass
-# caught. The `checks` job of `rust.yml` lists the mutants that ignore `--re`,
-# and fails on one, so there are none.
-# A survivor is a mutant that both passes missed.
-grep -Fxf mutants.first/missed.txt mutants.out/missed.txt > survivors.txt || true
+sed '/^$/d' mutants.out/missed.txt > survivors.txt
 echo "Survivors: $(wc -l < survivors.txt)."
 cat survivors.txt
 if [ -s survivors.txt ]; then

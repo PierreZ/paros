@@ -261,9 +261,9 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - not on a pull request: the `Mutants nightly` workflow (`mutants-nightly.yml`, since
   2026-11-23) runs cargo-mutants on the lines of `crates/lib/paros-consensus/src` that main
   changed since the head of the last green night (`scripts/mutants.sh --in-diff crate.diff`).
-  Two passes, built in the `mutants` profile: the tests of `paros-consensus` and of
-  `consensus-sim` without the coverage gate and the trace checks (`.cargo/mutants.toml`), then
-  the trace checks on the mutants that the first pass missed (`.cargo/mutants-tlc.toml`). The
+  One pass, built in the `mutants` profile: the tests of `paros-consensus`, `paros-controller`
+  and `consensus-sim` without the coverage gate and the trace checks (`.cargo/mutants.toml`).
+  No mutant runs against the TLC trace checks (Pierre, 2026-12-10: too costly). The
   lines run in shards, one job each (`--shard k/n --sharding round-robin`;
   `scripts/mutants-plan.sh` gives one shard for each 125 changed lines outside the tests, with
   at least two shards, from the measures in its comment). A
@@ -279,10 +279,7 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   `checks` job runs `scripts/mutants-groups.sh --check`: each module of `paros-consensus` is in
   one group. A timeout counts as caught, and so does a test that
   earlyoom stops when the runner is short of memory. An `exclude_re` entry is only for an edit
-  that changes nothing, with its reason. cargo-mutants 27.1 deletes the fields of some struct updates
-  (`Self { a: x, ..self.clone() }`) in every run, whatever `--re` says, so each such mutant adds
-  about 20 minutes to every second pass. The `checks` job lists the mutants that a `--re` that
-  matches nothing still keeps, and fails on one: write those fields one by one.
+  that changes nothing, with its reason.
 - wasm gates: `cargo check --target wasm32-unknown-unknown -p paros-consensus`, the same with
   `--no-default-features`, `cargo check -p paros-consensus --features serde`,
   `scripts/check-layers.sh --wasm` (each crate of layers 0 to 5), and
