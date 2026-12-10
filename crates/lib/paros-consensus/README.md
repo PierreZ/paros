@@ -58,6 +58,29 @@ leaves before its write is durable is a vote that a crash takes back. The rustdo
 root has this loop as a complete program with three nodes, and `examples/common/cluster.rs` has
 it with a network, crashes, matchmakers, proxy leaders and replicas.
 
+## The beat
+
+The core sends each message one time. On each beat of its clock, a driver asks for the
+re-sends around `tick`, and drains the batch as above:
+
+```rust
+node.resend_matchmaking();            // the open campaign or probe request to the matchmakers
+node.resend_gc();                     // the open garbage-collection request
+node.tick();                          // the heartbeat, the election clock, CheckQuorum
+node.resend_pending();                // the `Accept`s of the open rounds
+node.take_back_delegated(budget);     // a slot that a proxy leader did not answer
+```
+
+The two requests to the matchmakers come before `tick`, so that a request that this `tick`
+opens does not leave two times. The other order is safe too: a matchmaker answers a request
+that it gets again from its registry.
+
+Each call does nothing when nothing is open. A call that a driver skips costs time only, never
+safety: a simulation skips calls to reach the rare paths. A driver that makes none of them waits
+for an election timeout after a lost `Accept` or a lost request to a matchmaker. Plain
+Multi-Paxos with no proxy leaders needs `tick` and `resend_pending` only. The election timeout
+is a call of its own, `set_election_timeout` (below, "Time is the driver's"). `Cluster::tick` in `examples/common/cluster.rs` is this beat.
+
 Three things surprise a new user:
 
 - **The log is a journal.** A `Write` is accepted only from the client that a `SetLeader`
@@ -69,8 +92,8 @@ Three things surprise a new user:
 - **Time is the driver's.** The core counts ticks. A driver draws a random election timeout
   (`set_election_timeout`) each time `needs_election_timeout()` is true, and calls `tick`. A
   node with no timeout never elects by itself: it only counts its ticks in
-  `counters().ticks_without_election_timeout`. A test or an example calls `campaign` and needs
-  no clock.
+  `counters().ticks_without_election_timeout`. Stage 1 of `grow` elects by the clock. A test
+  or a later stage calls `campaign` and needs no clock.
 
 ## Examples
 
@@ -85,8 +108,9 @@ Each example prints a trace and asserts each claim of it:
 
 The stages of `grow`:
 
-1. Three nodes elect a leader. A client becomes the writer and appends; a retry, a wrong
-   position and another uuid get their `Outcome`.
+1. Three nodes elect a leader: the election timeout of node 1 runs out, and it campaigns. A
+   client becomes the writer and appends; a retry, a wrong position and another uuid get their
+   `Outcome`.
 2. The leader crashes with a slot open. The new leader proposes again the value that a promise
    reported (P2c) and fills the slot that nobody reported with a `Noop`.
 3. `reconfigure` grows the journal to five acceptors, and node 3 leaves: register at the matchmakers, Phase 1
@@ -94,7 +118,7 @@ The stages of `grow`:
 4. `reconfigure` grows it to a 2×3 grid: one column decides a slot, and a row serves a read
    with no leader.
 5. `reconfigure` adds two proxy leaders, which run Phase 2 for the leader, and two replicas,
-   which learn the log and answer the clients of their slots.
+   which learn the log and serve reads.
 6. The matchmaker set hands over to a new set (`MatchmakerReconfigurer`).
 7. The leader crashes in the full deployment. A new leader takes over, and garbage collection
    lets the matchmakers forget the old configurations.

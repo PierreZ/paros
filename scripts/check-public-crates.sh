@@ -11,6 +11,10 @@
 #    `paros::controller`); a name such as `paros::LogStorage` is a type of a
 #    removed crate, and a reader looks for it in vain. rustdoc checks the
 #    links, not the code text, so this check reads the text.
+# 3. The examples and READMEs of the published crates name no call of `Ready`
+#    that a driver cannot make. `match_requests` and `gc_requests` are private
+#    to the crate: a driver reads both with `Ready::to_matchmakers`. The doc
+#    of an example is not rustdoc, so no other check reads it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,6 +55,19 @@ stale=$(grep -rnoE '`paros::[A-Za-z_]+' "${dirs[@]}" \
 if [ -n "$stale" ]; then
   echo "a published crate names a paros:: path that the facade does not have:"
   echo "$stale"
+  fail=1
+fi
+
+shown=()
+for manifest in "${published[@]}"; do
+  dir=$(dirname "$manifest")
+  [ -d "$dir/examples" ] && shown+=("$dir/examples")
+  [ -f "$dir/README.md" ] && shown+=("$dir/README.md")
+done
+private=$(grep -rnE '\b(match_requests|gc_requests)\b' "${shown[@]}" || true)
+if [ -n "$private" ]; then
+  echo "an example or a README names a call of Ready that is private (use to_matchmakers):"
+  echo "$private"
   fail=1
 fi
 

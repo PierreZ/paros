@@ -137,7 +137,12 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   `add_replicas` starts `ReplicaNode`s at any time, and `restart_proxy` a `ProxyLeader`. The
   wire can lose a message (`settle_where`), and `take_delivered` counts what reached each process. `Cluster::pump` is the reference driver loop (persist, send,
   learn, advance). A new example that drives a deployment uses it and does not write a
-  network of its own.
+  network of its own. `Cluster::tick` is the reference beat: `resend_matchmaking` and
+  `resend_gc`, then `tick`, then `resend_pending` and `take_back_delegated`. A reader copies
+  the loop and the beat, so a new call that a driver makes on its clock goes into
+  `Cluster::tick`, into "The beat" of `README.md` and into the contract of `src/lib.rs`.
+  Stage 1 of `grow` elects by the clock (`set_election_timeout`, then `tick`); the later
+  stages call `campaign`.
 - The driver contract a new user meets, kept small: `Ready::committed` gives `replica::Committed`
   (a named struct, never a tuple); a node talks to the matchmakers through one bucket
   (`Ready::to_matchmakers`) and one entry point (`ColocatedNode::step_matchmaker`); `Storage`

@@ -22,7 +22,7 @@
 //!
 //! 1. persist `ready.writes()`, and fsync them;
 //! 2. only then send `ready.messages()`, and the requests to the matchmakers
-//!    (`match_requests`, `gc_requests`);
+//!    (`ready.to_matchmakers()`);
 //! 3. learn `ready.committed()`, the slots that are now chosen;
 //! 4. call `ready.advance()`.
 //!
@@ -44,15 +44,16 @@
 //!
 //! # The stages
 //!
-//! 1. Three nodes elect a leader. A client becomes the writer and appends.
+//! 1. Three nodes elect a leader: the election timeout of node 1 runs out,
+//!    and it campaigns. A client becomes the writer and appends.
 //! 2. The leader crashes with a slot open. The new leader recovers the log:
 //!    P2c for a reported value, a `Noop` for a slot nobody reported.
 //! 3. The journal grows to five acceptors, and node 3 leaves: Phase 1 runs
 //!    over the old configuration and the new one.
 //! 4. The journal grows to a grid of six: one column decides a slot, and a
 //!    row serves a read with no leader.
-//! 5. Two proxy leaders run Phase 2 for the leader, and two replicas answer
-//!    the clients.
+//! 5. Two proxy leaders run Phase 2 for the leader, and two replicas learn
+//!    the log and serve reads.
 //! 6. The matchmaker set hands over to a new set.
 //! 7. The leader crashes in the full deployment. A new leader takes over,
 //!    and the matchmakers forget the configurations that no leader needs.
@@ -100,6 +101,9 @@ const M1: MatchmakerId = MatchmakerId(1);
 const M2: MatchmakerId = MatchmakerId(2);
 const M3: MatchmakerId = MatchmakerId(3);
 
+/// The election timeout of node 1 in stage 1, in ticks.
+const ELECTION_TIMEOUT: u64 = 3;
+
 /// The client that writes the journal. A real client draws a random uuid.
 const WRITER: LeaderUuid = LeaderUuid(0xA11CE);
 
@@ -144,13 +148,46 @@ fn main() {
 /// judges each command when its slot is applied.
 fn start_small(cluster: &mut Cluster) {
     println!("== 1. three nodes, a majority, three matchmakers");
-    // A driver campaigns when its election timeout runs out
-    // (`set_election_timeout`, `tick`). An example calls `campaign`.
+    // No node campaigns before its driver gives it an election timeout. A
+    // real driver draws a random one for each node, each time
+    // `needs_election_timeout()` is true, so that two nodes seldom campaign
+    // together. This example gives a timeout to node 1 only, so that the
+    // trace is the same on every run. The later stages call `campaign`.
+    assert!(cluster.node(N1).needs_election_timeout());
+    cluster.node(N1).set_election_timeout(ELECTION_TIMEOUT);
+    println!(
+        "   the pool has six nodes; {{1, 2, 3}} are the acceptors. A line is a message that arrives"
+    );
     cluster.trace = true;
-    cluster.node(N1).campaign();
-    cluster.settle();
+    let mut ticks = 0;
+    while !cluster.node(N1).is_leader() {
+        ticks += 1;
+        println!("   tick {ticks}");
+        cluster.tick();
+        assert!(ticks <= 2 * ELECTION_TIMEOUT, "node 1 wins in a few ticks");
+    }
     cluster.trace = false;
-    assert!(cluster.node(N1).is_leader());
+    assert_eq!(
+        ticks, ELECTION_TIMEOUT,
+        "the campaign opens when the timeout runs out"
+    );
+    println!("   node 1 heard no leader for {ticks} ticks, and campaigned");
+    // The matchmakers reported no configuration below the ballot of node 1:
+    // it is the first ballot of the journal. Phase 1 asks a quorum of each
+    // configuration that they report, so here it asks nobody, and node 1
+    // leads when the matchmakers answer. No value can be chosen below its
+    // ballot. The `Prepare`s still go to the acceptors of its own
+    // configuration, and their promises fence each lower ballot.
+    let feedback = cluster.node(N1).feedback();
+    let leading = feedback.leading.expect("node 1 leads");
+    assert_eq!(
+        leading.prior,
+        [],
+        "no configuration but its own is in force"
+    );
+    println!(
+        "   the matchmakers reported no earlier configuration, so node 1 led before the promises arrived"
+    );
     assert_eq!(cluster.node(N1).acceptors(), &majority(&[N1, N2, N3]));
     println!(
         "   node 1 registered its ballot at the matchmakers, then leads at {}",
@@ -601,7 +638,6 @@ fn read_the_feedback(cluster: &mut Cluster) {
     println!("   node 5 restarts and acks: the leader forgets its count");
 }
 
-/// A majority configuration of `members`.
 /// The processes that `from` sent a message of `kind` to, in order.
 fn recipients(delivered: &Delivered, from: Party, kind: &str) -> Vec<Party> {
     delivered
@@ -631,6 +667,7 @@ fn others(voters: &[NodeId], me: NodeId) -> Vec<Party> {
         .collect()
 }
 
+/// A majority configuration of `members`.
 fn majority(members: &[NodeId]) -> AcceptorConfig {
     AcceptorConfig::new(members.to_vec(), QuorumSystem::Majority)
 }
