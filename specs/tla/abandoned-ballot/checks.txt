@@ -14,3 +14,10 @@ owner_noguard  violation  ci
 # The owner rule with three ballots, bounded at 40 minutes: no violation in 45
 # million distinct states, to depth 24 (the control broke at 11.6 million).
 owner          pass       long  40
+# The page of a matchmaker's answer (`history_page`), with three ballots, one
+# matchmaker and each campaign on the configuration M: every rule of the
+# file. Its control keeps only the newest record of a configuration: a stale
+# campaign that repeats the configuration of the floor hides the floor's
+# record, the candidate skips the configuration, and `Agreement` breaks.
+page           pass       ci
+page_newest    violation  ci

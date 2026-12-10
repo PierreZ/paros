@@ -10,9 +10,10 @@
 # with no folder, and on two lines for one folder. `scripts/check-tla.sh`
 # prints the minutes of each folder and warns when they drift far from its
 # line: measure the folder again (the `time` line of its job) and update it.
-abandoned-ballot 5.5
+abandoned-ballot 8
 batcher 1
 campaign-discovery 1.5
+check-quorum 2.5
 compartments 3
 ctrl-grid 12.5
 decree 2

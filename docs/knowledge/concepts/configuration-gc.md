@@ -245,7 +245,8 @@ The rows that name `paros-client`, `paros-coordinator`, `paros-roles` point to c
 - [MMP §3.5] Scenario 3 needs the chosen prefix on `f + 1` non-acceptor replicas. paros does not
   use it, even with a replica tier (#144): counting replicas would let a configuration be
   forgotten while a Phase-2 quorum of `C_b` has not learned the prefix. paros keeps the stronger
-  rule.
+  rule. Known limit L20 of
+  `docs/architecture/12-known-limits-v1.md`.
 - [MMP §3.4] sends `GarbageA` and shuts acceptors down. paros adds the operator's `Retire`, judged
   by the node against the evidence, because a node's belief is volatile.
 

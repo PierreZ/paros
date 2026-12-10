@@ -169,7 +169,13 @@ The rows that name `paros-client`, `paros-coordinator` point to code at the git 
 - [MMP §4.4] removes the stall with Phase 1 bypassing; frankenpaxos runs rounds `i` and `i + 1`
   at once. paros accepts the stall: it would need a leader state with two live rounds, and it
   would entangle the first correctness proof with an optimization (the `node/reconfigure.rs`
-  module doc).
+  module doc; known limit L19 of `docs/architecture/12-known-limits-v1.md`).
+- [MMP §4.3] lets a leader select any new configuration. A paros leader refuses a
+  reconfiguration onto a configuration that the matchmakers leave with no quorum because they
+  hold its nodes retired (`ReconfigureRefusal::Retired`), and a node falls back from a belief
+  that no quorum can take, never below a leadership it knows won (#1692 (no leader after a
+  check of a named node), `specs/tla/retire-takeover/`; the
+  [configuration GC card](configuration-gc.md) has the rule).
 - [MMP] has no notion of a belief or a probe: a proposer always knows its configuration. paros
   nodes reboot to the bootstrap, so the probe is paros's own.
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a

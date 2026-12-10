@@ -143,7 +143,19 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 **Divergences from the sources:**
 
 - [MMP §3.6] "Phase 1 bypassing" and [MMP §4.4] stall avoidance are not implemented: a leader
-  stops issuing commands during a reconfiguration (reconfiguration card).
+  stops issuing commands during a reconfiguration (reconfiguration card; known limit L19 of
+  `docs/architecture/12-known-limits-v1.md`).
+- **A node never takes a configuration that the matchmakers refuse for a retired node** (#1692
+  (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
+  proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
+  refuses each registration that names it (`MatchRefusal::Retired`). A node records which
+  matchmaker refused for which node (`RetiredHeard`). When those matchmakers leave a
+  configuration with no quorum, the node does not adopt it: a probe drops it from its answer
+  (`screen_retired`), and a campaign skips it when it reads the effective configuration
+  (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
+  own ballot: the skipped registration stays in `H_b`,
+  so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
+  ([Configuration GC and retirement](configuration-gc.md)).
 - One matchmaker serves one journal (#1430 (tenant catalog in the cell), 2026-11-26): its state
   is one registry, and no matchmaking message names a journal. A host that serves many journals
   runs one `Matchmaker` for each and routes by key, above the core. The paper has one
@@ -161,7 +173,8 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   promise, which is never lower. The model is `specs/tla/abandoned-ballot`. Sim gate:
   `"phase1: a candidate drops a configuration only abandoned ballots registered"`. The
   candidate must hear every owner, so a history page keeps each owner's lowest registration of
-  each configuration (`history_page` in `matchmaker.rs`); the sim oracle that judges a skip
+  each configuration (`history_page` in `matchmaker.rs`; the checks `page` and `page_newest` of
+  the model); the sim oracle that judges a skip
   from the wire is `"reconfiguration: no Accept leaves before every prior configuration
   promised a quorum"`.
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot

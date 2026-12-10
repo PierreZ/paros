@@ -8,7 +8,7 @@ lists what v1 does not do. Each entry was a point marked **Open** in another cha
 chapter now names the entry here. An entry says what v1 does, and what decides the point later.
 An entry does not change a recorded decision.
 
-Entries L1, L2, L16 and L17 are about the consensus core, and L15 about the journal controller. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, and L15 about the journal controller. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -44,6 +44,22 @@ when its part is built again.
   (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
   the caller that records the size.
+- **L19. A reconfiguration stalls the leader for one matchmaking and one Phase 1.** The paper
+  removes the stall with Phase 1 bypassing (MMP §3.6 and §4.4): a round has a third part
+  `(r, id, s)`, and a leader that moves from `s` to `s + 1` sends the new entries straight to
+  Phase 2 of `C_new`. v1 does not build it. A round is `(round, node)`. A leader that
+  reconfigures drops its open rounds, campaigns at a new ballot with `C_new` and admits no
+  write until it leads there (`node/reconfigure.rs`). Safety does not change: a reconfiguration
+  is a round change, as §4.3 of the paper has it. #1678 (matchmaking: Phase 1 bypassing)
+  decides it, and it starts only with Pierre's go.
+- **L20. A configuration is forgotten only once its own acceptors hold the prefix.** The paper
+  has three scenarios that allow the GC of a configuration (MMP §3.5). Scenario 3 counts the
+  chosen prefix on `f + 1` replicas that are not acceptors. v1 does not use it, with a replica
+  tier too: the leader opens the GC once a Phase-2 quorum of `C_b` holds the prefix up to the
+  election fence (`node/gc.rs`, `specs/tla/truncation-reconfig/`). This rule asks more than
+  the paper, so it is safe where the paper is. The cost: a GC waits for a Phase-2 quorum of
+  the new acceptors to catch up, where the paper waits for `f + 1` replicas. No step plans
+  scenario 3; it is a change of design that needs Pierre's go.
 
 ### 12.2 The simulation of the whole service
 

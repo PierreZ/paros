@@ -1,0 +1,26 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The rule of the code: the window is the election timeout of the leader,
+# and a window that closes with no Phase-2 quorum of acks resigns.
+# `StaleBound`, `ProofFresh` and `MissedSound` hold. One node campaigns;
+# the two others answer.
+safety           pass       ci
+# The same with two timeouts to draw from, and with every node a candidate
+# on clocks that drift. Both are bounded at 30 minutes.
+safety_wide      pass       long  30
+safety_all       pass       long  30
+# The controls. An empty window that never resigns keeps a cut-off leader.
+# A window of two timeouts keeps a proof older than the bound.
+never            violation  ci
+double           violation  ci
+# What CheckQuorum does not give (reach checks): the proof is no lease, and
+# there can be two leaders at one time, with perfect clocks too. A member
+# that answers every beat can still be counted as missed.
+proof_current    violation  ci
+one_leader       violation  ci
+one_leader_sync  violation  ci
+false_miss       violation  ci

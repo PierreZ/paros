@@ -107,7 +107,10 @@ GC of `node/gc.rs` forgets the old configuration only once a Phase-2 quorum of t
 the prefix up to the election fence, with a control that forgets it at the win and a control
 that counts an empty new member; #1218 (truncation model, part 3)), the retries of a write
 across a compaction (`specs/tla/truncation-retries/`: a compaction and a trim-point jump land on
-a floor that keeps the record that each retry above it reads; #1565 (compact clamp)). The
+a floor that keeps the record that each retry above it reads; #1565 (compact clamp)), the
+CheckQuorum window (`specs/tla/check-quorum/`: a leader with no quorum of acks stops within two
+windows of its own clock, and the reach checks show that the window is no lease; #1136 (rework
+6.7)). The
 models of the journal v1 of design A are at the git tag `journal-design-a`. The models of
 designs that the core does not build (the Phase-1 bypass `zero-stall/` and `reads-bypass/`, the
 registers `cas-register/` and `config-register/`, and the service above the journal:

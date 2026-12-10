@@ -10,6 +10,9 @@ Maj(S) == {Q \in SUBSET S : 2 * Cardinality(Q) > Cardinality(S)}
 Q1GM == [c \in GridMaj |-> IF c = "G" THEN {{"a1", "a2"}, {"a3", "a4"}} ELSE Maj(MemGM["M"])]
 Q2GM == [c \in GridMaj |-> IF c = "G" THEN {{"a1", "a3"}, {"a2", "a4"}} ELSE Maj(MemGM["M"])]
 
+\* M alone: the page checks, where each campaign names the same configuration.
+MajOnly == {"M"}
+
 Owner3 == <<"a1", "a2", "a3">>
 
 Symmetry == Permutations(Values) \cup Permutations(Matchmakers)

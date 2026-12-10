@@ -103,6 +103,12 @@ below `next_slot - 1`, because the promise quorum reported it (and an acceptor t
 the range `Nack`s instead of under-reporting). The GC campaign and the read basis read the
 fence.
 
+`specs/tla/check-quorum/` checks the window with TLC: a leader that is cut off from every
+quorum stops within two windows of its own clock (`StaleBound`), and the proof that
+`reconfigure` reads is at most that old (`ProofFresh`). Its reach checks show what the window
+does not give: there can be two leaders at one time, and an acceptor of the proof can hold a
+later promise, because an ack proves the promise only at the time it left.
+
 ## 7. Liveness
 
 - A healthy leader refills the window every tick: every reachable member acks every beat.
@@ -146,6 +152,7 @@ length) and of `Authority::holds` (why Phase 2).
 - Unit tests: `a_leader_without_an_ack_quorum_steps_down_after_its_window` and
   `a_leader_hearing_acks_keeps_leadership_across_windows`
   (`paros-consensus/src/node/tests/replication.rs`).
+- The TLA+ model `specs/tla/check-quorum/` (the checks `safety`, `never`, `double`).
 
 **Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/state.rs`):
 
