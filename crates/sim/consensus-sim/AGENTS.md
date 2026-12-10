@@ -218,7 +218,10 @@ Test only: `publish = false`, never a dependency of another crate.
   the client moves are reconfigurations), retirement, and the same steered toward
   retirements (`retiring`, `Steer::Retiring`: half the client moves are operator moves, and the
   operator retries the node it asked the matchmakers to check; half of its reconfigurations
-  that start are followed by a campaign of a node that has not heard them), leaderless reads on matchmakers
+  that start are followed by a campaign of a node that has not heard them, and half of the
+  checks on a heard floor come from a second controller that asks the check of a node that a
+  reconfiguration names, and half of the reconfigurations that start race such a check of a node
+  they name, #1692 (no leader after a check of a named node)), leaderless reads on matchmakers
   whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
   handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers

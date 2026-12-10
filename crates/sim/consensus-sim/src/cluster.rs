@@ -173,6 +173,9 @@ pub mod reach {
     pub const SCRUBBED: &str = "cluster: a scrub wrote a rotted record again";
     /// The operator retired a node.
     pub const RETIRED: &str = "cluster: the operator retired a node";
+    /// A second controller asked the retirement check of a node that a
+    /// reconfiguration of the first names.
+    pub const SECOND_CONTROLLER: &str = "cluster: a second controller checked a named node";
     /// A member with a vote above its chosen prefix rebooted as the
     /// operator moved the journal.
     pub const VOTER_REBOOTED: &str = "cluster: a member with an open vote rebooted in a move";

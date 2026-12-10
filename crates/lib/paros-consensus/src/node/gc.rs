@@ -442,8 +442,11 @@ impl ColocatedNode {
     /// so that reconfiguration can never reach a matchmaker quorum, while a
     /// matchmaker that took it before the check still reports it as
     /// effective to every later probe. With two controllers (§4.8.1 of
-    /// `docs/architecture/`) the check can still meet such a node: #1692
-    /// (no leader after a check of a named node).
+    /// `docs/architecture/`) the check can still meet such a node: a node
+    /// then learns from the refusals of its campaign which matchmakers hold
+    /// it retired, and falls back from a belief that they leave with no
+    /// quorum (`retired_heard`, #1692 (no leader after a check of a named
+    /// node)).
     ///
     /// # Panics
     ///

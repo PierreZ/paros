@@ -534,9 +534,10 @@ impl ColocatedNode {
         }
         // The belief's provenance (#173): a configuration bound to a ballot
         // was heard (every binding goes through `adopt_configuration`), and
-        // a membership probe is open only on the default it asks about or a
-        // heard belief leaving this node outside (#270), beside no campaign
-        // and no leadership.
+        // a membership probe is open only on the default it asks about, a
+        // heard belief leaving this node outside (#270) or one that no
+        // matchmaker quorum can take (#1692), beside no campaign and no
+        // leadership.
         if self.belief.since() != Ballot::zero() {
             assert!(
                 self.belief_source == BeliefSource::Heard,
@@ -546,8 +547,9 @@ impl ColocatedNode {
         self.assert_fact_invariants();
         if self.query.is_open() && self.belief_source == BeliefSource::Heard {
             assert!(
-                !self.belief.config().contains(self.config.id),
-                "a membership probe asks about a heard belief only from outside it"
+                !self.belief.config().contains(self.config.id)
+                    || self.quorum_refuses(self.belief.config()),
+                "a membership probe asks about a heard belief only from outside it, or when no matchmaker quorum can take it"
             );
         }
         if let Some(tag) = self.query.open_tag() {

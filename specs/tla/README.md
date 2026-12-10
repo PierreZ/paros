@@ -370,6 +370,19 @@ ballots) does.
 Not in the model: values and votes, the promises of the acceptors, matchmaker generations, the
 pages of an answer and lost matchmaker state.
 
+### `retire-takeover/`: two controllers and a check of a named node, for #1692 (no leader after a check of a named node)
+
+The model is `retire-fence/Retire.tla` (the folder links it), with three matchmakers. One
+controller asks the retirement check of a node that a reconfiguration of the other names, and
+only one matchmaker took that reconfiguration. The matchmakers that agreed hold the node retired,
+the reconfiguration stays effective, and no live node can open a campaign that a matchmaker
+quorum takes (`Takeover`). The constant `Fix` names the rule: `"none"` (the control
+`takeover_reach` violates `Takeover`), `"skip"` (the rule of the core: a node skips a
+configuration whose refusers leave no matchmaker quorum, and falls back; `takeover_skip` passes,
+and `skip_falls_reach` is the control that shows the fallback happens) and `"release"` (the rule
+not taken; `takeover_release`, long). `takeover_operator` shows that one operator that keeps its
+half needs no rule. The checks have a folder of their own so that each folder fits one CI job.
+
 ### `abandoned-ballot/`: skip a registration whose ballot never opened Phase 1, for PR #1064 (gone-node gap)
 
 The model is single-decree Matchmaker Paxos with values and votes. A campaign registers a

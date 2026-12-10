@@ -40,3 +40,5 @@ no_rebook_small           pass       ci
 no_rebook_live            pass       ci
 # `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.
 no_rebook                 pass       long
+# The checks of #1692 (no leader after a check of a named node) are in
+# `../retire-takeover/`, on the same model, so that each folder fits its job.

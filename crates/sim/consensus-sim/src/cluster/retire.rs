@@ -9,8 +9,12 @@
 //! its own half of the contract (root `AGENTS.md`, *Retire carries the
 //! evidence*): it never retires a node that a reconfiguration it asked for
 //! above the floor names, and never asks the check of one either, as rule 6
-//! of `paros-controller` does not (#1692 (no leader after a check of a
-//! named node) is the case of two controllers). A retired node is down for good, and its id is
+//! of `paros-controller` does not. A [`Steer::Retiring`] walk also plays a
+//! second controller, which does not know the reconfigurations of the
+//! first and asks the check of a node that one names (#1692 (no leader
+//! after a check of a named node)): the matchmakers that agreed first hold
+//! the node retired, and the campaigns that name it must fall back. A
+//! retired node is down for good, and its id is
 //! never named again: once the operator asks the matchmakers to check a
 //! node, no later configuration it asks for names that node
 //! (`specs/tla/retire-fence`, `Rebook = FALSE`).
@@ -79,10 +83,16 @@ impl Cluster {
             let Some(heard_floor) = heard_floor else {
                 return;
             };
+            // The second controller of a retiring walk does not know what
+            // the first one asked.
+            let second = self.flavor.steer == Steer::Retiring && cx.rng().chance(1, 2);
             if self.asked_names(id, heard_floor) {
-                // A sticky pick would come back to this node for ever.
-                self.checking = None;
-                return;
+                sometimes!(second, reach::SECOND_CONTROLLER);
+                if !second {
+                    // A sticky pick would come back to this node for ever.
+                    self.checking = None;
+                    return;
+                }
             }
             let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
             let may = node.may_retire_heard();
@@ -124,14 +134,52 @@ impl Cluster {
         if cx.rng().chance(1, 2) {
             let asked = self.asked.len();
             self.reconfigure(cx);
-            // Half of the reconfigurations that start meet a campaign of a
-            // node that has not heard them yet (`Cluster::usurp`).
-            if self.asked.len() > asked && cx.rng().chance(1, 2) {
-                self.usurp(cx);
+            if self.asked.len() > asked {
+                // Half of the reconfigurations that start race a second
+                // controller's check of a node they name: the matchmakers
+                // that the registration has not reached yet agree and hold
+                // the node retired, while one that it reached reports the
+                // reconfiguration (#1692 (no leader after a check of a
+                // named node)).
+                if cx.rng().chance(1, 2) {
+                    self.check_named(cx);
+                }
+                // Half meet a campaign of a node that has not heard them yet
+                // (`Cluster::usurp`).
+                if cx.rng().chance(1, 2) {
+                    self.usurp(cx);
+                }
             }
         } else {
             self.retire(cx);
         }
+    }
+
+    /// A second controller, which does not know what the first one asked,
+    /// asks the check of a node that the newest reconfiguration names, on
+    /// the floor that node heard.
+    fn check_named(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some((_, named)) = self.asked.last() else {
+            return;
+        };
+        let candidates: Vec<NodeId> = named
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.node(*id).live.as_ref().is_some_and(|node| {
+                    !node.is_leader() && node.gc_floor_heard().is_some() && !node.may_retire_heard()
+                })
+            })
+            .collect();
+        let Some(&id) = cx.rng().pick(&candidates) else {
+            return;
+        };
+        sometimes!(true, reach::SECOND_CONTROLLER);
+        let node = self.node_mut(id).live.as_mut().expect("a candidate is up");
+        let _ = node.check_retirement_heard();
+        // A matchmaker that agreed holds the node retired for good: the
+        // operator never names it again.
+        self.removed.insert(id);
     }
 
     /// Whether a reconfiguration the operator asked for above `floor`

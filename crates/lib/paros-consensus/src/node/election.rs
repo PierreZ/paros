@@ -56,6 +56,26 @@ impl ColocatedNode {
             self.probe_membership();
             return;
         }
+        // Every caller steps a node with no open campaign here.
+        assert!(
+            self.matchmaking.is_none(),
+            "a leader check meets no open matchmaking phase"
+        );
+        if self.config.has_matchmakers()
+            && self.role == NodeRole::Follower
+            && self.quorum_refuses(self.belief.config())
+        {
+            // A belief that no matchmaker quorum can take (the matchmakers
+            // that hold a node of it retired leave no quorum) takes no
+            // campaign: probe again, and fall back (#1692 (no leader after
+            // a check of a named node), `retired_heard`).
+            probe!(
+                reachable,
+                "matchmaking: a belief naming a retired node is probed again"
+            );
+            self.probe_membership();
+            return;
+        }
         if self.config.has_matchmakers() && !self.belief.config().contains(self.config.id) {
             probe!(
                 reachable,
@@ -178,7 +198,7 @@ impl ColocatedNode {
         );
         // No `Prepare` of this ballot has left yet; `start_phase1` clears it.
         self.unprepared_campaign = Some(self.ballot);
-        if self.matchmakers.is_some() {
+        if let Some(matchmakers) = self.matchmakers.clone() {
             // The registration this campaign sends stays in the matchmakers'
             // histories whether or not the campaign goes on: every later
             // Phase 1 covers `(b, C_b)` until a floor above `b` is
@@ -197,7 +217,10 @@ impl ColocatedNode {
             // matchmaker quorum has answered (see `super::matchmaking`). A
             // fresh phase has answers from nobody, so the queue addresses
             // every member of the set from the start of its history.
-            self.matchmaking = Some(Matchmaking::new(self.ballot, config, kind));
+            self.matchmaking = Some(
+                Matchmaking::new(self.ballot, config, kind)
+                    .skipping(self.retired_heard.clone(), matchmakers),
+            );
             self.queue_match_requests(false);
             // Negative space of invariant 1 (#120): nothing Phase-1-shaped
             // left this call — no `Prepare` before a matchmaker quorum.

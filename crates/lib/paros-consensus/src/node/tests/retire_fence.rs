@@ -677,3 +677,333 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     assert!(r.may_retire(w), "every matchmaker agreed to the check");
     assert_eq!(storage.retire_mark, RetireMark { checked: true });
 }
+
+/// #1692 (no leader after a check of a named node). Two controllers race:
+/// one orders the leader, node 2, to reconfigure `{0,1,2}` to `{1,4,5}` at
+/// 3.2, and only matchmaker 2 takes the registration; the other orders the
+/// retirement check of node 4 on the floor 2.2. Matchmakers 0 and 1 hold
+/// no registration that names node 4: they agree and hold it retired.
+/// Matchmaker 2 names 3.2, so the check fails and node 4 never retires.
+/// Matchmaker 2 keeps 3.2 as its effective configuration, so a probe of
+/// node 1 adopts `{1,4,5}`, and every campaign on it is refused `Retired`
+/// by matchmakers 0 and 1. The node must learn the refusal and fall back to
+/// the configuration below, `{0,1,2}`, which a matchmaker quorum takes;
+/// else no leader is elected again.
+#[test]
+fn a_belief_refused_for_a_retired_node_falls_back_to_the_configuration_below() {
+    let old = cfg(&[0, 1, 2]);
+    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), false);
+    assert!(
+        campaigned.contains(&old),
+        "node 1 falls back to the configuration below: {campaigned:?}"
+    );
+    assert!(
+        prepared,
+        "a matchmaker quorum takes the campaign, and Phase 1 runs"
+    );
+}
+
+/// The same race, with `{0,1,3}` as the configuration below: the node falls
+/// back to what the probe answers name, never to the bootstrap `{0,1,2}`.
+#[test]
+fn a_dead_belief_falls_back_to_the_answer_and_not_to_the_bootstrap() {
+    let old = cfg(&[0, 1, 3]);
+    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), false);
+    assert!(
+        campaigned.contains(&old),
+        "node 1 falls back to the configuration below: {campaigned:?}"
+    );
+    assert!(
+        !campaigned.contains(&cfg(&[0, 1, 2])),
+        "node 1 never falls back to the bootstrap: {campaigned:?}"
+    );
+    assert!(prepared, "a matchmaker quorum takes the campaign");
+}
+
+/// The same race with no reconfiguration below: matchmakers 0 and 1 hold
+/// none, and matchmaker 2's answer is dead. No answer names a configuration
+/// to fall back to, so the node falls back to the bootstrap, which a
+/// matchmaker quorum takes (the walk's red run of version 2 of #1692).
+#[test]
+fn a_dead_belief_with_no_answer_falls_back_to_the_bootstrap() {
+    let (campaigned, prepared) = race_check_and_reconfiguration(None, false);
+    assert!(
+        campaigned.contains(&cfg(&[0, 1, 2])),
+        "node 1 falls back to the bootstrap: {campaigned:?}"
+    );
+    assert!(prepared, "a matchmaker quorum takes the campaign");
+}
+
+/// The race of #1692 at three real matchmakers: `below`, when given, is
+/// registered as a reconfiguration at 2.2 at all three; the reconfiguration
+/// to `{1,4,5}` at 3.2 reaches only matchmaker 2; the check of node 4 on
+/// the floor 2.2 makes matchmakers 0 and 1 hold it retired. Node 1 then
+/// runs on the election clock, matchmaker 2 answering first. Returns the
+/// configurations node 1 campaigned on, and whether Phase 1 ran.
+fn race_check_and_reconfiguration(
+    below: Option<&AcceptorConfig>,
+    outsider: bool,
+) -> (Vec<AcceptorConfig>, bool) {
+    let mut mms = registries(3);
+    let mut n1 = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    let generation = n1
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let named = cfg(&[1, 4, 5]);
+    let w = ballot(2, 2);
+    if let Some(below) = below {
+        register(
+            &mut mms,
+            &MatchRequest::reconfigure(NodeId(2), w, below.clone(), generation),
+        );
+    }
+    let reconfigure = MatchRequest::reconfigure(NodeId(2), ballot(3, 2), named.clone(), generation);
+    mms[2].step(reconfigure);
+    mms[2].ready().advance();
+    if outsider {
+        // A campaign of a node that node 1's pool has not admitted, on a
+        // configuration that names node 9: the highest registration of
+        // matchmakers 0 and 1.
+        let late = MatchRequest::new(NodeId(9), ballot(9, 9), cfg(&[1, 2, 9]), generation);
+        for mm in &mut mms[..2] {
+            mm.step(late.clone());
+            mm.ready().advance();
+        }
+    }
+    let belief = below.cloned().unwrap_or_else(|| cfg(&[0, 1, 2]));
+    let mut ask = MatchRequest::probe(NodeId(4), ballot(1, 4), belief, generation);
+    ask.purpose = MatchPurpose::Retire { watermark: w };
+    let answers = matchmake(
+        &mut mms,
+        (0..3).map(|m| (MatchmakerId(m), ask.clone())).collect(),
+    );
+    for reply in &answers {
+        let MatchOutcome::Probed { named: held, .. } = reply.outcome else {
+            panic!("a check is answered with a probe answer");
+        };
+        let expected = (reply.matchmaker == MatchmakerId(2)).then_some(ballot(3, 2));
+        assert_eq!(held, expected, "only matchmaker 2 names node 4");
+    }
+    let mut campaigned = Vec::new();
+    let mut retired_refusals = 0;
+    let mut prepared = false;
+    for _ in 0..4 {
+        fire_election(&mut n1);
+        loop {
+            let (msgs, mut requests) = drain_with(&mut n1, |ready| ready.match_requests().to_vec());
+            prepared |= sends(&msgs, "Prepare");
+            requests.reverse();
+            if requests.is_empty() {
+                break;
+            }
+            for (_, request) in &requests {
+                if !request.purpose.is_probe() && !campaigned.contains(&request.config) {
+                    campaigned.push(request.config.clone());
+                }
+            }
+            for reply in matchmake(&mut mms, requests) {
+                if matches!(
+                    reply.outcome,
+                    MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(4) })
+                ) {
+                    retired_refusals += 1;
+                }
+                let _ = n1.on_match_reply(reply);
+            }
+        }
+    }
+    assert!(
+        campaigned.contains(&named),
+        "node 1 first campaigns on the belief its probe adopted"
+    );
+    assert!(retired_refusals > 0, "matchmakers 0 and 1 refuse it");
+    (campaigned, prepared)
+}
+
+/// The mirror of the case above (#1692): the reconfiguration to `{1,4,5}`
+/// reaches matchmakers 0 and 2, a quorum, and only matchmaker 1 answered
+/// the check of node 4 first and holds it retired. Matchmaker 1's refusal
+/// counts as no answer, and matchmakers 0 and 2 take every campaign on
+/// `{1,4,5}`. One refusal proves nothing: the node keeps the configuration
+/// and never falls back to `{0,1,2}`, which would roll the reconfiguration
+/// back.
+#[test]
+fn a_refusal_that_leaves_a_quorum_keeps_the_belief() {
+    let mut mms = registries(3);
+    let mut n1 = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    let generation = n1
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let old = cfg(&[0, 1, 2]);
+    let named = cfg(&[1, 4, 5]);
+    let w = ballot(2, 2);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(2), w, old.clone(), generation),
+    );
+    let mut ask = MatchRequest::probe(NodeId(4), ballot(1, 4), old.clone(), generation);
+    ask.purpose = MatchPurpose::Retire { watermark: w };
+    let _ = matchmake(&mut mms, vec![(MatchmakerId(1), ask)]);
+    let reconfigure = MatchRequest::reconfigure(NodeId(2), ballot(3, 2), named.clone(), generation);
+    for m in [0, 2] {
+        mms[m].step(reconfigure.clone());
+        mms[m].ready().advance();
+    }
+    let mut campaigned = Vec::new();
+    let mut retired_refusals = 0;
+    let mut prepared = 0;
+    for _ in 0..4 {
+        fire_election(&mut n1);
+        loop {
+            let (msgs, mut requests) = drain_with(&mut n1, |ready| ready.match_requests().to_vec());
+            if sends(&msgs, "Prepare") {
+                prepared += 1;
+            }
+            // Matchmaker 1 answers first.
+            requests.sort_by_key(|(m, _)| *m != MatchmakerId(1));
+            if requests.is_empty() {
+                break;
+            }
+            for (_, request) in &requests {
+                if !request.purpose.is_probe() && !campaigned.contains(&request.config) {
+                    campaigned.push(request.config.clone());
+                }
+            }
+            for reply in matchmake(&mut mms, requests) {
+                if matches!(
+                    reply.outcome,
+                    MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(4) })
+                ) {
+                    retired_refusals += 1;
+                }
+                let _ = n1.on_match_reply(reply);
+            }
+        }
+    }
+    assert!(retired_refusals > 1, "matchmaker 1 refuses each campaign");
+    assert_eq!(
+        campaigned,
+        vec![named],
+        "node 1 campaigns only on the effective configuration"
+    );
+    assert!(
+        prepared > 1,
+        "matchmakers 0 and 2 take each campaign, and Phase 1 runs"
+    );
+}
+
+/// #1692 after a restart (the second review). A reconfiguration to
+/// `{1,2,3}` at 2.2 reaches only matchmaker 2; a campaign on it at 3.3
+/// registers at all three and wins. Node 0 retires: every matchmaker holds
+/// it retired. Then the race: a reconfiguration to `{1,3,4}` at 4.3 reaches
+/// only matchmaker 2, and the check of node 4 makes matchmakers 0 and 1
+/// hold it retired. A node that boots again knows no leadership won. Its
+/// probe adopts `{1,3,4}` (dead), then the bootstrap `{0,1,2}` (dead too).
+/// It must still find `{1,2,3}`, the configuration in force.
+#[test]
+fn a_restarted_node_finds_the_configuration_in_force_after_the_race() {
+    let mut mms = registries(3);
+    let mut n1 = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    let generation = n1
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let in_force = cfg(&[1, 2, 3]);
+    mms[2].step(MatchRequest::reconfigure(
+        NodeId(2),
+        ballot(2, 2),
+        in_force.clone(),
+        generation,
+    ));
+    mms[2].ready().advance();
+    register(
+        &mut mms,
+        &MatchRequest::new(NodeId(3), ballot(3, 3), in_force.clone(), generation),
+    );
+    let w = ballot(3, 3);
+    let check = |node: u64| {
+        let mut ask =
+            MatchRequest::probe(NodeId(node), ballot(1, node), cfg(&[0, 1, 2]), generation);
+        ask.purpose = MatchPurpose::Retire { watermark: w };
+        ask
+    };
+    let _ = matchmake(
+        &mut mms,
+        (0..3).map(|m| (MatchmakerId(m), check(0))).collect(),
+    );
+    mms[2].step(MatchRequest::reconfigure(
+        NodeId(3),
+        ballot(4, 3),
+        cfg(&[1, 3, 4]),
+        generation,
+    ));
+    mms[2].ready().advance();
+    let _ = matchmake(
+        &mut mms,
+        (0..2).map(|m| (MatchmakerId(m), check(4))).collect(),
+    );
+    let mut campaigned = Vec::new();
+    let mut prepared = false;
+    for _ in 0..6 {
+        fire_election(&mut n1);
+        loop {
+            let (msgs, mut requests) = drain_with(&mut n1, |ready| ready.match_requests().to_vec());
+            prepared |= sends(&msgs, "Prepare");
+            requests.reverse();
+            if requests.is_empty() {
+                break;
+            }
+            for (_, request) in &requests {
+                if !request.purpose.is_probe() && !campaigned.contains(&request.config) {
+                    campaigned.push(request.config.clone());
+                }
+            }
+            for reply in matchmake(&mut mms, requests) {
+                let _ = n1.on_match_reply(reply);
+            }
+        }
+    }
+    assert!(
+        campaigned.contains(&in_force),
+        "node 1 finds the configuration in force: {campaigned:?}"
+    );
+    assert!(prepared, "a matchmaker quorum takes the campaign");
+}
+
+/// The highest registration that a matchmaker reports may name a node that
+/// this node's pool has not admitted yet: a correct matchmaker can send it.
+/// It is never a fallback (the #189 guard), and the node falls back to the
+/// bootstrap.
+#[test]
+fn a_latest_registration_outside_the_pool_is_no_fallback() {
+    let (campaigned, prepared) = race_check_and_reconfiguration(None, true);
+    assert!(
+        !campaigned.contains(&cfg(&[1, 2, 9])),
+        "node 1 never campaigns on a configuration outside its pool"
+    );
+    assert!(
+        campaigned.contains(&cfg(&[0, 1, 2])),
+        "node 1 falls back to the bootstrap: {campaigned:?}"
+    );
+    // The campaign of node 9 holds matchmakers 0 and 1 at 9.9, so the
+    // bootstrap campaign needs more rounds than this test runs.
+    let _ = prepared;
+}
+
+/// A leader that heard the matchmakers hold node 4 retired, so that no
+/// matchmaker quorum can register a configuration naming it, refuses to
+/// reconfigure onto one: the campaign could never end (#1692).
+#[test]
+fn a_reconfiguration_no_matchmaker_quorum_can_take_is_refused() {
+    let (mut nodes, _mms) = super::reconfigure::deployed_cluster();
+    let leader = &mut nodes[0];
+    for m in 0..2 {
+        leader.retired_heard.hear(MatchmakerId(m), NodeId(4));
+    }
+    assert_eq!(
+        leader.reconfigure(&cfg(&[0, 1, 4])),
+        ReconfigureResult::Refused(ReconfigureRefusal::Retired)
+    );
+}

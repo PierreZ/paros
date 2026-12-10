@@ -45,8 +45,8 @@ operator's half off:
   `two_controllers_operator`, the same check with the operator's half on, passes. So the trace
   needs the second controller, and `two_controllers` judges the interleaving.
 - `two_controllers_live` (pass): `NoRetiredLivelock` holds. A leader whose reconfiguration the
-  matchmakers refuse as `Retired` abandons it (#1065 (retired reconfiguration)) and is free to
-  campaign again.
+  matchmakers refuse as `Retired` abandons it (#1065 (retired reconfiguration)). That alone does
+  not make it free to campaign again: see the correction below.
 - `two_controllers_livelock` (violation, a control): without the abandon, the refused
   reconfiguration blocks for good. This control does not need the second controller: a
   matchmaker refuses as soon as it holds the tomb of a node, before the node retires.
@@ -56,6 +56,38 @@ is every matchmaker, so they do not tell a retire check at every matchmaker (`al
 `node/gc.rs` does) from one at a quorum. `ask_all_tomb_no_operator` covers that, with three
 matchmakers, a restart and two ballots. No check has three ballots, three matchmakers and a
 restart together: a first run with three matchmakers and three ballots did not finish in the time of one session, and it was stopped.
+
+**Corrected (2026-12-09, #1692 (no leader after a check of a named node)).** "Free to campaign
+again" was false with three matchmakers. Controller B orders a reconfiguration that names `n`,
+and only one matchmaker takes it. Controller A orders the retirement check of `n`: the other two
+matchmakers hold no registration that names `n`, so they agree and hold `n` retired; the first
+one names the reconfiguration, so the check fails and `n` never retires. The first matchmaker
+still reports the reconfiguration as its effective configuration, and a probe takes the maximum
+over its answers, so every node adopts it. Every campaign on it is refused `Retired`, and no
+leader is elected again (a coverage walk of 2026-12-09 found it). The checks
+`takeover_reach` and `takeover_none_live` of `specs/tla/retire-takeover/` (three matchmakers) find
+it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
+
+The rule (`Fix = "skip"`, `takeover_skip`): a node records from each `Retired` refusal which
+matchmaker holds which node retired (`RetiredHeard`). A matchmaker never drops that record, so
+a configuration is dead when the matchmakers that hold a node of it retired leave no quorum. One
+refusal is not enough: the other matchmakers may still take the configuration, and falling back
+then would roll a reconfiguration back. A node never adopts a dead configuration, from a probe
+or as the effective configuration of a campaign, and does not campaign on a dead belief: it
+probes again and falls back, never below a leadership it knows won. The fallback is, in order:
+the highest effective configuration that a probe answer names and that is not dead; else the
+configuration of the leadership it knows won; else, when it knows none, the highest
+registration of either kind that a probe answer names (`MatchOutcome::Probed::latest`), since a
+campaign on a belief that won is registered at a quorum but never moves the effective
+configuration; else the bootstrap. A node that restarts forgets the leadership it knew and the
+refusals it heard, so the third step is what lets it find the configuration in force after a
+restart. A belief registration may be a campaign that never won, so it never comes before a
+leadership the node knows won. A leader refuses a reconfiguration onto a dead configuration
+(`ReconfigureRefusal::Retired`). The registration stays in the
+history, and Phase 1 covers it. The rule is on the node, in volatile state, plus one field of
+the probe answer: no new message and no new matchmaker state. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
+check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
+for the handover.
 
 #### 4.8.2 Zones: none in version 1
 

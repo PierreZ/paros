@@ -59,12 +59,35 @@
 (*         matchmaker drops a retirement it recorded. An ordinary campaign   *)
 (*         of a stale belief can still name such a node and be refused.      *)
 (*                                                                           *)
+(* Fix : the candidate rules of #1692 (no leader after a check of a named   *)
+(*         node). A check whose node a reconfiguration names fails, but the  *)
+(*         matchmakers that agreed first hold the node retired; when that    *)
+(*         reconfiguration is the effective one, every campaign on it is     *)
+(*         refused, and no leader is elected again (`Takeover`).             *)
+(*         "none"    = the rule of #1002: a matchmaker that agreed keeps the *)
+(*                     record for good.                                      *)
+(*         "skip"    = a matchmaker refuses each campaign that names a node *)
+(*                     it holds retired, and the owner learns which         *)
+(*                     matchmaker holds which node (`MatchRefusal::Retired`, *)
+(*                     `RetiredHeard`). A configuration is skipped when the  *)
+(*                     matchmakers learned to hold a node of it leave no     *)
+(*                     quorum. A node does not campaign on a skipped belief; *)
+(*                     a probe and a stale campaign do not adopt a skipped   *)
+(*                     reconfiguration; a skipped belief falls back to a     *)
+(*                     probe, below it too, never below the highest          *)
+(*                     leadership at or below it.                            *)
+(*         "release" = a node whose check heard a registration that names it *)
+(*                     ends the check and releases it: each matchmaker drops *)
+(*                     the record of that check, and refuses a late ask of   *)
+(*                     it. The node never retires on that check.             *)
+(*                                                                           *)
 (* Not in the model: values and votes, the promises of the acceptors,        *)
 (* matchmaker generations, the pages of an answer, lost matchmaker state.    *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Rebook,
-          Fence, Ask, OperatorRule, Phase1All, Kinds, Crashes, Abandon
+          Fence, Ask, OperatorRule, Phase1All, Kinds, Crashes, Abandon,
+          Fix
 
 Ballots == 1..NB
 Belief  == "belief"
@@ -88,11 +111,17 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           retired,  \* the nodes that shut down
           restarts, \* the number of restarts (the model allows `Restarts`)
           crashed,  \* the nodes that crashed for good
-          refused   \* ballot -> matchmakers that refused it as naming a retired node
+          refused,  \* ballot -> matchmakers that refused it as naming a retired node
+          failed,   \* the checks <<node, watermark>> that heard a registration naming the node
+          released, \* matchmaker -> the checks <<node, watermark>> it released (Fix = "release")
+          learned,  \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip"; volatile)
+          known,    \* node -> the highest ballot it knows won, 0 for none (the read basis; volatile)
+          stopped   \* the ballots whose leader restarted or crashed since it won
 
-rvars == <<crashed, refused>>
+rvars == <<crashed, refused, failed, released, learned, known, stopped>>
 vars == <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-          belief, fence, prom, eff, acks, retired, restarts, crashed, refused>>
+          belief, fence, prom, eff, acks, retired, restarts, crashed, refused,
+          failed, released, learned, known, stopped>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
@@ -125,6 +154,11 @@ Init == /\ status = [b \in Ballots |-> "idle"]
         /\ restarts = 0
         /\ crashed = {}
         /\ refused = [b \in Ballots |-> {}]
+        /\ failed = {}
+        /\ released = [m \in Matchmakers |-> {}]
+        /\ learned = [n \in Nodes |-> {}]
+        /\ known = [n \in Nodes |-> 0]
+        /\ stopped = {}
 
 Leading == {b \in Ballots : status[b] = "leading"}
 \* n leads the highest ballot that won.
@@ -155,9 +189,17 @@ Removed ==
     {x \in UNION ({C0} \cup {cfgOf[b] : b \in {y \in Ballots : status[y] # "idle"}}) :
         \E r \in Ballots : status[r] # "idle" /\ kind[r] = Reconf /\ x \notin cfgOf[r]}
 
+\* Fix = "skip": a node that heard L (which matchmaker holds which node
+\* retired) skips c when those matchmakers leave no quorum for c.
+SkippedBy(L, c) ==
+    /\ Fix = "skip"
+    /\ ~ \E Q \in MMQuorums : \A m \in Q : ~ \E x \in c : <<x, m>> \in L
+Skipped(n, c) == SkippedBy(learned[n], c)
+
 \* An ordinary campaign: a member of its own belief registers that belief.
 Campaign(n, b) ==
     /\ n \in belief[n][2]
+    /\ ~ Skipped(n, belief[n][2])
     /\ Open(n, b, belief[n][2], Belief)
 
 \* A reconfiguration is a round change of the leader with a new configuration.
@@ -169,6 +211,9 @@ Reconfigure(n, b, c) ==
     /\ OperatorRule => c \cap retired = {}
     /\ ~Rebook => c \cap Removed = {}
     /\ Live(c)
+    \* Fix = "skip": a leader refuses a configuration it skips
+    \* (`ReconfigureRefusal::Retired`).
+    /\ ~ Skipped(n, c)
     /\ Open(n, b, c, Reconf)
 
 \* Matchmaker m registers b if b is above each record it holds and not below
@@ -189,6 +234,14 @@ Register(b, m) ==
 
 Reconfs(b) == {r \in hist[b] : r[3] = Reconf}
 
+\* Matchmaker m holds retired a node that the configuration of b names.
+TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
+
+
+\* Some matchmaker quorum holds no node of c retired: a campaign of c can
+\* register.
+Registrable(c) == \E Q \in MMQuorums : \A m \in Q : ~ \E t \in tomb[m] : t[1] \in c
+
 \* The matchmaking phase closes at a quorum. A campaign whose answers name a
 \* reconfiguration above the belief of its owner stops, and the owner adopts
 \* that configuration (`MatchStep::StaleConfiguration`). Its registration stays.
@@ -196,7 +249,7 @@ MatchDone(b) ==
     /\ status[b] = "matching"
     /\ replied[b] \in MMQuorums
     /\ LET n == owner[b]
-           R == {r \in Reconfs(b) : r[1] > belief[n][1]}
+           R == {r \in Reconfs(b) : r[1] > belief[n][1] /\ ~ Skipped(n, r[2])}
        IN  IF R = {}
            THEN /\ status' = [status EXCEPT ![b] = "matched"]
                 /\ UNCHANGED <<belief, fence, restarts>>
@@ -219,9 +272,10 @@ Phase1Done(b) ==
     /\ \A c \in PriorCfgs(b) : Alive(c)
     /\ Live(cfgOf[b])
     /\ status' = [status EXCEPT ![b] = "leading"]
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![owner[b]] = Up(@, b)] ELSE known
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
 
 \* Node n follows the leadership of b: it learns the configuration, bound to b.
 \* No guard on b >= prom[n]. The code follows a beat only at or above its
@@ -235,9 +289,10 @@ Hear(n, b) ==
     /\ b > belief[n][1]
     /\ belief' = [belief EXCEPT ![n] = <<b, cfgOf[b]>>]
     /\ fence' = [fence EXCEPT ![n] = IF n \in cfgOf[b] THEN Up(@, b) ELSE @]
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = Up(@, b)] ELSE known
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
 
 \* The leader of b raises the watermark of m to b. m drops the records below.
 Gc(b, m) ==
@@ -268,22 +323,76 @@ Restart(n) ==
     /\ belief' = [belief EXCEPT ![n] = <<0, C0>>]
     /\ fence' = [fence EXCEPT ![n] = IF Fence = "durable" THEN @ ELSE 0]
     /\ acks' = [acks EXCEPT ![n] = {}]
+    /\ learned' = [learned EXCEPT ![n] = {}]
+    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = 0] ELSE known
+    /\ stopped' = IF Fix = "skip"
+                  THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+                  ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, retired>>
-    /\ UNCHANGED rvars
+    /\ UNCHANGED <<crashed, refused, failed, released>>
 
 \* The membership probe: n adopts the reconfiguration that a matchmaker
 \* quorum reports as effective (the `effective` scalar, which GC keeps).
-EffCfg(Q) ==
-    LET B == {b \in Ballots : kind[b] = Reconf /\ replied[b] \cap Q # {}}
+EffCfgBy(L, Q) ==
+    LET B == {b \in Ballots : /\ kind[b] = Reconf
+                              /\ replied[b] \cap Q # {}
+                              /\ ~ SkippedBy(L, cfgOf[b])}
     IN  IF B = {} THEN <<0, C0>> ELSE <<Max(B), cfgOf[Max(B)]>>
+EffCfg(n, Q) == EffCfgBy(learned[n], Q)
+
+\* A probe adopts a reconfiguration above the belief. With Fix = "skip", a
+\* node whose belief is skipped also adopts a lower one that it does not
+\* skip, never below the leadership it knows won (`known`, volatile, as
+\* the read basis of the code).
+ProbeTakesBy(L, n, e) ==
+    \/ e[1] > belief[n][1]
+    \/ /\ SkippedBy(L, belief[n][2])
+       /\ ~ SkippedBy(L, e[2])
+       /\ e # belief[n]
+       /\ e[1] >= known[n]
+ProbeTakes(n, e) == ProbeTakesBy(learned[n], n, e)
 
 Probe(n, Q) ==
     /\ n \notin retired \cup crashed
-    /\ LET e == EffCfg(Q)
-       IN  /\ e[1] > belief[n][1]
+    /\ LET e == EffCfg(n, Q)
+       IN  /\ ProbeTakes(n, e)
            /\ belief' = [belief EXCEPT ![n] = e]
            /\ fence' = [fence EXCEPT ![n] = IF n \in e[2] THEN Up(@, e[1]) ELSE @]
+    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
+                   prom, eff, acks, retired, restarts>>
+    /\ UNCHANGED rvars
+
+\* With Fix = "skip", a skipped belief that no answer of Q gives a
+\* configuration to fall back to (none at or above the leadership in force
+\* at it) falls back to that leadership's configuration
+\* (`adopt_probed`). The bootstrap case is `Probe`'s: EffCfg is <<0, C0>>.
+\* The highest registration of either kind that matchmaker m holds
+\* (`MatchOutcome::Probed::latest`); a node drops it when it skips it.
+LatestOf(L, m) ==
+    LET R == {r \in reg[m] : \A x \in reg[m] : x[1] <= r[1]}
+    IN  {r \in R : ~ SkippedBy(L, r[2])}
+LatestBy(L, Q) == UNION {LatestOf(L, m) : m \in Q}
+
+\* The fallback of a skipped belief that no effective configuration of Q
+\* gives: the configuration of the leadership the node knows won; with none
+\* known, the highest registration of Q; else the bootstrap.
+FallBackBy(L, n, Q) ==
+    LET R == LatestBy(L, Q)
+    IN  IF known[n] # 0 THEN cfgOf[known[n]]
+        ELSE IF R # {} THEN (CHOOSE r \in R : \A x \in R : x[1] <= r[1])[2]
+        ELSE C0
+
+ProbeFallBack(n, Q) ==
+    /\ Fix = "skip"
+    /\ n \notin retired \cup crashed
+    /\ SkippedBy(learned[n], belief[n][2])
+    /\ LET c == FallBackBy(learned[n], n, Q)
+       IN  /\ ~ ProbeTakes(n, EffCfg(n, Q))
+           /\ ~ SkippedBy(learned[n], c)
+           /\ c # belief[n][2]
+           /\ belief' = [belief EXCEPT ![n] = <<belief[n][1], c>>]
+           /\ fence' = [fence EXCEPT ![n] = IF n \in c THEN Up(@, belief[n][1]) ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
@@ -302,6 +411,9 @@ MayRetire(n, w) ==
 \* second yes adds nothing.
 AskOne(n, w, m) ==
     /\ MayRetire(n, w)
+    /\ OperatorRule =>
+          ~ \E b \in Ballots : b > w /\ status[b] # "idle" /\ kind[b] = Reconf /\ n \in cfgOf[b]
+    /\ <<n, w>> \notin released[m]
     /\ \A r \in reg[m] : ~ (r[1] > w /\ n \in r[2])
     /\ acks' = [acks EXCEPT ![n] = @ \cup {<<m, w>>}]
     /\ tomb' = [tomb EXCEPT ![m] = IF Ask # "quorum" THEN @ \cup {<<n, w>>} ELSE @]
@@ -318,6 +430,7 @@ Asked(n, w) ==
 Retire(n, w) ==
     /\ MayRetire(n, w)
     /\ Asked(n, w)
+    /\ <<n, w>> \notin failed
     /\ OperatorRule =>
           ~ \E b \in Ballots : b > w /\ status[b] # "idle" /\ kind[b] = Reconf /\ n \in cfgOf[b]
     /\ retired' = retired \cup {n}
@@ -347,12 +460,13 @@ Crash(n) ==
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
+    /\ stopped' = IF Fix = "skip"
+                  THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
+                  ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, refused>>
+                   belief, fence, prom, eff, acks, retired, restarts, refused,
+                   failed, released, learned, known>>
 
-
-\* Matchmaker m holds retired a node that the configuration of b names.
-TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
 
 \* m refuses the reconfiguration b, as `MatchRefusal::Retired`, and the
 \* leader records the refusal (`Matchmaking::refuse_retired`). A matchmaker
@@ -363,11 +477,16 @@ TombNames(m, b) == \E t \in tomb[m] : t[1] \in cfgOf[b]
 \* is read by nothing (AbandonRetired takes only a matching ballot), and
 \* the abandon that a refusal may bring is always safe: it ends a campaign.
 RefuseRetired(b, m) ==
-    /\ kind[b] = Reconf
+    /\ kind[b] = Reconf \/ Fix = "skip"
     /\ TombNames(m, b)
     /\ refused' = [refused EXCEPT ![b] = @ \cup {m}]
+    /\ learned' = [learned EXCEPT ![owner[b]] =
+                      IF Fix = "skip"
+                      THEN @ \cup {<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in cfgOf[b]}}
+                      ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
-                   belief, fence, prom, eff, acks, retired, restarts, crashed>>
+                   belief, fence, prom, eff, acks, retired, restarts, crashed,
+                   failed, released, known, stopped>>
 
 \* The matchmakers that did not refuse cannot make a quorum
 \* (`Matchmaking::quorum_reachable`): the leader abandons the campaign. It
@@ -383,6 +502,30 @@ AbandonRetired(b) ==
                    belief, fence, prom, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
 
+\* Fix = "release": m answers the running check of n at w with a
+\* registration above w that names n. The check fails: n never retires on
+\* it. The answer reaches n whatever n believes now.
+AskFail(n, w, m) ==
+    /\ Fix = "release"
+    /\ n \notin retired \cup crashed
+    /\ \E a \in acks[n] : a[2] = w
+    /\ \E r \in reg[m] : r[1] > w /\ n \in r[2]
+    /\ failed' = failed \cup {<<n, w>>}
+    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
+                   belief, fence, prom, eff, acks, retired, restarts, crashed,
+                   refused, released, learned, known, stopped>>
+
+\* n releases the failed check at m: m drops its record and refuses a late
+\* ask of that check.
+Release(n, w, m) ==
+    /\ <<n, w>> \in failed
+    /\ <<n, w>> \notin released[m]
+    /\ tomb' = [tomb EXCEPT ![m] = @ \ {<<n, w>>}]
+    /\ released' = [released EXCEPT ![m] = @ \cup {<<n, w>>}]
+    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, replied, hist, hwm,
+                   belief, fence, prom, eff, acks, retired, restarts, crashed,
+                   refused, failed, learned, known, stopped>>
+
 Next ==
     \/ \E n \in Nodes, b \in Ballots : Campaign(n, b) \/ Hear(n, b)
     \/ \E n \in Nodes, b \in Ballots, c \in Configs : Reconfigure(n, b, c)
@@ -390,12 +533,14 @@ Next ==
     \/ \E b \in Ballots : MatchDone(b) \/ Phase1Done(b) \/ Effective(b)
     \/ \E n \in Nodes : Restart(n)
     \/ \E n \in Nodes, Q \in MMQuorums : Probe(n, Q)
+    \/ \E n \in Nodes, Q \in MMQuorums : ProbeFallBack(n, Q)
     \* The switch Ask takes or leaves whole steps here.
     \/ \E n \in Nodes, w \in Ballots : Retire(n, w)
     \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, m \in Matchmakers : AskOne(n, w, m)
     \/ \E n \in Nodes : Crash(n)
     \/ \E b \in Ballots, m \in Matchmakers : RefuseRetired(b, m)
     \/ \E b \in Ballots : AbandonRetired(b)
+    \/ \E n \in Nodes, w \in Ballots, m \in Matchmakers : AskFail(n, w, m) \/ Release(n, w, m)
 
 Spec == Init /\ [][Next]_vars
 
@@ -407,6 +552,13 @@ Fairness ==
     /\ \A b \in Ballots, m \in Matchmakers : WF_vars(RefuseRetired(b, m))
     /\ \A b \in Ballots : WF_vars(AbandonRetired(b))
 LiveSpec == Spec /\ Fairness
+
+\* Fix = "release": a node hears each failed answer and releases the check
+\* at each matchmaker.
+ReleaseSpec ==
+    /\ Spec
+    /\ \A n \in Nodes, w \in Ballots, m \in Matchmakers :
+          WF_vars(AskFail(n, w, m)) /\ WF_vars(Release(n, w, m))
 
 \* What a campaign gets from the matchmaker quorum Q.
 Answer(Q) ==
@@ -493,8 +645,18 @@ ReconfByLeader ==
                \/ \E l \in Ballots : l < b /\ status[l] = "leading" /\ owner[l] = owner[b]
 
 \* A belief only moves to a higher ballot, except at a restart, which goes
-\* back to the bootstrap.
-BeliefGrows ==
+\* back to the bootstrap, and with Fix = "skip" when no matchmaker quorum
+\* takes it.
+BeliefUp(n) ==
+    \/ belief'[n][1] >= belief[n][1]
+    \/ belief'[n] = <<0, C0>>
+    \/ Skipped(n, belief[n][2])
+
+BeliefGrows == [][\A n \in Nodes : BeliefUp(n)]_vars
+
+\* Not a real property. With Fix = "skip", TLC must find a trace where a
+\* skipped belief falls back below itself (`skip_falls_reach`).
+NoFallBack ==
     [][\A n \in Nodes : belief'[n][1] >= belief[n][1] \/ belief'[n] = <<0, C0>>]_vars
 
 \* An effective floor is a ballot that led.
@@ -605,5 +767,36 @@ Phase1Live ==
           (status[b] = "matched" /\ status'[b] = "leading")
               => /\ \A c \in PriorCfgs(b) : Alive(c)
                  /\ Live(cfgOf[b])]_vars
+
+\* #1692 (no leader after a check of a named node): some live node can
+\* still open a campaign that a matchmaker quorum registers. It may first
+\* follow a leadership above its belief or take a probe. With Fix = "skip",
+\* a campaign on a belief that no matchmaker quorum takes hears the refusal
+\* of each matchmaker that holds a node of it retired (`Taught`), and a
+\* skipped belief is no option. When it fails,
+\* every live node is held on a configuration that no matchmaker quorum
+\* takes: once the leader stops, no leader is elected again, since a belief
+\* only goes back at a restart.
+Taught(n) ==
+    learned[n] \cup
+        IF Registrable(belief[n][2]) \/ Fix # "skip" THEN {}
+        ELSE UNION {{<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in belief[n][2]}} : m \in Matchmakers}
+
+Options(n) ==
+    {o \in {belief[n]} : ~ SkippedBy(Taught(n), o[2])}
+    \cup {<<b, cfgOf[b]>> : b \in {x \in Ballots : status[x] = "leading" /\ x \notin stopped /\ x > belief[n][1]}}
+    \cup {e \in {EffCfgBy(Taught(n), Q) : Q \in MMQuorums} : ProbeTakesBy(Taught(n), n, e)}
+    \cup {<<belief[n][1], c>> :
+              c \in {FallBackBy(Taught(n), n, Q) :
+                        Q \in {P \in MMQuorums : /\ Fix = "skip"
+                                                 /\ SkippedBy(Taught(n), belief[n][2])
+                                                 /\ ~ SkippedBy(Taught(n), FallBackBy(Taught(n), n, P))}}}
+
+Takeover ==
+    \E n \in Nodes \ (retired \cup crashed) :
+        \E o \in Options(n) : n \in o[2] /\ Registrable(o[2])
+
+\* The same, as a liveness property: a state with no takeover never lasts.
+TakeoverLive == []<>Takeover
 
 =============================================================================
