@@ -205,7 +205,7 @@ RecvPrepare(msg) ==
   /\ IF msg.b > promised[m]
      THEN
       /\ promised' = [promised EXCEPT ![m] = msg.b]
-      /\ bal' = [bal EXCEPT ![m] = msg.b]
+      /\ bal' = [bal EXCEPT ![m] = IF msg.b > @ THEN msg.b ELSE @]
       /\ eElapsed' = [eElapsed EXCEPT ![m] = 0]
       /\ IF role[m] # "F"
            THEN /\ role' = [role EXCEPT ![m] = "F"]

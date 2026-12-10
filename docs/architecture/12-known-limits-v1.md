@@ -7,7 +7,7 @@ Compartmentalized Paxos, plan <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7
 lists what v1 does not do. Each entry was a point marked **Open** in another chapter; that
 chapter now names the entry here. An entry says what v1 does, and what decides the point later.
 An entry does not change a recorded decision. L19 and L20 were not points
-marked **Open**: they are the two rules of the Matchmaker Paxos paper that v1 leaves out, and
+marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
 Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, and L15 about the journal controller. Entries
