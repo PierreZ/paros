@@ -17,8 +17,7 @@ bug.
 returns a default, a `>` that becomes `>=`. For each edit, a test must fail. An edit that every
 test passes is a **survivor**, and it gets the test that sees it.
 
-Each night, the edits of the lines that main changed run; before a release, every edit of the core
-runs, one group of modules at a time.
+Each pull request runs the edits of the lines of the core that it changes.
 A survivor fails the run. There is no allow list
 ([`scripts/mutants.sh`](https://github.com/PierreZ/paros/blob/main/scripts/mutants.sh)).
 
@@ -47,8 +46,8 @@ state.
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>A pull request runs no mutant. The nightly run judges the lines after they merge.</li>
+<li>Only the lines that a pull request changes are mutated. Code that no pull request touches is not judged again.</li>
 <li>An assertion never judges what a correct peer or client can send: that gets a result, never a panic.</li>
-<li>The score above is of one dated run. The next full run gives the next score.</li>
+<li>The score above is of one dated run of every mutant. No such run is made any more.</li>
 </ul>
 </aside>

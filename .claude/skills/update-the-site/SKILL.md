@@ -29,7 +29,7 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | a safety claim, its model or invariant, a trace spec, a walk or oracle of consensus-sim, a planted mutant, an open issue that a claim waits on | `engineering/index.astro` (the safety case: its row and its state) |
 | how TLA+ models are checked, the inductive invariants | `engineering/tla.md` |
 | the absolute rule of simulation, the walks, the trace checks, the coverage gate | `engineering/simulation.md` |
-| cargo-mutants, a new full mutants run, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
+| cargo-mutants, the assertions | `engineering/mutants.md` (the score of a run, with its date) |
 | the grid quorum system, the column move | `engineering/grid-quorums.md` |
 | `crates/support/paros-wasm` (the `paxos` feature) or a `paros-consensus` type its views read | the step-through traces: run `cargo test -p paros-wasm --test paxos_traces` and commit `website/site/src/traces` |
 
