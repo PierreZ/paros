@@ -13,9 +13,12 @@ safety           pass       ci
 # on clocks that drift. Both are bounded at 30 minutes.
 safety_wide      pass       long  30
 safety_all       pass       long  30
-# The controls. An empty window that never resigns keeps a cut-off leader.
+# The controls. An empty window that never resigns keeps a cut-off leader
+# (`StaleBound`), and counts a miss for a member of the last proof
+# (`MissedSound`).
 # A window of two timeouts keeps a proof older than the bound.
 never            violation  ci
+never_missed     violation  ci
 double           violation  ci
 # What CheckQuorum does not give (reach checks): the proof is no lease, and
 # there can be two leaders at one time, with perfect clocks too. A member

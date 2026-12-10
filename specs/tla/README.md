@@ -422,15 +422,24 @@ owner's lowest record of each configuration (`paros-consensus` `matchmaker.rs`,
 
 | `Page` | The answer | Check | Result |
 |---|---|---|---|
-| `"lowest"` | the code: a repeated belief is left out, but not its owner's lowest record of the configuration | `page`, and each other check of the folder | pass: `Inv` with `OwnersSeen` (the candidate knows a record of each owner of each configuration that its matchmakers hold) |
-| `"newest"` | control: only the newest record of a configuration | `page_newest` | violation of `Agreement`, 21 states |
+| `"lowest"` | the code: a repeated belief is left out, but not its owner's lowest record of the configuration | `reach_elide` | violation of `NoElide`: an answer does leave a record out |
+| `"lowest"` | the same | `page` | long, bounded to 40 minutes (no violation in 41 million states, to depth 39): `Inv`, with `OwnersSeen` (the candidate knows a record of each owner of each configuration that its matchmakers hold) |
+| `"newest"` | control: only the newest record of a configuration | `page_owners`, `page_newest` | violation of `OwnersSeen`; violation of `Agreement`, 21 states |
 | `"all"` | every record | none | the rule of the paper |
 
 The trace of `page_newest`: ballot 1 chooses a value on `M`, and the watermark rises to 1.
 Ballot 2 registers `M` again and stops. The answer to ballot 3 hides the record of ballot 1.
 Ballot 3 hears the owner of ballot 2, skips `M`, runs no Phase 1 on it and chooses another
-value. The simulation found this trace first, on the code. `page` and `page_newest` have one
-matchmaker and the configuration `M` alone, so that three ballots finish in a CI job.
+value. The simulation found this trace first, on the code.
+
+A limit of these checks. The rule of the code leaves a record out only when an owner has two
+records of one configuration and a later record repeats it, so it needs four ballots. With
+three ballots or fewer an answer under `"lowest"` is every record: the other checks of the
+folder run with `"lowest"`, and they explore the states of `"all"`. The check with four ballots
+(`page`: one matchmaker, the configuration `M` alone, `a2` owns ballots 1 and 2) does not
+finish in a CI job, so it is a bounded `long` check. CI runs the reach check and the two
+controls, which show that the invariants can fail; no check of CI that passes takes the
+elision of the code.
 
 Not in the model: matchmaker generations, lost durable state, wipes, and the cut of an answer
 into pages of a bounded size.
@@ -1294,7 +1303,8 @@ quorum of its configuration still answers it (`node/authority.rs`, `tick_check_q
 tally is `Authority` of `proposer/authority.rs`). A window that closes with a quorum of acks
 becomes the last proof (`Authority::proven`), and a window that closes without one resigns
 the leadership. `CheckQuorum.tla` has three nodes on one majority configuration, the election
-clock, `Prepare`, `Promise`, the beat and its ack, a wire that loses messages, and restarts.
+clock, `Prepare`, `Promise`, the beat and its ack, a wire that loses messages, and restarts. The wire is a set, so two equal messages in flight
+are one.
 It has no Phase 2 and no log: an ack of an `Accepted` credits the window as a beat ack does.
 Each node has only its own tick clock. The nodes of `Candidates` campaign; the others only
 answer.
@@ -1312,12 +1322,12 @@ answer.
 | `safety` | the code; one candidate, timeout 2, two rounds, loss and restarts | pass, 3,895,084 states |
 | `safety_wide` | the same, timeouts 2 and 3 | long, bounded to 30 minutes |
 | `safety_all` | the same, three candidates on clocks that drift | long, bounded to 30 minutes |
-| `never` | control: an empty window never resigns | violation of `StaleBound` |
+| `never`, `never_missed` | control: an empty window never resigns | violation of `StaleBound`, of `MissedSound` |
 | `double` | control: the window is two election timeouts | violation of `ProofFresh` |
 | `proof_current` | reach: each acceptor of the proof still holds no later promise | violation: an ack proves the promise at the time it left |
 | `one_leader` | reach: at most one leader at a time | violation: CheckQuorum is no lease |
 | `one_leader_sync` | the same with perfect clocks, no loss and no restart | violation: an acceptor promises a later `Prepare` while it hears a leader |
-| `false_miss` | reach: a member that answers each beat has no missed count | violation: an ack that arrives after the window closed counts as a miss |
+| `false_miss` | reach: a member that answers each beat has no missed count | violation: a beat or an ack that arrives after the window closed counts as a miss |
 
 The three reach checks say what the window does not give. CheckQuorum only removes a
 leadership, so the safety of the log never rests on it (`multi-paxos/` and `node/` check
@@ -1325,7 +1335,10 @@ leadership, so the safety of the log never rests on it (`multi-paxos/` and `node
 threshold above one window (`Authority::missed`).
 
 The bounds are facts of one leader on its own clock, and the nodes around it only decide when
-an ack arrives. This is why the check that finishes has one candidate. With three candidates
+an ack arrives. This is why the check that finishes has one candidate. That check reaches a
+leader that loses its acks to the wire and to restarts, and a leader that restarts. It does not
+reach a leader that a higher `Prepare` or a higher beat deposes: those steps end a leadership,
+and only the reach checks and the bounded `safety_all` take them. With three candidates
 the state space does not finish in a CI job (more than 14 million states after four minutes
 with one round for each node).
 

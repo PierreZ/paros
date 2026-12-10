@@ -173,8 +173,8 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   promise, which is never lower. The model is `specs/tla/abandoned-ballot`. Sim gate:
   `"phase1: a candidate drops a configuration only abandoned ballots registered"`. The
   candidate must hear every owner, so a history page keeps each owner's lowest registration of
-  each configuration (`history_page` in `matchmaker.rs`; the checks `page` and `page_newest` of
-  the model); the sim oracle that judges a skip
+  each configuration (`history_page` in `matchmaker.rs`; the checks `page`, `page_owners` and
+  `page_newest` of the model); the sim oracle that judges a skip
   from the wire is `"reconfiguration: no Accept leaves before every prior configuration
   promised a quorum"`.
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot

@@ -275,11 +275,10 @@ HistComplete ==
 \* the candidate knows a record of the same configuration by the same owner,
 \* at that ballot or below it.
 OwnersSeen ==
-    Page = "lowest" =>
-        \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] :
-            (r[1] > 0 /\ r[1] < c) =>
-                \E x \in hist[c] : /\ x[1] > 0 /\ x[1] <= r[1] /\ x[2] = r[2]
-                                    /\ Owner[x[1]] = Owner[r[1]]
+    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] :
+        (r[1] > 0 /\ r[1] < c) =>
+            \E x \in hist[c] : /\ x[1] > 0 /\ x[1] <= r[1] /\ x[2] = r[2]
+                                /\ Owner[x[1]] = Owner[r[1]]
 
 \* The floor that a candidate learns is at or below its own ballot: a
 \* matchmaker refuses a registration below its watermark.
@@ -295,7 +294,8 @@ WmChosen ==
                                          /\ wcfg[m] = cfgOf[wm[m]]
 
 Inv == /\ Agreement /\ SkipSafe /\ OneValue /\ VotesInConfig /\ RegTrue
-       /\ HistComplete /\ FloorBelow /\ WmChosen /\ PromisedPrepared /\ OwnersSeen
+       /\ HistComplete /\ FloorBelow /\ WmChosen /\ PromisedPrepared
+       /\ (Page # "newest" => OwnersSeen)
 
 \* An acceptor's promise and a matchmaker's watermark never go down, and a
 \* ballot's life goes one way.
@@ -307,7 +307,10 @@ Steps ==
     /\ \A b \in Ballots : status'[b] = status[b] \/ Rank(status'[b]) > Rank(status[b])
 Monotone == [][Steps]_vars
 
-\* Not real invariants: TLC must find a skip, and a chosen value.
+\* Not real invariants: TLC must find a skip, a chosen value, and an answer
+\* that leaves a record out.
 NoSkip == skipped = {}
 NoChoice == Chosen = {}
+NoElide ==
+    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] : r[1] < c => r \in hist[c]
 =============================================================================

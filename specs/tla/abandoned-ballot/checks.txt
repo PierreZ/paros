@@ -14,10 +14,19 @@ owner_noguard  violation  ci
 # The owner rule with three ballots, bounded at 40 minutes: no violation in 45
 # million distinct states, to depth 24 (the control broke at 11.6 million).
 owner          pass       long  40
-# The page of a matchmaker's answer (`history_page`), with three ballots, one
-# matchmaker and each campaign on the configuration M: every rule of the
-# file. Its control keeps only the newest record of a configuration: a stale
-# campaign that repeats the configuration of the floor hides the floor's
-# record, the candidate skips the configuration, and `Agreement` breaks.
-page           pass       ci
+# The page of a matchmaker's answer (`history_page`). An answer leaves a
+# record out only with four ballots: an owner with two records of one
+# configuration, a third record that repeats it, and the candidate.
+# `reach_elide`: under the rule of the code, an answer does leave a record out.
+reach_elide    violation  ci
+# The control keeps only the newest record of a configuration (three ballots).
+# `page_owners`: the candidate misses an owner of a configuration.
+# `page_newest`: a stale campaign that repeats the configuration of the floor
+# hides the floor's record, the candidate skips the configuration, and
+# `Agreement` breaks.
+page_owners    violation  ci
 page_newest    violation  ci
+# The rule of the code with four ballots, one matchmaker and the configuration
+# M: every rule of the file, bounded at 40 minutes: no violation in 41
+# million distinct states, to depth 39.
+page           pass       long  40

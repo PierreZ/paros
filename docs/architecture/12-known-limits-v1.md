@@ -6,7 +6,9 @@ Version 1 is one stable version of `paros-consensus` (Pierre, 2026-12-02: Matchm
 Compartmentalized Paxos, plan <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>). This chapter
 lists what v1 does not do. Each entry was a point marked **Open** in another chapter; that
 chapter now names the entry here. An entry says what v1 does, and what decides the point later.
-An entry does not change a recorded decision.
+An entry does not change a recorded decision. L19 and L20 were not points
+marked **Open**: they are the two rules of the Matchmaker Paxos paper that v1 leaves out, and
+the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
 Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, and L15 about the journal controller. Entries
 L3 to L14 and L18 are about the service above
@@ -53,13 +55,14 @@ when its part is built again.
   is a round change, as §4.3 of the paper has it. #1678 (matchmaking: Phase 1 bypassing)
   decides it, and it starts only with Pierre's go.
 - **L20. A configuration is forgotten only once its own acceptors hold the prefix.** The paper
-  has three scenarios that allow the GC of a configuration (MMP §3.5). Scenario 3 counts the
-  chosen prefix on `f + 1` replicas that are not acceptors. v1 does not use it, with a replica
-  tier too: the leader opens the GC once a Phase-2 quorum of `C_b` holds the prefix up to the
-  election fence (`node/gc.rs`, `specs/tla/truncation-reconfig/`). This rule asks more than
-  the paper, so it is safe where the paper is. The cost: a GC waits for a Phase-2 quorum of
-  the new acceptors to catch up, where the paper waits for `f + 1` replicas. No step plans
-  scenario 3; it is a change of design that needs Pierre's go.
+  has three scenarios that allow the GC of a configuration (MMP §3.5). In scenario 3 the
+  chosen prefix is stored on `f + 1` machines that are not acceptors, and the leader informs a
+  Phase-2 quorum of `C_b` that it is chosen. v1 does not use it, with a replica tier too: the
+  leader opens the GC once a Phase-2 quorum of `C_b` holds the prefix up to the election fence
+  (`node/gc.rs`, `specs/tla/truncation-reconfig/`). This rule asks more than the paper, so it
+  is safe where the paper is. The cost: the quorum of the new acceptors must hold the prefix,
+  where the paper only informs it. No step plans scenario 3; it is a change of design that
+  needs Pierre's go.
 
 ### 12.2 The simulation of the whole service
 

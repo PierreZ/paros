@@ -73,7 +73,7 @@ VARIABLES
   missed,     \* Authority.missed: member -> windows missed in a row
   proven,     \* Authority.proven: a set, or {} for None
   ackAge,     \* ghost: ticks of leader n since its last ack from m at its ballot
-  msgs,       \* the wire: a set (a delivered message may come again)
+  msgs,       \* the wire: a set, so two equal messages in flight are one
   ticked      \* Sync only: the nodes that ticked in this global tick
 
 vars == <<promised, role, bal, eElapsed, timeout, promises, acked, wElapsed,
@@ -185,11 +185,19 @@ Tick(n) ==
 -----------------------------------------------------------------------------
 (* The wire. *)
 
-\* Each message is consumed by its delivery (a duplicate is one more copy
-\* sent, see Dup). A message whose guard fails is consumed and does nothing,
-\* as the code drops it.
+\* Each message is consumed by its delivery. A message whose guard fails is
+\* consumed and does nothing, as the code drops it. The wire is a set: a beat
+\* sent while an equal beat is in flight is the same message, so "no loss"
+\* (`Drops = FALSE`) still merges equal messages.
 Reply(msg, S) == msgs' = (msgs \ {msg}) \cup S
 Consume(msg)  == msgs' = msgs \ {msg}
+
+\* A leader or a candidate that a message turns into a follower draws a
+\* fresh election timeout (`become_follower`).
+StepDownTimeout(m, taken) ==
+  IF taken /\ role[m] # "F"
+    THEN \E t \in Timeouts : timeout' = [timeout EXCEPT ![m] = t]
+    ELSE UNCHANGED timeout
 
 RecvPrepare(msg) ==
   LET m == msg.to IN
@@ -208,7 +216,7 @@ RecvPrepare(msg) ==
      ELSE \* refused: the code sends a Nack, left out here
       /\ Consume(msg)
       /\ UNCHANGED <<promised, bal, eElapsed, role, promises, acked, wElapsed, missed, proven, ackAge>>
-  /\ UNCHANGED timeout
+  /\ StepDownTimeout(m, msg.b > promised[m])
 
 RecvPromise(msg) ==
   LET n == msg.to
@@ -237,7 +245,7 @@ RecvBeat(msg) ==
   /\ IF msg.b >= promised[m]
      THEN
       /\ eElapsed' = [eElapsed EXCEPT ![m] = 0]
-      /\ bal' = [bal EXCEPT ![m] = msg.b]
+      /\ bal' = [bal EXCEPT ![m] = IF msg.b > @ THEN msg.b ELSE @]
       /\ IF role[m] # "F"
            THEN /\ role' = [role EXCEPT ![m] = "F"]
                 /\ promises' = [promises EXCEPT ![m] = {}]
@@ -247,7 +255,8 @@ RecvBeat(msg) ==
      ELSE \* below the promise: unacked, no Nack
       /\ Consume(msg)
       /\ UNCHANGED <<eElapsed, bal, role, promises, acked, wElapsed, missed, proven, ackAge>>
-  /\ UNCHANGED <<promised, timeout>>
+  /\ StepDownTimeout(m, msg.b >= promised[m])
+  /\ UNCHANGED promised
 
 RecvAck(msg) ==
   LET n == msg.to IN
