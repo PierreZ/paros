@@ -101,7 +101,8 @@ jobs:
       - name: Check the examples of the composing crates
         run: scripts/check-examples.sh
       # rust-version follows rust-toolchain.toml and the published crates inherit it; the core's
-      # rustdoc names no paros:: path that the facade lacks.
+      # rustdoc names no paros:: path that the facade lacks; no example or README names a method
+      # that left the public API.
       - name: Check what a user of the published crates meets first
         run: scripts/check-public-crates.sh
       - name: Run cargo clippy

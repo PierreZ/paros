@@ -180,7 +180,11 @@ fn start_small(cluster: &mut Cluster) {
     // configuration, and their promises fence each lower ballot.
     let feedback = cluster.node(N1).feedback();
     let leading = feedback.leading.expect("node 1 leads");
-    assert_eq!(leading.prior, [], "no configuration below the first ballot");
+    assert_eq!(
+        leading.prior,
+        [],
+        "no configuration but its own is in force"
+    );
     println!(
         "   the matchmakers reported no earlier configuration, so node 1 led before the promises arrived"
     );

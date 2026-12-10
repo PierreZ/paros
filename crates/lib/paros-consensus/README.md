@@ -60,24 +60,26 @@ it with a network, crashes, matchmakers, proxy leaders and replicas.
 
 ## The beat
 
-The core sends each message one time. On each beat of its clock, a driver calls `tick` and
-then asks for the re-sends, and drains the batch as above:
+The core sends each message one time. On each beat of its clock, a driver asks for the
+re-sends around `tick`, and drains the batch as above:
 
 ```rust
-node.resend_matchmaking();            // the open request of a campaign to the matchmakers
+node.resend_matchmaking();            // the open campaign or probe request to the matchmakers
 node.resend_gc();                     // the open garbage-collection request
 node.tick();                          // the heartbeat, the election clock, CheckQuorum
 node.resend_pending();                // the `Accept`s of the open rounds
 node.take_back_delegated(budget);     // a slot that a proxy leader did not answer
 ```
 
-The two requests to the matchmakers come before `tick`: a request that this `tick` opens is in
-the batch already.
+The two requests to the matchmakers come before `tick`, so that a request that this `tick`
+opens does not leave two times. The other order is safe too: a matchmaker answers a request
+that it gets again from its registry.
 
 Each call does nothing when nothing is open. A call that a driver skips costs time only, never
 safety: a simulation skips calls to reach the rare paths. A driver that makes none of them waits
-for an election after each lost message. Plain Multi-Paxos needs `tick` and `resend_pending`
-only. `Cluster::tick` in `examples/common/cluster.rs` is this beat.
+for an election timeout after a lost `Accept` or a lost request to a matchmaker. Plain
+Multi-Paxos with no proxy leaders needs `tick` and `resend_pending` only. The election timeout
+is a call of its own, `set_election_timeout` (below, "Time is the driver's"). `Cluster::tick` in `examples/common/cluster.rs` is this beat.
 
 Three things surprise a new user:
 

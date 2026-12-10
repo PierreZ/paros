@@ -483,17 +483,19 @@ impl Cluster {
     ///   that lost one votes without an election;
     /// - `take_back_delegated`: the leader runs a slot itself when its
     ///   proxy leader did not answer [`TAKE_BACK_AFTER`] re-sends;
-    /// - `resend_matchmaking`: the open request of a campaign to the
-    ///   matchmakers that did not answer;
+    /// - `resend_matchmaking`: the open request of a campaign or of a
+    ///   membership probe to the matchmakers that did not answer;
     /// - `resend_gc`: the open garbage-collection request, the same way.
     ///
     /// Each call does nothing when nothing is open, and a call that a
     /// driver skips costs time only, never safety. A driver that makes none
-    /// of them waits for an election after each lost message.
+    /// of them waits for an election timeout after a lost `Accept` or a
+    /// lost request to a matchmaker.
     ///
     /// The two requests to the matchmakers are asked again before `tick`:
     /// a request that this `tick` opens is in the batch already, and a
-    /// re-send after it would put it there a second time.
+    /// re-send after it would put it there a second time. The other order
+    /// is safe: a matchmaker answers a request that it gets again.
     pub fn tick(&mut self) {
         for node in self.nodes.values_mut() {
             node.resend_matchmaking();
