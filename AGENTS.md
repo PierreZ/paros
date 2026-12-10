@@ -266,7 +266,7 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   `consensus-sim` without the coverage gate and the trace checks, built in the `mutants`
   profile (`.cargo/mutants.toml`). The lines run in shards, one job each
   (`--shard k/n --sharding round-robin`; `scripts/mutants-plan.sh` gives one shard for each
-  125 changed lines outside the tests, with at least two shards). A surviving mutant fails
+  80 changed lines outside the tests, with at least two shards). A surviving mutant fails
   the pull request: add the test that sees it. Locally, run
   `git diff origin/main -- crates/lib/paros-consensus/src > my.diff` and
   `scripts/mutants.sh --in-diff my.diff`. A timeout counts as caught, and so does a test that
