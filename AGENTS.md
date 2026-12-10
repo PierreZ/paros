@@ -258,26 +258,18 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   `rest`: the others). The `test` job leaves every trace check and the coverage gate out. The
   sets are nextest filters in the `env` of `rust.yml` (`COVERAGE`, `TRACES`, `EDITS`,
   `REFUSALS`), and every test of the workspace runs in exactly one job.
-- not on a pull request: the `Mutants nightly` workflow (`mutants-nightly.yml`, since
-  2026-11-23) runs cargo-mutants on the lines of `crates/lib/paros-consensus/src` that main
-  changed since the head of the last green night (`scripts/mutants.sh --in-diff crate.diff`).
-  One pass, built in the `mutants` profile: the tests of `paros-consensus`, `paros-controller`
-  and `consensus-sim` without the coverage gate and the trace checks (`.cargo/mutants.toml`).
-  No mutant runs against the TLC trace checks (Pierre, 2026-12-10: too costly). The
-  lines run in shards, one job each (`--shard k/n --sharding round-robin`;
-  `scripts/mutants-plan.sh` gives one shard for each 125 changed lines outside the tests, with
-  at least two shards, from the measures in its comment). A
-  surviving mutant fails the night: add the test that sees it in a pull request; the next night
-  judges those lines again. Before a pull request that changes `paros-consensus`, run
+- on a pull request that changes `crates/lib/paros-consensus/src`, the `mutants` job of
+  `rust.yml` runs cargo-mutants on the lines the pull request changes
+  (`scripts/mutants.sh --in-diff crate.diff`). This is the only mutation testing (Pierre,
+  2026-12-10): no nightly run, no full run, no release gate, no mutant of another crate, and
+  no mutant against the TLC trace checks. The judge is the tests of `paros-consensus` and of
+  `consensus-sim` without the coverage gate and the trace checks, built in the `mutants`
+  profile (`.cargo/mutants.toml`). The lines run in shards, one job each
+  (`--shard k/n --sharding round-robin`; `scripts/mutants-plan.sh` gives one shard for each
+  125 changed lines outside the tests, with at least two shards). A surviving mutant fails
+  the pull request: add the test that sees it. Locally, run
   `git diff origin/main -- crates/lib/paros-consensus/src > my.diff` and
-  `scripts/mutants.sh --in-diff my.diff`. The
-  `Mutants` workflow runs every mutant of the core and the controller (2,719 on 2026-12-07) on
-  demand only, one module group at a time (`scripts/mutants-groups.sh`: `node`, `matchmaker`,
-  `proposer`, `foundations`, `roles`, `controller`; 51 shards in all), and fails on any
-  survivor. There is no weekly full run (Pierre, 2026-12-07). A release needs a green
-  `Mutants` run of each group on the release commit. The
-  `checks` job runs `scripts/mutants-groups.sh --check`: each module of `paros-consensus` is in
-  one group. A timeout counts as caught, and so does a test that
+  `scripts/mutants.sh --in-diff my.diff`. A timeout counts as caught, and so does a test that
   earlyoom stops when the runner is short of memory. An `exclude_re` entry is only for an edit
   that changes nothing, with its reason.
 - wasm gates: `cargo check --target wasm32-unknown-unknown -p paros-consensus`, the same with
@@ -318,8 +310,7 @@ draft GitHub release. release-plz creates and writes every changelog; none is wr
 only opens or updates the release pull request. **Nothing publishes by itself**: only Pierre
 merges a release pull request, and only Pierre starts the `release` job (workflow_dispatch),
 which publishes. An agent never merges a release pull request and never starts that job.
-Before a release, each group of the `Mutants` workflow is green on the release commit (the
-mutants gate under "Build, test, gates"). A new
+A new
 public crate (for example `parosd`) gets the crates.io metadata, a `version` on
 its workspace dependency line, and a `[[package]]` entry in the `paros` group of
 `release-plz.toml`, in the PR that creates it. The portability steps of the `checks` job check that the public
@@ -769,5 +760,5 @@ notes), `docs/references/` (papers and source references; `docs/references/CLAUD
 them, with the shared-log prior art of the journal design: Delos, Northguard, LazyLog,
 SpecLog), `docs/archive/` (`v0.2.0-alpha.1/`: the recaps of the removed crates; `journal-design-a/`: what
 the second removal took, and the prompt of the work now; `paros-host/`: the host of actors, removed on 2026-11-25), `scripts/` (`build-wasm.sh`, `check-module-style.sh`,
-`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh`, `mutants-plan.sh` and `mutants-groups.sh`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
+`check-core-layers.sh`, `check-core-deps.sh`, `check-layers.sh` and its table `layers.sh`, `check-examples.sh`, `check-tla.sh`, `mutants.sh` and `mutants-plan.sh`, `sancov-rustc.sh`), `REVIEW.md` (what a reviewer checks for each kind of
 diff), `.claude/skills/` and `.claude/agents/`.

@@ -188,9 +188,8 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   `--no-default-features`; `cargo check -p paros-consensus --features serde` (CI `portability`).
 - `RUSTDOCFLAGS="-D warnings" cargo doc -p paros-consensus --no-deps` (CI `checks` job).
 - `scripts/mutants.sh` (`.cargo/mutants.toml`): a mutant of this crate must fail a test of
-  this crate or of `consensus-sim` (add `-f <file>` to cut the set). CI runs the mutants of the lines main changed
-  each night (`.github/workflows/mutants-nightly.yml`), and every mutant on demand before a
-  release, one module group at a time (`.github/workflows/mutants.yml`).
+  this crate or of `consensus-sim` (add `-f <file>` to cut the set). CI runs the mutants of the lines a pull
+  request changes (the `mutants` job of `.github/workflows/rust.yml`), and no other.
 - Every change needs unit tests here, and a change to a protocol rule needs its TLA+ model in
   `specs/tla/` first (root `AGENTS.md`). The `ub-mode` skill measures coverage (crapper,
   mutator).

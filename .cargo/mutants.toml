@@ -8,11 +8,9 @@
 # mutant that every test passes is a survivor: a change of behaviour that no
 # test sees.
 #
-# Runs: the `Mutants` workflow (`.github/workflows/mutants.yml`) runs every
-# mutant on demand, one module group at a time (`scripts/mutants-groups.sh`);
-# the `Mutants nightly` workflow
-# (`.github/workflows/mutants-nightly.yml`) runs each night the mutants of the
-# lines main changed. A pull request runs none. Both run `scripts/mutants.sh`.
+# Runs: the `mutants` job of `.github/workflows/rust.yml` runs, on a pull
+# request, the mutants of the lines it changes in paros-consensus, with
+# `scripts/mutants.sh`. Nothing else runs mutants (Pierre, 2026-12-10).
 # Locally, in the nix dev shell: `scripts/mutants.sh` (add `--in-diff <diff>`
 # or `-f <file>` to cut the set).
 #
@@ -26,12 +24,12 @@
 exclude_re = []
 
 # The judge: cargo-mutants builds the mutated package, then runs the tests of
-# the three packages except two binaries of consensus-sim. The coverage gate
+# both packages except two binaries of consensus-sim. The coverage gate
 # (`tests/coverage.rs`) judges that the walks reach every probe, not what the
 # core does once there, and it is a 20-minute run. The trace checks
 # (`tests/traces.rs`) run TLC: about 13 minutes for the suite, about 17 minutes
 # for each mutant. A mutant takes about 10 s of tests when it survives.
-test_package = ["paros-consensus", "paros-controller", "consensus-sim"]
+test_package = ["paros-consensus", "consensus-sim"]
 test_tool = "nextest"
 # The workspace builds paros-consensus with `serde` on (paros-wasm asks for
 # it), so the serde code is mutated too: its tests must run.

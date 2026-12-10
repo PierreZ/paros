@@ -1,31 +1,23 @@
 #!/usr/bin/env bash
-# The jobs of the `mutants` job of `.github/workflows/mutants-nightly.yml`: one
-# job for each shard of each crate of the table below (paros-consensus and
-# paros-controller) whose `src/` main changed since <base>.
+# The shards of the `mutants` job of `.github/workflows/rust.yml`: one job for
+# each shard of the lines of `crates/lib/paros-consensus/src` that changed
+# since <base> (on a pull request, <base> is main).
 #
 #   scripts/mutants-plan.sh <base>
 #
 # It writes `any=true|false` and `matrix=<json>` to `$GITHUB_OUTPUT`, or to
-# stdout. A crate runs when `git diff <base> HEAD -- crates/lib/<crate>/src`
-# is not empty: that diff is the input of `scripts/mutants.sh --in-diff`, so a
-# crate whose diff is empty has no mutant to test.
+# stdout. The job runs when `git diff <base> HEAD -- crates/lib/paros-consensus/src`
+# is not empty: that diff is the input of `scripts/mutants.sh --in-diff`, so an
+# empty diff has no mutant to test.
 #
-# The shards: one for each `lines` lines that the diff adds outside the test
-# files (`tests.rs`, `tests/`), at least `min`. cargo-mutants makes no mutant
-# in a test module. The numbers come from two measures, both at `-j 2`:
-#
-# - paros-journal, a crate removed on 2026-11-24 (PR #1470 (re-replication of
-#   a sealed segment's replica set)): 536 such lines gave 133 mutants, and the
-#   run took 85 minutes, about 0.16 minutes for each line (0.64 for each
-#   mutant). With 250 lines, a shard takes about 40 minutes.
-# - paros-consensus (the comment of the old job): 70 mutants took 88 minutes,
-#   about 1.26 minutes for each mutant, twice as slow. Its number is half of
-#   the journal's, 125 lines, on the reading (not a measure) that its lines
-#   give mutants as densely. It keeps the two shards that it had at least.
-#
-# Each shard then ends inside the 90 minutes of the job on a runner 1.5 times
-# as slow, with the Nix setup and the build. When a shard
-# nears the 90 minutes, measure its crate again and change its number here.
+# The shards: one for each 80 lines that the diff adds outside the test files
+# (`tests.rs`, `tests/`), at least two. cargo-mutants makes no mutant in a test
+# module. The measure: the nightly run 48586503371 of 2026-12-10 (on 700d1a3)
+# had three shards of 17 or 18 mutants each, for 251 to 375 changed lines,
+# and each took 11 to 16 minutes of tests at `-j 2`, about one minute for each
+# mutant. With 80 lines a shard has about 12 mutants, so the job ends well
+# inside its 30 minutes with the Nix setup and the build. When a shard nears
+# the 30 minutes, measure again and change the number here.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -34,7 +26,7 @@ base=${1:?usage: scripts/mutants-plan.sh <base>}
 
 entries=()
 # crate:lines:min
-for row in paros-consensus:125:2 paros-controller:125:1; do
+for row in paros-consensus:80:2; do
   IFS=: read -r crate per min <<< "$row"
   src=crates/lib/$crate/src
   if git diff --quiet "$base" HEAD -- "$src"; then

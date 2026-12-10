@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Mutation testing of paros-consensus and paros-controller
-# (`.cargo/mutants.toml`).
+# Mutation testing of paros-consensus (`.cargo/mutants.toml`).
 #
 #   scripts/mutants.sh [ARGS...]
 #
 # ARGS go to cargo-mutants and cut the set of mutants, for example
 # `--shard 3/8 --sharding round-robin`, `--in-diff pr.diff` or `-f <file>`.
 #
-# Each mutant runs against the fast tests: the tests of paros-consensus,
-# paros-controller and consensus-sim, without the coverage gate and the TLC
+# Each mutant runs against the fast tests: the tests of paros-consensus and
+# consensus-sim, without the coverage gate and the TLC
 # trace checks (`.cargo/mutants.toml`). There is no second pass against the
 # trace checks (Pierre, 2026-12-10: too costly for what it caught).
 #
@@ -26,9 +25,7 @@ cd "$(dirname "$0")/.."
 
 rm -rf survivors.txt mutants.out
 rc=0
-# The mutated crates: the consensus core and its journal controller, judged
-# by the same tests.
-cargo mutants -p paros-consensus -p paros-controller --config .cargo/mutants.toml \
+cargo mutants -p paros-consensus --config .cargo/mutants.toml \
   -j "${MUTANTS_JOBS:-2}" "$@" || rc=$?
 # cargo-mutants exits with 2 when a mutant is missed and 3 on a timeout; both
 # are results, not errors.

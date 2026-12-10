@@ -42,6 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.scope.outputs.rust }}
+      mutants: ${{ steps.mutants.outputs.any }}
+      mutants-matrix: ${{ steps.mutants.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,6 +58,17 @@ jobs:
             scripts/ci-plan.py rust --base HEAD^1
           else
             scripts/ci-plan.py rust --all
+          fi
+      # The shards of the `mutants` job: only on a pull request that changes
+      # `crates/lib/paros-consensus/src` (`scripts/mutants-plan.sh`).
+      - id: mutants
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            scripts/mutants-plan.sh HEAD^1
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
           fi
 
   # The fast checks, in one job so that they take one runner (GitHub runs at
@@ -74,10 +87,6 @@ jobs:
       # #722 (three products): foo.rs + foo/, no mod.rs, no #[path] includes.
       - name: Check the module style
         run: scripts/check-module-style.sh
-      # Each module of paros-consensus is in one group of the full mutants
-      # run (`.github/workflows/mutants.yml`), so no module is left out of it.
-      - name: Check the groups of the full mutants run
-        run: scripts/mutants-groups.sh --check
       # #730 (paros-consensus rework): foundations <- roles <- deployments.
       - name: Check the paros-consensus layers
         run: scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test
@@ -160,6 +169,54 @@ jobs:
         run: >-
           nix develop --command cargo nextest run --profile ci
           -E "not (($COVERAGE) | ($TRACES))"
+
+  # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
+  # mutation testing; no nightly, no full run). cargo-mutants mutates the
+  # lines of `crates/lib/paros-consensus/src` that the pull request changes,
+  # and the fast tests judge each mutant (`scripts/mutants.sh`,
+  # `.cargo/mutants.toml`). A surviving mutant fails the job: add the test
+  # that sees it. A push to main runs none: its pull request ran them.
+  mutants:
+    needs: scope
+    if: ${{ needs.scope.outputs.mutants == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.scope.outputs.mutants-matrix) }}
+    name: mutants (${{ matrix.shard }}/${{ matrix.of }})
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/nix
+      # A mutant can make a test allocate without end (a decoder that reads
+      # no byte for each item of a list): the host then shuts the whole runner
+      # down. earlyoom sends SIGTERM to a test binary when less than 8 % of
+      # the memory is free, so the test fails and the mutant is caught. The
+      # build tools and the runner are never chosen.
+      - name: Start earlyoom
+        run: |
+          earlyoom=$(nix build --inputs-from . 'nixpkgs#earlyoom^out' --print-out-paths --no-link)/bin/earlyoom
+          sudo "$earlyoom" -m 8 -s 100 -r 0 \
+            --prefer '^(paros_consensu|consensus_sim|flavors|walks|mutants)' \
+            --avoid '^(java|cargo|rustc|nix|node|Runner\.|earlyoom)' \
+            > earlyoom.log 2>&1 &
+      # The checkout is the merge of the pull request into main: its first
+      # parent is main, so the diff holds what the pull request brings.
+      - name: Run the mutants of the lines the pull request changes
+        env:
+          SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+        run: |
+          set -euo pipefail
+          git diff HEAD^1 HEAD -- crates/lib/paros-consensus/src > crate.diff
+          nix develop --command scripts/mutants.sh --in-diff crate.diff \
+            --shard "$SHARD" --sharding round-robin
+      - name: Show the survivors
+        if: failure()
+        run: |
+          echo "== processes that earlyoom stopped"; grep -i 'sending SIG' earlyoom.log || true
+          cat survivors.txt 2>/dev/null || true
 
   # The trace checks (#1198 (trace checking)): each walk of consensus-sim
   # is checked against its `*Trace.tla` spec with TLC, in debug as
