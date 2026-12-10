@@ -1,5 +1,6 @@
 //! The [`MembershipProbe`]: a node asks the matchmakers whether it is in the configuration in force.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
@@ -128,10 +129,14 @@ impl MembershipProbe {
         if let Some((ballot, config)) = effective {
             crate::matchmaker::raise_effective(&mut self.effective, ballot, &config);
         }
-        if let Some((ballot, config)) = latest
-            && self.latest.as_ref().is_none_or(|(held, _)| ballot > *held)
-        {
-            self.latest = Some((ballot, config));
+        // A higher registration replaces the held one. At the same ballot
+        // the held one stays: an `Ordering`, not `>`, so that no `>=` edit
+        // of this guard is a mutant that changes nothing.
+        if let Some((ballot, config)) = latest {
+            match self.latest.as_ref().map(|(held, _)| ballot.cmp(held)) {
+                None | Some(Ordering::Greater) => self.latest = Some((ballot, config)),
+                Some(Ordering::Equal | Ordering::Less) => {}
+            }
         }
         assert!(
             self.effective.as_ref().map(|(b, _)| *b) >= held,

@@ -247,3 +247,27 @@ fn a_probe_folds_each_matchmaker_once_and_keeps_the_highest_fact() {
     );
     assert_eq!(probe.answered_by(), 3);
 }
+
+/// `MembershipProbe::fold` keeps the highest registration of any answer: a
+/// higher one heard later replaces the one held, and one at the same ballot
+/// leaves it.
+#[test]
+fn a_probe_moves_its_latest_registration_up_only() {
+    use crate::membership::MatchmakerId;
+    let mut probe = MembershipProbe::new(b(4), majority(&[0, 1, 2]));
+    assert!(probe.latest().is_none());
+    assert!(probe.fold(MatchmakerId(0), None, Some((b(3), majority(&[0, 1, 2])))));
+    assert_eq!(probe.latest(), Some(&(b(3), majority(&[0, 1, 2]))));
+    assert!(probe.fold(MatchmakerId(1), None, Some((b(6), majority(&[1, 2, 3])))));
+    assert_eq!(
+        probe.latest(),
+        Some(&(b(6), majority(&[1, 2, 3]))),
+        "a higher registration replaces the held one"
+    );
+    assert!(probe.fold(MatchmakerId(2), None, Some((b(6), majority(&[2, 3, 4])))));
+    assert_eq!(
+        probe.latest(),
+        Some(&(b(6), majority(&[1, 2, 3]))),
+        "one at the same ballot leaves the held one"
+    );
+}

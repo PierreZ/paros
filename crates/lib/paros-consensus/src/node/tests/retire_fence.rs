@@ -692,7 +692,7 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
 #[test]
 fn a_belief_refused_for_a_retired_node_falls_back_to_the_configuration_below() {
     let old = cfg(&[0, 1, 2]);
-    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), false);
+    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), None);
     assert!(
         campaigned.contains(&old),
         "node 1 falls back to the configuration below: {campaigned:?}"
@@ -708,7 +708,7 @@ fn a_belief_refused_for_a_retired_node_falls_back_to_the_configuration_below() {
 #[test]
 fn a_dead_belief_falls_back_to_the_answer_and_not_to_the_bootstrap() {
     let old = cfg(&[0, 1, 3]);
-    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), false);
+    let (campaigned, prepared) = race_check_and_reconfiguration(Some(&old), None);
     assert!(
         campaigned.contains(&old),
         "node 1 falls back to the configuration below: {campaigned:?}"
@@ -720,13 +720,34 @@ fn a_dead_belief_falls_back_to_the_answer_and_not_to_the_bootstrap() {
     assert!(prepared, "a matchmaker quorum takes the campaign");
 }
 
+/// The same race, with a campaign of node 3 on `{0,1,2}` at 5.3 as the
+/// highest registration of matchmakers 0 and 1, above the reconfiguration
+/// to `{0,1,3}` at 2.2. The node knows no won leadership, so the effective
+/// configuration of the answers comes first: it falls back to `{0,1,3}`,
+/// never to the campaign, which may never have won.
+#[test]
+fn a_dead_belief_falls_back_to_the_effective_answer_before_a_later_campaign() {
+    let old = cfg(&[0, 1, 3]);
+    let (campaigned, _) = race_check_and_reconfiguration(
+        Some(&old),
+        Some((NodeId(3), ballot(5, 3), cfg(&[0, 1, 2]))),
+    );
+    let named = cfg(&[1, 4, 5]);
+    let after: Vec<_> = campaigned.iter().filter(|c| **c != named).collect();
+    assert_eq!(
+        after.first(),
+        Some(&&old),
+        "node 1 falls back to the effective configuration first: {campaigned:?}"
+    );
+}
+
 /// The same race with no reconfiguration below: matchmakers 0 and 1 hold
 /// none, and matchmaker 2's answer is dead. No answer names a configuration
 /// to fall back to, so the node falls back to the bootstrap, which a
 /// matchmaker quorum takes (the walk's red run of version 2 of #1692).
 #[test]
 fn a_dead_belief_with_no_answer_falls_back_to_the_bootstrap() {
-    let (campaigned, prepared) = race_check_and_reconfiguration(None, false);
+    let (campaigned, prepared) = race_check_and_reconfiguration(None, None);
     assert!(
         campaigned.contains(&cfg(&[0, 1, 2])),
         "node 1 falls back to the bootstrap: {campaigned:?}"
@@ -737,12 +758,14 @@ fn a_dead_belief_with_no_answer_falls_back_to_the_bootstrap() {
 /// The race of #1692 at three real matchmakers: `below`, when given, is
 /// registered as a reconfiguration at 2.2 at all three; the reconfiguration
 /// to `{1,4,5}` at 3.2 reaches only matchmaker 2; the check of node 4 on
-/// the floor 2.2 makes matchmakers 0 and 1 hold it retired. Node 1 then
-/// runs on the election clock, matchmaker 2 answering first. Returns the
-/// configurations node 1 campaigned on, and whether Phase 1 ran.
+/// the floor 2.2 makes matchmakers 0 and 1 hold it retired. `late`, when
+/// given, is a campaign registered at matchmakers 0 and 1 only: their
+/// highest registration. Node 1 then runs on the election clock, matchmaker
+/// 2 answering first. Returns the configurations node 1 campaigned on, and
+/// whether Phase 1 ran.
 fn race_check_and_reconfiguration(
     below: Option<&AcceptorConfig>,
-    outsider: bool,
+    late: Option<(NodeId, Ballot, AcceptorConfig)>,
 ) -> (Vec<AcceptorConfig>, bool) {
     let mut mms = registries(3);
     let mut n1 = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
@@ -761,11 +784,8 @@ fn race_check_and_reconfiguration(
     let reconfigure = MatchRequest::reconfigure(NodeId(2), ballot(3, 2), named.clone(), generation);
     mms[2].step(reconfigure);
     mms[2].ready().advance();
-    if outsider {
-        // A campaign of a node that node 1's pool has not admitted, on a
-        // configuration that names node 9: the highest registration of
-        // matchmakers 0 and 1.
-        let late = MatchRequest::new(NodeId(9), ballot(9, 9), cfg(&[1, 2, 9]), generation);
+    if let Some((node, at, config)) = late {
+        let late = MatchRequest::new(node, at, config, generation);
         for mm in &mut mms[..2] {
             mm.step(late.clone());
             mm.ready().advance();
@@ -973,12 +993,14 @@ fn a_restarted_node_finds_the_configuration_in_force_after_the_race() {
 }
 
 /// The highest registration that a matchmaker reports may name a node that
-/// this node's pool has not admitted yet: a correct matchmaker can send it.
-/// It is never a fallback (the #189 guard), and the node falls back to the
+/// this node's pool has not admitted yet (a campaign of node 9 on a
+/// configuration that names it): a correct matchmaker can send it. It is
+/// never a fallback (the #189 guard), and the node falls back to the
 /// bootstrap.
 #[test]
 fn a_latest_registration_outside_the_pool_is_no_fallback() {
-    let (campaigned, prepared) = race_check_and_reconfiguration(None, true);
+    let (campaigned, prepared) =
+        race_check_and_reconfiguration(None, Some((NodeId(9), ballot(9, 9), cfg(&[1, 2, 9]))));
     assert!(
         !campaigned.contains(&cfg(&[1, 2, 9])),
         "node 1 never campaigns on a configuration outside its pool"
