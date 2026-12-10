@@ -120,6 +120,16 @@
 //! candidate, as in the quick start above, and its counters report each
 //! tick it took without a clock (`ticks_without_election_timeout`).
 //!
+//! The core sends each message one time. On each beat, after
+//! [`ColocatedNode::tick`], the driver asks for the re-sends:
+//! [`ColocatedNode::resend_pending`] (the `Accept`s of the open rounds),
+//! [`ColocatedNode::take_back_delegated`] (a slot that a proxy leader did
+//! not answer), [`ColocatedNode::resend_matchmaking`] and
+//! [`ColocatedNode::resend_gc`] (the open requests to the matchmakers). Each
+//! call does nothing when nothing is open, and a skipped call costs time
+//! only. A driver that makes none of them waits for an election after each
+//! lost message. The quick start above loses no message, so it calls none.
+//!
 //! # The journal
 //!
 //! The log carries a **journal** ([`journal`]): a `Write` appends records at

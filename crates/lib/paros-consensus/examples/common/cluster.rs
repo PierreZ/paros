@@ -7,7 +7,8 @@
 //! rule of the contract, **persist before send**. Each other kind of
 //! process has a loop of the same shape below it: `pump_replica` for a
 //! [`ReplicaNode`], `pump_proxy` for a [`ProxyLeader`] and
-//! `pump_matchmaker` for a [`Matchmaker`].
+//! `pump_matchmaker` for a [`Matchmaker`]. Then read [`Cluster::tick`]: it
+//! is the beat, the calls that a driver makes on its clock.
 //!
 //! The rest is a network that the example controls: [`Cluster::settle`]
 //! delivers until the cluster is quiet, [`Cluster::settle_where`] loses
@@ -32,6 +33,10 @@ use paros_consensus::{
     ColocatedNode, Config, Limits, Matchmaker, Message, NodeId, ProxyLeader, ReplicaNode, Slot,
     Value,
 };
+
+/// How many times a leader gives one slot again to a proxy leader that does
+/// not answer, before it runs the slot itself. A driver chooses this number.
+const TAKE_BACK_AFTER: u64 = 3;
 
 /// How many batches one process may drain in one pump, and how many packets
 /// one [`Cluster::settle`] may deliver. A healthy example is far below
@@ -466,13 +471,36 @@ impl Cluster {
         self.pump_matchmaker(to)
     }
 
-    /// One tick of logical time on every running process, then
+    /// **The beat.** One tick of logical time on every running process, then
     /// [`Cluster::settle`]. A leader beats on a tick, and a follower or a
     /// replica that is behind asks the sender of the beat for the slots it
     /// misses.
+    ///
+    /// `tick` is not the whole beat of a node. The core sends each message
+    /// one time, and the driver asks for each re-send:
+    ///
+    /// - `resend_pending`: the `Accept`s of the open rounds, so a member
+    ///   that lost one votes without an election;
+    /// - `take_back_delegated`: the leader runs a slot itself when its
+    ///   proxy leader did not answer [`TAKE_BACK_AFTER`] re-sends;
+    /// - `resend_matchmaking`: the open request of a campaign to the
+    ///   matchmakers that did not answer;
+    /// - `resend_gc`: the open garbage-collection request, the same way.
+    ///
+    /// Each call does nothing when nothing is open, and a call that a
+    /// driver skips costs time only, never safety. A driver that makes none
+    /// of them waits for an election after each lost message.
+    ///
+    /// The two requests to the matchmakers are asked again before `tick`:
+    /// a request that this `tick` opens is in the batch already, and a
+    /// re-send after it would put it there a second time.
     pub fn tick(&mut self) {
         for node in self.nodes.values_mut() {
+            node.resend_matchmaking();
+            node.resend_gc();
             node.tick();
+            node.resend_pending();
+            node.take_back_delegated(TAKE_BACK_AFTER);
         }
         for replica in self.replicas.values_mut() {
             replica.tick();
