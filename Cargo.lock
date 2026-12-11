@@ -43,9 +43,9 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "biscuit-auth"
-version = "7.0.0-alpha.3"
+version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03761a3c838b6be5f8b244e58cf93e1c9590476d107b43f60b8aee2310dc1806"
+checksum = "b98389a2e862dbf5439960e340fe708aee319e6eacaa360b4426afb1cc859f6e"
 dependencies = [
  "base64",
  "biscuit-parser",
@@ -53,6 +53,7 @@ dependencies = [
  "hex",
  "nom",
  "p256",
+ "p384",
  "prost",
  "rand",
  "rand_core",
@@ -65,9 +66,9 @@ dependencies = [
 
 [[package]]
 name = "biscuit-parser"
-version = "0.3.0-alpha.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a3a395c50704b7f147bfdc3f10e44c3a38c9267eaee704d68c6d209c2a80c4c"
+checksum = "9afc2484790060089e7858fc71b3b9c40920f7fb448e87414849abe5a3b9f46e"
 dependencies = [
  "hex",
  "nom",
@@ -494,6 +495,21 @@ checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
  "ecdsa",
  "elliptic-curve",
+ "primefield",
+ "primeorder",
+ "serdect",
+ "sha2",
+]
+
+[[package]]
+name = "p384"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "fiat-crypto",
  "primefield",
  "primeorder",
  "serdect",
