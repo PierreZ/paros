@@ -6,8 +6,13 @@
 //!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
 //!   after each acknowledged block ([`Event::AppendBlock`]), then
 //!   [`Event::Quiet`];
-//! - the system under test: what each acceptor promises and votes, once it
-//!   is durable ([`Event::Boot`], [`Event::Promise`], [`Event::Vote`]).
+//! - the system under test, through the wrappers of the runner
+//!   ([`crate::runner::Recorder`]): what each acceptor promises and votes
+//!   once it is durable ([`Event::Boot`], [`Event::Promise`],
+//!   [`Event::Vote`]), and each promise and vote that it sends
+//!   ([`Event::PromiseSent`], [`Event::VoteSent`]).
+//!
+//! The registry keeps only what a judge reads.
 //!
 //! The stream lives in a [`Registry`] in memory, outside the simulated
 //! processes. It is in the state of the iteration
@@ -43,6 +48,17 @@ pub struct Ballot {
     pub node: u64,
 }
 
+/// One vote, as an acceptor reads it back from its disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VoteRecord {
+    /// The slot of the log.
+    pub slot: u64,
+    /// The ballot of the vote.
+    pub ballot: Ballot,
+    /// A fingerprint of the value voted for.
+    pub value: u64,
+}
+
 /// One event of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -75,12 +91,17 @@ pub enum Event {
         /// `H` after this block.
         h: Digest,
     },
-    /// An acceptor booted with this promise read from its disk.
+    /// An acceptor booted with this promise and these votes read from its
+    /// disk.
     Boot {
         /// The acceptor.
         acceptor: AcceptorId,
         /// The promise it read back.
         promise: Ballot,
+        /// The votes it read back. A crash can land after a vote is synced
+        /// and before its [`Event::Vote`] is recorded; the boot makes such
+        /// a vote known, so that a later send of it is judged durable.
+        votes: Vec<VoteRecord>,
     },
     /// An acceptor made a promise durable.
     Promise {
@@ -98,6 +119,26 @@ pub enum Event {
         /// The ballot of the vote.
         ballot: Ballot,
         /// A fingerprint of the value voted for, chosen by the system.
+        value: u64,
+    },
+    /// An acceptor hands a promise of `ballot` to its network. Recorded
+    /// before the bytes leave, so that the judge of votes sees a promise
+    /// that leaves before it is durable.
+    PromiseSent {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The ballot it promises.
+        ballot: Ballot,
+    },
+    /// An acceptor hands a vote to its network, before the bytes leave.
+    VoteSent {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The slot of the log.
+        slot: u64,
+        /// The ballot of the vote.
+        ballot: Ballot,
+        /// A fingerprint of the value voted for.
         value: u64,
     },
     /// The faults stopped and the workload makes its last reads. From here

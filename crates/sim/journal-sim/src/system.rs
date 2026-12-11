@@ -6,8 +6,9 @@
 //! `paros-journal` on the moonpool adapter.
 //!
 //! The processes run the production code on the moonpool providers that
-//! [`SimContext`] gives them, with no variant for the simulation. They
-//! report their promises and votes to the [`Registry`](crate::event::Registry).
+//! [`SimContext`] gives them, with no variant for the simulation. The
+//! [`runner`](crate::runner) starts their tasks, and its wrappers report
+//! their promises and votes to the [`Registry`](crate::event::Registry).
 
 use std::future::Future;
 use std::pin::Pin;

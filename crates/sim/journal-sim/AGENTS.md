@@ -18,10 +18,23 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   kinds of call.
 - `src/level.rs`: the fault levels, from no fault to every family. No disk
   wipe and no process lost for good at any level.
+- `src/topology.rs`: the topology that each seed draws: the tasks that
+  the system under test draws (`Shape`), the processes that moonpool
+  draws, and where each task runs (together, apart, or spread).
+- `src/runner.rs`: the runner. It starts the tasks of each process at each
+  boot, declares the data of the journal with `shard!`, and gives each
+  task a `Recorder`. Thin wrappers around the storage and the network of a
+  task call the recorder; the code of the task does not know that it is
+  observed. The registry keeps only what a judge reads.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
+- `tests/runner.rs`: the runner on a stand-in until `paros-journal`
+  exists (step 3): acceptors of single-decree Paxos on the simulated disk
+  and network, with the recording wrappers. Green on drawn topologies with
+  no fault and with reboots; the planted break "send, then write" turns
+  every seed red in the judge of votes.
 
 Rules: the absolute rule of the root `AGENTS.md` (no exception in
 simulation). A judge is never made less strict to pass a level. No test
