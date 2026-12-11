@@ -1,18 +1,21 @@
-# Releases with release-plz (`release-plz.toml`).
+# Releases with release-plz (`release-plz.toml`), the same setup as moonpool.
 #
-# Nothing publishes by itself:
-# - A push to `main` runs only `release-pr`: it opens or updates the release
-#   pull request (new versions and changelogs). It has no crates.io token.
-# - `release` runs only when started by hand (Actions > Release-plz > Run
-#   workflow). Pierre merges the release pull request when he wants a release,
-#   then starts it. It publishes every public crate whose version is not on
-#   crates.io yet, tags `v{version}` and opens a draft GitHub release.
+# Every push to `main` runs both jobs:
+# - `release-pr` opens or updates the release pull request (new versions and
+#   changelogs). It has no crates.io token.
+# - `release` publishes only when the push is the merge of a release pull
+#   request (`release_always = false`). Then it publishes every public crate
+#   whose version is not on crates.io yet, tags `v{version}` and publishes the
+#   GitHub release. On any other push it publishes nothing.
+# Pierre decides when to release: only he merges a release pull request.
+# The release job has one pending run at most (its concurrency group). If a
+# later push cancels the run of a release-PR merge, use "Re-run jobs" on that
+# cancelled run: it publishes from the same commit.
 name: Release-plz
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,7 +23,7 @@ permissions:
 jobs:
   release-pr:
     name: Release-plz PR
-    if: github.event_name == 'push' && github.repository == 'PierreZ/paros'
+    if: github.repository == 'PierreZ/paros'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -45,7 +48,7 @@ jobs:
 
   release:
     name: Release-plz release
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.repository == 'PierreZ/paros'
     runs-on: ubuntu-latest
     permissions:
       contents: write

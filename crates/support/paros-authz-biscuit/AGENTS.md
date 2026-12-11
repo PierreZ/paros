@@ -1,8 +1,8 @@
 # paros-authz-biscuit
 
 Biscuit tokens for paros (#245 (Biscuit tokens), #400 (keygen and offline tokens)): root keys,
-offline minting and derivation, and the verifier of each request. `publish = false` while
-`biscuit-auth` is pinned to an alpha. The design is
+offline minting and derivation, and the verifier of each request. `publish = false`: not released
+yet. The design is
 `docs/architecture/03-5-frontend-and-resolver.md` §3.5 "Tokens are Biscuits".
 
 The crate stands alone. It depends on no other paros crate, it uses no runtime, and no crate of

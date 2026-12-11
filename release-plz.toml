@@ -7,18 +7,18 @@
 # (`version_group`), one tag and one GitHub release, `v{{ version }}`, on the
 # `paros` package.
 #
-# Nothing publishes by itself. A push to `main` only opens or updates the
-# release pull request (the `release-pr` job of
-# `.github/workflows/release-plz.yml`). Pierre merges it when he wants a
-# release, then starts the `release` job by hand (workflow_dispatch). That job
-# publishes every public crate whose version is not on crates.io yet, so
-# `release_always` is true: the trigger is the decision, not the commit.
+# The merge of the release pull request is the release, as in moonpool. A push
+# to `main` opens or updates the release pull request (the `release-pr` job of
+# `.github/workflows/release-plz.yml`) and runs the `release` job. With
+# `release_always = false`, that job publishes only when the push is the merge
+# of a release pull request; on any other push it publishes nothing. Only
+# Pierre merges a release pull request.
 [workspace]
-release_always = true
+release_always = false
 
-# The GitHub release starts as a draft; Pierre publishes it.
+# The GitHub release is published, not left as a draft.
 git_release_enable = true
-git_release_draft = true
+git_release_draft = false
 
 pr_draft = true
 pr_labels = ["release"]
@@ -70,7 +70,7 @@ name = "paros-wasm"
 release = false
 publish = false
 
-# The Biscuit tokens: not released while `biscuit-auth` is pinned to an alpha.
+# The Biscuit tokens: not released yet (#400 (keygen and offline tokens)).
 [[package]]
 name = "paros-authz-biscuit"
 release = false
