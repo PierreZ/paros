@@ -62,7 +62,7 @@ const CONNECTIONS: &str = "journal-sim connections";
 /// The port of the runtime of the first connection of a workload; the next
 /// ones count up from it. It is above the ports of the tasks
 /// (`crate::topology`), which are in processes of their own anyway.
-const CLIENT_PORT: u64 = 6000;
+const CLIENT_PORT: u16 = 6000;
 
 /// One journal of `paros-journal` on moonpool-rpc and the stand-in disks.
 #[derive(Clone, Copy, Debug, Default)]
@@ -231,7 +231,11 @@ impl System for ParosJournal {
                 count
             });
         let number = count.fetch_add(1, Ordering::Relaxed);
-        let socket = format!("{}:{}", ctx.my_ip(), CLIENT_PORT + number);
+        let port = u16::try_from(number)
+            .ok()
+            .and_then(|number| CLIENT_PORT.checked_add(number))
+            .ok_or_else(|| stopped("no client port is left on this machine"))?;
+        let socket = format!("{}:{port}", ctx.my_ip());
         let address = paros_journal_moonpool::address(
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),

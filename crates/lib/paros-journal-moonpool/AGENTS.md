@@ -13,7 +13,9 @@ other moonpool line of the workspace; never a git dependency.
   waits for its own task to poll. A mailbox holds at most
   `MAILBOX_PACKETS`; a packet beyond it, for no task, or that does not
   decode is lost, like a lost one. Two `buggify!` fault points: repeat, and
-  hold back then send after the next one.
+  hold back then send after the next one (or at the next receive, or at
+  drop). A replaced network gets an error and never takes the waker of
+  the new one. No byte limit yet: L21, #1708.
 - `src/methods.rs` → `Envelope` (protobuf), `Kind`, the ten one-way
   methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
   packet of another kind than its method is dropped).

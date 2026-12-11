@@ -42,6 +42,11 @@ never repeats a message. The journal must survive both, so `RpcNetwork`
 has two fault points (`buggify!`), which fire only in a simulation: a
 packet sent two times, and a packet held back and sent after the next one.
 
+A packet larger than one frame of moonpool-rpc (`max_frame_bytes`, 1 MiB
+by default) is lost on each try: paros-journal has no byte limit yet
+(L21 of `docs/architecture/12-known-limits-v1.md`, #1708 (packet above the
+frame limit)).
+
 ## Reading order
 
 1. `examples/journal_sim.rs`: one journal on three machines under

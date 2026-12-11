@@ -9,8 +9,10 @@
 //! its own runtime.
 //!
 //! The storage is in memory here: the storage on moonpool-journal is the
-//! next step of the plan. No fault is on, so the run is the plain path; the
-//! faults are in `crates/sim/journal-sim`.
+//! next step of the plan. No fault of moonpool-sim is on. The two fault
+//! points of the adapter (a repeated and a held-back packet) fire as in
+//! every simulation, since moonpool-sim turns `buggify!` on for each
+//! iteration. The fault levels are in `crates/sim/journal-sim`.
 //!
 //! Run it with `cargo run -p paros-journal-moonpool --example journal_sim`.
 

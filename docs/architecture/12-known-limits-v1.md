@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, and L15 about the journal controller. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L22 about the journal library. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -124,3 +124,15 @@ when its part is built again.
   word left on 2026-12-07 (#1662 (keep only the full-column grid)). The core builds the
   full-column grid of SRSM §3.2; the `configure` word that sizes its rows and columns from the
   survive number is decided when the service is built again above the core.
+
+### 12.6 The journal library
+
+- **L21. No byte limit on a packet of the journal** (#1708 (packet above the frame limit)).
+  paros-journal limits counts of records, never bytes, and moonpool-rpc refuses a frame above
+  `max_frame_bytes` (1 MiB by default). A larger packet is lost on each try, so a large write or
+  page can stop the journal. journal-sim writes small blocks only. #1708 decides the byte limit.
+- **L22. A read at a follower with an orphan vote** (#1709 (orphan vote blocks reads)). A
+  follower that holds a vote above the frontier of the leader cannot finish a leaderless read
+  until another node moves that slot; the core drops the read with no answer. The handle of
+  paros-journal asks the next node after a call with no answer. A fix in the core waits for
+  Pierre's answer on #1709.

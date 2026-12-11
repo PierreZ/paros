@@ -150,7 +150,7 @@ jobs:
       # is zero-dep/std-only. The browser build itself is the `wasm` job.
       - name: Check paros-consensus builds for wasm with every feature off (zero deps)
         run: nix develop --command cargo check --target wasm32-unknown-unknown -p paros-consensus --no-default-features
-      - name: Check paros-consensus with the serde derives on (no crate enables the feature)
+      - name: Check paros-consensus with the serde derives on (alone, as a crate that enables only it builds it)
         run: nix develop --command cargo check -p paros-consensus --features serde
       # Every pure crate (layers 0 to 5 of scripts/layers.sh) builds for wasm32-unknown-unknown.
       - name: Build each pure crate for wasm32-unknown-unknown

@@ -147,6 +147,39 @@ impl Shared {
     fn router(&self) -> MutexGuard<'_, Router> {
         self.router.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The next packet of the task at `key`, for the network `owner`.
+    ///
+    /// The owner is checked before the waker is kept: a network that
+    /// another one replaced never takes the waker of the new one.
+    fn poll_receive(&self, key: &Key, owner: u64, cx: &Context<'_>) -> Poll<io::Result<Packet>> {
+        let mut router = self.router();
+        if router
+            .mailboxes
+            .get(key)
+            .is_none_or(|mailbox| mailbox.owner != owner)
+        {
+            return Poll::Ready(Err(io::Error::other(
+                "another network took the address of this task",
+            )));
+        }
+        self.wakers.set(key, cx.waker());
+        let fanout = Waker::from(Arc::clone(&self.wakers));
+        let mut endpoints = Context::from_waker(&fanout);
+        let open = router.pump(&mut endpoints, &self.wakers);
+        let mailbox = router
+            .mailboxes
+            .get_mut(key)
+            .expect("pump keeps every mailbox");
+        if let Some(packet) = mailbox.packets.pop_front() {
+            return Poll::Ready(Ok(packet));
+        }
+        if open {
+            Poll::Pending
+        } else {
+            Poll::Ready(Err(io::Error::other("the rpc runtime stopped")))
+        }
+    }
 }
 
 /// The endpoints of a runtime and the mailboxes of its tasks.
@@ -381,8 +414,10 @@ impl<P: RpcProviders> RpcNetwork<P> {
     /// [`Network::send`], with the two fault points.
     fn send_now(&self, to: &Address, packet: Packet) -> io::Result<()> {
         // Reorder: hold this packet back, and send it after the next one.
-        // A held packet also leaves at the next receive, so it is late,
-        // never lost for good.
+        // It also leaves when the task waits for a packet again, or when
+        // its network is dropped. A handle whose last call is held sends
+        // it only at its next call: the packet is late, as the contract of
+        // the network allows.
         if buggify!() {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if held.is_none() {
@@ -401,30 +436,10 @@ impl<P: RpcProviders> RpcNetwork<P> {
 
     /// [`Network::receive`].
     async fn receive_now(&self) -> io::Result<Packet> {
-        self.release_held();
         std::future::poll_fn(|cx| {
-            self.shared.wakers.set(&self.key, cx.waker());
-            let mut router = self.shared.router();
-            let fanout = Waker::from(Arc::clone(&self.shared.wakers));
-            let mut endpoints = Context::from_waker(&fanout);
-            let open = router.pump(&mut endpoints, &self.shared.wakers);
-            match router.mailboxes.get_mut(&self.key) {
-                Some(mailbox) if mailbox.owner == self.owner => {
-                    if let Some(packet) = mailbox.packets.pop_front() {
-                        return Poll::Ready(Ok(packet));
-                    }
-                }
-                _ => {
-                    return Poll::Ready(Err(io::Error::other(
-                        "another network took the address of this task",
-                    )));
-                }
-            }
-            if open {
-                Poll::Pending
-            } else {
-                Poll::Ready(Err(io::Error::other("the rpc runtime stopped")))
-            }
+            // A held packet leaves at the latest when its task waits again.
+            self.release_held();
+            self.shared.poll_receive(&self.key, self.owner, cx)
         })
         .await
     }
@@ -432,6 +447,8 @@ impl<P: RpcProviders> RpcNetwork<P> {
 
 impl<P: RpcProviders> Drop for RpcNetwork<P> {
     fn drop(&mut self) {
+        // The held packet already counts as sent: it leaves now.
+        self.release_held();
         let mut router = self.shared.router();
         // A network that replaced this one keeps its mailbox and its waker.
         if router
@@ -442,5 +459,227 @@ impl<P: RpcProviders> Drop for RpcNetwork<P> {
             router.mailboxes.remove(&self.key);
             self.shared.wakers.remove(&self.key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use paros_consensus::{Message, NodeId};
+
+    use super::*;
+
+    /// An endpoint that hands out the envelopes put in it, then waits, or
+    /// ends once it is closed.
+    struct Queue {
+        envelopes: Arc<Mutex<VecDeque<Envelope>>>,
+        closed: bool,
+    }
+
+    impl Inlet for Queue {
+        fn kind(&self) -> Kind {
+            Kind::Peer
+        }
+
+        fn poll(&mut self, _cx: &mut Context<'_>) -> Poll<Option<Envelope>> {
+            match self.envelopes.lock().unwrap().pop_front() {
+                Some(envelope) => Poll::Ready(Some(envelope)),
+                None if self.closed => Poll::Ready(None),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Count {
+        fn get(&self) -> usize {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    fn shared(closed: bool) -> (Shared, Arc<Mutex<VecDeque<Envelope>>>) {
+        let envelopes = Arc::new(Mutex::new(VecDeque::new()));
+        let shared = Shared {
+            router: Mutex::new(Router {
+                inlets: vec![Box::new(Queue {
+                    envelopes: Arc::clone(&envelopes),
+                    closed,
+                })],
+                mailboxes: BTreeMap::new(),
+                networks: 0,
+            }),
+            wakers: Arc::new(Fanout::default()),
+        };
+        (shared, envelopes)
+    }
+
+    /// Opens the mailbox of `task`, as `JournalRpc::network` does; returns
+    /// its owner.
+    fn open(shared: &Shared, task: &str) -> u64 {
+        let mut router = shared.router();
+        router.networks += 1;
+        let owner = router.networks;
+        router.mailboxes.insert(
+            key(task),
+            Mailbox {
+                owner,
+                packets: VecDeque::new(),
+            },
+        );
+        owner
+    }
+
+    fn key(task: &str) -> Key {
+        (7, task.to_owned())
+    }
+
+    fn peer(ctx: u64) -> Packet {
+        Packet::Peer {
+            from: NodeId(1),
+            message: Message::PreRead {
+                reply_to: NodeId(1),
+                ctx,
+            },
+        }
+    }
+
+    fn envelope(task: &str, packet: &Packet) -> Envelope {
+        Envelope {
+            journal: 7,
+            target: task.to_owned(),
+            body: encode(packet).unwrap(),
+        }
+    }
+
+    fn poll(
+        shared: &Shared,
+        task: &str,
+        owner: u64,
+        waker: &Arc<Count>,
+    ) -> Poll<io::Result<Packet>> {
+        let waker = Waker::from(Arc::clone(waker));
+        shared.poll_receive(&key(task), owner, &Context::from_waker(&waker))
+    }
+
+    #[test]
+    fn a_packet_reaches_its_task_in_order() {
+        let (shared, inbox) = shared(false);
+        let owner = open(&shared, "node-1");
+        let count = Arc::new(Count::default());
+        for ctx in 0..3 {
+            inbox
+                .lock()
+                .unwrap()
+                .push_back(envelope("node-1", &peer(ctx)));
+        }
+        for ctx in 0..3 {
+            let Poll::Ready(Ok(packet)) = poll(&shared, "node-1", owner, &count) else {
+                panic!("a packet waits");
+            };
+            assert_eq!(packet, peer(ctx));
+        }
+        assert!(poll(&shared, "node-1", owner, &count).is_pending());
+    }
+
+    #[test]
+    fn a_task_that_polls_takes_and_wakes_for_the_others() {
+        let (shared, inbox) = shared(false);
+        let one = open(&shared, "node-1");
+        let two = open(&shared, "node-2");
+        let (wake_one, wake_two) = (Arc::new(Count::default()), Arc::new(Count::default()));
+        assert!(poll(&shared, "node-1", one, &wake_one).is_pending());
+        assert!(poll(&shared, "node-2", two, &wake_two).is_pending());
+        // A packet for node 2 comes in while only node 1 polls.
+        inbox
+            .lock()
+            .unwrap()
+            .push_back(envelope("node-2", &peer(5)));
+        assert!(poll(&shared, "node-1", one, &wake_one).is_pending());
+        assert_eq!(wake_two.get(), 1, "node 2 is woken");
+        let Poll::Ready(Ok(packet)) = poll(&shared, "node-2", two, &wake_two) else {
+            panic!("the packet of node 2 waits in its mailbox");
+        };
+        assert_eq!(packet, peer(5));
+    }
+
+    #[test]
+    fn a_replaced_network_gets_an_error_and_never_takes_the_waker() {
+        let (shared, inbox) = shared(false);
+        let old = open(&shared, "node-1");
+        let new = open(&shared, "node-1");
+        let (wake_old, wake_new) = (Arc::new(Count::default()), Arc::new(Count::default()));
+        assert!(poll(&shared, "node-1", new, &wake_new).is_pending());
+        assert!(matches!(
+            poll(&shared, "node-1", old, &wake_old),
+            Poll::Ready(Err(_))
+        ));
+        // The packet wakes the new network, not the old one.
+        inbox
+            .lock()
+            .unwrap()
+            .push_back(envelope("node-1", &peer(1)));
+        Fanout::wake_by_ref(&shared.wakers);
+        assert!(wake_new.get() >= 1, "the new network is woken");
+        assert_eq!(wake_old.get(), 0, "the old network kept no waker");
+        assert!(matches!(
+            poll(&shared, "node-1", new, &wake_new),
+            Poll::Ready(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn a_full_mailbox_drops_a_packet() {
+        let (shared, inbox) = shared(false);
+        let owner = open(&shared, "node-1");
+        let count = Arc::new(Count::default());
+        for ctx in 0..=MAILBOX_PACKETS as u64 {
+            inbox
+                .lock()
+                .unwrap()
+                .push_back(envelope("node-1", &peer(ctx)));
+        }
+        let mut got = 0;
+        while let Poll::Ready(Ok(_)) = poll(&shared, "node-1", owner, &count) {
+            got += 1;
+        }
+        assert_eq!(got, MAILBOX_PACKETS);
+    }
+
+    #[test]
+    fn a_packet_for_no_task_or_of_bad_bytes_is_lost() {
+        let (shared, inbox) = shared(false);
+        let owner = open(&shared, "node-1");
+        let count = Arc::new(Count::default());
+        inbox
+            .lock()
+            .unwrap()
+            .push_back(envelope("node-9", &peer(1)));
+        inbox.lock().unwrap().push_back(Envelope {
+            journal: 7,
+            target: "node-1".to_owned(),
+            body: vec![0xff; 3],
+        });
+        assert!(poll(&shared, "node-1", owner, &count).is_pending());
+    }
+
+    #[test]
+    fn a_stopped_runtime_ends_the_receive() {
+        let (shared, _inbox) = shared(true);
+        let owner = open(&shared, "node-1");
+        let count = Arc::new(Count::default());
+        assert!(matches!(
+            poll(&shared, "node-1", owner, &count),
+            Poll::Ready(Err(_))
+        ));
     }
 }
