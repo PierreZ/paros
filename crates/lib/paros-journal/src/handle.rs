@@ -282,7 +282,16 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .await;
                 }
                 ClientAnswer::NotLeader(_) | ClientAnswer::NotServed => {
-                    target = after(&nodes, target);
+                    let next = after(&nodes, target);
+                    // The next call starts past this node too, unless another
+                    // call moved the handle on since.
+                    {
+                        let mut first = inner.first_mut();
+                        if first.is_none_or(|node| node == target) {
+                            *first = Some(next);
+                        }
+                    }
+                    target = next;
                     inner
                         .clock
                         .sleep(pause(inner, tunables.tick, deadline))
@@ -443,6 +452,30 @@ mod tests {
         }
     }
 
+    /// A network where node 1 answers `NotServed` at once to each call and
+    /// the other nodes stay silent.
+    struct Refusing {
+        sent: Mutex<Vec<Address>>,
+        answers: Mutex<Option<Arc<Inner<Refusing, Still>>>>,
+    }
+
+    impl Network for Refusing {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.lock().unwrap().push(to.clone());
+            if let (Packet::Call { id, .. }, "node-1") = (&packet, to.0.as_str())
+                && let Some(inner) = self.answers.lock().unwrap().as_ref()
+                && let Some(mailbox) = inner.waiting().get(id)
+            {
+                mailbox.put(ClientAnswer::NotServed);
+            }
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+    }
+
     /// A clock whose sleeps end at once, or never.
     struct Still {
         sleeps_end: bool,
@@ -533,6 +566,42 @@ mod tests {
         drop(call);
         assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
         assert_eq!(sent(&handle), ["node-1", "node-1", "node-3"]);
+    }
+
+    #[test]
+    fn a_node_that_refuses_at_once_does_not_hold_the_handle() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let network = Refusing {
+            sent: Mutex::new(Vec::new()),
+            answers: Mutex::new(None),
+        };
+        // The pause after a refusal ends at once; the wait at node 2 too.
+        let (handle, _receiver) = Handle::new(
+            config,
+            Address::from("client"),
+            network,
+            Still { sleeps_end: true },
+        );
+        *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
+        *handle.inner.first_mut() = Some(NodeId(1));
+        for _ in 0..2 {
+            let answer = poll_once(handle.read(Seq(0), 1));
+            assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+        }
+        let sent: Vec<String> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.0.clone())
+            .collect();
+        // Node 1 refuses, node 2 is silent: the next call asks node 3.
+        assert_eq!(sent, ["node-1", "node-2", "node-3"]);
+        *handle.inner.network.answers.lock().unwrap() = None;
     }
 
     #[test]

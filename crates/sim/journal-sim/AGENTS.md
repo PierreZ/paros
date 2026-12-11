@@ -16,7 +16,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. Swarm testing of the
   kinds of call.
-- `src/level.rs`: the fault levels, from no fault to every family. No disk
+- `src/level.rs`: the fault levels, from no fault family to every family
+  (the `buggify!` points of the system under test fire at every level). No disk
   wipe and no process lost for good at any level.
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the processes that moonpool
