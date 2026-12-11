@@ -1,0 +1,194 @@
+//! The configuration of one journal: its id, the address of each task, and
+//! the tunables of the loops.
+//!
+//! The whole configuration of a journal is its id, the list of its tasks
+//! with their addresses, and the tunables (plan of stage 1, "What a program
+//! does with the library"). Nothing places, elects or heals on top of it in
+//! this version: the program chooses the addresses, and gives the same
+//! [`JournalConfig`] to every task and every handle.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::Duration;
+
+use paros_consensus::Config;
+use paros_consensus::journal::JournalId;
+use paros_consensus::matchmaker::MatchmakerConfig;
+use paros_consensus::membership::MatchmakerId;
+use paros_consensus::{Limits, NodeId};
+
+/// Where a task or a handle receives its packets. The network of the
+/// program gives it a meaning (an `ip:port`, a name in memory).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Address(pub String);
+
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for Address {
+    fn from(address: &str) -> Self {
+        Self(address.to_owned())
+    }
+}
+
+impl From<String> for Address {
+    fn from(address: String) -> Self {
+        Self(address)
+    }
+}
+
+/// One task of a journal: the consensus role that it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// A node: a `ColocatedNode` of paros-consensus. It votes (it is an
+    /// acceptor), it can lead, and it answers the calls of a handle.
+    Node(NodeId),
+    /// A matchmaker of Matchmaker Paxos: it keeps the configuration of each
+    /// ballot.
+    Matchmaker(MatchmakerId),
+}
+
+impl Role {
+    /// The name of the role, as a report shows it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Node(_) => "node",
+            Role::Matchmaker(_) => "matchmaker",
+        }
+    }
+}
+
+/// The tunables of the loops. Each value has a range in which the journal
+/// is safe: a tunable changes how fast the journal is, never what it
+/// answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tunables {
+    /// The time between two beats of a node: one `tick` of the core, with
+    /// its re-sends.
+    pub tick: Duration,
+    /// The election timeout of a node, in ticks: a node draws a new one in
+    /// this range each time the core asks for one. The lower end is above
+    /// zero.
+    pub election_ticks: (u64, u64),
+    /// How long a handle waits for the answer to one call before it
+    /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
+    pub call_timeout: Duration,
+    /// How long a node keeps a call that waits for its slot or its read,
+    /// in ticks. A call that waits longer is dropped: its handle answers
+    /// unknown at its own timeout.
+    pub pending_ticks: u64,
+}
+
+impl Tunables {
+    /// The default tunables: a beat every 50 ms, an election timeout of
+    /// 10 to 20 beats, a call timeout of 3 s.
+    pub const DEFAULT: Self = Self {
+        tick: Duration::from_millis(50),
+        election_ticks: (10, 20),
+        call_timeout: Duration::from_secs(3),
+        pending_ticks: 200,
+    };
+}
+
+impl Default for Tunables {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The configuration of one journal, the same for every task and every
+/// handle.
+///
+/// Every journal of this version has matchmakers (Matchmaker Paxos), runs
+/// on a majority, writes with a single writer, and has no proxy leader and
+/// no replica. The nodes are its acceptors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalConfig {
+    /// The id of the journal.
+    pub journal: JournalId,
+    /// The address of each node.
+    pub nodes: BTreeMap<NodeId, Address>,
+    /// The address of each matchmaker.
+    pub matchmakers: BTreeMap<MatchmakerId, Address>,
+    /// The limits of the core.
+    pub limits: Limits,
+    /// The tunables of the loops.
+    pub tunables: Tunables,
+}
+
+impl JournalConfig {
+    /// A journal with these nodes and matchmakers, the default limits and
+    /// the default tunables.
+    ///
+    /// # Panics
+    ///
+    /// When the journal has no node or no matchmaker: a programmer error.
+    #[must_use]
+    pub fn new(
+        journal: JournalId,
+        nodes: impl IntoIterator<Item = (NodeId, Address)>,
+        matchmakers: impl IntoIterator<Item = (MatchmakerId, Address)>,
+    ) -> Self {
+        let config = Self {
+            journal,
+            nodes: nodes.into_iter().collect(),
+            matchmakers: matchmakers.into_iter().collect(),
+            limits: Limits::DEFAULT,
+            tunables: Tunables::DEFAULT,
+        };
+        assert!(!config.nodes.is_empty(), "a journal has a node");
+        assert!(!config.matchmakers.is_empty(), "a journal has a matchmaker");
+        config
+    }
+
+    /// Every task of the journal, with its address: the nodes, then the
+    /// matchmakers. A program runs each of them once.
+    #[must_use]
+    pub fn tasks(&self) -> Vec<(Role, Address)> {
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|(id, address)| (Role::Node(*id), address.clone()));
+        let matchmakers = self
+            .matchmakers
+            .iter()
+            .map(|(id, address)| (Role::Matchmaker(*id), address.clone()));
+        nodes.chain(matchmakers).collect()
+    }
+
+    /// The address of `role`, if the journal has it.
+    #[must_use]
+    pub fn address(&self, role: Role) -> Option<&Address> {
+        match role {
+            Role::Node(id) => self.nodes.get(&id),
+            Role::Matchmaker(id) => self.matchmakers.get(&id),
+        }
+    }
+
+    /// The configuration of the core for node `id`: every node is a member
+    /// from the start, every matchmaker is in the bootstrap set. A storage
+    /// of a node holds it from its creation, and gives it back at each boot
+    /// (`paros_consensus::Storage::initial_state`).
+    #[must_use]
+    pub fn node_config(&self, id: NodeId) -> Config {
+        let mut config = Config::new(id, self.journal).with_peers(self.nodes.keys().copied());
+        config.nodes = config.peers.clone();
+        config.matchmakers = self.matchmakers.keys().copied().collect();
+        config.matchmaker_pool = config.matchmakers.clone();
+        config.assert_valid();
+        config
+    }
+
+    /// The configuration of the core for matchmaker `id`.
+    #[must_use]
+    pub fn matchmaker_config(&self, id: MatchmakerId) -> MatchmakerConfig {
+        MatchmakerConfig {
+            id,
+            bootstrap: self.matchmakers.keys().copied().collect(),
+        }
+    }
+}

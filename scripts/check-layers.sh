@@ -17,7 +17,8 @@
 #    item, so a doc comment may cite it.
 # 4. No fault switch in a pure crate (layers 0 to 5): no `buggify!` and no
 #    fault `hint!` outside a comment. Faults come from the walk, from moonpool
-#    or from an adapter.
+#    or from an adapter. A crate of `FAULT_MARKS` (scripts/layers.sh) may
+#    mark them: its marks do nothing outside a simulation.
 #
 # Layers 0 to 5 are also the pure crates of `scripts/check-core-deps.sh`, which
 # reads the same table, so a new crate of those layers is checked there too.
@@ -119,8 +120,9 @@ while IFS= read -r crate; do
   done < <(table_crates)
 done < <(crates_in_layers 0 6)
 
-# 4. No fault switch in a pure crate.
+# 4. No fault switch in a pure crate, but in one of `FAULT_MARKS`.
 while IFS= read -r crate; do
+  may_mark "$crate" && continue
   src_of "$crate" || continue
   while IFS= read -r file; do
     while IFS=: read -r line _; do

@@ -28,18 +28,25 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   observed. The registry keeps only what a judge reads.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
+- `src/under_test.rs` and `src/under_test/`: the system under test, one
+  journal of `paros-journal` (2F + 1 nodes and 2M + 1 matchmakers, drawn),
+  run by the runner, with a handle as the client. `recorded.rs` holds the
+  wrappers that call the `Recorder`; `stand_in.rs` holds the storage and
+  the network in memory, honest at the calm level only, until
+  paros-journal-moonpool exists. The only module that knows a paros crate.
+- `tests/paros_journal.rs`: the journal at the calm level, green on drawn
+  topologies, with every kind of answer and of recorded event.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
-- `tests/runner.rs`: the runner on a stand-in until `paros-journal`
-  exists (step 3): acceptors of single-decree Paxos on the simulated disk
+- `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk
   and network, with the recording wrappers. Green on drawn topologies with
   no fault and with reboots; the planted break "send, then write" turns
   every seed red in the judge of votes.
 
 Rules: the absolute rule of the root `AGENTS.md` (no exception in
 simulation). A judge is never made less strict to pass a level. No test
-names a seed. The crate depends on no paros crate in its judges and
-operations.
+names a seed. The judges and the operations use no paros crate: only
+`src/under_test.rs` does.
 
 CI: a pull request that changes only this crate (or Markdown) runs only its
 tests, with no job of the consensus core (`scripts/ci-plan.py`, `JOURNAL`).

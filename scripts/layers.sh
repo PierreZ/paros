@@ -19,6 +19,7 @@
 LAYER_TABLE='
 0 paros-consensus
 1 paros-controller
+2 paros-journal
 6 paros-authz-biscuit
 7 paros
 8 consensus-sim
@@ -28,6 +29,24 @@ LAYER_TABLE='
 
 # The highest pure layer.
 PURE_TOP=5
+
+# The pure crates that may mark fault points (`hint!`, `shard!`, `buggify!`)
+# with `moonpool-buggify`, their one crate outside the workspace (Pierre,
+# 2026-12-11, for the journal: "Use shard! And hint! And buggify and swarm
+# testing"). moonpool-buggify has no dependency and no runtime, and each of
+# its marks does nothing outside a simulation. The core and the controller
+# are never buggified: they are not here.
+FAULT_MARKS='
+paros-journal
+'
+
+# The crate that holds the fault marks, and its version line.
+MARKS_CRATE=moonpool-buggify
+
+# Succeeds when the crate may mark fault points.
+may_mark() {
+  grep -qx -- "$1" <<<"$FAULT_MARKS"
+}
 
 # Prints the layer of a crate, or nothing when the crate has no row.
 layer_of() {

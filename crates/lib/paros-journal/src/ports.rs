@@ -1,0 +1,102 @@
+//! The four traits through which the journal reaches the outside: the
+//! storage, the network, the clock and the random values.
+//!
+//! The library does no I/O and starts no runtime. A program implements
+//! these traits (paros-journal-moonpool implements them on moonpool), and
+//! gives them to each task and to each handle. The traits require no `Send`
+//! and no executor: a future of the library is `Send` when the program's
+//! types are.
+
+// The traits ask no `Send` of their futures, on purpose: a program on a
+// single-threaded executor (a simulation, a browser) needs none. A future
+// of a program's own type is `Send` when that type's is.
+#![expect(
+    async_fn_in_trait,
+    reason = "the futures of the ports are Send exactly when the program's are"
+)]
+
+use std::io;
+use std::time::Duration;
+
+use crate::config::Address;
+use crate::wire::Packet;
+
+/// The durable state of one task.
+///
+/// One trait covers the shapes of storage that the roles have: a node
+/// writes [`paros_consensus::WriteOp`]s and boots from a
+/// [`paros_consensus::Storage`]; a matchmaker writes
+/// [`paros_consensus::matchmaker::MatchmakerWriteOp`]s and boots from a
+/// [`paros_consensus::matchmaker::RegistryStorage`].
+///
+/// A storage is created with what its role needs at its first boot: the
+/// store of a node holds the node's `Config` from its creation, and the
+/// store of a bootstrap matchmaker is formatted
+/// (`MatchmakerHardState::formatted`).
+pub trait Storage {
+    /// What a boot reads back.
+    type Image;
+    /// One write of the role.
+    type Write;
+
+    /// Reads the storage at a boot.
+    ///
+    /// The image holds every batch that [`Storage::persist`] returned for,
+    /// and no part of a batch for which it did not return: a batch is kept
+    /// whole or not at all. Its promise is at or above the ballot of every
+    /// vote it holds.
+    ///
+    /// # Errors
+    ///
+    /// The storage cannot be read. The task stops.
+    async fn load(&mut self) -> io::Result<Self::Image>;
+
+    /// Writes one batch, in order, and returns when the whole batch is
+    /// durable.
+    ///
+    /// # Errors
+    ///
+    /// The batch may be durable or not. The task stops: the journal does
+    /// not know what its storage holds.
+    async fn persist(&mut self, writes: &[Self::Write]) -> io::Result<()>;
+}
+
+/// The network of one task or one handle: packets to an address, and the
+/// packets that reach this one.
+///
+/// A packet may be lost, late, repeated or reordered. The journal is safe
+/// with each of those; it is live once the network delivers again.
+pub trait Network {
+    /// Sends `packet` to `to`. It returns once the packet left, or was
+    /// lost: no answer is waited for.
+    ///
+    /// # Errors
+    ///
+    /// The packet did not leave. The caller treats it as lost.
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()>;
+
+    /// The next packet that reached this address.
+    ///
+    /// The future is **cancel safe**: a loop drops it when its clock fires
+    /// first, and a packet that it did not return stays for the next call.
+    ///
+    /// # Errors
+    ///
+    /// The network of this address stopped. The task stops.
+    async fn receive(&self) -> io::Result<Packet>;
+}
+
+/// The time of a task or a handle.
+pub trait Clock {
+    /// The time now, from any fixed start.
+    fn now(&self) -> Duration;
+
+    /// Waits for `duration`. The future is cancel safe.
+    async fn sleep(&self, duration: Duration);
+}
+
+/// The random values of a task: the election timeouts.
+pub trait Random {
+    /// A value drawn in `range`, `low..high`, with `low < high`.
+    fn between(&self, low: u64, high: u64) -> u64;
+}
