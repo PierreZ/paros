@@ -1,0 +1,432 @@
+//! The judges on hand-written histories.
+//!
+//! A history is the event stream of a run, written by hand: calls, answers,
+//! the [`Event::AppendBlock`] of each acknowledged block, the promises and
+//! votes of the acceptors, and the quiet tail. The correct history must
+//! leave every judge green. Each other test plants one break in it, and the
+//! judge of that rule must turn red at the event of the break. A judge that
+//! cannot refuse a broken history judges nothing.
+
+use journal_sim::event::{AcceptorId, Ballot, CallId, ClientId, Event, Stamped};
+use journal_sim::judge::{self, Verdict};
+use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
+
+const L1: LeaderUuid = LeaderUuid(11);
+const L2: LeaderUuid = LeaderUuid(22);
+const WRITER: ClientId = ClientId(0);
+const OTHER: ClientId = ClientId(1);
+const READER: ClientId = ClientId(u32::MAX);
+
+/// A history, written one event at a time.
+#[derive(Default)]
+struct History {
+    events: Vec<Stamped>,
+    calls: u64,
+}
+
+impl History {
+    /// Adds `event`, and returns its place in the stream.
+    fn push(&mut self, event: Event) -> u64 {
+        let seq = self.events.len() as u64;
+        self.events.push(Stamped {
+            seq,
+            time_ms: seq,
+            event,
+        });
+        seq
+    }
+
+    /// Sends `op` from `client` and answers it with `answer`. A write that
+    /// is acknowledged records the chain after each of its blocks, as the
+    /// workload does. Returns the place of the answer.
+    fn call(&mut self, client: ClientId, op: Operation, answer: Answer) -> u64 {
+        let call = self.send(client, op.clone());
+        self.answer(client, call, op, answer)
+    }
+
+    /// Sends `op` from `client`, with no answer yet.
+    fn send(&mut self, client: ClientId, op: Operation) -> CallId {
+        let call = CallId(self.calls);
+        self.calls += 1;
+        self.push(Event::Call { client, call, op });
+        call
+    }
+
+    /// Answers `call` (that sent `op`) with `answer`.
+    fn answer(&mut self, client: ClientId, call: CallId, op: Operation, answer: Answer) -> u64 {
+        let acked = match (op, &answer) {
+            (
+                Operation::Write { blocks, .. },
+                Answer::Written { seq, .. } | Answer::Duplicate { seq, .. },
+            ) => Some((*seq, blocks)),
+            _ => None,
+        };
+        let at = self.push(Event::Answer {
+            client,
+            call,
+            answer,
+        });
+        if let Some((seq, blocks)) = acked {
+            for (n, block) in (seq.0 + 1..).zip(blocks) {
+                self.push(Event::AppendBlock {
+                    client,
+                    n,
+                    h: block.digest(),
+                });
+            }
+        }
+        at
+    }
+
+    fn verdict(&self, name: &str) -> Verdict {
+        judge::judge(judge::all(), &self.events)
+            .into_iter()
+            .find(|(judge, _)| *judge == name)
+            .map(|(_, verdict)| verdict)
+            .expect("every judge has a verdict")
+    }
+
+    /// Every judge is green.
+    fn assert_green(&self) {
+        for (name, verdict) in judge::judge(judge::all(), &self.events) {
+            assert_eq!(verdict, Verdict::Green, "judge {name}");
+        }
+    }
+
+    /// The judge `name` is red at the event `at`.
+    fn assert_red(&self, name: &str, at: u64) {
+        match self.verdict(name) {
+            Verdict::Red { at: got, why } => {
+                assert_eq!(got, at, "judge {name} is red at the wrong event: {why}");
+            }
+            Verdict::Green => panic!("judge {name} did not see the break"),
+        }
+    }
+}
+
+/// Three blocks of one chain, from the empty chain.
+fn chain() -> [Block; 3] {
+    let b1 = Block {
+        prev: Digest::EMPTY,
+        nonce: 1,
+    };
+    let b2 = Block {
+        prev: b1.digest(),
+        nonce: 2,
+    };
+    let b3 = Block {
+        prev: b2.digest(),
+        nonce: 3,
+    };
+    [b1, b2, b3]
+}
+
+fn view(leader: LeaderUuid, next: u64, first: u64) -> View {
+    View {
+        leader: Some(leader),
+        next_seq: Seq(next),
+        first_seq: Seq(first),
+    }
+}
+
+/// The start of every history: `L1` becomes the leader and writes the
+/// three blocks, acknowledged. An acceptor promises and votes.
+fn start() -> (History, [Block; 3]) {
+    let [b1, b2, b3] = chain();
+    let mut h = History::default();
+    h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: Ballot::default(),
+    });
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 1, node: 1 },
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 7,
+    });
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(0),
+            blocks: vec![b1, b2],
+        },
+        Answer::Written {
+            seq: Seq(0),
+            count: 2,
+        },
+    );
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(2),
+            blocks: vec![b3],
+        },
+        Answer::Written {
+            seq: Seq(2),
+            count: 1,
+        },
+    );
+    (h, [b1, b2, b3])
+}
+
+/// The quiet tail: the reader reads the whole journal from `from`.
+fn tail(h: &mut History, from: u64, blocks: Vec<Block>, view: View) -> u64 {
+    h.push(Event::Quiet);
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(from),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(from),
+            blocks,
+            view,
+        },
+    )
+}
+
+/// The correct history: a read, a change of leader, a truncate, and the
+/// last reads.
+fn correct() -> History {
+    let (mut h, [b1, b2, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2, b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L2,
+            up_to: Seq(1),
+        },
+        Answer::Trimmed(view(L2, 3, 1)),
+    );
+    tail(&mut h, 1, vec![b2, b3], view(L2, 3, 1));
+    h
+}
+
+#[test]
+fn a_correct_history_is_green() {
+    correct().assert_green();
+}
+
+#[test]
+fn a_hole_breaks_the_chain() {
+    let [b1, _, b3] = chain();
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    // The writes are never answered: the judge knows the blocks only from
+    // the read, and the block at 1 does not link to the block at 0.
+    let at = tail(&mut h, 0, vec![b1, b3], view(L1, 2, 0));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_swap_breaks_the_chain() {
+    let [b1, b2, _] = chain();
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    let at = tail(&mut h, 0, vec![b2, b1], view(L1, 2, 0));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_second_block_at_one_position_breaks_the_chain() {
+    let (mut h, [b1, b2, b3]) = start();
+    let other = Block {
+        prev: b2.digest(),
+        nonce: 99,
+    };
+    assert_ne!(other, b3);
+    let at = tail(&mut h, 0, vec![b1, b2, other], view(L1, 3, 0));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_lost_acknowledged_block_breaks_the_chain() {
+    let (mut h, [b1, b2, _]) = start();
+    // The journal forgot block 3 after it acknowledged it.
+    let at = tail(&mut h, 0, vec![b1, b2], view(L1, 2, 0));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn an_acknowledged_block_missing_from_the_last_reads_breaks_the_chain() {
+    let (mut h, [b1, b2, _]) = start();
+    h.push(Event::Quiet);
+    // The last read stops before block 3 with no reason, and the reader
+    // never reads further.
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(0),
+            max: 2,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.assert_red("chain", u64::MAX);
+}
+
+#[test]
+fn another_digest_than_the_acknowledged_one_breaks_the_chain() {
+    let (mut h, [b1, b2, b3]) = start();
+    let at = h.push(Event::AppendBlock {
+        client: OTHER,
+        n: 3,
+        h: Digest(b3.digest().0 ^ 1),
+    });
+    tail(&mut h, 0, vec![b1, b2, b3], view(L1, 3, 0));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_first_seq_with_no_truncate_breaks_the_chain() {
+    let (mut h, [_, b2, b3]) = start();
+    let at = tail(&mut h, 1, vec![b2, b3], view(L1, 3, 1));
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_short_read_breaks_the_chain() {
+    let (mut h, [b1, b2, _]) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.assert_red("chain", at);
+}
+
+#[test]
+fn a_stale_read_is_red() {
+    let (mut h, [b1, b2, _]) = start();
+    // The read is sent after block 3 was acknowledged, and sees a journal
+    // of two blocks.
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2],
+            view: view(L1, 2, 0),
+        },
+    );
+    h.assert_red("fresh reads", at);
+}
+
+#[test]
+fn a_deposed_leader_that_writes_is_red() {
+    let (mut h, [_, _, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![Block {
+                prev: b3.digest(),
+                nonce: 4,
+            }],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red("fence", at);
+}
+
+#[test]
+fn a_promise_lost_at_boot_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: Ballot::default(),
+    });
+    h.assert_red("votes", at);
+}
+
+#[test]
+fn a_vote_below_the_promise_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.assert_red("votes", at);
+}
+
+#[test]
+fn two_values_at_one_slot_and_ballot_are_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.assert_red("votes", at);
+}

@@ -5,7 +5,7 @@ GitHub runs at most 40 jobs at a time for the account (GitHub Pro). A job that
 can find nothing must not take a runner, and a job that can find something must
 always run. This script is the one place that decides it, for both workflows:
 
-    scripts/ci-plan.py rust --base <sha>   # rust=true|false
+    scripts/ci-plan.py rust --base <sha>   # rust, consensus = true|false
     scripts/ci-plan.py tla --base <sha>    # groups, traces, proofs
     scripts/ci-plan.py tla --all           # every folder, traces and proofs
 
@@ -16,6 +16,17 @@ result is written as `key=value` lines to `$GITHUB_OUTPUT`, or to stdout.
 **Rust.** `rust` is false when every changed file is browser side, a document
 or a TLA+ input (`NOT_RUST`). The jobs that build and test the Rust code then
 have nothing to find: those files are not an input of any Rust build.
+
+**Journal only.** `consensus` is false when every changed file is a file of
+a journal crate (`JOURNAL`) or a Markdown file. The jobs of the consensus
+core (the walks, the trace checks, the coverage gate and the wasm tool of
+the site) then have nothing to find: their crates (`consensus-sim`,
+`paros-wasm` and what they build on) depend on no journal crate, and
+`scripts/check-layers.sh` refuses a dependency that points up or sideways,
+so no file of a journal crate is an input of their builds. The `test` job
+then runs only the tests of the journal crates (`journal` of the workflow's
+`env`). A change of a shared file (`Cargo.toml`, `Cargo.lock`, a script, a
+workflow, the flake) runs everything.
 
 **TLA.** A folder of specs/tla/ is checked from its own files only: TLC and
 SANY read the modules of the folder, and a folder shares a module with another
@@ -76,6 +87,11 @@ NOT_RUST = re.compile(
     r"|scripts/check-proofs\.sh$|scripts/proof-hashes\.sh$|scripts/tla-minutes\.txt$"
     r"|\.github/workflows/tla\.yml$)|\.md$"
 )
+
+# The files of the journal crates (Pierre, 2026-12-11: a change of the journal
+# runs no job of the consensus core). Keep in step with `JOURNAL` in the `env`
+# of `.github/workflows/rust.yml`.
+JOURNAL = re.compile(r"^crates/sim/journal-sim/")
 
 # The files that every folder's check reads: a change runs every folder.
 # `scripts/tla-minutes.txt` is not one: no check reads it, it only packs the
@@ -180,6 +196,12 @@ def needs_rust(changed: list[str] | None) -> bool:
     return changed is None or any(not NOT_RUST.search(f) for f in changed)
 
 
+def needs_consensus(changed: list[str] | None) -> bool:
+    return changed is None or any(
+        not JOURNAL.search(f) and not f.endswith(".md") for f in changed
+    )
+
+
 def plan_tla(changed: list[str] | None) -> dict[str, str]:
     all_folders = folders()
     table = minutes(all_folders)
@@ -222,7 +244,10 @@ def main() -> None:
     args = ap.parse_args()
     changed = None if args.all else changed_files(args.base)
     if args.workflow == "rust":
-        result = {"rust": str(needs_rust(changed)).lower()}
+        result = {
+            "rust": str(needs_rust(changed)).lower(),
+            "consensus": str(needs_consensus(changed)).lower(),
+        }
     else:
         result = plan_tla(changed)
     text = "".join(f"{k}={v}\n" for k, v in result.items())

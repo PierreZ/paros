@@ -1,0 +1,176 @@
+//! The one event stream of a run, and the registry that holds it.
+//!
+//! Everything a judge knows comes from this stream. Two writers fill it:
+//!
+//! - the workload: each call when it is sent, each answer when it comes
+//!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
+//!   after each acknowledged block ([`Event::AppendBlock`]), then
+//!   [`Event::Quiet`];
+//! - the system under test: what each acceptor promises and votes, once it
+//!   is durable ([`Event::Boot`], [`Event::Promise`], [`Event::Vote`]).
+//!
+//! The stream lives in a [`Registry`] in memory, outside the simulated
+//! processes. It is in the state of the iteration
+//! ([`moonpool_sim::StateHandle`]), so it survives every reboot: a process
+//! loses its memory, and the registry keeps what it promised and voted
+//! before. A judge reads the registry directly, with no message on the
+//! simulated network.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use moonpool_sim::StateHandle;
+
+use crate::operation::{Answer, Digest, Operation};
+
+/// Which client of the workload made a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ClientId(pub u32);
+
+/// One call of one client. A retry keeps its call id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallId(pub u64);
+
+/// Who votes: one acceptor of the system under test, named by the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AcceptorId(pub u64);
+
+/// A Paxos ballot, ordered by round, then by node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ballot {
+    /// The round.
+    pub round: u64,
+    /// The node that owns the ballot.
+    pub node: u64,
+}
+
+/// One event of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A client sent a call. A retry sends the same call id again.
+    Call {
+        /// The client.
+        client: ClientId,
+        /// The call.
+        call: CallId,
+        /// What it asks.
+        op: Operation,
+    },
+    /// A call got its answer, or the client gave up ([`Answer::Unknown`]).
+    Answer {
+        /// The client.
+        client: ClientId,
+        /// The call.
+        call: CallId,
+        /// The answer.
+        answer: Answer,
+    },
+    /// A write was acknowledged, and the chain that the client folded holds
+    /// `n` blocks with the digest `h` after its block `n` (at position
+    /// `n - 1`). The client records one for each block of the write.
+    AppendBlock {
+        /// The client that wrote the block.
+        client: ClientId,
+        /// How many blocks the chain holds with this one.
+        n: u64,
+        /// `H` after this block.
+        h: Digest,
+    },
+    /// An acceptor booted with this promise read from its disk.
+    Boot {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The promise it read back.
+        promise: Ballot,
+    },
+    /// An acceptor made a promise durable.
+    Promise {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The ballot it promised.
+        ballot: Ballot,
+    },
+    /// An acceptor made a vote durable.
+    Vote {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The slot of the log.
+        slot: u64,
+        /// The ballot of the vote.
+        ballot: Ballot,
+        /// A fingerprint of the value voted for, chosen by the system.
+        value: u64,
+    },
+    /// The faults stopped and the workload makes its last reads. From here
+    /// on, the judges also decide what was left open.
+    Quiet,
+}
+
+/// One event with its place in the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamped {
+    /// Its order in the whole run, from 0.
+    pub seq: u64,
+    /// The simulated time, in milliseconds.
+    pub time_ms: u64,
+    /// The event.
+    pub event: Event,
+}
+
+/// The key of the registry in the state of the iteration.
+const REGISTRY: &str = "journal-sim registry";
+
+/// The registry of a run: the event stream, in memory, outside the
+/// simulated processes. A clone shares the same stream.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    events: Arc<Mutex<Vec<Stamped>>>,
+}
+
+impl Registry {
+    /// The registry of this iteration, created on the first call. Every
+    /// process and the workload get the same one, and it survives reboots.
+    #[must_use]
+    pub fn of(state: &StateHandle) -> Self {
+        if let Some(registry) = state.get::<Registry>(REGISTRY) {
+            return registry;
+        }
+        let registry = Registry::default();
+        state.publish(REGISTRY, registry.clone());
+        registry
+    }
+
+    /// Records `event` at `time_ms` of simulated time.
+    pub fn record(&self, time_ms: u64, event: Event) {
+        let mut events = self.lock();
+        let seq = events.len() as u64;
+        events.push(Stamped {
+            seq,
+            time_ms,
+            event,
+        });
+    }
+
+    /// A copy of every event from position `from` on.
+    #[must_use]
+    pub fn since(&self, from: usize) -> Vec<Stamped> {
+        self.lock().get(from..).map_or_else(Vec::new, <[_]>::to_vec)
+    }
+
+    /// How many events the registry holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// Does the registry hold no event?
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<Stamped>> {
+        self.events
+            .lock()
+            .expect("the registry lock: a prior task panicked")
+    }
+}
