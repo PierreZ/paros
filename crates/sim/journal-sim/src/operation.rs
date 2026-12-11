@@ -36,16 +36,22 @@ impl Digest {
 /// One block of the hash chain, as the workload writes it. A journal record
 /// holds one block.
 ///
-/// The workload writes one chain: block `N` (at position `N - 1`) links to
-/// `H` after the `N - 1` blocks before it ([`Block::prev`]), and `H` after
-/// it is `hash(H, b)` ([`Block::digest`]). So a reader that folds the blocks
-/// it reads finds every hole, every swap and every block of another chain:
-/// the link of the next block does not match. The nonce is unique in a run
-/// and names the client that wrote the block.
+/// The workload writes one chain: block `N` (at position `N - 1`) carries
+/// its `N` ([`Block::n`]) and links to `H` after the `N - 1` blocks before
+/// it ([`Block::prev`]); `H` after it is `hash(H, b)` ([`Block::digest`]).
+/// So each block carries the whole state of the chain: a reader that starts
+/// after a truncate starts from the first block it reads, and a writer that
+/// becomes the leader rebuilds `N` and `H` from the last block. A reader
+/// that folds the blocks finds every hole, every swap, every block of
+/// another chain and every block written twice: an `N` that is not its
+/// position plus one, or a link that does not match. The nonce is unique
+/// in a run and names the client that wrote the block.
 ///
-/// A system under test sees 16 opaque bytes ([`Block::to_bytes`]).
+/// A system under test sees 24 opaque bytes ([`Block::to_bytes`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Block {
+    /// `N` of the chain with this block: its position plus one.
+    pub n: u64,
     /// `H` of the chain before this block.
     pub prev: Digest,
     /// The content of the block: unique in the run.
@@ -54,7 +60,7 @@ pub struct Block {
 
 impl Block {
     /// The size of a block in a record.
-    pub const SIZE: usize = 16;
+    pub const SIZE: usize = 24;
 
     /// `H` of the chain after this block: `hash(prev, b)`.
     #[must_use]
@@ -71,8 +77,9 @@ impl Block {
     #[must_use]
     pub fn to_bytes(self) -> [u8; Self::SIZE] {
         let mut bytes = [0; Self::SIZE];
-        bytes[..8].copy_from_slice(&self.prev.0.to_le_bytes());
-        bytes[8..].copy_from_slice(&self.nonce.to_le_bytes());
+        bytes[..8].copy_from_slice(&self.n.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.prev.0.to_le_bytes());
+        bytes[16..].copy_from_slice(&self.nonce.to_le_bytes());
         bytes
     }
 
@@ -82,8 +89,10 @@ impl Block {
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let bytes: [u8; Self::SIZE] = bytes.try_into().ok()?;
-        let (prev, nonce) = bytes.split_at(8);
+        let (n, rest) = bytes.split_at(8);
+        let (prev, nonce) = rest.split_at(8);
         Some(Self {
+            n: u64::from_le_bytes(n.try_into().ok()?),
             prev: Digest(u64::from_le_bytes(prev.try_into().ok()?)),
             nonce: u64::from_le_bytes(nonce.try_into().ok()?),
         })

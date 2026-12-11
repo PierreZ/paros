@@ -112,14 +112,17 @@ impl History {
 /// Three blocks of one chain, from the empty chain.
 fn chain() -> [Block; 3] {
     let b1 = Block {
+        n: 1,
         prev: Digest::EMPTY,
         nonce: 1,
     };
     let b2 = Block {
+        n: 2,
         prev: b1.digest(),
         nonce: 2,
     };
     let b3 = Block {
+        n: 3,
         prev: b2.digest(),
         nonce: 3,
     };
@@ -253,9 +256,9 @@ fn a_hole_breaks_the_chain() {
         Answer::Leader(view(L1, 0, 0)),
     );
     // The writes are never answered: the judge knows the blocks only from
-    // the read, and the block at 1 does not link to the block at 0.
+    // the read, and the block at 1 carries N = 3.
     let at = tail(&mut h, 0, vec![b1, b3], view(L1, 2, 0));
-    h.assert_red("chain", at, "a hole, a swap");
+    h.assert_red("chain", at, "carries N");
 }
 
 #[test]
@@ -268,13 +271,14 @@ fn a_swap_breaks_the_chain() {
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b2, b1], view(L1, 2, 0));
-    h.assert_red("chain", at, "a hole, a swap");
+    h.assert_red("chain", at, "carries N");
 }
 
 #[test]
 fn a_second_block_at_one_position_breaks_the_chain() {
     let (mut h, [b1, b2, b3]) = start();
     let other = Block {
+        n: 3,
         prev: b2.digest(),
         nonce: 99,
     };
@@ -367,6 +371,7 @@ fn a_read_block_with_another_digest_than_the_acknowledged_one_breaks_the_chain()
 fn a_swap_inside_the_chain_breaks_the_chain() {
     let [b1, b2, b3] = chain();
     let b4 = Block {
+        n: 4,
         prev: b3.digest(),
         nonce: 4,
     };
@@ -377,13 +382,14 @@ fn a_swap_inside_the_chain_breaks_the_chain() {
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b1, b2, b4, b3], view(L1, 4, 0));
-    h.assert_red("chain", at, "a hole, a swap");
+    h.assert_red("chain", at, "carries N");
 }
 
 #[test]
 fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
     let [b1, b2, b3] = chain();
     let other = Block {
+        n: 2,
         prev: b1.digest(),
         nonce: 77,
     };
@@ -438,6 +444,7 @@ fn a_refusal_with_the_view_of_a_task_behind_is_green() {
             leader: L1,
             seq: Seq(3),
             blocks: vec![Block {
+                n: 4,
                 prev: b3.digest(),
                 nonce: 5,
             }],
@@ -526,6 +533,7 @@ fn a_deposed_leader_that_writes_is_red() {
             leader: L1,
             seq: Seq(3),
             blocks: vec![Block {
+                n: 4,
                 prev: b3.digest(),
                 nonce: 4,
             }],
@@ -574,4 +582,73 @@ fn two_values_at_one_slot_and_ballot_are_red() {
         value: 8,
     });
     h.assert_red("votes", at, "two values");
+}
+
+#[test]
+fn a_block_written_twice_breaks_the_chain() {
+    let (mut h, [b1, b2, b3]) = start();
+    // The journal applied the write of block 3 twice: N = 3 shows at
+    // positions 2 and 3.
+    let at = tail(&mut h, 0, vec![b1, b2, b3, b3], view(L1, 4, 0));
+    h.assert_red("chain", at, "carries N = 3");
+}
+
+#[test]
+fn a_reader_after_a_truncate_starts_from_the_block_it_reads() {
+    let (mut h, [_, _, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L2,
+            up_to: Seq(2),
+        },
+        Answer::Trimmed(view(L2, 3, 2)),
+    );
+    // A new writer rebuilds N and H from the last block, and goes on.
+    let b4 = Block {
+        n: b3.n + 1,
+        prev: b3.digest(),
+        nonce: 4,
+    };
+    h.call(
+        OTHER,
+        Operation::Write {
+            leader: L2,
+            seq: Seq(3),
+            blocks: vec![b4],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    tail(&mut h, 2, vec![b3, b4], view(L2, 4, 2));
+    h.assert_green();
+}
+
+#[test]
+fn a_block_of_another_chain_breaks_the_chain() {
+    let [b1, _, _] = chain();
+    // The right N, and a link to a chain that is not the one before it.
+    let stranger = Block {
+        n: 2,
+        prev: Digest(12345),
+        nonce: 2,
+    };
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    let at = tail(&mut h, 0, vec![b1, stranger], view(L1, 2, 0));
+    h.assert_red("chain", at, "a hole, a swap");
 }

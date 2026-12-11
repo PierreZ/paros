@@ -10,6 +10,8 @@
 //! - two answers name two different blocks at one position (a truncate
 //!   does not free a position: a block below `first_seq` is gone, and no
 //!   other block ever takes its place);
+//! - a block carries another `N` than its position plus one (a block
+//!   written twice or moved);
 //! - a block does not link to the block before it (a hole, a swap or a
 //!   block of another chain), or the first block does not start from the
 //!   empty chain;
@@ -74,6 +76,16 @@ impl Chain {
         if by != at {
             // Judged when it was first named.
             return None;
+        }
+        if block.n != position + 1 {
+            return Some(red(
+                at,
+                format!(
+                    "the block at {position} carries N = {}: a block written twice, or at \
+                     another position",
+                    block.n
+                ),
+            ));
         }
         let before = match position.checked_sub(1) {
             None => Some(Digest::EMPTY),

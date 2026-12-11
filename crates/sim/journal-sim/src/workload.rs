@@ -22,9 +22,11 @@
 //! block so far, and `N`, the number of blocks. It starts at
 //! `H` = [`Digest::EMPTY`], `N` = 0. A block `b` at position `N` links to
 //! `H` ([`Block::prev`]), and after it `H` = `hash(H, b)`
-//! ([`Block::digest`]) and `N` = `N + 1`. A client writes only when it
-//! knows `H` at the `next_seq` it writes at: from its own last write, or
-//! from a read of the last block. Else it reads the last block first. When
+//! ([`Block::digest`]) and `N` = `N + 1`. Each block carries its `N` and
+//! the `H` before it. A client writes only when it knows `H` at the
+//! `next_seq` it writes at: from its own last write, or from a read of the
+//! last block. Else, as after a `SetLeader`, it rebuilds `N` and `H` from a
+//! read of the last block first. When
 //! a write is acknowledged, the client records [`Event::AppendBlock`] with
 //! `N` and `H` after each of its blocks. The chain judge folds every block
 //! that the journal returns, so a hole, a swap or a lost block breaks the
@@ -283,6 +285,7 @@ impl Client<'_> {
                 let blocks = (0..count)
                     .map(|n| {
                         let block = Block {
+                            n: next + n + 1,
                             prev: h,
                             nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
                         };
