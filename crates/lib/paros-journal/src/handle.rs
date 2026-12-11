@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use paros_consensus::NodeId;
 use paros_consensus::Value;
@@ -112,9 +113,12 @@ impl<N: Network, C: Clock> Handle<N, C> {
     ///
     /// # Panics
     ///
-    /// When the journal has no node: a programmer error.
+    /// When the journal has no node, or a tunable is below its floor
+    /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)):
+    /// a programmer error.
     pub fn new(config: JournalConfig, me: Address, network: N, clock: C) -> (Self, Receiver<N, C>) {
         assert!(!config.nodes.is_empty(), "a journal has a node");
+        config.tunables.assert_valid();
         let inner = Arc::new(Inner {
             config,
             me,
@@ -237,13 +241,25 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 id,
                 call: call.clone(),
             };
-            let address = &inner.config.nodes[&target];
+            let Some(address) = inner.config.nodes.get(&target) else {
+                // A hint that names no node of the journal: forget it, and
+                // ask the first node.
+                inner.waiting().remove(&id);
+                *inner.leader_mut() = None;
+                target = nodes[0];
+                continue;
+            };
             let _ = inner.network.send(address, packet).await;
             let answer = first(mailbox.take(), inner.clock.sleep(left)).await;
             inner.waiting().remove(&id);
             // A call that left and got no answer may be applied: never send
             // it again.
             let First::Left(answer) = answer else {
+                // The node may be down: the next call starts at the first
+                // node again, not at this one.
+                if inner.leader() == Some(target) {
+                    *inner.leader_mut() = None;
+                }
                 return Err(CallError::Unknown);
             };
             match answer {
@@ -252,6 +268,13 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 ClientAnswer::NotLeader(Some(hint)) if hint != target => {
                     *inner.leader_mut() = Some(hint);
                     target = hint;
+                    // Two nodes with stale beliefs can name each other: each
+                    // hop waits one tick, so the nodes beat and the deadline
+                    // comes.
+                    inner
+                        .clock
+                        .sleep(pause(inner, tunables.tick, deadline))
+                        .await;
                 }
                 ClientAnswer::NotLeader(_) | ClientAnswer::NotServed => {
                     *inner.leader_mut() = None;
@@ -260,10 +283,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .position(|id| *id == target)
                         .map_or(0, |i| i + 1);
                     target = nodes[next % nodes.len()];
-                    let pause = tunables
-                        .tick
-                        .min(deadline.saturating_sub(inner.clock.now()));
-                    inner.clock.sleep(pause).await;
+                    inner
+                        .clock
+                        .sleep(pause(inner, tunables.tick, deadline))
+                        .await;
                 }
                 ClientAnswer::Lost => return Err(CallError::Unknown),
                 answer => {
@@ -275,6 +298,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
             }
         }
     }
+}
+
+/// One tick, or less when the deadline comes first.
+fn pause<N, C: Clock>(inner: &Inner<N, C>, tick: Duration, deadline: Duration) -> Duration {
+    tick.min(deadline.saturating_sub(inner.clock.now()))
 }
 
 impl<N: Network, C: Clock> Receiver<N, C> {

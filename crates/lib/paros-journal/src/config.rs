@@ -68,18 +68,21 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tunables {
     /// The time between two beats of a node: one `tick` of the core, with
-    /// its re-sends.
+    /// its re-sends. Floor: above zero (a zero tick spins the loop).
     pub tick: Duration,
     /// The election timeout of a node, in ticks: a node draws a new one in
-    /// this range each time the core asks for one. The lower end is above
-    /// zero.
+    /// this range each time the core asks for one. Floor: the lower end is
+    /// above zero and not above the upper end.
     pub election_ticks: (u64, u64),
     /// How long a handle waits for the answer to one call before it
     /// answers [`CallError::Unknown`](crate::handle::CallError::Unknown).
+    /// Floor: above zero.
     pub call_timeout: Duration,
     /// How long a node keeps a call that waits for its slot or its read,
     /// in ticks. A call that waits longer is dropped: its handle answers
-    /// unknown at its own timeout.
+    /// unknown at its own timeout. Floor: above zero. Keep it at or above
+    /// `call_timeout / tick`, or a node drops a call that its handle still
+    /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
 }
 
@@ -92,6 +95,27 @@ impl Tunables {
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
     };
+}
+
+impl Tunables {
+    /// Checks the floor of each tunable.
+    ///
+    /// # Panics
+    ///
+    /// When a tunable is below its floor: a programmer error.
+    pub fn assert_valid(&self) {
+        assert!(!self.tick.is_zero(), "a tick is above zero");
+        assert!(
+            self.election_ticks.0 > 0,
+            "an election timeout is above zero"
+        );
+        assert!(
+            self.election_ticks.0 <= self.election_ticks.1,
+            "the election range is not empty"
+        );
+        assert!(!self.call_timeout.is_zero(), "a call timeout is above zero");
+        assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+    }
 }
 
 impl Default for Tunables {

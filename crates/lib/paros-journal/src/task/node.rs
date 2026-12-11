@@ -67,6 +67,11 @@ struct Node<'a, S, N> {
 ///
 /// The storage or the network failed ([`TaskError`]), or the journal has
 /// no node `id`.
+///
+/// # Panics
+///
+/// When a tunable is below its floor
+/// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
 pub async fn run_node<S, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
@@ -85,6 +90,7 @@ where
     if !config.nodes.contains_key(&id) {
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
+    config.tunables.assert_valid();
     let image = storage.load().await.map_err(TaskError::Storage)?;
     let core = ColocatedNode::new(&image, config.limits);
     drop(image);
@@ -108,6 +114,14 @@ where
         }
         node.drain().await?;
         let wait = next_beat.saturating_sub(clock.now());
+        // A due beat goes first: `first` polls the network before the clock,
+        // so steady traffic would otherwise starve the beats (heartbeats,
+        // resends, election timeouts, the expiry of calls).
+        if wait.is_zero() {
+            node.beat();
+            next_beat += tick;
+            continue;
+        }
         match first(node.network.receive(), clock.sleep(wait)).await {
             First::Left(packet) => {
                 let packet = packet.map_err(TaskError::Network)?;
@@ -212,7 +226,13 @@ where
     }
 
     /// Drains the batches of the core until it has nothing more to do: for
-    /// each batch, persist, then send, then answer, then release.
+    /// each batch, persist, then send, then answer.
+    ///
+    /// The batch is copied out of the core and released before the first
+    /// await, as the contract of `Ready` asks of an async driver ("Async
+    /// drivers"). The core then holds the flight rule itself: it panics on
+    /// any input until [`ColocatedNode::durable`] gives the flight back,
+    /// and the loop gives it back only after the persist.
     async fn drain(&mut self) -> Result<(), TaskError> {
         loop {
             let pool = self.core.pool().to_vec();
@@ -221,16 +241,23 @@ where
                 ready.advance();
                 return Ok(());
             }
+            let writes = ready.writes().to_vec();
+            let messages = ready.messages().to_vec();
+            let to_matchmakers = ready.to_matchmakers();
+            let committed = ready.committed().to_vec();
+            let served: Vec<u64> = ready.read_states().iter().map(|read| read.ctx).collect();
+            let flight = ready.release();
             // 1. Persist. From here the batch survives a crash.
-            if !ready.writes().is_empty() {
+            if !writes.is_empty() {
                 self.storage
-                    .persist(ready.writes())
+                    .persist(&writes)
                     .await
                     .map_err(TaskError::Storage)?;
                 hint!("paros-journal: a node batch is durable, not sent").await;
             }
+            self.core.durable(flight);
             // 2. Send.
-            for (audience, message) in ready.messages() {
+            for (audience, message) in messages {
                 for to in audience.resolve(&pool, self.id) {
                     if let Some(address) = self.config.nodes.get(&to) {
                         let packet = Packet::Peer {
@@ -241,28 +268,25 @@ where
                     }
                 }
             }
-            for (to, request) in ready.to_matchmakers() {
+            for (to, request) in to_matchmakers {
                 if let Some(address) = self.config.matchmakers.get(&to) {
                     let packet = Packet::ToMatchmaker(request);
                     let _ = self.network.send(address, packet).await;
                 }
             }
             // 3. Learn: the slots that this batch decided, and the reads
-            //    that it can serve once it is released.
+            //    that it served.
             let mut answers = Vec::new();
-            for committed in ready.committed() {
+            for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {
-                        ClientAnswer::Applied(committed.outcome.clone())
+                        ClientAnswer::Applied(committed.outcome)
                     } else {
                         ClientAnswer::Lost
                     };
                     answers.push((proposed.call, answer));
                 }
             }
-            let served: Vec<u64> = ready.read_states().iter().map(|read| read.ctx).collect();
-            // 4. Release the batch.
-            ready.advance();
             self.core.advance_recovery();
             for token in served {
                 if let Some(reading) = self.reading.remove(&token) {

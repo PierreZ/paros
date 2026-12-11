@@ -12,8 +12,8 @@
 //!    decides.
 //!
 //! A role holds its inputs while a batch is in flight: the loop takes the
-//! next input only once the batch is durable and sent (plan of stage 1,
-//! decision 5 of the morning). So a promise or a vote never leaves before
+//! next input only once the batch is durable and sent (the flight rule
+//! of the journal plan). So a promise or a vote never leaves before
 //! the storage holds it, and the core never sees an input while a batch is
 //! open.
 //!

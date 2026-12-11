@@ -31,16 +31,14 @@ LAYER_TABLE='
 PURE_TOP=5
 
 # The pure crates that may mark fault points (`hint!`, `shard!`, `buggify!`)
-# with `moonpool-buggify`, their one crate outside the workspace (Pierre,
-# 2026-12-11, for the journal: "Use shard! And hint! And buggify and swarm
-# testing"). moonpool-buggify has no dependency and no runtime, and each of
+# with `moonpool-buggify`, their one crate outside the workspace. moonpool-buggify has no dependency and no runtime, and each of
 # its marks does nothing outside a simulation. The core and the controller
 # are never buggified: they are not here.
 FAULT_MARKS='
 paros-journal
 '
 
-# The crate that holds the fault marks, and its version line.
+# The crate that holds the fault marks.
 MARKS_CRATE=moonpool-buggify
 
 # Succeeds when the crate may mark fault points.
