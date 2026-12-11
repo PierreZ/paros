@@ -14,7 +14,9 @@
 //!   holds a durable vote for the same value at the same slot and ballot: a
 //!   chosen value has the votes of a quorum, so at least one other acceptor
 //!   voted it. A record below the promise that no other acceptor voted is a
-//!   vote the promise forbids;
+//!   vote the promise forbids. The limit of this rule: a stale accept below
+//!   the promise of a value that a peer accepted at that ballot looks like a
+//!   catch-up, and this rule does not see it;
 //! - one value per slot and ballot: two `Vote` events, or a `Vote` and a
 //!   vote that a `Boot` reads back, at one slot and one ballot name one
 //!   value;

@@ -687,6 +687,46 @@ fn a_catch_up_at_another_slot_than_the_one_voted_elsewhere_is_red() {
 }
 
 #[test]
+fn a_catch_up_of_a_value_a_peer_voted_twice_is_red_at_the_peer() {
+    let mut h = catch_up_start();
+    // Acceptor 2 holds 8 at slot 1 under (1, 1); a second value there is
+    // red, and that value never makes acceptor 2 a holder of it.
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(2),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 9,
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 9,
+    });
+    h.assert_red("votes", at, "two values");
+}
+
+#[test]
+fn a_stale_accept_below_the_promise_of_a_value_a_peer_accepted_is_green() {
+    // The limit of the rule, pinned: the judge cannot tell a stale accept
+    // of a value that a peer accepted at that ballot from a catch-up.
+    let mut h = catch_up_start();
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.push(Event::VoteSent {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
 fn a_record_below_the_promise_that_only_the_same_acceptor_voted_is_red() {
     let (mut h, _) = start();
     // Acceptor 1 voted value 7 at slot 0 under (1, 1) in the start. Its own
