@@ -8,7 +8,13 @@
 //! - its promise never goes down: each `Promise`, and the promise of each
 //!   `Boot`, is at or above the highest promise it reported before;
 //! - it votes at or above its promise: a `Vote` has a ballot at or above the
-//!   highest promise it reported;
+//!   highest promise it reported, or it is a catch-up. A catch-up writes a
+//!   value that was chosen, at the ballot that chose it, so its ballot can be
+//!   below the promise. It is allowed only when another acceptor already
+//!   holds a durable vote for the same value at the same slot and ballot: a
+//!   chosen value has the votes of a quorum, so at least one other acceptor
+//!   voted it. A record below the promise that no other acceptor voted is a
+//!   vote the promise forbids;
 //! - one value per slot and ballot: two `Vote` events, or a `Vote` and a
 //!   vote that a `Boot` reads back, at one slot and one ballot name one
 //!   value;
@@ -21,7 +27,7 @@
 //! back a promise, and no read sees it until another fault meets it. This
 //! judge sees it at the boot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{AcceptorId, Ballot, Event, Stamped};
 use crate::judge::{Judge, Verdict, red};
@@ -33,6 +39,8 @@ pub struct Votes {
     promised: BTreeMap<AcceptorId, Ballot>,
     /// The value of each vote, by acceptor, slot and ballot.
     voted: BTreeMap<(AcceptorId, u64, Ballot), u64>,
+    /// The acceptors that hold a durable vote, by slot, ballot and value.
+    holders: BTreeMap<(u64, Ballot, u64), BTreeSet<AcceptorId>>,
     verdict: Option<Verdict>,
 }
 
@@ -70,6 +78,12 @@ impl Votes {
         value: u64,
     ) -> Option<Verdict> {
         let first = *self.voted.entry((acceptor, slot, ballot)).or_insert(value);
+        if first == value {
+            self.holders
+                .entry((slot, ballot, value))
+                .or_default()
+                .insert(acceptor);
+        }
         (first != value).then(|| {
             red(
                 at,
@@ -80,6 +94,15 @@ impl Votes {
                 ),
             )
         })
+    }
+
+    /// An acceptor other than `acceptor` holds a durable vote for `value`
+    /// at `slot` and `ballot`: a record of `acceptor` there is a catch-up of
+    /// a chosen value.
+    fn voted_elsewhere(&self, acceptor: AcceptorId, slot: u64, ballot: Ballot, value: u64) -> bool {
+        self.holders
+            .get(&(slot, ballot, value))
+            .is_some_and(|holders| holders.iter().any(|&other| other != acceptor))
     }
 
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
@@ -104,12 +127,12 @@ impl Votes {
                 value,
             } => {
                 let promised = self.promised.get(acceptor).copied().unwrap_or_default();
-                if *ballot < promised {
+                if *ballot < promised && !self.voted_elsewhere(*acceptor, *slot, *ballot, *value) {
                     return Some(red(
                         at,
                         format!(
-                            "acceptor {} voted at slot {slot} under {ballot:?}, below its \
-                             promise {promised:?}",
+                            "acceptor {} voted {value:#x} at slot {slot} under {ballot:?}, \
+                             below its promise {promised:?}, and no other acceptor voted it",
                             acceptor.0
                         ),
                     ));
