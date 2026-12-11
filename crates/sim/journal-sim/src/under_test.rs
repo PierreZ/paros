@@ -7,9 +7,12 @@
 //! recording wrappers around its storage and its network
 //! ([`recorded`]). The client of the workload is a `paros-journal` handle.
 //!
-//! The storage and the network are stand-ins in memory ([`stand_in`]) until
-//! paros-journal-moonpool exists: they are honest for the calm level only,
-//! and the journal is judged at that level only.
+//! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
+//! runtime, listening at its address, and the client of the workload owns
+//! one too. So the faults of the network of moonpool reach the journal. The
+//! storage is still a stand-in in memory ([`stand_in`]) until the storage of
+//! paros-journal-moonpool exists: it is honest for the levels with no
+//! storage fault, and the journal is judged at those levels only.
 //!
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
@@ -23,24 +26,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::future::{self, Either};
+use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::{
-    AttritionVictims, RandomProvider, SimContext, SimRandomProvider, SimTimeProvider,
-    SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+    AttritionVictims, RandomProvider, SimContext, SimProviders, SimTimeProvider, SimulationBuilder,
+    SimulationError, SimulationResult, TimeProvider,
 };
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::ports::{Clock, Random};
 use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork};
 
 use crate::operation::{Answer, Block, LeaderUuid as SimLeader, Operation, Seq, View};
 use crate::runner::{self, Recorder, Tasks};
 use crate::system::{Connection, JournalClient, System};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use recorded::{RecordedNetwork, RecordedStorage};
-use stand_in::{Disks, Wire, Wires};
+use stand_in::Disks;
 
 /// The role of a node task.
 const NODE: &str = "node";
@@ -54,7 +59,12 @@ const JOURNAL: JournalId = JournalId(1);
 /// The key of the count of connections, for a fresh address for each.
 const CONNECTIONS: &str = "journal-sim connections";
 
-/// One journal of `paros-journal` on the stand-ins.
+/// The port of the runtime of the first connection of a workload; the next
+/// ones count up from it. It is above the ports of the tasks
+/// (`crate::topology`), which are in processes of their own anyway.
+const CLIENT_PORT: u16 = 6000;
+
+/// One journal of `paros-journal` on moonpool-rpc and the stand-in disks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParosJournal;
 
@@ -68,6 +78,16 @@ fn matchmaker_id(task: TaskId) -> MatchmakerId {
     MatchmakerId(u64::from(task.0))
 }
 
+/// The address of `task` in the journal: the socket of its runtime, then
+/// its role and id.
+fn task_address(task: &Task) -> Address {
+    let socket = task
+        .address
+        .parse()
+        .expect("the topology gives each task an ip:port");
+    paros_journal_moonpool::address(socket, &format!("{}-{}", task.role, task.id.0))
+}
+
 /// The configuration of the journal that `topology` runs.
 fn journal_config(topology: &Topology) -> JournalConfig {
     let tasks = |role: &'static str| {
@@ -75,7 +95,7 @@ fn journal_config(topology: &Topology) -> JournalConfig {
             .tasks
             .iter()
             .filter(move |task| task.role == role)
-            .map(|task| (task.id, Address(task.address.clone())))
+            .map(|task| (task.id, task_address(task)))
     };
     JournalConfig::new(
         JOURNAL,
@@ -84,31 +104,38 @@ fn journal_config(topology: &Topology) -> JournalConfig {
     )
 }
 
-/// The clock of moonpool-sim, as paros-journal reads it.
-#[derive(Clone)]
-pub struct SimClock(pub SimTimeProvider);
+/// The network of a task or a client in the simulation.
+type SimNetwork = RpcNetwork<SimProviders>;
 
-impl Clock for SimClock {
-    fn now(&self) -> Duration {
-        self.0.now()
-    }
-
-    async fn sleep(&self, duration: Duration) {
-        // The simulation is ending: the task waits for its end, and never
-        // takes another beat.
-        if self.0.sleep(duration).await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    }
+/// Starts a moonpool-rpc runtime at `socket` with the endpoints of the
+/// journal, and gives the network of `me` on it. The caller polls the
+/// driver beside the work that uses the network.
+async fn runtime(
+    ctx: &SimContext,
+    socket: &str,
+    me: &Address,
+) -> SimulationResult<(RpcDriver<SimProviders>, SimNetwork)> {
+    let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, RpcConfig::default())
+        .await
+        .map_err(stopped)?;
+    let network = JournalRpc::register(&rpc)
+        .map_err(stopped)?
+        .network(JOURNAL, me)
+        .map_err(stopped)?;
+    Ok((driver, network))
 }
 
-/// The random values of moonpool-sim.
-#[derive(Clone)]
-pub struct SimRandom(pub SimRandomProvider);
-
-impl Random for SimRandom {
-    fn between(&self, low: u64, high: u64) -> u64 {
-        self.0.random_range(low..high)
+/// Runs `work` beside the runtime of `driver`, until `work` ends. A runtime
+/// that stops first is an error: the work has no network any more.
+async fn beside<T>(
+    driver: RpcDriver<SimProviders>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, io::Error> {
+    let driver = std::pin::pin!(driver.run());
+    let work = std::pin::pin!(work);
+    match future::select(work, driver).await {
+        Either::Left((result, _)) => Ok(result),
+        Either::Right((error, _)) => Err(error),
     }
 }
 
@@ -145,35 +172,40 @@ impl Tasks for ParosJournal {
     ) -> SimulationResult<()> {
         let config = journal_config(topology);
         let disks = Disks::of(ctx.state());
-        let wire = Wires::of(ctx.state()).bind(Address(task.address.clone()));
-        if task.role == NODE {
+        let (driver, network) = runtime(ctx, &task.address, &task_address(task)).await?;
+        let clock = MoonpoolClock(ctx.time().clone());
+        let ran = if task.role == NODE {
             let id = node_id(task.id);
             let storage = RecordedStorage {
                 inner: disks.node(task.id, config.node_config(id)),
                 recorder: recorder.clone(),
             };
             let network = RecordedNetwork {
-                inner: wire,
+                inner: network,
                 recorder,
             };
-            let clock = SimClock(ctx.time().clone());
-            let random = SimRandom(ctx.random().clone());
-            run_node(&config, id, storage, network, clock, random)
-                .await
-                .map_err(stopped)
+            let random = MoonpoolRandom(ctx.random().clone());
+            beside(
+                driver,
+                run_node(&config, id, storage, network, clock, random),
+            )
+            .await
         } else {
             let storage = disks.matchmaker(task.id);
-            run_matchmaker(&config, matchmaker_id(task.id), storage, wire)
-                .await
-                .map_err(stopped)
-        }
+            beside(
+                driver,
+                run_matchmaker(&config, matchmaker_id(task.id), storage, network),
+            )
+            .await
+        };
+        ran.map_err(stopped)?.map_err(stopped)
     }
 }
 
 #[async_trait]
 impl System for ParosJournal {
     fn name(&self) -> &'static str {
-        "paros-journal on the stand-ins"
+        "paros-journal on moonpool-rpc and the stand-in disks"
     }
 
     fn survives_rot(&self) -> bool {
@@ -198,16 +230,27 @@ impl System for ParosJournal {
                 ctx.state().publish(CONNECTIONS, Arc::clone(&count));
                 count
             });
-        let address = Address(format!("client-{}", count.fetch_add(1, Ordering::Relaxed)));
-        let wire = Wires::of(ctx.state()).bind(address.clone());
-        let clock = SimClock(ctx.time().clone());
-        let (handle, receiver) = Handle::new(journal_config(&topology), address, wire, clock);
+        let number = count.fetch_add(1, Ordering::Relaxed);
+        let port = u16::try_from(number)
+            .ok()
+            .and_then(|number| CLIENT_PORT.checked_add(number))
+            .ok_or_else(|| stopped("no client port is left on this machine"))?;
+        let socket = format!("{}:{port}", ctx.my_ip());
+        let address = paros_journal_moonpool::address(
+            socket.parse().map_err(stopped)?,
+            &format!("client-{number}"),
+        );
+        let (driver, network) = runtime(ctx, &socket, &address).await?;
+        let clock = MoonpoolClock(ctx.time().clone());
+        let (handle, receiver) = Handle::new(journal_config(&topology), address, network, clock);
         let client = ParosClient {
             handle,
             time: ctx.time().clone(),
         };
+        // The connection ends when its network stops: the handle has no
+        // way to send or to hear an answer any more.
         let driver = async move {
-            let _: io::Error = receiver.run().await;
+            let _ = beside(driver, receiver.run()).await;
         };
         Ok(Connection {
             client: Arc::new(client),
@@ -218,7 +261,7 @@ impl System for ParosJournal {
 
 /// The client of the workload: a handle of paros-journal.
 struct ParosClient {
-    handle: Handle<Wire, SimClock>,
+    handle: Handle<SimNetwork, MoonpoolClock<SimTimeProvider>>,
     time: SimTimeProvider,
 }
 

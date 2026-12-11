@@ -20,6 +20,7 @@ use paros_consensus::{Limits, NodeId};
 /// Where a task or a handle receives its packets. The network of the
 /// program gives it a meaning (an `ip:port`, a name in memory).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Address(pub String);
 
 impl fmt::Display for Address {

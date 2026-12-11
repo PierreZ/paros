@@ -16,7 +16,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. Swarm testing of the
   kinds of call.
-- `src/level.rs`: the fault levels, from no fault to every family. No disk
+- `src/level.rs`: the fault levels, from no fault family to every family
+  (the `buggify!` points of the system under test fire at every level). No disk
   wipe and no process lost for good at any level.
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the processes that moonpool
@@ -31,11 +32,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes and 2M + 1 matchmakers, drawn),
   run by the runner, with a handle as the client. `recorded.rs` holds the
-  wrappers that call the `Recorder`; `stand_in.rs` holds the storage and
-  the network in memory, honest at the calm level only, until
-  paros-journal-moonpool exists. The only module that knows a paros crate.
-- `tests/paros_journal.rs`: the journal at the calm level, green on drawn
-  topologies, with every kind of answer and of recorded event.
+  wrappers that call the `Recorder`; `stand_in.rs` holds the storage in
+  memory, honest at the levels without storage faults, until the storage of
+  paros-journal-moonpool exists. The network is paros-journal-moonpool on
+  moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
+  for each connection of the workload. The only module that knows a paros
+  crate.
+- `tests/paros_journal.rs`: the journal at each level without storage
+  faults (calm, reboot, messages, cuts, long down), green on drawn
+  topologies, with every kind of answer, and at the calm level every kind
+  of recorded event.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

@@ -1,0 +1,305 @@
+//! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
+//! one one-way method for each kind of packet.
+//!
+//! The eight calls of [`paros_journal::wire`] are eight methods: a message
+//! between nodes, the three requests to a matchmaker (match, clean up,
+//! reconfigure) and the four calls of a handle. The two kinds of answers
+//! (of a matchmaker, of a node to a handle) are two more methods. Each
+//! method is one-way: the journal answers with a packet of its own, sent
+//! when the batch that decides it is durable, never as the reply of the
+//! RPC.
+//!
+//! Every method carries the same [`Envelope`]: the journal, the task that
+//! the packet goes to, and the packet in the encoding of the core
+//! (`postcard` over the `serde` derives of paros-consensus). A full
+//! protobuf description of each field waits for the freeze of the formats,
+//! when the journal leaves the simulation (plan of stage 1).
+
+use moonpool_rpc::{MethodId, RpcMethod, SchemaVersion, WellKnownId};
+use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
+use paros_journal::wire::{ClientCall, Packet};
+
+/// The envelope of every packet.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct Envelope {
+    /// The id of the journal.
+    #[prost(uint64, tag = "1")]
+    pub journal: u64,
+    /// The task that the packet goes to: the part of its address after the
+    /// socket (`crate::address`).
+    #[prost(string, tag = "2")]
+    pub target: String,
+    /// The packet, in the encoding of the core.
+    #[prost(bytes = "vec", tag = "3")]
+    pub body: Vec<u8>,
+}
+
+/// The kind of a packet: the method that carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u32)]
+pub enum Kind {
+    /// A message between nodes.
+    Peer,
+    /// A match request to a matchmaker.
+    Match,
+    /// A clean-up (garbage collection) request to a matchmaker.
+    CleanUp,
+    /// A reconfiguration request to a matchmaker.
+    Reconfigure,
+    /// A write of a handle.
+    Write,
+    /// A read of a handle.
+    Read,
+    /// A set leader of a handle.
+    SetLeader,
+    /// A truncate of a handle.
+    Truncate,
+    /// The answer of a matchmaker.
+    MatchmakerAnswer,
+    /// The answer of a node to a handle.
+    CallAnswer,
+}
+
+impl Kind {
+    /// Every kind, in the order of the method ids.
+    pub const ALL: [Self; 10] = [
+        Self::Peer,
+        Self::Match,
+        Self::CleanUp,
+        Self::Reconfigure,
+        Self::Write,
+        Self::Read,
+        Self::SetLeader,
+        Self::Truncate,
+        Self::MatchmakerAnswer,
+        Self::CallAnswer,
+    ];
+
+    /// The kind of `packet`.
+    #[must_use]
+    pub fn of(packet: &Packet) -> Self {
+        match packet {
+            Packet::Peer { .. } => Self::Peer,
+            Packet::ToMatchmaker(ToMatchmaker::Match(_)) => Self::Match,
+            Packet::ToMatchmaker(ToMatchmaker::Gc(_)) => Self::CleanUp,
+            Packet::ToMatchmaker(ToMatchmaker::Reconfigure(_)) => Self::Reconfigure,
+            Packet::FromMatchmaker(
+                FromMatchmaker::Match(_) | FromMatchmaker::Gc(_) | FromMatchmaker::Reconfigure(_),
+            ) => Self::MatchmakerAnswer,
+            Packet::Call { call, .. } => match call {
+                ClientCall::Write { .. } => Self::Write,
+                ClientCall::Read { .. } => Self::Read,
+                ClientCall::SetLeader { .. } => Self::SetLeader,
+                ClientCall::Truncate { .. } => Self::Truncate,
+            },
+            Packet::Answer { .. } => Self::CallAnswer,
+        }
+    }
+
+    /// The position of the kind in [`Kind::ALL`]: its discriminant.
+    const fn index(self) -> u32 {
+        self as u32
+    }
+
+    /// The well-known id of the endpoint of this kind on every runtime of
+    /// the journal. A restarted runtime registers the same id, so a sender
+    /// keeps its references across the restart of a task.
+    #[must_use]
+    pub fn well_known(self) -> WellKnownId {
+        WellKnownId::new(BASE + self.index())
+    }
+}
+
+/// The first method id and well-known id of the journal: "pj" and a
+/// counter.
+const BASE: u32 = 0x706a_0000;
+
+/// Declares the one-way method of one kind.
+macro_rules! method {
+    ($(#[$doc:meta])* $name:ident, $kind:expr, $label:literal) => {
+        $(#[$doc])*
+        pub struct $name;
+
+        impl RpcMethod for $name {
+            type Request = Envelope;
+            type Reply = ();
+            const METHOD: MethodId = MethodId::new(BASE + $kind.index());
+            const SCHEMA: SchemaVersion = SchemaVersion::new(1);
+            const NAME: &'static str = $label;
+        }
+    };
+}
+
+method!(
+    /// Call 1: a message between nodes.
+    PeerMethod,
+    Kind::Peer,
+    "journal.peer"
+);
+method!(
+    /// Call 2: a match request to a matchmaker.
+    MatchMethod,
+    Kind::Match,
+    "journal.match"
+);
+method!(
+    /// Call 3: a clean-up request to a matchmaker.
+    CleanUpMethod,
+    Kind::CleanUp,
+    "journal.clean_up"
+);
+method!(
+    /// Call 4: a reconfiguration request to a matchmaker.
+    ReconfigureMethod,
+    Kind::Reconfigure,
+    "journal.reconfigure"
+);
+method!(
+    /// Call 5: a write of a handle.
+    WriteMethod,
+    Kind::Write,
+    "journal.write"
+);
+method!(
+    /// Call 6: a read of a handle.
+    ReadMethod,
+    Kind::Read,
+    "journal.read"
+);
+method!(
+    /// Call 7: a set leader of a handle.
+    SetLeaderMethod,
+    Kind::SetLeader,
+    "journal.set_leader"
+);
+method!(
+    /// Call 8: a truncate of a handle.
+    TruncateMethod,
+    Kind::Truncate,
+    "journal.truncate"
+);
+method!(
+    /// The answer of a matchmaker to a node.
+    MatchmakerAnswerMethod,
+    Kind::MatchmakerAnswer,
+    "journal.matchmaker_answer"
+);
+method!(
+    /// The answer of a node to a handle.
+    CallAnswerMethod,
+    Kind::CallAnswer,
+    "journal.call_answer"
+);
+
+/// The bytes of `packet` in the encoding of the core.
+///
+/// # Errors
+///
+/// The packet does not encode (a size beyond what postcard writes).
+pub fn encode(packet: &Packet) -> Result<Vec<u8>, postcard::Error> {
+    postcard::to_allocvec(packet)
+}
+
+/// The packet in `body`, if it is a packet of `kind`.
+///
+/// A body that does not decode, or that holds a packet of another kind, is
+/// `None`: the sender is not a correct task of this protocol, and the
+/// packet is dropped like a lost one.
+#[must_use]
+pub fn decode(kind: Kind, body: &[u8]) -> Option<Packet> {
+    let packet: Packet = postcard::from_bytes(body).ok()?;
+    (Kind::of(&packet) == kind).then_some(packet)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_index_of_each_kind_is_its_position() {
+        for (position, kind) in Kind::ALL.iter().enumerate() {
+            assert_eq!(kind.index() as usize, position);
+        }
+    }
+
+    use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+    use paros_consensus::{Message, NodeId, Value};
+    use paros_journal::config::Address;
+    use paros_journal::wire::ClientAnswer;
+
+    fn packets() -> Vec<Packet> {
+        let view = JournalView {
+            leader: Some(LeaderUuid(7)),
+            next_seq: Seq(3),
+            first_seq: Seq(1),
+        };
+        vec![
+            Packet::Peer {
+                from: NodeId(1),
+                message: Message::PreRead {
+                    reply_to: NodeId(1),
+                    ctx: 4,
+                },
+            },
+            Packet::Call {
+                reply_to: Address::from("10.0.0.1:6000/program"),
+                id: 9,
+                call: ClientCall::Write {
+                    leader: LeaderUuid(7),
+                    seq: Seq(2),
+                    records: vec![Value::from(b"alpha".to_vec())],
+                },
+            },
+            Packet::Answer {
+                id: 9,
+                answer: ClientAnswer::Applied(Outcome::Accepted {
+                    seq: Seq(2),
+                    count: 1,
+                }),
+            },
+            Packet::Answer {
+                id: 10,
+                answer: ClientAnswer::Applied(Outcome::Refused(view)),
+            },
+            Packet::Answer {
+                id: 11,
+                answer: ClientAnswer::Records {
+                    from: Seq(1),
+                    records: vec![Value::from(b"bravo".to_vec())],
+                    view,
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn a_packet_decodes_back_as_its_own_kind() {
+        for packet in packets() {
+            let body = encode(&packet).expect("a packet encodes");
+            assert_eq!(decode(Kind::of(&packet), &body), Some(packet));
+        }
+    }
+
+    #[test]
+    fn a_packet_of_another_kind_or_bad_bytes_is_dropped() {
+        for packet in packets() {
+            let body = encode(&packet).expect("a packet encodes");
+            for kind in Kind::ALL
+                .into_iter()
+                .filter(|kind| *kind != Kind::of(&packet))
+            {
+                assert_eq!(decode(kind, &body), None, "{packet:?} as {kind:?}");
+            }
+        }
+        assert_eq!(decode(Kind::Peer, &[0xff, 0xff, 0xff]), None);
+    }
+
+    #[test]
+    fn each_kind_has_its_own_well_known_id() {
+        let ids: std::collections::BTreeSet<u32> = Kind::ALL
+            .iter()
+            .map(|kind| kind.well_known().get())
+            .collect();
+        assert_eq!(ids.len(), Kind::ALL.len());
+    }
+}

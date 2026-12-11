@@ -1,0 +1,37 @@
+[package]
+name = "paros-journal-moonpool"
+description = "The moonpool side of paros-journal: its network on moonpool-rpc with protobuf, and its clock and random values on the moonpool providers"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# An adapter (layer 6 of `scripts/layers.sh`): it does the I/O of the
+# journal on moonpool. Every moonpool line uses the same crates.io version as
+# the `moonpool-assertions` line of paros-consensus.
+[dependencies]
+paros-consensus = { workspace = true, features = ["serde"] }
+paros-journal = { path = "../paros-journal", features = ["serde"] }
+moonpool-buggify = "0.9.0"
+moonpool-core = "0.9.0"
+moonpool-rpc = "0.9.0"
+prost = "0.14"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+
+# The example runs a journal under moonpool-sim: simulation only, for now.
+[dev-dependencies]
+moonpool-sim = "0.9.0"
+async-trait = "0.1"
+futures = "0.3"
+
+[lints]
+workspace = true

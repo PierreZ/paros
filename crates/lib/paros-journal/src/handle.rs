@@ -103,8 +103,10 @@ struct Inner<N, C> {
     clock: C,
     next_id: AtomicU64,
     waiting: Mutex<BTreeMap<u64, Mailbox<ClientAnswer>>>,
-    /// The node that leads, as far as this handle knows.
-    leader: Mutex<Option<NodeId>>,
+    /// The node that the next call asks first: the node that applied the
+    /// last call, the node that a hint named, or the node after one that
+    /// did not answer.
+    first: Mutex<Option<NodeId>>,
 }
 
 impl<N: Network, C: Clock> Handle<N, C> {
@@ -126,7 +128,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             clock,
             next_id: AtomicU64::new(0),
             waiting: Mutex::new(BTreeMap::new()),
-            leader: Mutex::new(None),
+            first: Mutex::new(None),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -227,46 +229,49 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
-        let mut target = inner.leader().unwrap_or(nodes[0]);
+        let mut target = inner.first().unwrap_or(nodes[0]);
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
                 return Err(CallError::Unknown);
             }
+            let Some(address) = inner.config.nodes.get(&target) else {
+                // A hint that names no node of the journal: forget it, and
+                // ask the first node.
+                *inner.first_mut() = None;
+                target = nodes[0];
+                continue;
+            };
             let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
             let mailbox = Mailbox::new();
-            inner.waiting().insert(id, mailbox.clone());
+            // Until this node answers, the call is pending: when it ends with
+            // no answer (a timeout, or a caller that drops the call), the
+            // next call asks the node after it. The node may be down, or
+            // unable to serve (a node may hold a read that it can never
+            // finish; the core drops it after its read window, with no
+            // answer). So each node gets its turn, and no node holds the
+            // handle for ever.
+            let mut pending = Pending::new(inner, id, target, mailbox.clone());
             let packet = Packet::Call {
                 reply_to: inner.me.clone(),
                 id,
                 call: call.clone(),
             };
-            let Some(address) = inner.config.nodes.get(&target) else {
-                // A hint that names no node of the journal: forget it, and
-                // ask the first node.
-                inner.waiting().remove(&id);
-                *inner.leader_mut() = None;
-                target = nodes[0];
-                continue;
-            };
             let _ = inner.network.send(address, packet).await;
             let answer = first(mailbox.take(), inner.clock.sleep(left)).await;
-            inner.waiting().remove(&id);
             // A call that left and got no answer may be applied: never send
             // it again.
             let First::Left(answer) = answer else {
-                // The node may be down: the next call starts at the first
-                // node again, not at this one.
-                if inner.leader() == Some(target) {
-                    *inner.leader_mut() = None;
-                }
                 return Err(CallError::Unknown);
             };
+            // The node answered: the guard leaves the node that the next
+            // call asks to the answer.
+            pending.answered();
             match answer {
                 // Nothing was proposed: ask the node that the hint names, or
                 // the next node after a beat.
                 ClientAnswer::NotLeader(Some(hint)) if hint != target => {
-                    *inner.leader_mut() = Some(hint);
+                    *inner.first_mut() = Some(hint);
                     target = hint;
                     // Two nodes with stale beliefs can name each other: each
                     // hop waits one tick, so the nodes beat and the deadline
@@ -277,25 +282,80 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .await;
                 }
                 ClientAnswer::NotLeader(_) | ClientAnswer::NotServed => {
-                    *inner.leader_mut() = None;
-                    let next = nodes
-                        .iter()
-                        .position(|id| *id == target)
-                        .map_or(0, |i| i + 1);
-                    target = nodes[next % nodes.len()];
+                    let next = after(&nodes, target);
+                    // The next call starts past this node too, unless another
+                    // call moved the handle on since.
+                    {
+                        let mut first = inner.first_mut();
+                        if first.is_none_or(|node| node == target) {
+                            *first = Some(next);
+                        }
+                    }
+                    target = next;
                     inner
                         .clock
                         .sleep(pause(inner, tunables.tick, deadline))
                         .await;
                 }
                 ClientAnswer::Lost => return Err(CallError::Unknown),
-                answer => {
-                    if matches!(answer, ClientAnswer::Applied(_)) {
-                        *inner.leader_mut() = Some(target);
-                    }
+                answer @ ClientAnswer::Applied(_) => {
+                    // Only the leader applies a call: the next call asks it
+                    // first.
+                    *inner.first_mut() = Some(target);
                     return Ok(answer);
                 }
+                // A read or a refusal that any node can give: the node that
+                // the next call asks stays.
+                answer => return Ok(answer),
             }
+        }
+    }
+}
+
+/// A call that left for `target` and waits for its answer. When it is
+/// dropped with no answer, the next call of the handle asks the node after
+/// `target`, unless another call already moved the handle on. It always
+/// takes its mailbox out of the handle.
+struct Pending<'a, N, C> {
+    inner: &'a Inner<N, C>,
+    id: u64,
+    target: NodeId,
+    answered: bool,
+}
+
+impl<'a, N, C> Pending<'a, N, C> {
+    fn new(
+        inner: &'a Inner<N, C>,
+        id: u64,
+        target: NodeId,
+        mailbox: Mailbox<ClientAnswer>,
+    ) -> Self {
+        inner.waiting().insert(id, mailbox);
+        Self {
+            inner,
+            id,
+            target,
+            answered: false,
+        }
+    }
+
+    fn answered(&mut self) {
+        self.answered = true;
+    }
+}
+
+impl<N, C> Drop for Pending<'_, N, C> {
+    fn drop(&mut self) {
+        self.inner.waiting().remove(&self.id);
+        if self.answered {
+            return;
+        }
+        let nodes: Vec<NodeId> = self.inner.config.nodes.keys().copied().collect();
+        let mut first = self.inner.first_mut();
+        // Move on only from the node that this call asked: a concurrent call
+        // that heard of the leader since then keeps what it heard.
+        if first.is_none_or(|node| node == self.target) {
+            *first = Some(after(&nodes, self.target));
         }
     }
 }
@@ -333,13 +393,23 @@ impl<N, C> Inner<N, C> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn leader(&self) -> Option<NodeId> {
-        *self.leader_mut()
+    fn first(&self) -> Option<NodeId> {
+        *self.first_mut()
     }
 
-    fn leader_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
-        self.leader.lock().unwrap_or_else(PoisonError::into_inner)
+    fn first_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
+        self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The node after `target` in `nodes`, in a circle. A `target` that is not
+/// in `nodes` gives the first node.
+fn after(nodes: &[NodeId], target: NodeId) -> NodeId {
+    let next = nodes
+        .iter()
+        .position(|id| *id == target)
+        .map_or(0, |i| i + 1);
+    nodes[next % nodes.len()]
 }
 
 /// The refusal that an answer of a node names.
@@ -353,5 +423,198 @@ fn refusal(answer: ClientAnswer) -> CallError {
         ClientAnswer::Applied(Outcome::TruncateRefused(view)) => CallError::TruncateRefused(view),
         ClientAnswer::Applied(Outcome::WrongMode(view)) => CallError::WrongMode(view),
         answer => CallError::Unexpected(answer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::MatchmakerId;
+
+    use super::*;
+
+    /// A network that records where each packet goes and delivers nothing.
+    #[derive(Default)]
+    struct Silent(Mutex<Vec<Address>>);
+
+    impl Network for Silent {
+        fn send(&self, to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.0.lock().unwrap().push(to.clone());
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+    }
+
+    /// A network where node 1 answers `NotServed` at once to each call and
+    /// the other nodes stay silent.
+    struct Refusing {
+        sent: Mutex<Vec<Address>>,
+        answers: Mutex<Option<Arc<Inner<Refusing, Still>>>>,
+    }
+
+    impl Network for Refusing {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.lock().unwrap().push(to.clone());
+            if let (Packet::Call { id, .. }, "node-1") = (&packet, to.0.as_str())
+                && let Some(inner) = self.answers.lock().unwrap().as_ref()
+                && let Some(mailbox) = inner.waiting().get(id)
+            {
+                mailbox.put(ClientAnswer::NotServed);
+            }
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+    }
+
+    /// A clock whose sleeps end at once, or never.
+    struct Still {
+        sleeps_end: bool,
+    }
+
+    impl Clock for Still {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn sleep(&self, _duration: Duration) {
+            if !self.sleeps_end {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    fn handle(sleeps_end: bool) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        Handle::new(
+            config,
+            Address::from("client"),
+            Silent::default(),
+            Still { sleeps_end },
+        )
+    }
+
+    /// Polls `future` one time.
+    fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+        let mut future = pin!(future);
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn sent(handle: &Handle<Silent, Still>) -> Vec<String> {
+        handle
+            .inner
+            .network
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.0.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_call_with_no_answer_moves_the_next_call_to_the_next_node() {
+        let (handle, _receiver) = handle(true);
+        for _ in 0..4 {
+            let answer = poll_once(handle.read(Seq(0), 1));
+            assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+        }
+        assert_eq!(sent(&handle), ["node-1", "node-2", "node-3", "node-1"]);
+        assert!(handle.inner.waiting().is_empty(), "no mailbox is left");
+    }
+
+    #[test]
+    fn a_call_that_its_caller_drops_moves_the_next_call_to_the_next_node() {
+        let (handle, _receiver) = handle(false);
+        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert!(
+            handle.inner.waiting().is_empty(),
+            "the dropped call took its mailbox"
+        );
+        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert_eq!(sent(&handle), ["node-1", "node-2"]);
+    }
+
+    #[test]
+    fn a_call_in_flight_does_not_move_the_other_calls() {
+        let (handle, _receiver) = handle(false);
+        let mut call = Box::pin(handle.read(Seq(0), 1));
+        assert!(
+            call.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        // While the call waits at node 1, a second call starts there too:
+        // the first call moved nothing yet.
+        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        // Another call heard that node 3 leads; the first call then ends
+        // with no answer, and leaves that knowledge in place.
+        *handle.inner.first_mut() = Some(NodeId(3));
+        drop(call);
+        assert!(poll_once(handle.read(Seq(0), 1)).is_pending());
+        assert_eq!(sent(&handle), ["node-1", "node-1", "node-3"]);
+    }
+
+    #[test]
+    fn a_node_that_refuses_at_once_does_not_hold_the_handle() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        let network = Refusing {
+            sent: Mutex::new(Vec::new()),
+            answers: Mutex::new(None),
+        };
+        // The pause after a refusal ends at once; the wait at node 2 too.
+        let (handle, _receiver) = Handle::new(
+            config,
+            Address::from("client"),
+            network,
+            Still { sleeps_end: true },
+        );
+        *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
+        *handle.inner.first_mut() = Some(NodeId(1));
+        for _ in 0..2 {
+            let answer = poll_once(handle.read(Seq(0), 1));
+            assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+        }
+        let sent: Vec<String> = handle
+            .inner
+            .network
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.0.clone())
+            .collect();
+        // Node 1 refuses, node 2 is silent: the next call asks node 3.
+        assert_eq!(sent, ["node-1", "node-2", "node-3"]);
+        *handle.inner.network.answers.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn the_node_after_goes_round_the_circle() {
+        let nodes = [NodeId(1), NodeId(2), NodeId(3)];
+        assert_eq!(after(&nodes, NodeId(1)), NodeId(2));
+        assert_eq!(after(&nodes, NodeId(2)), NodeId(3));
+        assert_eq!(after(&nodes, NodeId(3)), NodeId(1));
+    }
+
+    #[test]
+    fn a_node_outside_the_journal_gives_the_first_node() {
+        let nodes = [NodeId(1), NodeId(2), NodeId(3)];
+        assert_eq!(after(&nodes, NodeId(9)), NodeId(1));
     }
 }

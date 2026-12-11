@@ -4,18 +4,22 @@
 //! level each time the journal is green at the level below, until every
 //! fault family is on for the whole run. Each level holds every fault of the
 //! levels below it. A level never goes back down, and no judge is made less
-//! strict to pass a level.
+//! strict to pass a level. The `buggify!` points of the system under test
+//! (the repeated and held-back packets of paros-journal-moonpool) fire at
+//! every level, [`Level::Calm`] included: moonpool-sim turns `buggify!` on
+//! for each iteration, and the table names only the fault families of the
+//! simulation.
 //!
 //! | Level | Faults that are on | Green means |
 //! |---|---|---|
-//! | [`Level::Calm`] | none | the four calls work |
+//! | [`Level::Calm`] | no fault family (the `buggify!` points above still fire) | the four calls work |
 //! | [`Level::Reboot`] | a clean reboot or a crash of a process | a process loads again from its disk, and the client sends again |
 //! | [`Level::Messages`] | slow, lost, cut and delayed connections, flipped bits, the retry of a call | no acknowledged write is lost, and the order holds |
 //! | [`Level::Cuts`] | cuts of the network, clocks that drift | the same, and the journal serves again when the cut ends |
 //! | [`Level::LongDown`] | a process down for a long time, then back with its data | the journal serves while a minority is down, and a process that returns catches up |
 //! | [`Level::TornWrite`] | a torn write at a crash, disk errors, a slow disk | a torn batch keeps all or nothing |
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write | a rotted record is seen at boot |
-//! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and the buggify knobs | stage 1 is done |
+//! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
 //!
 //! No disk is wiped and no process is lost for good at any level (Pierre,
 //! 2026-12-11): a process always restarts with its data. Each surface runs
@@ -35,7 +39,8 @@ use crate::system::System;
 /// One fault level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
-    /// No fault.
+    /// No fault family of the simulation. The `buggify!` points of the
+    /// system under test still fire.
     Calm,
     /// A clean reboot or a crash of a process. A crash loses the writes
     /// that no sync covered, and nothing else.
@@ -53,8 +58,8 @@ pub enum Level {
     /// A rotted, misdirected or phantom write.
     Rot,
     /// Every family above, drawn for each seed, and the rest of moonpool's
-    /// chaos: a busy CPU, a machine that is alive but slow, the buggify
-    /// knobs.
+    /// chaos: a busy CPU, a machine that is alive but slow, and moonpool's
+    /// buggify knobs (`Chaos::BuggifyKnobs`, on only at this level).
     Top,
 }
 

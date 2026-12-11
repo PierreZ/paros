@@ -23,6 +23,7 @@ use crate::config::Address;
 
 /// One packet of the protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Packet {
     /// Call 1: a message from node `from` to a node.
     Peer {
@@ -56,6 +57,7 @@ pub enum Packet {
 
 /// The four calls of a handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClientCall {
     /// Append `records` at `seq`, under the writer `leader`.
     Write {
@@ -91,10 +93,11 @@ pub enum ClientCall {
 
 /// What a node answers to a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ClientAnswer {
     /// The verdict of the journal on a write, a set leader or a truncate,
     /// from the slot that holds the call.
-    Applied(Outcome),
+    Applied(#[cfg_attr(feature = "serde", serde(with = "outcome"))] Outcome),
     /// A page of records from `from`, read at a linearizable point.
     Records {
         /// The position of the first record.
@@ -116,4 +119,40 @@ pub enum ClientAnswer {
     /// The slot of the call holds another command: the call was not
     /// applied there, and its leadership was lost.
     Lost,
+}
+
+/// The `serde` form of [`Outcome`], which paros-consensus gives without
+/// one: the same variants and fields, so the bytes follow the core type.
+#[cfg(feature = "serde")]
+mod outcome {
+    use paros_consensus::journal::{JournalView, Outcome, Seq};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(remote = "Outcome")]
+    enum OutcomeDef {
+        Accepted { seq: Seq, count: u64 },
+        Duplicate { seq: Seq, count: u64 },
+        Refused(JournalView),
+        Truncated(JournalView),
+        Leader(JournalView),
+        LeaderRefused(JournalView),
+        Trimmed(JournalView),
+        TruncateRefused(JournalView),
+        WrongMode(JournalView),
+        Noop,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        outcome: &Outcome,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        OutcomeDef::serialize(outcome, serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Outcome, D::Error> {
+        OutcomeDef::deserialize(deserializer)
+    }
 }

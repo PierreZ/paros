@@ -1,0 +1,28 @@
+# paros-journal-moonpool
+
+The moonpool side of the journal (stage 1 of the journal plan:
+<https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab "Stage 1: the
+journal"). Layer 6 of `scripts/layers.sh`: an adapter, the only kind of
+crate that does I/O. moonpool comes from crates.io, at the version of every
+other moonpool line of the workspace; never a git dependency.
+
+- `src/network.rs` → `JournalRpc` (the endpoints of one runtime and the
+  mailbox of each task on it; `register`, `network`) and `RpcNetwork`
+  (paros-journal's `Network`). `receive` takes the packets of every task
+  of the runtime and wakes each task that waits (`Fanout`), so no packet
+  waits for its own task to poll. A mailbox holds at most
+  `MAILBOX_PACKETS`; a packet beyond it, for no task, or that does not
+  decode is lost, like a lost one. Two `buggify!` fault points: repeat, and
+  hold back then send after the next one (or at the next receive, or at
+  drop). A replaced network gets an error and never takes the waker of
+  the new one. No byte limit yet: L21, #1708.
+- `src/methods.rs` → `Envelope` (protobuf), `Kind`, the ten one-way
+  methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
+  packet of another kind than its method is dropped).
+- `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
+- `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
+  and `MoonpoolRandom`.
+- `examples/journal_sim.rs` → the one example, run by the `checks` job.
+
+Rules: the root `AGENTS.md`. If moonpool-rpc lacks something, fix it in
+its own moonpool pull request.
