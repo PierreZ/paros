@@ -7,7 +7,7 @@
 //! judge of that rule must turn red at the event of the break. A judge that
 //! cannot refuse a broken history judges nothing.
 
-use journal_sim::event::{AcceptorId, Ballot, CallId, ClientId, Event, Stamped};
+use journal_sim::event::{AcceptorId, Ballot, CallId, ClientId, Event, Stamped, VoteRecord};
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
 
@@ -146,6 +146,7 @@ fn start() -> (History, [Block; 3]) {
     h.push(Event::Boot {
         acceptor: AcceptorId(1),
         promise: Ballot::default(),
+        votes: vec![],
     });
     h.call(
         WRITER,
@@ -563,6 +564,7 @@ fn a_promise_lost_at_boot_is_red() {
     let at = h.push(Event::Boot {
         acceptor: AcceptorId(1),
         promise: Ballot::default(),
+        votes: vec![],
     });
     h.assert_red("votes", at, "after it promised");
 }
@@ -638,6 +640,45 @@ fn a_vote_sent_with_another_value_than_the_durable_one_is_red() {
         value: 8,
     });
     h.assert_red("votes", at, "sent a vote");
+}
+
+#[test]
+fn a_vote_read_back_at_boot_may_be_sent_again() {
+    let (mut h, _) = start();
+    let ballot = Ballot { round: 2, node: 1 };
+    let vote = VoteRecord {
+        slot: 1,
+        ballot,
+        value: 9,
+    };
+    // A crash landed after the vote was synced and before it was recorded.
+    h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: ballot,
+        votes: vec![vote],
+    });
+    h.push(Event::VoteSent {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot,
+        value: 9,
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
+fn a_boot_that_reads_another_value_of_a_vote_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: Ballot { round: 1, node: 1 },
+        votes: vec![VoteRecord {
+            slot: 0,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 8,
+        }],
+    });
+    h.assert_red("votes", at, "two values");
 }
 
 #[test]

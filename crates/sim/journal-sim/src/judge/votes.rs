@@ -2,14 +2,16 @@
 //! voted.
 //!
 //! It reads only the events of the system under test (`Boot`, `Promise`,
-//! `Vote`) and holds each acceptor to three rules:
+//! `Vote`, `PromiseSent`, `VoteSent`) and holds each acceptor to four
+//! rules:
 //!
 //! - its promise never goes down: each `Promise`, and the promise of each
 //!   `Boot`, is at or above the highest promise it reported before;
 //! - it votes at or above its promise: a `Vote` has a ballot at or above the
 //!   highest promise it reported;
-//! - one value per slot and ballot: two `Vote` events at one slot and one
-//!   ballot name one value;
+//! - one value per slot and ballot: two `Vote` events, or a `Vote` and a
+//!   vote that a `Boot` reads back, at one slot and one ballot name one
+//!   value;
 //! - write before send: a `PromiseSent` comes after a durable promise at or
 //!   above its ballot, and a `VoteSent` after the durable `Vote` of the same
 //!   slot, ballot and value. A promise or a vote that leaves before it is
@@ -35,32 +37,66 @@ pub struct Votes {
 }
 
 impl Votes {
+    /// The promise of `acceptor` is `promise` now: red when it went down.
+    fn promise(
+        &mut self,
+        at: u64,
+        acceptor: AcceptorId,
+        promise: Ballot,
+        what: &str,
+    ) -> Option<Verdict> {
+        let highest = self.promised.entry(acceptor).or_default();
+        if promise < *highest {
+            return Some(red(
+                at,
+                format!(
+                    "acceptor {} {what} {promise:?} after it promised {highest:?}",
+                    acceptor.0
+                ),
+            ));
+        }
+        *highest = promise;
+        None
+    }
+
+    /// `acceptor` holds a durable vote: red when it holds another value at
+    /// the same slot and ballot.
+    fn vote_once(
+        &mut self,
+        at: u64,
+        acceptor: AcceptorId,
+        slot: u64,
+        ballot: Ballot,
+        value: u64,
+    ) -> Option<Verdict> {
+        let first = *self.voted.entry((acceptor, slot, ballot)).or_insert(value);
+        (first != value).then(|| {
+            red(
+                at,
+                format!(
+                    "acceptor {} voted two values at slot {slot} under {ballot:?}: \
+                     {first:#x} and {value:#x}",
+                    acceptor.0
+                ),
+            )
+        })
+    }
+
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         let at = event.seq;
         match &event.event {
-            Event::Boot { acceptor, promise }
-            | Event::Promise {
+            Event::Boot {
                 acceptor,
-                ballot: promise,
-            } => {
-                let highest = self.promised.entry(*acceptor).or_default();
-                if *promise < *highest {
-                    let what = if matches!(event.event, Event::Boot { .. }) {
-                        "booted with"
-                    } else {
-                        "promised"
-                    };
-                    return Some(red(
-                        at,
-                        format!(
-                            "acceptor {} {what} {promise:?} after it promised {highest:?}",
-                            acceptor.0
-                        ),
-                    ));
-                }
-                *highest = *promise;
-                None
-            }
+                promise,
+                votes,
+            } => self
+                .promise(at, *acceptor, *promise, "booted with")
+                .or_else(|| {
+                    votes.iter().find_map(|vote| {
+                        self.vote_once(at, *acceptor, vote.slot, vote.ballot, vote.value)
+                    })
+                }),
+            Event::Promise { acceptor, ballot } => self.promise(at, *acceptor, *ballot, "promised"),
             Event::Vote {
                 acceptor,
                 slot,
@@ -78,20 +114,7 @@ impl Votes {
                         ),
                     ));
                 }
-                let first = *self
-                    .voted
-                    .entry((*acceptor, *slot, *ballot))
-                    .or_insert(*value);
-                (first != *value).then(|| {
-                    red(
-                        at,
-                        format!(
-                            "acceptor {} voted two values at slot {slot} under {ballot:?}: \
-                             {first:#x} and {value:#x}",
-                            acceptor.0
-                        ),
-                    )
-                })
+                self.vote_once(at, *acceptor, *slot, *ballot, *value)
             }
             Event::PromiseSent { acceptor, ballot } => {
                 let durable = self.promised.get(acceptor).copied();

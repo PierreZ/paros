@@ -28,7 +28,7 @@ use moonpool_sim::{
     TcpListenerTrait, TimeProvider, Workload, assert_sometimes, hint,
 };
 
-use journal_sim::event::{Ballot, Event, Registry};
+use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
 use journal_sim::judge;
 use journal_sim::level::Level;
 use journal_sim::runner::{self, Recorder, Tasks};
@@ -160,8 +160,8 @@ impl Reply {
 /// The durable state of an acceptor.
 trait Store {
     /// Reads the storage at boot: the promise, which is the highest of the
-    /// stored promises and the ballots of the stored votes.
-    async fn load(&mut self) -> io::Result<Ballot>;
+    /// stored promises and the ballots of the stored votes, and the votes.
+    async fn load(&mut self) -> io::Result<(Ballot, Vec<VoteRecord>)>;
     /// Makes the promise `ballot` durable.
     async fn promise(&mut self, ballot: Ballot) -> io::Result<()>;
     /// Makes a vote durable.
@@ -191,7 +191,7 @@ struct Acceptor<S> {
 
 impl<S: Store> Acceptor<S> {
     async fn boot(mut store: S, order: Order) -> io::Result<Self> {
-        let promise = store.load().await?;
+        let (promise, _) = store.load().await?;
         Ok(Self {
             store,
             promise,
@@ -294,7 +294,7 @@ impl<F: StorageFile> DiskStore<F> {
     /// Reads the entry at `index`, or `None` at the end of the log: a short
     /// read, or an entry whose checksum does not match (the torn tail of an
     /// entry that no sync covered).
-    async fn read(&self, index: u64) -> io::Result<Option<(u8, Ballot)>> {
+    async fn read(&self, index: u64) -> io::Result<Option<(u8, VoteRecord)>> {
         let mut entry = vec![0; SECTOR_SIZE];
         let offset = index * SECTOR_SIZE as u64;
         let mut done = 0;
@@ -315,21 +315,30 @@ impl<F: StorageFile> DiskStore<F> {
         }
         let mut bytes = [0; FRAME];
         bytes.copy_from_slice(&entry[..FRAME]);
-        let (tag, ballot, _, _) = unframe(&bytes);
-        Ok(matches!(tag, PROMISE | VOTE).then_some((tag, ballot)))
+        let (tag, ballot, slot, value) = unframe(&bytes);
+        let record = VoteRecord {
+            slot,
+            ballot,
+            value,
+        };
+        Ok(matches!(tag, PROMISE | VOTE).then_some((tag, record)))
     }
 }
 
 impl<F: StorageFile> Store for DiskStore<F> {
-    async fn load(&mut self) -> io::Result<Ballot> {
+    async fn load(&mut self) -> io::Result<(Ballot, Vec<VoteRecord>)> {
         let mut promise = Ballot::default();
+        let mut votes = Vec::new();
         let mut index = 0;
-        while let Some((_, ballot)) = self.read(index).await? {
-            promise = promise.max(ballot);
+        while let Some((tag, record)) = self.read(index).await? {
+            promise = promise.max(record.ballot);
+            if tag == VOTE {
+                votes.push(record);
+            }
             index += 1;
         }
         self.next = index;
-        Ok(promise)
+        Ok((promise, votes))
     }
 
     async fn promise(&mut self, ballot: Ballot) -> io::Result<()> {
@@ -361,10 +370,10 @@ struct RecordedStore<S> {
 }
 
 impl<S: Store> Store for RecordedStore<S> {
-    async fn load(&mut self) -> io::Result<Ballot> {
-        let promise = self.inner.load().await?;
-        self.recorder.booted(promise);
-        Ok(promise)
+    async fn load(&mut self) -> io::Result<(Ballot, Vec<VoteRecord>)> {
+        let (promise, votes) = self.inner.load().await?;
+        self.recorder.booted(promise, votes.clone());
+        Ok((promise, votes))
     }
 
     async fn promise(&mut self, ballot: Ballot) -> io::Result<()> {
@@ -404,8 +413,13 @@ impl<O: Outbox> Outbox for RecordedOutbox<'_, O> {
 // The tasks of the stand-in, as the runner starts them.
 // ---------------------------------------------------------------------------
 
+/// The directory of the acceptors' files.
+const DIR: &str = "journal";
+
 struct StandIn {
     order: Order,
+    /// The planted break of a task that stops on an error after its boot.
+    stops: bool,
 }
 
 #[async_trait]
@@ -430,22 +444,27 @@ impl Tasks for StandIn {
         recorder: Recorder,
     ) -> SimulationResult<()> {
         let io = |error: io::Error| SimulationError::IoError(error.to_string());
-        let path = format!("acceptor-{}", task.id.0);
+        // The file of the acceptor, and its directory entry, are durable
+        // before the first entry is written.
+        let path = format!("{DIR}/acceptor-{}", task.id.0);
+        ctx.storage().create_dir_all(DIR).await.map_err(io)?;
         let file = ctx
             .storage()
             .open(&path, OpenOptions::read_write().create(true))
             .await
             .map_err(io)?;
+        ctx.storage().sync_dir(DIR).await.map_err(io)?;
         let store = RecordedStore {
             inner: DiskStore { file, next: 0 },
             recorder: recorder.clone(),
         };
         let mut acceptor = Acceptor::boot(store, self.order).await.map_err(io)?;
+        if self.stops {
+            return Err(SimulationError::InvalidState("the planted stop".into()));
+        }
         let listener = ctx.network().bind(&task.address).await.map_err(io)?;
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                continue;
-            };
+            let (mut stream, _) = listener.accept().await.map_err(io)?;
             let mut bytes = [0; FRAME];
             let read = ctx
                 .time()
@@ -480,7 +499,8 @@ struct Seen(Arc<Mutex<SeenInner>>);
 
 #[derive(Default)]
 struct SeenInner {
-    votes_sent: u64,
+    /// The seeds in which an acceptor sent a vote.
+    seeds_with_votes: usize,
     /// The boots after the first boot of each task: the reboots.
     reboots: u64,
     shapes: BTreeSet<(usize, Placement, usize)>,
@@ -568,10 +588,11 @@ impl Workload for Proposer {
         let topology = runner::topology(ctx, self.tasks.as_ref());
         {
             let mut seen = self.seen.0.lock().expect("the seen lock");
-            seen.votes_sent += events
-                .iter()
-                .filter(|event| matches!(event.event, Event::VoteSent { .. }))
-                .count() as u64;
+            seen.seeds_with_votes += usize::from(
+                events
+                    .iter()
+                    .any(|event| matches!(event.event, Event::VoteSent { .. })),
+            );
             let boots = events
                 .iter()
                 .filter(|event| matches!(event.event, Event::Boot { .. }))
@@ -594,8 +615,8 @@ impl Workload for Proposer {
 
 /// Runs `seeds` seeds of the stand-in at `level`, and returns the causes of
 /// the red seeds and what the seeds did.
-fn campaign(order: Order, level: Level, seeds: usize) -> (Vec<String>, Seen) {
-    let tasks = Arc::new(StandIn { order });
+fn campaign(tasks: StandIn, level: Level, seeds: usize) -> (Vec<String>, Seen) {
+    let tasks = Arc::new(tasks);
     let seen = Seen::default();
     let builder = runner::processes(SimulationBuilder::new(), Arc::clone(&tasks));
     let workload_seen = seen.clone();
@@ -638,10 +659,19 @@ fn campaign(order: Order, level: Level, seeds: usize) -> (Vec<String>, Seen) {
 #[test]
 fn the_runner_runs_drawn_topologies_green() {
     for level in [Level::Calm, Level::Reboot] {
-        let (red, seen) = campaign(Order::WriteThenSend, level, 12);
+        let tasks = StandIn {
+            order: Order::WriteThenSend,
+            stops: false,
+        };
+        let (red, seen) = campaign(tasks, level, 12);
         assert!(red.is_empty(), "{level:?}: red seeds: {red:#?}");
         let seen = seen.0.lock().expect("the seen lock");
-        assert!(seen.votes_sent > 0, "{level:?}: no acceptor sent a vote");
+        // With no fault, every seed chooses slots; with reboots, most do.
+        if level == Level::Calm {
+            assert_eq!(seen.seeds_with_votes, 12, "{level:?}: a seed sent no vote");
+        } else {
+            assert!(seen.seeds_with_votes > 0, "{level:?}: no seed sent a vote");
+        }
         assert_eq!(
             seen.reboots > 0,
             level >= Level::Reboot,
@@ -661,7 +691,11 @@ fn the_runner_runs_drawn_topologies_green() {
 #[test]
 fn send_before_write_turns_red() {
     let seeds = 6;
-    let (red, _) = campaign(Order::SendThenWrite, Level::Calm, seeds);
+    let tasks = StandIn {
+        order: Order::SendThenWrite,
+        stops: false,
+    };
+    let (red, _) = campaign(tasks, Level::Calm, seeds);
     assert_eq!(
         red.len(),
         seeds,
@@ -671,6 +705,30 @@ fn send_before_write_turns_red() {
     for cause in &red {
         assert!(
             cause.contains("judge votes:") && cause.contains("before it was durable"),
+            "red for another reason: {cause}"
+        );
+    }
+}
+
+/// The planted break of a task that stops on an error: the runner fails
+/// every seed, even though the judges see nothing wrong.
+#[test]
+fn a_task_that_stops_on_an_error_turns_red() {
+    let seeds = 3;
+    let tasks = StandIn {
+        order: Order::WriteThenSend,
+        stops: true,
+    };
+    let (red, _) = campaign(tasks, Level::Calm, seeds);
+    assert_eq!(
+        red.len(),
+        seeds,
+        "only {} of {seeds} seeds red: {red:#?}",
+        red.len()
+    );
+    for cause in &red {
+        assert!(
+            cause.contains("the planted stop"),
             "red for another reason: {cause}"
         );
     }

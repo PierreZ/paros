@@ -48,6 +48,17 @@ pub struct Ballot {
     pub node: u64,
 }
 
+/// One vote, as an acceptor reads it back from its disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VoteRecord {
+    /// The slot of the log.
+    pub slot: u64,
+    /// The ballot of the vote.
+    pub ballot: Ballot,
+    /// A fingerprint of the value voted for.
+    pub value: u64,
+}
+
 /// One event of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -80,12 +91,17 @@ pub enum Event {
         /// `H` after this block.
         h: Digest,
     },
-    /// An acceptor booted with this promise read from its disk.
+    /// An acceptor booted with this promise and these votes read from its
+    /// disk.
     Boot {
         /// The acceptor.
         acceptor: AcceptorId,
         /// The promise it read back.
         promise: Ballot,
+        /// The votes it read back. A crash can land after a vote is synced
+        /// and before its [`Event::Vote`] is recorded; the boot makes such
+        /// a vote known, so that a later send of it is judged durable.
+        votes: Vec<VoteRecord>,
     },
     /// An acceptor made a promise durable.
     Promise {
