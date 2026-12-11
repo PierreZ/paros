@@ -9,7 +9,11 @@
 //! - it votes at or above its promise: a `Vote` has a ballot at or above the
 //!   highest promise it reported;
 //! - one value per slot and ballot: two `Vote` events at one slot and one
-//!   ballot name one value.
+//!   ballot name one value;
+//! - write before send: a `PromiseSent` comes after a durable promise at or
+//!   above its ballot, and a `VoteSent` after the durable `Vote` of the same
+//!   slot, ballot and value. A promise or a vote that leaves before it is
+//!   durable can be taken back by a crash.
 //!
 //! The judges of the answers can miss a broken flight rule: a crash takes
 //! back a promise, and no read sees it until another fault meets it. This
@@ -84,6 +88,37 @@ impl Votes {
                         format!(
                             "acceptor {} voted two values at slot {slot} under {ballot:?}: \
                              {first:#x} and {value:#x}",
+                            acceptor.0
+                        ),
+                    )
+                })
+            }
+            Event::PromiseSent { acceptor, ballot } => {
+                let durable = self.promised.get(acceptor).copied();
+                durable.is_none_or(|durable| durable < *ballot).then(|| {
+                    red(
+                        at,
+                        format!(
+                            "acceptor {} sent a promise of {ballot:?} before it was durable \
+                             (durable promise {durable:?})",
+                            acceptor.0
+                        ),
+                    )
+                })
+            }
+            Event::VoteSent {
+                acceptor,
+                slot,
+                ballot,
+                value,
+            } => {
+                let durable = self.voted.get(&(*acceptor, *slot, *ballot)).copied();
+                (durable != Some(*value)).then(|| {
+                    red(
+                        at,
+                        format!(
+                            "acceptor {} sent a vote at slot {slot} under {ballot:?} for \
+                             {value:#x} before it was durable (durable vote {durable:?})",
                             acceptor.0
                         ),
                     )

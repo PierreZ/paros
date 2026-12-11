@@ -51,7 +51,7 @@ use moonpool_sim::{
 };
 
 use crate::event::{CallId, ClientId, Event, Registry};
-use crate::judge::{self, Verdict};
+use crate::judge;
 use crate::level::Level;
 use crate::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
 use crate::system::{JournalClient, System};
@@ -447,13 +447,7 @@ impl Workload for JournalWorkload {
         // must not hide a safety red.
         let events = registry.since(0);
         self.tally.add(&events);
-        let red: Vec<String> = judge::judge(judge::all(), &events)
-            .into_iter()
-            .filter_map(|(name, verdict)| match verdict {
-                Verdict::Red { at, why } => Some(format!("judge {name}: red at event {at}: {why}")),
-                Verdict::Green => None,
-            })
-            .collect();
+        let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,
             (false, Ok(())) => Err(SimulationError::InvalidState(red.join("; "))),

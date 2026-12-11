@@ -26,8 +26,8 @@
 use std::ops::Range;
 
 use moonpool_sim::{
-    Attrition, AttritionScope, Chaos, ChaosMode, GrayFailure, NetworkFault, NetworkFaultMask,
-    SimulationBuilder, StorageFault, StorageFaultMask,
+    Attrition, AttritionScope, AttritionVictims, Chaos, ChaosMode, GrayFailure, NetworkFault,
+    NetworkFaultMask, SimulationBuilder, StorageFault, StorageFaultMask,
 };
 
 use crate::system::System;
@@ -146,9 +146,23 @@ impl Level {
     /// Turns on the faults of this level for `system` in `builder`.
     #[must_use]
     pub fn apply(self, system: &dyn System, builder: SimulationBuilder) -> SimulationBuilder {
+        let (victims, max_dead) = system.victims();
+        self.apply_to(victims, max_dead, system.survives_rot(), builder)
+    }
+
+    /// Turns on the faults of this level in `builder`: the levels with
+    /// reboots stop `victims`, at most `max_dead` at one time. A system that
+    /// does not survive a rotted record never gets one.
+    #[must_use]
+    pub fn apply_to(
+        self,
+        victims: AttritionVictims,
+        max_dead: usize,
+        survives_rot: bool,
+        builder: SimulationBuilder,
+    ) -> SimulationBuilder {
         let mut chaos = Vec::new();
         if self >= Self::Reboot {
-            let (victims, max_dead) = system.victims();
             chaos.push(Chaos::Attrition {
                 config: Attrition {
                     max_dead,
@@ -183,7 +197,7 @@ impl Level {
         }
         builder
             .network_fault_mask(self.network())
-            .storage_fault_mask(self.storage(system.survives_rot()))
+            .storage_fault_mask(self.storage(survives_rot))
             .enable_chaos(chaos)
     }
 }

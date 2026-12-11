@@ -11,7 +11,7 @@
 //! | [`chain::Chain`] | the blocks of the hash chain have a hole, a swap or two versions at one position, or an acknowledged block is lost |
 //! | [`fresh_reads::FreshReads`] | a read sent after an answer was received sees a journal older than that answer |
 //! | [`fence::Fence`] | a write or a truncate is accepted under a leader after a `SetLeader` that replaced that leader was acknowledged |
-//! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, or votes two values at one slot and ballot |
+//! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`): a
 //! correct history stays green, and each planted break turns its judge red
@@ -98,6 +98,20 @@ pub fn judge(judges: Vec<Box<dyn Judge>>, events: &[Stamped]) -> Vec<(&'static s
                 .map(|event| judge.observe(event))
                 .find(Verdict::is_red);
             (judge.name(), red.unwrap_or_else(|| judge.finish()))
+        })
+        .collect()
+}
+
+/// Runs every judge over `events`, and returns one line for each red
+/// verdict: the judge, the event and the rule. Empty when every judge is
+/// green.
+#[must_use]
+pub fn reds(events: &[Stamped]) -> Vec<String> {
+    judge(all(), events)
+        .into_iter()
+        .filter_map(|(name, verdict)| match verdict {
+            Verdict::Red { at, why } => Some(format!("judge {name}: red at event {at}: {why}")),
+            Verdict::Green => None,
         })
         .collect()
 }

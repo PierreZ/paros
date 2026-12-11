@@ -14,6 +14,8 @@
 //!   [`judge::Verdict`].
 //! - [`level`]: the fault levels, from no fault to every fault family.
 //! - [`system`]: what a system under test gives the simulation.
+//! - [`topology`] and [`runner`]: the tasks that a seed draws, where they
+//!   run, and the [`runner::Recorder`] that the wrappers of a task call.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
 //!
@@ -27,5 +29,7 @@ pub mod event;
 pub mod judge;
 pub mod level;
 pub mod operation;
+pub mod runner;
 pub mod system;
+pub mod topology;
 pub mod workload;

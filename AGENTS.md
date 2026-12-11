@@ -751,8 +751,9 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   (exploration with moonpool-walk, branch coverage with moonpool-explorer's sancov reader). On
   `paros-consensus` only.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
-  (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels and
-  four judges, tested on hand-written histories. It depends on no paros crate yet; the
+  (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels,
+  four judges tested on hand-written histories, and the runner that starts the tasks of a
+  drawn topology and records what they promise, vote and send. It depends on no paros crate yet; the
   journal under test comes in step 3. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the

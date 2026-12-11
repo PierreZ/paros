@@ -138,7 +138,8 @@ fn view(leader: LeaderUuid, next: u64, first: u64) -> View {
 }
 
 /// The start of every history: `L1` becomes the leader and writes the
-/// three blocks, acknowledged. An acceptor promises and votes.
+/// three blocks, acknowledged. An acceptor promises and votes, and sends
+/// each once it is durable.
 fn start() -> (History, [Block; 3]) {
     let [b1, b2, b3] = chain();
     let mut h = History::default();
@@ -155,7 +156,17 @@ fn start() -> (History, [Block; 3]) {
         acceptor: AcceptorId(1),
         ballot: Ballot { round: 1, node: 1 },
     });
+    h.push(Event::PromiseSent {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 1, node: 1 },
+    });
     h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 7,
+    });
+    h.push(Event::VoteSent {
         acceptor: AcceptorId(1),
         slot: 0,
         ballot: Ballot { round: 1, node: 1 },
@@ -582,6 +593,51 @@ fn two_values_at_one_slot_and_ballot_are_red() {
         value: 8,
     });
     h.assert_red("votes", at, "two values");
+}
+
+#[test]
+fn a_promise_sent_before_it_is_durable_is_red() {
+    let (mut h, _) = start();
+    let ballot = Ballot { round: 2, node: 1 };
+    let at = h.push(Event::PromiseSent {
+        acceptor: AcceptorId(1),
+        ballot,
+    });
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot,
+    });
+    h.assert_red("votes", at, "sent a promise");
+}
+
+#[test]
+fn a_vote_sent_before_it_is_durable_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::VoteSent {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.assert_red("votes", at, "sent a vote");
+}
+
+#[test]
+fn a_vote_sent_with_another_value_than_the_durable_one_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::VoteSent {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.assert_red("votes", at, "sent a vote");
 }
 
 #[test]

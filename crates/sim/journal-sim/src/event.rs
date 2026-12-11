@@ -6,8 +6,13 @@
 //!   ([`Event::Call`], [`Event::Answer`]), the state of the hash chain
 //!   after each acknowledged block ([`Event::AppendBlock`]), then
 //!   [`Event::Quiet`];
-//! - the system under test: what each acceptor promises and votes, once it
-//!   is durable ([`Event::Boot`], [`Event::Promise`], [`Event::Vote`]).
+//! - the system under test, through the wrappers of the runner
+//!   ([`crate::runner::Recorder`]): what each acceptor promises and votes
+//!   once it is durable ([`Event::Boot`], [`Event::Promise`],
+//!   [`Event::Vote`]), and each promise and vote that it sends
+//!   ([`Event::PromiseSent`], [`Event::VoteSent`]).
+//!
+//! The registry keeps only what a judge reads.
 //!
 //! The stream lives in a [`Registry`] in memory, outside the simulated
 //! processes. It is in the state of the iteration
@@ -98,6 +103,26 @@ pub enum Event {
         /// The ballot of the vote.
         ballot: Ballot,
         /// A fingerprint of the value voted for, chosen by the system.
+        value: u64,
+    },
+    /// An acceptor hands a promise of `ballot` to its network. Recorded
+    /// before the bytes leave, so that the judge of votes sees a promise
+    /// that leaves before it is durable.
+    PromiseSent {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The ballot it promises.
+        ballot: Ballot,
+    },
+    /// An acceptor hands a vote to its network, before the bytes leave.
+    VoteSent {
+        /// The acceptor.
+        acceptor: AcceptorId,
+        /// The slot of the log.
+        slot: u64,
+        /// The ballot of the vote.
+        ballot: Ballot,
+        /// A fingerprint of the value voted for.
         value: u64,
     },
     /// The faults stopped and the workload makes its last reads. From here
