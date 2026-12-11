@@ -21,6 +21,7 @@ const PAGE_OF: Record<string, [string, string]> = {
   "paros-authz-biscuit": ["parosd/", "parosd"],
   "paros": ["consensus/deployments/", "the deployments"],
   "consensus-sim": ["engineering/simulation/", "simulation"],
+  "journal-sim": ["engineering/simulation/", "simulation"],
   "paros-wasm": ["paxos/", "the Paxos pages"],
 };
 same("crates of the workspace", "the home page", CRATES.map((c) => c.name), Object.keys(PAGE_OF));

@@ -30,4 +30,6 @@ operations.
 
 CI: a pull request that changes only this crate (or Markdown) runs only its
 tests, with no job of the consensus core (`scripts/ci-plan.py`, `JOURNAL`).
-A new journal crate joins `JOURNAL` there and in `.github/workflows/rust.yml`.
+A new journal crate joins `JOURNAL` there and in `.github/workflows/rust.yml`,
+and gets a line in `PAGE_OF` of `website/site/src/pages/index.astro` (the
+site build fails without it).
