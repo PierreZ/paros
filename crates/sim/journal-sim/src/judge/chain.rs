@@ -1,0 +1,366 @@
+//! The judge of the hash chain: one chain, with no hole, no swap and no
+//! lost block.
+//!
+//! The writers of the workload write one hash chain ([`Block`]): each block
+//! links to the digest `H` of the chain before it, and after each
+//! acknowledged block the writer records [`Event::AppendBlock`] with `N`
+//! and `H`. The judge folds every block that an answer names, at its
+//! position, and turns red when:
+//!
+//! - two answers name two different blocks at one position (a truncate
+//!   does not free a position: a block below `first_seq` is gone, and no
+//!   other block ever takes its place);
+//! - a block carries another `N` than its position plus one (a block
+//!   written twice or moved);
+//! - a block does not link to the block before it (a hole, a swap or a
+//!   block of another chain), or the first block does not start from the
+//!   empty chain;
+//! - a block that a read returns has another digest than the
+//!   [`Event::AppendBlock`] that its writer recorded at the same `N`, or two
+//!   writers recorded two digests at one `N`;
+//! - an acknowledged block is lost: a read sent after
+//!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
+//!   the last reads after [`Event::Quiet`] do not return every acknowledged
+//!   block at or above the `first_seq` they saw;
+//! - a view shows a `first_seq` above every truncate sent before it, so a
+//!   block left by another way;
+//! - an answer does not have the shape of its call: a `Written` or
+//!   `Duplicate` answer at another position or with another count than its
+//!   write, or a read that does not return exactly `min(max, next_seq -
+//!   from)` blocks from the position it asked for, or a `Truncated` answer
+//!   to a position at or above the `first_seq` it names.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::event::{Event, Stamped};
+use crate::judge::{Calls, Floor, Judge, Verdict, red};
+use crate::operation::{Answer, Block, Digest, Operation};
+
+/// Turns red when the journal breaks the hash chain or loses a block.
+#[derive(Debug, Default)]
+pub struct Chain {
+    calls: Calls,
+    /// The first block that an answer named at each position, and the
+    /// event that named it.
+    blocks: BTreeMap<u64, (Block, u64)>,
+    /// The digest that a writer recorded after the block at each position,
+    /// and the event that recorded it.
+    acked: BTreeMap<u64, (Digest, u64)>,
+    /// The `N` of each [`Event::AppendBlock`], as a running maximum.
+    acked_end: Floor,
+    /// The highest `up_to` of the truncates sent, as a running maximum over
+    /// the sends.
+    truncated: Floor,
+    /// Did the run reach [`Event::Quiet`]?
+    quiet: bool,
+    /// The positions that the reads after [`Event::Quiet`] returned.
+    read_after_quiet: BTreeSet<u64>,
+    /// The highest `first_seq` that an answer after [`Event::Quiet`] named.
+    first_after_quiet: u64,
+    verdict: Option<Verdict>,
+}
+
+impl Chain {
+    /// An answer at `at` names `block` at `position`.
+    fn claim(&mut self, at: u64, position: u64, block: Block) -> Option<Verdict> {
+        let (first, by) = *self.blocks.entry(position).or_insert((block, at));
+        if first != block {
+            return Some(red(
+                at,
+                format!(
+                    "position {position} holds block {first:?} (event {by}) and block \
+                     {block:?} (event {at})"
+                ),
+            ));
+        }
+        if by != at {
+            // Judged when it was first named.
+            return None;
+        }
+        if block.n != position + 1 {
+            return Some(red(
+                at,
+                format!(
+                    "the block at {position} carries N = {}: a block written twice, or at \
+                     another position",
+                    block.n
+                ),
+            ));
+        }
+        let before = match position.checked_sub(1) {
+            None => Some(Digest::EMPTY),
+            Some(previous) => self.blocks.get(&previous).map(|(b, _)| b.digest()),
+        };
+        if let Some(digest) = before
+            && block.prev != digest
+        {
+            return Some(red(
+                at,
+                format!(
+                    "the block at {position} links to {:?}, and the chain before it ends at \
+                     {digest:?}: a hole, a swap or a block of another chain",
+                    block.prev
+                ),
+            ));
+        }
+        if let Some((next, _)) = self.blocks.get(&(position + 1))
+            && next.prev != block.digest()
+        {
+            return Some(red(
+                at,
+                format!(
+                    "the block at {} links to {:?}, and the chain up to {position} ends at \
+                     {:?}: a hole, a swap or a block of another chain",
+                    position + 1,
+                    next.prev,
+                    block.digest()
+                ),
+            ));
+        }
+        self.compare(at, position)
+    }
+
+    /// Compares the block at `position` with the digest that its writer
+    /// recorded, when both are known.
+    fn compare(&self, at: u64, position: u64) -> Option<Verdict> {
+        let (block, _) = self.blocks.get(&position)?;
+        let (digest, by) = self.acked.get(&position)?;
+        (block.digest() != *digest).then(|| {
+            red(
+                at,
+                format!(
+                    "block {} was acknowledged with H = {digest:?} (event {by}), and the \
+                     journal holds {block:?} there, with H = {:?}",
+                    position + 1,
+                    block.digest()
+                ),
+            )
+        })
+    }
+
+    /// A writer recorded `H` = `h` after block `n`.
+    fn append(&mut self, at: u64, n: u64, h: Digest) -> Option<Verdict> {
+        let Some(position) = n.checked_sub(1) else {
+            return Some(red(at, "a writer recorded a chain of 0 blocks".into()));
+        };
+        let (first, by) = *self.acked.entry(position).or_insert((h, at));
+        if first != h {
+            return Some(red(
+                at,
+                format!(
+                    "block {n} was acknowledged twice, with H = {first:?} (event {by}) and \
+                     H = {h:?} (event {at})"
+                ),
+            ));
+        }
+        self.acked_end.raise(at, n);
+        self.compare(at, position)
+    }
+
+    /// Checks the view of an answer to `op`, first sent at `sent`.
+    ///
+    /// Only the view of a read must show every block acknowledged before
+    /// the read was sent: a read is linearizable. A refusal may name the
+    /// view of a task that is behind, so its `next_seq` is not judged. No
+    /// view, of any answer, may name a `first_seq` that no truncate asked.
+    fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
+        let view = answer.view()?;
+        if let Operation::Read { .. } = op
+            && let Some((acked_at, end)) = self.acked_end.before(sent)
+            && view.next_seq.0 < end
+        {
+            return Some(red(
+                at,
+                format!(
+                    "a read was sent after block {end} was acknowledged (event {acked_at}), and \
+                     its view {view:?} ends before it"
+                ),
+            ));
+        }
+        let allowed = self.truncated.before(at).map_or(0, |(_, up_to)| up_to);
+        if view.first_seq.0 > allowed {
+            return Some(red(
+                at,
+                format!(
+                    "a view names first_seq {} and no truncate up to it was sent",
+                    view.first_seq.0
+                ),
+            ));
+        }
+        if self.quiet {
+            self.first_after_quiet = self.first_after_quiet.max(view.first_seq.0);
+        }
+        None
+    }
+
+    fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        self.calls.observe(event);
+        let at = event.seq;
+        let (call, answer) = match &event.event {
+            Event::Quiet => {
+                self.quiet = true;
+                return None;
+            }
+            Event::Call {
+                op: Operation::Truncate { up_to, .. },
+                ..
+            } => {
+                self.truncated.raise(at, up_to.0);
+                return None;
+            }
+            Event::AppendBlock { n, h, .. } => return self.append(at, *n, *h),
+            Event::Answer { call, answer, .. } => (*call, answer),
+            _ => return None,
+        };
+        let (op, sent) = self.calls.get(call)?;
+        let op = op.clone();
+        if let Some(verdict) = self.view(at, &op, sent, answer) {
+            return Some(verdict);
+        }
+        match (op, answer) {
+            (
+                Operation::Write { seq, blocks, .. },
+                Answer::Written { seq: got, count } | Answer::Duplicate { seq: got, count },
+            ) => {
+                if *got != seq || *count != blocks.len() as u64 {
+                    return Some(red(
+                        at,
+                        format!(
+                            "call {} wrote {} blocks at {} and the answer says {count} at {}",
+                            call.0,
+                            blocks.len(),
+                            seq.0,
+                            got.0
+                        ),
+                    ));
+                }
+                (seq.0..)
+                    .zip(blocks)
+                    .find_map(|(position, block)| self.claim(at, position, block))
+            }
+            (
+                Operation::Read { from, max },
+                Answer::Records {
+                    from: got,
+                    blocks,
+                    view,
+                },
+            ) => {
+                let expected = view.next_seq.0.saturating_sub(from.0).min(u64::from(max));
+                if *got != from || from < view.first_seq || blocks.len() as u64 != expected {
+                    return Some(red(
+                        at,
+                        format!(
+                            "call {} read at most {max} from {} and got {} blocks from {} \
+                             with the view {view:?}: a read returns min(max, next_seq - from)",
+                            call.0,
+                            from.0,
+                            blocks.len(),
+                            got.0
+                        ),
+                    ));
+                }
+                if self.quiet {
+                    self.read_after_quiet
+                        .extend(from.0..from.0 + blocks.len() as u64);
+                }
+                (from.0..)
+                    .zip(blocks.clone())
+                    .find_map(|(position, block)| self.claim(at, position, block))
+            }
+            (
+                Operation::Read { from: position, .. } | Operation::Write { seq: position, .. },
+                Answer::Truncated(view),
+            ) => (position >= view.first_seq).then(|| {
+                red(
+                    at,
+                    format!(
+                        "call {} at {} was answered \"truncated\" with the view {view:?}: \
+                         its position is not below first_seq",
+                        call.0, position.0
+                    ),
+                )
+            }),
+            (op, answer) => (!fits(&op, answer)).then(|| {
+                red(
+                    at,
+                    format!(
+                        "call {} is a {} and its answer is {}",
+                        call.0,
+                        op.kind(),
+                        answer.kind()
+                    ),
+                )
+            }),
+        }
+    }
+}
+
+/// Can `answer` answer `op`? A system that answers a read with a write's
+/// answer broke its own protocol.
+fn fits(op: &Operation, answer: &Answer) -> bool {
+    match op {
+        Operation::Write { .. } => matches!(
+            answer,
+            Answer::Written { .. }
+                | Answer::Duplicate { .. }
+                | Answer::Refused(_)
+                | Answer::Truncated(_)
+                | Answer::Unknown
+        ),
+        Operation::Read { .. } => matches!(
+            answer,
+            Answer::Records { .. } | Answer::Truncated(_) | Answer::Unknown
+        ),
+        Operation::Truncate { .. } => matches!(
+            answer,
+            Answer::Trimmed(_) | Answer::TruncateRefused(_) | Answer::Unknown
+        ),
+        Operation::SetLeader { .. } => matches!(
+            answer,
+            Answer::Leader(_) | Answer::LeaderRefused(_) | Answer::Unknown
+        ),
+    }
+}
+
+impl Judge for Chain {
+    fn name(&self) -> &'static str {
+        "chain"
+    }
+
+    fn observe(&mut self, event: &Stamped) -> Verdict {
+        if self.verdict.is_none() {
+            self.verdict = self.judge(event);
+        }
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+
+    fn finish(&mut self) -> Verdict {
+        if self.verdict.is_none() {
+            let missing = if self.quiet {
+                self.acked
+                    .range(self.first_after_quiet..)
+                    .map(|(position, _)| *position)
+                    .find(|position| !self.read_after_quiet.contains(position))
+            } else {
+                None
+            };
+            if let Some(position) = missing {
+                self.verdict = Some(red(
+                    u64::MAX,
+                    format!(
+                        "acknowledged block {} (first_seq {}) is missing from the last reads",
+                        position + 1,
+                        self.first_after_quiet
+                    ),
+                ));
+            } else if !self.quiet && !self.acked.is_empty() {
+                self.verdict = Some(red(
+                    u64::MAX,
+                    "the run has acknowledged blocks and never reached the last reads".into(),
+                ));
+            }
+        }
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+}

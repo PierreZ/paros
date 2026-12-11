@@ -1,0 +1,21 @@
+[package]
+name = "journal-sim"
+description = "The simulation of one paros journal under moonpool-sim: a workload of the four calls, fault levels, and four judges over a hash chain"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Test only. The judges share no code with the journal they judge: they
+# depend on no paros crate. Every moonpool line uses the
+# same crates.io version as the `moonpool-assertions` line of
+# paros-consensus.
+[dependencies]
+moonpool-sim = "0.9.0"
+async-trait = "0.1"
+futures = "0.3"
+
+[lints]
+workspace = true

@@ -22,6 +22,7 @@ LAYER_TABLE='
 6 paros-authz-biscuit
 7 paros
 8 consensus-sim
+8 journal-sim
 8 paros-wasm
 '
 

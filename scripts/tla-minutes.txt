@@ -15,7 +15,9 @@ batcher 1
 campaign-discovery 1.5
 check-quorum 3
 compartments 3
-ctrl-grid 12.5
+ctrl-grid 6.5
+ctrl-grid-majority 10.5
+ctrl-grid-restart 17.5
 decree 2
 decree-restart 13.5
 generations 18

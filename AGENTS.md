@@ -297,7 +297,11 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 
 A pull request that touches only the browser side (`website/**`, `scripts/build-wasm.sh`,
 Markdown, `docs/`, `specs/`, the TLA+ scripts) runs only the `wasm` job of `rust.yml`
-(`scripts/ci-plan.py rust`); a push to `main` runs everything. The `traces` jobs of the `TLA`
+(`scripts/ci-plan.py rust`); a push to `main` runs everything. A pull request that changes
+only files of the journal crates (not their `Cargo.toml`) and Markdown runs no job of the
+consensus core: `test` runs only the journal tests, and `traces`, `trace-edits`, the coverage
+jobs and `wasm` do not run (Pierre, 2026-12-11; `JOURNAL` in `scripts/ci-plan.py` and in
+`rust.yml`). The `traces` jobs of the `TLA`
 workflow run only when the `traces` and `trace-edits` jobs of `rust.yml` do not, since those
 jobs run the same trace tests. Rust 2024 edition, toolchain pinned in `rust-toolchain.toml` (incl.
 `wasm32-unknown-unknown`), clippy pedantic on (`[workspace.lints]`). The whole workspace passes
@@ -746,6 +750,11 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   against the TLA+ models with TLC (moonpool-tla), and the coverage gate over every core probe
   (exploration with moonpool-walk, branch coverage with moonpool-explorer's sancov reader). On
   `paros-consensus` only.
+- `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
+  (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels and
+  four judges, tested on hand-written histories. It depends on no paros crate yet; the
+  journal under test comes in step 3. A pull request that changes only journal crates runs
+  no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the
   step-through diagrams of the Paxos pages (#811), on `paros-consensus` only.
 - `crates/support/paros-authz-biscuit` — Biscuit tokens (#245 (Biscuit tokens)): root keys,

@@ -41,3 +41,4 @@ specs/tla/*/states/
 
 # TLAPS writes its fingerprint cache beside each proof (scripts/check-proofs.sh).
 specs/tla/**/*.tlaps/
+__pycache__/

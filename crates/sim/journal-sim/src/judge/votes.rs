@@ -1,0 +1,112 @@
+//! The judge of votes: an acceptor never takes back what it promised or
+//! voted.
+//!
+//! It reads only the events of the system under test (`Boot`, `Promise`,
+//! `Vote`) and holds each acceptor to three rules:
+//!
+//! - its promise never goes down: each `Promise`, and the promise of each
+//!   `Boot`, is at or above the highest promise it reported before;
+//! - it votes at or above its promise: a `Vote` has a ballot at or above the
+//!   highest promise it reported;
+//! - one value per slot and ballot: two `Vote` events at one slot and one
+//!   ballot name one value.
+//!
+//! The judges of the answers can miss a broken flight rule: a crash takes
+//! back a promise, and no read sees it until another fault meets it. This
+//! judge sees it at the boot.
+
+use std::collections::BTreeMap;
+
+use crate::event::{AcceptorId, Ballot, Event, Stamped};
+use crate::judge::{Judge, Verdict, red};
+
+/// Turns red when an acceptor takes back a promise or a vote.
+#[derive(Debug, Default)]
+pub struct Votes {
+    /// The highest promise each acceptor reported.
+    promised: BTreeMap<AcceptorId, Ballot>,
+    /// The value of each vote, by acceptor, slot and ballot.
+    voted: BTreeMap<(AcceptorId, u64, Ballot), u64>,
+    verdict: Option<Verdict>,
+}
+
+impl Votes {
+    fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        let at = event.seq;
+        match &event.event {
+            Event::Boot { acceptor, promise }
+            | Event::Promise {
+                acceptor,
+                ballot: promise,
+            } => {
+                let highest = self.promised.entry(*acceptor).or_default();
+                if *promise < *highest {
+                    let what = if matches!(event.event, Event::Boot { .. }) {
+                        "booted with"
+                    } else {
+                        "promised"
+                    };
+                    return Some(red(
+                        at,
+                        format!(
+                            "acceptor {} {what} {promise:?} after it promised {highest:?}",
+                            acceptor.0
+                        ),
+                    ));
+                }
+                *highest = *promise;
+                None
+            }
+            Event::Vote {
+                acceptor,
+                slot,
+                ballot,
+                value,
+            } => {
+                let promised = self.promised.get(acceptor).copied().unwrap_or_default();
+                if *ballot < promised {
+                    return Some(red(
+                        at,
+                        format!(
+                            "acceptor {} voted at slot {slot} under {ballot:?}, below its \
+                             promise {promised:?}",
+                            acceptor.0
+                        ),
+                    ));
+                }
+                let first = *self
+                    .voted
+                    .entry((*acceptor, *slot, *ballot))
+                    .or_insert(*value);
+                (first != *value).then(|| {
+                    red(
+                        at,
+                        format!(
+                            "acceptor {} voted two values at slot {slot} under {ballot:?}: \
+                             {first:#x} and {value:#x}",
+                            acceptor.0
+                        ),
+                    )
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Judge for Votes {
+    fn name(&self) -> &'static str {
+        "votes"
+    }
+
+    fn observe(&mut self, event: &Stamped) -> Verdict {
+        if self.verdict.is_none() {
+            self.verdict = self.judge(event);
+        }
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+
+    fn finish(&mut self) -> Verdict {
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+}
