@@ -8,6 +8,9 @@
 #   whose version is not on crates.io yet, tags `v{version}` and publishes the
 #   GitHub release. On any other push it publishes nothing.
 # Pierre decides when to release: only he merges a release pull request.
+# The release job has one pending run at most (its concurrency group). If a
+# later push cancels the run of a release-PR merge, use "Re-run jobs" on that
+# cancelled run: it publishes from the same commit.
 name: Release-plz
 
 on:

@@ -70,7 +70,7 @@ name = "paros-wasm"
 release = false
 publish = false
 
-# The Biscuit tokens: not released yet (#400).
+# The Biscuit tokens: not released yet (#400 (keygen and offline tokens)).
 [[package]]
 name = "paros-authz-biscuit"
 release = false
