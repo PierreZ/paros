@@ -308,11 +308,12 @@ and name it in the PR description.
 **Releases** (Pierre, 2026-11-21: release-plz back on, publish more often; he decides when).
 `release-plz.toml` and `.github/workflows/release-plz.yml`. The public crates are
 `paros-consensus`, `paros-controller` and `paros`, at one version (`version_group`), one `v{version}` tag and one
-draft GitHub release. release-plz creates and writes every changelog; none is written by hand.
+GitHub release. release-plz creates and writes every changelog; none is written by hand.
 `consensus-sim`, `paros-wasm` and `paros-authz-biscuit` stay `publish = false`. A push to `main`
-only opens or updates the release pull request. **Nothing publishes by itself**: only Pierre
-merges a release pull request, and only Pierre starts the `release` job (workflow_dispatch),
-which publishes. An agent never merges a release pull request and never starts that job.
+opens or updates the release pull request. **The merge of the release pull request publishes**
+(Pierre, 2026-12-11: the same behaviour as moonpool; `release_always = false`): the `release`
+job runs on every push to `main` and publishes only on the merge of a release pull request.
+Only Pierre merges a release pull request; an agent never does.
 A new
 public crate (for example `parosd`) gets the crates.io metadata, a `version` on
 its workspace dependency line, and a `[[package]]` entry in the `paros` group of
