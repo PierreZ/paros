@@ -16,6 +16,8 @@ authors.workspace = true
 moonpool-sim = "0.9.0"
 paros-consensus.workspace = true
 paros-journal = { path = "../../lib/paros-journal" }
+paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
+moonpool-rpc = "0.9.0"
 async-trait = "0.1"
 futures = "0.3"
 

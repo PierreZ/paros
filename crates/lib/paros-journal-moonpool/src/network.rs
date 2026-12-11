@@ -1,0 +1,446 @@
+//! The network of paros-journal on moonpool-rpc.
+//!
+//! The program owns its moonpool-rpc runtime: it creates the
+//! `RpcDriver`, polls it, and gives its `RpcHandle` to
+//! [`JournalRpc::register`]. The journal never opens a port and never
+//! chooses an address. [`JournalRpc`] registers one well-known endpoint for
+//! each kind of packet ([`crate::methods`]) on that runtime, and hands each
+//! packet that comes in to the task that it names. One runtime can carry
+//! many tasks of many journals: [`JournalRpc::network`] gives the
+//! [`RpcNetwork`] of one of them.
+//!
+//! The endpoints are well-known, so a sender reaches a task again after the
+//! task restarts at the same address. The endpoints are public: stage 1 has
+//! one journal, no tenant and no token.
+//!
+//! The simulated network of moonpool keeps the order on a connection and
+//! never repeats a packet. The journal must survive both, so [`RpcNetwork`]
+//! has two fault points of its own, which fire only in a simulation: a
+//! packet sent two times, and a packet held back and sent after the next
+//! one.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+
+use moonpool_buggify::buggify;
+use moonpool_rpc::{
+    AccessClass, IncomingRequest, RequestStream, RpcError, RpcHandle, RpcMethod, RpcProviders,
+    WellKnownRef,
+};
+use paros_consensus::journal::JournalId;
+use paros_journal::config::Address;
+use paros_journal::ports::Network;
+use paros_journal::wire::Packet;
+
+use crate::address;
+use crate::methods::{
+    CallAnswerMethod, CleanUpMethod, Envelope, Kind, MatchMethod, MatchmakerAnswerMethod,
+    PeerMethod, ReadMethod, ReconfigureMethod, SetLeaderMethod, TruncateMethod, WriteMethod,
+    decode, encode,
+};
+
+/// The most packets that wait for one task. A packet beyond it is dropped,
+/// like a lost one: a task that does not keep up loses packets, never
+/// memory.
+pub const MAILBOX_PACKETS: usize = 1024;
+
+/// The key of a task on a runtime: its journal and its name.
+type Key = (u64, String);
+
+/// The journal on one moonpool-rpc runtime: the endpoints of every kind of
+/// packet, and the mailbox of each task that the runtime carries.
+pub struct JournalRpc<P: RpcProviders> {
+    rpc: RpcHandle<P>,
+    shared: Arc<Shared>,
+}
+
+impl<P: RpcProviders> Clone for JournalRpc<P> {
+    fn clone(&self) -> Self {
+        Self {
+            rpc: self.rpc.clone(),
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl<P: RpcProviders> JournalRpc<P> {
+    /// Registers the endpoints of the journal on the runtime of `rpc`.
+    /// Call it once for each runtime.
+    ///
+    /// # Errors
+    ///
+    /// The runtime refused a registration: it stopped, or the endpoints of
+    /// the journal are already registered on it.
+    pub fn register(rpc: &RpcHandle<P>) -> Result<Self, RpcError> {
+        let inlets: Vec<Box<dyn Inlet>> = vec![
+            inlet::<P, PeerMethod>(rpc, Kind::Peer)?,
+            inlet::<P, MatchMethod>(rpc, Kind::Match)?,
+            inlet::<P, CleanUpMethod>(rpc, Kind::CleanUp)?,
+            inlet::<P, ReconfigureMethod>(rpc, Kind::Reconfigure)?,
+            inlet::<P, WriteMethod>(rpc, Kind::Write)?,
+            inlet::<P, ReadMethod>(rpc, Kind::Read)?,
+            inlet::<P, SetLeaderMethod>(rpc, Kind::SetLeader)?,
+            inlet::<P, TruncateMethod>(rpc, Kind::Truncate)?,
+            inlet::<P, MatchmakerAnswerMethod>(rpc, Kind::MatchmakerAnswer)?,
+            inlet::<P, CallAnswerMethod>(rpc, Kind::CallAnswer)?,
+        ];
+        Ok(Self {
+            rpc: rpc.clone(),
+            shared: Arc::new(Shared {
+                router: Mutex::new(Router {
+                    inlets,
+                    mailboxes: BTreeMap::new(),
+                    networks: 0,
+                }),
+                wakers: Arc::new(Fanout::default()),
+            }),
+        })
+    }
+
+    /// The network of the task at `me` in journal `journal`. `me` is the
+    /// address of the task in the configuration of the journal
+    /// ([`crate::address()`]); its socket is the address of this runtime.
+    ///
+    /// A second network at the same address replaces the first one: the
+    /// packets go to the new one, and the old one gets none.
+    ///
+    /// # Errors
+    ///
+    /// `me` is not an address of this crate: [`io::ErrorKind::InvalidInput`].
+    pub fn network(&self, journal: JournalId, me: &Address) -> io::Result<RpcNetwork<P>> {
+        let (_, task) = address::parse(me)?;
+        let key = (journal.0, task.to_owned());
+        let mut router = self.shared.router();
+        router.networks += 1;
+        let owner = router.networks;
+        router.mailboxes.insert(
+            key.clone(),
+            Mailbox {
+                owner,
+                packets: VecDeque::new(),
+            },
+        );
+        drop(router);
+        Ok(RpcNetwork {
+            journal,
+            key,
+            owner,
+            rpc: self.rpc.clone(),
+            shared: Arc::clone(&self.shared),
+            held: Mutex::new(None),
+        })
+    }
+}
+
+/// What the networks of one runtime share.
+struct Shared {
+    router: Mutex<Router>,
+    /// The waker of each task that waits for a packet.
+    wakers: Arc<Fanout>,
+}
+
+impl Shared {
+    fn router(&self) -> MutexGuard<'_, Router> {
+        self.router.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The endpoints of a runtime and the mailboxes of its tasks.
+struct Router {
+    inlets: Vec<Box<dyn Inlet>>,
+    mailboxes: BTreeMap<Key, Mailbox>,
+    /// The number of the last network created on this runtime.
+    networks: u64,
+}
+
+/// The packets that wait for one task, and the network that owns them.
+struct Mailbox {
+    owner: u64,
+    packets: VecDeque<Packet>,
+}
+
+impl Router {
+    /// Takes every packet that came in, and puts each in the mailbox of
+    /// its task. Returns `false` once every endpoint is closed: the
+    /// runtime stopped.
+    fn pump(&mut self, cx: &mut Context<'_>, wakers: &Fanout) -> bool {
+        let mut open = false;
+        for inlet in &mut self.inlets {
+            loop {
+                match inlet.poll(cx) {
+                    Poll::Ready(Some(envelope)) => {
+                        Self::deliver(&mut self.mailboxes, inlet.kind(), envelope, wakers);
+                    }
+                    Poll::Ready(None) => break,
+                    Poll::Pending => {
+                        open = true;
+                        break;
+                    }
+                }
+            }
+        }
+        open
+    }
+
+    /// Puts the packet of `envelope` in the mailbox of its task. A packet
+    /// for no task of this runtime (one that is not running now), a body
+    /// that does not decode, or a full mailbox drops it: the packet is
+    /// lost.
+    fn deliver(
+        mailboxes: &mut BTreeMap<Key, Mailbox>,
+        kind: Kind,
+        envelope: Envelope,
+        wakers: &Fanout,
+    ) {
+        let key = (envelope.journal, envelope.target);
+        let Some(mailbox) = mailboxes.get_mut(&key) else {
+            return;
+        };
+        let Some(packet) = decode(kind, &envelope.body) else {
+            return;
+        };
+        if mailbox.packets.len() < MAILBOX_PACKETS {
+            mailbox.packets.push_back(packet);
+            wakers.wake(&key);
+        }
+    }
+}
+
+/// One endpoint of the runtime, whatever its method.
+trait Inlet: Send {
+    fn kind(&self) -> Kind;
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Envelope>>;
+}
+
+/// The endpoint of method `M`, for packets of `kind`.
+struct Endpoint<M: RpcMethod> {
+    kind: Kind,
+    requests: RequestStream<M>,
+}
+
+impl<M: RpcMethod<Request = Envelope>> Inlet for Endpoint<M> {
+    fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<Envelope>> {
+        self.requests.poll_recv(cx).map(|request| {
+            request.map(|IncomingRequest { request, reply }| {
+                // A one-way request has no reply: the journal answers with
+                // a packet of its own.
+                reply.never_reply();
+                request
+            })
+        })
+    }
+}
+
+/// Registers the well-known endpoint of method `M` on `rpc`.
+fn inlet<P: RpcProviders, M: RpcMethod<Request = Envelope>>(
+    rpc: &RpcHandle<P>,
+    kind: Kind,
+) -> Result<Box<dyn Inlet>, RpcError> {
+    let (_, requests) = rpc.register_well_known::<M>(kind.well_known(), AccessClass::Public)?;
+    Ok(Box::new(Endpoint { kind, requests }))
+}
+
+/// The wakers of the tasks of one runtime. The endpoints wake this one
+/// waker, and it wakes every task that waits: any task that polls takes
+/// the packets of all of them, so no task sleeps on a packet that came in
+/// while another one polled.
+#[derive(Default)]
+struct Fanout(Mutex<BTreeMap<Key, Waker>>);
+
+impl Fanout {
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<Key, Waker>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, key: &Key, waker: &Waker) {
+        let mut wakers = self.lock();
+        match wakers.get_mut(key) {
+            Some(known) if known.will_wake(waker) => {}
+            Some(known) => known.clone_from(waker),
+            None => {
+                wakers.insert(key.clone(), waker.clone());
+            }
+        }
+    }
+
+    fn wake(&self, key: &Key) {
+        let waker = self.lock().get(key).cloned();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn remove(&self, key: &Key) {
+        self.lock().remove(key);
+    }
+}
+
+impl Wake for Fanout {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let wakers: Vec<Waker> = self.lock().values().cloned().collect();
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+/// The network of one task (or one handle) of a journal, on a moonpool-rpc
+/// runtime.
+pub struct RpcNetwork<P: RpcProviders> {
+    journal: JournalId,
+    key: Key,
+    /// The number of this network on its runtime.
+    owner: u64,
+    rpc: RpcHandle<P>,
+    shared: Arc<Shared>,
+    /// A packet held back by the reorder fault point, sent after the next
+    /// one.
+    held: Mutex<Option<(Address, Packet)>>,
+}
+
+impl<P: RpcProviders> RpcNetwork<P> {
+    /// Sends `packet` to `to` once, with no fault point.
+    fn send_once(&self, to: &Address, packet: &Packet) -> io::Result<()> {
+        let (socket, task) = address::parse(to)?;
+        let envelope = Envelope {
+            journal: self.journal.0,
+            target: task.to_owned(),
+            body: encode(packet).map_err(io::Error::other)?,
+        };
+        let sent = match Kind::of(packet) {
+            kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, &envelope),
+            kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, &envelope),
+            kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, &envelope),
+            kind @ Kind::Reconfigure => self.send_as::<ReconfigureMethod>(kind, socket, &envelope),
+            kind @ Kind::Write => self.send_as::<WriteMethod>(kind, socket, &envelope),
+            kind @ Kind::Read => self.send_as::<ReadMethod>(kind, socket, &envelope),
+            kind @ Kind::SetLeader => self.send_as::<SetLeaderMethod>(kind, socket, &envelope),
+            kind @ Kind::Truncate => self.send_as::<TruncateMethod>(kind, socket, &envelope),
+            kind @ Kind::MatchmakerAnswer => {
+                self.send_as::<MatchmakerAnswerMethod>(kind, socket, &envelope)
+            }
+            kind @ Kind::CallAnswer => self.send_as::<CallAnswerMethod>(kind, socket, &envelope),
+        };
+        sent.map_err(io::Error::other)
+    }
+
+    /// Sends `envelope` on the well-known endpoint of `M`, the method of
+    /// `kind`, at `socket`.
+    fn send_as<M: RpcMethod<Request = Envelope>>(
+        &self,
+        kind: Kind,
+        socket: SocketAddr,
+        envelope: &Envelope,
+    ) -> Result<(), RpcError> {
+        let endpoint = WellKnownRef::<M>::new(
+            moonpool_rpc::BootstrapAddress::Resolved(socket),
+            kind.well_known(),
+            AccessClass::Public,
+        );
+        self.rpc.client(&endpoint.at(socket)).send(envelope)
+    }
+
+    /// Sends the packet that the reorder fault point held back, if any.
+    fn release_held(&self) {
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((to, packet)) = held {
+            // The held packet already counts as sent: an error loses it.
+            let _ = self.send_once(&to, &packet);
+        }
+    }
+}
+
+impl<P: RpcProviders> Network for RpcNetwork<P> {
+    fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+        // moonpool-rpc queues a one-way request at once: nothing to wait for.
+        std::future::ready(self.send_now(to, packet))
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.receive_now().await
+    }
+}
+
+impl<P: RpcProviders> RpcNetwork<P> {
+    /// [`Network::send`], with the two fault points.
+    fn send_now(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        // Reorder: hold this packet back, and send it after the next one.
+        // A held packet also leaves at the next receive, so it is late,
+        // never lost for good.
+        if buggify!() {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            if held.is_none() {
+                *held = Some((to.clone(), packet));
+                return Ok(());
+            }
+        }
+        let sent = self.send_once(to, &packet);
+        // Repeat: the same packet a second time.
+        if sent.is_ok() && buggify!() {
+            let _ = self.send_once(to, &packet);
+        }
+        self.release_held();
+        sent
+    }
+
+    /// [`Network::receive`].
+    async fn receive_now(&self) -> io::Result<Packet> {
+        self.release_held();
+        std::future::poll_fn(|cx| {
+            self.shared.wakers.set(&self.key, cx.waker());
+            let mut router = self.shared.router();
+            let fanout = Waker::from(Arc::clone(&self.shared.wakers));
+            let mut endpoints = Context::from_waker(&fanout);
+            let open = router.pump(&mut endpoints, &self.shared.wakers);
+            match router.mailboxes.get_mut(&self.key) {
+                Some(mailbox) if mailbox.owner == self.owner => {
+                    if let Some(packet) = mailbox.packets.pop_front() {
+                        return Poll::Ready(Ok(packet));
+                    }
+                }
+                _ => {
+                    return Poll::Ready(Err(io::Error::other(
+                        "another network took the address of this task",
+                    )));
+                }
+            }
+            if open {
+                Poll::Pending
+            } else {
+                Poll::Ready(Err(io::Error::other("the rpc runtime stopped")))
+            }
+        })
+        .await
+    }
+}
+
+impl<P: RpcProviders> Drop for RpcNetwork<P> {
+    fn drop(&mut self) {
+        let mut router = self.shared.router();
+        // A network that replaced this one keeps its mailbox and its waker.
+        if router
+            .mailboxes
+            .get(&self.key)
+            .is_some_and(|mailbox| mailbox.owner == self.owner)
+        {
+            router.mailboxes.remove(&self.key);
+            self.shared.wakers.remove(&self.key);
+        }
+    }
+}

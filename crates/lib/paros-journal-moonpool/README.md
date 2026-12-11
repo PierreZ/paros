@@ -1,0 +1,54 @@
+# paros-journal-moonpool
+
+The moonpool side of `paros-journal`. The journal library reaches the
+outside through four traits; this crate implements three of them on
+moonpool:
+
+- the network, on moonpool-rpc with protobuf;
+- the clock and the random values, on the moonpool providers.
+
+The storage on moonpool-journal comes next. This version runs in the
+simulation only (stage 1 of the journal plan).
+
+## How a program uses it
+
+1. It creates its own moonpool-rpc runtime (`RpcDriver::listen`) and polls
+   the driver. The journal never opens a port and never chooses an address.
+2. It calls `JournalRpc::register` once on the handle of that runtime. This
+   registers one well-known endpoint for each kind of packet.
+3. It writes the address of each task in the configuration of the journal
+   as `ip:port/task` (`address(socket, "node-1")`). One runtime can carry
+   many tasks: the name after the socket picks the task.
+4. It gives each task, and each handle, its network:
+   `JournalRpc::network(journal, &address)`.
+
+The endpoints are well-known, so a task keeps its address across a
+restart. They are public: stage 1 has one journal, no tenant and no token.
+
+## The protocol
+
+Each packet is one protobuf `Envelope`: the journal id, the task that the
+packet goes to, and the packet in the encoding of the core (`postcard` over
+the `serde` derives of `paros-consensus`). The eight calls of the journal
+(a message between nodes; match, clean up and reconfigure to a matchmaker;
+write, read, set leader and truncate of a handle) and the two answers are
+ten one-way methods. A full protobuf description of each field waits for
+the freeze of the formats.
+
+## Faults
+
+The simulated network of moonpool keeps the order on a connection and
+never repeats a message. The journal must survive both, so `RpcNetwork`
+has two fault points (`buggify!`), which fire only in a simulation: a
+packet sent two times, and a packet held back and sent after the next one.
+
+## Reading order
+
+1. `examples/journal_sim.rs`: one journal on three machines under
+   moonpool-sim, and a program that makes the four calls.
+2. `src/network.rs`: `JournalRpc` and `RpcNetwork`.
+3. `src/methods.rs`: the envelope and the methods.
+4. `src/address.rs` and `src/time.rs`.
+
+The simulation that judges this crate with the journal is
+`crates/sim/journal-sim`.

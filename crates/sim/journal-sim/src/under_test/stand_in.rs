@@ -1,45 +1,30 @@
-//! The stand-ins of the storage and the network of paros-journal, until
+//! The stand-in of the storage of paros-journal, until the storage of
 //! paros-journal-moonpool exists (the next step of the plan).
 //!
-//! - [`Disks`]: the storage of each task, in memory, in the state of the
-//!   iteration. A persist is durable when it returns, and a disk survives
-//!   every reboot of its process. It never tears, rots or loses a write:
-//!   it is honest for the levels with no storage fault (the calm level and
-//!   the clean reboot), and for no level above them.
-//! - [`Wires`]: the network of each task and each handle, as queues in
-//!   memory. A packet reaches a live address at once, in order, and a
-//!   packet to an address with no live receiver (a process that is down) is
-//!   lost. It has no latency and never cuts, repeats or reorders: it is
-//!   honest for the calm level only. The moonpool network, with its
-//!   faults, comes with paros-journal-moonpool.
+//! [`Disks`]: the storage of each task, in memory, in the state of the
+//! iteration. A persist is durable when it returns, and a disk survives
+//! every reboot of its process. It never tears, rots or loses a write: it
+//! is honest for the levels with no storage fault (up to [`Level::LongDown`]),
+//! and for no level above them. It lives outside the simulated processes,
+//! like the registry: a process that reboots finds its disk again.
 //!
-//! Both live outside the simulated processes, like the registry: a process
-//! that reboots finds its disk again, and gets a new receiver at its
-//! address.
+//! [`Level::LongDown`]: crate::level::Level::LongDown
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::Poll;
 
-use futures::StreamExt;
-use futures::channel::mpsc;
 use moonpool_sim::StateHandle;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::{Config, WriteOp};
-use paros_journal::config::Address;
-use paros_journal::ports::{Network, Storage};
-use paros_journal::wire::Packet;
+use paros_journal::ports::Storage;
 
 use crate::topology::TaskId;
 
 /// The key of the disks in the state of the iteration.
 const DISKS: &str = "journal-sim stand-in disks";
-
-/// The key of the wires in the state of the iteration.
-const WIRES: &str = "journal-sim stand-in wires";
 
 /// The disk of one task.
 #[derive(Clone, Debug)]
@@ -153,66 +138,5 @@ impl Storage for MatchmakerDisk {
                 "the disk of a matchmaker is not a matchmaker's",
             )),
         })
-    }
-}
-
-/// The queues of the addresses of one iteration.
-#[derive(Clone, Default)]
-pub struct Wires(Arc<Mutex<BTreeMap<Address, mpsc::UnboundedSender<Packet>>>>);
-
-impl Wires {
-    /// The wires of this iteration.
-    #[must_use]
-    pub fn of(state: &StateHandle) -> Self {
-        if let Some(wires) = state.get::<Wires>(WIRES) {
-            return wires;
-        }
-        let wires = Self::default();
-        state.publish(WIRES, wires.clone());
-        wires
-    }
-
-    /// The network of `address`. A new receiver at an address replaces the
-    /// one before it: the process that held it is gone.
-    #[must_use]
-    pub fn bind(&self, address: Address) -> Wire {
-        let (sender, receiver) = mpsc::unbounded();
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(address, sender);
-        Wire {
-            wires: self.clone(),
-            receiver: Mutex::new(receiver),
-        }
-    }
-}
-
-/// The network of one address.
-pub struct Wire {
-    wires: Wires,
-    receiver: Mutex<mpsc::UnboundedReceiver<Packet>>,
-}
-
-impl Network for Wire {
-    fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
-        let wires = self.wires.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // A packet to an address with no live receiver is lost.
-        if let Some(sender) = wires.get(to) {
-            let _ = sender.unbounded_send(packet);
-        }
-        std::future::ready(Ok(()))
-    }
-
-    async fn receive(&self) -> io::Result<Packet> {
-        std::future::poll_fn(|cx| {
-            let mut receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
-            match receiver.poll_next_unpin(cx) {
-                Poll::Ready(Some(packet)) => Poll::Ready(Ok(packet)),
-                Poll::Ready(None) => Poll::Ready(Err(io::Error::other("the wire closed"))),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await
     }
 }

@@ -21,6 +21,7 @@ LAYER_TABLE='
 1 paros-controller
 2 paros-journal
 6 paros-authz-biscuit
+6 paros-journal-moonpool
 7 paros
 8 consensus-sim
 8 journal-sim

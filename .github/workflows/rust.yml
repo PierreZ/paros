@@ -34,7 +34,7 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim) | package(paros-journal)
+  JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool)
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -117,7 +117,7 @@ jobs:
       - name: Run cargo clippy
         run: nix develop --command cargo clippy --all-targets -- --deny warnings
       - name: Check the rustdoc links of the core, the controller and the journal
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal --no-deps
+        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal -p paros-journal-moonpool --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -137,6 +137,11 @@ jobs:
       # calls on a storage, a network and an executor in memory (`crates/lib/paros-journal/examples/`).
       - name: Run journal
         run: nix develop --command cargo run -p paros-journal --example journal
+      # One journal on moonpool-rpc under moonpool-sim: three machines, each one runtime with
+      # a node and a matchmaker, and a program that makes the four calls
+      # (`crates/lib/paros-journal-moonpool/examples/`).
+      - name: Run journal_sim
+        run: nix develop --command cargo run -p paros-journal-moonpool --example journal_sim
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller

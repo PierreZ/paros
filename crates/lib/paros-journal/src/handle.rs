@@ -103,8 +103,9 @@ struct Inner<N, C> {
     clock: C,
     next_id: AtomicU64,
     waiting: Mutex<BTreeMap<u64, Mailbox<ClientAnswer>>>,
-    /// The node that leads, as far as this handle knows.
-    leader: Mutex<Option<NodeId>>,
+    /// The node that the next call asks first: the node that leads, as
+    /// far as this handle knows, or the node after one that did not answer.
+    first: Mutex<Option<NodeId>>,
 }
 
 impl<N: Network, C: Clock> Handle<N, C> {
@@ -126,7 +127,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             clock,
             next_id: AtomicU64::new(0),
             waiting: Mutex::new(BTreeMap::new()),
-            leader: Mutex::new(None),
+            first: Mutex::new(None),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -227,7 +228,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
         let tunables = inner.config.tunables;
         let deadline = inner.clock.now() + tunables.call_timeout;
         let nodes: Vec<NodeId> = inner.config.nodes.keys().copied().collect();
-        let mut target = inner.leader().unwrap_or(nodes[0]);
+        let mut target = inner.first().unwrap_or(nodes[0]);
         loop {
             let left = deadline.saturating_sub(inner.clock.now());
             if left.is_zero() {
@@ -245,28 +246,30 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 // A hint that names no node of the journal: forget it, and
                 // ask the first node.
                 inner.waiting().remove(&id);
-                *inner.leader_mut() = None;
+                *inner.first_mut() = None;
                 target = nodes[0];
                 continue;
             };
+            // Until this node answers, the next call asks the node after it:
+            // the node may be down, or unable to serve (a node may hold a
+            // read that it can never finish; the core drops it after its
+            // read window, with no answer). The caller may also drop this
+            // call before its timeout. So each node gets its turn, and no
+            // node holds the handle for ever.
+            *inner.first_mut() = Some(after(&nodes, target));
             let _ = inner.network.send(address, packet).await;
             let answer = first(mailbox.take(), inner.clock.sleep(left)).await;
             inner.waiting().remove(&id);
             // A call that left and got no answer may be applied: never send
             // it again.
             let First::Left(answer) = answer else {
-                // The node may be down: the next call starts at the first
-                // node again, not at this one.
-                if inner.leader() == Some(target) {
-                    *inner.leader_mut() = None;
-                }
                 return Err(CallError::Unknown);
             };
             match answer {
                 // Nothing was proposed: ask the node that the hint names, or
                 // the next node after a beat.
                 ClientAnswer::NotLeader(Some(hint)) if hint != target => {
-                    *inner.leader_mut() = Some(hint);
+                    *inner.first_mut() = Some(hint);
                     target = hint;
                     // Two nodes with stale beliefs can name each other: each
                     // hop waits one tick, so the nodes beat and the deadline
@@ -277,12 +280,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
                         .await;
                 }
                 ClientAnswer::NotLeader(_) | ClientAnswer::NotServed => {
-                    *inner.leader_mut() = None;
-                    let next = nodes
-                        .iter()
-                        .position(|id| *id == target)
-                        .map_or(0, |i| i + 1);
-                    target = nodes[next % nodes.len()];
+                    target = after(&nodes, target);
                     inner
                         .clock
                         .sleep(pause(inner, tunables.tick, deadline))
@@ -290,9 +288,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
                 }
                 ClientAnswer::Lost => return Err(CallError::Unknown),
                 answer => {
-                    if matches!(answer, ClientAnswer::Applied(_)) {
-                        *inner.leader_mut() = Some(target);
-                    }
+                    // This node served the call: the next call asks it
+                    // first again.
+                    *inner.first_mut() = Some(target);
                     return Ok(answer);
                 }
             }
@@ -333,13 +331,23 @@ impl<N, C> Inner<N, C> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn leader(&self) -> Option<NodeId> {
-        *self.leader_mut()
+    fn first(&self) -> Option<NodeId> {
+        *self.first_mut()
     }
 
-    fn leader_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
-        self.leader.lock().unwrap_or_else(PoisonError::into_inner)
+    fn first_mut(&self) -> std::sync::MutexGuard<'_, Option<NodeId>> {
+        self.first.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The node after `target` in `nodes`, in a circle. A `target` that is not
+/// in `nodes` gives the first node.
+fn after(nodes: &[NodeId], target: NodeId) -> NodeId {
+    let next = nodes
+        .iter()
+        .position(|id| *id == target)
+        .map_or(0, |i| i + 1);
+    nodes[next % nodes.len()]
 }
 
 /// The refusal that an answer of a node names.
@@ -353,5 +361,24 @@ fn refusal(answer: ClientAnswer) -> CallError {
         ClientAnswer::Applied(Outcome::TruncateRefused(view)) => CallError::TruncateRefused(view),
         ClientAnswer::Applied(Outcome::WrongMode(view)) => CallError::WrongMode(view),
         answer => CallError::Unexpected(answer),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_node_after_goes_round_the_circle() {
+        let nodes = [NodeId(1), NodeId(2), NodeId(3)];
+        assert_eq!(after(&nodes, NodeId(1)), NodeId(2));
+        assert_eq!(after(&nodes, NodeId(2)), NodeId(3));
+        assert_eq!(after(&nodes, NodeId(3)), NodeId(1));
+    }
+
+    #[test]
+    fn a_node_outside_the_journal_gives_the_first_node() {
+        let nodes = [NodeId(1), NodeId(2), NodeId(3)];
+        assert_eq!(after(&nodes, NodeId(9)), NodeId(1));
     }
 }

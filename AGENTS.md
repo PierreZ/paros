@@ -756,12 +756,20 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   network, clock, random). Pure: its one crate outside the workspace is `moonpool-buggify`,
   for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). Its example `journal` runs
   three nodes, three matchmakers and a handle in memory, with a small executor of its own.
+- `crates/lib/paros-journal-moonpool` — the moonpool side of the journal, layer 6 (an
+  adapter): the network of paros-journal on moonpool-rpc (one protobuf envelope, one
+  one-way method for each kind of packet, well-known endpoints, fault points for a repeated
+  and a reordered packet), and the clock and random values on the moonpool providers. The
+  program owns the moonpool-rpc runtime; one runtime carries many tasks, picked by the name
+  after the socket of their address (`ip:port/task`). The storage on moonpool-journal comes
+  next. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
   (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels,
   four judges tested on hand-written histories, and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
-  `paros-journal` (`src/under_test.rs`), on a storage and a network in memory until the
-  moonpool crate of the journal exists; it is judged at the calm level. The judges and the
+  `paros-journal` (`src/under_test.rs`), on the network of `paros-journal-moonpool` and a
+  storage in memory until the storage of that crate exists; it is judged at every level
+  without storage faults (calm to long down). The judges and the
   operations share no code with it. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the

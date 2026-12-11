@@ -146,6 +146,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "consensus-sim"
 version = "0.2.0"
 dependencies = [
@@ -360,6 +369,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -533,9 +554,11 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "futures",
+ "moonpool-rpc",
  "moonpool-sim",
  "paros-consensus",
  "paros-journal",
+ "paros-journal-moonpool",
 ]
 
 [[package]]
@@ -643,6 +666,21 @@ checksum = "544ed583ebc55f43d226353dff22a6ec194b3941d95410b6a5507e0969213659"
 dependencies = [
  "libc",
  "moonpool-assertions",
+]
+
+[[package]]
+name = "moonpool-rpc"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd0975404830269055b4e6f56db34f249da63e5be351ff84c57d3b71eb2b82fd"
+dependencies = [
+ "futures",
+ "moonpool-buggify",
+ "moonpool-core",
+ "prost",
+ "thiserror",
+ "tracing",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -821,6 +859,23 @@ version = "0.2.0"
 dependencies = [
  "moonpool-buggify",
  "paros-consensus",
+ "serde",
+]
+
+[[package]]
+name = "paros-journal-moonpool"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "moonpool-buggify",
+ "moonpool-core",
+ "moonpool-rpc",
+ "moonpool-sim",
+ "paros-consensus",
+ "paros-journal",
+ "postcard",
+ "prost",
 ]
 
 [[package]]
@@ -857,6 +912,18 @@ checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der",
  "spki",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]
@@ -1458,6 +1525,12 @@ dependencies = [
  "hybrid-array",
  "primefield",
 ]
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "zerocopy"
