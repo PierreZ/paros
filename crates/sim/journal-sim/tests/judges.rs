@@ -569,6 +569,32 @@ fn a_promise_lost_at_boot_is_red() {
     h.assert_red("votes", at, "after it promised");
 }
 
+/// The start, then a second acceptor that votes value 8 at slot 1 under
+/// ballot (1, 1), and the first acceptor that promises ballot (2, 1).
+fn catch_up_start() -> History {
+    let (mut h, _) = start();
+    h.push(Event::Boot {
+        acceptor: AcceptorId(2),
+        promise: Ballot::default(),
+        votes: vec![],
+    });
+    h.push(Event::Promise {
+        acceptor: AcceptorId(2),
+        ballot: Ballot { round: 1, node: 1 },
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(2),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    h
+}
+
 #[test]
 fn a_vote_below_the_promise_is_red() {
     let (mut h, _) = start();
@@ -581,6 +607,144 @@ fn a_vote_below_the_promise_is_red() {
         slot: 1,
         ballot: Ballot { round: 1, node: 1 },
         value: 8,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_catch_up_below_the_promise_of_a_value_another_acceptor_voted_is_green() {
+    let mut h = catch_up_start();
+    // The acceptor learns that value 8 was chosen at slot 1 under ballot
+    // (1, 1), and writes it at that ballot, below its promise.
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
+fn a_catch_up_of_a_value_another_acceptor_voted_at_boot_is_green() {
+    let (mut h, _) = start();
+    h.push(Event::Boot {
+        acceptor: AcceptorId(2),
+        promise: Ballot { round: 1, node: 1 },
+        votes: vec![VoteRecord {
+            slot: 1,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 8,
+        }],
+    });
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
+fn a_catch_up_of_another_value_than_the_one_voted_elsewhere_is_red() {
+    let mut h = catch_up_start();
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 9,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_catch_up_at_another_ballot_than_the_one_voted_elsewhere_is_red() {
+    let mut h = catch_up_start();
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 2 },
+        value: 8,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_catch_up_at_another_slot_than_the_one_voted_elsewhere_is_red() {
+    let mut h = catch_up_start();
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 2,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_catch_up_of_a_value_a_peer_voted_twice_is_red_at_the_peer() {
+    let mut h = catch_up_start();
+    // Acceptor 2 holds 8 at slot 1 under (1, 1); a second value there is
+    // red, and that value never makes acceptor 2 a holder of it.
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(2),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 9,
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 9,
+    });
+    h.assert_red("votes", at, "two values");
+}
+
+#[test]
+fn a_stale_accept_below_the_promise_of_a_value_a_peer_accepted_is_green() {
+    // The limit of the rule, pinned: the judge cannot tell a stale accept
+    // of a value that a peer accepted at that ballot from a catch-up.
+    let mut h = catch_up_start();
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    h.push(Event::VoteSent {
+        acceptor: AcceptorId(1),
+        slot: 1,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 8,
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
+fn a_record_below_the_promise_that_only_the_same_acceptor_voted_is_red() {
+    let (mut h, _) = start();
+    // Acceptor 1 voted value 7 at slot 0 under (1, 1) in the start. Its own
+    // vote is no witness that the value was chosen.
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: Ballot { round: 2, node: 1 },
+        votes: vec![],
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 7,
     });
     h.assert_red("votes", at, "below its");
 }
