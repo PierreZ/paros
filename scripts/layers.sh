@@ -23,6 +23,7 @@ LAYER_TABLE='
 7 paros
 8 consensus-sim
 8 paros-wasm
+8 parosd-sim
 '
 
 # The highest pure layer.

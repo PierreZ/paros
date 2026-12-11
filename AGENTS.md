@@ -746,6 +746,10 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   against the TLA+ models with TLC (moonpool-tla), and the coverage gate over every core probe
   (exploration with moonpool-walk, branch coverage with moonpool-explorer's sancov reader). On
   `paros-consensus` only.
+- `crates/sim/parosd-sim` — test only: the simulation that judges parosd (gate 1 of the parosd
+  plan): the four calls, the faults, one event stream, five judges, and a reference journal with
+  broken copies, under moonpool-sim. A surface that Pierre approves before its bodies are written
+  (`crates/sim/parosd-sim/AGENTS.md`). It depends on no paros crate.
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the
   step-through diagrams of the Paxos pages (#811), on `paros-consensus` only.
 - `crates/support/paros-authz-biscuit` — Biscuit tokens (#245 (Biscuit tokens)): root keys,

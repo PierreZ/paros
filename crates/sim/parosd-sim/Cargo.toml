@@ -1,0 +1,25 @@
+[package]
+name = "parosd-sim"
+description = "The simulation of parosd under moonpool-sim: the four calls of a journal, the faults, and the judges"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Test only. It depends on no paros crate: its judges share no code with
+# what they judge. A system under test reaches it through the traits of
+# `src/system.rs`, never the other way.
+[dependencies]
+# The simulator. Without its default features: no tokio providers and no
+# explorer, so the crate builds for wasm32 and the live page runs it.
+moonpool-sim = { version = "0.9.0", default-features = false }
+# The traits of moonpool-sim (`Process`, `Workload`) are async traits.
+async-trait = "0.1"
+# The reference journal and the workload emit the event stream as plain
+# `tracing` events (`src/event.rs`).
+tracing = "0.1"
+
+[lints]
+workspace = true
