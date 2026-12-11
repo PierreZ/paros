@@ -7,12 +7,9 @@
 # CTRL in the journal (#1263 (CTRL recovery in the journal)): the tri-state
 # tally on a grid and across the configurations of H_b, the scrub and the
 # repair of a faulty record. Two commands, one slot, one damaged record.
-# `grid4_restart` is the 2 x 2 grid with one restart: it holds every run
-# of the same grid with no restart. The grid has two columns of two, two ballots, and the
-# repair of a chosen value. `DeadSilent`: a ballot whose owner booted again proposes nothing.
-grid4_restart   pass       ci
-# A majority of three, three ballots, so that a faulty report can sit above a readable one.
-majority        pass       ci
+# The two longest checks run in folders of their own, so that each fits one CI job:
+# `ctrl-grid-restart/` (the 2 x 2 grid with one restart) and `ctrl-grid-majority/` (a
+# majority of three, three ballots). They share this folder's modules through symlinks.
 # Two configurations, `c1` (a1, a2, a3; ballot 1) and `c2` (a3, a4; ballots 2 and 3), one
 # command.
 two_one         pass       ci
