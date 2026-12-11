@@ -13,6 +13,7 @@
 abandoned-ballot 5.5
 batcher 1
 campaign-discovery 1.5
+check-quorum 3
 compartments 3
 ctrl-grid 12.5
 decree 2

@@ -32,6 +32,15 @@
 (*                   watermark in the candidate's answers (C0 before any).  *)
 (*          "newest" = a control: the newest reconfiguration in the answers. *)
 (*                                                                           *)
+(* Page : what a matchmaker's answer leaves out (`history_page`).           *)
+(*        "all"    = nothing: the answer is every record at or above the    *)
+(*                   watermark.                                              *)
+(*        "lowest" = the rule of the code. A belief is left out when a      *)
+(*                   later record of the answer has the same configuration, *)
+(*                   unless it is the lowest record of that configuration   *)
+(*                   by its owner. Each reconfiguration stays.              *)
+(*        "newest" = a control: the same without the owner's lowest record. *)
+(*                                                                           *)
 (* KindSet : the kinds a campaign may register. Only Anchor = "newest"     *)
 (*        reads the kind, so the other checks register beliefs alone.        *)
 (*                                                                           *)
@@ -39,11 +48,12 @@
 (* step, which every behaviour already holds, so the model has no crash     *)
 (* action. The GC is always on.                                              *)
 (*                                                                           *)
-(* Not in the model: matchmaker generations, lost durable state, wipes.     *)
+(* Not in the model: matchmaker generations, lost durable state, wipes, and  *)
+(* the cut of an answer into pages of a bounded size.                        *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Matchmakers, Values, NB, Owner, Configs, C0, Mem, Q1s, Q2s,
-          Skip, Ask, Anchor, KindSet
+          Skip, Ask, Anchor, KindSet, Page
 
 Ballots == 1..NB
 Belief == "belief"
@@ -75,6 +85,17 @@ Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 MMQuorums == {Q \in SUBSET Matchmakers : 2 * Cardinality(Q) > Cardinality(Matchmakers)}
 Blocking(c) == {B \in SUBSET Mem[c] : \A Q \in Q1s[c] : B \cap Q # {}}
 AskSets(c) == IF Ask = "blocking" THEN Blocking(c) ELSE Q1s[c]
+
+\* The page of the window W (`history_page`). The record at ballot 0 is a
+\* reconfiguration, so no rule reads the owner of ballot 0.
+Repeated(W, r) == \E x \in W : x[1] > r[1] /\ x[2] = r[2]
+OwnersLowest(W, r) ==
+    \A x \in W : (x[1] > 0 /\ x[2] = r[2] /\ Owner[x[1]] = Owner[r[1]]) => x[1] >= r[1]
+Kept(W, r) ==
+    \/ r[3] = Reconf
+    \/ ~Repeated(W, r)
+    \/ Page = "lowest" /\ OwnersLowest(W, r)
+PageOf(W) == IF Page = "all" THEN W ELSE {r \in W : Kept(W, r)}
 
 Init == /\ status = [b \in Ballots |-> "idle"]
         /\ cfgOf = [b \in Ballots |-> C0]
@@ -118,7 +139,7 @@ Register(b, m) ==
     /\ \A r \in reg[m] : r[1] < b
     /\ reg' = [reg EXCEPT ![m] = @ \cup {<<b, cfgOf[b], kind[b]>>}]
     /\ replied' = [replied EXCEPT ![b] = @ \cup {m}]
-    /\ hist' = [hist EXCEPT ![b] = @ \cup reg[m]]
+    /\ hist' = [hist EXCEPT ![b] = @ \cup PageOf(reg[m])]
     /\ hwm' = [hwm EXCEPT ![b] = IF wm[m] > @ THEN wm[m] ELSE @]
     /\ hanc' = [hanc EXCEPT ![b] = IF wm[m] > hwm[b] THEN wcfg[m] ELSE @]
     /\ UNCHANGED <<status, cfgOf, kind, wm, wcfg, ap, seen, votes, pmd, pv, val, prepd,
@@ -239,8 +260,25 @@ RegTrue ==
 
 \* A candidate knows every registration below it that a matchmaker of its
 \* quorum holds: a matchmaker never registers b below a ballot it answered.
+\* A page leaves out only a belief that a later record below the candidate
+\* repeats.
 HistComplete ==
-    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] : r[1] < c => r \in hist[c]
+    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] :
+        r[1] < c =>
+            \/ r \in hist[c]
+            \/ /\ Page # "all"
+               /\ r[3] = Belief
+               /\ \E x \in reg[m] : x[1] > r[1] /\ x[1] < c /\ x[2] = r[2]
+
+\* The page of the code keeps what the owner testimony needs: for each
+\* registration below the candidate that a matchmaker of its quorum holds,
+\* the candidate knows a record of the same configuration by the same owner,
+\* at that ballot or below it.
+OwnersSeen ==
+    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] :
+        (r[1] > 0 /\ r[1] < c) =>
+            \E x \in hist[c] : /\ x[1] > 0 /\ x[1] <= r[1] /\ x[2] = r[2]
+                                /\ Owner[x[1]] = Owner[r[1]]
 
 \* The floor that a candidate learns is at or below its own ballot: a
 \* matchmaker refuses a registration below its watermark.
@@ -257,6 +295,7 @@ WmChosen ==
 
 Inv == /\ Agreement /\ SkipSafe /\ OneValue /\ VotesInConfig /\ RegTrue
        /\ HistComplete /\ FloorBelow /\ WmChosen /\ PromisedPrepared
+       /\ (Page # "newest" => OwnersSeen)
 
 \* An acceptor's promise and a matchmaker's watermark never go down, and a
 \* ballot's life goes one way.
@@ -268,7 +307,10 @@ Steps ==
     /\ \A b \in Ballots : status'[b] = status[b] \/ Rank(status'[b]) > Rank(status[b])
 Monotone == [][Steps]_vars
 
-\* Not real invariants: TLC must find a skip, and a chosen value.
+\* Not real invariants: TLC must find a skip, a chosen value, and an answer
+\* that leaves a record out.
 NoSkip == skipped = {}
 NoChoice == Chosen = {}
+NoElide ==
+    \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] : r[1] < c => r \in hist[c]
 =============================================================================

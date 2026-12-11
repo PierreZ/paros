@@ -193,7 +193,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Truncation across a reconfiguration onto empty stores: the GC of the old configuration only once a Phase-2 quorum of the new one holds the prefix up to the election fence, a new member that gets its floor from `TrimmedTo` or catches up | `node/gc.rs`, `collector.rs` (`covered`), `node/learn.rs` (`mark_chosen`), `node/reconfigure.rs` | `truncation-reconfig/` | #1218 (truncation model, part 3), done |
 | The retries of a write across a compaction: a compaction and a trim-point jump land on a floor that keeps the record each retry above it reads | `replica.rs` (`compaction_floor`, `kept_from`), `node.rs` (`compact`), `node/catch_up.rs` | `truncation-retries/` | #1565 (compact clamp), done |
 | CTRL on a grid: the tri-state tally on a grid and across the configurations of `H_b`, a scrub and a boot that give one faulty record, the repair of a chosen value in one write | `proposer.rs` (`slot_decidable`), `acceptor.rs`; the scrub and the repair are designed, not built | `ctrl-grid/` | #1263 (CTRL recovery in the journal), done |
-| CheckQuorum | `proposer/authority.rs` | `check-quorum` (to write) | #1136 (rework 6.7) |
+| CheckQuorum | `proposer/authority.rs`, `node/authority.rs` | `check-quorum/` | #1136 (rework 6.7), done |
 
 `paros-consensus` has no leases and no flexible quorums (step 0.12 of the rework), so they need no
 model.
@@ -396,6 +396,7 @@ configuration from `H_b` when the ballot provably never opened Phase 1. The quor
 |---|---|
 | `Skip` | `"none"`: no skip. `"owner"`: the owner of ballot `j` promised the candidate, and its promise reports the highest ballot at which it sent a `Prepare`, below `j`. A node opens Phase 1 only at its own promise, so it never opens `j` (the rule that ships, `Promise::prepared`). `"ownerNoGuard"`: a control, the same with no promise guard on `Prepare`. `"acceptor"`, `"both"`: an acceptor-side fallback for a dead owner (not shipped, not checked here). |
 | `Ask`, `Anchor` | Used by the acceptor fallback only. |
+| `Page` | What a matchmaker's answer leaves out (below). |
 
 `abandoned-ballot/checks.txt` lists the checks; a comment above each line says what it shows.
 
@@ -413,12 +414,35 @@ campaign that stops takes no more step, which every behaviour already holds. The
 The control shows why the guard matters: an owner whose testimony is below `j` can still open
 Phase 1 at `j` if it does not promise first, and a value chosen there is lost.
 
-The simulation found one more way to break the rule, outside the model: the matchmaker's history
-page left out a belief that a later registration repeats (#570), so a candidate saw only the
-newest registration of a configuration and asked only its owner. The page now keeps each owner's
-lowest registration of each configuration (`paros-consensus` `matchmaker.rs`, `history_page`).
+A matchmaker's answer leaves out a belief that a later record of the answer repeats (#570
+(election duel outlasts the recovery tail)), so that an answer does not grow with each failed
+campaign. The owner testimony needs every owner of a configuration, so the answer keeps each
+owner's lowest record of each configuration (`paros-consensus` `matchmaker.rs`,
+`history_page`). The constant `Page` is that rule:
 
-Not in the model: matchmaker generations, lost durable state, wipes, history pages.
+| `Page` | The answer | Check | Result |
+|---|---|---|---|
+| `"lowest"` | the code: a repeated belief is left out, but not its owner's lowest record of the configuration | `reach_elide` | violation of `NoElide`: an answer does leave a record out |
+| `"lowest"` | the same | `page` | long, bounded to 40 minutes (no violation in 41 million states, to depth 39): `Inv`, with `OwnersSeen` (the candidate knows a record of each owner of each configuration that its matchmakers hold) |
+| `"newest"` | control: only the newest record of a configuration | `page_owners`, `page_newest` | violation of `OwnersSeen`; violation of `Agreement`, 21 states |
+| `"all"` | every record | none | the rule of the paper |
+
+The trace of `page_newest`: ballot 1 chooses a value on `M`, and the watermark rises to 1.
+Ballot 2 registers `M` again and stops. The answer to ballot 3 hides the record of ballot 1.
+Ballot 3 hears the owner of ballot 2, skips `M`, runs no Phase 1 on it and chooses another
+value. The simulation found this trace first, on the code.
+
+A limit of these checks. The rule of the code leaves a record out only when an owner has two
+records of one configuration and a later record repeats it, so it needs four ballots. With
+three ballots or fewer an answer under `"lowest"` is every record: the other checks of the
+folder run with `"lowest"`, and they explore the states of `"all"`. The check with four ballots
+(`page`: one matchmaker, the configuration `M` alone, `a2` owns ballots 1 and 2) does not
+finish in a CI job, so it is a bounded `long` check. CI runs the reach check and the two
+controls, which show that the invariants can fail; no check of CI that passes takes the
+elision of the code.
+
+Not in the model: matchmaker generations, lost durable state, wipes, and the cut of an answer
+into pages of a bounded size.
 
 ### `handover-gc/`: the GC floor across a handover, for #1014 (model of the handover and the GC floor)
 
@@ -1271,6 +1295,52 @@ re-sends, a bound that the leader does not know. `Ends`: the slot is chosen.
 
 The safety of a move is the safety of a Phase 2 in any column: `multi-paxos/` (`AnyQ2`, the
 checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen in any column.
+
+### `check-quorum/`: the CheckQuorum window, for #1136 (rework 6.7)
+
+A leader proves again, one time in each election timeout of its own clock, that a Phase-2
+quorum of its configuration still answers it (`node/authority.rs`, `tick_check_quorum`; the
+tally is `Authority` of `proposer/authority.rs`). A window that closes with a quorum of acks
+becomes the last proof (`Authority::proven`), and a window that closes without one resigns
+the leadership. `CheckQuorum.tla` has three nodes on one majority configuration, the election
+clock, `Prepare`, `Promise`, the beat and its ack, a wire that loses messages, and restarts. The wire is a set, so two equal messages in flight
+are one.
+It has no Phase 2 and no log: an ack of an `Accepted` credits the window as a beat ack does.
+Each node has only its own tick clock. The nodes of `Candidates` campaign; the others only
+answer.
+
+`T` is the largest election timeout. The bounds count the ticks of the leader:
+
+- `StaleBound`: a leader always has a majority whose last acks are at most `2T - 1` ticks
+  old. So a leader that is cut off from every quorum stops within two windows.
+- `ProofFresh`: each ack of the last proof, which `reconfigure` reads for
+  `ReconfigureRefusal::Unproven`, is at most `2T - 1` ticks old.
+- `MissedSound`: a member with a count of missed windows is not in the last proof.
+
+| Check | Rule | Result |
+|---|---|---|
+| `safety` | the code; one candidate, timeout 2, two rounds, loss and restarts | pass, 3,895,084 states |
+| `safety_wide` | the same, timeouts 2 and 3 | long, bounded to 30 minutes |
+| `safety_all` | the same, three candidates on clocks that drift | long, bounded to 30 minutes |
+| `never`, `never_missed` | control: an empty window never resigns | violation of `StaleBound`, of `MissedSound` |
+| `double` | control: the window is two election timeouts | violation of `ProofFresh` |
+| `proof_current` | reach: each acceptor of the proof still holds no later promise | violation: an ack proves the promise at the time it left |
+| `one_leader` | reach: at most one leader at a time | violation: CheckQuorum is no lease |
+| `one_leader_sync` | the same with perfect clocks, no loss and no restart | violation: an acceptor promises a later `Prepare` while it hears a leader |
+| `false_miss` | reach: a member that answers each beat has no missed count | violation: a beat or an ack that arrives after the window closed counts as a miss |
+
+The three reach checks say what the window does not give. CheckQuorum only removes a
+leadership, so the safety of the log never rests on it (`multi-paxos/` and `node/` check
+`Agreement` with campaigns at any time). The missed count only observes: a reader sets its
+threshold above one window (`Authority::missed`).
+
+The bounds are facts of one leader on its own clock, and the nodes around it only decide when
+an ack arrives. This is why the check that finishes has one candidate. That check reaches a
+leader that loses its acks to the wire and to restarts, and a leader that restarts. It does not
+reach a leader that a higher `Prepare` or a higher beat deposes: those steps end a leadership,
+and only the reach checks and the bounded `safety_all` take them. With three candidates
+the state space does not finish in a CI job (more than 14 million states after four minutes
+with one round for each node).
 
 ### `reconfig-guards/`: the guards of `reconfigure`, for #1665 (model the reconfigure guards)
 
