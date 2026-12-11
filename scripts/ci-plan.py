@@ -94,7 +94,7 @@ NOT_RUST = re.compile(
 # A crate's `Cargo.toml` is not one: a manifest can turn on a feature of a
 # shared dependency, and Cargo merges features across the workspace build, so
 # the consensus code would build differently.
-JOURNAL = re.compile(r"^crates/sim/journal-sim/(?!Cargo\.toml$)")
+JOURNAL = re.compile(r"^crates/(sim/journal-sim|lib/paros-journal)/(?!Cargo\.toml$)")
 
 # The files that every folder's check reads: a change runs every folder.
 # `scripts/tla-minutes.txt` is not one: no check reads it, it only packs the

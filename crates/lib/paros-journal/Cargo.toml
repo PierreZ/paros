@@ -1,0 +1,28 @@
+[package]
+name = "paros-journal"
+description = "A replicated journal as a library: the tasks of one journal on paros-consensus, a handle with four calls (write, read, set leader, truncate), and the traits of its storage, network, clock and random values"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# A pure library (layer 2 of `scripts/layers.sh`): no runtime, no I/O. The
+# program gives the storage, the network, the clock and the random values
+# through four traits. The one crate outside the workspace is
+# `moonpool-buggify`, which has no dependency and no runtime: its `hint!`
+# marks are inert outside a simulation.
+[dependencies]
+paros-consensus.workspace = true
+moonpool-buggify = "0.9.0"
+
+[lints]
+workspace = true

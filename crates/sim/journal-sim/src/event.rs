@@ -146,6 +146,25 @@ pub enum Event {
     Quiet,
 }
 
+impl Event {
+    /// The name of an event of the system under test, as a report counts
+    /// it: `None` for an event of the workload.
+    #[must_use]
+    pub fn system_kind(&self) -> Option<&'static str> {
+        match self {
+            Event::Boot { .. } => Some("boot"),
+            Event::Promise { .. } => Some("promise"),
+            Event::Vote { .. } => Some("vote"),
+            Event::PromiseSent { .. } => Some("promise sent"),
+            Event::VoteSent { .. } => Some("vote sent"),
+            Event::Call { .. }
+            | Event::Answer { .. }
+            | Event::AppendBlock { .. }
+            | Event::Quiet => None,
+        }
+    }
+}
+
 /// One event with its place in the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamped {

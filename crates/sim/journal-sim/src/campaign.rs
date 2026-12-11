@@ -125,7 +125,8 @@ pub struct Report {
     pub red: Vec<RedSeed>,
     /// The seeds that made no progress.
     pub stalled: Vec<u64>,
-    /// How many answers of each kind the seeds got, across all seeds.
+    /// How many answers of each kind the seeds got, and how many events of
+    /// each kind the system under test recorded, across all seeds.
     pub answers: BTreeMap<&'static str, u64>,
 }
 
@@ -150,6 +151,13 @@ impl Report {
     #[must_use]
     pub fn answered(&self, kind: &str) -> u64 {
         self.answers.get(kind).copied().unwrap_or_default()
+    }
+
+    /// How many events of `kind` the system under test recorded
+    /// ([`Event::system_kind`](crate::event::Event::system_kind)).
+    #[must_use]
+    pub fn recorded(&self, kind: &str) -> u64 {
+        self.answered(kind)
     }
 
     /// Did `judge` turn red on at least one seed?

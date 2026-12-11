@@ -18,11 +18,12 @@
 //!   run, and the [`runner::Recorder`] that the wrappers of a task call.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
+//! - [`under_test`]: the system under test, one journal of `paros-journal`,
+//!   on a storage and a network in memory until its moonpool crate exists.
 //!
-//! The judges and the operations depend on no paros crate: they share no
-//! code with what they judge. The judges are tested on hand-written
-//! histories (`tests/judges.rs`). The system under test, one journal of
-//! `paros-journal` on the moonpool adapter, comes in step 3 of the plan.
+//! The judges and the operations use no paros crate: they share no code
+//! with what they judge. The judges are tested on hand-written histories
+//! (`tests/judges.rs`).
 
 pub mod campaign;
 pub mod event;
@@ -32,4 +33,5 @@ pub mod operation;
 pub mod runner;
 pub mod system;
 pub mod topology;
+pub mod under_test;
 pub mod workload;

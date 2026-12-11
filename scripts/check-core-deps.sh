@@ -8,7 +8,9 @@
 # (tokio, compio, smol, ...), no storage engine, no network or file crate.
 #
 # Three checks (build dependencies are free):
-# - With no feature on, a pure crate depends on workspace crates only.
+# - With no feature on, a pure crate depends on workspace crates only, and a
+#   crate of `FAULT_MARKS` (scripts/layers.sh) also on `moonpool-buggify`,
+#   which has no dependency and does nothing outside a simulation.
 # - With every feature on, it depends on workspace crates and on the crates of
 #   its observation features only (`serde`, `tracing`, `assertions`). These
 #   features only observe: they decide nothing and do no I/O.
@@ -71,14 +73,25 @@ is_observation() {
 
 status=0
 
+# Leaves out the line of the crate of the fault marks for a crate that may
+# mark fault points (`FAULT_MARKS` of scripts/layers.sh).
+without_marks() {
+  local crate="$1"
+  if may_mark "$crate"; then
+    grep -v "^$MARKS_CRATE " || true
+  else
+    cat
+  fi
+}
+
 for crate in "${PURE[@]}"; do
-  bare="$(external_deps -p "$crate" --no-default-features)"
+  bare="$(external_deps -p "$crate" --no-default-features | without_marks "$crate")"
   if [ -n "$bare" ]; then
     echo "check-core-deps: $crate with no feature depends on a crate outside the workspace:" >&2
     echo "$bare" | sed 's/^/  /' >&2
     status=1
   fi
-  examples="$(external_deps -e dev -p "$crate" --no-default-features)"
+  examples="$(external_deps -e dev -p "$crate" --no-default-features | without_marks "$crate")"
   if [ -n "$examples" ]; then
     echo "check-core-deps: the examples of $crate build with a crate outside the workspace:" >&2
     echo "$examples" | sed 's/^/  /' >&2
@@ -87,12 +100,15 @@ for crate in "${PURE[@]}"; do
 done
 
 check_observation_only() {
-  local label="$1"
-  shift
+  local label="$1" crate="$2"
+  shift 2
   local line name
   while IFS= read -r line; do
     [ -z "$line" ] && continue
     name="${line%% *}"
+    if [ "$name" = "$MARKS_CRATE" ] && may_mark "$crate"; then
+      continue
+    fi
     if ! is_observation "$name"; then
       echo "check-core-deps: $label depends on '$line', which is not an observation crate" >&2
       status=1
@@ -101,9 +117,9 @@ check_observation_only() {
 }
 
 for crate in "${PURE[@]}"; do
-  check_observation_only "$crate (every feature on)" -p "$crate" --all-features
+  check_observation_only "$crate (every feature on)" "$crate" -p "$crate" --all-features
 done
-check_observation_only "$FACADE (default features)" -p "$FACADE"
+check_observation_only "$FACADE (default features)" "$FACADE" -p "$FACADE"
 
 if [ "$status" -ne 0 ]; then
   echo "check-core-deps: a pure crate must not depend on a runtime, I/O or storage crate (docs/architecture/04-roles.md §4.4)" >&2

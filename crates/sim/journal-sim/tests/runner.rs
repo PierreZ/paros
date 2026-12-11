@@ -1,8 +1,8 @@
 //! The runner on a stand-in: acceptors that run on the simulated disk and
 //! network, under a topology that each seed draws.
 //!
-//! `paros-journal` comes in step 3 of the plan. Until then the runner is
-//! tested on the smallest honest stand-in of its tasks: an acceptor of
+//! The journal itself runs in `tests/paros_journal.rs`. Here the runner is
+//! tested alone, on the smallest honest stand-in of its tasks: an acceptor of
 //! single-decree Paxos for each slot, as a task of the runner. It stores its
 //! promise and its votes on the simulated disk (one entry per sector, synced
 //! before it answers), and answers `Prepare` and `Accept` over the simulated

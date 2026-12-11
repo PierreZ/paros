@@ -1,0 +1,65 @@
+//! The loop of a matchmaker: a `Matchmaker` of paros-consensus, its storage
+//! and its network. A matchmaker has no clock: it only answers.
+
+use moonpool_buggify::hint;
+use paros_consensus::Matchmaker;
+use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::membership::MatchmakerId;
+
+use crate::config::{JournalConfig, Role};
+use crate::ports::{Network, Storage};
+use crate::task::TaskError;
+use crate::wire::Packet;
+
+/// Runs matchmaker `id` of the journal until its storage or its network
+/// fails.
+///
+/// Each request is one batch: the matchmaker steps it, the loop writes the
+/// batch and waits until it is durable, and only then sends the answers. A
+/// request that comes meanwhile waits in the network.
+///
+/// # Errors
+///
+/// The storage or the network failed ([`TaskError`]), or the journal has
+/// no matchmaker `id`.
+pub async fn run_matchmaker<S, N>(
+    config: &JournalConfig,
+    id: MatchmakerId,
+    mut storage: S,
+    network: N,
+) -> Result<(), TaskError>
+where
+    S: Storage<Write = MatchmakerWriteOp>,
+    S::Image: RegistryStorage,
+    N: Network,
+{
+    if !config.matchmakers.contains_key(&id) {
+        return Err(TaskError::NotInJournal(Role::Matchmaker(id)));
+    }
+    let image = storage.load().await.map_err(TaskError::Storage)?;
+    let mut matchmaker = Matchmaker::new(&config.matchmaker_config(id), &image, config.limits);
+    drop(image);
+    loop {
+        let packet = network.receive().await.map_err(TaskError::Network)?;
+        // Only a request of a node reaches a matchmaker. Anything else is
+        // not for it: a correct peer does not send it here.
+        let Packet::ToMatchmaker(request) = packet else {
+            continue;
+        };
+        matchmaker.step(request);
+        let ready = matchmaker.ready();
+        if !ready.writes().is_empty() {
+            storage
+                .persist(ready.writes())
+                .await
+                .map_err(TaskError::Storage)?;
+            hint!("paros-journal: a matchmaker batch is durable, not sent").await;
+        }
+        for (to, reply) in ready.replies() {
+            if let Some(address) = config.nodes.get(&to) {
+                let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
+            }
+        }
+        ready.advance();
+    }
+}

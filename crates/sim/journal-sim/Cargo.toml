@@ -8,12 +8,14 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-# Test only. The judges share no code with the journal they judge: they
-# depend on no paros crate. Every moonpool line uses the
-# same crates.io version as the `moonpool-assertions` line of
+# Test only. The judges and the operations share no code with the journal
+# they judge: only `src/under_test.rs` uses the paros crates. Every moonpool
+# line uses the same crates.io version as the `moonpool-assertions` line of
 # paros-consensus.
 [dependencies]
 moonpool-sim = "0.9.0"
+paros-consensus.workspace = true
+paros-journal = { path = "../../lib/paros-journal" }
 async-trait = "0.1"
 futures = "0.3"
 

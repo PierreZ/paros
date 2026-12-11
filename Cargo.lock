@@ -534,6 +534,8 @@ dependencies = [
  "async-trait",
  "futures",
  "moonpool-sim",
+ "paros-consensus",
+ "paros-journal",
 ]
 
 [[package]]
@@ -811,6 +813,14 @@ dependencies = [
  "paros-consensus",
  "serde",
  "tracing",
+]
+
+[[package]]
+name = "paros-journal"
+version = "0.2.0"
+dependencies = [
+ "moonpool-buggify",
+ "paros-consensus",
 ]
 
 [[package]]

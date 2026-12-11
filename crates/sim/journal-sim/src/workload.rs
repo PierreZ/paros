@@ -118,13 +118,16 @@ impl JournalWorkload {
     }
 }
 
-/// How many answers of each kind the seeds of a campaign got, across all
-/// its seeds. A campaign reads it to show that the workload did its work.
+/// How many answers of each kind the seeds of a campaign got, and how many
+/// events of each kind the system under test recorded, across all its
+/// seeds. A campaign reads it to show that the workload and the system did
+/// their work: a judge that read no vote proves nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Tally(Arc<std::sync::Mutex<BTreeMap<&'static str, u64>>>);
 
 impl Tally {
-    /// The count of each kind of answer.
+    /// The count of each kind of answer ([`Answer::kind`]) and of each kind
+    /// of event of the system under test ([`Event::system_kind`]).
     ///
     /// # Panics
     ///
@@ -143,8 +146,12 @@ impl Tally {
             .lock()
             .expect("the tally lock: a prior task panicked");
         for event in events {
-            if let Event::Answer { answer, .. } = &event.event {
-                *counts.entry(answer.kind()).or_default() += 1;
+            let kind = match &event.event {
+                Event::Answer { answer, .. } => Some(answer.kind()),
+                event => event.system_kind(),
+            };
+            if let Some(kind) = kind {
+                *counts.entry(kind).or_default() += 1;
             }
         }
     }

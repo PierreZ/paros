@@ -389,7 +389,7 @@ Other tools: `nix shell nixpkgs#<tool> -c …`; a missing tool goes into the fla
 - **Composing crates have examples** (Pierre, 2026-11-21: "I really like examples to review the
   abstraction and dev experience", "Composing crates only"). A composing crate is a library
   crate of `crates/lib/` that depends on another library crate of the workspace: today `paros`
-  (the facade); later the journal and the moonpool adapter. A user programs against these crates, so each one has runnable examples in
+  (the facade) and `paros-journal`; later the moonpool adapter. A user programs against these crates, so each one has runnable examples in
   `examples/` that use its public API as a user would (the facade's examples import `paros::`
   paths only). An example asserts what it shows, so CI runs it as a test: add each new example
   to the examples steps of the `checks` job of `.github/workflows/rust.yml`. A change that reshapes the public API of
@@ -750,11 +750,19 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   against the TLA+ models with TLC (moonpool-tla), and the coverage gate over every core probe
   (exploration with moonpool-walk, branch coverage with moonpool-explorer's sancov reader). On
   `paros-consensus` only.
+- `crates/lib/paros-journal` — the journal as a library (stage 1 of the journal plan),
+  layer 2: the tasks of one journal (one plain loop for each role: a node, a matchmaker),
+  the handle with the four calls, and the four traits a program implements (storage,
+  network, clock, random). Pure: its one crate outside the workspace is `moonpool-buggify`,
+  for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). Its example `journal` runs
+  three nodes, three matchmakers and a handle in memory, with a small executor of its own.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
   (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels,
   four judges tested on hand-written histories, and the runner that starts the tasks of a
-  drawn topology and records what they promise, vote and send. It depends on no paros crate yet; the
-  journal under test comes in step 3. A pull request that changes only journal crates runs
+  drawn topology and records what they promise, vote and send. The system under test is
+  `paros-journal` (`src/under_test.rs`), on a storage and a network in memory until the
+  moonpool crate of the journal exists; it is judged at the calm level. The judges and the
+  operations share no code with it. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the
   step-through diagrams of the Paxos pages (#811), on `paros-consensus` only.

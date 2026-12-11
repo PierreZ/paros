@@ -34,7 +34,7 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim)
+  JOURNAL: package(journal-sim) | package(paros-journal)
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -116,8 +116,8 @@ jobs:
         run: scripts/check-public-crates.sh
       - name: Run cargo clippy
         run: nix develop --command cargo clippy --all-targets -- --deny warnings
-      - name: Check the rustdoc links of the core and the controller
-        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller --no-deps
+      - name: Check the rustdoc links of the core, the controller and the journal
+        run: RUSTDOCFLAGS="-D warnings" nix develop --command cargo doc -p paros-consensus -p paros-controller -p paros-journal --no-deps
       # The examples (`crates/lib/paros-consensus/examples/`) drive the deployments as a
       # driver does (`grow`; `single_decree` drives `Decree`), and assert the property each one
       # shows, so running them is a test of the public API's shape as much as of the protocol. The example of the
@@ -133,6 +133,10 @@ jobs:
       # The journal controller heals a journal, one rule at a time (`crates/lib/paros-controller/examples/`).
       - name: Run heal
         run: nix develop --command cargo run -p paros-controller --example heal
+      # One journal in one process: three nodes, three matchmakers and a handle make the four
+      # calls on a storage, a network and an executor in memory (`crates/lib/paros-journal/examples/`).
+      - name: Run journal
+        run: nix develop --command cargo run -p paros-journal --example journal
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller

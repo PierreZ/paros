@@ -1,0 +1,128 @@
+//! The thin wrappers of the runner around the storage and the network of a
+//! node of paros-journal. They call the [`Recorder`] and change nothing:
+//! the code of the node does not know that it is observed.
+//!
+//! - [`RecordedStorage`]: after a boot, the promise and the votes that the
+//!   node read back; after a persist returns, each promise and each vote of
+//!   the batch, now durable.
+//! - [`RecordedNetwork`]: before a packet leaves, each promise and each
+//!   vote that it carries.
+//!
+//! The judge of votes reads these events: a promise or a vote that leaves
+//! before it is durable turns the run red.
+
+use std::io;
+
+use paros_consensus::Storage as _;
+use paros_consensus::contract::AcceptorWrite;
+use paros_consensus::journal::command_fingerprint;
+use paros_consensus::{Message, Slot, WriteOp};
+use paros_journal::config::Address;
+use paros_journal::ports::{Network, Storage};
+use paros_journal::wire::Packet;
+
+use crate::event::{Ballot, VoteRecord};
+use crate::runner::Recorder;
+
+/// The ballot of the event stream for a ballot of paros-consensus.
+fn ballot(ballot: paros_consensus::Ballot) -> Ballot {
+    Ballot {
+        round: ballot.round,
+        node: ballot.node.0,
+    }
+}
+
+/// The storage of a node, recorded.
+pub struct RecordedStorage<S> {
+    /// The storage of the node.
+    pub inner: S,
+    /// Where the events go.
+    pub recorder: Recorder,
+}
+
+impl<S> Storage for RecordedStorage<S>
+where
+    S: Storage<Write = WriteOp>,
+    S::Image: paros_consensus::Storage,
+{
+    type Image = S::Image;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<S::Image> {
+        let image = self.inner.load().await?;
+        let (hard_state, _) = image.initial_state();
+        let mut votes = Vec::new();
+        if let Some(last) = image.last_slot() {
+            for slot in image.first_slot().0..=last.0 {
+                if let Some((at, command)) = image.accepted(Slot(slot)) {
+                    votes.push(VoteRecord {
+                        slot,
+                        ballot: ballot(at),
+                        value: command_fingerprint(&command),
+                    });
+                }
+            }
+        }
+        // The promise at a boot is the highest of the stored promise and the
+        // ballots of the stored votes: a vote is a promise of its ballot.
+        let promise = votes
+            .iter()
+            .map(|vote| vote.ballot)
+            .fold(ballot(hard_state.max_promised_ballot), Ord::max);
+        self.recorder.booted(promise, votes);
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.inner.persist(writes).await?;
+        for write in writes {
+            match write {
+                WriteOp::Acceptor(AcceptorWrite::SetPromise(promise)) => {
+                    self.recorder.promised(ballot(*promise));
+                }
+                WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+                    slot,
+                    ballot: at,
+                    value,
+                }) => {
+                    self.recorder
+                        .voted(slot.0, ballot(*at), command_fingerprint(value));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The network of a node, recorded.
+pub struct RecordedNetwork<N> {
+    /// The network of the node.
+    pub inner: N,
+    /// Where the events go.
+    pub recorder: Recorder,
+}
+
+impl<N: Network> Network for RecordedNetwork<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::Peer { message, .. } = &packet {
+            match message {
+                Message::Promise {
+                    ballot: promised, ..
+                } => self.recorder.sends_promise(ballot(*promised)),
+                Message::Accepted {
+                    ballot: at,
+                    slot,
+                    vhash,
+                    ..
+                } => self.recorder.sends_vote(slot.0, ballot(*at), *vhash),
+                _ => {}
+            }
+        }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.inner.receive().await
+    }
+}
