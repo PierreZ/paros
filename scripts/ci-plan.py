@@ -18,13 +18,13 @@ or a TLA+ input (`NOT_RUST`). The jobs that build and test the Rust code then
 have nothing to find: those files are not an input of any Rust build.
 
 **Journal only.** `consensus` is false when every changed file is a file of
-a journal crate (`JOURNAL`) or a Markdown file. The jobs of the consensus
+a journal crate other than its `Cargo.toml` (`JOURNAL`) or a Markdown file. The jobs of the consensus
 core (the walks, the trace checks, the coverage gate and the wasm tool of
 the site) then have nothing to find: their crates (`consensus-sim`,
 `paros-wasm` and what they build on) depend on no journal crate, and
 `scripts/check-layers.sh` refuses a dependency that points up or sideways,
 so no file of a journal crate is an input of their builds. The `test` job
-then runs only the tests of the journal crates (`journal` of the workflow's
+then runs only the tests of the journal crates (`JOURNAL` of the workflow's
 `env`). A change of a shared file (`Cargo.toml`, `Cargo.lock`, a script, a
 workflow, the flake) runs everything.
 
@@ -91,7 +91,10 @@ NOT_RUST = re.compile(
 # The files of the journal crates (Pierre, 2026-12-11: a change of the journal
 # runs no job of the consensus core). Keep in step with `JOURNAL` in the `env`
 # of `.github/workflows/rust.yml`.
-JOURNAL = re.compile(r"^crates/sim/journal-sim/")
+# A crate's `Cargo.toml` is not one: a manifest can turn on a feature of a
+# shared dependency, and Cargo merges features across the workspace build, so
+# the consensus code would build differently.
+JOURNAL = re.compile(r"^crates/sim/journal-sim/(?!Cargo\.toml$)")
 
 # The files that every folder's check reads: a change runs every folder.
 # `scripts/tla-minutes.txt` is not one: no check reads it, it only packs the

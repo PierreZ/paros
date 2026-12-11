@@ -93,11 +93,16 @@ impl History {
         }
     }
 
-    /// The judge `name` is red at the event `at`.
-    fn assert_red(&self, name: &str, at: u64) {
+    /// The judge `name` is red at the event `at`, for the rule whose
+    /// message holds `rule`.
+    fn assert_red(&self, name: &str, at: u64, rule: &str) {
         match self.verdict(name) {
             Verdict::Red { at: got, why } => {
                 assert_eq!(got, at, "judge {name} is red at the wrong event: {why}");
+                assert!(
+                    why.contains(rule),
+                    "judge {name} is red for another rule: {why}"
+                );
             }
             Verdict::Green => panic!("judge {name} did not see the break"),
         }
@@ -250,7 +255,7 @@ fn a_hole_breaks_the_chain() {
     // The writes are never answered: the judge knows the blocks only from
     // the read, and the block at 1 does not link to the block at 0.
     let at = tail(&mut h, 0, vec![b1, b3], view(L1, 2, 0));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "a hole, a swap");
 }
 
 #[test]
@@ -263,7 +268,7 @@ fn a_swap_breaks_the_chain() {
         Answer::Leader(view(L1, 0, 0)),
     );
     let at = tail(&mut h, 0, vec![b2, b1], view(L1, 2, 0));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "a hole, a swap");
 }
 
 #[test]
@@ -275,7 +280,7 @@ fn a_second_block_at_one_position_breaks_the_chain() {
     };
     assert_ne!(other, b3);
     let at = tail(&mut h, 0, vec![b1, b2, other], view(L1, 3, 0));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "holds block");
 }
 
 #[test]
@@ -283,7 +288,7 @@ fn a_lost_acknowledged_block_breaks_the_chain() {
     let (mut h, [b1, b2, _]) = start();
     // The journal forgot block 3 after it acknowledged it.
     let at = tail(&mut h, 0, vec![b1, b2], view(L1, 2, 0));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "ends before it");
 }
 
 #[test]
@@ -304,26 +309,166 @@ fn an_acknowledged_block_missing_from_the_last_reads_breaks_the_chain() {
             view: view(L1, 3, 0),
         },
     );
-    h.assert_red("chain", u64::MAX);
+    h.assert_red("chain", u64::MAX, "missing from the last reads");
 }
 
 #[test]
-fn another_digest_than_the_acknowledged_one_breaks_the_chain() {
-    let (mut h, [b1, b2, b3]) = start();
+fn a_second_digest_for_one_block_breaks_the_chain() {
+    let (mut h, [_, _, b3]) = start();
     let at = h.push(Event::AppendBlock {
         client: OTHER,
         n: 3,
         h: Digest(b3.digest().0 ^ 1),
     });
-    tail(&mut h, 0, vec![b1, b2, b3], view(L1, 3, 0));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "acknowledged twice");
+}
+
+#[test]
+fn a_read_block_with_another_digest_than_the_acknowledged_one_breaks_the_chain() {
+    let [b1, b2, b3] = chain();
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    // The write of block 3 is answered Unknown, a read returns the chain,
+    // and then a writer records another digest for block 3.
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(0),
+            blocks: vec![b1, b2, b3],
+        },
+        Answer::Unknown,
+    );
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2, b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    let at = h.push(Event::AppendBlock {
+        client: WRITER,
+        n: 3,
+        h: Digest(b3.digest().0 ^ 1),
+    });
+    h.assert_red("chain", at, "was acknowledged with H");
+}
+
+#[test]
+fn a_swap_inside_the_chain_breaks_the_chain() {
+    let [b1, b2, b3] = chain();
+    let b4 = Block {
+        prev: b3.digest(),
+        nonce: 4,
+    };
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    let at = tail(&mut h, 0, vec![b1, b2, b4, b3], view(L1, 4, 0));
+    h.assert_red("chain", at, "a hole, a swap");
+}
+
+#[test]
+fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
+    let [b1, b2, b3] = chain();
+    let other = Block {
+        prev: b1.digest(),
+        nonce: 77,
+    };
+    let mut h = History::default();
+    h.call(
+        WRITER,
+        Operation::SetLeader { new: L1, old: None },
+        Answer::Leader(view(L1, 0, 0)),
+    );
+    // The block at 2 is known first; then a read names at 1 a block that
+    // links to the chain before it, but block 3 does not link to it.
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(2),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    assert_ne!(other, b2);
+    let at = tail(&mut h, 0, vec![b1, other, b3], view(L1, 3, 0));
+    h.assert_red("chain", at, "a hole, a swap");
+}
+
+#[test]
+fn a_truncated_answer_above_first_seq_breaks_the_chain() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(1),
+            max: 4,
+        },
+        Answer::Truncated(view(L1, 3, 0)),
+    );
+    h.assert_red("chain", at, "not below first_seq");
+}
+
+#[test]
+fn a_refusal_with_the_view_of_a_task_behind_is_green() {
+    let (mut h, [_, b2, b3]) = start();
+    // A task that is behind refuses a write with its own old view: a
+    // refusal is not a read, so the chain judge does not hold it to the
+    // blocks acknowledged before.
+    h.call(
+        OTHER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![Block {
+                prev: b3.digest(),
+                nonce: 5,
+            }],
+        },
+        Answer::Refused(view(L1, 1, 0)),
+    );
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L2,
+            up_to: Seq(1),
+        },
+        Answer::Trimmed(view(L2, 3, 1)),
+    );
+    tail(&mut h, 1, vec![b2, b3], view(L2, 3, 1));
+    h.assert_green();
 }
 
 #[test]
 fn a_first_seq_with_no_truncate_breaks_the_chain() {
     let (mut h, [_, b2, b3]) = start();
     let at = tail(&mut h, 1, vec![b2, b3], view(L1, 3, 1));
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "no truncate");
 }
 
 #[test]
@@ -341,7 +486,7 @@ fn a_short_read_breaks_the_chain() {
             view: view(L1, 3, 0),
         },
     );
-    h.assert_red("chain", at);
+    h.assert_red("chain", at, "min(max, next_seq - from)");
 }
 
 #[test]
@@ -361,7 +506,7 @@ fn a_stale_read_is_red() {
             view: view(L1, 2, 0),
         },
     );
-    h.assert_red("fresh reads", at);
+    h.assert_red("fresh reads", at, "sees the journal end at");
 }
 
 #[test]
@@ -390,7 +535,7 @@ fn a_deposed_leader_that_writes_is_red() {
             count: 1,
         },
     );
-    h.assert_red("fence", at);
+    h.assert_red("fence", at, "was replaced");
 }
 
 #[test]
@@ -400,7 +545,7 @@ fn a_promise_lost_at_boot_is_red() {
         acceptor: AcceptorId(1),
         promise: Ballot::default(),
     });
-    h.assert_red("votes", at);
+    h.assert_red("votes", at, "after it promised");
 }
 
 #[test]
@@ -416,7 +561,7 @@ fn a_vote_below_the_promise_is_red() {
         ballot: Ballot { round: 1, node: 1 },
         value: 8,
     });
-    h.assert_red("votes", at);
+    h.assert_red("votes", at, "below its");
 }
 
 #[test]
@@ -428,5 +573,5 @@ fn two_values_at_one_slot_and_ballot_are_red() {
         ballot: Ballot { round: 1, node: 1 },
         value: 8,
     });
-    h.assert_red("votes", at);
+    h.assert_red("votes", at, "two values");
 }

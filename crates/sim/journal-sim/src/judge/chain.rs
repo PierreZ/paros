@@ -16,7 +16,7 @@
 //! - a block that a read returns has another digest than the
 //!   [`Event::AppendBlock`] that its writer recorded at the same `N`, or two
 //!   writers recorded two digests at one `N`;
-//! - an acknowledged block is lost: an answer to a call sent after
+//! - an acknowledged block is lost: a read sent after
 //!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
 //!   block at or above the `first_seq` they saw;
@@ -25,7 +25,8 @@
 //! - an answer does not have the shape of its call: a `Written` or
 //!   `Duplicate` answer at another position or with another count than its
 //!   write, or a read that does not return exactly `min(max, next_seq -
-//!   from)` blocks from the position it asked for.
+//!   from)` blocks from the position it asked for, or a `Truncated` answer
+//!   to a position at or above the `first_seq` it names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,16 +145,22 @@ impl Chain {
         self.compare(at, position)
     }
 
-    /// Checks the view of an answer to `call`, first sent at `sent`.
-    fn view(&mut self, at: u64, sent: u64, answer: &Answer) -> Option<Verdict> {
+    /// Checks the view of an answer to `op`, first sent at `sent`.
+    ///
+    /// Only the view of a read must show every block acknowledged before
+    /// the read was sent: a read is linearizable. A refusal may name the
+    /// view of a task that is behind, so its `next_seq` is not judged. No
+    /// view, of any answer, may name a `first_seq` that no truncate asked.
+    fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
         let view = answer.view()?;
-        if let Some((acked_at, end)) = self.acked_end.before(sent)
+        if let Operation::Read { .. } = op
+            && let Some((acked_at, end)) = self.acked_end.before(sent)
             && view.next_seq.0 < end
         {
             return Some(red(
                 at,
                 format!(
-                    "a call was sent after block {end} was acknowledged (event {acked_at}), and \
+                    "a read was sent after block {end} was acknowledged (event {acked_at}), and \
                      its view {view:?} ends before it"
                 ),
             ));
@@ -195,7 +202,7 @@ impl Chain {
         };
         let (op, sent) = self.calls.get(call)?;
         let op = op.clone();
-        if let Some(verdict) = self.view(at, sent, answer) {
+        if let Some(verdict) = self.view(at, &op, sent, answer) {
             return Some(verdict);
         }
         match (op, answer) {
@@ -249,6 +256,19 @@ impl Chain {
                     .zip(blocks.clone())
                     .find_map(|(position, block)| self.claim(at, position, block))
             }
+            (
+                Operation::Read { from: position, .. } | Operation::Write { seq: position, .. },
+                Answer::Truncated(view),
+            ) => (position >= view.first_seq).then(|| {
+                red(
+                    at,
+                    format!(
+                        "call {} at {} was answered \"truncated\" with the view {view:?}: \
+                         its position is not below first_seq",
+                        call.0, position.0
+                    ),
+                )
+            }),
             (op, answer) => (!fits(&op, answer)).then(|| {
                 red(
                     at,

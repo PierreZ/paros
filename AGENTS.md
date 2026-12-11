@@ -297,7 +297,11 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 
 A pull request that touches only the browser side (`website/**`, `scripts/build-wasm.sh`,
 Markdown, `docs/`, `specs/`, the TLA+ scripts) runs only the `wasm` job of `rust.yml`
-(`scripts/ci-plan.py rust`); a push to `main` runs everything. The `traces` jobs of the `TLA`
+(`scripts/ci-plan.py rust`); a push to `main` runs everything. A pull request that changes
+only files of the journal crates (not their `Cargo.toml`) and Markdown runs no job of the
+consensus core: `test` runs only the journal tests, and `traces`, `trace-edits`, the coverage
+jobs and `wasm` do not run (Pierre, 2026-12-11; `JOURNAL` in `scripts/ci-plan.py` and in
+`rust.yml`). The `traces` jobs of the `TLA`
 workflow run only when the `traces` and `trace-edits` jobs of `rust.yml` do not, since those
 jobs run the same trace tests. Rust 2024 edition, toolchain pinned in `rust-toolchain.toml` (incl.
 `wasm32-unknown-unknown`), clippy pedantic on (`[workspace.lints]`). The whole workspace passes

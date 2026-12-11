@@ -434,12 +434,14 @@ impl Workload for JournalWorkload {
             written: 0,
             tail: (Seq(0), Digest::EMPTY),
         };
-        moonpool_sim::select! {
+        let liveness = moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
                 "the network runtime of the client stopped".into(),
             )),
             result = reader.read_all(end) => result,
-        }?;
+        };
+        // The judges run also when the last reads fail: a liveness error
+        // must not hide a safety red.
         let events = registry.since(0);
         self.tally.add(&events);
         let red: Vec<String> = judge::judge(judge::all(), &events)
@@ -449,10 +451,13 @@ impl Workload for JournalWorkload {
                 Verdict::Green => None,
             })
             .collect();
-        if red.is_empty() {
-            Ok(())
-        } else {
-            Err(SimulationError::InvalidState(red.join("; ")))
+        match (red.is_empty(), liveness) {
+            (true, result) => result,
+            (false, Ok(())) => Err(SimulationError::InvalidState(red.join("; "))),
+            (false, Err(error)) => Err(SimulationError::InvalidState(format!(
+                "{}; {error}",
+                red.join("; ")
+            ))),
         }
     }
 }
