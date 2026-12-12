@@ -69,7 +69,7 @@ pub mod planted;
 pub mod recorded;
 pub mod stale;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -164,7 +164,7 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     } else {
         let policy = Policy {
             max_age: random.random_range(1..9u64),
-            silent_windows: random.random_range(1..=SILENT_WINDOWS),
+            silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
         };
         (
             policy,
@@ -1340,11 +1340,16 @@ impl ParosClient {
 ///
 /// A leader that a later ballot deposed and that does not know it yet
 /// reports the configuration it believes, which the journal may have
-/// collected since. A later leader collects a configuration only after its
-/// ballot won and its acceptors voted at it, so the check skips only a
-/// leader whose ballot is below a ballot proven won
-/// ([`Registry::highest_won`](crate::event::Registry::highest_won)): a
-/// lost campaign that left a higher promise behind hides no leader.
+/// collected since. A later ballot is promised durably before its leader
+/// can bind or collect a configuration, so the check reads only a leader
+/// whose ballot no durable promise exceeds
+/// ([`Registry::highest_promise`](crate::event::Registry::highest_promise)).
+/// A lost campaign that leaves a higher promise behind turns the check off
+/// until the leader moves above it, so a must-reach mark proves that the
+/// check still reads a leader after the faults stop at every level. The
+/// rule is not narrower: a winner may need no quorum of the deposed
+/// leader's configuration (it was collected long before), and may send no
+/// vote and no report before the deposed leader's next feedback.
 struct Declared<N> {
     inner: N,
     /// Where the promises of the run are recorded.
@@ -1369,8 +1374,8 @@ impl<N> Declared<N> {
         };
         if self
             .recorder
-            .highest_won()
-            .is_some_and(|won| won > recorded::ballot(feedback.ballot))
+            .highest_promise()
+            .is_some_and(|promised| promised > recorded::ballot(feedback.ballot))
         {
             return;
         }
@@ -1389,6 +1394,8 @@ impl<N> Declared<N> {
         };
         let name = paros_journal::shard::nodes(JOURNAL);
         let mut declared = BTreeSet::new();
+        // What the view of each matchmaker declares, by matchmaker.
+        let mut by_matchmaker: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
         if let Some(state) = shards.get(&name) {
             for view in &state.views {
                 for replication in std::iter::once(&view.current).chain(view.next.iter()) {
@@ -1396,19 +1403,54 @@ impl<N> Declared<N> {
                         let mut hosts: Vec<String> =
                             replicas.iter().map(|r| r.address().to_owned()).collect();
                         hosts.sort_unstable();
+                        if let Some(by) = &view.by {
+                            by_matchmaker
+                                .entry(by.clone())
+                                .or_default()
+                                .insert(hosts.clone());
+                        }
                         declared.insert(hosts);
                     });
                 }
             }
         }
-        for config in std::iter::once(&feedback.acceptors).chain(&leading.prior) {
-            let config = hosts(config.members());
+        let config = hosts(feedback.acceptors.members());
+        assert!(
+            declared.contains(&config),
+            "the leader {:?} reports its configuration {config:?} in force, and the journal \
+             declares it in no view: {declared:?}",
+            feedback.id
+        );
+        // A prior configuration is in force at the leader until it hears
+        // that a matchmaker quorum acked the GC floor above it. The
+        // matchmakers that acked raised their watermark and declared their
+        // registry again without it (`shard::declare_registry`), so the
+        // configuration may leave every view first. It is collected when the
+        // views of a majority of the matchmaker set in force exclude it; else
+        // it must still be declared.
+        let set = self.recorder.matchmakers_in_force();
+        for prior in &leading.prior {
+            let prior = hosts(prior.members());
+            if declared.contains(&prior) {
+                continue;
+            }
+            let collected = set
+                .iter()
+                .filter(|matchmaker| {
+                    let by = paros_journal::shard::matchmaker_declarer(MatchmakerId(matchmaker.0));
+                    by_matchmaker
+                        .get(&by)
+                        .is_some_and(|configs| !configs.contains(&prior))
+                })
+                .count();
             assert!(
-                declared.contains(&config),
-                "the leader {:?} reports the configuration {config:?} in force, and the journal \
-                 declares it in no view: {declared:?}",
+                collected > set.len() / 2,
+                "the leader {:?} reports the prior configuration {prior:?} in force, the journal \
+                 declares it in no view, and only {collected} of the matchmakers {set:?} in force \
+                 declare a registry without it: {declared:?}",
                 feedback.id
             );
+            assert_sometimes!(true, "journal-sim: a prior config left the views at GC");
         }
     }
 }

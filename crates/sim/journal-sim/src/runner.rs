@@ -278,10 +278,18 @@ impl Recorder {
         self.registry.quiet()
     }
 
-    /// The highest ballot proven won ([`Registry::highest_won`]).
+    /// The members of the matchmaker set in force
+    /// ([`Registry::matchmakers_in_force`]).
     #[must_use]
-    pub fn highest_won(&self) -> Option<Ballot> {
-        self.registry.highest_won()
+    pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {
+        self.registry.matchmakers_in_force()
+    }
+
+    /// The highest ballot that an acceptor promised durably
+    /// ([`Registry::highest_promise`]).
+    #[must_use]
+    pub fn highest_promise(&self) -> Option<Ballot> {
+        self.registry.highest_promise()
     }
 
     /// The node of this acceptor retired.

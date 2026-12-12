@@ -310,6 +310,9 @@ pub struct Stamped {
 /// The key of the registry in the state of the iteration.
 const REGISTRY: &str = "journal-sim registry";
 
+/// A matchmaker set: its generation and its members.
+type MatchmakerSet = (u64, Vec<MatchmakerRef>);
+
 /// The registry of a run: the event stream, in memory, outside the
 /// simulated processes. A clone shares the same stream.
 #[derive(Clone, Debug, Default)]
@@ -317,8 +320,11 @@ pub struct Registry {
     events: Arc<Mutex<Vec<Stamped>>>,
     /// The registry holds [`Event::Quiet`].
     quiet: Arc<AtomicBool>,
-    /// The highest ballot proven won ([`Registry::highest_won`]).
-    won: Arc<Mutex<Option<Ballot>>>,
+    /// The highest ballot that an acceptor promised durably
+    /// ([`Registry::highest_promise`]).
+    promised: Arc<Mutex<Option<Ballot>>>,
+    /// The matchmaker set in force ([`Registry::matchmakers_in_force`]).
+    matchmakers: Arc<Mutex<Option<MatchmakerSet>>>,
 }
 
 impl Registry {
@@ -339,14 +345,20 @@ impl Registry {
         if event == Event::Quiet {
             self.quiet.store(true, Ordering::Relaxed);
         }
-        let won = match &event {
-            Event::VoteSent { ballot, .. } => Some(*ballot),
-            Event::NodeReport { report, .. } if report.leading.is_some() => Some(report.ballot),
-            _ => None,
-        };
-        if let Some(ballot) = won {
-            let mut highest = self.won();
-            *highest = (*highest).max(Some(ballot));
+        if let Event::Promise { ballot, .. } = &event {
+            let mut promised = self.promised();
+            *promised = (*promised).max(Some(*ballot));
+        }
+        if let Event::MatchmakerReport { report, .. } = &event
+            && report.active
+        {
+            let mut set = self.matchmaker_set();
+            if set
+                .as_ref()
+                .is_none_or(|(generation, _)| report.generation > *generation)
+            {
+                *set = Some((report.generation, report.members.clone()));
+            }
         }
         let mut events = self.lock();
         let seq = events.len() as u64;
@@ -394,12 +406,21 @@ impl Registry {
         })
     }
 
-    /// The highest ballot proven won: the ballot of a vote that an
-    /// acceptor sent ([`Event::VoteSent`]; a vote leaves only after its
-    /// ballot passed Phase 1), or of a node that reported that it leads.
+    /// The highest ballot that an acceptor promised durably
+    /// ([`Event::Promise`]), if any.
     #[must_use]
-    pub fn highest_won(&self) -> Option<Ballot> {
-        *self.won()
+    pub fn highest_promise(&self) -> Option<Ballot> {
+        *self.promised()
+    }
+
+    /// The members of the matchmaker set in force: the set of the highest
+    /// generation that an active matchmaker reported
+    /// ([`Event::MatchmakerReport`]); empty before any report.
+    #[must_use]
+    pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {
+        self.matchmaker_set()
+            .as_ref()
+            .map_or_else(Vec::new, |(_, members)| members.clone())
     }
 
     /// A copy of every event from position `from` on.
@@ -444,8 +465,14 @@ impl Registry {
         self.lock().is_empty()
     }
 
-    fn won(&self) -> MutexGuard<'_, Option<Ballot>> {
-        self.won
+    fn matchmaker_set(&self) -> MutexGuard<'_, Option<MatchmakerSet>> {
+        self.matchmakers
+            .lock()
+            .expect("the registry lock: a prior task panicked")
+    }
+
+    fn promised(&self) -> MutexGuard<'_, Option<Ballot>> {
+        self.promised
             .lock()
             .expect("the registry lock: a prior task panicked")
     }
