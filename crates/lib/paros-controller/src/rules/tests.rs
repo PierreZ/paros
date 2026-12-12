@@ -182,6 +182,8 @@ fn rule_2_passes_when_the_higher_ballot_is_stale() {
 
 /// Node `id`, removed from `config` before it heard of it: it campaigned at
 /// `above`, abandoned, and now believes `config`, which leaves it outside.
+/// (A member of `config` can be stranded too: see
+/// `rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it`.)
 fn stranded(id: u64, config: &AcceptorConfig, above: Ballot) -> NodeFeedback {
     assert!(!config.contains(NodeId(id)), "a stranded node is outside");
     NodeFeedback {
@@ -225,7 +227,8 @@ fn rule_2_holds_when_a_node_above_may_still_campaign() {
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
 
-    // A member above the leader, beside a stranded node.
+    // A member above the leader whose belief names it, beside a stranded
+    // node: it may still campaign.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_node(stranded(5, &config, ballot(6, 5)));
     view.observe_node(NodeFeedback {

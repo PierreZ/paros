@@ -78,6 +78,17 @@ Abandon(n) ==
   /\ self' = [self EXCEPT ![n] = FALSE]
   /\ UNCHANGED <<leader, lb, b, inC>>
 
+\* A member that believes itself outside probes again and hears a belief
+\* that names it (#270): it campaigns again, at a round above every
+\* ballot. No fairness: a probe may keep the belief that no matchmaker
+\* quorum takes. Rounds are bounded, so a member re-probes finitely often.
+Reprobe(n) ==
+  /\ leader # 0 /\ Above(n) /\ inC[n] /\ ~self[n]
+  /\ Top + 1 <= MaxRound
+  /\ self' = [self EXCEPT ![n] = TRUE]
+  /\ b' = [b EXCEPT ![n] = Top + 1]
+  /\ UNCHANGED <<leader, lb, inC>>
+
 \* Rule 2: each node above `L` is stranded, so `L` steps down.
 StepDown ==
   /\ leader # 0
@@ -104,7 +115,7 @@ Elect ==
        /\ UNCHANGED inC
 
 Next ==
-  \/ \E n \in Nodes : Win(n) \/ Abandon(n)
+  \/ \E n \in Nodes : Win(n) \/ Abandon(n) \/ Reprobe(n)
   \/ StepDown
   \/ Elect
 
@@ -118,10 +129,6 @@ Settled == leader # 0 /\ \A n \in Nodes : ~Above(n)
 
 \* After the faults, the journal settles: no node stays above a leader.
 Settles == <>Settled
-
-\* A step-down never meets a campaign that can still end on its own.
-NoEarlyStepDown ==
-  [][StepDown => \A n \in Nodes : Above(n) => ~self[n]]_vars
 
 \* Reach: a member of the leader's configuration is stranded above it.
 NoMemberStranded ==

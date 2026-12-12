@@ -27,12 +27,13 @@
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
 //! Such a node opened a campaign before it heard of a reconfiguration
-//! that leaves it outside, and abandoned it. It never campaigns again,
-//! since its belief leaves it outside. `C` may still name it: its belief
-//! can be a reconfiguration that no matchmaker quorum takes (it names a
-//! node that the matchmakers hold retired), while `L` leads on the
-//! configuration below. Its promise is above `L`, so it refuses what `L`
-//! sends and never learns `C`. Its ballot stays above `L`,
+//! that leaves it outside, and abandoned it, or it promised the `Prepare`
+//! of a candidate whose configuration leaves it outside. It never
+//! campaigns again, since its belief leaves it outside. `C` may still name
+//! it: its belief can be a reconfiguration that no matchmaker quorum takes
+//! (it names a node that the matchmakers hold retired), while `L` leads on
+//! the configuration below. Its promise is above `L`, so it refuses what
+//! `L` sends and never learns `C`. Its ballot stays above `L`,
 //! and its `last_member_ballot` too, so it may retire only at a GC floor
 //! above that ballot, and only a leadership at a higher round makes one
 //! effective. The members follow `L` while it leads, so none opens that
