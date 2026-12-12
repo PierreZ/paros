@@ -8,8 +8,10 @@
 //! cannot refuse a broken history judges nothing.
 
 use journal_sim::event::{
-    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, Stamped, VoteRecord,
+    AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, LeadReport, MatchmakerRef,
+    MatchmakerReport, NodeReport, Stamped, VoteRecord,
 };
+use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
@@ -2144,4 +2146,444 @@ fn a_truncate_that_names_an_end_past_the_log_permits_its_copy() {
     );
     tail(&mut h, 3, vec![], view(L1, 3, 3));
     h.assert_green();
+}
+
+// ---- the judge of the quiet tail ------------------------------------------
+
+/// The leader's ballot in the histories of the quiet tail.
+const LEADS: Ballot = Ballot { round: 5, node: 1 };
+/// The ballot its configuration is bound to.
+const SINCE: Ballot = Ballot { round: 4, node: 1 };
+
+fn nodes(ids: &[u64]) -> Vec<AcceptorId> {
+    ids.iter().copied().map(AcceptorId).collect()
+}
+
+fn matchmakers(ids: &[u64]) -> Vec<MatchmakerRef> {
+    ids.iter().copied().map(MatchmakerRef).collect()
+}
+
+/// A node that follows the leadership [`LEADS`] of the configuration
+/// `members`, bound to [`SINCE`].
+fn follows(members: &[u64]) -> NodeReport {
+    NodeReport {
+        ballot: LEADS,
+        since: SINCE,
+        members: nodes(members),
+        named: true,
+        unchecked: false,
+        leading: None,
+    }
+}
+
+/// The leader of the configuration `members`, settled and alone in force.
+fn leads(members: &[u64]) -> NodeReport {
+    NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: Vec::new(),
+            missed: Vec::new(),
+        }),
+        ..follows(members)
+    }
+}
+
+/// A spare that no configuration named: it believes `members`.
+fn spare_of(members: &[u64]) -> NodeReport {
+    NodeReport {
+        named: false,
+        ..follows(members)
+    }
+}
+
+/// A matchmaker that serves the set of generation 0, `{10, 11, 12}`.
+fn serves() -> MatchmakerReport {
+    MatchmakerReport {
+        generation: 0,
+        members: matchmakers(&[10, 11, 12]),
+        active: true,
+        stopped_toward: None,
+        retired: Vec::new(),
+    }
+}
+
+/// A journal of nodes 1 (the leader), 2 and 3, the spare 4, and the
+/// matchmakers 10, 11 and 12, as their reports say it.
+struct Journal {
+    nodes: Vec<(u64, NodeReport)>,
+    matchmakers: Vec<(u64, MatchmakerReport)>,
+}
+
+impl Journal {
+    fn new() -> Self {
+        Self {
+            nodes: vec![
+                (1, leads(&[1, 2, 3])),
+                (2, follows(&[1, 2, 3])),
+                (3, follows(&[1, 2, 3])),
+                (4, spare_of(&[1, 2, 3])),
+            ],
+            matchmakers: (10..13).map(|id| (id, serves())).collect(),
+        }
+    }
+
+    /// The report of node `id` is `report`.
+    fn node(mut self, id: u64, report: NodeReport) -> Self {
+        self.nodes.retain(|(node, _)| *node != id);
+        self.nodes.push((id, report));
+        self
+    }
+
+    /// The report of matchmaker `id` is `report`.
+    fn matchmaker(mut self, id: u64, report: MatchmakerReport) -> Self {
+        self.matchmakers.retain(|(matchmaker, _)| *matchmaker != id);
+        self.matchmakers.push((id, report));
+        self
+    }
+
+    /// Records every report in `h`.
+    fn report(&self, h: &mut History) {
+        for (id, report) in &self.nodes {
+            h.push(Event::NodeReport {
+                acceptor: AcceptorId(*id),
+                report: report.clone(),
+            });
+        }
+        for (id, report) in &self.matchmakers {
+            h.push(Event::MatchmakerReport {
+                matchmaker: MatchmakerRef(*id),
+                report: report.clone(),
+            });
+        }
+    }
+}
+
+/// The block after `b3` in the chain.
+fn fourth(b3: Block) -> Block {
+    Block {
+        n: 4,
+        prev: b3.digest(),
+        nonce: 4,
+        pad: 0,
+    }
+}
+
+/// A history of the quiet tail: the start, `before` reported while the
+/// faults run, `after` reported once they stopped, then `between` (the
+/// events of the break), the last write and the last reads.
+fn quiet(before: &Journal, after: &Journal, between: impl FnOnce(&mut History)) -> History {
+    let (mut h, [b1, b2, b3]) = start();
+    before.report(&mut h);
+    h.push(Event::Quiet);
+    after.report(&mut h);
+    between(&mut h);
+    let b4 = fourth(b3);
+    h.call(
+        READER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![b4],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(0),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2, b3, b4],
+            view: view(L1, 4, 0),
+        },
+    );
+    h
+}
+
+/// The quiet tail of [`Journal::new`] before and after the faults stop.
+fn settled_with(after: &Journal) -> History {
+    quiet(&Journal::new(), after, |_| {})
+}
+
+impl History {
+    /// The judge of the quiet tail is red at the last event, for `rule`.
+    fn assert_unsettled(&self, rule: &str) {
+        self.assert_red("settle", self.events.len() as u64 - 1, rule);
+    }
+}
+
+#[test]
+fn a_journal_that_settled_is_green() {
+    settled_with(&Journal::new()).assert_green();
+}
+
+#[test]
+fn a_history_with_no_report_has_nothing_to_settle() {
+    assert_eq!(correct().verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_move_that_never_ends_is_red() {
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: vec![nodes(&[1, 2, 5])],
+            missed: Vec::new(),
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    settled_with(&Journal::new().node(1, leader)).assert_unsettled("a move did not end");
+}
+
+#[test]
+fn a_leadership_that_never_settles_is_red() {
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: false,
+            prior: Vec::new(),
+            missed: Vec::new(),
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    settled_with(&Journal::new().node(1, leader)).assert_unsettled("is not settled");
+}
+
+#[test]
+fn a_retirement_that_waits_for_its_check_for_ever_is_red() {
+    // Node 5 voted, then a move left it outside: it waits for the check of
+    // the matchmakers, and never retires.
+    let left = NodeReport {
+        unchecked: true,
+        ..follows(&[1, 2, 3])
+    };
+    let after = Journal::new().node(5, left);
+    let h = quiet(&after, &after, |h| {
+        h.push(Event::VoteSent {
+            acceptor: AcceptorId(5),
+            slot: 0,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 7,
+        });
+    });
+    h.assert_unsettled("nodes [5] left and did not retire");
+    // The same node, retired.
+    let h = quiet(&after, &after, |h| {
+        h.push(Event::VoteSent {
+            acceptor: AcceptorId(5),
+            slot: 0,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 7,
+        });
+        h.push(Event::Retired {
+            acceptor: AcceptorId(5),
+        });
+    });
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_handover_left_half_done_is_red() {
+    let stopped = MatchmakerReport {
+        active: false,
+        stopped_toward: Some(matchmakers(&[10, 11, 13])),
+        ..serves()
+    };
+    let after = (10..13).fold(Journal::new(), |journal, id| {
+        journal.matchmaker(id, stopped.clone())
+    });
+    settled_with(&after).assert_unsettled("a handover was left half done");
+}
+
+#[test]
+fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
+    let set = matchmakers(&[10, 11, 13]);
+    let next = MatchmakerReport {
+        generation: 1,
+        members: set.clone(),
+        ..serves()
+    };
+    // Matchmaker 13 holds the bootstrap of generation 1, and was never told
+    // that it was chosen; 12 left with generation 0.
+    let after = Journal::new()
+        .matchmaker(10, next.clone())
+        .matchmaker(11, next.clone())
+        .matchmaker(
+            13,
+            MatchmakerReport {
+                active: false,
+                ..next.clone()
+            },
+        );
+    settled_with(&after).assert_unsettled("matchmaker 13 of the set in force (generation 1)");
+    // Told: green. A member of the old set that never heard the successor
+    // serves nothing, and is not judged.
+    let after = Journal::new()
+        .matchmaker(10, next.clone())
+        .matchmaker(11, next.clone())
+        .matchmaker(13, next)
+        .matchmaker(
+            12,
+            MatchmakerReport {
+                active: false,
+                stopped_toward: Some(set),
+                ..serves()
+            },
+        );
+    assert_eq!(settled_with(&after).verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn a_deposed_leader_that_never_steps_down_is_red() {
+    let deposed = NodeReport {
+        ballot: Ballot { round: 3, node: 2 },
+        ..leads(&[1, 2, 3])
+    };
+    settled_with(&Journal::new().node(2, deposed)).assert_unsettled("nodes [1, 2] all lead");
+}
+
+#[test]
+fn a_booked_spare_that_never_joins_is_red() {
+    // The move booked spare 4 in place of 3 and ended on a quorum of 1 and
+    // 2, but 4 still believes the old configuration.
+    let after = Journal::new()
+        .node(1, leads(&[1, 2, 4]))
+        .node(2, follows(&[1, 2, 4]))
+        .node(
+            4,
+            NodeReport {
+                since: Ballot { round: 2, node: 1 },
+                ..follows(&[1, 2, 3])
+            },
+        )
+        .node(
+            3,
+            NodeReport {
+                ..follows(&[1, 2, 4])
+            },
+        );
+    let h = quiet(&Journal::new(), &after, |h| {
+        h.push(Event::Retired {
+            acceptor: AcceptorId(3),
+        });
+    });
+    h.assert_unsettled("member 4 does not follow the configuration in force");
+}
+
+#[test]
+fn a_member_silent_after_the_faults_is_red() {
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: Vec::new(),
+            missed: vec![(AcceptorId(3), 2)],
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    settled_with(&Journal::new().node(1, leader)).assert_unsettled("members [3] missed 2");
+}
+
+#[test]
+fn a_member_that_missed_one_window_is_not_silent() {
+    let leader = NodeReport {
+        leading: Some(LeadReport {
+            settled: true,
+            prior: Vec::new(),
+            missed: vec![(AcceptorId(3), 1)],
+        }),
+        ..follows(&[1, 2, 3])
+    };
+    settled_with(&Journal::new().node(1, leader)).assert_green();
+}
+
+#[test]
+fn a_task_that_reports_nothing_after_the_faults_is_red() {
+    let mut after = Journal::new();
+    after.nodes.retain(|(id, _)| *id != 2);
+    settled_with(&after).assert_unsettled("member 2 reported nothing since the faults stopped");
+    let mut after = Journal::new();
+    after.matchmakers.retain(|(id, _)| *id != 11);
+    settled_with(&after)
+        .assert_unsettled("matchmaker 11 reported nothing since the faults stopped");
+}
+
+#[test]
+fn a_wiped_member_with_a_fresh_spare_free_is_red() {
+    let wiped = |h: &mut History| {
+        h.push(Event::Wiped {
+            acceptor: AcceptorId(3),
+        });
+    };
+    let mut after = Journal::new();
+    after.nodes.retain(|(id, _)| *id != 3);
+    let h = quiet(&Journal::new(), &after, wiped);
+    h.assert_unsettled("wiped nodes [3] are members, and spares [4] are free");
+    // A spare that a matchmaker holds retired is no spare: the controller
+    // never offers it, and the journal cannot heal.
+    let held = MatchmakerReport {
+        retired: nodes(&[4]),
+        ..serves()
+    };
+    let held = after.matchmaker(10, held);
+    let h = quiet(&Journal::new(), &held, wiped);
+    assert_eq!(h.verdict("settle"), Verdict::Green);
+}
+
+#[test]
+fn no_write_after_the_faults_is_red() {
+    let (mut h, [_, b2, b3]) = start();
+    Journal::new().report(&mut h);
+    h.push(Event::Quiet);
+    Journal::new().report(&mut h);
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(1),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(1),
+            blocks: vec![b2, b3],
+            view: view(L1, 3, 1),
+        },
+    );
+    h.assert_unsettled("no write sent after the faults stopped was acknowledged");
+}
+
+#[test]
+fn a_node_that_left_and_forgot_it_is_a_spare_again() {
+    // Node 5 voted, left, restarted and knows no configuration that names
+    // it: the tail books it. A matchmaker that holds it retired makes it no
+    // spare.
+    let forgot = Journal::new().node(5, spare_of(&[1, 2, 3]));
+    let h = quiet(&forgot, &forgot, |h| {
+        h.push(Event::VoteSent {
+            acceptor: AcceptorId(5),
+            slot: 0,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 7,
+        });
+    });
+    assert_eq!(Settle::of(&h.events).spares_again(), nodes(&[5]));
+    h.assert_unsettled("nodes [5] left and did not retire");
+    let held = forgot.matchmaker(
+        10,
+        MatchmakerReport {
+            retired: nodes(&[5]),
+            ..serves()
+        },
+    );
+    let h = quiet(&held, &held, |h| {
+        h.push(Event::VoteSent {
+            acceptor: AcceptorId(5),
+            slot: 0,
+            ballot: Ballot { round: 1, node: 1 },
+            value: 7,
+        });
+    });
+    assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
 }

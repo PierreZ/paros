@@ -6,27 +6,35 @@
 //!   damaged records that the node read back; after a persist returns, each promise and each vote of
 //!   the batch, now durable.
 //! - [`RecordedNetwork`]: before a packet leaves, each promise and each
-//!   vote that it carries.
+//!   vote that it carries, and the feedback of a node or a matchmaker
+//!   ([`Report`]), when it changed.
 //!
-//! The judge of votes reads these events: a promise or a vote that leaves
-//! before it is durable turns the run red.
+//! The judge of votes reads the promises and the votes: a promise or a vote
+//! that leaves before it is durable turns the run red. The judge of the
+//! quiet tail reads the reports: the state that the journal settled in.
 
 use std::io;
 use std::sync::Arc;
 
+use moonpool_sim::assert_sometimes;
 use paros_consensus::contract::AcceptorWrite;
+use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
 use paros_consensus::journal::command_fingerprint;
-use paros_consensus::{Message, Slot, WriteOp};
+use paros_consensus::membership::MatchmakerId;
+use paros_consensus::{Message, NodeId, Slot, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
-use paros_journal::wire::{ClientAnswer, Feedback, Packet};
+use paros_journal::wire::{ClientAnswer, ClientCall, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 
-use crate::event::{Ballot, DamagedRecord, VoteRecord};
+use crate::event::{
+    AcceptorId, Ballot, DamagedRecord, LeadReport, MatchmakerRef, MatchmakerReport, NodeReport,
+    VoteRecord,
+};
 use crate::runner::Recorder;
 
 /// The ballot of the event stream for a ballot of paros-consensus.
-fn ballot(ballot: paros_consensus::Ballot) -> Ballot {
+pub(super) fn ballot(ballot: paros_consensus::Ballot) -> Ballot {
     Ballot {
         round: ballot.round,
         node: ballot.node.0,
@@ -110,18 +118,110 @@ where
     }
 }
 
-/// The network of a node, recorded.
+/// The network of a node or a matchmaker, recorded.
 pub struct RecordedNetwork<N> {
-    /// The network of the node.
+    /// The network of the task.
     pub inner: N,
     /// Where the events go.
     pub recorder: Recorder,
     /// Called before the node sends that it retired: from then on it never
     /// runs again, even when its process crashes before the task ends.
     pub retiring: Arc<dyn Fn() + Send + Sync>,
-    /// Whether the last feedback of the node said that it knows a
-    /// configuration that names it: an event is recorded only on a change.
-    pub named: std::sync::Mutex<Option<bool>>,
+    /// The last report that this boot recorded, and whether the faults had
+    /// stopped then: a report is recorded when it changes, and once more
+    /// after the faults stop, so that the last report of a task that runs
+    /// is its state now.
+    pub last: std::sync::Mutex<Option<(Report, bool)>>,
+}
+
+impl<N> RecordedNetwork<N> {
+    /// The network `inner` of a task, recorded by `recorder`.
+    /// `retiring` runs before the task sends that it retired.
+    pub fn new(inner: N, recorder: Recorder, retiring: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            inner,
+            recorder,
+            retiring,
+            last: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Records `report` if it differs from the last one of this boot, or
+    /// if the faults stopped since then.
+    fn report(&self, report: Report) {
+        let quiet = self.recorder.quiet();
+        let mut last = self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.as_ref() == Some(&(report.clone(), quiet)) {
+            return;
+        }
+        *last = Some((report.clone(), quiet));
+        drop(last);
+        match report {
+            Report::Node(report) => self.recorder.reports_node(report),
+            Report::Matchmaker(report) => self.recorder.reports_matchmaker(report),
+        }
+    }
+}
+
+/// What a task reports, as the event stream holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// The report of a node.
+    Node(NodeReport),
+    /// The report of a matchmaker.
+    Matchmaker(MatchmakerReport),
+}
+
+/// The acceptors of the event stream for the nodes `ids`.
+fn acceptors(ids: &[NodeId]) -> Vec<AcceptorId> {
+    ids.iter()
+        .map(|id| AcceptorId(u64::from(super::node_task(*id).0)))
+        .collect()
+}
+
+/// The matchmakers of the event stream for the matchmakers `ids`.
+fn matchmakers(ids: &[MatchmakerId]) -> Vec<MatchmakerRef> {
+    ids.iter()
+        .map(|id| MatchmakerRef(u64::from(super::matchmaker_task(*id).0)))
+        .collect()
+}
+
+/// The report of the event stream for the feedback of a node.
+fn node_report(feedback: &NodeFeedback) -> NodeReport {
+    NodeReport {
+        ballot: ballot(feedback.ballot),
+        since: ballot(feedback.since),
+        members: acceptors(feedback.acceptors.members()),
+        named: feedback.named > paros_consensus::Ballot::zero(),
+        unchecked: feedback.retirement_unchecked.is_some(),
+        leading: feedback.leading.as_ref().map(|leading| LeadReport {
+            settled: leading.settled,
+            prior: leading
+                .prior
+                .iter()
+                .map(|config| acceptors(config.members()))
+                .collect(),
+            missed: leading
+                .missed
+                .iter()
+                .map(|(node, windows)| (AcceptorId(u64::from(super::node_task(*node).0)), *windows))
+                .collect(),
+        }),
+    }
+}
+
+/// The report of the event stream for the feedback of a matchmaker.
+fn matchmaker_report(feedback: &MatchmakerFeedback) -> MatchmakerReport {
+    MatchmakerReport {
+        generation: feedback.set.generation.0,
+        members: matchmakers(feedback.set.members()),
+        active: feedback.active,
+        stopped_toward: feedback.stopped_toward.as_deref().map(matchmakers),
+        retired: acceptors(&feedback.retired),
+    }
 }
 
 impl<N: Network> Network for RecordedNetwork<N> {
@@ -133,8 +233,8 @@ impl<N: Network> Network for RecordedNetwork<N> {
         {
             (self.retiring)();
         }
-        if let Packet::Peer { message, .. } = &packet {
-            match message {
+        match &packet {
+            Packet::Peer { message, .. } => match message {
                 Message::Promise {
                     ballot: promised, ..
                 } => self.recorder.sends_promise(ballot(*promised)),
@@ -145,18 +245,41 @@ impl<N: Network> Network for RecordedNetwork<N> {
                     ..
                 } => self.recorder.sends_vote(slot.0, ballot(*at), *vhash),
                 _ => {}
+            },
+            Packet::Feedback(Feedback::Node(feedback)) => {
+                self.report(Report::Node(node_report(feedback)));
             }
+            Packet::Feedback(Feedback::Matchmaker(feedback)) => {
+                self.report(Report::Matchmaker(matchmaker_report(feedback)));
+            }
+            _ => {}
         }
-        if let Packet::Feedback(Feedback::Node(feedback)) = &packet {
-            let named = feedback.named > paros_consensus::Ballot::zero();
-            let last = self
-                .named
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .replace(named);
-            if last != Some(named) {
-                self.recorder.reports_named(named);
-            }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.inner.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}
+
+/// The network of a journal controller, with a coverage mark for each kind
+/// of order that it sends. It changes nothing.
+pub struct Ordered<N> {
+    /// The network of the controller.
+    pub inner: N,
+}
+
+impl<N: Network> Network for Ordered<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::Call { call, .. } = &packet {
+            assert_sometimes!(
+                matches!(call, ClientCall::Republish { .. }),
+                "journal-sim: a controller tells a matchmaker the set in force"
+            );
         }
         self.inner.send(to, packet).await
     }

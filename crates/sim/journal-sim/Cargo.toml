@@ -1,6 +1,6 @@
 [package]
 name = "journal-sim"
-description = "The simulation of one paros journal under moonpool-sim: a workload of the four calls, fault levels, and four judges over a hash chain"
+description = "The simulation of one paros journal under moonpool-sim: a workload of the four calls, fault levels, and six judges over a hash chain"
 version.workspace = true
 publish = false
 edition.workspace = true

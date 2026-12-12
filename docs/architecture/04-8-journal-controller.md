@@ -162,7 +162,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   reconfiguration it holds. A replica reports nothing, since no rule reads it. No role reports a
   fact about another role that it did not see itself.
 - **The rules (steps 3 and 4, PRs #1573 (controller view and rules 1 to 7) and #1574 (replace a
-  silent acceptor)).** One ordered table of 14 rules, in the doc of `rules.rs` of `paros-controller`. The
+  silent acceptor)).** One ordered table of rules (14 at first, 15 since 2026-12-12), in the doc of `rules.rs` of `paros-controller`. The
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
@@ -223,6 +223,20 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
   finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
   target, so any number of finishers choose one successor (`specs/tla/handover/`).
+- **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
+  journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
+  the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler
+  again only when it meets one: a matchmaking request that the straggler refuses as inactive or
+  as a member of an older set. A steady leader sends no matchmaking request, so a member of the
+  set in force that missed the `Chosen` stayed inactive for ever, and the set had one member
+  less to lose (journal-sim saw it at the calm and the message levels). Rule 15 of
+  `paros-controller` reads a fresh member of the set in force that reports an older set, or the
+  set while it is inactive with no stopped target, and orders the leader to send it the set that
+  the leader believes (`Order::Republish`, the `Chosen` request that a driver already relays).
+  The member holds the bootstrap of the set, since a set is chosen only once each member holds
+  it, so the `Chosen` activates it. Rule 15 adds no message to the protocol. It is read last: it
+  takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
+  activate (its store was lost) never starves a heal or a retirement (the lesson of #1589).
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:
@@ -236,7 +250,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (§4.4, bundle M) to the nodes that some party knows were named: the journal-sim operator books
   no node that it saw as a member or that voted, and a controller offers no node that reported
   `named` above zero. Rule 6 may still retire such a node, since it hears the floor from the
-  beats. A node that the matchmakers
+  beats. `specs/tla/retire-fence/` checks the exception (`Spare = "rule"`): each campaign stays
+  electable and no reconfiguration that opens names a node that a matchmaker holds retired
+  (`spare_again`), and the exception without the matchmaker leg breaks it
+  (`spare_again_no_tomb`). A node that the matchmakers
   checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no
   more `Retire` after the check.
 

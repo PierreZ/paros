@@ -17,7 +17,9 @@
 //! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
 //! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
-//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`).
+//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`),
+//! and [`Order::Republish`] is the `Chosen` request that a driver sends to a
+//! matchmaker that missed the publication of the set in force.
 //!
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
@@ -132,6 +134,19 @@ pub enum Order {
         /// The target that the stop named, as the stopped matchmakers keep
         /// it.
         target: Vec<MatchmakerId>,
+    },
+    /// The leader `leader` tells the matchmaker `matchmaker` that the set
+    /// of `generation` it believes was chosen (rule 15): the `Chosen`
+    /// request that a driver sends to a matchmaker that answers it as
+    /// inactive or as a member of an older set. The driver drops the order
+    /// when the node believes another generation.
+    Republish {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// The generation of the set in force.
+        generation: MatchmakerGeneration,
+        /// The member of that set that does not serve it.
+        matchmaker: MatchmakerId,
     },
 }
 

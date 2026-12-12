@@ -27,6 +27,16 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Pa
 /// leader, so the call takes back nothing; the beat still makes it.
 const TAKE_BACK_AFTER: u64 = 3;
 
+/// The most beats between two re-sends of the open rounds. A re-send costs
+/// each acceptor a durable vote for each round of the page (up to
+/// `RESEND_BATCH` of them), and a re-send on each beat can come faster than
+/// a slow disk writes the votes again: the queue of each acceptor then
+/// grows for ever and no round ends. So the wait between two re-sends
+/// doubles while no slot is decided, up to this cap, and starts again
+/// from one beat at each decision. 64 beats is more than a page of votes takes on the
+/// disks of the simulation.
+const RESEND_GAP_MAX: u64 = 64;
+
 /// A call that waits for its slot or for its read.
 struct Waiting {
     reply_to: Address,
@@ -65,6 +75,11 @@ struct Node<'a, S, D, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     handover_resend_in: u64,
+    /// The beats before the next re-send of the open rounds.
+    resend_in: u64,
+    /// The beats between two re-sends of the open rounds, while no slot is
+    /// decided ([`RESEND_GAP_MAX`]).
+    resend_gap: u64,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -184,6 +199,8 @@ where
         network,
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
+        resend_in: 0,
+        resend_gap: 1,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
@@ -468,6 +485,24 @@ where
         ClientAnswer::SteppedDown
     }
 
+    /// Re-sends the open rounds, with a wait that doubles while no slot is
+    /// decided ([`RESEND_GAP_MAX`]). A node with no open round waits for
+    /// nothing: the first loss of a new round is re-sent at the next beat.
+    fn resend(&mut self) {
+        if !self.core.has_pending_accepts() {
+            self.resend_in = 0;
+            self.resend_gap = 1;
+            return;
+        }
+        if self.resend_in > 0 {
+            self.resend_in -= 1;
+            return;
+        }
+        self.core.resend_pending();
+        self.resend_in = self.resend_gap;
+        self.resend_gap = (self.resend_gap * 2).min(RESEND_GAP_MAX);
+    }
+
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -475,7 +510,7 @@ where
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
-        self.core.resend_pending();
+        self.resend();
         let _ = self.core.take_back_delegated(TAKE_BACK_AFTER);
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
@@ -506,6 +541,58 @@ where
         true
     }
 
+    /// Runs a call of an operator or a controller that changes or reads
+    /// the members of the journal: its answer, or the call back when it is
+    /// a call of the data plane.
+    async fn change(
+        &mut self,
+        call: ClientCall,
+    ) -> Result<Result<ClientAnswer, ClientCall>, TaskError> {
+        let answer = match call {
+            ClientCall::Members => self
+                .members()
+                .map_or_else(|refused| refused, ClientAnswer::Members),
+            ClientCall::Reconfigure { since, members } => {
+                let answer = self.reconfigure(since, members);
+                if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    // The round of the move is durable before the operator
+                    // hears that it started.
+                    self.drain().await?;
+                    hint!("paros-journal: a reconfiguration starts").await;
+                }
+                answer
+            }
+            ClientCall::HandOver {
+                generation,
+                matchmakers,
+            } => self.hand_over(generation, matchmakers).await?,
+            ClientCall::FinishHandover { generation, target } => {
+                if self.finish(generation, target).await? {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a controller order finishes it"
+                    );
+                    ClientAnswer::HandingOver(generation)
+                } else {
+                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+                }
+            }
+            ClientCall::Republish {
+                generation,
+                matchmaker,
+            } => {
+                if self.republish_believed(generation, matchmaker).await {
+                    ClientAnswer::HandingOver(generation)
+                } else {
+                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+                }
+            }
+            ClientCall::StepDown { ballot } => self.step_down(ballot),
+            call => return Ok(Err(call)),
+        };
+        Ok(Ok(answer))
+    }
+
     /// One call of a handle.
     async fn call(
         &mut self,
@@ -513,6 +600,13 @@ where
         id: u64,
         call: ClientCall,
     ) -> Result<(), TaskError> {
+        let call = match self.change(call).await? {
+            Ok(answer) => {
+                self.answer(&reply_to, id, answer).await;
+                return Ok(());
+            }
+            Err(call) => call,
+        };
         let command = match call {
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
@@ -554,52 +648,15 @@ where
                 up_to,
                 seen,
             }),
-            ClientCall::Members => {
-                let answer = self
-                    .members()
-                    .map_or_else(|refused| refused, ClientAnswer::Members);
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::Reconfigure { since, members } => {
-                let answer = self.reconfigure(since, members);
-                if matches!(answer, ClientAnswer::Reconfiguring(_)) {
-                    // The round of the move is durable before the operator
-                    // hears that it started.
-                    self.drain().await?;
-                    hint!("paros-journal: a reconfiguration starts").await;
-                }
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::HandOver {
-                generation,
-                matchmakers,
-            } => {
-                let answer = self.hand_over(generation, matchmakers).await?;
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::FinishHandover { generation, target } => {
-                let answer = if self.finish(generation, target).await? {
-                    probe!(
-                        reachable,
-                        "paros-journal: handover: a controller order finishes it"
-                    );
-                    ClientAnswer::HandingOver(generation)
-                } else {
-                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
-                };
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::StepDown { ballot } => {
-                let answer = self.step_down(ballot);
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            // `take` answers a retirement.
-            ClientCall::Retire => return Ok(()),
+            // `take` answers a retirement, and `change` the calls that
+            // change or read the members.
+            ClientCall::Retire
+            | ClientCall::Members
+            | ClientCall::Reconfigure { .. }
+            | ClientCall::HandOver { .. }
+            | ClientCall::FinishHandover { .. }
+            | ClientCall::Republish { .. }
+            | ClientCall::StepDown { .. } => return Ok(()),
         };
         let proposed = match &command {
             Command::Write(entry) => self.core.propose(entry.clone()),
@@ -682,6 +739,11 @@ where
             // 3. Learn: the slots that this batch decided, and the reads
             //    that it served.
             let mut answers = Vec::new();
+            if !committed.is_empty() {
+                // A decision: the acceptors keep up, so the wait after the
+                // next re-send is one beat again.
+                self.resend_gap = 1;
+            }
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {

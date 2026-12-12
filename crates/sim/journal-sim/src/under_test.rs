@@ -65,6 +65,7 @@
 //! the operations share no code with it.
 
 pub mod disks;
+pub mod planted;
 pub mod recorded;
 pub mod stale;
 
@@ -98,12 +99,13 @@ use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
-use crate::system::{Connection, Controllers, JournalClient, System, Wipes};
+use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
-use recorded::{Framed, RecordedNetwork, RecordedStorage};
+use planted::{Break, Planted};
+use recorded::{Framed, Ordered, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -199,9 +201,52 @@ pub struct ParosJournal {
     /// accept below its durable promise, writes the vote and answers it
     /// (`stale`).
     stale_accepts: bool,
+    /// The planted break of a change of members ([`planted`]), if any.
+    planted: Option<Break>,
 }
 
 impl ParosJournal {
+    /// The network of a node, as the run sees it: the planted break of a
+    /// change, the check that every configuration in force is declared,
+    /// and the recorder of its promises, votes and reports.
+    fn node_network<N>(
+        self,
+        network: N,
+        ctx: &SimContext,
+        config: &JournalConfig,
+        recorder: Recorder,
+        retiring: Arc<dyn Fn() + Send + Sync>,
+    ) -> RecordedNetwork<Declared<Planted<N>>> {
+        RecordedNetwork::new(
+            Declared {
+                recorder: recorder.clone(),
+                inner: Planted {
+                    inner: network,
+                    planted: self.planted,
+                },
+                shards: (!self.past_the_edge).then(|| ctx.shards()),
+                hosts: config
+                    .nodes
+                    .iter()
+                    .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
+                    .collect(),
+            },
+            recorder,
+            retiring,
+        )
+    }
+
+    /// The journal with the planted break `planted`, which keeps one kind
+    /// of change from ever ending. The judge of the quiet tail must turn
+    /// red on it.
+    #[must_use]
+    pub fn planted(planted: Break) -> Self {
+        Self {
+            planted: Some(planted),
+            ..Self::default()
+        }
+    }
+
     /// The journal with the planted break of a wiped node that comes back
     /// under its old id. The judge of votes must turn red on it.
     #[must_use]
@@ -875,6 +920,7 @@ impl Tasks for ParosJournal {
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
+            let network = Ordered { inner: network };
             let controller = controller(ctx, &config, task, &network, clock, self.level);
             beside(driver, controller).await
         } else if matchmaker {
@@ -882,6 +928,7 @@ impl Tasks for ParosJournal {
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
                 .await
                 .map_err(disk)?;
+            let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
                 driver,
                 run_matchmaker(&config, matchmaker_id(task.id), storage, network),
@@ -903,12 +950,7 @@ impl Tasks for ParosJournal {
                     retired.lock().insert(id);
                 })
             };
-            let network = RecordedNetwork {
-                inner: network,
-                recorder: recorder.clone(),
-                named: std::sync::Mutex::new(None),
-                retiring,
-            };
+            let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -981,53 +1023,6 @@ impl System for ParosJournal {
 
     fn at_level(&mut self, level: Level) {
         self.level = level;
-    }
-
-    fn wipes(&self, ctx: &SimContext) -> Wipes {
-        let topology = runner::topology(ctx, self);
-        let retired = Retired::of(ctx.state()).lock().clone();
-        // The nodes that a declaration of the run named. The controller
-        // never offers such a spare again (`run_controller`), so it heals
-        // no one: the same rule as the kill policy's fresh spare.
-        let mut named = BTreeSet::new();
-        if let Some(shards) = ctx.state().get::<Shards>(SHARDS) {
-            for replication in history(&shards) {
-                configurations_of(&replication.durable, &mut |_, replicas| {
-                    named.extend(replicas.iter().filter_map(|replica| {
-                        topology
-                            .tasks
-                            .iter()
-                            .find(|task| task.address == replica.address())
-                            .map(|task| task.id)
-                    }));
-                });
-            }
-        }
-        let wiped: Vec<String> = WipeLedger::unhealed(ctx.state())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let nodes = || {
-            topology
-                .tasks
-                .iter()
-                .filter(|task| task.role == NODE || task.role == SPARE)
-        };
-        Wipes {
-            wiped: nodes()
-                .filter(|task| wiped.contains(&topology.processes[task.process]))
-                .map(|task| task.id)
-                .collect(),
-            // A spare that retired never runs again, and a spare that a
-            // configuration named is never offered again: neither replaces
-            // anyone.
-            spares: nodes()
-                .filter(|task| {
-                    task.role == SPARE && !retired.contains(&task.id) && !named.contains(&task.id)
-                })
-                .map(|task| task.id)
-                .collect(),
-        }
     }
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
@@ -1324,6 +1319,104 @@ impl ParosClient {
             "a move to {members:?} started, and the journal declared it in no event since the call left: {:?}",
             &events[from.min(events.len())..]
         );
+    }
+}
+
+/// The network of a node, checked: each configuration that the node, as
+/// the leader, reports in force (its own and each prior one whose garbage
+/// collection is not effective) is one that the journal declares to the
+/// simulation now (`shard!`), as the current or the next configuration of
+/// some view. The kill policy and the shard gate protect only what the
+/// journal declares, so a configuration in force that no view names would
+/// lose its protection: a move whose declaration a later one replaced, and
+/// that still ended, is such a case. It changes nothing.
+///
+/// A leader that a later ballot deposed and that does not know it yet
+/// reports the configuration it believes, which the journal may have
+/// collected since: a later ballot is promised durably before its leader
+/// can bind a configuration, so the check reads only a leader whose ballot
+/// no promise exceeds.
+struct Declared<N> {
+    inner: N,
+    /// Where the promises of the run are recorded.
+    recorder: Recorder,
+    /// The shards of the run; `None` when the planted break turns the
+    /// shard gate off for the nodes.
+    shards: Option<Shards>,
+    /// The host of each node, as the journal declares it.
+    hosts: std::collections::BTreeMap<NodeId, String>,
+}
+
+impl<N> Declared<N> {
+    /// Asserts that each configuration in force in `feedback` of a leader
+    /// is declared.
+    ///
+    /// # Panics
+    ///
+    /// When one is not: a bug of the journal, which fails the seed.
+    fn assert_declared(&self, feedback: &paros_consensus::contract::feedback::NodeFeedback) {
+        let (Some(shards), Some(leading)) = (&self.shards, &feedback.leading) else {
+            return;
+        };
+        if self
+            .recorder
+            .highest_promise()
+            .is_some_and(|promised| promised > recorded::ballot(feedback.ballot))
+        {
+            return;
+        }
+        let hosts = |members: &[NodeId]| {
+            let mut hosts: Vec<String> = members
+                .iter()
+                .filter_map(|id| self.hosts.get(id).cloned())
+                .collect();
+            hosts.sort_unstable();
+            hosts.dedup();
+            hosts
+        };
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let mut declared = BTreeSet::new();
+        if let Some(state) = shards.get(&name) {
+            for view in &state.views {
+                for replication in std::iter::once(&view.current).chain(view.next.iter()) {
+                    configurations_of(&replication.durable, &mut |_, replicas| {
+                        let mut hosts: Vec<String> =
+                            replicas.iter().map(|r| r.address().to_owned()).collect();
+                        hosts.sort_unstable();
+                        declared.insert(hosts);
+                    });
+                }
+            }
+        }
+        for config in std::iter::once(&feedback.acceptors).chain(&leading.prior) {
+            let config = hosts(config.members());
+            assert!(
+                declared.contains(&config),
+                "the leader {:?} reports the configuration {config:?} in force, and the journal \
+                 declares it in no view: {declared:?}",
+                feedback.id
+            );
+        }
+    }
+}
+
+impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declared<N> {
+    async fn send(&self, to: &Address, packet: paros_journal::wire::Packet) -> io::Result<()> {
+        if let paros_journal::wire::Packet::Feedback(paros_journal::wire::Feedback::Node(
+            feedback,
+        )) = &packet
+        {
+            self.assert_declared(feedback);
+        }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<paros_journal::wire::Packet> {
+        self.inner.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
     }
 }
 

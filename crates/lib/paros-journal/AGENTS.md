@@ -61,6 +61,13 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first one (L25 of `docs/architecture/12-known-limits-v1.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
+  The beat re-sends the open rounds with a wait that doubles while no slot
+  is decided (`RESEND_GAP_MAX` beats at most): a re-send on every beat
+  costs each acceptor a durable vote per round, and on a slow disk the
+  votes came slower than the re-sends, so no round ended. The judge
+  `settle` of journal-sim (a write after the faults stop) found it. A
+  controller's `Republish` makes the leader send the set in force to a
+  matchmaker of it that missed the publication (rule 15).
   `task/controller.rs` → the journal controller (it persists nothing):
   each beat it asks every task, evaluates `paros_controller::evaluate`
   once, and carries an order as a `Reconfigure` to the leader or a

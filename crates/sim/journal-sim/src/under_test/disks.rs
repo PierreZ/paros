@@ -147,11 +147,13 @@ impl Disks {
 
     /// Records that moonpool wiped the disk of node `task`: the node is
     /// blank now. A disk that the node did not format yet is blank too: the
-    /// machine lost it. Returns whether the disk held stores: `false` when
-    /// it was blank already, or never formatted.
+    /// machine lost it, and the node never runs under its id. Returns
+    /// whether the node lost its disk now (`false` when it was blank
+    /// already), so that the loss is recorded once, also for a node that
+    /// never ran: the judges must know every node that is gone for good.
     #[must_use]
     pub fn wipe(&self, task: TaskId) -> bool {
-        self.lock().insert(task, Disk::Blank) == Some(Disk::Formatted)
+        self.lock().insert(task, Disk::Blank) != Some(Disk::Blank)
     }
 
     /// Is the disk of node `task` blank: wiped?

@@ -10,8 +10,10 @@
 //!   ([`crate::runner::Recorder`]): what each acceptor promises and votes
 //!   once it is durable ([`Event::Boot`], [`Event::Promise`],
 //!   [`Event::Vote`]), each promise and vote that it sends
-//!   ([`Event::PromiseSent`], [`Event::VoteSent`]), and the loss of its
-//!   disk ([`Event::Wiped`]).
+//!   ([`Event::PromiseSent`], [`Event::VoteSent`]), the loss of its
+//!   disk ([`Event::Wiped`]), its retirement ([`Event::Retired`]), and what
+//!   each node and each matchmaker reports about itself in its feedback
+//!   ([`Event::NodeReport`], [`Event::MatchmakerReport`]).
 //!
 //! The registry keeps only what a judge reads.
 //!
@@ -22,6 +24,7 @@
 //! before. A judge reads the registry directly, with no message on the
 //! simulated network.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use moonpool_sim::StateHandle;
@@ -68,6 +71,64 @@ pub struct DamagedRecord {
     pub slot: u64,
     /// The ballot of the lost vote.
     pub ballot: Ballot,
+}
+
+/// Who serves matchmaking: one matchmaker of the system under test, named
+/// by the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MatchmakerRef(pub u64);
+
+/// What a node reports about itself in its feedback: only what the judge
+/// of the quiet tail ([`crate::judge::settle`]) reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeReport {
+    /// Its ballot: its own while it leads or campaigns, else the highest it
+    /// follows.
+    pub ballot: Ballot,
+    /// The ballot that the configuration it believes in force is bound to.
+    pub since: Ballot,
+    /// The nodes of that configuration.
+    pub members: Vec<AcceptorId>,
+    /// It knows a configuration or a registration that names it. A node
+    /// that left and then restarted may know none: all the configurations
+    /// that named it were collected. It is then a spare again, as a fresh
+    /// machine is (Pierre, 2026-12-12).
+    pub named: bool,
+    /// It may retire on a floor that it heard, and the matchmakers have not
+    /// checked its registrations there yet: it waits for that check.
+    pub unchecked: bool,
+    /// What only a leader reports: `Some` exactly when the node leads.
+    pub leading: Option<LeadReport>,
+}
+
+/// What a leader reports beside [`NodeReport`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeadReport {
+    /// No election recovery and no repair probe is open.
+    pub settled: bool,
+    /// The nodes of each configuration other than its own that is still in
+    /// force: a move whose garbage collection is not effective yet.
+    pub prior: Vec<Vec<AcceptorId>>,
+    /// For each member that missed the last window of beats: the windows
+    /// in a row it missed.
+    pub missed: Vec<(AcceptorId, u64)>,
+}
+
+/// What a matchmaker reports about itself in its feedback.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MatchmakerReport {
+    /// The generation of the set it serves or last served.
+    pub generation: u64,
+    /// The matchmakers of that set.
+    pub members: Vec<MatchmakerRef>,
+    /// It serves matchmaking for that generation now.
+    pub active: bool,
+    /// The target that the `Stop` which froze its generation named, while
+    /// it knows no successor: a handover stopped the set and did not finish.
+    pub stopped_toward: Option<Vec<MatchmakerRef>>,
+    /// The nodes it holds retired: it refuses every registration that names
+    /// one, so none of them is a spare.
+    pub retired: Vec<AcceptorId>,
 }
 
 /// One event of a run.
@@ -165,15 +226,23 @@ pub enum Event {
     /// crashed itself: it restarts and reads back only what its disk
     /// holds.
     DiskFailed,
-    /// A node reports, in its feedback, whether it knows a configuration
-    /// that names it. A node that left and then restarted may know none:
-    /// all the configurations that named it were collected. It is then a
-    /// spare again, as a fresh machine is (Pierre, 2026-12-12).
-    Named {
+    /// A node reports its state in its feedback ([`NodeReport`]). The
+    /// recorder records a report when it differs from the last one of the
+    /// same boot, and once more after [`Event::Quiet`], so the last report
+    /// of a node that runs is its state now.
+    NodeReport {
         /// The acceptor of the node.
         acceptor: AcceptorId,
-        /// Whether it knows one.
-        named: bool,
+        /// What it reports.
+        report: NodeReport,
+    },
+    /// A matchmaker reports its state in its feedback
+    /// ([`MatchmakerReport`]), recorded as [`Event::NodeReport`] is.
+    MatchmakerReport {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+        /// What it reports.
+        report: MatchmakerReport,
     },
     /// A node retired: it stopped for good, and never runs again under its
     /// id.
@@ -217,7 +286,8 @@ impl Event {
             Event::Wiped { .. } => Some("wiped"),
             Event::DiskFailed => Some("disk failed"),
             Event::Retired { .. } => Some("retired"),
-            Event::Named { .. } => Some("named"),
+            Event::NodeReport { .. } => Some("node report"),
+            Event::MatchmakerReport { .. } => Some("matchmaker report"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -248,6 +318,8 @@ const REGISTRY: &str = "journal-sim registry";
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     events: Arc<Mutex<Vec<Stamped>>>,
+    /// The registry holds [`Event::Quiet`].
+    quiet: Arc<AtomicBool>,
 }
 
 impl Registry {
@@ -265,6 +337,9 @@ impl Registry {
 
     /// Records `event` at `time_ms` of simulated time.
     pub fn record(&self, time_ms: u64, event: Event) {
+        if event == Event::Quiet {
+            self.quiet.store(true, Ordering::Relaxed);
+        }
         let mut events = self.lock();
         let seq = events.len() as u64;
         events.push(Stamped {
@@ -272,6 +347,56 @@ impl Registry {
             time_ms,
             event,
         });
+    }
+
+    /// `H` after block `n` when no acknowledged write records it
+    /// ([`Registry::digest_at`] knows nothing): the block `n` that a read
+    /// returned, else the last block `n` that a write sent, acknowledged
+    /// or not. In the second case no answer ever named block `n`, so no
+    /// judge holds it, and a block that links to it breaks no rule that a
+    /// judge can see: it is the best guess of a writer when no read can
+    /// return block `n` any more.
+    #[must_use]
+    pub fn sent_digest_at(&self, n: u64) -> Option<Digest> {
+        let events = self.lock();
+        let read = events.iter().find_map(|stamped| match &stamped.event {
+            Event::Answer {
+                answer: Answer::Records { blocks, .. },
+                ..
+            } => blocks
+                .iter()
+                .find(|block| block.n == n)
+                .map(|block| block.digest()),
+            _ => None,
+        });
+        read.or_else(|| {
+            events
+                .iter()
+                .rev()
+                .find_map(|stamped| match &stamped.event {
+                    Event::Call {
+                        op: Operation::Write { blocks, .. },
+                        ..
+                    } => blocks
+                        .iter()
+                        .find(|block| block.n == n)
+                        .map(|block| block.digest()),
+                    _ => None,
+                })
+        })
+    }
+
+    /// The highest ballot that an acceptor made durable as a promise
+    /// ([`Event::Promise`]), if any.
+    #[must_use]
+    pub fn highest_promise(&self) -> Option<Ballot> {
+        self.lock()
+            .iter()
+            .filter_map(|stamped| match stamped.event {
+                Event::Promise { ballot, .. } => Some(ballot),
+                _ => None,
+            })
+            .max()
     }
 
     /// A copy of every event from position `from` on.
@@ -298,14 +423,10 @@ impl Registry {
             })
     }
 
-    /// Did the quiet tail start ([`Event::Quiet`])? The system under test
-    /// reads it to stop the faults that it draws itself.
+    /// Does the registry hold [`Event::Quiet`]: did the faults stop?
     #[must_use]
     pub fn quiet(&self) -> bool {
-        self.lock()
-            .iter()
-            .rev()
-            .any(|stamped| stamped.event == Event::Quiet)
+        self.quiet.load(Ordering::Relaxed)
     }
 
     /// How many events the registry holds.

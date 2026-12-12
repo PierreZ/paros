@@ -278,6 +278,17 @@ impl<N: Network> Controller<'_, N> {
                 generation,
                 target,
             } => (leader, ClientCall::FinishHandover { generation, target }),
+            Order::Republish {
+                leader,
+                generation,
+                matchmaker,
+            } => (
+                leader,
+                ClientCall::Republish {
+                    generation,
+                    matchmaker,
+                },
+            ),
         };
         let Some(address) = self.config.nodes.get(&to) else {
             return;
@@ -313,6 +324,12 @@ fn mark_decision(decision: &Decision) {
             probe!(
                 reachable,
                 "paros-journal: controller: order to finish a handover"
+            );
+        }
+        Decision::Order(Order::Republish { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: order to republish the set"
             );
         }
         Decision::Hold(HoldReason::NoLeader) => {
