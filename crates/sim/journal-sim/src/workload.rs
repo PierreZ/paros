@@ -653,6 +653,9 @@ impl Operator<'_> {
         }
         let node = candidates[self.ctx.random().random_range(0..candidates.len())];
         self.asked.insert(node);
+        self.ctx
+            .state()
+            .publish(ASKED_TO_RETIRE, self.asked.clone());
         self.retiring.insert(node);
         if self.send(Change::Retire(node)).await == ChangeAnswer::Retired {
             assert_sometimes!(true, "journal-sim: a node retires");
@@ -730,6 +733,14 @@ impl Workload for JournalWorkload {
         let quiet = async {
             reader.read_all(end).await?;
             healed(
+                ctx,
+                &registry,
+                system.as_ref(),
+                connection.client.as_ref(),
+                end,
+            )
+            .await?;
+            retirements_end(
                 ctx,
                 &registry,
                 system.as_ref(),
@@ -837,6 +848,68 @@ async fn healed(
         let _ = ctx.time().sleep(Duration::from_millis(500)).await;
     }
 }
+
+/// Waits until every node that the operator asked to retire retired, with
+/// nobody watching, until `end`. The rules of the operator leave each of
+/// them outside every configuration that can still be in force, so each
+/// one can retire once the faults stop: the workload asks each one again
+/// until it answers that it retired, or until the system reports it
+/// stopped after a retirement ([`System::retired`]; a retired node answers
+/// no call, so a lost answer is never sent again).
+async fn retirements_end(
+    ctx: &SimContext,
+    registry: &Registry,
+    system: &dyn System,
+    journal: &dyn JournalClient,
+    end: u64,
+) -> SimulationResult<()> {
+    let asked = ctx
+        .state()
+        .get::<BTreeSet<TaskId>>(ASKED_TO_RETIRE)
+        .unwrap_or_default();
+    let mut answered = BTreeSet::new();
+    let mut last = BTreeMap::new();
+    loop {
+        let retired = system.retired(ctx);
+        let waiting: Vec<TaskId> = asked
+            .iter()
+            .filter(|node| !retired.contains(node) && !answered.contains(*node))
+            .copied()
+            .collect();
+        if waiting.is_empty() {
+            if !asked.is_empty() {
+                assert_sometimes!(true, "journal-sim: every asked retirement ended");
+            }
+            return Ok(());
+        }
+        if now_ms(ctx) > end {
+            return Err(SimulationError::InvalidState(format!(
+                "liveness: nodes {waiting:?} did not retire within {QUIET_FOR:?}; \
+                 they last answered {last:?}"
+            )));
+        }
+        for node in waiting {
+            let change = Change::Retire(node);
+            let answer = journal.change(&change, CALL_TIMEOUT).await;
+            registry.record(
+                now_ms(ctx),
+                Event::Change {
+                    change,
+                    answer: answer.clone(),
+                },
+            );
+            if answer == ChangeAnswer::Retired {
+                answered.insert(node);
+            }
+            last.insert(node, answer);
+        }
+        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The key under which the operator leaves the nodes that it asked to
+/// retire, for the quiet tail.
+const ASKED_TO_RETIRE: &str = "journal-sim nodes asked to retire";
 
 /// The key under which the run phase leaves its next call id for the quiet
 /// tail, so that no call id is used twice.

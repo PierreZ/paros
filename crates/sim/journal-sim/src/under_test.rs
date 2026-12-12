@@ -489,6 +489,10 @@ impl System for ParosJournal {
         }
     }
 
+    fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
+        Retired::of(ctx.state()).lock().clone()
+    }
+
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
         runner::processes(builder, Arc::new(*self))
     }

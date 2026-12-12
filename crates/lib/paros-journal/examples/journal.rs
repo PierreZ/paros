@@ -433,8 +433,8 @@ fn main() {
         let _ = receiver.run().await;
     });
 
-    // 4. The four calls, then a change of members, a retirement and a
-    //    handover of the matchmakers. Then a disk is lost, and the
+    // 4. The four calls, then a change of members, a handover of the
+    //    matchmakers and a retirement that the new matchmakers check. Then a disk is lost, and the
     //    controller heals the journal.
     let lost = LostDisk {
         config: &config,
@@ -446,8 +446,8 @@ fn main() {
     executor.run(&clock, async {
         four_calls(&handle).await;
         change_members(&handle, &clock).await;
-        retire(&handle, &clock).await;
         hand_over_matchmakers(&handle, &clock).await;
+        retire(&handle, &clock).await;
         lost.heal(&handle).await;
     });
     println!(
@@ -709,7 +709,8 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
 }
 
 /// Node 3 left the configuration: the operator retires it. Every
-/// matchmaker agrees first. The records stay.
+/// matchmaker of the set in force agrees first: the new set, since the
+/// handover ran while node 3 knew only the old one. The records stay.
 async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     println!("== retire: node 3 left; it stops once the matchmakers agree");
     let start = clock.now();
@@ -729,8 +730,14 @@ async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
 
     println!("== the records stay");
     let page = handle.read(Seq(2), 10).await.expect("a read is served");
-    assert_eq!(page.records, [Value::from(b"charlie".to_vec())]);
-    println!("   the journal still holds \"charlie\" at position 2");
+    assert_eq!(
+        page.records,
+        [
+            Value::from(b"charlie".to_vec()),
+            Value::from(b"delta".to_vec())
+        ]
+    );
+    println!("   the journal still holds \"charlie\" and \"delta\" at positions 2 and 3");
 }
 
 /// Every wait of the example ends within this much simulated time, or the

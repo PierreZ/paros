@@ -428,7 +428,10 @@ impl ColocatedNode {
     /// raises the registration fence to the highest registration that names
     /// this node; once every matchmaker of the set in force agreed with the
     /// node still outside, the check is done. An open probe is asked again on the node's own clock
-    /// (`tick`). Returns whether a probe is open after the call. A plain
+    /// (`tick`). A check whose probe ended with nothing kept (a refusal), or
+    /// that a later matchmaker set ended, is asked again on a fresh probe
+    /// at the next call. Returns whether a probe or a check is open after
+    /// the call. A plain
     /// deployment never opens one: nothing is sent and nothing is written.
     ///
     /// The driver calls it when it refuses an operator's `Retire` as
@@ -460,10 +463,13 @@ impl ColocatedNode {
         }
         // A follower holds no matchmaking phase (`assert_invariants`).
         let idle = self.role == NodeRole::Follower;
-        let asking = self
-            .query
-            .retire()
-            .is_some_and(|check| check.watermark() == watermark);
+        // With no probe open, a check is still asking only while the probe
+        // that closed outside at its tag folds its late answers. A refusal
+        // ends a probe with nothing kept, and no answer at that tag counts
+        // any more, so the call asks again.
+        let asking = self.query.retire().is_some_and(|check| {
+            check.watermark() == watermark && self.query.closed_tag() == Some(check.tag())
+        });
         if !self.query.is_open() && idle && !asking && self.retirement_unchecked(watermark) {
             probe!(
                 reachable,

@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 to L23 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L22 about the journal library. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -136,10 +136,3 @@ when its part is built again.
   until another node moves that slot; the core drops the read with no answer. The handle of
   paros-journal asks the next node after a call with no answer. A fix in the core waits for
   Pierre's answer on #1709.
-- **L23. A retirement can wait for ever after a matchmaker handover** (#1711 (retirement
-  check outlives its probe)). A node that opens its retirement check under a matchmaker set
-  that a handover replaced learns the new set from a refusal. The core ends the probe, keeps
-  the check, and opens no new probe for the same floor, so every `Retire` answers `Checking`.
-  The journal hands the matchmakers over (`Handle::hand_over_matchmakers`) with this limit.
-  journal-sim does not judge that a retirement ends. A fix in the core waits for Pierre's
-  answer on #1711.
