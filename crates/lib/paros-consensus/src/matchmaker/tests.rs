@@ -1060,7 +1060,22 @@ fn the_feedback_reports_the_target_of_a_set_stopped_with_no_successor() {
     let open = stopped(None).feedback();
     assert_eq!(open.stopped_toward, Some(TARGET.to_vec()));
     assert!(!open.active);
-    let done = stopped(Some(set(3, &[0, 1, 2]))).feedback();
+    // A set stops toward its target, then the decree chooses the
+    // successor: the stop keeps its target, and the feedback reports none.
+    let hard_state = MatchmakerHardState {
+        generation: MatchmakerGeneration(2),
+        members: [0, 1, 2].map(MatchmakerId).to_vec(),
+        phase: MatchmakerPhase::Stopped,
+        target: Some(TARGET.to_vec()),
+        successor: Some(set(3, &[0, 1, 2])),
+        ..MatchmakerHardState::formatted()
+    };
+    let done = Matchmaker::new(
+        &mmconfig(0, &[0, 1, 2]),
+        &MemRegistry::new(hard_state, BTreeMap::new()),
+        Limits::DEFAULT,
+    )
+    .feedback();
     assert_eq!(done.stopped_toward, None, "the successor is chosen");
 }
 
