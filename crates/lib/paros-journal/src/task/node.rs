@@ -1226,6 +1226,7 @@ mod tests {
             let finish = ClientCall::FinishHandover {
                 generation: MatchmakerGeneration(0),
                 target: target.clone(),
+                replaced: Vec::new(),
             };
             // A stop toward such a target would wait for ever for a member
             // with no address; the node sends none and says why.
