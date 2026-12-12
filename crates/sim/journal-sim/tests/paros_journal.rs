@@ -70,6 +70,7 @@ fn green_at(level: Level) -> Report {
         "members after a handover",
         "shard move started",
         "shard move done",
+        "shard withdrawn",
     ] {
         assert!(
             report.answered(kind) > 0,
@@ -265,7 +266,8 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
     }
 }
 
-/// Torn writes at a crash, disk errors and a slow disk, on top of the wipes.
+/// Torn writes at a crash, failed disk calls and a slow disk, on top of the
+/// wipes.
 /// A task whose disk fails never goes on: its process crashes itself and
 /// restarts (fsyncgate), and every judge stays green. A refusal of a store
 /// (evidence of damage) is red: no fault of this level damages what a sync

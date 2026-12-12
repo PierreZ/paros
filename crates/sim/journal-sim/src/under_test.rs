@@ -334,11 +334,41 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
             .tasks_in(victim)
             .any(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER);
         if !matchmakers && edge.keeps_majorities(slack) && (slack > 0 || edge.can_heal(victim)) {
+            // A view that a stopped matchmaker withdrew would have kept
+            // this disk: the withdraw freed the process.
+            assert_sometimes!(
+                !edge.keeps(&withdrawn(&shards), slack),
+                "journal-sim: a wipe that a withdrawn view would have kept"
+            );
             KillVerdict::Allow
         } else {
             KillVerdict::KeepDisk
         }
     })
+}
+
+/// The replications of the views of the nodes that a declarer withdrew and
+/// did not declare again: the last stable view of each one before its
+/// withdraw.
+fn withdrawn(shards: &Shards) -> Vec<Replication> {
+    let name = paros_journal::shard::nodes(JOURNAL);
+    let mut last: std::collections::BTreeMap<_, (Option<Replication>, bool)> =
+        std::collections::BTreeMap::new();
+    for event in shards
+        .events()
+        .into_iter()
+        .filter(|event| event.name == name)
+    {
+        let entry = last.entry((event.process, event.by)).or_default();
+        if event.withdrawn {
+            entry.1 = true;
+        } else {
+            *entry = (event.current, false);
+        }
+    }
+    last.into_values()
+        .filter_map(|(replication, gone)| replication.filter(|_| gone))
+        .collect()
 }
 
 /// Every replication that the journal declared for its nodes in the run,
@@ -400,11 +430,11 @@ impl Edge<'_> {
             .collect()
     }
 
-    /// Each declared configuration: the count of its nodes that it needs,
-    /// and its nodes.
-    fn configurations(&self) -> Vec<(usize, Vec<&Task>)> {
+    /// Each configuration of `replications`: the count of its nodes that it
+    /// needs, and its nodes.
+    fn configurations(&self, replications: &[Replication]) -> Vec<(usize, Vec<&Task>)> {
         let mut out = Vec::new();
-        for replication in self.declared.replications() {
+        for replication in replications {
             configurations_of(&replication.durable, &mut |needs, replicas| {
                 out.push((needs, self.nodes(replicas)));
             });
@@ -416,10 +446,18 @@ impl Edge<'_> {
     /// majority) among the nodes that are not lost, give or take `slack`
     /// (the planted break)?
     fn keeps_majorities(&self, slack: usize) -> bool {
-        self.configurations().iter().all(|(needs, members)| {
-            let kept = members.iter().filter(|task| !self.lost(task)).count();
-            kept.saturating_add(slack) >= *needs
-        })
+        self.keeps(&self.declared.replications(), slack)
+    }
+
+    /// Does each configuration of `replications` keep its majority among
+    /// the nodes that are not lost, give or take `slack`?
+    fn keeps(&self, replications: &[Replication], slack: usize) -> bool {
+        self.configurations(replications)
+            .iter()
+            .all(|(needs, members)| {
+                let kept = members.iter().filter(|task| !self.lost(task)).count();
+                kept.saturating_add(slack) >= *needs
+            })
     }
 
     /// Are the lost members of the newest configurations no more than the
@@ -821,8 +859,9 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 /// failure of the disk restarts the process, and a refusal of the store
 /// (evidence of damage, a broken rule of the store) fails the seed. No
 /// level of a system that does not survive rot damages what a sync
-/// covered, so a refusal is a finding: of the system, or of a store that
-/// read a passing read error as damage.
+/// covered (a read `EIO` is a latent sector error that stays, so it is in
+/// the family of rot), so a refusal is a finding of the system or of the
+/// store.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -1277,9 +1316,13 @@ impl ParosClient {
                     Err(error) => refusal(error),
                 }
             }
-            Operation::Truncate { leader, up_to } => {
+            Operation::Truncate {
+                leader,
+                up_to,
+                seen,
+            } => {
                 match handle
-                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0))
+                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0), CoreSeq(seen.0))
                     .await
                 {
                     Ok(at) => Answer::Trimmed(view(at)),

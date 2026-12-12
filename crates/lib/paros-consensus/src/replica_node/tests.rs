@@ -399,6 +399,7 @@ fn a_replica_executes_a_decided_truncate_and_seals_its_journal_state() {
     let _ = tier.nodes[0].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
+        seen: Seq(u64::MAX),
     });
     let q = tier.drain_node(0);
     tier.deliver(q, |_, _| true);
@@ -449,6 +450,7 @@ fn a_replica_below_the_floor_jumps_to_the_trim_point() {
     let _ = tier.nodes[0].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
+        seen: Seq(u64::MAX),
     });
     let q = tier.drain_node(0);
     tier.deliver(q, away);
@@ -940,6 +942,7 @@ fn a_replica_serves_journal_reads_from_its_fold() {
     let _ = tier.nodes[0].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
+        seen: Seq(u64::MAX),
     });
     let q = tier.drain_node(0);
     tier.deliver(q, |_, _| true);
@@ -979,6 +982,7 @@ fn a_late_hole_fill_that_crosses_a_truncation_keeps_nothing_below_the_floor() {
     let _ = tier.nodes[0].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
+        seen: Seq(u64::MAX),
     });
     let q = tier.drain_node(0);
     tier.deliver(q, |to, m| {
@@ -1067,6 +1071,7 @@ fn a_truncation_inside_the_first_write_keeps_that_write() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(0),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ));
     let ready = replica.ready();

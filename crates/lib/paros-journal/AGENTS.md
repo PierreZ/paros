@@ -46,8 +46,14 @@ data; both do nothing outside a simulation. With the `assertions` feature
   Each active matchmaker declares the nodes too, in its own name: a
   majority of each configuration of its registry (at or above its GC
   watermark), before the answers of a batch leave. A stale campaign
-  registers its belief there, and no leader knows it; a stopped matchmaker
-  keeps its last view.
+  registers its belief there, and no leader knows it. Each matchmaker also
+  declares the registry of each bootstrap it holds, before it answers the
+  bootstrap, so every member of a chosen set declared first. A stopped
+  matchmaker declares its frozen registry until it learns a successor set
+  that it is not a member of; a matchmaker that then holds nothing
+  withdraws its view (`withdraw_registry`, moonpool `shard!(.., withdraw)`).
+  The pure `plan` of `task/matchmaker.rs` decides, and its unit tests walk
+  a handover, a later bootstrap and a reboot.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
@@ -56,8 +62,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   Nodes and matchmakers answer `Packet::AskFeedback` with their feedback.
   A node takes only the first copy of a client call (by sender and call
   id, remembered for `pending_ticks`, `Node::take_once`): the network may
-  repeat a packet, and a second apply of a `Truncate` can trim further
-  than the first (L25 of `docs/architecture/12-known-limits-v1.md`).
+  repeat a packet. A later copy changes no record (a truncate names the
+  end its caller saw, `seen`), but it can apply after a refusal of the
+  first one (L25 of `docs/architecture/12-known-limits-v1.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   `task/controller.rs` → the journal controller (it persists nothing):

@@ -270,6 +270,7 @@ fn correct() -> History {
         Operation::Truncate {
             leader: L2,
             up_to: Seq(1),
+            seen: Seq(3),
         },
         Answer::Trimmed(view(L2, 3, 1)),
     );
@@ -504,6 +505,7 @@ fn a_refusal_with_the_view_of_a_task_behind_is_green() {
         Operation::Truncate {
             leader: L2,
             up_to: Seq(1),
+            seen: Seq(3),
         },
         Answer::Trimmed(view(L2, 3, 1)),
     );
@@ -1543,6 +1545,7 @@ fn a_reader_after_a_truncate_starts_from_the_block_it_reads() {
         Operation::Truncate {
             leader: L2,
             up_to: Seq(2),
+            seen: Seq(3),
         },
         Answer::Trimmed(view(L2, 3, 2)),
     );
@@ -1616,6 +1619,7 @@ fn refused_inputs() -> History {
         Operation::Truncate {
             leader: LeaderUuid(0),
             up_to: Seq(1),
+            seen: Seq(3),
         },
         Answer::WrongMode(at),
     );
@@ -1778,6 +1782,7 @@ fn a_truncate_under_the_unset_leader_that_trims_is_red() {
         Operation::Truncate {
             leader: LeaderUuid(0),
             up_to: Seq(1),
+            seen: Seq(3),
         },
         Answer::Trimmed(view(L1, 3, 1)),
     );
@@ -1792,6 +1797,7 @@ fn a_wrong_mode_answer_to_a_fenced_call_is_red() {
         Operation::Truncate {
             leader: L1,
             up_to: Seq(1),
+            seen: Seq(3),
         },
         Answer::WrongMode(view(L1, 3, 0)),
     );
@@ -1893,6 +1899,7 @@ fn a_view_with_first_seq_above_next_seq_is_red() {
         Operation::Truncate {
             leader: L1,
             up_to: Seq(u64::MAX),
+            seen: Seq(3),
         },
         Answer::Trimmed(view(L1, 3, 3)),
     );
@@ -2087,6 +2094,7 @@ fn a_refused_truncate_to_the_end_allows_no_first_seq() {
         Operation::Truncate {
             leader: L2,
             up_to: Seq(u64::MAX),
+            seen: Seq(3),
         },
         Answer::TruncateRefused(view(L1, 3, 0)),
     );
@@ -2099,4 +2107,41 @@ fn a_refused_truncate_to_the_end_allows_no_first_seq() {
         Answer::Truncated(view(L1, 3, 2)),
     );
     h.assert_red("chain", at, "no truncate up to it");
+}
+
+/// A truncate never trims past the end its caller saw: the network may
+/// deliver the call two times (#1731 (repeated client call)), and a copy
+/// that applies after more writes must not trim them.
+#[test]
+fn a_first_seq_past_the_end_the_truncate_saw_is_red() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(u64::MAX),
+            seen: Seq(2),
+        },
+        Answer::Trimmed(view(L1, 3, 2)),
+    );
+    let at = tail(&mut h, 3, vec![], view(L1, 3, 3));
+    h.assert_red("chain", at, "no truncate up to it");
+}
+
+/// A caller that names an end past the one it saw permits a copy of its
+/// call to trim up to that end: the journal clamps each copy to it.
+#[test]
+fn a_truncate_that_names_an_end_past_the_log_permits_its_copy() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(u64::MAX),
+            seen: Seq(u64::MAX),
+        },
+        Answer::Trimmed(view(L1, 3, 2)),
+    );
+    tail(&mut h, 3, vec![], view(L1, 3, 3));
+    h.assert_green();
 }

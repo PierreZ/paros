@@ -493,13 +493,14 @@ where
     /// Does the node take the call `id` of `reply_to`? Only its first copy:
     /// the network may deliver a packet two times (the contract of
     /// [`Network`]), and a handle never sends a call again under the same
-    /// id. A copy of a `Truncate` that came after more writes would else
-    /// trim records that were acknowledged after the call's answer: the
-    /// core clamps a truncation to the end of the log at each apply, so a
-    /// second apply can reach further than the first. The node remembers a
-    /// call as long as it keeps a call that waits (`pending_ticks`). A copy
-    /// that comes later (a cut held it back) or after a restart of the node
-    /// is taken again: known limit L25.
+    /// id. A copy changes no record: a write names its position, a set
+    /// leader is a compare-and-set, and a truncate never trims past the end
+    /// its caller saw. But a copy that the node takes after it answered the
+    /// first one (for example "not the leader") can still apply, so the
+    /// caller would see a refusal of a call that took effect. The node
+    /// remembers a call as long as it keeps a call that waits
+    /// (`pending_ticks`). A copy that comes later (a cut held it back) or
+    /// after a restart of the node is taken again: known limit L25.
     fn take_once(&mut self, reply_to: &Address, id: u64) -> bool {
         let key = (reply_to.clone(), id);
         if self.taken.contains_key(&key) {
@@ -548,9 +549,15 @@ where
                 records,
             }),
             ClientCall::SetLeader { new, old } => Command::Control(Control::SetLeader { new, old }),
-            ClientCall::Truncate { leader, up_to } => {
-                Command::Control(Control::Truncate { leader, up_to })
-            }
+            ClientCall::Truncate {
+                leader,
+                up_to,
+                seen,
+            } => Command::Control(Control::Truncate {
+                leader,
+                up_to,
+                seen,
+            }),
             ClientCall::Members => {
                 let answer = self
                     .members()
@@ -1130,6 +1137,7 @@ mod tests {
             call: ClientCall::Truncate {
                 leader: LeaderUuid(1),
                 up_to: Seq(3),
+                seen: Seq(3),
             },
         };
         // The network delivers the call two times, then one more call.

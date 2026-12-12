@@ -234,14 +234,32 @@ impl<N: Network, C: Clock> Handle<N, C> {
         }
     }
 
-    /// Lets every record below `up_to` go, under the writer `leader`.
+    /// Lets every record below `up_to` go, under the writer `leader`, but
+    /// none at or above `seen`: the `next_seq` of the latest view the caller
+    /// saw (an answer to a write, a read or an earlier call). The network
+    /// may deliver the call two times, and the journal clamps each copy to
+    /// `seen`, so a copy that comes after more writes trims none of them.
+    /// A `seen` past the true end gives that up: a copy may then trim up to
+    /// it.
     ///
     /// # Errors
     ///
     /// [`CallError::TruncateRefused`] when `leader` is not the current
     /// writer, or [`CallError::Unknown`] when no answer came in time.
-    pub async fn truncate(&self, leader: LeaderUuid, up_to: Seq) -> Result<JournalView, CallError> {
-        match self.ask(ClientCall::Truncate { leader, up_to }).await? {
+    pub async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        match self
+            .ask(ClientCall::Truncate {
+                leader,
+                up_to,
+                seen,
+            })
+            .await?
+        {
             ClientAnswer::Applied(Outcome::Trimmed(view)) => Ok(view),
             answer => Err(refusal(answer)),
         }
@@ -411,8 +429,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // call asks to the answer.
             pending.answered();
             match answer {
-                // Nothing was proposed: ask the node that the hint names, or
-                // the next node after a beat.
+                // This copy was not proposed: ask the node that the hint
+                // names, or the next node after a beat. A copy that the
+                // network repeats can still reach that node later; it
+                // changes no record (known limit L25).
                 ClientAnswer::NotLeader(Some(hint)) if hint != target => {
                     *inner.first_mut() = Some(hint);
                     target = hint;

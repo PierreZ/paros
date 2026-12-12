@@ -557,9 +557,12 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     assert_eq!(page.view.next_seq, Seq(3));
     println!("   {texts:?}, the journal ends at {}", page.view.next_seq.0);
 
+    // The truncate names the end the writer saw (the view of the read): a
+    // copy of the call that the network delivers later trims no record
+    // written after that read.
     println!("== truncate: below position 2");
     let view = handle
-        .truncate(writer, Seq(2))
+        .truncate(writer, Seq(2), page.view.next_seq)
         .await
         .expect("the writer truncates");
     assert_eq!(view.first_seq, Seq(2));
