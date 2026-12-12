@@ -431,6 +431,7 @@ impl Tasks for ParosJournal {
             let network = RecordedNetwork {
                 inner: network,
                 recorder: recorder.clone(),
+                named: std::sync::Mutex::new(None),
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {

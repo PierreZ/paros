@@ -68,7 +68,7 @@ use moonpool_sim::{
     assert_sometimes, swarm_op_enabled,
 };
 
-use crate::event::{CallId, ClientId, Event, Registry};
+use crate::event::{AcceptorId, CallId, ClientId, Event, Registry};
 use crate::judge;
 use crate::level::Level;
 use crate::operation::{
@@ -470,6 +470,9 @@ struct Operator<'a> {
     generation: u64,
     /// The system, which says which nodes retired.
     system: &'a dyn System,
+    /// Every node that a configuration in force named, as the operator
+    /// read it.
+    seen: BTreeSet<TaskId>,
 }
 
 impl Operator<'_> {
@@ -495,6 +498,7 @@ impl Operator<'_> {
             hand_over,
             generation: 0,
             system,
+            seen: BTreeSet::new(),
         })
     }
 
@@ -530,6 +534,7 @@ impl Operator<'_> {
             else {
                 continue;
             };
+            self.seen.extend(members.iter().copied());
             if generation > self.generation {
                 assert_sometimes!(true, "journal-sim: the matchmakers handed over");
                 self.generation = generation;
@@ -549,8 +554,10 @@ impl Operator<'_> {
     /// Moves the journal onto a new majority drawn from the pool, with no
     /// node that left: a member keeps its place or goes, and a node that
     /// left is never booked again, so the controller may retire it at any
-    /// time without a move that names it. A node left when it sent a vote
-    /// and is not a member now.
+    /// time without a move that names it. A node left when a configuration
+    /// that the operator read named it, or it sent a vote, and it is not a
+    /// member now. A node of the first configuration may have sent no vote
+    /// yet, so the vote alone does not say it.
     async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
         let retired = self.system.retired(self.ctx);
         let voted: BTreeSet<TaskId> = self
@@ -565,7 +572,7 @@ impl Operator<'_> {
         let free: Vec<TaskId> = pool
             .iter()
             .filter(|id| !retired.contains(id))
-            .filter(|id| members.contains(id) || !voted.contains(id))
+            .filter(|id| members.contains(id) || !(voted.contains(id) || self.seen.contains(id)))
             .copied()
             .collect();
         let chosen = self.draw(&free, &[3, 5]);
@@ -808,9 +815,12 @@ async fn healed(
 /// of `paros-controller`, and rule 2 when a node is stranded above the
 /// leader). A node **left** when it sent a vote (a vote leaves only to a
 /// leader whose configuration names the node), it is not a member of the
-/// configuration in force, no move is under way, and its disk was not
+/// configuration in force, no move is under way, its disk was not
 /// wiped (a wiped node never runs under its id again, so it cannot
-/// retire). A retired node answers no call, so the judge reads the
+/// retire), and its last feedback still names a configuration that names
+/// it. A node that left, restarted and knows of no such configuration
+/// any more is a spare again, as a fresh machine is (Pierre,
+/// 2026-12-12). A retired node answers no call, so the judge reads the
 /// retirements from the system ([`System::retired`]).
 async fn left_nodes_retire(
     ctx: &SimContext,
@@ -822,13 +832,20 @@ async fn left_nodes_retire(
     loop {
         let mut wiped = system.wipes(ctx).wiped;
         let mut voted = BTreeSet::new();
+        let mut unnamed = BTreeSet::new();
         for event in &registry.since(0) {
+            let task = |acceptor: AcceptorId| u16::try_from(acceptor.0).ok().map(TaskId);
             match event.event {
-                Event::Wiped { acceptor } => {
-                    wiped.extend(u16::try_from(acceptor.0).ok().map(TaskId));
-                }
-                Event::VoteSent { acceptor, .. } => {
-                    voted.extend(u16::try_from(acceptor.0).ok().map(TaskId));
+                Event::Wiped { acceptor } => wiped.extend(task(acceptor)),
+                Event::VoteSent { acceptor, .. } => voted.extend(task(acceptor)),
+                Event::Named { acceptor, named } => {
+                    if let Some(task) = task(acceptor) {
+                        if named {
+                            unnamed.remove(&task);
+                        } else {
+                            unnamed.insert(task);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -850,7 +867,9 @@ async fn left_nodes_retire(
             let retired = system.retired(ctx);
             let left: Vec<TaskId> = voted
                 .iter()
-                .filter(|node| !members.contains(node) && !wiped.contains(node))
+                .filter(|node| {
+                    !members.contains(node) && !wiped.contains(node) && !unnamed.contains(node)
+                })
                 .copied()
                 .collect();
             waiting = left

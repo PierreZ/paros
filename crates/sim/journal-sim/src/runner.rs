@@ -192,6 +192,15 @@ impl Recorder {
         });
     }
 
+    /// The node of this acceptor reports whether it knows a configuration
+    /// that names it.
+    pub fn reports_named(&self, named: bool) {
+        self.record(Event::Named {
+            acceptor: self.acceptor,
+            named,
+        });
+    }
+
     /// The node of this acceptor retired.
     pub fn retired(&self) {
         self.record(Event::Retired {
