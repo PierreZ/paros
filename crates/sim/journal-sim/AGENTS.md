@@ -161,7 +161,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   feedback is checked: every configuration in force is declared (`shard!`) in some view,
   so the kill policy protects it. `recorded.rs` holds the
   wrappers that call the `Recorder` (at a boot, the votes and the records that the disk
-  reports damaged, and the reports of the feedback of nodes and matchmakers); `disks.rs` formats the stores of
+  reports damaged, the reports of the feedback of nodes and matchmakers, and the
+  successor that a matchmaker writes: the matchmaker set in force moves on it,
+  before the replaced set withdraws its views); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank. A store error that
   `paros_journal_moonpool::storage::refuses` (evidence of damage, a broken
