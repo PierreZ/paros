@@ -310,17 +310,22 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// Replaces the matchmaker set of generation `generation` with a new
-    /// set of `matchmakers`, drawn from the matchmaker pool, that runs on a
-    /// majority of them, if the leader still believes that generation in
-    /// force ([`Members::matchmakers`]). Returns the generation that the
-    /// handover replaces: it is done when [`Handle::members`] reports a set
-    /// of a later generation.
+    /// set of `matchmakers`, drawn from the matchmaker pool, if the leader
+    /// still believes that generation in force ([`Members::matchmakers`]).
+    /// A set of any size is taken; each of its quorums is a majority, so a
+    /// set of 2f + 1 matchmakers stands the loss of f. Returns the
+    /// generation that the handover replaces: it is done when
+    /// [`Handle::members`] reports a set of a later generation and
+    /// [`Members::handing_over`] is false.
     ///
     /// The leader runs the handover of Matchmaker Paxos §5: it stops a
     /// majority of the old set, hands what they hold to every member of the
     /// new set, decides the new set by single-decree Paxos among the old
     /// set, and tells both sets. The journal keeps serving writes during
-    /// the handover: only a new leader needs the matchmakers. A node that
+    /// the handover. The steps that need the matchmakers wait until it ends:
+    /// a new election, the end of a move of the members (the garbage
+    /// collection of the old configuration) and the check before a
+    /// retirement. A node that
     /// meets a set stopped with no successor (the node that ran the
     /// handover crashed) finishes the handover toward the set that the stop
     /// named.

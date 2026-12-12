@@ -36,7 +36,7 @@ use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::{Clock, Network, Random, Storage};
 use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
-use paros_journal::wire::{Packet, RetireWait};
+use paros_journal::wire::{ChangeRefusal, Packet, RetireWait};
 
 // ---- the four traits, in memory ---------------------------------------------
 
@@ -477,6 +477,22 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
     let before = handle.members().await.expect("a leader answers");
     assert_eq!(before.matchmakers.generation, MatchmakerGeneration(0));
     let target = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)];
+    let refused = |result: Result<MatchmakerGeneration, CallError>| match result {
+        Err(CallError::ChangeRefused(refusal)) => refusal,
+        other => panic!("the leader refuses the handover: {other:?}"),
+    };
+    // Matchmaker 9 is not in the pool, and the set in force is no change.
+    let outside = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(9)];
+    let same = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)];
+    let generation_0 = before.matchmakers.generation;
+    assert_eq!(
+        refused(handle.hand_over_matchmakers(generation_0, outside).await),
+        ChangeRefusal::UnknownMember
+    );
+    assert_eq!(
+        refused(handle.hand_over_matchmakers(generation_0, same).await),
+        ChangeRefusal::Unchanged
+    );
     let generation = handle
         .hand_over_matchmakers(before.matchmakers.generation, target.clone())
         .await
@@ -485,12 +501,15 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
         "   the leader stops generation {}, bootstraps the new set, and decides it",
         generation.0
     );
-    // The same call again is refused: one handover at a time, and once it
-    // is done the generation is not in force any more.
-    let again = handle
-        .hand_over_matchmakers(before.matchmakers.generation, target.clone())
-        .await;
-    assert!(matches!(again, Err(CallError::ChangeRefused(_))));
+    // The same call again is refused: one handover at a time.
+    assert_eq!(
+        refused(
+            handle
+                .hand_over_matchmakers(generation_0, target.clone())
+                .await
+        ),
+        ChangeRefusal::HandingOver
+    );
     let after = loop {
         clock.sleep(Duration::from_millis(50)).await;
         if let Ok(members) = handle.members().await
@@ -502,6 +521,15 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
     };
     assert_eq!(after.matchmakers.members(), target);
     assert_eq!(after.matchmakers.generation, MatchmakerGeneration(1));
+    // Once it is done, generation 0 is not in force any more.
+    assert_eq!(
+        refused(
+            handle
+                .hand_over_matchmakers(generation_0, target.clone())
+                .await
+        ),
+        ChangeRefusal::Stale
+    );
     println!(
         "   done: generation {} is matchmakers {:?}",
         after.matchmakers.generation.0,

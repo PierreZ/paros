@@ -312,6 +312,16 @@ mod tests {
                 }),
             },
             Packet::Answer {
+                id: 14,
+                answer: ClientAnswer::HandingOver(MatchmakerGeneration(0)),
+            },
+            Packet::Answer {
+                id: 15,
+                answer: ClientAnswer::ChangeRefused(
+                    paros_journal::wire::ChangeRefusal::HandingOver,
+                ),
+            },
+            Packet::Answer {
                 id: 11,
                 answer: ClientAnswer::Records {
                     from: Seq(1),

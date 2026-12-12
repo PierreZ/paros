@@ -3,15 +3,16 @@
 //! a storage of its own, and the rules by which a node finishes a handover
 //! that another node left.
 //!
-//! A node runs a handover in three cases:
+//! A node runs a handover in two cases, and in no other:
 //!
 //! - the operator asks the leader for one ([`ClientCall::HandOver`]);
 //! - a matchmaker refuses a request because its set is stopped with no
 //!   successor ([`MatchRefusal::Stopped`] with no successor, or a
 //!   garbage-collection ack that reports the set frozen): the node that
 //!   stopped it is gone, and this node finishes the handover toward the
-//!   target that the stop named;
-//! - never else. A node runs one handover at a time.
+//!   target that the stop named.
+//!
+//! A node runs one handover at a time.
 //!
 //! When the handover chooses a set, or meets a set that another handover
 //! chose, the node learns it (`ColocatedNode::learn_matchmakers`). A
@@ -43,9 +44,11 @@ use crate::shard;
 use crate::task::{HandoverRound, TaskError};
 use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 
-/// The beats between two re-sends of a running handover: drawn in this
-/// range after each re-send, so that two nodes that run the decree of the
-/// same set do not re-open it at the same beat for ever.
+/// The beats to skip between two re-sends of a running handover: drawn in
+/// this range after each re-send (`low..high`, so the re-sends are 2 to 4 beats apart),
+/// so that two nodes that run the decree of the same set do not re-open it
+/// at the same beat for ever. A handover that starts re-sends at the next
+/// beat.
 const RESEND_TICKS: (u64, u64) = (1, 4);
 
 impl<S, D, N> Node<'_, S, D, N>
@@ -126,6 +129,7 @@ where
             return Ok(());
         }
         if self.handover.start(&believed, target).is_ok() {
+            self.handover_resend_in = 0;
             hint!("paros-journal: a node finishes a stopped handover").await;
             self.flush_handover().await?;
         }
@@ -248,10 +252,19 @@ where
         match self.handover.phase() {
             ReconfigurerPhase::Idle => None,
             ReconfigurerPhase::Stopping { target, .. } => Some(target.clone()),
-            ReconfigurerPhase::Bootstrapping { bootstrap, .. }
-            | ReconfigurerPhase::Deciding { bootstrap, .. } => {
+            ReconfigurerPhase::Bootstrapping { bootstrap, .. } => {
                 Some(bootstrap.set.members().to_vec())
             }
+            // Phase 1 of the decree can adopt a value that another node
+            // proposed (P2c): that value is the target from then on.
+            ReconfigurerPhase::Deciding {
+                bootstrap, decree, ..
+            } => Some(
+                decree
+                    .value()
+                    .cloned()
+                    .unwrap_or_else(|| bootstrap.set.members().to_vec()),
+            ),
             ReconfigurerPhase::Publishing { successor, .. } => Some(successor.members().to_vec()),
         }
     }
@@ -262,14 +275,27 @@ where
     /// from the set that the node believes to the target: the journal needs
     /// a majority of each until the new set is chosen and published. A node
     /// that neither leads nor runs a handover declares nothing, and forgets
-    /// what it declared, as for the nodes.
+    /// what it declared, as for the nodes. One exception: a node that
+    /// declared a move and is no longer busy ends that move with one last
+    /// declaration of the set it believes, since no leader declares the
+    /// set again while it stays the same for the leader.
     pub(super) fn declare_matchmakers(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
         let busy = self.handover.is_busy();
         if !self.core.is_leader() && !busy {
+            let declared_move = matches!(&self.declared_matchmakers, Some((_, Some(_))));
             self.declared_matchmakers = None;
+            if declared_move && let Some(believed) = self.core.matchmaker_set() {
+                let host = |address: &Address| self.network.host(address);
+                let now = shard::matchmaker_hosts(self.config, believed.members(), &host);
+                let current = shard::replication(std::slice::from_ref(&now));
+                moonpool_buggify::shard!(
+                    shard::matchmakers(self.config.journal),
+                    current = current
+                );
+            }
             return;
         }
         let Some(believed) = self.core.matchmaker_set() else {
