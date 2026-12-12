@@ -31,8 +31,10 @@ other moonpool line of the workspace; never a git dependency.
   of the provider (the disk did not do a call; the program restarts the
   task and it loads again) or a refusal, of kind `InvalidData`
   (`storage::refuses`): evidence of damage that moonpool will not guess
-  about, or a broken rule of the store. To load the same store again
-  gives the same refusal.
+  about, or a broken rule of the store. On a device whose damage stays,
+  to load the same store again gives the same refusal. moonpool-journal
+  reads a medium error (EIO on a read) as damage, so a read error that
+  the next read would not repeat can also be a refusal.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.

@@ -38,7 +38,7 @@ use moonpool_sim::{
     shard::{Replica, Replication},
 };
 
-use crate::event::{AcceptorId, Ballot, Event, Registry, VoteRecord};
+use crate::event::{AcceptorId, Ballot, DamagedRecord, Event, Registry, VoteRecord};
 use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
 
 /// How long a process that crashed itself on a failed disk stays down, in
@@ -171,7 +171,8 @@ impl<T: Tasks> Process for Runner<T> {
                 // device holds and not what the page cache kept.
                 registry.record(now_ms(ctx), Event::DiskFailed);
                 let down = ctx.random().random_range(RESTART_MS);
-                ctx.crash_self(RebootKind::Crash, Some(Duration::from_millis(down)))?;
+                ctx.crash_self(RebootKind::Crash, Some(Duration::from_millis(down)))
+                    .expect("a process of the runner crashes itself on a failed disk");
                 // The kill lands at the next tick of the scheduler.
                 ctx.shutdown().cancelled().await;
                 Ok(())
@@ -214,12 +215,14 @@ impl Recorder {
         self.registry.record((self.now)(), event);
     }
 
-    /// The task booted and read `promise` and `votes` from its storage.
-    pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>) {
+    /// The task booted and read `promise`, `votes` and the `damaged`
+    /// records from its storage.
+    pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
         self.record(Event::Boot {
             acceptor: self.acceptor,
             promise,
             votes,
+            damaged,
         });
     }
 

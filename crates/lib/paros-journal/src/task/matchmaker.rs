@@ -43,7 +43,7 @@ where
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
     let mut declared = None;
-    declare(config, &matchmaker, &network, &mut declared);
+    declare(config, &matchmaker, &network, &mut declared, View::Durable);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
         // A request of a node, or a controller that asks for the feedback,
@@ -59,6 +59,12 @@ where
             _ => continue,
         };
         matchmaker.step(request);
+        // The step applied its batch to the registry in memory. A
+        // registration is declared before the batch is written: a crash
+        // after the write and before a later declaration leaves it on the
+        // disk, and the simulation holds on it from now on. The view keeps
+        // what the disk still holds until the write returns.
+        declare(config, &matchmaker, &network, &mut declared, View::Writing);
         let ready = matchmaker.ready();
         if !ready.writes().is_empty() {
             storage
@@ -69,9 +75,9 @@ where
         }
         let replies = ready.replies();
         ready.advance();
-        // A registration that this batch made durable is declared before
-        // its answer leaves: from the answer on, a candidate may count it.
-        declare(config, &matchmaker, &network, &mut declared);
+        // The batch is durable: the view is the registry alone, so a raised
+        // watermark lets the configurations below it go.
+        declare(config, &matchmaker, &network, &mut declared, View::Durable);
         for (to, reply) in replies {
             if let Some(address) = config.nodes.get(&to) {
                 let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
@@ -80,14 +86,26 @@ where
     }
 }
 
+/// What a declaration of a matchmaker covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// A batch is being written: the registry in memory, and what the last
+    /// view held, which the disk may still hold after a crash.
+    Writing,
+    /// The registry is durable: it alone.
+    Durable,
+}
+
 /// Declares to a simulation the configurations that the registry of
-/// `matchmaker` holds, when it is active and they changed since `declared`
-/// ([`crate::shard`]). A matchmaker that is not active keeps its last view.
+/// `matchmaker` holds (with `view`), when it is active and they changed
+/// since `declared` ([`crate::shard`]). A matchmaker that is not active
+/// keeps its last view.
 fn declare<N: Network>(
     config: &JournalConfig,
     matchmaker: &Matchmaker,
     network: &N,
     declared: &mut Option<Vec<Vec<String>>>,
+    view: View,
 ) {
     if !moonpool_buggify::shard::is_active() || matchmaker.phase() != MatchmakerPhase::Active {
         return;
@@ -98,6 +116,9 @@ fn declare<N: Network>(
         .values()
         .map(|registration| shard::hosts(config, registration.config.members(), &host))
         .collect();
+    if view == View::Writing {
+        configurations.extend(declared.iter().flatten().cloned());
+    }
     configurations.sort();
     configurations.dedup();
     if declared.as_ref() == Some(&configurations) {

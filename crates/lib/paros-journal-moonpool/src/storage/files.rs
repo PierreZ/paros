@@ -48,8 +48,8 @@ pub(super) fn failed(what: &str, error: impl Display) -> io::Error {
 
 /// A refusal that says why: the store holds evidence of damage that it
 /// does not guess about, or a caller broke a rule of the store. Its kind
-/// is [`io::ErrorKind::InvalidData`] ([`refuses`]): to load the same
-/// store again gives the same refusal.
+/// is [`io::ErrorKind::InvalidData`] ([`refuses`]): on a device whose
+/// damage stays, to load the same store again gives the same refusal.
 pub(super) fn refused(what: &str, error: impl Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what}: {error}"))
 }
@@ -87,9 +87,9 @@ pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
     }
 }
 
-/// Does `error` of a store of this crate refuse the store, so that a load
-/// that runs again gives the same error? A store refuses on evidence of
-/// damage that it does not guess about, and on a broken rule of the store.
+/// Does `error` of a store of this crate refuse the store, so that, on a
+/// device whose damage stays, a load that runs again gives the same
+/// error? A store refuses on evidence of damage that it does not guess about, and on a broken rule of the store.
 /// Any other error is an operating failure: the program stops the task (a
 /// task never writes again after a failed write, fsyncgate) and loads the
 /// store again, which reads only what the disk holds.
@@ -101,11 +101,15 @@ pub fn refuses(error: &io::Error) -> bool {
 /// Deletes every file of `dir`, so that a format starts from nothing: a
 /// format that a crash interrupted left a part of a journal there.
 pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> io::Result<()> {
-    if provider.exists(dir).await? {
-        for name in provider.list_dir(dir).await? {
-            provider.delete(&format!("{dir}/{name}")).await?;
+    let device = |e: io::Error| failed("a format does not clear its directory", e);
+    if provider.exists(dir).await.map_err(device)? {
+        for name in provider.list_dir(dir).await.map_err(device)? {
+            provider
+                .delete(&format!("{dir}/{name}"))
+                .await
+                .map_err(device)?;
         }
-        provider.sync_dir(dir).await?;
+        provider.sync_dir(dir).await.map_err(device)?;
     }
     Ok(())
 }

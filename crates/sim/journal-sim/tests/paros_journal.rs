@@ -283,3 +283,40 @@ fn disks_failed(report: &Report) {
         );
     }
 }
+
+/// The seeds of the planted stale accept: about one seed in three takes a
+/// stale accept at the reboot level (31 of 100 seeds when measured, each red
+/// at the send), so 60 seeds miss it about one run in five billion.
+const STALE_SEEDS: usize = 60;
+
+/// The planted break of a stale accept that answers: a node holds back one
+/// accept in two from its core, and takes it late, once its durable promise
+/// is above it: it writes the vote and answers it. The reboot level gives
+/// the elections that raise the promise. The judge of votes turns red, and
+/// for no other reason. At least one seed is red at the send of the vote:
+/// the vote is most often one that a peer accepted at that ballot, so its
+/// write looks like a catch-up, and only the rule on what leaves the
+/// acceptor sees it.
+#[test]
+fn a_stale_accept_that_answers_turns_red() {
+    let report = Campaign::new(ParosJournal::stale_accepts(), Level::Reboot)
+        .seeds(STALE_SEEDS)
+        .run();
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge votes:")
+                && (red.cause.contains("a stale accept")
+                    || red.cause.contains("below its promise")),
+            "red for another reason: {}",
+            red.cause
+        );
+    }
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("a stale accept")),
+        "no seed turned red at the send of a stale accept: {:?}",
+        report.red
+    );
+}

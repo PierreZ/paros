@@ -2,8 +2,8 @@
 //! node of paros-journal. They call the [`Recorder`] and change nothing:
 //! the code of the node does not know that it is observed.
 //!
-//! - [`RecordedStorage`]: after a boot, the promise and the votes that the
-//!   node read back; after a persist returns, each promise and each vote of
+//! - [`RecordedStorage`]: after a boot, the promise, the votes and the
+//!   damaged records that the node read back; after a persist returns, each promise and each vote of
 //!   the batch, now durable.
 //! - [`RecordedNetwork`]: before a packet leaves, each promise and each
 //!   vote that it carries.
@@ -22,7 +22,7 @@ use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::{ClientAnswer, Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 
-use crate::event::{Ballot, VoteRecord};
+use crate::event::{Ballot, DamagedRecord, VoteRecord};
 use crate::runner::Recorder;
 
 /// The ballot of the event stream for a ballot of paros-consensus.
@@ -67,13 +67,24 @@ where
                 }
             }
         }
+        // A damaged record keeps its slot and ballot, and lost its value.
+        let damaged: Vec<DamagedRecord> = image
+            .faulty_entries()
+            .into_iter()
+            .map(|(slot, at)| DamagedRecord {
+                slot: slot.0,
+                ballot: ballot(at),
+            })
+            .collect();
         // The promise at a boot is the highest of the stored promise and the
-        // ballots of the stored votes: a vote is a promise of its ballot.
+        // ballots of the stored votes, the damaged ones too: a vote is a
+        // promise of its ballot.
         let promise = votes
             .iter()
             .map(|vote| vote.ballot)
+            .chain(damaged.iter().map(|record| record.ballot))
             .fold(ballot(hard_state.max_promised_ballot), Ord::max);
-        self.recorder.booted(promise, votes);
+        self.recorder.booted(promise, votes, damaged);
         Ok(Some(image))
     }
 

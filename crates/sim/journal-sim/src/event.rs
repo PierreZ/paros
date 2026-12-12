@@ -60,6 +60,16 @@ pub struct VoteRecord {
     pub value: u64,
 }
 
+/// A record that an acceptor's disk reports as damaged at a boot: its slot
+/// and ballot are known, its value is lost (a rotted record).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DamagedRecord {
+    /// The slot of the log.
+    pub slot: u64,
+    /// The ballot of the lost vote.
+    pub ballot: Ballot,
+}
+
 /// One event of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -92,8 +102,8 @@ pub enum Event {
         /// `H` after this block.
         h: Digest,
     },
-    /// An acceptor booted with this promise and these votes read from its
-    /// disk.
+    /// An acceptor booted with this promise, these votes and these damaged
+    /// records read from its disk.
     Boot {
         /// The acceptor.
         acceptor: AcceptorId,
@@ -103,6 +113,9 @@ pub enum Event {
         /// and before its [`Event::Vote`] is recorded; the boot makes such
         /// a vote known, so that a later send of it is judged durable.
         votes: Vec<VoteRecord>,
+        /// The records that the disk reports as damaged: the acceptor
+        /// voted at that slot and ballot, and the value is lost.
+        damaged: Vec<DamagedRecord>,
     },
     /// An acceptor made a promise durable.
     Promise {
