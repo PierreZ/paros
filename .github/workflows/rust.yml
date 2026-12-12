@@ -24,7 +24,7 @@ env:
   # The sets of tests that the jobs below split (nextest filter expressions).
   # Every test of the workspace runs in exactly one job: `test` runs the
   # complement of COVERAGE, TRACES and CAMPAIGNS, `journal-sim` runs
-  # CAMPAIGNS in release, the two shards of `trace-edits` run
+  # CAMPAIGNS in the `campaigns` profile, the two shards of `trace-edits` run
   # EDITS, which is inside TRACES, cut in two by count, and the two shards of
   # `traces` run the rest of TRACES, cut in two by REFUSALS. `coverage-shard`
   # runs COVERAGE (`--test coverage`).

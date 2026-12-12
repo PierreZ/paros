@@ -537,8 +537,7 @@ impl Operator<'_> {
         // more often (`level::AIM`), finds a move in flight in as many seeds
         // as it can. The levels above keep the swarm's choice, and with it
         // the seeds that reboot and never move.
-        let moves =
-            !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
+        let moves = !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,

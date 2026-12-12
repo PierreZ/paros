@@ -24,7 +24,8 @@ const SEEDS: usize = 20;
 const WIPE_SEEDS: usize = 60;
 
 /// The seeds of the reboot level: about one seed in ten leaves an orphan
-/// vote at a member and reaches its fill (8 of 80 seeds when measured), so 20
+/// vote at a member and reaches its fill (8 of 80 seeds when measured, before
+/// every seed of the level moved), so 20
 /// seeds miss it about one run in eight, and 100 seeds about one run in
 /// thirty thousand.
 const REBOOT_SEEDS: usize = 100;
