@@ -946,7 +946,7 @@ impl Tasks for ParosJournal {
         if blank {
             // A node must refuse its blank disk, and nothing else: then it
             // never runs again in this iteration of the workload.
-            refused_blank(&ran, node_id(task.id), task)?;
+            refused_blank(ran, node_id(task.id), task)?;
             ctx.shutdown().cancelled().await;
             return Ok(());
         }
@@ -955,15 +955,17 @@ impl Tasks for ParosJournal {
 }
 
 /// Checks that the run of a node on a blank disk ended with the refusal of
-/// that disk, under the node's own id.
-fn refused_blank(ran: &Result<(), TaskError>, id: NodeId, task: &Task) -> SimulationResult<()> {
-    if matches!(ran, Err(TaskError::Blank(refused)) if *refused == id) {
-        Ok(())
-    } else {
-        Err(SimulationError::InvalidState(format!(
+/// that disk, under the node's own id. A failed call of the disk while the
+/// node reads the blank store is a failure of the disk ([`disk`]): the
+/// process restarts, and the disk is still blank.
+fn refused_blank(ran: Result<(), TaskError>, id: NodeId, task: &Task) -> Result<(), Stop> {
+    match ran {
+        Err(TaskError::Blank(refused)) if refused == id => Ok(()),
+        Err(TaskError::Storage(error)) => Err(disk(error)),
+        ran => Err(Stop::Broken(SimulationError::InvalidState(format!(
             "node task {} did not refuse its blank disk: {ran:?}",
             task.id.0
-        )))
+        )))),
     }
 }
 

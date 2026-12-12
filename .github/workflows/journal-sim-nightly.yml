@@ -39,6 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The judge job below names the same levels: change both together.
         level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, top]
     name: level (${{ matrix.level }})
     steps:
@@ -65,7 +66,7 @@ jobs:
           exit "$status"
       - name: Keep what the level reached
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         with:
           name: hits-${{ matrix.level }}
           path: target/nightly/
@@ -84,12 +85,25 @@ jobs:
         with:
           key: journal-sim
           save-if: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v4
         with:
           pattern: hits-*
           path: target/nightly
           merge-multiple: true
       - name: Build the nightly run
         run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly
+      # A level job that ran out of time uploads no hits: name it here, so
+      # that the unreached entries below are not read as the cause.
       - name: Judge the must-reach list over every level
-        run: target/campaigns/nightly judge target/nightly/*.hits
+        run: |
+          status=0
+          for level in calm reboot messages cuts longdown wipe tornwrite top; do
+            for run in 1 2 3 4; do
+              if [ ! -f "target/nightly/$level-$run.hits" ]; then
+                echo "MISSING hits of $level run $run: the run did not finish"
+                status=1
+              fi
+            done
+          done
+          target/campaigns/nightly judge target/nightly/*.hits || status=1
+          exit "$status"

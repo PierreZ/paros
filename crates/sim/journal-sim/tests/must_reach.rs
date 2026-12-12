@@ -60,6 +60,8 @@ fn every_mark_is_a_message_of_a_source() {
     ]
     .iter()
     .flat_map(|dir| sources(&crate_src(dir)))
+    // The list itself writes every mark: only a source that marks counts.
+    .filter(|(path, _)| !path.ends_with("must_reach.rs"))
     .map(|(_, text)| text)
     .collect();
     for must in MUST_REACH {

@@ -33,9 +33,10 @@ struct Waiting {
     id: u64,
     /// The tick of the node when the call came.
     since: u64,
-    /// The ballot that the configuration in force was bound to when the
-    /// call came: an answer under another one crossed a move.
-    configuration: Ballot,
+    /// The members of the configuration in force when the call came: an
+    /// answer under other members crossed a move. (A new ballot with the
+    /// same members is an election, not a move.)
+    members: Vec<NodeId>,
 }
 
 /// A write, a set leader or a truncate that waits for its slot.
@@ -615,7 +616,7 @@ where
             reply_to,
             id,
             since: self.core.ticks(),
-            configuration: self.core.acceptors_since(),
+            members: self.core.acceptors().members().to_vec(),
         }
     }
 
@@ -678,7 +679,7 @@ where
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {
                         if matches!(proposed.command, Command::Write(_))
-                            && proposed.call.configuration != self.core.acceptors_since()
+                            && proposed.call.members != self.core.acceptors().members()
                         {
                             probe!(reachable, "paros-journal: a write is applied across a move");
                         }
