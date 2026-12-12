@@ -6,10 +6,12 @@
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc, and the storage
 //! is paros-journal-moonpool on moonpool-journal on the simulated disk, so
-//! the faults of the moonpool network and every reboot reach the journal.
-//! The levels with storage faults (torn writes, rot) come next. From the wipe level on, moonpool wipes the disk
+//! the faults of the moonpool network, every reboot and every fault of the
+//! disk reach the journal. From the wipe level on, moonpool wipes the disk
 //! of a process that runs Paxos nodes, and the journal must heal onto a
-//! spare with nobody watching.
+//! spare with nobody watching. From the torn-write level on, the disk tears
+//! writes at a crash and fails calls: a task whose disk fails stops, its
+//! process crashes and restarts, and the task loads what its disk holds.
 
 use journal_sim::campaign::{Campaign, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
@@ -259,6 +261,39 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
                     .contains("came back under its id after its disk was wiped"),
             "red for another reason: {}",
             red.cause
+        );
+    }
+}
+
+/// Torn writes at a crash, disk errors and a slow disk, on top of the wipes.
+/// A task whose disk fails never goes on: its process crashes itself and
+/// restarts (fsyncgate), and every judge stays green. A refusal of a store
+/// (evidence of damage) is red: no fault of this level damages what a sync
+/// covered.
+#[test]
+fn the_journal_is_green_when_the_disk_fails() {
+    let report = green_at(Level::TornWrite);
+    disks_failed(&report);
+}
+
+/// Every fault family, a subset drawn for each seed, with a busy CPU, a
+/// slow machine and moonpool's buggify knobs: stage 1 is done when this
+/// level is green.
+#[test]
+fn the_journal_is_green_with_every_fault() {
+    let report = green_at(Level::Top);
+    disks_failed(&report);
+}
+
+/// The seeds of `report` met failed disks, and wipes: a level with storage
+/// faults that never failed a disk tests nothing new.
+fn disks_failed(report: &Report) {
+    for kind in ["disk failed", "wiped"] {
+        assert!(
+            report.recorded(kind) > 0,
+            "no {kind:?} at {:?}: {:?}",
+            report.level,
+            report.answers
         );
     }
 }

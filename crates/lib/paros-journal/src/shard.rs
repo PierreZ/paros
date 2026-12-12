@@ -24,6 +24,19 @@
 //! configuration (#1719 (a move that another declarer aborts)). A move ends
 //! for every view when a leader declares its target as the configuration in
 //! force.
+//!
+//! Each active matchmaker also declares the nodes, in its own name
+//! ([`matchmaker_declarer`]): a majority of each configuration that its
+//! registry holds at or above its garbage-collection watermark. A
+//! candidate's Phase 1 needs a majority of each configuration of `H_b`,
+//! the union of what a matchmaker quorum holds, so these configurations
+//! are in force too, also one that no leader knows: a stale campaign
+//! registers its belief above the watermark, and every later leader needs
+//! a majority of it (or the promise of the campaign's owner) until a
+//! leader raises the watermark above it. A matchmaker declares again when
+//! its registry changes. A stopped matchmaker registers nothing and keeps
+//! its last view: the successor set takes the registry, and the stale view
+//! only makes the simulation stricter.
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
 //!   The node that runs a handover declares it, because it knows the set
 //!   that it freezes and the target: during a handover the declaration has
@@ -61,6 +74,31 @@ pub fn matchmakers(journal: JournalId) -> String {
 #[must_use]
 pub fn declarer(id: NodeId) -> String {
     format!("node {}", id.0)
+}
+
+/// The name under which matchmaker `id` declares the nodes: one view for
+/// each matchmaker in the book of a simulation.
+#[must_use]
+pub fn matchmaker_declarer(id: MatchmakerId) -> String {
+    format!("matchmaker {}", id.0)
+}
+
+/// Declares, in the name of matchmaker `id`, the nodes of the journal of
+/// `config` that the configurations of its registry need: `configurations`
+/// holds the hosts of each one. An empty registry declares nothing.
+pub(crate) fn declare_registry(
+    config: &JournalConfig,
+    id: MatchmakerId,
+    configurations: &[Vec<String>],
+) {
+    if configurations.is_empty() {
+        return;
+    }
+    shard!(
+        nodes(config.journal),
+        by = matchmaker_declarer(id),
+        current = replication(configurations)
+    );
 }
 
 /// The replication of a set of configurations: each one needs a majority of
