@@ -14,8 +14,11 @@
 //! The controller adds nothing to the protocol: no term, no fence, no
 //! message. Each order is a call that a driver already makes:
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
-//! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`, and
-//! [`Order::StepDown`] is `ColocatedNode::step_down`.
+//! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
+//! [`Order::StepDown`] is `ColocatedNode::step_down`, and
+//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
+//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`).
+
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
 //! controller sends nothing and persists nothing: a controller that
@@ -47,7 +50,7 @@ pub mod view;
 pub use self::rules::evaluate;
 pub use self::view::View;
 
-use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
 /// The thresholds of the rules. Both are counts of the controller's
@@ -114,6 +117,21 @@ pub enum Order {
         leader: NodeId,
         /// Its ballot.
         ballot: Ballot,
+    },
+    /// The leader `leader` finishes the handover that stopped the matchmaker
+    /// set of `generation` toward `target` (rule 3). A driver does the same
+    /// when a matchmaker answers it `Stopped` with no successor; a steady
+    /// leader sends no matchmaking request, so the controller asks. The
+    /// driver drops the order when the node believes another generation or
+    /// runs a handover already.
+    FinishHandover {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// The generation of the stopped set.
+        generation: MatchmakerGeneration,
+        /// The target that the stop named, as the stopped matchmakers keep
+        /// it.
+        target: Vec<MatchmakerId>,
     },
 }
 

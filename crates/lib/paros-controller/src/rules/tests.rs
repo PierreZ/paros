@@ -83,6 +83,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
             vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         ),
         active: true,
+        stopped_toward: None,
         effective: Some((SINCE, config.clone())),
     }
 }
@@ -437,6 +438,70 @@ fn rule_3_an_inactive_matchmaker_of_a_later_generation_does_not_count() {
 }
 
 // ---- two leaders ----------------------------------------------------------
+
+#[test]
+fn rule_3a_orders_the_finish_of_a_stopped_set() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)];
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped_toward: Some(target.clone()),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target,
+        })
+    );
+}
+
+#[test]
+fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() {
+    let config = majority(&[1, 2, 3]);
+    let target = vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)];
+    // The set of generation 0 stopped, and generation 1 serves.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped_toward: Some(target.clone()),
+        ..matchmaker(0, &config)
+    });
+    for id in 4..7 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: MatchmakerSet::new(
+                MatchmakerGeneration(1),
+                vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)],
+            ),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Steady);
+
+    // A stale feedback of a stopped member.
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped_toward: Some(target),
+        ..matchmaker(0, &config)
+    });
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+    }
+    view.observe_node(leader(&config, &[]));
+    for id in 1..3 {
+        view.observe_matchmaker(matchmaker(id, &config));
+    }
+    view.observe_node(follower(2, &config));
+    view.observe_node(follower(3, &config));
+    assert_eq!(decide(&view), Decision::Steady);
+}
 
 #[test]
 fn the_leader_with_the_lower_ballot_is_ignored() {

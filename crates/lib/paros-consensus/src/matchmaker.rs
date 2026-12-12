@@ -484,8 +484,17 @@ impl Matchmaker {
             id: self.id(),
             set: self.set().clone(),
             active: self.phase() == MatchmakerPhase::Active,
+            stopped_toward: match self.phase() {
+                MatchmakerPhase::Stopped if self.hard_state.successor.is_none() => {
+                    self.hard_state.target.clone()
+                }
+                _ => None,
+            },
             effective: self.effective().cloned(),
         };
+        if feedback.stopped_toward.is_some() {
+            assert!(!feedback.active, "a stopped matchmaker does not serve");
+        }
         if feedback.active {
             assert!(
                 feedback.set.contains(feedback.id),

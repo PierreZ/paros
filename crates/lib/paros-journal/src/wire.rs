@@ -156,6 +156,15 @@ pub enum ClientCall {
         /// nothing.
         ballot: Ballot,
     },
+    /// An operator call to the node that receives it: finish the handover
+    /// that stopped the matchmaker set of `generation` toward `target`, as
+    /// the node does when a matchmaker answers it that the set is stopped.
+    FinishHandover {
+        /// The generation of the stopped set.
+        generation: MatchmakerGeneration,
+        /// The target that the stop named.
+        target: Vec<MatchmakerId>,
+    },
 }
 
 /// The configuration in force, as a leader reports it.

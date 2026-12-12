@@ -14,11 +14,12 @@
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
-- **Three orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
+- **Four orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
   (`ColocatedNode::reconfigure`). `Retire` retires a node outside each configuration in force,
   once the GC floor is effective (`check_retirement`, `may_retire`). `StepDown` deposes a leader
   that a stranded node keeps from retiring (`ColocatedNode::step_down`; §4.8.4, "A stranded
-  node").
+  node"). `FinishHandover` makes the leader finish a matchmaker handover that its node left
+  (§4.8.4, "A handover that its node left").
 - **One controller at a time is the duty of who starts it** (the cell, #1421 (the cell runs the
   controller of each journal)). The Paxos leader never runs the controller.
 
@@ -183,6 +184,24 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   starts a recovery when a current tlog is excluded (`betterMasterExists`). journal-sim runs
   one or two controllers in every seed (Pierre, 2026-12-12), and its quiet tail judges that
   each node that left retires.
+
+- **A handover that its node left (decided by Pierre on 2026-12-12, #1711).** A node stops the
+  matchmaker set in force, then goes away (wiped, cut off or deposed) before the decree chose a
+  successor. The core lets any node that meets a `Stopped` answer with no successor finish the
+  handover toward the target that the stop named, but a steady leader sends no matchmaking
+  request, so no node meets it. The set stays stopped, and rule 3 holds for ever. Each
+  matchmaker now reports the target that it keeps while it is stopped with no successor
+  (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
+  finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
+  target, so any number of finishers choose one successor (`specs/tla/handover/`).
+- **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
+  keeps in memory which nodes a configuration named, so that it never offers a node that left as
+  a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:
+  its membership fence and its durable registration fence), so a controller that restarts still
+  learns it. A node that left, restarted and knows of no configuration that names it any more
+  (each one was collected) is a spare again, as a fresh machine is. A node that the matchmakers
+  checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no
+  more `Retire` after the check.
 
 **Decided (2026-11-26, step 6, on Pierre's standing rule to take the recommendation on an open
 point): the core has no default `Policy`.** Open point 2 of #1564 (journal controller,

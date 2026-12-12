@@ -21,6 +21,9 @@ paros is a learning project. It is not for production. Releases go to crates.io 
      the rules order no more, and the node retires when `may_retire(watermark)` holds.
    - `Order::StepDown { leader, ballot }`: when the node `leader` still leads at `ballot`, call
      `ColocatedNode::step_down`.
+   - `Order::FinishHandover { leader, generation, target }`: on the node `leader`, finish the
+     handover of the stopped matchmaker set of `generation` toward `target`, as the driver does
+     when a matchmaker answers `Stopped` with no successor (`MatchmakerReconfigurer::start`).
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
 
 Each order is a call that the consensus core judges again, so a late or wrong view costs work,

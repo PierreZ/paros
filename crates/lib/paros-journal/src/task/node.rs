@@ -407,7 +407,10 @@ where
             return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
         }
         self.core.step_down();
-        assert!(!self.core.is_leader(), "a node that stepped down does not lead");
+        assert!(
+            !self.core.is_leader(),
+            "a node that stepped down does not lead"
+        );
         ClientAnswer::SteppedDown
     }
 
@@ -485,6 +488,15 @@ where
                 matchmakers,
             } => {
                 let answer = self.hand_over(generation, matchmakers).await?;
+                self.answer(&reply_to, id, answer).await;
+                return Ok(());
+            }
+            ClientCall::FinishHandover { generation, target } => {
+                let answer = if self.finish(generation, target).await? {
+                    ClientAnswer::HandingOver(generation)
+                } else {
+                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+                };
                 self.answer(&reply_to, id, answer).await;
                 return Ok(());
             }

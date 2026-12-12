@@ -90,6 +90,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         id: MatchmakerId(id),
         set: MatchmakerSet::new(MatchmakerGeneration(0), (0..3).map(MatchmakerId).collect()),
         active: true,
+        stopped_toward: None,
         effective: Some((since, config.clone())),
     }
 }

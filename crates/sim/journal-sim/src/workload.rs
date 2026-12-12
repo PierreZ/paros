@@ -649,15 +649,13 @@ impl Workload for JournalWorkload {
             async move { client.run(end, &kinds, retries).await }
         });
         let operator = async {
-            if let Some(mut operator) =
-                Operator::enabled(
-                    ctx,
-                    &registry,
-                    connection.client.as_ref(),
-                    self.system.as_ref(),
-                    self.level,
-                )
-            {
+            if let Some(mut operator) = Operator::enabled(
+                ctx,
+                &registry,
+                connection.client.as_ref(),
+                self.system.as_ref(),
+                self.level,
+            ) {
                 operator.run(end).await;
             }
         };

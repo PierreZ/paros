@@ -9,6 +9,7 @@
 //! |---|---|---|
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
+//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation toward that target, to `L` |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
@@ -34,6 +35,15 @@
 //! each round that the matchmakers saw (#1711 (a retire stuck after a
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
+//!
+//! Rule 3a finishes a matchmaker handover that its node left: the node
+//! that stopped the set is gone, and a steady leader sends no matchmaking
+//! request, so no node meets the `Stopped` answer that would make it finish
+//! the handover. While the set stays stopped, rule 3 holds, so no other
+//! rule acts (#1711). A finish proposes the target that the stopped
+//! matchmakers keep, so two finishers, or a finisher beside the node that
+//! started the handover, choose one successor (the decree of
+//! `specs/tla/handover/`).
 //!
 //! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
 //! never ends hides a silent member)): a `Retire` takes the place of a
@@ -69,7 +79,7 @@
 use std::collections::BTreeSet;
 
 use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
-use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Slot};
 
 use super::{Decision, HoldReason, Order, Policy, View};
@@ -152,6 +162,24 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
         node.leading.is_none() && !config.contains(node.id) && !node.acceptors.contains(node.id)
     };
     Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
+}
+
+/// Rule 3a: the generation and the kept target of a set that a handover
+/// stopped and did not finish, as a fresh member of the latest generation
+/// that the fresh matchmakers report says it.
+fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
+    let fresh: Vec<_> = view
+        .matchmakers()
+        .values()
+        .filter(|aged| aged.age <= policy.max_age && aged.feedback.set.contains(aged.feedback.id))
+        .map(|aged| &aged.feedback)
+        .collect();
+    let latest = fresh.iter().map(|feedback| feedback.set.generation).max()?;
+    fresh
+        .iter()
+        .filter(|feedback| feedback.set.generation == latest)
+        .find_map(|feedback| feedback.stopped_toward.clone())
+        .map(|target| (latest, target))
 }
 
 /// Rule 3: no set of the latest generation that the fresh, active
@@ -309,6 +337,14 @@ pub fn evaluate(view: &View, spares: &[NodeId], policy: &Policy) -> Decision {
             });
         }
         Some(false) => return Decision::Hold(HoldReason::LeadershipMoves),
+    }
+    // Rule 3a.
+    if let Some((generation, target)) = stopped_set(view, policy) {
+        return Decision::Order(Order::FinishHandover {
+            leader: leader.id,
+            generation,
+            target,
+        });
     }
     // Rule 3.
     if matchmakers_hold(view, policy, leader) {

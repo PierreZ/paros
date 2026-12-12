@@ -18,8 +18,8 @@
 
 use std::collections::BTreeSet;
 
-use paros_consensus::{Ballot, NodeId};
 use paros_consensus::membership::QuorumSystem;
+use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Order, Policy, View, evaluate};
 
 use crate::config::{Address, JournalConfig};
@@ -246,6 +246,11 @@ impl<N: Network> Controller<'_, N> {
             }
             Order::Retire { node, .. } => (node, ClientCall::Retire),
             Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
+            Order::FinishHandover {
+                leader,
+                generation,
+                target,
+            } => (leader, ClientCall::FinishHandover { generation, target }),
         };
         let Some(address) = self.config.nodes.get(&to) else {
             return;

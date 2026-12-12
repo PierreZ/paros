@@ -269,6 +269,15 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
+            Order::FinishHandover {
+                leader,
+                generation,
+                target,
+            } => {
+                if self.node(leader).live.is_some() {
+                    self.finish(leader, generation, target, cx);
+                }
+            }
         }
     }
 

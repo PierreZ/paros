@@ -107,7 +107,8 @@ impl Kind {
                 | ClientCall::Reconfigure { .. }
                 | ClientCall::Retire
                 | ClientCall::HandOver { .. }
-                | ClientCall::StepDown { .. } => Self::Operate,
+                | ClientCall::StepDown { .. }
+                | ClientCall::FinishHandover { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
@@ -371,6 +372,7 @@ mod tests {
                 vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
             ),
             active: true,
+            stopped_toward: None,
             effective: None,
         }
     }

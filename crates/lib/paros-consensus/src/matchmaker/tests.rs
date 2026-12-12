@@ -1051,6 +1051,19 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
     )
 }
 
+/// A matchmaker reports the kept target of a set stopped with no successor,
+/// so that a controller can order the finish of that handover. A serving
+/// matchmaker and a set whose successor is chosen report none.
+#[test]
+fn the_feedback_reports_the_target_of_a_set_stopped_with_no_successor() {
+    assert_eq!(fresh(0).feedback().stopped_toward, None, "a serving set");
+    let open = stopped(None).feedback();
+    assert_eq!(open.stopped_toward, Some(TARGET.to_vec()));
+    assert!(!open.active);
+    let done = stopped(Some(set(3, &[0, 1, 2]))).feedback();
+    assert_eq!(done.stopped_toward, None, "the successor is chosen");
+}
+
 /// A frozen generation with a successor sends every request of its own
 /// generation or of an earlier one to the successor, and serves no later
 /// one.
