@@ -272,6 +272,16 @@ impl Recorder {
         });
     }
 
+    /// The matchmaker of this task found the set `members` of `generation`
+    /// chosen ([`Event::SetChosen`]).
+    pub fn chose_set(&self, generation: u64, members: Vec<MatchmakerRef>) {
+        self.record(Event::SetChosen {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            generation,
+            members,
+        });
+    }
+
     /// Did the faults stop ([`Event::Quiet`])?
     #[must_use]
     pub fn quiet(&self) -> bool {

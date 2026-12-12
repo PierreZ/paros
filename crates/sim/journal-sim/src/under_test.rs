@@ -107,7 +107,7 @@ use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
 use planted::{Break, Planted};
-use recorded::{Framed, Ordered, RecordedNetwork, RecordedStorage};
+use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -1051,10 +1051,8 @@ impl Tasks for ParosJournal {
             let controller = controller(ctx, &config, task, &network, clock, self.level);
             beside(driver, controller).await
         } else if matchmaker {
-            let storage = disks
-                .matchmaker(ctx, task.id, task.role == MATCHMAKER)
-                .await
-                .map_err(disk)?;
+            let inner = disks.matchmaker(ctx, task.id, task.role == MATCHMAKER);
+            let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
                 driver,
@@ -1071,10 +1069,15 @@ impl Tasks for ParosJournal {
                 inner,
                 recorder: recorder.clone(),
             };
+            // The node is retired once its answer `Retired` leaves: a crash
+            // of the process right after it boots the node no more (the
+            // early exit above), so the event is recorded here, once.
             let retiring = {
-                let (retired, id) = (retired.clone(), task.id);
+                let (retired, id, recorder) = (retired.clone(), task.id, recorder.clone());
                 Arc::new(move || {
-                    retired.lock().insert(id);
+                    if retired.lock().insert(id) {
+                        recorder.retired();
+                    }
                 })
             };
             let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
@@ -1101,8 +1104,9 @@ impl Tasks for ParosJournal {
                     // The node retired: it never runs again in this
                     // iteration. Its runtime stays up, so that the answer
                     // to the retirement leaves.
-                    retired.lock().insert(task.id);
-                    recorder.retired();
+                    if retired.lock().insert(task.id) {
+                        recorder.retired();
+                    }
                     ctx.shutdown().cancelled().await;
                 }
                 ran
@@ -1214,7 +1218,13 @@ impl System for ParosJournal {
             .iter()
             .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
             .collect();
-        let (handle, receiver) = Handle::new(config, address, network, clock);
+        let (handle, receiver) = Handle::new(
+            config,
+            address,
+            network,
+            clock,
+            &MoonpoolRandom(ctx.random().clone()),
+        );
         let client = ParosClient {
             handle,
             matchmaker_pool,
@@ -1547,7 +1557,15 @@ impl<N> Declared<N> {
         // registry again without it (`shard::declare_registry`), so the
         // configuration may leave every view first. It is collected when the
         // views of a majority of the matchmaker set in force exclude it; else
-        // it must still be declared.
+        // it must still be declared. A chosen successor is in force from
+        // the moment a matchmaker of the set it replaces finds it durable,
+        // at a persist or at a boot (`Event::SetChosen`), before any
+        // of its members reports that it serves: the replaced set
+        // withdraws its views only after that (`shard::withdraw_registry`). Each member of the
+        // successor declared the registry of its bootstrap before the
+        // decree, and the registry it activates on holds only
+        // registrations of that bootstrap, so a configuration that the
+        // views of a majority of the successor exclude is collected.
         let set = self.recorder.matchmakers_in_force();
         for prior in &leading.prior {
             let prior = hosts(prior.members());

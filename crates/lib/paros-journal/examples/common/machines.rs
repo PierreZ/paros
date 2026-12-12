@@ -1,0 +1,239 @@
+//! The machines of the example: they run each task of the journal on its
+//! own disk and address, and the program can lose a disk and bring a
+//! machine back under a new id.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
+
+use paros_consensus::NodeId;
+use paros_consensus::matchmaker::MemRegistry;
+use paros_consensus::membership::MatchmakerId;
+use paros_journal::config::{Address, JournalConfig, Role};
+use paros_journal::handle::Handle;
+use paros_journal::ports::{Clock, Network};
+use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
+use paros_journal::wire::Packet;
+
+use super::clock::{Draws, VirtualClock};
+use super::disks::{MatchmakerDisk, NodeDisk, RoundDisk};
+use super::executor::Executor;
+use super::wire::{Mailboxes, Wire};
+
+/// The address of the journal controller.
+const CONTROLLER: &str = "controller";
+
+/// The gate that the journal controller waits at before it starts.
+const CONTROLLER_GATE: &str = "start-controller";
+
+/// Every wait of the example ends within this much simulated time, or the
+/// example fails: a wait that never ends would only stop at the timeout of
+/// CI.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// The machines of one process: a network, a clock and a disk for each
+/// node.
+pub struct Machines {
+    config: JournalConfig,
+    pub clock: VirtualClock,
+    mailboxes: Rc<RefCell<Mailboxes>>,
+    disks: RefCell<BTreeMap<NodeId, NodeDisk>>,
+    /// The network of the program itself: it opens the gates of the tasks
+    /// that start later.
+    program: Wire,
+}
+
+impl Machines {
+    pub fn new(config: JournalConfig) -> Self {
+        let mailboxes = Rc::new(RefCell::new(Mailboxes::default()));
+        let program = Wire {
+            me: Address::from("program"),
+            mailboxes: Rc::clone(&mailboxes),
+        };
+        Self {
+            config,
+            clock: VirtualClock::default(),
+            mailboxes,
+            disks: RefCell::default(),
+            program,
+        }
+    }
+
+    /// The network of the task at `me`.
+    fn wire(&self, me: &Address) -> Wire {
+        Wire {
+            me: me.clone(),
+            mailboxes: Rc::clone(&self.mailboxes),
+        }
+    }
+
+    /// Runs each task of the journal on `executor`, and a journal
+    /// controller with `policy`. A node of `later` has a blank disk and
+    /// waits until [`Machines::bring_back`]; the controller waits until
+    /// [`Machines::start_controller`].
+    pub fn spawn(&self, executor: &mut Executor, later: &[NodeId], policy: Policy) {
+        for (role, address) in self.config.tasks() {
+            println!("   {} at {address}", role.name());
+            match role {
+                Role::Node(id) => self.spawn_node(executor, id, later.contains(&id)),
+                Role::Matchmaker(id) => self.spawn_matchmaker(executor, id),
+            }
+        }
+        let (config, clock) = (self.config.clone(), self.clock.clone());
+        let network = self.wire(&Address::from(CONTROLLER));
+        let start = self.gate(CONTROLLER_GATE);
+        executor.spawn(async move {
+            start.await;
+            let me = network.me.clone();
+            let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d));
+            let stopped = run_controller(&config, me, network, clock, random, policy).await;
+            panic!("the controller stopped: {stopped:?}");
+        });
+    }
+
+    /// A handle at `me`, with its receiver running on `executor`.
+    pub fn handle(&self, executor: &mut Executor, me: &str) -> Handle<Wire, VirtualClock> {
+        let me = Address::from(me);
+        let ids = Draws(Cell::new(0x6a09_e667_f3bc_c908));
+        let network = self.wire(&me);
+        let (handle, receiver) =
+            Handle::new(self.config.clone(), me, network, self.clock.clone(), &ids);
+        executor.spawn(async move {
+            let _ = receiver.run().await;
+        });
+        handle
+    }
+
+    /// The machine of node `id` stops, and its disk is wiped.
+    pub fn lose_disk(&self, id: NodeId) {
+        self.disks.borrow()[&id].wipe();
+        let address = self.config.nodes[&id].clone();
+        self.mailboxes.borrow_mut().down.insert(address);
+    }
+
+    /// Runs node `id` again on its disk, as a careless program would after
+    /// [`Machines::lose_disk`].
+    pub async fn run_again(&self, id: NodeId) -> Result<(), TaskError> {
+        let disk = self.disks.borrow()[&id].clone();
+        let clock = self.clock.clone();
+        let (program, random) = (self.program.clone(), Draws(Cell::new(1)));
+        run_node(
+            &self.config,
+            id,
+            disk,
+            RoundDisk::default(),
+            program,
+            clock,
+            random,
+        )
+        .await
+    }
+
+    /// A machine comes back with an empty disk under the new id `id`: the
+    /// program formats the disk with the identity of `id`, and the node
+    /// starts.
+    pub async fn bring_back(&self, id: NodeId) {
+        self.disks.borrow()[&id].format(self.config.node_config(id));
+        self.open(&format!("start-{}", self.config.nodes[&id]))
+            .await;
+    }
+
+    /// The journal controller starts.
+    pub async fn start_controller(&self) {
+        self.open(CONTROLLER_GATE).await;
+    }
+
+    /// How many packets went through the network.
+    pub fn sent(&self) -> usize {
+        self.mailboxes.borrow().sent
+    }
+
+    /// Panics when `what` began at `start` and is still not done after
+    /// [`WAIT_LIMIT`].
+    pub fn give_up_after(&self, start: Duration, what: &str) {
+        let waited = self.clock.now().saturating_sub(start);
+        assert!(
+            waited < WAIT_LIMIT,
+            "{what} did not end within {WAIT_LIMIT:?} of simulated time"
+        );
+    }
+
+    fn spawn_node(&self, executor: &mut Executor, id: NodeId, later: bool) {
+        let disk = if later {
+            NodeDisk::blank()
+        } else {
+            NodeDisk::formatted(self.config.node_config(id))
+        };
+        self.disks.borrow_mut().insert(id, disk.clone());
+        let config = self.config.clone();
+        let network = self.wire(&config.nodes[&id]);
+        let (clock, random) = (
+            self.clock.clone(),
+            Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0)),
+        );
+        let start = later.then(|| self.gate(&format!("start-{}", config.nodes[&id])));
+        executor.spawn(async move {
+            if let Some(start) = start {
+                start.await;
+            }
+            // A node runs until it retires, until its storage or its network
+            // fails, which never happens here, or until its machine stops.
+            let lost = Rc::clone(&disk.lost);
+            let rounds = RoundDisk::default();
+            let mut node = Box::pin(run_node(&config, id, disk, rounds, network, clock, random));
+            let stopped = std::future::poll_fn(|cx| {
+                if lost.get() {
+                    Poll::Ready(None)
+                } else {
+                    node.as_mut().poll(cx).map(Some)
+                }
+            })
+            .await;
+            match stopped {
+                Some(Ok(())) => println!("   node {id} stopped: it retired"),
+                Some(Err(error)) => panic!("node {id} stopped: {error}"),
+                None => println!("   node {id} stopped: its machine is gone"),
+            }
+        });
+    }
+
+    /// Matchmaker `id`, with a disk formatted for a member of the first set,
+    /// or fresh for a spare.
+    fn spawn_matchmaker(&self, executor: &mut Executor, id: MatchmakerId) {
+        let store = if self.config.matchmaker_members.contains(&id) {
+            MemRegistry::formatted()
+        } else {
+            MemRegistry::default()
+        };
+        let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
+        let config = self.config.clone();
+        let network = self.wire(&config.matchmakers[&id]);
+        executor.spawn(async move {
+            let stopped = run_matchmaker(&config, id, disk, network).await;
+            panic!("matchmaker {} stopped: {stopped:?}", id.0);
+        });
+    }
+
+    /// A future that ends when a packet reaches `name`.
+    fn gate(&self, name: &str) -> impl Future<Output = ()> + use<> {
+        let gate = self.wire(&Address::from(name));
+        async move {
+            let _ = gate.receive().await;
+        }
+    }
+
+    async fn open(&self, name: &str) {
+        let start = Packet::AskFeedback {
+            reply_to: self.program.me.clone(),
+        };
+        let _ = self.program.send(&Address::from(name), start).await;
+    }
+}
+
+/// The numbers of `ids`, as the trace prints them.
+pub fn ids(ids: &[NodeId]) -> Vec<u64> {
+    ids.iter().map(|id| id.0).collect()
+}

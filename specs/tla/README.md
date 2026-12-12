@@ -383,6 +383,22 @@ and `skip_falls_reach` is the control that shows the fallback happens) and `"rel
 not taken; `takeover_release`, long). `takeover_operator` shows that one operator that keeps its
 half needs no rule. The checks have a folder of their own so that each folder fits one CI job.
 
+### `stranded/`: rule 2 of the controller steps the leader down past stranded nodes, for #1711 (a retire stuck after a matchmaker handover)
+
+A liveness model of rule 2 of `paros-controller`. A node above the leader that does not lead
+campaigns while its own belief names it, and its campaign ends: it wins, or it hears a
+configuration that leaves it outside and stops. A node whose belief leaves it outside never
+campaigns again, so only a step-down ordered by the controller and the election after it reach
+it. A member that believes itself outside may also probe again and campaign at a higher round
+(#270), with no fairness. `Settles` says that no node stays above a leader for ever. The constant `Rule` is the guard:
+`"belief"` (the rule of the code: the node's own belief leaves it outside; `belief` passes) and
+`"outside"` (the guard before, which also asked the node to be outside the leader's
+configuration; the control `outside` violates `Settles`). `reach` shows that a member of the
+leader's configuration is stranded above it: a member whose belief is a reconfiguration that
+no matchmaker quorum takes promised above the leader and never learns the leader's
+configuration (a journal-sim seed at the cut level). A step-down changes no promise and no
+record, so the model judges liveness only.
+
 ### `abandoned-ballot/`: skip a registration whose ballot never opened Phase 1, for PR #1064 (gone-node gap)
 
 The model is single-decree Matchmaker Paxos with values and votes. A campaign registers a
@@ -646,7 +662,7 @@ a client step that reaches a minority, the clients of generation 1 and a second 
 A handover needs every member of its target to hold the bootstrap before the decree chooses
 the set, but a machine of a chosen set can still stop for good, before or after it activates
 the set (a lost store never boots again empty under its id, since a duplicate `Bootstrap` could
-then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L27). The set in
+then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L28). The set in
 force runs one member short: quorum steps work, but a retirement check needs every member, so
 no node retires. `handover-heal/HandoverHeal.tla` models the caller that heals it with nobody
 watching: rule 3b of `paros-controller`. When a member of the set in force is stuck (it does

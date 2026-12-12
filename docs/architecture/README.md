@@ -49,24 +49,25 @@ stays valid: find its file in the section map.
 1. [01-goal.md](01-goal.md): §1 Goal; §1.1 The goals and the root rules
 2. [02-data-plane.md](02-data-plane.md): §2 The data plane (to be designed again)
 3. [02-1-journal-register.md](02-1-journal-register.md): §2.16 The journal's matchmaker register (to be designed again)
-4. [03-1-cell-tenant-and-bootstrap.md](03-1-cell-tenant-and-bootstrap.md): §3 The control plane; §3.1 The cell tenant and bootstrap
-5. [03-2-machines.md](03-2-machines.md): §3.2 Machines
-6. [03-3-coordinators-and-placement.md](03-3-coordinators-and-placement.md): §3.3 Control planes, recovery and placement
-7. [03-4-tenant-modes.md](03-4-tenant-modes.md): §3.4 Journal configuration
-8. [03-5-frontend-and-resolver.md](03-5-frontend-and-resolver.md): §3.5 The frontend and the resolver
-9. [03-6-status.md](03-6-status.md): §3.6 Status
-10. [03-7-universe.md](03-7-universe.md): §3.7 The universe
-11. [03-8-identifiers-checkpoints-recovery-security.md](03-8-identifiers-checkpoints-recovery-security.md): §3.8 Identifiers; §3.9 Checkpoints; §3.10 Recovery (deferred); §3.11 Transport security
-12. [04-roles.md](04-roles.md): §4 Roles; §4.2 The journal's sans-IO contract (a link); §4.3 The consensus core is a library for everyone; §4.4 The layers of the service
-13. [04-5-old-duties.md](04-5-old-duties.md): §4.5 The duty table of the old coordinator and machine
-14. [04-6-parity.md](04-6-parity.md): §4.6 The features of the tag and their home
-15. [04-8-journal-controller.md](04-8-journal-controller.md): §4.8 The journal controller, version 1
-16. [05-failure-model-and-zones.md](05-failure-model-and-zones.md): §5 Failure model and zones; §5.1 Journal health (a link)
-17. [06-verification.md](06-verification.md): §6 Verification
-18. [07-changes-milestones-done.md](07-changes-milestones-done.md): §7 The rework: phases and steps; §8 Milestones; §9 The toy, done means
-19. [10-sources.md](10-sources.md): §10 Sources
-20. [11-alternatives.md](11-alternatives.md): §11 Alternatives considered
-21. [12-known-limits-v1.md](12-known-limits-v1.md): §12 Known limits of v1
+4. [02-2-journal-calls.md](02-2-journal-calls.md): §2.17 The calls of the journal library (`paros-journal` today)
+5. [03-1-cell-tenant-and-bootstrap.md](03-1-cell-tenant-and-bootstrap.md): §3 The control plane; §3.1 The cell tenant and bootstrap
+6. [03-2-machines.md](03-2-machines.md): §3.2 Machines
+7. [03-3-coordinators-and-placement.md](03-3-coordinators-and-placement.md): §3.3 Control planes, recovery and placement
+8. [03-4-tenant-modes.md](03-4-tenant-modes.md): §3.4 Journal configuration
+9. [03-5-frontend-and-resolver.md](03-5-frontend-and-resolver.md): §3.5 The frontend and the resolver
+10. [03-6-status.md](03-6-status.md): §3.6 Status
+11. [03-7-universe.md](03-7-universe.md): §3.7 The universe
+12. [03-8-identifiers-checkpoints-recovery-security.md](03-8-identifiers-checkpoints-recovery-security.md): §3.8 Identifiers; §3.9 Checkpoints; §3.10 Recovery (deferred); §3.11 Transport security
+13. [04-roles.md](04-roles.md): §4 Roles; §4.2 The journal's sans-IO contract (a link); §4.3 The consensus core is a library for everyone; §4.4 The layers of the service
+14. [04-5-old-duties.md](04-5-old-duties.md): §4.5 The duty table of the old coordinator and machine
+15. [04-6-parity.md](04-6-parity.md): §4.6 The features of the tag and their home
+16. [04-8-journal-controller.md](04-8-journal-controller.md): §4.8 The journal controller, version 1
+17. [05-failure-model-and-zones.md](05-failure-model-and-zones.md): §5 Failure model and zones; §5.1 Journal health (a link)
+18. [06-verification.md](06-verification.md): §6 Verification
+19. [07-changes-milestones-done.md](07-changes-milestones-done.md): §7 The rework: phases and steps; §8 Milestones; §9 The toy, done means
+20. [10-sources.md](10-sources.md): §10 Sources
+21. [11-alternatives.md](11-alternatives.md): §11 Alternatives considered
+22. [12-known-limits-v1.md](12-known-limits-v1.md): §12 Known limits of v1
 
 ## Section map
 
@@ -91,6 +92,7 @@ stays valid: find its file in the section map.
 | §2.14 | Record headers (moved to journal §J2.8) | [02-data-plane.md](02-data-plane.md) |
 | §2.15 | The v1 scope of the journal (moved to journal §J1.1) | [02-data-plane.md](02-data-plane.md) |
 | §2.16 | The journal's matchmaker register (moved to journal §J3.4) | [02-1-journal-register.md](02-1-journal-register.md) |
+| §2.17 | The calls of the journal library | [02-2-journal-calls.md](02-2-journal-calls.md) |
 | §3 | The control plane | [03-1-cell-tenant-and-bootstrap.md](03-1-cell-tenant-and-bootstrap.md) |
 | §3.1 | The cell tenant and bootstrap | [03-1-cell-tenant-and-bootstrap.md](03-1-cell-tenant-and-bootstrap.md) |
 | §3.2 | Machines | [03-2-machines.md](03-2-machines.md) |

@@ -1,4 +1,4 @@
-[← 02-data-plane.md](02-data-plane.md) · [Index](README.md) · [03-1-cell-tenant-and-bootstrap.md →](03-1-cell-tenant-and-bootstrap.md)
+[← 02-data-plane.md](02-data-plane.md) · [Index](README.md) · [02-2-journal-calls.md →](02-2-journal-calls.md)
 
 ### 2.16 The journal's matchmaker register
 
