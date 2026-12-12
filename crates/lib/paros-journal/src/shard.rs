@@ -42,7 +42,7 @@
 //! nothing and declares its frozen registry, which a stop reports into a
 //! reconstruction, until it learns a successor that it is not a member of:
 //! the successor's members then hold the registry in their views, and the
-//! stopped one withdraws its view ([`withdraw_registry`]), unless it holds
+//! stopped one withdraws its view (`withdraw_registry`), unless it holds
 //! a bootstrap of a later set. A matchmaker that holds a bootstrap of a
 //! set that the decree never chooses keeps that view: a stricter
 //! simulation, never a looser one.
