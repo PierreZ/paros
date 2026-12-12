@@ -61,11 +61,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first one (L25 of `docs/architecture/12-known-limits-v1.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
-  The beat re-sends the open rounds with a wait that doubles while no slot
-  is decided (`RESEND_GAP_MAX` beats at most): a re-send on every beat
+  The beat re-sends the open rounds with a wait that doubles at each
+  re-send and halves at each decision (`task/node/resend.rs`,
+  `Tunables::resend_max_ticks` beats at most): a re-send on every beat
   costs each acceptor a durable vote per round, and on a slow disk the
-  votes came slower than the re-sends, so no round ended. The judge
-  `settle` of journal-sim (a write after the faults stop) found it. A
+  votes come slower than the re-sends, so no round ends. A
   controller's `Republish` makes the leader send the set in force to a
   matchmaker of it that missed the publication (rule 15).
   `task/controller.rs` → the journal controller (it persists nothing):

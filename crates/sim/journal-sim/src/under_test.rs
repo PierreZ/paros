@@ -94,6 +94,7 @@ use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
 use crate::event::{Event, Registry};
+use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
@@ -143,7 +144,9 @@ const PACE: &str = "journal-sim controller pace";
 /// their thresholds and the time between two of their beats. Half of the
 /// seeds run [`CONTROLLER_POLICY`] at the beat of the tunables; the others
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
-/// windows of the leader, and a beat of 25 to 250 ms. A program picks
+/// windows of the leader (at most [`SILENT_WINDOWS`], where the judge of
+/// the quiet tail calls a member silent, so a member that it calls silent
+/// is silent for every controller), and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
@@ -161,7 +164,7 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     } else {
         let policy = Policy {
             max_age: random.random_range(1..9u64),
-            silent_windows: random.random_range(1..3u64),
+            silent_windows: random.random_range(1..=SILENT_WINDOWS),
         };
         (
             policy,
@@ -173,6 +176,10 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
         .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
     (policy, beat)
 }
+
+// The judge of the quiet tail calls a member silent no sooner than the
+// controllers act on it.
+const _: () = assert!(CONTROLLER_POLICY.silent_windows <= SILENT_WINDOWS);
 
 /// The id of the journal of every seed.
 pub(crate) const JOURNAL: JournalId = JournalId(1);
@@ -1333,9 +1340,11 @@ impl ParosClient {
 ///
 /// A leader that a later ballot deposed and that does not know it yet
 /// reports the configuration it believes, which the journal may have
-/// collected since: a later ballot is promised durably before its leader
-/// can bind a configuration, so the check reads only a leader whose ballot
-/// no promise exceeds.
+/// collected since. A later leader collects a configuration only after its
+/// ballot won and its acceptors voted at it, so the check skips only a
+/// leader whose ballot is below a ballot proven won
+/// ([`Registry::highest_won`](crate::event::Registry::highest_won)): a
+/// lost campaign that left a higher promise behind hides no leader.
 struct Declared<N> {
     inner: N,
     /// Where the promises of the run are recorded.
@@ -1360,11 +1369,15 @@ impl<N> Declared<N> {
         };
         if self
             .recorder
-            .highest_promise()
-            .is_some_and(|promised| promised > recorded::ballot(feedback.ballot))
+            .highest_won()
+            .is_some_and(|won| won > recorded::ballot(feedback.ballot))
         {
             return;
         }
+        assert_sometimes!(
+            self.recorder.quiet(),
+            "journal-sim: the declared check reads a quiet leader"
+        );
         let hosts = |members: &[NodeId]| {
             let mut hosts: Vec<String> = members
                 .iter()

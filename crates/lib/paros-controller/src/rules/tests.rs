@@ -1180,3 +1180,31 @@ fn rule_15_takes_the_place_of_a_hold_never_of_an_order() {
     // Rule 10 holds: no spare can replace it, so the member is told.
     assert_eq!(evaluate(&view, &[], &POLICY), republish_to(2));
 }
+
+#[test]
+fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
+    let config = majority(&[1, 2, 3]);
+    let third = MatchmakerSet::new(
+        MatchmakerGeneration(2),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            set: third.clone(),
+            ..matchmaker(id, &config)
+        });
+    }
+    // Matchmaker 2 still serves generation 0: it missed two publications.
+    view.observe_matchmaker(matchmaker(2, &config));
+    let told = Decision::Order(Order::Republish {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(2),
+        matchmaker: MatchmakerId(2),
+    });
+    assert_eq!(decide(&view), told);
+    // A member that cannot activate (it lost its store) is told again at
+    // each evaluation, while its feedback is fresh (L26).
+    view.tick();
+    assert_eq!(decide(&view), told);
+}

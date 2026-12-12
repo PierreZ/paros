@@ -278,11 +278,10 @@ impl Recorder {
         self.registry.quiet()
     }
 
-    /// The highest ballot that an acceptor promised durably
-    /// ([`Registry::highest_promise`]).
+    /// The highest ballot proven won ([`Registry::highest_won`]).
     #[must_use]
-    pub fn highest_promise(&self) -> Option<Ballot> {
-        self.registry.highest_promise()
+    pub fn highest_won(&self) -> Option<Ballot> {
+        self.registry.highest_won()
     }
 
     /// The node of this acceptor retired.

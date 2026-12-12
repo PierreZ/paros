@@ -68,6 +68,14 @@ fn green_at(level: Level) -> Report {
             report.answers
         );
     }
+    // The check that every configuration in force is declared reads a
+    // leader after the faults stop: a higher promise that a lost campaign
+    // left behind does not turn it off.
+    let declared = "journal-sim: the declared check reads a quiet leader";
+    assert!(
+        report.reached(declared),
+        "no seed reached {declared:?} at {level:?}"
+    );
     for kind in [
         "written",
         "too large",

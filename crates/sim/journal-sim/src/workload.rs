@@ -1526,7 +1526,7 @@ impl Workload for JournalWorkload {
 ///
 /// One thing the tail does: a node that left and forgot it (it restarted,
 /// and each configuration that named it was collected) is a spare again, as
-/// a fresh machine is (Pierre, 2026-12-12). A spare is settled only if the
+/// a fresh machine is (#1711). A spare is settled only if the
 /// journal can use it, so the tail books it: once no move and no handover
 /// runs, it moves the journal onto the configuration in force with its
 /// lowest member replaced by that node. The replaced member then left, and

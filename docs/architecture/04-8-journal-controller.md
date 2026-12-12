@@ -233,8 +233,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   `paros-controller` reads a fresh member of the set in force that reports an older set, or the
   set while it is inactive with no stopped target, and orders the leader to send it the set that
   the leader believes (`Order::Republish`, the `Chosen` request that a driver already relays).
-  The member holds the bootstrap of the set, since a set is chosen only once each member holds
-  it, so the `Chosen` activates it. Rule 15 adds no message to the protocol. It is read last: it
+  A set is chosen only once each member holds its bootstrap, so a member that kept its store
+  activates on the `Chosen`; a member that lost its store only records the link of the chain,
+  stays inactive and gets the order again at each evaluation (§12, L26). Rule 15 adds no
+  message to the protocol. It is read last: it
   takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
   activate (its store was lost) never starves a heal or a retirement (the lesson of #1589).
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller

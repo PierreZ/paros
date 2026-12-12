@@ -67,9 +67,11 @@
 //! member that missed the `Chosen` stays inactive for ever, and the set in
 //! force has one member less to lose. Rule 15 orders the leader to send it
 //! the set that the leader knows was chosen (the `Chosen` request of the
-//! core, relayed as a driver relays it). The member holds the bootstrap of
-//! the set (a set is chosen only once each member holds its bootstrap), so
-//! the `Chosen` activates it. Rule 15 is read last: it takes the place of a
+//! core, relayed as a driver relays it). A set is chosen only once each
+//! member holds its bootstrap, so a member that kept its store activates on
+//! the `Chosen`; a member that lost its store only records the link of the
+//! chain, stays inactive, and gets the order again at each evaluation while
+//! its feedback is fresh. Rule 15 is read last: it takes the place of a
 //! `Steady` or of a hold, never of another order, so a member that cannot
 //! activate (its store was lost) never starves a heal or a retirement.
 //!

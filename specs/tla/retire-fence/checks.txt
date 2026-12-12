@@ -47,6 +47,9 @@ no_rebook_live            pass       ci
 # matchmaker holds retired, and `spare_again_no_tomb` is the control (the
 # exception without the matchmaker leg names a retired node).
 spare_again_reach         violation  ci
+# The control of the reach check: with no exception, no removed node is
+# booked again.
+spare_none_reach          pass       ci
 spare_again               pass       ci
 spare_again_no_tomb       violation  ci
 # `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.

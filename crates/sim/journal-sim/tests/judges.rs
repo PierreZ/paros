@@ -2171,7 +2171,6 @@ fn follows(members: &[u64]) -> NodeReport {
         since: SINCE,
         members: nodes(members),
         named: true,
-        unchecked: false,
         leading: None,
     }
 }
@@ -2357,10 +2356,7 @@ fn a_leadership_that_never_settles_is_red() {
 fn a_retirement_that_waits_for_its_check_for_ever_is_red() {
     // Node 5 voted, then a move left it outside: it waits for the check of
     // the matchmakers, and never retires.
-    let left = NodeReport {
-        unchecked: true,
-        ..follows(&[1, 2, 3])
-    };
+    let left = follows(&[1, 2, 3]);
     let after = Journal::new().node(5, left);
     let h = quiet(&after, &after, |h| {
         h.push(Event::VoteSent {

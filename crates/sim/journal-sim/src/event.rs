@@ -92,11 +92,8 @@ pub struct NodeReport {
     /// It knows a configuration or a registration that names it. A node
     /// that left and then restarted may know none: all the configurations
     /// that named it were collected. It is then a spare again, as a fresh
-    /// machine is (Pierre, 2026-12-12).
+    /// machine is (#1711).
     pub named: bool,
-    /// It may retire on a floor that it heard, and the matchmakers have not
-    /// checked its registrations there yet: it waits for that check.
-    pub unchecked: bool,
     /// What only a leader reports: `Some` exactly when the node leads.
     pub leading: Option<LeadReport>,
 }
@@ -320,6 +317,8 @@ pub struct Registry {
     events: Arc<Mutex<Vec<Stamped>>>,
     /// The registry holds [`Event::Quiet`].
     quiet: Arc<AtomicBool>,
+    /// The highest ballot proven won ([`Registry::highest_won`]).
+    won: Arc<Mutex<Option<Ballot>>>,
 }
 
 impl Registry {
@@ -339,6 +338,15 @@ impl Registry {
     pub fn record(&self, time_ms: u64, event: Event) {
         if event == Event::Quiet {
             self.quiet.store(true, Ordering::Relaxed);
+        }
+        let won = match &event {
+            Event::VoteSent { ballot, .. } => Some(*ballot),
+            Event::NodeReport { report, .. } if report.leading.is_some() => Some(report.ballot),
+            _ => None,
+        };
+        if let Some(ballot) = won {
+            let mut highest = self.won();
+            *highest = (*highest).max(Some(ballot));
         }
         let mut events = self.lock();
         let seq = events.len() as u64;
@@ -386,17 +394,12 @@ impl Registry {
         })
     }
 
-    /// The highest ballot that an acceptor made durable as a promise
-    /// ([`Event::Promise`]), if any.
+    /// The highest ballot proven won: the ballot of a vote that an
+    /// acceptor sent ([`Event::VoteSent`]; a vote leaves only after its
+    /// ballot passed Phase 1), or of a node that reported that it leads.
     #[must_use]
-    pub fn highest_promise(&self) -> Option<Ballot> {
-        self.lock()
-            .iter()
-            .filter_map(|stamped| match stamped.event {
-                Event::Promise { ballot, .. } => Some(ballot),
-                _ => None,
-            })
-            .max()
+    pub fn highest_won(&self) -> Option<Ballot> {
+        *self.won()
     }
 
     /// A copy of every event from position `from` on.
@@ -439,6 +442,12 @@ impl Registry {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lock().is_empty()
+    }
+
+    fn won(&self) -> MutexGuard<'_, Option<Ballot>> {
+        self.won
+            .lock()
+            .expect("the registry lock: a prior task panicked")
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Stamped>> {

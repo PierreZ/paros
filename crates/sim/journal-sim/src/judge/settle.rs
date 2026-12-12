@@ -1,10 +1,8 @@
 //! The judge of the quiet tail: every change of members that started ends,
 //! and the journal settles in one stable state after the faults stop.
 //!
-//! Pierre, 2026-12-12: "no excuses and the systems must always converge to
-//! a stable state; sim should never break beyond repair". The faults of a
-//! level stay inside what the journal can heal, so after they stop the
-//! journal must heal. This judge says what "healed" is, from the event
+//! The faults of a level stay inside what the journal can heal, so after
+//! they stop the journal must converge to one stable state. This judge says what "healed" is, from the event
 //! stream alone: the reports of the nodes and of the matchmakers
 //! ([`Event::NodeReport`], [`Event::MatchmakerReport`]), the wipes, the
 //! retirements, the votes and the calls. It knows no paros type.
@@ -51,14 +49,17 @@
 //!    not wiped. A node that left and forgot it (it reports that no
 //!    configuration names it, and no matchmaker holds it retired) is a
 //!    spare again ([`Settle::spares_again`]); the quiet tail books it, so it
-//!    ends as a member, or it left again and retires.
+//!    ends as a member, or it left again and retires. So a retirement that
+//!    waits for the matchmakers' check for ever is unsettled.
 //!
 //! At the end of the run the journal must be settled, and a write first
 //! sent after the faults stopped must be acknowledged: the settled journal
 //! still takes writes. The judge reads only once the stream holds a report
 //! of a node: a system that reports nothing (the stand-in of the runner's
-//! tests) has no changes of members to judge. A campaign of the journal
-//! checks that its seeds report.
+//! tests) has no changes of members to judge. A seed of a system that
+//! reports never ends green with no report: the quiet tail waits until
+//! [`Settle::unsettled`] is empty, and with no report no node leads. A
+//! campaign of the journal also checks that its seeds report.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -328,7 +329,7 @@ impl Settle {
     /// The nodes that left and forgot it: live, named once, not a member
     /// of the configuration in force, reporting that no configuration names
     /// them, and held retired by no matchmaker. Each is a spare again, as a
-    /// fresh machine is (Pierre, 2026-12-12), and the quiet tail books it to
+    /// fresh machine is (#1711), and the quiet tail books it to
     /// prove it usable.
     #[must_use]
     pub fn spares_again(&self) -> Vec<AcceptorId> {
@@ -400,6 +401,11 @@ impl Judge for Settle {
     }
 
     fn finish(&mut self) -> Verdict {
+        // A history with no report is one of the systems or the
+        // hand-written histories that record no state: nothing to judge.
+        // The quiet tail of the workload never ends green on such a seed
+        // of a system that reports: it waits until `unsettled` is empty,
+        // and with no report no node leads.
         if self.quiet.is_none() || self.nodes.is_empty() {
             return Verdict::Green;
         }

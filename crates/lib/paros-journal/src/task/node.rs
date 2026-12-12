@@ -3,6 +3,7 @@
 //! the node runs ([`handover`]).
 
 mod handover;
+mod resend;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,22 +21,14 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{HandoverRound, TaskError};
+use resend::Resend;
+
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
 /// leader runs the slot itself. A journal of this version has no proxy
 /// leader, so the call takes back nothing; the beat still makes it.
 const TAKE_BACK_AFTER: u64 = 3;
-
-/// The most beats between two re-sends of the open rounds. A re-send costs
-/// each acceptor a durable vote for each round of the page (up to
-/// `RESEND_BATCH` of them), and a re-send on each beat can come faster than
-/// a slow disk writes the votes again: the queue of each acceptor then
-/// grows for ever and no round ends. So the wait between two re-sends
-/// doubles while no slot is decided, up to this cap, and starts again
-/// from one beat at each decision. 64 beats is more than a page of votes takes on the
-/// disks of the simulation.
-const RESEND_GAP_MAX: u64 = 64;
 
 /// A call that waits for its slot or for its read.
 struct Waiting {
@@ -75,11 +68,8 @@ struct Node<'a, S, D, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     handover_resend_in: u64,
-    /// The beats before the next re-send of the open rounds.
-    resend_in: u64,
-    /// The beats between two re-sends of the open rounds, while no slot is
-    /// decided ([`RESEND_GAP_MAX`]).
-    resend_gap: u64,
+    /// The wait between two re-sends of the open rounds.
+    resend: Resend,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -199,8 +189,7 @@ where
         network,
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
-        resend_in: 0,
-        resend_gap: 1,
+        resend: Resend::new(config.tunables.resend_max_ticks),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
@@ -485,22 +474,11 @@ where
         ClientAnswer::SteppedDown
     }
 
-    /// Re-sends the open rounds, with a wait that doubles while no slot is
-    /// decided ([`RESEND_GAP_MAX`]). A node with no open round waits for
-    /// nothing: the first loss of a new round is re-sent at the next beat.
+    /// Re-sends the open rounds when their wait ([`Resend`]) is over.
     fn resend(&mut self) {
-        if !self.core.has_pending_accepts() {
-            self.resend_in = 0;
-            self.resend_gap = 1;
-            return;
+        if self.resend.beat(self.core.has_pending_accepts()) {
+            self.core.resend_pending();
         }
-        if self.resend_in > 0 {
-            self.resend_in -= 1;
-            return;
-        }
-        self.core.resend_pending();
-        self.resend_in = self.resend_gap;
-        self.resend_gap = (self.resend_gap * 2).min(RESEND_GAP_MAX);
     }
 
     /// The beat: one tick of the core, with the re-sends around it (the
@@ -740,9 +718,7 @@ where
             //    that it served.
             let mut answers = Vec::new();
             if !committed.is_empty() {
-                // A decision: the acceptors keep up, so the wait after the
-                // next re-send is one beat again.
-                self.resend_gap = 1;
+                self.resend.decided();
             }
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {

@@ -196,7 +196,6 @@ fn node_report(feedback: &NodeFeedback) -> NodeReport {
         since: ballot(feedback.since),
         members: acceptors(feedback.acceptors.members()),
         named: feedback.named > paros_consensus::Ballot::zero(),
-        unchecked: feedback.retirement_unchecked.is_some(),
         leading: feedback.leading.as_ref().map(|leading| LeadReport {
             settled: leading.settled,
             prior: leading

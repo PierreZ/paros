@@ -175,4 +175,8 @@ when its part is built again.
   It serves nothing: a node that meets it learns the set in force from the others, and finishes
   nothing, since a finish needs the set that the node believes. The judge of the quiet tail
   does not judge such a matchmaker; it judges each member of the set in force, and rule 15 of
-  `paros-controller` tells a member of the set in force that missed the publication.
+  `paros-controller` tells a member of the set in force that missed the publication. A
+  member of the set in force that lost its store cannot activate on that order (it holds no
+  bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
+  its feedback is fresh, a cost of one `Chosen` per beat of the controller, and nothing heals
+  it, since journal-sim never wipes a matchmaker.

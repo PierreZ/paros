@@ -215,3 +215,24 @@ impl Disks {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Disk, Disks};
+    use crate::topology::TaskId;
+
+    #[test]
+    fn a_wipe_counts_once_also_before_the_first_format() {
+        let disks = Disks::default();
+        // A node that never formatted its disk loses it all the same.
+        assert!(
+            disks.wipe(TaskId(1)),
+            "a wipe before the first format is a loss"
+        );
+        assert!(disks.blank(TaskId(1)));
+        assert!(!disks.wipe(TaskId(1)), "a blank disk is lost once");
+        disks.lock().insert(TaskId(2), Disk::Formatted);
+        assert!(disks.wipe(TaskId(2)));
+        assert!(!disks.wipe(TaskId(2)));
+    }
+}
