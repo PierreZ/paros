@@ -1320,7 +1320,13 @@ impl Cluster {
                 // A fault stopped it between the persist and the send.
                 return;
             }
-            if crash_between {
+            // A persist that left writes no fsync covers opens a short window
+            // (the next synced batch closes it): the node crashes in it at the
+            // densest odds, and the crash may lose them
+            // ([`reach::LOST_UNSYNCED`]), as the contract allows.
+            let window =
+                chaos && self.node(id).unsynced() > 0 && cx.rng().chance(1, CRASH_ODDS_DENSE);
+            if crash_between || window {
                 sometimes!(true, reach::CRASH_BEFORE_SEND);
                 self.crash_node(id, cx);
                 cx.crashed(&Party::Node(id));
