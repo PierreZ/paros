@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use paros_consensus::matchmaker::{
-    JournalRegistry, MatchPurpose, MatchRequest, MatchmakerConfig, MemRegistry, PendingBootstrap,
-    ReconfigurePurpose, ReconfigureRequest, Registration, RegistrationKind,
+    FromMatchmaker, JournalRegistry, MatchPurpose, MatchRequest, MatchmakerConfig, MatchmakerPhase,
+    MemRegistry, PendingBootstrap, ReconfigureOutcome, ReconfigurePurpose, ReconfigureRequest,
+    Registration, RegistrationKind,
 };
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
@@ -78,22 +79,41 @@ fn register(matchmaker: &mut Matchmaker, round: u64, members: &[u64]) {
     matchmaker.ready().advance();
 }
 
-fn reconfigure(matchmaker: &mut Matchmaker, purpose: ReconfigurePurpose) {
+/// Steps one handover request and returns the answer.
+fn reconfigure(matchmaker: &mut Matchmaker, purpose: ReconfigurePurpose) -> ReconfigureOutcome {
     matchmaker.step(ReconfigureRequest {
         from: NodeId(9),
         purpose,
     });
-    matchmaker.ready().advance();
+    let ready = matchmaker.ready();
+    let replies: Vec<ReconfigureOutcome> = ready
+        .replies()
+        .into_iter()
+        .filter_map(|(_, reply)| match reply {
+            FromMatchmaker::Reconfigure(reply) => Some(reply.outcome),
+            _ => None,
+        })
+        .collect();
+    ready.advance();
+    let [outcome] = replies.as_slice() else {
+        panic!("one answer: {replies:?}");
+    };
+    outcome.clone()
 }
 
 fn stop(matchmaker: &mut Matchmaker, target: &[u64]) {
-    reconfigure(
+    let outcome = reconfigure(
         matchmaker,
         ReconfigurePurpose::Stop {
             generation: G0,
             target: target.iter().copied().map(MatchmakerId).collect(),
         },
     );
+    assert!(
+        matches!(outcome, ReconfigureOutcome::Stopped { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(matchmaker.phase(), MatchmakerPhase::Stopped);
 }
 
 /// Bootstraps `matchmaker` into `set` with one registration of `members`.
@@ -104,7 +124,7 @@ fn bootstrap(matchmaker: &mut Matchmaker, set: &MatchmakerSet, round: u64, membe
     };
     let mut registry = JournalRegistry::default();
     registry.history = BTreeMap::from([(ballot, Registration::belief(nodes(members)))]);
-    reconfigure(
+    let outcome = reconfigure(
         matchmaker,
         ReconfigurePurpose::Bootstrap {
             bootstrap: PendingBootstrap {
@@ -113,15 +133,23 @@ fn bootstrap(matchmaker: &mut Matchmaker, set: &MatchmakerSet, round: u64, membe
             },
         },
     );
+    assert!(
+        matches!(outcome, ReconfigureOutcome::Bootstrapped { .. }),
+        "{outcome:?}"
+    );
 }
 
 fn chosen(matchmaker: &mut Matchmaker, generation: u64, successor: &MatchmakerSet) {
-    reconfigure(
+    let outcome = reconfigure(
         matchmaker,
         ReconfigurePurpose::Chosen {
             generation: MatchmakerGeneration(generation),
             successor: successor.clone(),
         },
+    );
+    assert!(
+        matches!(outcome, ReconfigureOutcome::Learned { .. }),
+        "{outcome:?}"
     );
 }
 
@@ -149,6 +177,7 @@ fn a_frozen_matchmaker_keeps_its_registry_across_a_reboot() {
     stop(&mut matchmaker, &[0, 3, 4]);
     bootstrap(&mut matchmaker, &set(1, &[0, 3, 4]), 2, &[5, 6, 7]);
     let rebooted = reboot(&matchmaker);
+    assert_eq!(rebooted.phase(), MatchmakerPhase::Stopped);
     assert_eq!(
         plan(&rebooted, &Declared::Nothing, View::Durable, hosts),
         Plan::Declare(vec![names(&[1, 2, 3]), names(&[5, 6, 7])])
@@ -189,17 +218,54 @@ fn a_replaced_matchmaker_withdraws_its_view() {
     );
 }
 
-/// A member of the successor that learned the choice before it activated
-/// keeps its frozen registry: it is not replaced.
+/// A member of the successor that learned the choice before its bootstrap
+/// (a node relays the choice) keeps its frozen registry: it is not
+/// replaced.
 #[test]
 fn a_member_of_the_successor_keeps_its_view_until_it_activates() {
     let mut matchmaker = fresh(0);
     register(&mut matchmaker, 1, &[1, 2, 3]);
     stop(&mut matchmaker, &[0, 3, 4]);
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
+    assert_eq!(matchmaker.phase(), MatchmakerPhase::Stopped);
     assert_eq!(
         plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
         Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+}
+
+/// A member that activates on its bootstrap declares the registry it
+/// activated on; the step that activates keeps the last view until the
+/// batch is durable.
+#[test]
+fn an_activated_member_declares_the_registry_it_activated_on() {
+    let mut spare = fresh(3);
+    let successor = set(1, &[0, 3, 4]);
+    bootstrap(&mut spare, &successor, 2, &[5, 6, 7]);
+    let last = Declared::View(vec![names(&[5, 6, 7])]);
+    chosen(&mut spare, 0, &successor);
+    assert_eq!(spare.phase(), MatchmakerPhase::Active);
+    assert_eq!(plan(&spare, &last, View::Writing, hosts), Plan::Keep);
+    assert_eq!(plan(&spare, &last, View::Durable, hosts), Plan::Keep);
+}
+
+/// A replaced member whose bootstrap lost the decree drops it, and
+/// withdraws.
+#[test]
+fn a_replaced_member_whose_bootstrap_lost_withdraws() {
+    let mut matchmaker = fresh(2);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    stop(&mut matchmaker, &[2, 3, 4]);
+    bootstrap(&mut matchmaker, &set(1, &[2, 3, 4]), 2, &[5, 6, 7]);
+    let last = Declared::View(vec![names(&[1, 2, 3]), names(&[5, 6, 7])]);
+    chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
+    assert!(
+        matchmaker.hard_state().pending.is_empty(),
+        "the lost bootstrap goes"
+    );
+    assert_eq!(
+        plan(&matchmaker, &last, View::Durable, hosts),
+        Plan::Withdraw
     );
 }
 

@@ -75,8 +75,9 @@ where
         }
         let replies = ready.replies();
         ready.advance();
-        // The batch is durable: the view is the registry alone, so a raised
-        // watermark lets the configurations below it go.
+        // The batch is durable: the view is what the matchmaker holds
+        // alone, so a raised watermark lets the configurations below it go
+        // (an empty registry keeps the last view: stricter, never looser).
         declare(config, &matchmaker, &network, &mut declared, View::Durable);
         for (to, reply) in replies {
             if let Some(address) = config.nodes.get(&to) {
