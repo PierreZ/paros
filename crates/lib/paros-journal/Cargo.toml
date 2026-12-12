@@ -19,17 +19,31 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 # program gives the storage, the network, the clock and the random values
 # through four traits. The one crate outside the workspace is
 # `moonpool-buggify`, which has no dependency and no runtime: its `hint!`
-# marks are inert outside a simulation.
+# marks are inert outside a simulation. `moonpool-assertions` comes only
+# with the `assertions` feature, which only observes.
 [dependencies]
 paros-consensus.workspace = true
 paros-controller.workspace = true
 moonpool-buggify = "0.9.0"
 serde = { version = "1", features = ["derive"], optional = true }
+# Pure std, no dependency, wasm-safe. At the version of every other moonpool
+# line: the marks must land in the simulation's own assertion table, so the
+# workspace resolves one copy (the one of paros-consensus).
+moonpool-assertions = { version = "0.9.0", optional = true }
 
 # `serde` only observes: it derives `Serialize` and `Deserialize` on the
 # packets of `wire` and on `Address`, so a network can put a packet in bytes
 # (paros-journal-moonpool does). It decides nothing.
 [features]
+default = ["assertions"]
+# The must-reach marks (`probe!` in `src/probe.rs`): each answer and each
+# refusal that a node sends, each step of a matchmaker handover, each
+# decision of the journal controller, a node that refuses a blank disk.
+# moonpool's `reachable` accounting, so that journal-sim fails a night when
+# no seed reached one. A mark only observes: outside a simulation no
+# assertion table is installed, and with the feature off a mark compiles to
+# nothing.
+assertions = ["dep:moonpool-assertions"]
 serde = ["dep:serde", "paros-consensus/serde", "paros-controller/serde"]
 
 [lints]

@@ -860,6 +860,7 @@ dependencies = [
 name = "paros-journal"
 version = "0.2.0"
 dependencies = [
+ "moonpool-assertions",
  "moonpool-buggify",
  "paros-consensus",
  "paros-controller",

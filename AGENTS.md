@@ -264,7 +264,10 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
 - the campaigns of journal-sim (`tests/paros_journal.rs`, many seeds of the whole journal
   at each fault level), in the `journal-sim` job of `rust.yml`, built in the `campaigns`
   profile of `Cargo.toml` (release, with debug assertions and overflow checks on); the
-  `test` job leaves them out.
+  `test` job leaves them out. The `journal-sim nightly` workflow runs many new seeds of
+  each green level every night (the binary `nightly` of journal-sim), and fails on a red
+  seed or on an entry of the must-reach list (`crates/sim/journal-sim/src/must_reach.rs`)
+  that no seed reached. It records only what failed.
 - on a pull request that changes `crates/lib/paros-consensus/src`, the `mutants` job of
   `rust.yml` runs cargo-mutants on the lines the pull request changes
   (`scripts/mutants.sh --in-diff crate.diff`). This is the only mutation testing (Pierre,
@@ -766,8 +769,10 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   and the matchmakers (members, reconfigure, retire, hand the matchmakers over; a node
   runs the handover with its decree round on a storage of its own), the `shard!`
   declarations of the holders of its data, and the four traits a program implements
-  (storage, network, clock, random). Pure: its one crate outside the workspace is `moonpool-buggify`,
-  for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). It also runs the rules
+  (storage, network, clock, random). Pure: its crates outside the workspace are `moonpool-buggify`,
+  for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`), and, behind its
+  default feature `assertions`, `moonpool-assertions`, for its `probe!` marks
+  (observation only). It also runs the rules
   of `paros-controller` as one more task, the journal controller, which replaces a node
   that stays silent with a spare; a node whose storage holds no identity mark (a wiped
   disk) never runs under its id again. Its example `journal` runs three nodes, two spare

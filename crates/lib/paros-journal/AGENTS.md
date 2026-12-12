@@ -6,7 +6,19 @@ journal"). Layer 2 of `scripts/layers.sh`: pure, no runtime, no I/O. The
 one crate outside the workspace is `moonpool-buggify` (`FAULT_MARKS` of
 `scripts/layers.sh`): its `hint!` marks name the moments where a simulation
 may crash a task, and its `shard!` declarations name the holders of the
-data; both do nothing outside a simulation.
+data; both do nothing outside a simulation. With the `assertions` feature
+(on by default) it also uses `moonpool-assertions`, for observation only.
+
+- `src/probe.rs` → `probe!(reachable, "paros-journal: ...")`: the
+  must-reach marks. Each answer and refusal that a node sends
+  (`mark_answer` in `task/node.rs`), each step of a matchmaker handover
+  (`mark_step` in `task/node/handover.rs`), each decision of the controller
+  (`mark_decision` in `task/controller.rs`), a node that refuses a blank
+  storage, a write applied across a move. journal-sim's must-reach list
+  names each one, and its night fails when no seed reached one: a new
+  probe goes on that list in the same pull request (the test
+  `tests/must_reach.rs` of journal-sim fails without it). An answer that
+  no run can reach gets no probe, and its match arm says why.
 
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the
   first configuration `members`, the `Tunables`, with the write limits

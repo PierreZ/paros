@@ -1,0 +1,109 @@
+# journal-sim every night, on many more seeds than a pull request runs, at
+# each level that the `journal-sim` job of rust.yml judges: calm to wipe,
+# torn writes and top. Rot is not in the matrix while the journal does not
+# survive rot (`System::survives_rot`): the campaigns do not run it either,
+# and it joins both in the pull request that makes the journal survive it.
+#
+# A path that needs several rare faults in one seed shows up once in
+# thousands of seeds: the 20 to 150 seeds of each campaign in the
+# `journal-sim` job of rust.yml see it only by luck. The runner draws new
+# seeds each night. One job runs each level, four runs at a time on the four
+# cores of the runner. A job fails on a red or stalled seed: its log line
+# names the level and the seed, to replay with `Campaign::replay`. The last
+# job fails on an entry of the must-reach list
+# (`crates/sim/journal-sim/src/must_reach.rs`) that no seed of any level
+# reached. The night records only what failed; nothing starts a fix by
+# itself.
+#
+# A seed takes about 0.6 to 2 seconds on one core (reboot is the slowest:
+# 100 seeds in 199 s), so 4 runs of 300 seeds take at most about 10
+# minutes of runs, with the build, inside the 30 minutes of a job.
+name: journal-sim nightly
+
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds of each of the four runs of a level
+        default: '300'
+
+permissions:
+  contents: read
+
+jobs:
+  level:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The judge job below names the same levels: change both together.
+        level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, top]
+    name: level (${{ matrix.level }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: journal-sim
+          save-if: ${{ matrix.level == 'calm' }}
+      - name: Build the nightly run
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly
+      - name: Run the level
+        env:
+          LEVEL: ${{ matrix.level }}
+          SEEDS: ${{ inputs.seeds || '300' }}
+        run: |
+          mkdir -p target/nightly
+          status=0
+          printf '%s\n' 1 2 3 4 |
+            xargs -P 4 -I{} sh -c \
+              'target/campaigns/nightly run "$LEVEL" "$SEEDS" "target/nightly/$LEVEL-{}.hits" > "target/nightly/$LEVEL-{}.log" 2>&1' \
+            || status=1
+          cat target/nightly/*.log
+          exit "$status"
+      - name: Keep what the level reached
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hits-${{ matrix.level }}
+          path: target/nightly/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  must-reach:
+    needs: level
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: journal-sim
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hits-*
+          path: target/nightly
+          merge-multiple: true
+      - name: Build the nightly run
+        run: nix develop --command cargo build --profile campaigns -p journal-sim --bin nightly
+      # A level job that ran out of time uploads no hits: name it here, so
+      # that the unreached entries below are not read as the cause.
+      - name: Judge the must-reach list over every level
+        run: |
+          status=0
+          for level in calm reboot messages cuts longdown wipe tornwrite top; do
+            for run in 1 2 3 4; do
+              if [ ! -f "target/nightly/$level-$run.hits" ]; then
+                echo "MISSING hits of $level run $run: the run did not finish"
+                status=1
+              fi
+            done
+          done
+          target/campaigns/nightly judge target/nightly/*.hits || status=1
+          exit "$status"

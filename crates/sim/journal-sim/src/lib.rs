@@ -23,6 +23,8 @@
 //!   campaign counts to show what a run tried.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
+//! - [`must_reach`]: the rare paths that the nightly run must reach on
+//!   some seed, each with the rule it proves.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
 //!   on the storage and the network of paros-journal-moonpool.
 //!
@@ -36,6 +38,7 @@ pub mod event;
 pub mod inputs;
 pub mod judge;
 pub mod level;
+pub mod must_reach;
 pub mod operation;
 pub mod runner;
 pub mod system;

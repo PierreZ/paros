@@ -317,7 +317,21 @@ impl Client<'_> {
                 op: op.clone(),
             },
         );
+        let moves_before = self.ctx.shards().counts().moves_done;
         let answer = self.journal.call(op, CALL_TIMEOUT).await;
+        // A shard move (of the nodes or of the matchmakers) that ended
+        // while the call was out: the call crossed a move.
+        if self.ctx.shards().counts().moves_done > moves_before {
+            match answer {
+                Answer::Records { .. } => {
+                    assert_sometimes!(true, "journal-sim: a read is answered across a move");
+                }
+                Answer::Written { .. } => {
+                    assert_sometimes!(true, "journal-sim: a write is acknowledged across a move");
+                }
+                _ => {}
+            }
+        }
         self.registry.record(
             now_ms(self.ctx),
             Event::Answer {
