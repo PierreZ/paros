@@ -76,7 +76,7 @@ use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
 };
 use crate::system::{JournalClient, System};
-use crate::topology::TaskId;
+use crate::topology::{TaskId, Topology};
 use crate::writes::WriteLimits;
 
 /// How long the clients make calls while the faults run.
@@ -212,6 +212,19 @@ impl Tally {
                 .or_default() += 1;
         }
     }
+}
+
+/// How many processes that run a task moonpool wiped in this seed. A wipe
+/// of a process with no task tests nothing, so it does not count.
+fn wiped_with_tasks(ctx: &SimContext) -> usize {
+    let Some(topology) = Topology::drawn(ctx.state()) else {
+        return 0;
+    };
+    moonpool_sim::WipeLedger::unhealed(ctx.state())
+        .into_iter()
+        .filter_map(|ip| topology.process_of(&ip.to_string()))
+        .filter(|process| topology.tasks_in(*process).next().is_some())
+        .count()
 }
 
 /// The time now, in milliseconds of simulated time.
@@ -782,8 +795,7 @@ impl Workload for JournalWorkload {
         let events = registry.since(0);
         self.tally.add(&events);
         self.tally.add_shards(&ctx.shards().counts());
-        self.tally
-            .add_wipes(moonpool_sim::WipeLedger::unhealed(ctx.state()).len());
+        self.tally.add_wipes(wiped_with_tasks(ctx));
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,
