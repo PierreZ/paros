@@ -157,7 +157,11 @@ when its part is built again.
   and a `SetLeader` stay safe after that time (the position and the compare-and-set fence a
   second apply), but a copy of a `Truncate` that comes later can apply again: the core clamps a
   truncation to the end of the log at each apply, so the copy can trim records written after the
-  first answer. The network of paros-journal-moonpool sends a repeated packet at once after the
-  first copy, so the copy comes within that time. A truncate that names the end that its caller
-  saw, so that a stale copy cannot reach further, is a change of the journal call: it needs
-  Pierre's go.
+  first answer. The network of paros-journal-moonpool sends the two copies of a repeated packet
+  one after the other, but they leave as two frames, so a cut that falls between them and lasts
+  longer than `pending_ticks` brings the copy late. Also, a sender that restarts at the same
+  address and counts its call ids from zero again has its first calls dropped for that time (a
+  handle; the journal controller draws its first id since #1729 (controller across restarts)):
+  no call is lost for good, the sender times out and sends a new id. A fence that a late copy
+  cannot pass (a truncate that names the end its caller saw, or a table of taken calls in the
+  replicated state) is a change of the journal call or of the core: it needs Pierre's go.

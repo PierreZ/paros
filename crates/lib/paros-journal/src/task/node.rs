@@ -241,13 +241,15 @@ where
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
             Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply).await?,
-            Packet::Call {
-                reply_to,
-                id,
-                call: ClientCall::Retire,
-            } if self.take_once(&reply_to, id) => return Ok(self.retire(&reply_to, id).await),
-            Packet::Call { reply_to, id, .. } if !self.take_once(&reply_to, id) => {}
-            Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await?,
+            Packet::Call { reply_to, id, call } => {
+                if !self.take_once(&reply_to, id) {
+                    return Ok(Flow::Go);
+                }
+                if matches!(call, ClientCall::Retire) {
+                    return Ok(self.retire(&reply_to, id).await);
+                }
+                self.call(reply_to, id, call).await?;
+            }
             Packet::AskFeedback { reply_to } => {
                 let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
                 let _ = self.network.send(&reply_to, feedback).await;
@@ -486,8 +488,9 @@ where
     /// trim records that were acknowledged after the call's answer: the
     /// core clamps a truncation to the end of the log at each apply, so a
     /// second apply can reach further than the first. The node remembers a
-    /// call as long as it keeps a call that waits (`pending_ticks`): a copy
-    /// sent with its first one comes within that time.
+    /// call as long as it keeps a call that waits (`pending_ticks`). A copy
+    /// that comes later (a cut held it back) or after a restart of the node
+    /// is taken again: known limit L24.
     fn take_once(&mut self, reply_to: &Address, id: u64) -> bool {
         let key = (reply_to.clone(), id);
         if self.taken.contains_key(&key) {
