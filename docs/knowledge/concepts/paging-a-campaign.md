@@ -50,7 +50,7 @@ append is empty when the follower's inflight window is full, so the exchange goe
 | Acceptor | nothing for the page: each `Promise` page is computed from the asked slot (`Acceptor::promise_page`) | no |
 | Candidate | per sender, the cursor it expects next (`promise_next`), and the senders that answered completely (`answered`) | no |
 | Candidate | the merged suffix (`recovered`) and the faulty reports (`faulty_reports`) | no |
-| Every process | its page size, `Limits::promise_page`, in `1..=PROMISE_BATCH` | configuration |
+| Every process | its page size, `Limits::promise_page`, in `1..=PROMISE_BATCH`, and its byte budget, `Limits::page_bytes` (no budget by default) | configuration |
 
 ## 4. Normal flow
 
@@ -58,7 +58,10 @@ append is empty when the follower's inflight window is full, so the exchange goe
 2. An acceptor promises `b` (a durable write when the promise rises) and answers with one page:
    the first `promise_page` entries of the slot-ordered union of its records and its faulty
    entries at or above `from_slot`, and `next_from_slot = Some(cursor)` if more remain
-   (`Acceptor::promise_page`).
+   (`Acceptor::promise_page`). The page also stops before the record that would pass the byte
+   budget `page_bytes`, like the `MaxSizePerMsg` of etcd-raft; the first record always goes in,
+   and a faulty entry weighs nothing. The candidate does not need a full page: it follows the
+   cursor.
 3. The candidate folds the page (`Proposer::fold_promise`). A page with a cursor folds as
    `PromiseFold::Continue(next)`: the candidate resets its election clock (a valid page is
    contact) and asks the same acceptor again from `next` (`request_promise_page`, a `Prepare` at

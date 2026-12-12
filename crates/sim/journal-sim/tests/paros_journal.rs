@@ -24,7 +24,8 @@ const SEEDS: usize = 20;
 const WIPE_SEEDS: usize = 60;
 
 /// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
-/// that the seeds did each kind of call and each change of the operator:
+/// that the seeds did each kind of call (a write refused as too large too)
+/// and each change of the operator:
 /// the judges read runs that did something. A move or a handover must also
 /// reach the simulation as a `shard!` move that starts and ends, and a
 /// handover must end with the leader on a later matchmaker set.
@@ -40,6 +41,7 @@ fn green_at(level: Level) -> Report {
     assert!(report.is_green(), "{report:#?}");
     for kind in [
         "written",
+        "too large",
         "records",
         "leader",
         "trimmed",

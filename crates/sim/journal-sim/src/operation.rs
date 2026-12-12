@@ -47,7 +47,11 @@ impl Digest {
 /// position plus one, or a link that does not match. The nonce is unique
 /// in a run and names the client that wrote the block.
 ///
-/// A system under test sees 24 opaque bytes ([`Block::to_bytes`]).
+/// A system under test sees opaque bytes ([`Block::to_bytes`]): the 24
+/// bytes of the block, then [`Block::pad`] bytes of padding that the nonce
+/// draws, so a block can be as large as a write may be. The digest covers
+/// the length of the padding, and [`Block::from_bytes`] checks every byte
+/// of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Block {
     /// `N` of the chain with this block: its position plus one.
@@ -56,26 +60,35 @@ pub struct Block {
     pub prev: Digest,
     /// The content of the block: unique in the run.
     pub nonce: u64,
+    /// The bytes of padding after the block in its record.
+    pub pad: u32,
 }
 
 impl Block {
-    /// The size of a block in a record.
+    /// The size of a block in a record, without its padding.
     pub const SIZE: usize = 24;
 
-    /// `H` of the chain after this block: `hash(prev, b)`.
+    /// The size of the record of this block: the block and its padding.
+    #[must_use]
+    pub fn record_len(self) -> usize {
+        Self::SIZE + self.pad as usize
+    }
+
+    /// `H` of the chain after this block: `hash(prev, b)`, over the block
+    /// and the length of its padding (the padding is a function of the
+    /// nonce).
     #[must_use]
     pub fn digest(self) -> Digest {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-        for byte in self.to_bytes() {
+        for byte in self.header().into_iter().chain(self.pad.to_le_bytes()) {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
         Digest(hash)
     }
 
-    /// The bytes that the system under test stores.
-    #[must_use]
-    pub fn to_bytes(self) -> [u8; Self::SIZE] {
+    /// The 24 bytes of the block.
+    fn header(self) -> [u8; Self::SIZE] {
         let mut bytes = [0; Self::SIZE];
         bytes[..8].copy_from_slice(&self.n.to_le_bytes());
         bytes[8..16].copy_from_slice(&self.prev.0.to_le_bytes());
@@ -83,19 +96,44 @@ impl Block {
         bytes
     }
 
-    /// The block that `bytes` hold, or `None` when they are not
-    /// [`Block::SIZE`] bytes: a system under test that returns other bytes
-    /// changed a record.
+    /// The byte of padding at `index`: drawn from the nonce, so a byte
+    /// changed or moved in the padding shows.
+    fn pad_byte(nonce: u64, index: usize) -> u8 {
+        let mixed = nonce
+            .wrapping_add(index as u64)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (mixed >> 56) as u8
+    }
+
+    /// The bytes that the system under test stores.
+    #[must_use]
+    pub fn to_bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.record_len());
+        bytes.extend_from_slice(&self.header());
+        bytes.extend((0..self.pad as usize).map(|index| Self::pad_byte(self.nonce, index)));
+        bytes
+    }
+
+    /// The block that `bytes` hold, or `None` when they are shorter than
+    /// [`Block::SIZE`] or their padding is not the padding of the nonce: a
+    /// system under test that returns other bytes changed a record.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let bytes: [u8; Self::SIZE] = bytes.try_into().ok()?;
-        let (n, rest) = bytes.split_at(8);
+        let (header, padding) = bytes.split_at_checked(Self::SIZE)?;
+        let (n, rest) = header.split_at(8);
         let (prev, nonce) = rest.split_at(8);
-        Some(Self {
-            n: u64::from_le_bytes(n.try_into().ok()?),
-            prev: Digest(u64::from_le_bytes(prev.try_into().ok()?)),
-            nonce: u64::from_le_bytes(nonce.try_into().ok()?),
-        })
+        let nonce = u64::from_le_bytes(nonce.try_into().ok()?);
+        let pad = u32::try_from(padding.len()).ok()?;
+        padding
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| *byte == Self::pad_byte(nonce, index))
+            .then_some(Self {
+                n: u64::from_le_bytes(n.try_into().ok()?),
+                prev: Digest(u64::from_le_bytes(prev.try_into().ok()?)),
+                nonce,
+                pad,
+            })
     }
 }
 
@@ -187,8 +225,9 @@ pub enum Answer {
     /// The call names a position below `first_seq`: those records are gone.
     Truncated(View),
     /// The records from `from`, in order, and the view the read saw. A read
-    /// returns `min(max, next_seq - from)` records: every record up to the
-    /// end of its view, or `max` of them.
+    /// returns `min(max, next_seq - from, page)` records: every record up
+    /// to the end of its view, `max` of them, or a page of the write limits
+    /// ([`crate::writes::WriteLimits::page`]).
     Records {
         /// The position of the first record returned.
         from: Seq,
@@ -205,6 +244,9 @@ pub enum Answer {
     Trimmed(View),
     /// The `Truncate` was refused: its leader is not the current one.
     TruncateRefused(View),
+    /// The write carries more blocks or more bytes than the write limits
+    /// of the journal: nothing happened.
+    TooLarge,
     /// No answer came before the client gave up. The call may be applied
     /// later, or never.
     Unknown,
@@ -222,7 +264,10 @@ impl Answer {
             | Answer::Trimmed(view)
             | Answer::TruncateRefused(view)
             | Answer::Records { view, .. } => Some(*view),
-            Answer::Written { .. } | Answer::Duplicate { .. } | Answer::Unknown => None,
+            Answer::Written { .. }
+            | Answer::Duplicate { .. }
+            | Answer::TooLarge
+            | Answer::Unknown => None,
         }
     }
 
@@ -239,6 +284,7 @@ impl Answer {
             Answer::LeaderRefused(_) => "leader refused",
             Answer::Trimmed(_) => "trimmed",
             Answer::TruncateRefused(_) => "truncate refused",
+            Answer::TooLarge => "too large",
             Answer::Unknown => "unknown",
         }
     }

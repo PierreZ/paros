@@ -45,7 +45,7 @@ Foundations:
   - `mem_storage.rs` → `MemStorage`: the in-memory `Storage` a driver writes with `apply` (tests, examples); `rot` damages a record into a faulty entry, and a later write at its slot heals it.
   - `hard_state.rs` → `HardState` (two scalars, `#[non_exhaustive]`); `config.rs` → `Config` (`proxy_count`, `replica_count`).
   - `feedback.rs` → `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`, `MatchmakerFeedback` → what `ColocatedNode`, `ProxyLeader` and `Matchmaker` report about themselves as plain data, through their `feedback()` (#1564 (journal controller, version 1)): only the fields that a rule of the journal controller (the crate `paros-controller`) reads; a count no rule reads stays in `counters()`. Not part of a `Ready`; reading it changes nothing.
-  - `limits.rs` → `Limits` (the page sizes and the proxy leader's retention a deployment takes at construction), the ceilings (`RECOVERY_BATCH`, `PROMISE_BATCH`, `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE`, `CATCHUP_BATCH`) and the read window `READ_TTL_TICKS` (a fixed 20 ticks: a deployment drops an open quorum read older than that).
+  - `limits.rs` → `Limits` (the page sizes, the byte budget of a Promise or catch-up page `page_bytes`, and the proxy leader's retention a deployment takes at construction), the ceilings (`RECOVERY_BATCH`, `PROMISE_BATCH`, `RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE`, `CATCHUP_BATCH`) and the read window `READ_TTL_TICKS` (a fixed 20 ticks: a deployment drops an open quorum read older than that).
 - `retained.rs` → `RetainedWindow` → a map with a floor under it.
 
 Roles (pure tallies, no deployment knowledge):

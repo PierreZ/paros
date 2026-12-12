@@ -83,7 +83,8 @@ use crate::runner::{self, Recorder, Tasks};
 use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::wipes_on;
-use recorded::{RecordedNetwork, RecordedStorage};
+use crate::writes::WriteLimits;
+use recorded::{Framed, RecordedNetwork, RecordedStorage};
 use stand_in::Disks;
 
 /// The role of a node task of the first configuration.
@@ -447,7 +448,7 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(topology: &Topology) -> JournalConfig {
+fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
     let tasks = |roles: &'static [&'static str]| {
         topology
             .tasks
@@ -455,34 +456,43 @@ fn journal_config(topology: &Topology) -> JournalConfig {
             .filter(move |task| roles.contains(&task.role))
             .map(|task| (task.id, task_address(task)))
     };
-    JournalConfig::new(
+    let mut config = JournalConfig::new(
         JOURNAL,
         tasks(&[NODE, SPARE]).map(|(id, address)| (node_id(id), address)),
         tasks(&[MATCHMAKER, SPARE_MATCHMAKER]).map(|(id, address)| (matchmaker_id(id), address)),
     )
     .with_members(tasks(&[NODE]).map(|(id, _)| node_id(id)))
-    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)))
+    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)));
+    config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
+    config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
+    config
 }
 
 /// The network of a task or a client in the simulation.
-type SimNetwork = RpcNetwork<SimProviders>;
+type SimNetwork = Framed<RpcNetwork<SimProviders>>;
 
 /// Starts a moonpool-rpc runtime at `socket` with the endpoints of the
 /// journal, and gives the network of `me` on it. The caller polls the
 /// driver beside the work that uses the network.
+///
+/// The runtime runs with the frame of the journal
+/// (`paros_journal_moonpool::rpc_config`). A packet above the frame fails
+/// the seed ([`Framed`]).
 async fn runtime(
     ctx: &SimContext,
+    config: &JournalConfig,
     socket: &str,
     me: &Address,
 ) -> SimulationResult<(RpcDriver<SimProviders>, SimNetwork)> {
-    let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, RpcConfig::default())
+    let rpc_config = paros_journal_moonpool::rpc_config(config, RpcConfig::default());
+    let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, rpc_config.clone())
         .await
         .map_err(stopped)?;
-    let network = JournalRpc::register(&rpc)
+    let network = JournalRpc::register(&rpc, &rpc_config)
         .map_err(stopped)?
-        .network(JOURNAL, me)
+        .network(config, me)
         .map_err(stopped)?;
-    Ok((driver, network))
+    Ok((driver, Framed { inner: network }))
 }
 
 /// Runs `work` beside the runtime of `driver`, until `work` ends. A runtime
@@ -563,7 +573,7 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> SimulationResult<()> {
-        let config = journal_config(topology);
+        let config = journal_config(topology, WriteLimits::of(ctx));
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         if retired.lock().contains(&task.id) {
@@ -585,7 +595,7 @@ impl Tasks for ParosJournal {
                 return Ok(());
             }
         }
-        let (driver, network) = runtime(ctx, &task.address, &task_address(task)).await?;
+        let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
             let me = task_address(task);
@@ -702,9 +712,9 @@ impl System for ParosJournal {
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),
         );
-        let (driver, network) = runtime(ctx, &socket, &address).await?;
+        let config = journal_config(&topology, WriteLimits::of(ctx));
+        let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let config = journal_config(&topology);
         if number == 0 {
             // Until a leader declares the configurations in force, the
             // simulation keeps the first one whole.
@@ -778,6 +788,7 @@ fn refusal(error: CallError) -> Answer {
         CallError::WrongMode(at) => {
             panic!("a single-writer call refused as the other mode: {at:?}")
         }
+        CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::ChangeRefused(_)
         | CallError::RetireWaits(_)) => {
@@ -797,7 +808,7 @@ impl ParosClient {
             } => {
                 let records = blocks
                     .iter()
-                    .map(|block| Value::from(block.to_bytes().to_vec()))
+                    .map(|block| Value::from(block.to_bytes()))
                     .collect();
                 match handle
                     .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)

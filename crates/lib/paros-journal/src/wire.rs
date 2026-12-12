@@ -185,9 +185,10 @@ pub enum ChangeRefusal {
     /// The new configuration, or the new matchmaker set, is the one in
     /// force.
     Unchanged,
-    /// The new configuration names a node that is not in the pool, or no
-    /// node; or the new matchmaker set names a matchmaker that is not in
-    /// the matchmaker pool, or no matchmaker.
+    /// The new configuration names a node that is not in the pool, no
+    /// node, or more nodes than the pool holds; or the new matchmaker set
+    /// names a matchmaker that is not in the matchmaker pool, no
+    /// matchmaker, or more matchmakers than the matchmaker pool holds.
     UnknownMember,
     /// The matchmakers hold a node of the new configuration retired.
     Retired,
@@ -226,7 +227,9 @@ pub enum ClientAnswer {
     /// The verdict of the journal on a write, a set leader or a truncate,
     /// from the slot that holds the call.
     Applied(#[cfg_attr(feature = "serde", serde(with = "outcome"))] Outcome),
-    /// A page of records from `from`, read at a linearizable point.
+    /// A page of records from `from`, read at a linearizable point. A page
+    /// carries at most the write limits of the journal, so it is never
+    /// larger than one write.
     Records {
         /// The position of the first record.
         from: Seq,
@@ -263,6 +266,10 @@ pub enum ClientAnswer {
     Retired,
     /// The node does not retire yet.
     RetireWaits(RetireWait),
+    /// The write carries more records or more bytes than the write limits
+    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
+    /// nothing happened. The same write is refused each time; split it.
+    TooLarge,
 }
 
 /// The `serde` form of [`Outcome`], which paros-consensus gives without

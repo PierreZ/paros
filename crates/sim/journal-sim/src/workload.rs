@@ -77,6 +77,7 @@ use crate::operation::{
 };
 use crate::system::{JournalClient, System};
 use crate::topology::TaskId;
+use crate::writes::WriteLimits;
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
@@ -235,6 +236,8 @@ struct Client<'a> {
     /// The end of the chain as this client last knew it: the `next_seq`
     /// and `H` there.
     tail: (Seq, Digest),
+    /// The write limits of the run, and the size of its blocks.
+    limits: WriteLimits,
 }
 
 impl Client<'_> {
@@ -343,7 +346,16 @@ impl Client<'_> {
             }
             Kind::Write => {
                 let leader = leader?;
-                let count = random.random_range(1..5);
+                // Mostly a small write; sometimes a write at the limits, and
+                // sometimes one block above them, which the journal must
+                // refuse whole.
+                let page = self.limits.page();
+                let count = match random.random_range(0..8u8) {
+                    0 => page + 1,
+                    1 => page,
+                    _ => random.random_range(1..page.min(4) + 1),
+                };
+                let pad = self.limits.pad();
                 let mut h = self.tail.1;
                 let blocks = (0..count)
                     .map(|n| {
@@ -351,6 +363,7 @@ impl Client<'_> {
                             n: next + n + 1,
                             prev: h,
                             nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
+                            pad,
                         };
                         h = block.digest();
                         block
@@ -685,6 +698,8 @@ impl Workload for JournalWorkload {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
+        let limits = WriteLimits::of(ctx);
+        registry.record(now_ms(ctx), Event::Limits(limits));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let kinds = Kind::enabled();
@@ -703,6 +718,7 @@ impl Workload for JournalWorkload {
                 mine: None,
                 written: 0,
                 tail: (Seq(0), Digest::EMPTY),
+                limits,
             };
             async move { client.run(end, &kinds, retries).await }
         });
@@ -741,6 +757,7 @@ impl Workload for JournalWorkload {
             mine: None,
             written: 0,
             tail: (Seq(0), Digest::EMPTY),
+            limits: WriteLimits::of(ctx),
         };
         let system = Arc::clone(&self.system);
         let quiet = async {

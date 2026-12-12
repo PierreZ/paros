@@ -10,15 +10,22 @@ use std::net::SocketAddr;
 
 use paros_journal::config::Address;
 
+use crate::frame::{ADDRESS_BYTES, TASK_NAME_BYTES};
+
 /// The address of the task named `task` on the runtime at `socket`.
 ///
 /// # Panics
 ///
-/// When `task` is empty or holds a `/`: a programmer error.
+/// When `task` is empty, holds a `/` or is longer than
+/// [`TASK_NAME_BYTES`]: a programmer error.
 #[must_use]
 pub fn address(socket: SocketAddr, task: &str) -> Address {
     assert!(!task.is_empty(), "a task has a name");
     assert!(!task.contains('/'), "a task name holds no '/'");
+    assert!(
+        task.len() <= TASK_NAME_BYTES,
+        "a task name fits its bound in a frame"
+    );
     Address(format!("{socket}/{task}"))
 }
 
@@ -34,8 +41,9 @@ pub fn host(address: &Address) -> String {
 ///
 /// # Errors
 ///
-/// `address` is not `ip:port/task` with a task name:
-/// [`io::ErrorKind::InvalidInput`].
+/// `address` is not `ip:port/task` with a task name, or it is longer
+/// than a frame counts for an address ([`ADDRESS_BYTES`],
+/// [`TASK_NAME_BYTES`]): [`io::ErrorKind::InvalidInput`].
 pub fn parse(address: &Address) -> io::Result<(SocketAddr, &str)> {
     let invalid = || {
         io::Error::new(
@@ -44,7 +52,11 @@ pub fn parse(address: &Address) -> io::Result<(SocketAddr, &str)> {
         )
     };
     let (socket, task) = address.0.split_once('/').ok_or_else(invalid)?;
-    if task.is_empty() || task.contains('/') {
+    if task.is_empty()
+        || task.contains('/')
+        || task.len() > TASK_NAME_BYTES
+        || address.0.len() > ADDRESS_BYTES
+    {
         return Err(invalid());
     }
     let socket = socket.parse().map_err(|_| invalid())?;
@@ -72,6 +84,8 @@ mod tests {
             "10.0.1.2/node",
             "x:1/node",
             "1.2.3.4:5/a/b",
+            &format!("1.2.3.4:5/{}", "t".repeat(TASK_NAME_BYTES + 1)),
+            &format!("1.2.3.4:{}5/node", "0".repeat(ADDRESS_BYTES)),
         ] {
             let error = parse(&Address(bad.to_owned())).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bad}");
