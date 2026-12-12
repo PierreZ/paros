@@ -18,9 +18,13 @@
 //! runs. A node that retired stops; the
 //! runner does not start it again at the next boot of its process.
 //!
+//! **Controllers.** Every seed draws one or two journal controllers
+//! (`run_controller`), as a journal runs: they replace a silent member,
+//! retire each node that left, and depose a leader that a stranded node
+//! keeps from retiring.
+//!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
-//! also draws one or two journal controllers (`run_controller`) and at
-//! least one spare node, and keeps the matchmakers in a process of their
+//! also draws at least one spare node, and keeps the matchmakers in a process of their
 //! own ([`Shape::kept`]); the wipe levels draw four to eight processes, so
 //! the nodes get processes of their own. It tells moonpool which wipes the
 //! journal survives with a kill policy: never a process that runs a
@@ -347,11 +351,8 @@ impl Tasks for ParosJournal {
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
         let spare_matchmakers = ctx.random().random_range(0..3usize);
-        let controllers = if wipes {
-            ctx.random().random_range(1..3usize)
-        } else {
-            0
-        };
+        // Every seed runs its controllers, as a journal does.
+        let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
         let matchmakers = 2 * m + 1;
         let mut roles = vec![NODE; nodes];
@@ -429,7 +430,7 @@ impl Tasks for ParosJournal {
             let rounds = disks.rounds(task.id);
             let network = RecordedNetwork {
                 inner: network,
-                recorder,
+                recorder: recorder.clone(),
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
@@ -439,6 +440,7 @@ impl Tasks for ParosJournal {
                     // iteration. Its runtime stays up, so that the answer
                     // to the retirement leaves.
                     retired.lock().insert(task.id);
+                    recorder.retired();
                     ctx.shutdown().cancelled().await;
                 }
                 ran

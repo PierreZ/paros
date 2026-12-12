@@ -56,6 +56,7 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         since: SINCE,
         pool: ids(&[1, 2, 3, 4, 5, 6, 7]),
         retire_mark: RetireMark::default(),
+        named: SINCE,
         retirement_unchecked: None,
         leading: None,
     }
@@ -173,6 +174,84 @@ fn rule_2_passes_when_the_higher_ballot_is_stale() {
         view.observe_matchmaker(matchmaker(id, &config));
     }
     view.observe_node(leader(&config, &[]));
+    view.observe_node(follower(3, &config));
+    assert_eq!(decide(&view), Decision::Steady);
+}
+
+/// Node `id`, removed from `config` before it heard of it: it campaigned at
+/// `above`, abandoned, and now believes `config`, which leaves it outside.
+fn stranded(id: u64, config: &AcceptorConfig, above: Ballot) -> NodeFeedback {
+    assert!(!config.contains(NodeId(id)), "a stranded node is outside");
+    NodeFeedback {
+        ballot: above,
+        ..follower(id, config)
+    }
+}
+
+#[test]
+fn rule_2_orders_the_leader_down_when_only_stranded_nodes_are_above_it() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(stranded(5, &config, ballot(6, 5)));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+        })
+    );
+    view.observe_node(stranded(4, &config, ballot(7, 4)));
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+        }),
+        "two stranded nodes give the same order"
+    );
+}
+
+#[test]
+fn rule_2_holds_when_a_node_above_may_still_campaign() {
+    let config = majority(&[1, 2, 3]);
+    // A removed node that has not heard of its removal: its belief names
+    // it, so it may campaign again.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        acceptors: majority(&[1, 2, 5]),
+        ..stranded(5, &config, ballot(6, 5))
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+
+    // A member above the leader, beside a stranded node.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(stranded(5, &config, ballot(6, 5)));
+    view.observe_node(NodeFeedback {
+        ballot: ballot(6, 2),
+        ..follower(2, &config)
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+
+    // A proxy above the leader, beside a stranded node.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(stranded(5, &config, ballot(6, 5)));
+    view.observe_proxy(proxy(ballot(6, 2)));
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
+}
+
+#[test]
+fn rule_2_reads_no_stale_stranded_node() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    view.observe_node(stranded(5, &config, ballot(6, 5)));
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+    }
+    for id in 0..3 {
+        view.observe_matchmaker(matchmaker(id, &config));
+    }
+    view.observe_node(leader(&config, &[]));
+    view.observe_node(follower(2, &config));
     view.observe_node(follower(3, &config));
     assert_eq!(decide(&view), Decision::Steady);
 }

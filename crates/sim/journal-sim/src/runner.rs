@@ -192,6 +192,13 @@ impl Recorder {
         });
     }
 
+    /// The node of this acceptor retired.
+    pub fn retired(&self) {
+        self.record(Event::Retired {
+            acceptor: self.acceptor,
+        });
+    }
+
     /// The network takes a message that promises `ballot`, before its
     /// bytes leave.
     pub fn sends_promise(&self, ballot: Ballot) {

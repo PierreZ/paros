@@ -4,7 +4,7 @@
 
 mod handover;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::hint;
 use paros_consensus::journal::{Command, Control, Entry};
@@ -74,6 +74,11 @@ struct Node<'a, S, D, N> {
     /// the hosts of the set it believes, and of the target of the handover
     /// it runs.
     declared_matchmakers: Option<(Vec<String>, Option<Vec<String>>)>,
+    /// The floors at which an operator's retirement asked the matchmakers
+    /// to check this node. The node retires on its own once `may_retire`
+    /// holds on one of them: the controller orders no more `Retire` once
+    /// the matchmakers checked the node, so the node decides.
+    retiring: BTreeSet<Ballot>,
 }
 
 /// What the loop does after an input.
@@ -175,6 +180,7 @@ where
         next_read: 0,
         declared: None,
         declared_matchmakers: None,
+        retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -195,6 +201,9 @@ where
             node.beat();
             node.beat_handover(&random).await?;
             next_beat += tick;
+            if node.retires_on_its_own().await {
+                return Ok(());
+            }
             continue;
         }
         match first(node.network.receive(), clock.sleep(wait)).await {
@@ -208,6 +217,9 @@ where
                 node.beat();
                 node.beat_handover(&random).await?;
                 next_beat += tick;
+                if node.retires_on_its_own().await {
+                    return Ok(());
+                }
             }
         }
     }
@@ -285,16 +297,18 @@ where
     /// matchmaker agreed that no later registration does. Else it asks the
     /// matchmakers, when it may, and answers why it waits.
     async fn retire(&mut self, reply_to: &Address, id: u64) -> Flow {
-        if self.core.may_retire_heard() {
+        if self.core.may_retire_heard() || self.may_retire_checked() {
             hint!("paros-journal: a node retires").await;
             self.answer(reply_to, id, ClientAnswer::Retired).await;
             return Flow::Retired;
         }
+        let floor = self.core.gc_floor_heard();
         let wait = if self.core.is_leader() {
             RetireWait::Leader
         } else if self.core.is_acceptor() {
             RetireWait::Member
         } else if self.core.check_retirement_heard() {
+            self.retiring.extend(floor);
             RetireWait::Checking
         } else {
             RetireWait::NoFloor
@@ -302,6 +316,29 @@ where
         self.answer(reply_to, id, ClientAnswer::RetireWaits(wait))
             .await;
         Flow::Go
+    }
+
+    /// Whether `may_retire` holds on a floor at which a retirement asked
+    /// the matchmakers to check this node.
+    fn may_retire_checked(&self) -> bool {
+        self.retiring
+            .iter()
+            .any(|floor| self.core.may_retire(*floor))
+    }
+
+    /// After a beat: a node that a retirement asked to check retires once
+    /// the matchmakers checked it and `may_retire` holds on that floor,
+    /// with no further call. Whether it retires.
+    async fn retires_on_its_own(&mut self) -> bool {
+        if !self.may_retire_checked() {
+            return false;
+        }
+        assert!(
+            self.core.retire_mark().checked,
+            "a node retires only once the matchmakers checked it"
+        );
+        hint!("paros-journal: a node retires on its own").await;
+        true
     }
 
     /// The configuration in force, if this node leads.
@@ -358,6 +395,20 @@ where
                 ReconfigureRefusal::RoundExhausted => ChangeRefusal::RoundExhausted,
             }),
         }
+    }
+
+    /// Stop leading, if this node leads at `ballot`. A step-down writes and
+    /// sends nothing: the core keeps every durable promise and record.
+    fn step_down(&mut self, ballot: Ballot) -> ClientAnswer {
+        if !self.core.is_leader() {
+            return ClientAnswer::NotLeader(self.core.leader());
+        }
+        if self.core.ballot() != ballot {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+        }
+        self.core.step_down();
+        assert!(!self.core.is_leader(), "a node that stepped down does not lead");
+        ClientAnswer::SteppedDown
     }
 
     /// The beat: one tick of the core, with the re-sends around it (the
@@ -434,6 +485,11 @@ where
                 matchmakers,
             } => {
                 let answer = self.hand_over(generation, matchmakers).await?;
+                self.answer(&reply_to, id, answer).await;
+                return Ok(());
+            }
+            ClientCall::StepDown { ballot } => {
+                let answer = self.step_down(ballot);
                 self.answer(&reply_to, id, answer).await;
                 return Ok(());
             }

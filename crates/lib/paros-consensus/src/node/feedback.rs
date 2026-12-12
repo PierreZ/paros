@@ -41,12 +41,17 @@ impl ColocatedNode {
             since: self.acceptors_since(),
             pool: self.pool().to_vec(),
             retire_mark: self.retire_mark(),
+            named: self.last_member_ballot().max(self.registration_fence()),
             retirement_unchecked,
             leading: self.leader_feedback(),
         };
         assert!(
             feedback.leading.is_some() == (self.role == NodeRole::Leader),
             "only a leader reports a leadership"
+        );
+        assert!(
+            !self.is_acceptor() || feedback.named >= feedback.since,
+            "a member knows the configuration that names it"
         );
         assert!(
             feedback.acceptors.is_drawn_from(&feedback.pool),

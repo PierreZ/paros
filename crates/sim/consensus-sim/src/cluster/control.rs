@@ -259,6 +259,16 @@ impl Cluster {
                     .insert(watermark);
                 self.drain_node(id, cx);
             }
+            Order::StepDown { leader, ballot } => {
+                let Some(node) = self.node_mut(leader).live.as_mut() else {
+                    return;
+                };
+                if !node.is_leader() || node.ballot() != ballot {
+                    return;
+                }
+                node.step_down();
+                self.drain_node(leader, cx);
+            }
         }
     }
 

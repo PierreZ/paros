@@ -148,6 +148,14 @@ pub enum ClientCall {
         /// them.
         matchmakers: Vec<MatchmakerId>,
     },
+    /// An operator call to the node that receives it: stop leading, if it
+    /// leads at `ballot`. The next election opens a higher round.
+    StepDown {
+        /// The ballot that the caller saw the node lead at: a
+        /// compare-and-set, so a call for an earlier leadership changes
+        /// nothing.
+        ballot: Ballot,
+    },
 }
 
 /// The configuration in force, as a leader reports it.
@@ -263,6 +271,8 @@ pub enum ClientAnswer {
     Retired,
     /// The node does not retire yet.
     RetireWaits(RetireWait),
+    /// The node stopped leading at the ballot of the call.
+    SteppedDown,
 }
 
 /// The `serde` form of [`Outcome`], which paros-consensus gives without

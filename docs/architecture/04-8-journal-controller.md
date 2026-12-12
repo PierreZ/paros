@@ -14,9 +14,11 @@
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
-- **Two orders, both calls of today.** `Reconfigure` replaces a silent acceptor with a spare
+- **Three orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
   (`ColocatedNode::reconfigure`). `Retire` retires a node outside each configuration in force,
-  once the GC floor is effective (`check_retirement`, `may_retire`).
+  once the GC floor is effective (`check_retirement`, `may_retire`). `StepDown` deposes a leader
+  that a stranded node keeps from retiring (`ColocatedNode::step_down`; §4.8.4, "A stranded
+  node").
 - **One controller at a time is the duty of who starts it** (the cell, #1421 (the cell runs the
   controller of each journal)). The Paxos leader never runs the controller.
 
@@ -162,6 +164,25 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (`HEALED`) judges each seed at the end of the settle rounds: each member of the configuration in
   force runs and the controller is `Steady`, or it holds `NoSpare` while no spare runs, and each
   node that left every configuration retired once a floor is effective.
+
+- **A stranded node (decided by Pierre on 2026-12-12, #1711 (a retire stuck after a matchmaker
+  handover)).** A node that a reconfiguration removed can open a campaign before it hears of
+  the removal, at a ballot above the leader's, and abandon it. It then believes a configuration
+  that leaves it outside, so it never campaigns again. Its ballot and its `last_member_ballot`
+  stay above the leader, so it may retire only at a GC floor above that ballot, and only a
+  leadership at a higher round makes one effective. The members follow the leader, so none
+  opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
+  ballot above the leader's, does not lead, is outside the leader's configuration, and its own
+  belief leaves it outside. When each fresh node and proxy above the leader is stranded, rule 2
+  orders `StepDown` of the leader in place of the hold `LeadershipMoves`. The next election
+  opens a higher round, its GC floor covers the stranded ballot, and rule 6 retires the node.
+  A step-down changes no promise and no record, so it is safe at any time. The papers have no
+  such node: Matchmaker Paxos and frankenpaxos run proposers apart from acceptors, and judge no
+  configuration. FoundationDB has the same shape of answer: a recovery reads the generation
+  register first and opens above any higher read that never wrote, and the cluster controller
+  starts a recovery when a current tlog is excluded (`betterMasterExists`). journal-sim runs
+  one or two controllers in every seed (Pierre, 2026-12-12), and its quiet tail judges that
+  each node that left retires.
 
 **Decided (2026-11-26, step 6, on Pierre's standing rule to take the recommendation on an open
 point): the core has no default `Policy`.** Open point 2 of #1564 (journal controller,

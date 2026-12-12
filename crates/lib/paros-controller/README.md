@@ -17,7 +17,10 @@ paros is a learning project. It is not for production. Releases go to crates.io 
    - `Order::Reconfigure { leader, ballot, since, config }`: when the node `leader` still leads
      at `ballot` with its configuration bound to `since`, call `ColocatedNode::reconfigure`.
    - `Order::Retire { node, watermark }`: call `ColocatedNode::check_retirement`, then
-     `may_retire`, on that node.
+     `may_retire`, on that node. Keep the order at the node: once the matchmakers checked it,
+     the rules order no more, and the node retires when `may_retire(watermark)` holds.
+   - `Order::StepDown { leader, ballot }`: when the node `leader` still leads at `ballot`, call
+     `ColocatedNode::step_down`.
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
 
 Each order is a call that the consensus core judges again, so a late or wrong view costs work,

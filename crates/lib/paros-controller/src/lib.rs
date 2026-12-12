@@ -14,7 +14,8 @@
 //! The controller adds nothing to the protocol: no term, no fence, no
 //! message. Each order is a call that a driver already makes:
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
-//! `may_retire`, and [`Order::Reconfigure`] is `ColocatedNode::reconfigure`.
+//! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`, and
+//! [`Order::StepDown`] is `ColocatedNode::step_down`.
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
 //! controller sends nothing and persists nothing: a controller that
@@ -103,6 +104,17 @@ pub enum Order {
         /// The effective GC floor.
         watermark: Ballot,
     },
+    /// The leader `leader` at `ballot` steps down
+    /// (`ColocatedNode::step_down`), so that the next election opens a
+    /// round above every ballot that a node outside the configuration
+    /// holds (rule 2). The driver first compares the leader and the ballot
+    /// with the node: an order for another leadership is dropped.
+    StepDown {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// Its ballot.
+        ballot: Ballot,
+    },
 }
 
 /// Why [`evaluate`] holds.
@@ -111,7 +123,8 @@ pub enum Order {
 pub enum HoldReason {
     /// Rule 1: no fresh feedback of a leader.
     NoLeader,
-    /// Rule 2: a fresh node or proxy reports a ballot above the leader's.
+    /// Rule 2: a fresh proxy, a fresh member or a fresh node that could
+    /// still campaign reports a ballot above the leader's.
     LeadershipMoves,
     /// Rule 3: the fresh, active matchmakers are not a majority of their
     /// set, or one reports a configuration in force above the leader's. A

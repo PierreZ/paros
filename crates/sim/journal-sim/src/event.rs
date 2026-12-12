@@ -148,6 +148,12 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A node retired: it stopped for good, and never runs again under its
+    /// id.
+    Retired {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
@@ -174,6 +180,7 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::Retired { .. } => Some("retired"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
