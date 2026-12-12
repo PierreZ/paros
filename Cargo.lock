@@ -859,6 +859,7 @@ version = "0.2.0"
 dependencies = [
  "moonpool-buggify",
  "paros-consensus",
+ "paros-controller",
  "serde",
 ]
 

@@ -29,11 +29,12 @@ restart. They are public: stage 1 has one journal, no tenant and no token.
 
 Each packet is one protobuf `Envelope`: the journal id, the task that the
 packet goes to, and the packet in the encoding of the core (`postcard` over
-the `serde` derives of `paros-consensus`). The nine calls of the journal
+the `serde` derives of `paros-consensus`). The ten calls of the journal
 (a message between nodes; match, clean up and reconfigure to a matchmaker;
 write, read, set leader and truncate of a handle; one for the calls of an
-operator: read the members, reconfigure, retire) and the two answers are
-eleven one-way methods. A full protobuf description of each field waits for
+operator: read the members, reconfigure, retire; the question of a journal
+controller for the feedback of a task) and the three answers are
+thirteen one-way methods. A full protobuf description of each field waits for
 the freeze of the formats.
 
 ## Faults

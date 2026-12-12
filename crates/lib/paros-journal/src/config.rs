@@ -97,18 +97,23 @@ pub struct Tunables {
     /// set finishes it later, and the operator can ask again. Floor: above
     /// zero.
     pub handover_stall_ticks: u64,
+    /// The time between two beats of a journal controller: at each one it
+    /// asks every task for its feedback and evaluates its rules once.
+    /// Floor: above zero.
+    pub controller_tick: Duration,
 }
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, a call timeout of 3 s, and a handover that may stall
-    /// for 100 beats (5 s).
+    /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
+    /// for 100 beats (5 s), and a controller that beats every 250 ms.
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
         handover_stall_ticks: 100,
+        controller_tick: Duration::from_millis(250),
     };
 }
 
@@ -133,6 +138,10 @@ impl Tunables {
         assert!(
             self.handover_stall_ticks > 0,
             "a handover runs for a tick before its node gives it up"
+        );
+        assert!(
+            !self.controller_tick.is_zero(),
+            "a controller beat is above zero"
         );
     }
 }

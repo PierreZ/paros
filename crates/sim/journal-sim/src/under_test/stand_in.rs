@@ -141,12 +141,12 @@ pub struct NodeDisk {
 }
 
 impl Storage for NodeDisk {
-    type Image = MemStorage;
+    type Image = Option<MemStorage>;
     type Write = WriteOp;
 
-    fn load(&mut self) -> impl Future<Output = io::Result<MemStorage>> {
+    fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
         std::future::ready(match self.disks.lock().tasks.get(&self.task) {
-            Some(Disk::Node(disk)) => Ok(disk.clone()),
+            Some(Disk::Node(disk)) => Ok(Some(disk.clone())),
             _ => Err(io::Error::other("the disk of a node is not a node's")),
         })
     }

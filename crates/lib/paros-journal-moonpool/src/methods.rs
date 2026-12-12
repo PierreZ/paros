@@ -1,12 +1,13 @@
 //! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
 //! one one-way method for each kind of packet.
 //!
-//! The calls of [`paros_journal::wire`] are nine methods: a message
+//! The calls of [`paros_journal::wire`] are ten methods: a message
 //! between nodes, the three requests to a matchmaker (match, clean up,
 //! reconfigure), the four calls of a handle, and one for the calls of an
 //! operator that changes the members (read the members, reconfigure,
 //! retire). The two kinds of answers (of a matchmaker, of a node to a
-//! handle) are two more methods. Each
+//! handle) are two more methods, and the feedback of a task to a journal
+//! controller is the last two (the question and the feedback). Each
 //! method is one-way: the journal answers with a packet of its own, sent
 //! when the batch that decides it is durable, never as the reply of the
 //! RPC.
@@ -62,11 +63,15 @@ pub enum Kind {
     CallAnswer,
     /// A call of an operator: read the members, reconfigure, retire.
     Operate,
+    /// A journal controller asks a task for its feedback.
+    AskFeedback,
+    /// The feedback of a task, to a journal controller.
+    Feedback,
 }
 
 impl Kind {
     /// Every kind, in the order of the method ids.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Peer,
         Self::Match,
         Self::CleanUp,
@@ -78,6 +83,8 @@ impl Kind {
         Self::MatchmakerAnswer,
         Self::CallAnswer,
         Self::Operate,
+        Self::AskFeedback,
+        Self::Feedback,
     ];
 
     /// The kind of `packet`.
@@ -102,6 +109,8 @@ impl Kind {
                 | ClientCall::HandOver { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
+            Packet::AskFeedback { .. } => Self::AskFeedback,
+            Packet::Feedback(_) => Self::Feedback,
         }
     }
 
@@ -204,6 +213,19 @@ method!(
     OperateMethod,
     Kind::Operate,
     "journal.operate"
+);
+
+method!(
+    /// A journal controller asks a task for its feedback.
+    AskFeedbackMethod,
+    Kind::AskFeedback,
+    "journal.ask_feedback"
+);
+method!(
+    /// The feedback of a task, to a journal controller.
+    FeedbackMethod,
+    Kind::Feedback,
+    "journal.feedback"
 );
 
 /// The bytes of `packet` in the encoding of the core.
@@ -321,6 +343,20 @@ mod tests {
                     paros_journal::wire::ChangeRefusal::HandingOver,
                 ),
             },
+            Packet::AskFeedback {
+                reply_to: Address::from("10.0.0.1:6000/controller"),
+            },
+            Packet::Feedback(paros_journal::wire::Feedback::Matchmaker(
+                paros_consensus::contract::feedback::MatchmakerFeedback {
+                    id: MatchmakerId(2),
+                    set: MatchmakerSet::new(
+                        MatchmakerGeneration(0),
+                        vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
+                    ),
+                    active: true,
+                    effective: None,
+                },
+            )),
             Packet::Answer {
                 id: 11,
                 answer: ClientAnswer::Records {

@@ -13,7 +13,6 @@
 
 use std::io;
 
-use paros_consensus::Storage as _;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Message, Slot, WriteOp};
@@ -40,16 +39,19 @@ pub struct RecordedStorage<S> {
     pub recorder: Recorder,
 }
 
-impl<S> Storage for RecordedStorage<S>
+impl<S, I> Storage for RecordedStorage<S>
 where
-    S: Storage<Write = WriteOp>,
-    S::Image: paros_consensus::Storage,
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
 {
-    type Image = S::Image;
+    type Image = Option<I>;
     type Write = WriteOp;
 
-    async fn load(&mut self) -> io::Result<S::Image> {
-        let image = self.inner.load().await?;
+    async fn load(&mut self) -> io::Result<Option<I>> {
+        // A storage with no identity mark boots no node: nothing to record.
+        let Some(image) = self.inner.load().await? else {
+            return Ok(None);
+        };
         let (hard_state, _) = image.initial_state();
         let mut votes = Vec::new();
         if let Some(last) = image.last_slot() {
@@ -70,7 +72,7 @@ where
             .map(|vote| vote.ballot)
             .fold(ballot(hard_state.max_promised_ballot), Ord::max);
         self.recorder.booted(promise, votes);
-        Ok(image)
+        Ok(Some(image))
     }
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {

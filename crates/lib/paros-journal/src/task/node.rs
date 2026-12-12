@@ -19,7 +19,7 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{HandoverRound, TaskError};
-use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
 /// leader runs the slot itself. A journal of this version has no proxy
@@ -89,10 +89,22 @@ enum Flow {
 /// network fails.
 ///
 /// The node boots from `storage`, and its handover from `rounds`
-/// ([`HandoverRound`]): a fresh storage is a new node of the
-/// pool (a member of the first configuration, or a spare), a storage that
-/// a crash left is the same node again. It then takes one input at a time
-/// and beats every [`Tunables::tick`](crate::config::Tunables::tick).
+/// ([`HandoverRound`]): a storage that holds only its identity mark is a
+/// new node of the pool (a member of the first configuration, or a spare),
+/// a storage that a crash left is the same node again. It then takes one
+/// input at a time and beats every
+/// [`Tunables::tick`](crate::config::Tunables::tick).
+///
+/// **The identity mark.** The program formats the storage of a node once,
+/// when it creates the node: the storage then holds the `Config` of the
+/// node, with its id. A storage that holds no mark (a wiped disk, or one
+/// that was never formatted) loads as `None`, and the node does not run:
+/// [`TaskError::Blank`]. A node that lost its disk forgot its promises and
+/// its votes, so its old id would break the safety of the journal. The
+/// program gives the machine a new id, as a spare, and a journal
+/// controller replaces the lost node ([`crate::task::run_controller`]).
+/// The core never books a removed id again, so the new id is the only way
+/// back.
 ///
 /// It returns `Ok(())` when it retired ([`ClientCall::Retire`]): no
 /// configuration needs it any more, and the matchmakers refuse every later
@@ -102,14 +114,15 @@ enum Flow {
 ///
 /// # Errors
 ///
-/// The storage or the network failed ([`TaskError`]), or the journal has
-/// no node `id`.
+/// The storage or the network failed ([`TaskError`]), the journal has no
+/// node `id`, or the storage holds no identity mark or the mark of another
+/// node.
 ///
 /// # Panics
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
-pub async fn run_node<S, D, N, C, R>(
+pub async fn run_node<S, I, D, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
     mut storage: S,
@@ -119,8 +132,8 @@ pub async fn run_node<S, D, N, C, R>(
     random: R,
 ) -> Result<(), TaskError>
 where
-    S: Storage<Write = WriteOp>,
-    S::Image: paros_consensus::Storage,
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
     D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
     C: Clock,
@@ -130,7 +143,13 @@ where
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
     config.tunables.assert_valid();
-    let image = storage.load().await.map_err(TaskError::Storage)?;
+    let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
+        return Err(TaskError::Blank(id));
+    };
+    let holds = image.initial_state().1.id;
+    if holds != id {
+        return Err(TaskError::NotItsStorage { id, holds });
+    }
     let core = ColocatedNode::new(&image, config.limits);
     drop(image);
     let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
@@ -203,9 +222,13 @@ where
                 call: ClientCall::Retire,
             } => return Ok(self.retire(&reply_to, id).await),
             Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await?,
-            // A matchmaker request or an answer to a handle has no business
-            // at a node: a correct peer does not send it here.
-            Packet::ToMatchmaker(_) | Packet::Answer { .. } => {}
+            Packet::AskFeedback { reply_to } => {
+                let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
+                let _ = self.network.send(&reply_to, feedback).await;
+            }
+            // A matchmaker request, an answer to a handle or a feedback has
+            // no business at a node: a correct peer does not send it here.
+            Packet::ToMatchmaker(_) | Packet::Answer { .. } | Packet::Feedback(_) => {}
         }
         Ok(Flow::Go)
     }

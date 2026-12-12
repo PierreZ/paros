@@ -38,9 +38,9 @@ use paros_journal::wire::Packet;
 
 use crate::address;
 use crate::methods::{
-    CallAnswerMethod, CleanUpMethod, Envelope, Kind, MatchMethod, MatchmakerAnswerMethod,
-    OperateMethod, PeerMethod, ReadMethod, ReconfigureMethod, SetLeaderMethod, TruncateMethod,
-    WriteMethod, decode, encode,
+    AskFeedbackMethod, CallAnswerMethod, CleanUpMethod, Envelope, FeedbackMethod, Kind,
+    MatchMethod, MatchmakerAnswerMethod, OperateMethod, PeerMethod, ReadMethod, ReconfigureMethod,
+    SetLeaderMethod, TruncateMethod, WriteMethod, decode, encode,
 };
 
 /// The most packets that wait for one task. A packet beyond it is dropped,
@@ -88,6 +88,8 @@ impl<P: RpcProviders> JournalRpc<P> {
             inlet::<P, MatchmakerAnswerMethod>(rpc, Kind::MatchmakerAnswer)?,
             inlet::<P, CallAnswerMethod>(rpc, Kind::CallAnswer)?,
             inlet::<P, OperateMethod>(rpc, Kind::Operate)?,
+            inlet::<P, AskFeedbackMethod>(rpc, Kind::AskFeedback)?,
+            inlet::<P, FeedbackMethod>(rpc, Kind::Feedback)?,
         ];
         Ok(Self {
             rpc: rpc.clone(),
@@ -367,6 +369,8 @@ impl<P: RpcProviders> RpcNetwork<P> {
             }
             kind @ Kind::CallAnswer => self.send_as::<CallAnswerMethod>(kind, socket, &envelope),
             kind @ Kind::Operate => self.send_as::<OperateMethod>(kind, socket, &envelope),
+            kind @ Kind::AskFeedback => self.send_as::<AskFeedbackMethod>(kind, socket, &envelope),
+            kind @ Kind::Feedback => self.send_as::<FeedbackMethod>(kind, socket, &envelope),
         };
         sent.map_err(io::Error::other)
     }

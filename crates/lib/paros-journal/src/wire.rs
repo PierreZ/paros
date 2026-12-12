@@ -1,7 +1,7 @@
 //! The protocol of one journal: the packets between its tasks, and between
 //! a handle and a node.
 //!
-//! The protocol has nine calls:
+//! The protocol has ten calls:
 //!
 //! - one between nodes: [`Packet::Peer`], a consensus [`Message`];
 //! - three to a matchmaker: match, clean up and reconfigure, the three
@@ -11,13 +11,16 @@
 //!   answered by [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]
 //!   too: read the members, reconfigure, retire, hand the matchmakers
-//!   over. A network may carry them as one call.
+//!   over. A network may carry them as one call;
+//! - the feedback of a node or a matchmaker to a journal controller:
+//!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`].
 //!
 //! A packet carries the types of paros-consensus as they are. How a packet
 //! becomes bytes is the network's choice: the moonpool crate puts it in
 //! protobuf messages whose bodies are the consensus types with their
 //! `serde` derives. One journal, no tenant, no token.
 
+use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
 use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
@@ -57,6 +60,26 @@ pub enum Packet {
         /// The answer.
         answer: ClientAnswer,
     },
+    /// A journal controller asks a node or a matchmaker for its feedback.
+    AskFeedback {
+        /// Where the feedback goes.
+        reply_to: Address,
+    },
+    /// The feedback of a node or a matchmaker, to the controller that
+    /// asked.
+    Feedback(Feedback),
+}
+
+/// What a task reports to a journal controller: the feedback of its role,
+/// as paros-consensus gives it. It is not durable and has no order with the
+/// other packets: a controller keeps the last one of each sender.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Feedback {
+    /// The feedback of a node.
+    Node(NodeFeedback),
+    /// The feedback of a matchmaker.
+    Matchmaker(MatchmakerFeedback),
 }
 
 /// The four calls of a handle.

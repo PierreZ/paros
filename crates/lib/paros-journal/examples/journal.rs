@@ -1,5 +1,5 @@
-//! One journal in one process: three nodes, a spare node, three
-//! matchmakers, a spare matchmaker and a handle.
+//! One journal in one process: three nodes, two spare nodes, three
+//! matchmakers, a spare matchmaker, a journal controller and a handle.
 //!
 //! A program that is not paros uses the journal like this. It implements
 //! the four traits of `paros_journal::ports` (here: disks and a network in
@@ -7,7 +7,9 @@
 //! each task of the journal, and makes the four calls through a handle.
 //! Then an operator moves the journal onto the spare node, retires the
 //! node that left, and hands the matchmakers over to a set with the spare
-//! matchmaker.
+//! matchmaker. Last, a node loses its disk: it never runs again under its
+//! id, its machine comes back as the second spare, and the journal
+//! controller moves the journal onto it with nobody watching.
 //!
 //! The library starts no runtime, so this example has a small executor of
 //! its own (`Executor`): it polls the tasks that are awake, and when none
@@ -35,26 +37,58 @@ use paros_consensus::{NodeId, Value, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::{Clock, Network, Random, Storage};
-use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
+use paros_journal::task::{
+    HandoverRound, Policy, TaskError, run_controller, run_matchmaker, run_node,
+};
 use paros_journal::wire::{ChangeRefusal, Packet, RetireWait};
 
 // ---- the four traits, in memory ---------------------------------------------
 
-/// The disk of a node: the reference store of paros-consensus. A persist
-/// is durable when it returns.
-struct NodeDisk(Rc<RefCell<MemStorage>>);
+/// The disk of a node: the reference store of paros-consensus, formatted
+/// with the node's identity (its `Config`) when the program creates the
+/// node. A wiped disk holds nothing, not even the identity. A persist is
+/// durable when it returns.
+#[derive(Clone)]
+struct NodeDisk {
+    store: Rc<RefCell<Option<MemStorage>>>,
+    /// The machine of the disk stopped: the task that ran on it is gone.
+    lost: Rc<Cell<bool>>,
+}
+
+impl NodeDisk {
+    /// A disk formatted for the node of `config`.
+    fn formatted(config: paros_consensus::Config) -> Self {
+        Self {
+            store: Rc::new(RefCell::new(Some(MemStorage::new(config)))),
+            lost: Rc::default(),
+        }
+    }
+
+    /// The machine stops and its disk is lost: it comes back with an empty
+    /// one.
+    fn wipe(&self) {
+        self.lost.set(true);
+        *self.store.borrow_mut() = None;
+    }
+}
 
 impl Storage for NodeDisk {
-    type Image = MemStorage;
+    type Image = Option<MemStorage>;
     type Write = WriteOp;
 
-    fn load(&mut self) -> impl Future<Output = io::Result<MemStorage>> {
-        std::future::ready(Ok(self.0.borrow().clone()))
+    fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+        std::future::ready(Ok(self.store.borrow().clone()))
     }
 
     fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
-        self.0.borrow_mut().apply(writes);
-        std::future::ready(Ok(()))
+        let written = match self.store.borrow_mut().as_mut() {
+            Some(disk) => {
+                disk.apply(writes);
+                Ok(())
+            }
+            None => Err(io::Error::other("the disk was wiped")),
+        };
+        std::future::ready(written)
     }
 }
 
@@ -103,6 +137,9 @@ impl Storage for MatchmakerDisk {
 struct Mailboxes {
     queues: BTreeMap<Address, VecDeque<Packet>>,
     wakers: BTreeMap<Address, Waker>,
+    /// The addresses whose machine is down: nothing reaches them, and
+    /// nothing leaves them.
+    down: std::collections::BTreeSet<Address>,
     /// How many packets went through the network.
     sent: usize,
 }
@@ -117,6 +154,9 @@ struct Wire {
 impl Network for Wire {
     fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
         let mut mailboxes = self.mailboxes.borrow_mut();
+        if mailboxes.down.contains(&self.me) || mailboxes.down.contains(to) {
+            return std::future::ready(Ok(()));
+        }
         mailboxes.sent += 1;
         mailboxes
             .queues
@@ -132,6 +172,9 @@ impl Network for Wire {
     async fn receive(&self) -> io::Result<Packet> {
         std::future::poll_fn(|cx| {
             let mut mailboxes = self.mailboxes.borrow_mut();
+            if mailboxes.down.contains(&self.me) {
+                return Poll::Pending;
+            }
             let next = mailboxes
                 .queues
                 .get_mut(&self.me)
@@ -276,15 +319,17 @@ impl Executor {
 // ---- the program --------------------------------------------------------------
 
 fn main() {
-    // Four nodes in the pool: nodes 1, 2 and 3 are the first
-    // configuration, and node 4 is a spare. Four matchmakers: 0, 1 and 2
-    // are the first set, and matchmaker 3 is a spare.
-    let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    // Five nodes in the pool: nodes 1, 2 and 3 are the first
+    // configuration, and nodes 4 and 5 are spares. Node 5 is the new id of
+    // a machine that comes back with an empty disk: it runs only then.
+    // Four matchmakers: 0, 1 and 2 are the first set, and matchmaker 3 is
+    // a spare.
+    let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("node-{n}"))));
     let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
     let config = JournalConfig::new(JournalId(7), nodes, matchmakers)
         .with_members([NodeId(1), NodeId(2), NodeId(3)])
         .with_matchmaker_members([MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)]);
-    assert_eq!(config.spares(), [NodeId(4)]);
+    assert_eq!(config.spares(), [NodeId(4), NodeId(5)]);
     assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
     let mailboxes = Rc::new(RefCell::new(Mailboxes::default()));
     let wire = |me: &Address| Wire {
@@ -293,6 +338,15 @@ fn main() {
     };
     let clock = VirtualClock::default();
     let mut executor = Executor { tasks: Vec::new() };
+    // A task that waits for a packet at `gate` before it starts: the
+    // program starts it later, from the main future.
+    let gate = |name: &str| {
+        let gate = wire(&Address::from(name));
+        async move {
+            let _ = gate.receive().await;
+        }
+    };
+    let disks: Rc<RefCell<BTreeMap<NodeId, NodeDisk>>> = Rc::default();
 
     // 1. Run each task of the journal, with its own disk and its address.
     println!("== the tasks of the journal");
@@ -302,51 +356,79 @@ fn main() {
         let network = wire(&address);
         match role {
             Role::Node(id) => {
-                let disk = NodeDisk(Rc::new(RefCell::new(MemStorage::new(
-                    config.node_config(id),
-                ))));
+                let disk = NodeDisk::formatted(config.node_config(id));
+                disks.borrow_mut().insert(id, disk.clone());
                 let rounds = RoundDisk(Rc::new(Cell::new(0)));
                 let clock = clock.clone();
                 let random = Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0));
+                // Node 5 is the machine of node 2 after its disk is lost.
+                let start = gate(if id == NodeId(5) { "start-node-5" } else { "" });
+                let now = id != NodeId(5);
                 executor.spawn(async move {
-                    // A node runs until it retires, or until its storage or
-                    // its network fails, which never happens here.
-                    match run_node(&config, id, disk, rounds, network, clock, random).await {
-                        Ok(()) => println!("   node {id} stopped: it retired"),
-                        Err(error) => panic!("node {id} stopped: {error}"),
+                    if !now {
+                        start.await;
+                    }
+                    // A node runs until it retires, until its storage or its
+                    // network fails, which never happens here, or until its
+                    // machine stops.
+                    let lost = Rc::clone(&disk.lost);
+                    let mut node =
+                        Box::pin(run_node(&config, id, disk, rounds, network, clock, random));
+                    let stopped = std::future::poll_fn(|cx| {
+                        if lost.get() {
+                            Poll::Ready(None)
+                        } else {
+                            node.as_mut().poll(cx).map(Some)
+                        }
+                    })
+                    .await;
+                    match stopped {
+                        Some(Ok(())) => println!("   node {id} stopped: it retired"),
+                        Some(Err(error)) => panic!("node {id} stopped: {error}"),
+                        None => println!("   node {id} stopped: its machine is gone"),
                     }
                 });
             }
-            Role::Matchmaker(id) => {
-                let store = if config.matchmaker_members.contains(&id) {
-                    MemRegistry::formatted()
-                } else {
-                    MemRegistry::default()
-                };
-                let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
-                executor.spawn(async move {
-                    let stopped = run_matchmaker(&config, id, disk, network).await;
-                    panic!("matchmaker {} stopped: {stopped:?}", id.0);
-                });
-            }
+            Role::Matchmaker(id) => spawn_matchmaker(&mut executor, config, id, network),
         }
     }
 
-    // 2. Open a handle at its own address, and run its receiver beside the
+    // 2. A journal controller: one more task, at its own address. It
+    //    starts after the operator's changes, so that it does not retire
+    //    node 3 before the operator does.
+    let controller = Address::from("controller");
+    spawn_controller(
+        &mut executor,
+        &config,
+        wire(&controller),
+        &clock,
+        gate("start-controller"),
+    );
+
+    // 3. Open a handle at its own address, and run its receiver beside the
     //    calls.
     let me = Address::from("client");
-    let (handle, receiver) = Handle::new(config, me.clone(), wire(&me), clock.clone());
+    let (handle, receiver) = Handle::new(config.clone(), me.clone(), wire(&me), clock.clone());
     executor.spawn(async move {
         let _ = receiver.run().await;
     });
 
-    // 3. The four calls, then a change of members, a retirement and a
-    //    handover of the matchmakers.
+    // 4. The four calls, then a change of members, a retirement and a
+    //    handover of the matchmakers. Then a disk is lost, and the
+    //    controller heals the journal.
+    let lost = LostDisk {
+        config: &config,
+        disks: &disks,
+        mailboxes: &mailboxes,
+        program: wire(&Address::from("program")),
+        clock: &clock,
+    };
     executor.run(&clock, async {
         four_calls(&handle).await;
         change_members(&handle, &clock).await;
         retire(&handle, &clock).await;
         hand_over_matchmakers(&handle, &clock).await;
+        lost.heal(&handle).await;
     });
     println!(
         "== done at {} ms of the program's clock, {} packets sent",
@@ -355,14 +437,65 @@ fn main() {
     );
 }
 
+/// Spawns matchmaker `id` on `network`, with a disk formatted for a member
+/// of the first set, or fresh for a spare.
+fn spawn_matchmaker(
+    executor: &mut Executor,
+    config: JournalConfig,
+    id: MatchmakerId,
+    network: Wire,
+) {
+    let store = if config.matchmaker_members.contains(&id) {
+        MemRegistry::formatted()
+    } else {
+        MemRegistry::default()
+    };
+    let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
+    executor.spawn(async move {
+        let stopped = run_matchmaker(&config, id, disk, network).await;
+        panic!("matchmaker {} stopped: {stopped:?}", id.0);
+    });
+}
+
+/// Spawns a journal controller on `network`, which starts once `start` is
+/// done.
+fn spawn_controller(
+    executor: &mut Executor,
+    config: &JournalConfig,
+    network: Wire,
+    clock: &VirtualClock,
+    start: impl Future<Output = ()> + 'static,
+) {
+    let config = config.clone();
+    let clock = clock.clone();
+    let policy = Policy {
+        max_age: 4,
+        silent_windows: 2,
+    };
+    executor.spawn(async move {
+        start.await;
+        let me = network.me.clone();
+        let stopped = run_controller(&config, me, network, clock, policy).await;
+        panic!("the controller stopped: {stopped:?}");
+    });
+}
+
 /// The four calls of the handle, each with what it shows.
 async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
     let writer = LeaderUuid(41);
     println!("== set leader: the client becomes the writer");
-    let view = handle
-        .set_leader(writer, None)
-        .await
-        .expect("the first writer takes the journal");
+    // The handle asks the nodes in turn until one leads. Node 5 does not
+    // run yet, so a call that reaches it gets no answer: the handle answers
+    // `Unknown` and never sends it again. The program sends it again: a set
+    // leader that was applied is refused with this writer as the leader.
+    let view = loop {
+        match handle.set_leader(writer, None).await {
+            Ok(view) => break view,
+            Err(CallError::LeaderRefused(view)) if view.leader == Some(writer) => break view,
+            Err(CallError::Unknown) => println!("   no answer: ask again"),
+            Err(error) => panic!("the first writer takes the journal: {error:?}"),
+        }
+    };
     assert_eq!(view.leader, Some(writer));
     println!(
         "   the writer is {}, the next position is {}",
@@ -431,7 +564,10 @@ async fn change_members(handle: &Handle<Wire, VirtualClock>, clock: &VirtualCloc
     println!("== members: the leader reports the configuration in force");
     let before = handle.members().await.expect("a leader answers");
     assert_eq!(before.members, [NodeId(1), NodeId(2), NodeId(3)]);
-    assert_eq!(before.pool, [NodeId(1), NodeId(2), NodeId(3), NodeId(4)]);
+    assert_eq!(
+        before.pool,
+        [NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(5)]
+    );
     assert!(!before.moving);
     println!(
         "   nodes {:?}, bound to ballot {}",
@@ -569,6 +705,85 @@ async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     let page = handle.read(Seq(2), 10).await.expect("a read is served");
     assert_eq!(page.records, [Value::from(b"charlie".to_vec())]);
     println!("   the journal still holds \"charlie\" at position 2");
+}
+
+/// What the program needs to lose a disk and heal the journal.
+struct LostDisk<'a> {
+    config: &'a JournalConfig,
+    disks: &'a RefCell<BTreeMap<NodeId, NodeDisk>>,
+    mailboxes: &'a RefCell<Mailboxes>,
+    /// The network of the program itself: it opens the gates.
+    program: Wire,
+    clock: &'a VirtualClock,
+}
+
+impl LostDisk<'_> {
+    /// Node 2 loses its disk. It never runs again under its id; its
+    /// machine comes back as node 5, a spare. The journal controller sees
+    /// node 2 silent and moves the journal onto node 5. Nobody calls the
+    /// journal meanwhile.
+    async fn heal(&self, handle: &Handle<Wire, VirtualClock>) {
+        println!("== a disk is lost: node 2 stops, and its disk is wiped");
+        let before = handle.members().await.expect("a leader answers");
+        assert_eq!(before.members, [NodeId(1), NodeId(2), NodeId(4)]);
+        let wiped = self.disks.borrow()[&NodeId(2)].clone();
+        wiped.wipe();
+        self.mailboxes
+            .borrow_mut()
+            .down
+            .insert(Address::from("node-2"));
+
+        println!("== node 2 does not run again under its id");
+        // Node 2 forgot what it promised and voted: the empty disk has no
+        // identity mark, and the node refuses to run on it.
+        let rounds = RoundDisk(Rc::new(Cell::new(0)));
+        let again = run_node(
+            self.config,
+            NodeId(2),
+            wiped,
+            rounds,
+            self.program.clone(),
+            self.clock.clone(),
+            Draws(Cell::new(1)),
+        )
+        .await;
+        assert!(matches!(again, Err(TaskError::Blank(NodeId(2)))));
+        println!(
+            "   the empty disk holds no identity mark: {}",
+            again.unwrap_err()
+        );
+
+        println!("== the machine comes back as node 5, and the controller starts");
+        for gate in ["start-node-5", "start-controller"] {
+            let start = Packet::AskFeedback {
+                reply_to: Address::from("program"),
+            };
+            let _ = self.program.send(&Address::from(gate), start).await;
+        }
+        let healed = loop {
+            self.clock.sleep(Duration::from_millis(250)).await;
+            if let Ok(members) = handle.members().await
+                && !members.moving
+                && members.members == [NodeId(1), NodeId(4), NodeId(5)]
+            {
+                break members;
+            }
+        };
+        println!(
+            "   the controller moved the journal onto nodes {:?}",
+            ids(&healed.members)
+        );
+
+        let page = handle.read(Seq(2), 10).await.expect("a read is served");
+        assert_eq!(
+            page.records,
+            [
+                Value::from(b"charlie".to_vec()),
+                Value::from(b"delta".to_vec())
+            ]
+        );
+        println!("   the journal still holds \"charlie\" and \"delta\"");
+    }
 }
 
 /// The numbers of `ids`, as the trace prints them.
