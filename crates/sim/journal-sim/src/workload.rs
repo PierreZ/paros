@@ -871,6 +871,14 @@ pub fn wipes_on(level: Level) -> bool {
     level >= Level::Wipe && swarm_op_enabled(WIPE)
 }
 
+/// Does this seed hand the matchmaker set over? The swarm of each seed
+/// decides, at every level. The operator reads it to run its handovers,
+/// and a system that wipes disks reads it to draw its spares.
+#[must_use]
+pub fn hands_over() -> bool {
+    swarm_op_enabled(HAND_OVER)
+}
+
 /// Does this seed restart its controller tasks at `level`, apart from the
 /// restarts of their processes? From [`Level::Reboot`] on, the swarm of
 /// each seed decides. A controller task keeps its memory only while it
@@ -887,7 +895,8 @@ pub fn controller_restarts_on(level: Level) -> bool {
 /// when no move is under way, it moves the journal onto a new majority of
 /// 3 or 5 nodes drawn from the pool; or, when no handover runs, it hands the
 /// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
-/// pool. It follows the rules of an operator of Matchmaker Paxos:
+/// pool (in a seed that wipes, only while the controller moves the
+/// journal). It follows the rules of an operator of Matchmaker Paxos:
 ///
 /// - a move names the configuration that it replaces (a compare-and-set),
 ///   so a repeated move is refused; a deposed leader that does not know it
@@ -905,6 +914,9 @@ struct Operator<'a> {
     moves: bool,
     /// The seed hands the matchmaker set over.
     hand_over: bool,
+    /// The seed wipes disks: the controller moves the journal, and the
+    /// operator hands the matchmakers over during its moves.
+    wipes: bool,
     /// The highest matchmaker generation that the operator read.
     generation: u64,
     /// The system, which says which nodes retired.
@@ -1054,13 +1066,14 @@ impl Operator<'_> {
         // as it can. The levels above keep the swarm's choice, and with it
         // the seeds that reboot and never move.
         let moves = !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
-        let hand_over = swarm_op_enabled(HAND_OVER);
+        let hand_over = hands_over();
         (moves || hand_over).then_some(Operator {
             ctx,
             registry,
             journal,
             moves,
             hand_over,
+            wipes: wipes_on(level),
             generation: 0,
             system,
             seen: BTreeSet::new(),
@@ -1152,9 +1165,18 @@ impl Operator<'_> {
                 assert_sometimes!(true, "journal-sim: the matchmakers handed over");
                 self.generation = generation;
             }
+            // In a seed that wipes, a handover starts while the controller
+            // heals a wiped member: the stopped set then froze a registry
+            // with the configuration that the move leaves, so its withdraw
+            // frees a wipe that its view would refuse once that
+            // configuration is collected.
             let hand_over = self.hand_over
                 && !handing_over
-                && (!self.moves || self.ctx.random().random_bool(0.3));
+                && if self.moves {
+                    self.ctx.random().random_bool(0.3)
+                } else {
+                    !self.wipes || moving
+                };
             let read = Read {
                 since,
                 members: &members,

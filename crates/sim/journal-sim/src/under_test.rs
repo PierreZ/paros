@@ -2,7 +2,7 @@
 //! runner, and its client.
 //!
 //! Each seed draws the tasks of the journal: `2F + 1` nodes of the first
-//! configuration, zero to three spare nodes, `2M + 1` matchmakers of the
+//! configuration, zero to five spare nodes, `2M + 1` matchmakers of the
 //! first set and zero to two spare matchmakers, with `F` and `M` in
 //! `1..=2`. The runner places them in the processes of the
 //! seed and starts each one at each boot, with the recording wrappers
@@ -32,7 +32,8 @@
 //! two controllers ordered a move in the same beat.
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
-//! also draws at least one spare node, and keeps the matchmakers in a process of their
+//! also draws at least one spare node (two when it also hands the
+//! matchmakers over), and keeps the matchmakers in a process of their
 //! own ([`Shape::kept`]); the wipe levels draw four
 //! to eight processes, and the drawn degree of collocation places the
 //! nodes on the other processes (piled up on one of them, spread evenly,
@@ -102,7 +103,7 @@ use crate::operation::{
 use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
-use crate::workload::{controller_restarts_on, wipes_on};
+use crate::workload::{controller_restarts_on, hands_over, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
 use planted::{Break, Planted};
@@ -891,8 +892,16 @@ impl Tasks for ParosJournal {
         kill_policy(wipes, usize::from(self.past_the_edge)).publish(ctx.state());
         let f = ctx.random().random_range(1..3usize);
         let m = ctx.random().random_range(1..3usize);
-        // A seed that wipes disks has a spare to heal onto.
-        let spares = ctx.random().random_range(usize::from(wipes)..4);
+        // A seed that wipes disks has a spare to heal onto. A seed that
+        // wipes and hands the matchmakers over draws two to five: the
+        // withdraw of the replaced set frees a wipe only once a node of
+        // an old configuration is lost a second time, and each loss
+        // takes a fresh spare. The other wipe seeds keep few spares, so
+        // that they run out of them.
+        let spares = match (wipes, hands_over()) {
+            (true, true) => ctx.random().random_range(2..6),
+            (wipes, _) => ctx.random().random_range(usize::from(wipes)..4),
+        };
         let spare_matchmakers = ctx.random().random_range(0..3usize);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
