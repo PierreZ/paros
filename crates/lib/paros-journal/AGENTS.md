@@ -51,7 +51,9 @@ data; both do nothing outside a simulation.
   hears the floor like a node that left, so only that memory keeps rule 6
   from retiring it), minus checked retirements, minus the spares of a
   reconfiguration refused as `Retired` (else it sends that order at every
-  beat). `task/node/handover.rs`
+  beat). Each run draws the id of its first call (`first_call`, from the
+  `Random` it takes): a late answer to an order of an earlier run at the
+  same address must not match an order of this run. `task/node/handover.rs`
   → the handover of the matchmaker set at a node: the
   `MatchmakerReconfigurer`, its decree round on a storage of its own
   (`HandoverRound`, written before a request of the round leaves), the

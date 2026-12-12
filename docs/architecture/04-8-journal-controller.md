@@ -105,6 +105,30 @@ parosd needs them.
 The controller stays out of placement: the caller chooses which machines are spares and where
 they are; the controller only keeps the shape (the size, the quorum system and the counts).
 
+**Where a controller runs (decided by Pierre on 2026-12-12).** A controller is a stateless role,
+like the other stateless roles of Compartmentalized Paxos: the matchmakers store acceptor
+configurations only, and a controller is not in the matchmaker information (the paper keeps it
+out). Where a controller runs is a placement problem: it may share a machine with a node, the
+leader too, but always as a task of its own. journal-sim places the controllers freely at every
+level, so the crash or the wipe of a machine of nodes also restarts the controllers on it, and
+from the reboot level the seeds whose swarm turns it on also restart a controller task alone,
+after two beats to 10 seconds of life, until the quiet tail (step C2 of the close-out of stage 1).
+
+**What a restart of a controller costs (step C2, 2026-12-12).** A controller that restarts
+forgets its view and its memory of named and refused nodes. It sends no order until feedback
+arrives: the rules need a member silent for `silent_windows` windows of a fresh leader feedback,
+so a restart delays a heal by those windows at most, and a beat of feedback rebuilds the rest.
+The nodes report `named` and the matchmakers report the nodes they hold retired, so a restarted
+controller offers no node that left. What it can lose: one reconfiguration that the leader
+refuses as retired, sent again once (the refused spare is forgotten); that costs one lost order
+for each restart, never safety. Each run of a controller draws the id of its first call
+(`first_call` in `task/controller.rs`): an answer to an order of an earlier run at the same
+address can still arrive, and with ids that count from zero again a late `Retired` refusal
+matched an order of the new run and dropped a good spare; a journal with one fresh spare left
+then never healed. journal-sim proves the restarts and two controllers on its wipe level: a heal
+whose move came from a controller run that started after the last wipe (a restart), and two
+controllers that order a move in the same beat, are must-reach marks of the level test.
+
 #### 4.8.3 A crate of its own
 
 Open point 4 of #1564. Decided on 2026-11-26 (step 0): the controller was a module of
