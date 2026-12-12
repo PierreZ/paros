@@ -856,9 +856,43 @@ async fn healed(
     }
 }
 
+/// The nodes that a configuration named, from the events of the run: each
+/// node that sent a vote or reported that a configuration names it, and
+/// the nodes whose last report names none. Adds each wiped node to `wiped`.
+fn names(
+    registry: &Registry,
+    wiped: &mut BTreeSet<TaskId>,
+) -> (BTreeSet<TaskId>, BTreeSet<TaskId>) {
+    let mut named = BTreeSet::new();
+    let mut unnamed = BTreeSet::new();
+    for event in &registry.since(0) {
+        let task = |acceptor: AcceptorId| u16::try_from(acceptor.0).ok().map(TaskId);
+        match event.event {
+            Event::Wiped { acceptor } => wiped.extend(task(acceptor)),
+            Event::VoteSent { acceptor, .. } => named.extend(task(acceptor)),
+            Event::Named {
+                acceptor,
+                named: now,
+            } => {
+                if let Some(task) = task(acceptor) {
+                    if now {
+                        unnamed.remove(&task);
+                        named.insert(task);
+                    } else {
+                        unnamed.insert(task);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (named, unnamed)
+}
+
 /// Waits until every node that left the journal is settled, with nobody
 /// watching, until `end`. A node **left** when it sent a vote (a vote
-/// leaves only to a leader whose configuration names the node), it is not a
+/// leaves only to a leader whose configuration names the node) or once
+/// reported that a configuration names it, it is not a
 /// member of the configuration in force, and its disk was not wiped (a
 /// wiped node never runs under its id again). The judge reads the nodes
 /// only once no move and no matchmaker handover is under way, so it also
@@ -890,25 +924,7 @@ async fn left_nodes_retire(
     let mut held_retired: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         let mut wiped = system.wipes(ctx).wiped;
-        let mut voted = BTreeSet::new();
-        let mut unnamed = BTreeSet::new();
-        for event in &registry.since(0) {
-            let task = |acceptor: AcceptorId| u16::try_from(acceptor.0).ok().map(TaskId);
-            match event.event {
-                Event::Wiped { acceptor } => wiped.extend(task(acceptor)),
-                Event::VoteSent { acceptor, .. } => voted.extend(task(acceptor)),
-                Event::Named { acceptor, named } => {
-                    if let Some(task) = task(acceptor) {
-                        if named {
-                            unnamed.remove(&task);
-                        } else {
-                            unnamed.insert(task);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let (named, unnamed) = names(registry, &mut wiped);
         let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
         registry.record(
             now_ms(ctx),
@@ -929,7 +945,7 @@ async fn left_nodes_retire(
             && !handing_over
         {
             let retired = system.retired(ctx);
-            let left: Vec<TaskId> = voted
+            let left: Vec<TaskId> = named
                 .iter()
                 .filter(|node| !members.contains(node) && !wiped.contains(node))
                 .copied()
@@ -953,10 +969,6 @@ async fn left_nodes_retire(
                 .find(|node| unnamed.contains(node) && !held_retired.contains(node))
                 && let Some(&lowest) = members.first()
             {
-                assert_sometimes!(
-                    true,
-                    "journal-sim: a node that forgot it left is booked again"
-                );
                 booked.insert(spare);
                 let mut chosen: Vec<TaskId> = members
                     .iter()
@@ -972,6 +984,12 @@ async fn left_nodes_retire(
                 let answer = journal.change(&change, CALL_TIMEOUT).await;
                 if answer == ChangeAnswer::Refused("retired member") {
                     held_retired.insert(spare);
+                }
+                if matches!(answer, ChangeAnswer::Started(_)) {
+                    assert_sometimes!(
+                        true,
+                        "journal-sim: a node that forgot it left is booked again"
+                    );
                 }
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }

@@ -627,7 +627,9 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   that comes back a new id. One exception (Pierre, 2026-12-12, #1711): a node that left,
   restarted and knows of no configuration that names it (`NodeFeedback::named` is zero), and
   that no matchmaker holds retired (`MatchmakerFeedback::retired`), is a spare again, as a
-  fresh machine is; a party that knows the node was named never books it
+  fresh machine is; a party that knows the node was named never books it (the quiet tail of
+  journal-sim books it to prove that it is a usable spare, as a party that does not know
+  would)
   (`docs/architecture/04-8-journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back (it still probes its
   membership, and a campaign on a stale belief that names it is refused). `specs/tla/retire-fence/` with

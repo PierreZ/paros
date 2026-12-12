@@ -118,7 +118,8 @@ struct Controller<'a, N> {
     me: Address,
     network: N,
     view: View,
-    /// Every node that a configuration in a feedback named.
+    /// Every node that a configuration in a feedback named, that reported
+    /// it was named, or that a matchmaker holds retired.
     named: BTreeSet<NodeId>,
     /// The spares of a reconfiguration that the leader refused because the
     /// matchmakers hold one of them retired.
@@ -199,8 +200,9 @@ impl<N: Network> Controller<'_, N> {
 
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
-    /// no matchmaker checked for a retirement, and that no refused
-    /// reconfiguration added.
+    /// did not report it was named, that no matchmaker holds retired, whose
+    /// retirement no check marked, and that no refused reconfiguration
+    /// added.
     fn spares(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -384,6 +386,29 @@ mod tests {
             node: NodeId(1),
         };
         controller.take(Packet::Feedback(Feedback::Node(left)));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_a_matchmaker_holds_retired_is_not_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 4 forgot that a configuration named it, but one matchmaker
+        // holds it retired: it is no spare, so rule 6 may finish it.
+        let set = paros_consensus::membership::MatchmakerSet::new(
+            paros_consensus::membership::MatchmakerGeneration(0),
+            [0, 1, 2].map(MatchmakerId).to_vec(),
+        );
+        controller.take(Packet::Feedback(Feedback::Matchmaker(
+            paros_consensus::contract::feedback::MatchmakerFeedback {
+                id: MatchmakerId(0),
+                set,
+                active: true,
+                stopped_toward: None,
+                effective: None,
+                retired: vec![NodeId(4)],
+            },
+        )));
         assert_eq!(controller.spares(), [NodeId(5)]);
     }
 
