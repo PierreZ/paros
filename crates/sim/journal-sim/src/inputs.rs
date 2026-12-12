@@ -1,0 +1,364 @@
+//! The input classes of the calls and the changes: what a run tried.
+//!
+//! Each call of a client and each change of the operator falls into one
+//! class for each of its arguments: the leader of a write, its position,
+//! its size, and so on. The classes cover the whole domain of each
+//! argument: the values a careful client sends, the edges (zero, one, the
+//! limit, one above it, the largest value), and the values a careful client
+//! never sends (an unset leader, a position past the end, an empty write,
+//! a set of members outside the pool). The workload records the classes of
+//! each call before it sends it ([`crate::event::Event::Input`]), and a
+//! campaign counts them, so a test can ask that every class was drawn
+//! ([`CLASSES`]): a class that a change of the workload stops drawing
+//! fails CI.
+//!
+//! A class is judged from what the caller knew when it sent the call (the
+//! view of its last answer), never from the true state of the journal: the
+//! classifier measures the draw. The judges judge the answers.
+
+use std::collections::BTreeSet;
+
+use crate::operation::{Block, Change, ConfigTag, LeaderUuid, Operation, View};
+use crate::topology::TaskId;
+use crate::writes::WriteLimits;
+
+/// What a client knew when it made a call.
+#[derive(Clone, Debug, Default)]
+pub struct Belief {
+    /// The view of its last answer.
+    pub view: View,
+    /// Every leader uuid this client saw lead or tried to make the leader.
+    pub seen: BTreeSet<LeaderUuid>,
+    /// The write limits of the run.
+    pub limits: WriteLimits,
+}
+
+/// The classes of `op`, a call made with `belief`.
+#[must_use]
+pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
+    let view = belief.view;
+    match op {
+        Operation::Write {
+            leader,
+            seq,
+            blocks,
+        } => vec![
+            leader_class("write", *leader, belief),
+            position("write", seq.0, view),
+            size(blocks, belief.limits),
+        ],
+        Operation::Read { from, max } => vec![
+            position("read", from.0, view),
+            match *max {
+                0 => "read: max 0",
+                1 => "read: max 1",
+                u32::MAX => "read: max u32::MAX",
+                max if u64::from(max) > belief.limits.page() => "read: max above a page",
+                _ => "read: max inside a page",
+            },
+        ],
+        Operation::Truncate { leader, up_to } => vec![
+            leader_class("truncate", *leader, belief),
+            if view.next_seq <= view.first_seq {
+                "truncate: on an empty journal"
+            } else {
+                position("truncate", up_to.0, view)
+            },
+        ],
+        Operation::SetLeader { new, old } => vec![
+            if new.0 == 0 {
+                "set leader: new unset"
+            } else if Some(*new) == view.leader {
+                "set leader: new is the current leader"
+            } else if belief.seen.contains(new) {
+                "set leader: new led before"
+            } else {
+                "set leader: new fresh"
+            },
+            match old {
+                None if view.leader.is_none() => "set leader: old none, no leader",
+                None => "set leader: old none, a leader",
+                Some(old) if Some(*old) == view.leader => "set leader: old current",
+                Some(old) if belief.seen.contains(old) => "set leader: old stale",
+                Some(_) => "set leader: old never led",
+            },
+        ],
+    }
+}
+
+fn leader_class(call: &'static str, leader: LeaderUuid, belief: &Belief) -> &'static str {
+    let class = if leader.0 == 0 {
+        "unset leader"
+    } else if Some(leader) == belief.view.leader {
+        "current leader"
+    } else if belief.seen.contains(&leader) {
+        "stale leader"
+    } else {
+        "leader that never led"
+    };
+    pick(call, class)
+}
+
+fn position(call: &'static str, at: u64, view: View) -> &'static str {
+    let (first, next) = (view.first_seq.0, view.next_seq.0);
+    let class = if at == u64::MAX {
+        "position u64::MAX"
+    } else if at < first {
+        "below first_seq"
+    } else if at > next {
+        "past next_seq"
+    } else if at == next {
+        "at next_seq"
+    } else if at == first {
+        "at first_seq"
+    } else {
+        "inside the journal"
+    };
+    pick(call, class)
+}
+
+fn size(blocks: &[Block], limits: WriteLimits) -> &'static str {
+    let count = blocks.len() as u64;
+    let bytes: u64 = blocks.iter().map(|block| block.record_len() as u64).sum();
+    if blocks.is_empty() {
+        "write: empty"
+    } else if blocks
+        .iter()
+        .any(|block| block.record_len() as u64 > limits.bytes)
+    {
+        "write: one record above the byte limit"
+    } else if count > limits.records {
+        "write: records above the limit"
+    } else if bytes > limits.bytes {
+        "write: bytes above the limit"
+    } else if count == limits.records || bytes + limits.block > limits.bytes {
+        "write: at the limits"
+    } else if count == 1 {
+        "write: one block"
+    } else {
+        "write: a few blocks"
+    }
+}
+
+/// What the operator knew when it made a change: the last configuration
+/// that it read, and the nodes that it asked to retire.
+#[derive(Clone, Debug, Default)]
+pub struct OperatorBelief {
+    /// The tag of the configuration in force that it read.
+    pub since: ConfigTag,
+    /// Its members.
+    pub members: Vec<TaskId>,
+    /// The pool of nodes.
+    pub pool: Vec<TaskId>,
+    /// A move ran when it read.
+    pub moving: bool,
+    /// The generation of the matchmaker set that it read.
+    pub generation: u64,
+    /// Its matchmakers.
+    pub matchmakers: Vec<TaskId>,
+    /// The pool of matchmakers.
+    pub matchmaker_pool: Vec<TaskId>,
+    /// A handover ran when it read.
+    pub handing_over: bool,
+    /// The nodes that it asked to retire.
+    pub asked: BTreeSet<TaskId>,
+    /// The nodes that answered that they retired.
+    pub retired: BTreeSet<TaskId>,
+}
+
+/// The classes of `change`, made with `belief`.
+#[must_use]
+pub fn of_change(change: &Change, belief: &OperatorBelief) -> Vec<&'static str> {
+    match change {
+        Change::Members => vec!["members: read"],
+        Change::Reconfigure { since, members } => vec![
+            match since.cmp(&belief.since) {
+                std::cmp::Ordering::Equal => "move: since read",
+                std::cmp::Ordering::Less => "move: since stale",
+                std::cmp::Ordering::Greater => "move: since never read",
+            },
+            set(
+                "move",
+                members,
+                &belief.members,
+                &belief.pool,
+                belief.moving,
+            ),
+            if members.iter().any(|id| belief.asked.contains(id)) {
+                "move: names a node asked to retire"
+            } else {
+                "move: names no node asked to retire"
+            },
+        ],
+        Change::Retire(node) => vec![if belief.retired.contains(node) {
+            "retire: a node that retired"
+        } else if belief.asked.contains(node) {
+            "retire: asked again"
+        } else if belief.members.contains(node) {
+            "retire: a member"
+        } else if belief.pool.contains(node) {
+            "retire: a node outside the configuration"
+        } else {
+            "retire: outside the pool"
+        }],
+        Change::HandOver {
+            generation,
+            matchmakers,
+        } => vec![
+            match generation.cmp(&belief.generation) {
+                std::cmp::Ordering::Equal => "handover: generation read",
+                std::cmp::Ordering::Less => "handover: generation stale",
+                std::cmp::Ordering::Greater => "handover: generation never read",
+            },
+            set(
+                "handover",
+                matchmakers,
+                &belief.matchmakers,
+                &belief.matchmaker_pool,
+                belief.handing_over,
+            ),
+        ],
+    }
+}
+
+/// The class of a set of members (or matchmakers) that a change names.
+fn set(
+    change: &'static str,
+    named: &[TaskId],
+    now: &[TaskId],
+    pool: &[TaskId],
+    busy: bool,
+) -> &'static str {
+    let distinct: BTreeSet<TaskId> = named.iter().copied().collect();
+    let class = if named.is_empty() {
+        "empty set"
+    } else if named.iter().any(|id| !pool.contains(id)) {
+        "outside the pool"
+    } else if distinct.len() != named.len() {
+        "a repeated id"
+    } else if busy {
+        "while one runs"
+    } else if distinct == now.iter().copied().collect() {
+        "unchanged"
+    } else {
+        match distinct.len() {
+            1 => "one member",
+            n if n % 2 == 0 => "an even set",
+            _ => "an odd set",
+        }
+    };
+    pick(change, class)
+}
+
+/// The class `class` of the call `call`, as one static name.
+fn pick(call: &'static str, class: &'static str) -> &'static str {
+    CLASSES
+        .iter()
+        .chain(OUTSIDE_THE_CONTRACT)
+        .copied()
+        .find(|name| {
+            name.strip_prefix(call)
+                .and_then(|rest| rest.strip_prefix(": "))
+                == Some(class)
+        })
+        .unwrap_or_else(|| panic!("no input class {call:?}: {class:?}"))
+}
+
+/// Every input class. A campaign that runs enough seeds draws each one.
+pub const CLASSES: &[&str] = &[
+    "write: unset leader",
+    "write: current leader",
+    "write: stale leader",
+    "write: leader that never led",
+    "write: position u64::MAX",
+    "write: below first_seq",
+    "write: at first_seq",
+    "write: inside the journal",
+    "write: at next_seq",
+    "write: past next_seq",
+    "write: empty",
+    "write: one block",
+    "write: a few blocks",
+    "write: at the limits",
+    "write: records above the limit",
+    "write: bytes above the limit",
+    "write: one record above the byte limit",
+    "read: position u64::MAX",
+    "read: below first_seq",
+    "read: at first_seq",
+    "read: inside the journal",
+    "read: at next_seq",
+    "read: past next_seq",
+    "read: max 0",
+    "read: max 1",
+    "read: max inside a page",
+    "read: max above a page",
+    "read: max u32::MAX",
+    "truncate: unset leader",
+    "truncate: current leader",
+    "truncate: stale leader",
+    "truncate: leader that never led",
+    "truncate: on an empty journal",
+    "truncate: position u64::MAX",
+    "truncate: below first_seq",
+    "truncate: at first_seq",
+    "truncate: inside the journal",
+    "truncate: at next_seq",
+    "truncate: past next_seq",
+    "set leader: new unset",
+    "set leader: new is the current leader",
+    "set leader: new fresh",
+    "set leader: old none, no leader",
+    "set leader: old none, a leader",
+    "set leader: old current",
+    "set leader: old stale",
+    "set leader: old never led",
+    "members: read",
+    "move: since read",
+    "move: since stale",
+    "move: since never read",
+    "move: empty set",
+    "move: outside the pool",
+    "move: a repeated id",
+    "move: while one runs",
+    "move: unchanged",
+    "move: one member",
+    "move: an even set",
+    "move: an odd set",
+    "move: names no node asked to retire",
+    "retire: a member",
+    "retire: a node outside the configuration",
+    "retire: asked again",
+    "retire: a node that retired",
+    "handover: generation read",
+    "handover: generation stale",
+    "handover: generation never read",
+    "handover: empty set",
+    "handover: outside the pool",
+    "handover: a repeated id",
+    "handover: while one runs",
+    "handover: unchanged",
+    "handover: one member",
+    "handover: an even set",
+    "handover: an odd set",
+    "a call sent again",
+];
+
+/// The classes that the contract of the journal leaves to its caller: the
+/// workload never draws them, and a class above never needs them.
+///
+/// - A `SetLeader` to a uuid that led before: the journal trusts its
+///   clients to draw fresh uuids, and such a uuid wins again
+///   (`docs/architecture/02-data-plane.md` §2.3). A retry of a call sends
+///   the same uuid again, under the same call: it is "a call sent again".
+/// - A move that names a node that the operator asked to retire: a
+///   matchmaker that agreed to the check refuses it, but a deposed leader
+///   can still take it, and its move runs as a campaign that may win
+///   (`Handle::retire`).
+/// - A retirement of a node outside the pool: `Handle::retire` panics, a
+///   programmer error.
+pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
+    "set leader: new led before",
+    "move: names a node asked to retire",
+    "retire: outside the pool",
+];

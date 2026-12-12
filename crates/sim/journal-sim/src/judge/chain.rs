@@ -83,7 +83,8 @@ impl Chain {
             // Judged when it was first named.
             return None;
         }
-        if block.n != position + 1 {
+        // No block sits at `u64::MAX`: its N would pass the largest value.
+        if position.checked_add(1) != Some(block.n) {
             return Some(red(
                 at,
                 format!(
@@ -109,7 +110,9 @@ impl Chain {
                 ),
             ));
         }
-        if let Some((next, _)) = self.blocks.get(&(position + 1))
+        if let Some((next, _)) = position
+            .checked_add(1)
+            .and_then(|after| self.blocks.get(&after))
             && next.prev != block.digest()
         {
             return Some(red(
@@ -117,7 +120,7 @@ impl Chain {
                 format!(
                     "the block at {} links to {:?}, and the chain up to {position} ends at \
                      {:?}: a hole, a swap or a block of another chain",
-                    position + 1,
+                    position.saturating_add(1),
                     next.prev,
                     block.digest()
                 ),
@@ -137,7 +140,7 @@ impl Chain {
                 format!(
                     "block {} was acknowledged with H = {digest:?} (event {by}), and the \
                      journal holds {block:?} there, with H = {:?}",
-                    position + 1,
+                    position.saturating_add(1),
                     block.digest()
                 ),
             )
@@ -228,11 +231,9 @@ impl Chain {
         }
         if self.quiet {
             self.read_after_quiet
-                .extend(from.0..from.0 + blocks.len() as u64);
+                .extend(from.0..from.0.saturating_add(blocks.len() as u64));
         }
-        (from.0..)
-            .zip(blocks.iter().copied())
-            .find_map(|(position, block)| self.claim(at, position, block))
+        positions(from.0, blocks).find_map(|(position, block)| self.claim(at, position, block))
     }
 
     fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
@@ -314,8 +315,7 @@ impl Chain {
                         ),
                     ));
                 }
-                (seq.0..)
-                    .zip(blocks)
+                positions(seq.0, &blocks)
                     .find_map(|(position, block)| self.claim(at, position, block))
             }
             (
@@ -354,6 +354,16 @@ impl Chain {
     }
 }
 
+/// Each block of `blocks` with its position, from `start`. A position
+/// past `u64::MAX` stays there: a journal that takes a write at the last
+/// position breaks the chain at its second block, and the judge must say
+/// so rather than overflow.
+fn positions(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)> + '_ {
+    (0u64..)
+        .zip(blocks.iter().copied())
+        .map(move |(offset, block)| (start.saturating_add(offset), block))
+}
+
 /// Can `answer` answer `op`? A system that answers a read with a write's
 /// answer broke its own protocol.
 fn fits(op: &Operation, answer: &Answer) -> bool {
@@ -364,6 +374,7 @@ fn fits(op: &Operation, answer: &Answer) -> bool {
                 | Answer::Duplicate { .. }
                 | Answer::Refused(_)
                 | Answer::Truncated(_)
+                | Answer::WrongMode(_)
                 | Answer::Unknown
         ),
         Operation::Read { .. } => matches!(
@@ -372,7 +383,10 @@ fn fits(op: &Operation, answer: &Answer) -> bool {
         ),
         Operation::Truncate { .. } => matches!(
             answer,
-            Answer::Trimmed(_) | Answer::TruncateRefused(_) | Answer::Unknown
+            Answer::Trimmed(_)
+                | Answer::TruncateRefused(_)
+                | Answer::WrongMode(_)
+                | Answer::Unknown
         ),
         Operation::SetLeader { .. } => matches!(
             answer,
@@ -408,7 +422,7 @@ impl Judge for Chain {
                     u64::MAX,
                     format!(
                         "acknowledged block {} (first_seq {}) is missing from the last reads",
-                        position + 1,
+                        position.saturating_add(1),
                         self.first_after_quiet
                     ),
                 ));

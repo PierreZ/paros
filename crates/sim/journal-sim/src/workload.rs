@@ -17,13 +17,24 @@
 //!   always keeps the last block;
 //! - at the levels with message faults, sends a call again under the same
 //!   call id when its answer was [`Answer::Unknown`].
+//! - on the edges that the seed turns on ([`crate::edges`]), sends a call
+//!   that a careful client never sends: an unset or foreign leader, an
+//!   empty write, a write past the end or at a taken position, a record
+//!   above the byte limit, a read or a truncate past the end or below the
+//!   first record, a read of zero or `u32::MAX` records, an odd
+//!   `SetLeader`. Each one is judged against its exact refusal
+//!   ([`crate::judge::inputs`]).
 //!
 //! **The operator.** Beside the clients, an operator changes the members
 //! of the journal, when the swarm of the seed turns it on
-//! ([`Operator`]). It reads the configuration in force, then moves the
+//! (`Operator`). It reads the configuration in force, then moves the
 //! journal onto other nodes of the pool (the spares that the seed drew
 //! among them), asks a node that left to retire, or hands the matchmaker
-//! set over to other matchmakers of the matchmaker pool. Every change runs
+//! set over to other matchmakers of the matchmaker pool. On the edges of
+//! the seed it also makes the changes that a careful operator never makes:
+//! a stale or forged tag or generation, the set in force, an empty set, a
+//! node outside the pool, a repeated id, a second change at once, the
+//! retirement of a member or of a node that retired. Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
@@ -69,7 +80,9 @@ use moonpool_sim::{
     assert_sometimes, swarm_op_enabled,
 };
 
+use crate::edges::{Edge, Edges};
 use crate::event::{CallId, ClientId, Event, Registry};
+use crate::inputs;
 use crate::judge;
 use crate::level::Level;
 use crate::operation::{
@@ -150,7 +163,9 @@ pub struct Tally(Arc<std::sync::Mutex<BTreeMap<&'static str, u64>>>);
 
 impl Tally {
     /// The count of each kind of answer ([`Answer::kind`]) and of each kind
-    /// of event of the system under test ([`Event::system_kind`]).
+    /// of event of the system under test ([`Event::system_kind`]), and the
+    /// count of the seeds that drew each input class
+    /// ([`crate::inputs::CLASSES`]).
     ///
     /// # Panics
     ///
@@ -189,15 +204,25 @@ impl Tally {
             .0
             .lock()
             .expect("the tally lock: a prior task panicked");
+        let mut classes = BTreeSet::new();
         for event in events {
             let kind = match &event.event {
                 Event::Answer { answer, .. } => Some(answer.kind()),
                 Event::Change { answer, .. } => Some(answer.kind()),
+                Event::Input(class) => {
+                    classes.insert(*class);
+                    None
+                }
                 event => event.system_kind(),
             };
             if let Some(kind) = kind {
                 *counts.entry(kind).or_default() += 1;
             }
+        }
+        // An input class counts the seeds that drew it: a test asks that a
+        // class shows up in many seeds, not many times in one.
+        for class in classes {
+            *counts.entry(class).or_default() += 1;
         }
     }
 
@@ -251,12 +276,36 @@ struct Client<'a> {
     tail: (Seq, Digest),
     /// The write limits of the run, and the size of its blocks.
     limits: WriteLimits,
+    /// Every leader uuid this client saw lead or tried to make the leader.
+    seen: BTreeSet<LeaderUuid>,
+    /// Records the input classes of its calls: off for the reads of the
+    /// quiet tail, which measure no draw.
+    classify: bool,
+    /// For each edge it took, the turn of its cases ([`Client::turn`]).
+    turns: BTreeMap<Edge, usize>,
+    /// How many times it took each edge.
+    taken: BTreeMap<Edge, usize>,
 }
 
 impl Client<'_> {
-    /// Sends `op` under `call`, records the call and its answer, and learns
-    /// the view of the answer.
-    async fn send(&mut self, call: CallId, op: &Operation) -> Answer {
+    /// Sends `op` under `call`, records its input classes, the call and its
+    /// answer, and learns the view of the answer.
+    async fn send(&mut self, call: CallId, op: &Operation, again: bool) -> Answer {
+        let belief = inputs::Belief {
+            view: self.view,
+            seen: self.seen.clone(),
+            limits: self.limits,
+        };
+        // A call sent again is judged as one: its own class is "a call sent
+        // again", recorded where it is drawn.
+        if self.classify && !again {
+            for class in inputs::of_call(op, &belief) {
+                self.registry.record(now_ms(self.ctx), Event::Input(class));
+            }
+        }
+        if let Operation::SetLeader { new, .. } = op {
+            self.seen.insert(*new);
+        }
         self.registry.record(
             now_ms(self.ctx),
             Event::Call {
@@ -279,7 +328,10 @@ impl Client<'_> {
             Answer::Written { seq, .. } | Answer::Duplicate { seq, .. },
         ) = (op, &answer)
         {
-            for (n, block) in (seq.0 + 1..).zip(blocks) {
+            for (n, block) in (1u64..)
+                .zip(blocks)
+                .map(|(i, block)| (seq.0.saturating_add(i), block))
+            {
                 self.registry.record(
                     now_ms(self.ctx),
                     Event::AppendBlock {
@@ -291,6 +343,9 @@ impl Client<'_> {
             }
         }
         self.learn(op, &answer);
+        if let Some(leader) = self.view.leader {
+            self.seen.insert(leader);
+        }
         answer
     }
 
@@ -300,7 +355,7 @@ impl Client<'_> {
                 Operation::Write { blocks, .. },
                 Answer::Written { seq, count } | Answer::Duplicate { seq, count },
             ) => {
-                let end = Seq(seq.0 + count);
+                let end = Seq(seq.0.saturating_add(*count));
                 if end >= self.view.next_seq
                     && let Some(last) = blocks.last()
                 {
@@ -318,6 +373,13 @@ impl Client<'_> {
                     && from.0 + blocks.len() as u64 == view.next_seq.0
                 {
                     self.tail = (view.next_seq, last.digest());
+                } else if view.first_seq == view.next_seq
+                    && let Some(h) = self.registry.digest_at(view.next_seq.0)
+                {
+                    // A truncate let every record go: H at the end is in the
+                    // log of the run, if a write of the last block was
+                    // acknowledged.
+                    self.tail = (view.next_seq, h);
                 }
             }
             (Operation::SetLeader { new, .. }, Answer::Leader(view)) => {
@@ -339,26 +401,31 @@ impl Client<'_> {
         CallId(self.calls.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// The next call of this client, of a kind the seed turned on.
-    fn draw(&mut self, kinds: &[Kind]) -> Option<Operation> {
+    /// The next call of this client: of a kind the seed turned on, by the
+    /// weights of the seed, and sometimes on an edge that the seed turned
+    /// on.
+    fn draw(&mut self, edges: &Edges) -> Option<Operation> {
         let random = self.ctx.random();
-        let kind = kinds[random.random_range(0..kinds.len())];
+        let kind = edges.kind(random);
+        if let Some(edge) = edges.edge(random, kind, &self.taken) {
+            *self.taken.entry(edge).or_default() += 1;
+            return self.odd(edge, kind);
+        }
         let leader = self.mine.or(self.view.leader);
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
         Some(match kind {
             Kind::SetLeader => Operation::SetLeader {
-                new: LeaderUuid(random.random::<u128>().max(1)),
+                new: self.fresh_leader(),
                 old: self.view.leader,
             },
             Kind::Write if self.tail.0.0 != next => {
                 // H at `next` is not known: read the last block first.
                 Operation::Read {
-                    from: Seq(next.checked_sub(1)?.max(first)),
+                    from: Seq(next.saturating_sub(1).max(first)),
                     max: 1,
                 }
             }
             Kind::Write => {
-                let leader = leader?;
                 // Mostly a small write; sometimes a write at the limits, and
                 // sometimes one block above them, which the journal must
                 // refuse whole.
@@ -368,25 +435,10 @@ impl Client<'_> {
                     1 => page,
                     _ => random.random_range(1..page.min(4) + 1),
                 };
-                let pad = self.limits.pad();
-                let mut h = self.tail.1;
-                let blocks = (0..count)
-                    .map(|n| {
-                        let block = Block {
-                            n: next + n + 1,
-                            prev: h,
-                            nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
-                            pad,
-                        };
-                        h = block.digest();
-                        block
-                    })
-                    .collect();
-                self.written += count;
                 Operation::Write {
-                    leader,
+                    leader: leader?,
                     seq: Seq(next),
-                    blocks,
+                    blocks: self.blocks(next, self.tail.1, count, self.limits.pad()),
                 }
             }
             Kind::Read => Operation::Read {
@@ -403,29 +455,252 @@ impl Client<'_> {
         })
     }
 
+    /// The case to take of the `cases` of `edge`: each in turn, from a
+    /// first one drawn per client, so that a seed that turns an edge on
+    /// takes each of its cases soon.
+    fn turn(&mut self, edge: Edge, cases: usize) -> usize {
+        let random = self.ctx.random();
+        let turn = self
+            .turns
+            .entry(edge)
+            .or_insert_with(|| random.random_range(0..1024usize));
+        *turn += 1;
+        *turn % cases
+    }
+
+    /// A leader uuid that no call named before: never zero.
+    fn fresh_leader(&self) -> LeaderUuid {
+        LeaderUuid(self.ctx.random().random::<u128>().max(1))
+    }
+
+    /// `count` blocks of the chain from position `at`, linked to `h`, each
+    /// with `pad` bytes of padding and a nonce that no other block has.
+    fn blocks(&mut self, at: u64, mut h: Digest, count: u64, pad: u32) -> Vec<Block> {
+        let blocks = (0..count)
+            .map(|n| {
+                let block = Block {
+                    n: at.saturating_add(n + 1),
+                    prev: h,
+                    nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
+                    pad,
+                };
+                h = block.digest();
+                block
+            })
+            .collect();
+        self.written += count;
+        blocks
+    }
+
+    /// A call of `kind` on `edge`: an input that a careful client never
+    /// sends. A write on an edge carries blocks that claim the position it
+    /// names, so that a journal that takes it by mistake breaks the chain.
+    fn odd(&mut self, edge: Edge, kind: Kind) -> Option<Operation> {
+        let random = self.ctx.random();
+        let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        let leader = self.mine.or(self.view.leader);
+        let pad = self.limits.pad();
+        Some(match (edge, kind) {
+            (Edge::UnsetLeader, Kind::SetLeader) => Operation::SetLeader {
+                new: LeaderUuid(0),
+                old: self.view.leader,
+            },
+            (Edge::UnsetLeader, Kind::Truncate) => Operation::Truncate {
+                leader: LeaderUuid(0),
+                up_to: Seq(random.random_range(first..next + 1)),
+            },
+            (Edge::UnsetLeader, _) => Operation::Write {
+                leader: LeaderUuid(0),
+                seq: Seq(next),
+                blocks: self.blocks(next, self.tail.1, 1, pad),
+            },
+            (Edge::ForeignLeader, Kind::SetLeader) => Operation::SetLeader {
+                new: self.fresh_leader(),
+                old: Some(self.fresh_leader()),
+            },
+            (Edge::ForeignLeader, Kind::Truncate) => Operation::Truncate {
+                leader: self.foreign_leader(),
+                up_to: Seq(random.random_range(first..next + 1)),
+            },
+            (Edge::ForeignLeader, _) => Operation::Write {
+                leader: self.foreign_leader(),
+                seq: Seq(next),
+                blocks: self.blocks(next, self.tail.1, 1, pad),
+            },
+            (Edge::EmptyWrite, _) => Operation::Write {
+                leader: leader?,
+                seq: Seq(next),
+                blocks: Vec::new(),
+            },
+            (Edge::PastTheEnd | Edge::TakenPosition, _) => self.odd_position(edge, leader?)?,
+            (Edge::HugeRecord, _) => {
+                // One record one byte above the byte limit. The handle
+                // refuses it before it leaves: no byte of it travels.
+                let pad = u32::try_from(
+                    self.limits
+                        .bytes
+                        .saturating_add(1)
+                        .saturating_sub(Block::SIZE as u64),
+                )
+                .ok()?;
+                Operation::Write {
+                    leader: leader?,
+                    seq: Seq(next),
+                    blocks: self.blocks(next, self.tail.1, 1, pad),
+                }
+            }
+            (Edge::OddRead, _) => {
+                let mut choices = vec![next + 1, next.saturating_add(1 << 20), u64::MAX];
+                if first > 0 {
+                    choices.extend([first - 1, 0, first - 1]);
+                }
+                Operation::Read {
+                    from: Seq(choices[self.turn(edge, choices.len())]),
+                    max: random.random_range(1..17),
+                }
+            }
+            (Edge::OddMax, _) => Operation::Read {
+                from: Seq(random.random_range(first..next + 1)),
+                max: [0, u32::MAX][self.turn(edge, 2)],
+            },
+            (Edge::OddTruncate, _) => {
+                // At or past `next_seq`, every record goes, and no read can
+                // return the last block: a writer then learns H at the end
+                // from the log of the run, when a write of the last block
+                // was acknowledged ([`Registry::digest_at`]).
+                let mut choices = vec![next, next + 1, u64::MAX];
+                if first > 0 {
+                    choices.push(first - 1);
+                }
+                let up_to = choices[self.turn(edge, choices.len())];
+                Operation::Truncate {
+                    leader: leader?,
+                    up_to: Seq(up_to),
+                }
+            }
+            (Edge::OddSetLeader, _) => self.odd_set_leader()?,
+        })
+    }
+
+    /// A write on [`Edge::PastTheEnd`] or [`Edge::TakenPosition`], under
+    /// `leader`.
+    fn odd_position(&mut self, edge: Edge, leader: LeaderUuid) -> Option<Operation> {
+        let random = self.ctx.random();
+        let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        let pad = self.limits.pad();
+        if edge == Edge::PastTheEnd {
+            // The journal is at or past the `next_seq` this client saw,
+            // so a write there may be taken: it links to H at its
+            // position, from the log of the run, so that the chain
+            // stays whole if the journal reached it. A write 2^40
+            // records past the end, or at the last position, is past
+            // the end for sure.
+            let near = next + random.random_range(1..3u64);
+            let (at, prev) = match self.turn(edge, 3) {
+                0 => (near, self.registry.digest_at(near)?),
+                1 => (next.saturating_add(1 << 40), Digest(random.random())),
+                _ => (u64::MAX, Digest(random.random())),
+            };
+            Some(Operation::Write {
+                leader,
+                seq: Seq(at),
+                blocks: self.blocks(at, prev, 1, pad),
+            })
+        } else {
+            // A position below `next_seq`: inside the journal, or below
+            // its first record. The blocks are new: they differ from
+            // the ones taken there.
+            let mut choices = vec![random.random_range(first..next.max(first + 1)), first];
+            if first > 0 {
+                choices.extend([first - 1, 0]);
+            }
+            let at = choices[self.turn(edge, choices.len())];
+            if at >= next {
+                return None;
+            }
+            Some(Operation::Write {
+                leader,
+                seq: Seq(at),
+                blocks: self.blocks(at, Digest(random.random()), 1, pad),
+            })
+        }
+    }
+
+    /// A uuid that never led, or one that this client saw replaced: a
+    /// deposed writer that writes on.
+    fn foreign_leader(&mut self) -> LeaderUuid {
+        let replaced = self.replaced(true);
+        if replaced.is_empty() || self.ctx.random().random_bool(0.5) {
+            self.fresh_leader()
+        } else {
+            replaced[self.ctx.random().random_range(0..replaced.len())]
+        }
+    }
+
+    /// The uuids this client saw lead that do not lead now (nor, with
+    /// `mine`, the one this client set last).
+    fn replaced(&self, mine: bool) -> Vec<LeaderUuid> {
+        self.seen
+            .iter()
+            .copied()
+            .filter(|uuid| Some(*uuid) != self.view.leader && !(mine && Some(*uuid) == self.mine))
+            .collect()
+    }
+
+    /// A `SetLeader` on an edge.
+    ///
+    /// A leader that led before is never drawn again as `new`: the journal
+    /// trusts its clients to draw fresh uuids, and a uuid that leads again
+    /// wins again (`docs/architecture/02-data-plane.md` §2.3).
+    fn odd_set_leader(&mut self) -> Option<Operation> {
+        Some(match self.turn(Edge::OddSetLeader, 3) {
+            0 => Operation::SetLeader {
+                new: self.view.leader?,
+                old: self.view.leader,
+            },
+            1 => Operation::SetLeader {
+                new: self.fresh_leader(),
+                old: None,
+            },
+            _ => {
+                let replaced = self.replaced(false);
+                let old =
+                    *replaced.get(self.ctx.random().random_range(0..replaced.len().max(1)))?;
+                Operation::SetLeader {
+                    new: self.fresh_leader(),
+                    old: Some(old),
+                }
+            }
+        })
+    }
+
     /// The calls of the faulty phase, until `end` of simulated time.
-    async fn run(&mut self, end: u64, kinds: &[Kind], retries: bool) {
+    async fn run(&mut self, end: u64, edges: &Edges, retries: bool) {
         let mut unknown: Option<(CallId, Operation)> = None;
         while now_ms(self.ctx) < end {
             let pause = Duration::from_millis(self.ctx.random().random_range(0..200));
             if self.ctx.time().sleep(pause).await.is_err() {
                 return;
             }
+            let mut again = false;
             let (call, op) = match unknown.take() {
                 Some(retry) if retries && self.ctx.random().random_bool(0.5) => {
+                    again = true;
                     assert_sometimes!(true, "journal-sim: a call is sent again");
+                    self.registry
+                        .record(now_ms(self.ctx), Event::Input("a call sent again"));
                     retry
                 }
                 _ => {
                     let leader_first = Operation::SetLeader {
-                        new: LeaderUuid(self.ctx.random().random::<u128>().max(1)),
+                        new: self.fresh_leader(),
                         old: self.view.leader,
                     };
-                    let op = self.draw(kinds).unwrap_or(leader_first);
+                    let op = self.draw(edges).unwrap_or(leader_first);
                     (self.new_call(), op)
                 }
             };
-            if self.send(call, &op).await == Answer::Unknown {
+            if self.send(call, &op, again).await == Answer::Unknown {
                 unknown = Some((call, op));
             }
         }
@@ -444,7 +719,7 @@ impl Client<'_> {
                 )));
             }
             let op = Operation::Read { from, max: 64 };
-            match self.send(call, &op).await {
+            match self.send(call, &op, false).await {
                 Answer::Records { blocks, view, .. } => {
                     from = Seq(from.0 + blocks.len() as u64);
                     if from >= view.next_seq {
@@ -525,6 +800,128 @@ struct Operator<'a> {
     /// The moves that can still start or run, with the tag that they
     /// started at (`None`: no answer came), and the nodes they name.
     open: Vec<(Option<ConfigTag>, BTreeSet<TaskId>)>,
+    /// What it read last, and what it asked: the input classes of its
+    /// changes are judged from it.
+    belief: inputs::OperatorBelief,
+    /// The odd changes that this seed turns on, and how often.
+    edges: ChangeEdges,
+    /// The odd changes that it made.
+    taken: BTreeSet<ChangeEdge>,
+}
+
+/// The configuration in force, as the operator read it in one round.
+struct Read<'a> {
+    since: ConfigTag,
+    members: &'a [TaskId],
+    pool: &'a [TaskId],
+    moving: bool,
+    generation: u64,
+    matchmakers: &'a [TaskId],
+    matchmaker_pool: &'a [TaskId],
+    handing_over: bool,
+}
+
+/// A change that a careful operator never makes, or makes rarely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ChangeEdge {
+    /// A move from a tag below the one it read.
+    StaleSince,
+    /// A move from a tag that no configuration has.
+    ForgedSince,
+    /// A move onto the members in force.
+    Unchanged,
+    /// A move that names a node outside the pool.
+    OutsidePool,
+    /// A move onto no member.
+    EmptySet,
+    /// A move that names a node twice.
+    RepeatedId,
+    /// A move onto one, two or four nodes.
+    OddSize,
+    /// A move while a move runs.
+    WhileMoving,
+    /// A retirement of a member of the configuration in force.
+    RetireMember,
+    /// A retirement of a node that retired.
+    RetireAgain,
+    /// A handover: from a stale generation (0), from a forged one (1),
+    /// onto the set in force (2), with a matchmaker outside the pool (3),
+    /// onto no matchmaker (4), with a repeated matchmaker (5), while a
+    /// handover runs (6), onto one matchmaker (7), or onto two or four
+    /// (8).
+    HandOver(u8),
+}
+
+/// The odd changes of a seed: each is on with odds of three in four, and
+/// the operator takes one on a share of its rounds drawn per seed.
+struct ChangeEdges {
+    on: Vec<ChangeEdge>,
+    rate: f64,
+}
+
+impl ChangeEdges {
+    fn draw(random: &impl RandomProvider, moves: bool, retire: bool, hand_over: bool) -> Self {
+        let mut all = Vec::new();
+        if moves {
+            all.extend([
+                ChangeEdge::StaleSince,
+                ChangeEdge::ForgedSince,
+                ChangeEdge::Unchanged,
+                ChangeEdge::OutsidePool,
+                ChangeEdge::EmptySet,
+                ChangeEdge::RepeatedId,
+                ChangeEdge::OddSize,
+                ChangeEdge::WhileMoving,
+            ]);
+        }
+        if retire {
+            all.extend([ChangeEdge::RetireMember, ChangeEdge::RetireAgain]);
+        }
+        if hand_over {
+            all.extend((0..9).map(ChangeEdge::HandOver));
+        }
+        let on = all
+            .into_iter()
+            .filter(|_| random.random_bool(0.75))
+            .collect();
+        let rate = [0.1, 0.25, 0.5][random.random_range(0..3usize)];
+        Self { on, rate }
+    }
+
+    /// The odd change of this round, if the draw takes one: among the
+    /// edges that apply to what the operator knows (a node that retired, a
+    /// set after a handover). An edge not `taken` yet comes first, on half
+    /// of the rounds, so that a seed takes each edge it turns on early.
+    fn pick(
+        &self,
+        random: &impl RandomProvider,
+        retired: bool,
+        handed_over: bool,
+        taken: &BTreeSet<ChangeEdge>,
+    ) -> Option<ChangeEdge> {
+        let fit: Vec<ChangeEdge> = self
+            .on
+            .iter()
+            .copied()
+            .filter(|edge| match edge {
+                ChangeEdge::RetireAgain => retired,
+                ChangeEdge::HandOver(0) => handed_over,
+                _ => true,
+            })
+            .collect();
+        let new: Vec<ChangeEdge> = fit
+            .iter()
+            .copied()
+            .filter(|edge| !taken.contains(edge))
+            .collect();
+        if !new.is_empty() && random.random_bool(0.5) {
+            return Some(new[random.random_range(0..new.len())]);
+        }
+        if fit.is_empty() || !random.random_bool(self.rate) {
+            return None;
+        }
+        Some(fit[random.random_range(0..fit.len())])
+    }
 }
 
 impl Operator<'_> {
@@ -560,11 +957,54 @@ impl Operator<'_> {
             asked: BTreeSet::new(),
             retiring: BTreeSet::new(),
             open: Vec::new(),
+            belief: inputs::OperatorBelief::default(),
+            edges: ChangeEdges::draw(ctx.random(), moves, retire, hand_over),
+            taken: BTreeSet::new(),
         })
     }
 
-    async fn send(&self, change: Change) -> ChangeAnswer {
+    async fn send(&mut self, change: Change) -> ChangeAnswer {
+        for class in inputs::of_change(&change, &self.belief) {
+            self.registry.record(now_ms(self.ctx), Event::Input(class));
+        }
         let answer = self.journal.change(&change, CALL_TIMEOUT).await;
+        match (&change, &answer) {
+            (
+                Change::Members,
+                ChangeAnswer::Members {
+                    since,
+                    members,
+                    pool,
+                    moving,
+                    generation,
+                    matchmakers,
+                    matchmaker_pool,
+                    handing_over,
+                },
+            ) => {
+                let belief = &mut self.belief;
+                belief.since = *since;
+                belief.members.clone_from(members);
+                belief.pool.clone_from(pool);
+                belief.moving = *moving;
+                belief.generation = *generation;
+                belief.matchmakers.clone_from(matchmakers);
+                belief.matchmaker_pool.clone_from(matchmaker_pool);
+                belief.handing_over = *handing_over;
+            }
+            (Change::Reconfigure { .. }, ChangeAnswer::Started(_)) => self.belief.moving = true,
+            (Change::HandOver { .. }, ChangeAnswer::HandingOver(_)) => {
+                self.belief.handing_over = true;
+            }
+            (Change::Retire(node), ChangeAnswer::Retired) => {
+                self.belief.asked.insert(*node);
+                self.belief.retired.insert(*node);
+            }
+            (Change::Retire(node), _) => {
+                self.belief.asked.insert(*node);
+            }
+            _ => {}
+        }
         self.registry.record(
             now_ms(self.ctx),
             Event::Change {
@@ -578,7 +1018,7 @@ impl Operator<'_> {
     /// The changes of the faulty phase, until `end` of simulated time.
     async fn run(&mut self, end: u64) {
         while now_ms(self.ctx) < end {
-            let pause = Duration::from_millis(self.ctx.random().random_range(0..1000));
+            let pause = Duration::from_millis(self.ctx.random().random_range(0..400));
             if self.ctx.time().sleep(pause).await.is_err() {
                 return;
             }
@@ -611,7 +1051,25 @@ impl Operator<'_> {
             let hand_over = self.hand_over
                 && !handing_over
                 && (!self.moves || self.ctx.random().random_bool(0.3));
-            if retire {
+            let read = Read {
+                since,
+                members: &members,
+                pool: &pool,
+                moving,
+                generation,
+                matchmakers: &matchmakers,
+                matchmaker_pool: &matchmaker_pool,
+                handing_over,
+            };
+            if let Some(edge) = self.edges.pick(
+                self.ctx.random(),
+                !self.belief.retired.is_empty(),
+                generation > 0,
+                &self.taken,
+            ) {
+                self.taken.insert(edge);
+                self.odd(edge, &read).await;
+            } else if retire {
                 self.retire_one(&members, &pool).await;
             } else if hand_over {
                 self.hand_over(generation, &matchmakers, &matchmaker_pool)
@@ -619,6 +1077,164 @@ impl Operator<'_> {
             } else if self.moves && !moving {
                 self.move_to_new(since, &members, &pool).await;
             }
+        }
+    }
+
+    /// A change on `edge`: a change that a careful operator never makes,
+    /// or makes rarely. It keeps the rules of an operator: it never names a
+    /// node that it asked to retire, and a move that may start is open.
+    async fn odd(&mut self, edge: ChangeEdge, read: &Read<'_>) {
+        let random = self.ctx.random();
+        let free: Vec<TaskId> = read
+            .pool
+            .iter()
+            .filter(|id| !self.asked.contains(id))
+            .copied()
+            .collect();
+        let outside = |pool: &[TaskId]| TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1);
+        match edge {
+            ChangeEdge::StaleSince | ChangeEdge::ForgedSince => {
+                let since = if edge == ChangeEdge::ForgedSince {
+                    ConfigTag(u64::MAX, 0)
+                } else if read.since.0 > 0 {
+                    ConfigTag(read.since.0 - 1, read.since.1)
+                } else {
+                    return;
+                };
+                let members = self.draw(&free, &[3, 5]);
+                self.start_move(since, members).await;
+            }
+            ChangeEdge::Unchanged => {
+                // The members in force may hold a node that it asked to
+                // retire: such a move, if the configuration moved since
+                // the read, names that node again.
+                if read.members.iter().any(|id| self.asked.contains(id)) {
+                    return;
+                }
+                self.start_move(read.since, read.members.to_vec()).await;
+            }
+            ChangeEdge::OutsidePool => {
+                let mut members = self.draw(&free, &[2, 4]);
+                members.push(outside(read.pool));
+                self.start_move(read.since, members).await;
+            }
+            ChangeEdge::EmptySet => {
+                self.start_move(read.since, Vec::new()).await;
+            }
+            ChangeEdge::RepeatedId => {
+                let mut members = self.draw(&free, &[2, 3, 4]);
+                if let Some(&id) = members.first() {
+                    members.push(id);
+                }
+                self.start_move(read.since, members).await;
+            }
+            ChangeEdge::OddSize => {
+                let members = self.draw(&free, &[1, 2, 4]);
+                self.start_move(read.since, members).await;
+            }
+            ChangeEdge::WhileMoving => {
+                // A move, then at once a second one from the same read: the
+                // first one runs, as the operator knows from its answer.
+                let members = self.draw(&free, &[3, 5]);
+                if read.moving || self.start_move(read.since, members).await {
+                    let members = self.draw(&free, &[3, 5]);
+                    self.start_move(read.since, members).await;
+                }
+            }
+            ChangeEdge::RetireMember => {
+                let members: Vec<TaskId> = read
+                    .members
+                    .iter()
+                    .filter(|id| !self.asked.contains(id))
+                    .copied()
+                    .collect();
+                if members.is_empty() {
+                    return;
+                }
+                let node = members[random.random_range(0..members.len())];
+                self.ask_retire(node).await;
+            }
+            ChangeEdge::RetireAgain => {
+                let retired: Vec<TaskId> = self.belief.retired.iter().copied().collect();
+                if retired.is_empty() {
+                    return;
+                }
+                let node = retired[random.random_range(0..retired.len())];
+                self.send(Change::Retire(node)).await;
+            }
+            ChangeEdge::HandOver(case) => self.odd_hand_over(case, read).await,
+        }
+    }
+
+    /// A handover on case `case` of [`ChangeEdge::HandOver`]: a stale or
+    /// forged generation, the set in force, a set with a matchmaker outside
+    /// the pool, an empty set, a repeated id, a second handover at once, or
+    /// a set of an odd or even size.
+    async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) {
+        let pool = read.matchmaker_pool;
+        let (generation, matchmakers) = match case {
+            0 if read.generation == 0 => return,
+            0 => (read.generation - 1, self.draw(pool, &[3])),
+            1 => (u64::MAX, self.draw(pool, &[3])),
+            2 => (read.generation, read.matchmakers.to_vec()),
+            3 => {
+                let mut set = self.draw(pool, &[2]);
+                set.push(TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1));
+                (read.generation, set)
+            }
+            4 => (read.generation, Vec::new()),
+            6 => {
+                // A handover, then at once a second one: the first
+                // one runs, as the operator knows from its answer.
+                let first = Change::HandOver {
+                    generation: read.generation,
+                    matchmakers: self.draw(pool, &[3, 5]),
+                };
+                if !read.handing_over
+                    && !matches!(self.send(first).await, ChangeAnswer::HandingOver(_))
+                {
+                    return;
+                }
+                (read.generation, self.draw(pool, &[3, 5]))
+            }
+            5 => {
+                let mut set = self.draw(pool, &[2, 3]);
+                if let Some(&id) = set.first() {
+                    set.push(id);
+                }
+                (read.generation, set)
+            }
+            7 => (read.generation, self.draw(pool, &[1])),
+            _ => (read.generation, self.draw(pool, &[2, 4])),
+        };
+        self.send(Change::HandOver {
+            generation,
+            matchmakers,
+        })
+        .await;
+    }
+
+    /// Sends a move onto `members` from the configuration bound to
+    /// `since`, and keeps it open when it may start. Returns whether it
+    /// started.
+    async fn start_move(&mut self, since: ConfigTag, members: Vec<TaskId>) -> bool {
+        let named: BTreeSet<TaskId> = members.iter().copied().collect();
+        let started = match self.send(Change::Reconfigure { since, members }).await {
+            ChangeAnswer::Started(tag) => Some(tag),
+            ChangeAnswer::Unknown => None,
+            _ => return false,
+        };
+        self.open.push((started, named));
+        started.is_some()
+    }
+
+    /// Asks `node` to retire, and keeps it among the nodes it asked.
+    async fn ask_retire(&mut self, node: TaskId) {
+        self.asked.insert(node);
+        self.retiring.insert(node);
+        if self.send(Change::Retire(node)).await == ChangeAnswer::Retired {
+            assert_sometimes!(true, "journal-sim: a node retires");
+            self.retiring.remove(&node);
         }
     }
 
@@ -699,12 +1315,7 @@ impl Operator<'_> {
             return;
         }
         let node = candidates[self.ctx.random().random_range(0..candidates.len())];
-        self.asked.insert(node);
-        self.retiring.insert(node);
-        if self.send(Change::Retire(node)).await == ChangeAnswer::Retired {
-            assert_sometimes!(true, "journal-sim: a node retires");
-            self.retiring.remove(&node);
-        }
+        self.ask_retire(node).await;
     }
 }
 
@@ -720,12 +1331,12 @@ impl Workload for JournalWorkload {
         registry.record(now_ms(ctx), Event::Limits(limits));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
-        let kinds = Kind::enabled();
+        let edges = Edges::draw(ctx.random(), &Kind::enabled());
         let count = ctx.random().random_range(1..4u32);
         let end = now_ms(ctx) + u64::try_from(RUN_FOR.as_millis()).unwrap_or(u64::MAX);
         let retries = self.level.retries();
         let clients = (0..count).map(|id| {
-            let kinds = kinds.clone();
+            let edges = edges.clone();
             let mut client = Client {
                 id: ClientId(id),
                 ctx,
@@ -737,8 +1348,12 @@ impl Workload for JournalWorkload {
                 written: 0,
                 tail: (Seq(0), Digest::EMPTY),
                 limits,
+                seen: BTreeSet::new(),
+                classify: true,
+                turns: BTreeMap::new(),
+                taken: BTreeMap::new(),
             };
-            async move { client.run(end, &kinds, retries).await }
+            async move { client.run(end, &edges, retries).await }
         });
         let operator = async {
             if let Some(mut operator) =
@@ -776,6 +1391,10 @@ impl Workload for JournalWorkload {
             written: 0,
             tail: (Seq(0), Digest::EMPTY),
             limits: WriteLimits::of(ctx),
+            seen: BTreeSet::new(),
+            classify: false,
+            turns: BTreeMap::new(),
+            taken: BTreeMap::new(),
         };
         let system = Arc::clone(&self.system);
         let quiet = async {

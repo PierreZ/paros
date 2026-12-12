@@ -164,6 +164,10 @@ pub enum Event {
         /// Its answer.
         answer: ChangeAnswer,
     },
+    /// The next call or change falls into this input class
+    /// ([`crate::inputs::CLASSES`]). No judge reads it: a campaign counts
+    /// the classes, to show what the workload tried.
+    Input(&'static str),
 }
 
 impl Event {
@@ -183,7 +187,8 @@ impl Event {
             | Event::AppendBlock { .. }
             | Event::Quiet
             | Event::Limits(_)
-            | Event::Change { .. } => None,
+            | Event::Change { .. }
+            | Event::Input(_) => None,
         }
     }
 }
@@ -237,6 +242,24 @@ impl Registry {
     #[must_use]
     pub fn since(&self, from: usize) -> Vec<Stamped> {
         self.lock().get(from..).map_or_else(Vec::new, <[_]>::to_vec)
+    }
+
+    /// `H` after block `n` of the chain, as the last acknowledged write of
+    /// that block recorded it ([`Event::AppendBlock`]); [`Digest::EMPTY`]
+    /// for `n = 0`. A writer learns it here when a truncate let every
+    /// record go, so that no read can return the last block.
+    #[must_use]
+    pub fn digest_at(&self, n: u64) -> Option<Digest> {
+        if n == 0 {
+            return Some(Digest::EMPTY);
+        }
+        self.lock()
+            .iter()
+            .rev()
+            .find_map(|stamped| match stamped.event {
+                Event::AppendBlock { n: at, h, .. } if at == n => Some(h),
+                _ => None,
+            })
     }
 
     /// How many events the registry holds.

@@ -156,7 +156,7 @@ impl ParosJournal {
     /// wipes: the kill policy lets a configuration lose one node more than
     /// a majority allows and asks for no spare, and the shard gate of
     /// moonpool, the second guard, is off for the nodes. A judge must turn red on it: the edge of
-    /// [`kill_policy`] is the edge.
+    /// `kill_policy` is the edge.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -818,9 +818,7 @@ fn refusal(error: CallError) -> Answer {
         CallError::LeaderRefused(at) => Answer::LeaderRefused(view(at)),
         CallError::TruncateRefused(at) => Answer::TruncateRefused(view(at)),
         CallError::Unknown => Answer::Unknown,
-        CallError::WrongMode(at) => {
-            panic!("a single-writer call refused as the other mode: {at:?}")
-        }
+        CallError::WrongMode(at) => Answer::WrongMode(view(at)),
         CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::ChangeRefused(_)

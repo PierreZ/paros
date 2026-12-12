@@ -1,0 +1,237 @@
+//! The judge of the inputs that the journal must refuse: each one gets
+//! exactly the refusal that the journal promises, never an acceptance and
+//! never another answer.
+//!
+//! The workload sends inputs that a careful client never sends: the unset
+//! leader uuid, an empty write, a write at the last position, a change of
+//! members with no member or with one outside the pool, a change with a
+//! tag or a generation that no configuration can have. Each rule below
+//! needs only the call and its answer, never the true state of the
+//! journal, so the judge decides it from the stream alone. A call with no
+//! answer ([`Answer::Unknown`]) is never red here: liveness is judged in
+//! the quiet tail, and a campaign asks that each refusal is seen.
+//!
+//! - A write or a truncate under the unset uuid (zero) is refused as the
+//!   wrong mode (or too large, before any node judges it). An answer
+//!   `WrongMode` to any other call is red.
+//! - A `SetLeader` to the unset uuid, or whose `new` is its `old`, or
+//!   whose `old` no `SetLeader` sent before it named as `new`, is refused.
+//! - A write with no block is refused, or truncated.
+//! - A write at position `u64::MAX` is refused: no journal reaches it.
+//! - No view names a `first_seq` above its `next_seq`.
+//! - A move with no member, or bound to the tag `u64::MAX`, never starts;
+//!   a move that names a node outside the pool is refused "unknown member".
+//! - A handover to no matchmaker, or of the generation `u64::MAX`, never
+//!   starts; one that names a matchmaker outside the matchmaker pool is
+//!   refused "unknown member".
+//! - A node that answered that it retired answers a later retire with
+//!   `Retired` again, or not at all: it never runs again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::event::{Event, Stamped};
+use crate::judge::{Calls, Judge, Verdict, red};
+use crate::operation::{Answer, Change, ChangeAnswer, LeaderUuid, Operation};
+use crate::topology::TaskId;
+
+/// Turns red when an input that the journal must refuse gets another
+/// answer.
+#[derive(Debug, Default)]
+pub struct Inputs {
+    calls: Calls,
+    /// The pool of nodes and the pool of matchmakers, as the first
+    /// `Members` answer names them.
+    pools: Option<(BTreeSet<TaskId>, BTreeSet<TaskId>)>,
+    /// The nodes that answered that they retired.
+    retired: BTreeSet<TaskId>,
+    /// Every leader uuid that a `SetLeader` named as `new`, with the place
+    /// of its first send.
+    named: BTreeMap<LeaderUuid, u64>,
+    verdict: Option<Verdict>,
+}
+
+impl Inputs {
+    fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
+        self.calls.observe(event);
+        let at = event.seq;
+        if let Event::Call {
+            op: Operation::SetLeader { new, .. },
+            ..
+        } = &event.event
+        {
+            self.named.entry(*new).or_insert(at);
+        }
+        match &event.event {
+            Event::Answer { call, answer, .. } => {
+                if let Some(view) = answer.view()
+                    && view.first_seq > view.next_seq
+                {
+                    return Some(red(
+                        at,
+                        format!("the view {view:?} names a first_seq above its next_seq"),
+                    ));
+                }
+                let (op, sent) = self.calls.get(*call)?;
+                if let Operation::SetLeader { old: Some(old), .. } = op
+                    && self.named.get(old).is_none_or(|first| *first >= sent)
+                    && !matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown)
+                {
+                    return Some(red(
+                        at,
+                        format!(
+                            "call {} ({op:?}) was answered {}: a set leader whose old \
+                             leader no set leader named before is refused",
+                            call.0,
+                            answer.kind()
+                        ),
+                    ));
+                }
+                call_rule(op, answer).map(|rule| {
+                    red(
+                        at,
+                        format!(
+                            "call {} ({op:?}) was answered {}: {rule}",
+                            call.0,
+                            answer.kind()
+                        ),
+                    )
+                })
+            }
+            Event::Change { change, answer } => {
+                let rule = self.change_rule(change, answer)?;
+                Some(red(
+                    at,
+                    format!(
+                        "the change {change:?} was answered {}: {rule}",
+                        answer.kind()
+                    ),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// The rule that the answer to `change` breaks, if any.
+    fn change_rule(&mut self, change: &Change, answer: &ChangeAnswer) -> Option<&'static str> {
+        if let ChangeAnswer::Members {
+            pool,
+            matchmaker_pool,
+            ..
+        } = answer
+        {
+            self.pools.get_or_insert_with(|| {
+                (
+                    pool.iter().copied().collect(),
+                    matchmaker_pool.iter().copied().collect(),
+                )
+            });
+        }
+        let outside =
+            |named: &[TaskId], pool: &BTreeSet<TaskId>| named.iter().any(|id| !pool.contains(id));
+        let refused_unknown = matches!(
+            answer,
+            ChangeAnswer::Refused("unknown member") | ChangeAnswer::Unknown
+        );
+        match change {
+            Change::Reconfigure { since, members } => {
+                if let Some((pool, _)) = &self.pools
+                    && outside(members, pool)
+                    && !refused_unknown
+                {
+                    return Some(
+                        "a move that names a node outside the pool is refused \"unknown member\"",
+                    );
+                }
+                let started = matches!(answer, ChangeAnswer::Started(_));
+                if started && members.is_empty() {
+                    return Some("a move with no member never starts");
+                }
+                if started && since.0 == u64::MAX {
+                    return Some("a move bound to a tag that no configuration has never starts");
+                }
+                None
+            }
+            Change::HandOver {
+                generation,
+                matchmakers,
+            } => {
+                if let Some((_, pool)) = &self.pools
+                    && outside(matchmakers, pool)
+                    && !refused_unknown
+                {
+                    return Some(
+                        "a handover that names a matchmaker outside the matchmaker pool is refused \"unknown member\"",
+                    );
+                }
+                let started = matches!(answer, ChangeAnswer::HandingOver(_));
+                if started && matchmakers.is_empty() {
+                    return Some("a handover to no matchmaker never starts");
+                }
+                if started && *generation == u64::MAX {
+                    return Some("a handover of a generation that no set has never starts");
+                }
+                None
+            }
+            Change::Retire(node) => {
+                let again = self.retired.contains(node);
+                if *answer == ChangeAnswer::Retired {
+                    self.retired.insert(*node);
+                }
+                (again && !matches!(answer, ChangeAnswer::Retired | ChangeAnswer::Unknown))
+                    .then_some("a node that retired never runs again: a later retire is answered retired, or not at all")
+            }
+            Change::Members => None,
+        }
+    }
+}
+
+/// The rule that `answer` to `op` breaks, if any.
+fn call_rule(op: &Operation, answer: &Answer) -> Option<&'static str> {
+    let wrong_mode = matches!(answer, Answer::WrongMode(_));
+    match op {
+        Operation::Write { leader, .. } | Operation::Truncate { leader, .. } if leader.0 == 0 => {
+            (!matches!(
+                answer,
+                Answer::WrongMode(_) | Answer::TooLarge | Answer::Unknown
+            ))
+            .then_some("a call under the unset leader uuid is refused as the wrong mode")
+        }
+        _ if wrong_mode => Some("only a call under the unset leader uuid is the wrong mode"),
+        Operation::SetLeader { new, .. } if new.0 == 0 => {
+            (!matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown))
+                .then_some("a set leader to the unset uuid is refused")
+        }
+        Operation::SetLeader { new, old } if Some(*new) == *old => {
+            (!matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown))
+                .then_some("a set leader whose new leader is its old one is refused")
+        }
+        Operation::Write { blocks, .. } if blocks.is_empty() => (!matches!(
+            answer,
+            Answer::Refused(_) | Answer::Truncated(_) | Answer::Unknown
+        ))
+        .then_some("a write with no block is refused"),
+        Operation::Write { seq, .. } if seq.0 == u64::MAX => (!matches!(
+            answer,
+            Answer::Refused(_) | Answer::TooLarge | Answer::Unknown
+        ))
+        .then_some("a write at position u64::MAX is refused: no journal reaches it"),
+        _ => None,
+    }
+}
+
+impl Judge for Inputs {
+    fn name(&self) -> &'static str {
+        "inputs"
+    }
+
+    fn observe(&mut self, event: &Stamped) -> Verdict {
+        if self.verdict.is_none() {
+            self.verdict = self.judge(event);
+        }
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+
+    fn finish(&mut self) -> Verdict {
+        self.verdict.clone().unwrap_or(Verdict::Green)
+    }
+}

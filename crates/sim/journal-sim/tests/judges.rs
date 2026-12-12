@@ -9,7 +9,10 @@
 
 use journal_sim::event::{AcceptorId, Ballot, CallId, ClientId, Event, Stamped, VoteRecord};
 use journal_sim::judge::{self, Verdict};
-use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
+use journal_sim::operation::{
+    Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
+};
+use journal_sim::topology::TaskId;
 use journal_sim::writes::WriteLimits;
 
 const L1: LeaderUuid = LeaderUuid(11);
@@ -68,7 +71,10 @@ impl History {
             answer,
         });
         if let Some((seq, blocks)) = acked {
-            for (n, block) in (seq.0 + 1..).zip(blocks) {
+            for (n, block) in (1u64..)
+                .zip(blocks)
+                .map(|(i, block)| (seq.0.saturating_add(i), block))
+            {
                 self.push(Event::AppendBlock {
                     client,
                     n,
@@ -1129,4 +1135,423 @@ fn a_block_of_another_chain_breaks_the_chain() {
     );
     let at = tail(&mut h, 0, vec![b1, stranger], view(L1, 2, 0));
     h.assert_red("chain", at, "a hole, a swap");
+}
+
+/// The odd inputs of a careful journal, each with its refusal: the unset
+/// leader, an empty write, a write at the last position, a read there, a
+/// set leader to the unset uuid or to its old leader or from a leader that
+/// never led, and the changes that the journal refuses.
+fn refused_inputs() -> History {
+    let (mut h, [_, _, b3]) = start();
+    let next = Block {
+        n: 4,
+        prev: b3.digest(),
+        nonce: 4,
+        pad: 0,
+    };
+    let at = view(L1, 3, 0);
+    h.call(
+        OTHER,
+        Operation::Write {
+            leader: LeaderUuid(0),
+            seq: Seq(3),
+            blocks: vec![next],
+        },
+        Answer::WrongMode(at),
+    );
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: LeaderUuid(0),
+            up_to: Seq(1),
+        },
+        Answer::WrongMode(at),
+    );
+    h.call(
+        OTHER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![],
+        },
+        Answer::Refused(at),
+    );
+    h.call(
+        OTHER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(u64::MAX),
+            blocks: vec![next],
+        },
+        Answer::Refused(at),
+    );
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(u64::MAX),
+            max: 4,
+        },
+        Answer::Records {
+            from: Seq(u64::MAX),
+            blocks: vec![],
+            view: at,
+        },
+    );
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(1),
+            max: 0,
+        },
+        Answer::Records {
+            from: Seq(1),
+            blocks: vec![],
+            view: at,
+        },
+    );
+    for (new, old) in [
+        (LeaderUuid(0), Some(L1)),
+        (L1, Some(L1)),
+        (LeaderUuid(99), Some(LeaderUuid(98))),
+    ] {
+        h.call(
+            OTHER,
+            Operation::SetLeader { new, old },
+            Answer::LeaderRefused(at),
+        );
+    }
+    refused_changes(&mut h);
+    h
+}
+
+/// The changes of [`refused_inputs`], each with its refusal: a move or a
+/// handover with a member outside the pool, an empty set, a forged tag or
+/// generation, and a retire of a node that retired.
+fn refused_changes(h: &mut History) {
+    h.push(Event::Change {
+        change: Change::Members,
+        answer: members(),
+    });
+    for change in [
+        Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![TaskId(0), TaskId(9)],
+        },
+        Change::HandOver {
+            generation: 0,
+            matchmakers: vec![TaskId(5), TaskId(9)],
+        },
+    ] {
+        h.push(Event::Change {
+            change,
+            answer: ChangeAnswer::Refused("unknown member"),
+        });
+    }
+    for change in [
+        Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![],
+        },
+        Change::Reconfigure {
+            since: ConfigTag(u64::MAX, 0),
+            members: vec![TaskId(0), TaskId(1), TaskId(3)],
+        },
+        Change::HandOver {
+            generation: u64::MAX,
+            matchmakers: vec![TaskId(5)],
+        },
+        Change::HandOver {
+            generation: 0,
+            matchmakers: vec![],
+        },
+    ] {
+        h.push(Event::Change {
+            change,
+            answer: ChangeAnswer::Refused("stale"),
+        });
+    }
+    h.push(Event::Change {
+        change: Change::Retire(TaskId(3)),
+        answer: ChangeAnswer::Retired,
+    });
+    h.push(Event::Change {
+        change: Change::Retire(TaskId(3)),
+        answer: ChangeAnswer::Unknown,
+    });
+}
+
+/// The configuration in force of [`refused_inputs`]: nodes 0 to 3 in the
+/// pool, matchmakers 4 to 6.
+fn members() -> ChangeAnswer {
+    ChangeAnswer::Members {
+        since: ConfigTag(1, 1),
+        members: vec![TaskId(0), TaskId(1), TaskId(2)],
+        pool: vec![TaskId(0), TaskId(1), TaskId(2), TaskId(3)],
+        moving: false,
+        generation: 0,
+        matchmakers: vec![TaskId(4), TaskId(5), TaskId(6)],
+        matchmaker_pool: vec![TaskId(4), TaskId(5), TaskId(6)],
+        handing_over: false,
+    }
+}
+
+#[test]
+fn odd_inputs_with_their_refusals_are_green() {
+    let mut h = refused_inputs();
+    let [b1, b2, b3] = chain();
+    tail(&mut h, 0, vec![b1, b2, b3], view(L1, 3, 0));
+    h.assert_green();
+}
+
+#[test]
+fn a_write_under_the_unset_leader_that_is_refused_otherwise_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Write {
+            leader: LeaderUuid(0),
+            seq: Seq(3),
+            blocks: vec![],
+        },
+        Answer::Refused(view(L1, 3, 0)),
+    );
+    h.assert_red("inputs", at, "refused as the wrong mode");
+}
+
+#[test]
+fn a_truncate_under_the_unset_leader_that_trims_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: LeaderUuid(0),
+            up_to: Seq(1),
+        },
+        Answer::Trimmed(view(L1, 3, 1)),
+    );
+    h.assert_red("inputs", at, "refused as the wrong mode");
+}
+
+#[test]
+fn a_wrong_mode_answer_to_a_fenced_call_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(1),
+        },
+        Answer::WrongMode(view(L1, 3, 0)),
+    );
+    h.assert_red("inputs", at, "only a call under the unset leader uuid");
+}
+
+#[test]
+fn a_set_leader_to_the_unset_uuid_that_wins_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: LeaderUuid(0),
+            old: Some(L1),
+        },
+        Answer::Leader(view(L1, 3, 0)),
+    );
+    h.assert_red("inputs", at, "set leader to the unset uuid");
+}
+
+#[test]
+fn a_set_leader_to_its_old_leader_that_wins_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L1,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L1, 3, 0)),
+    );
+    h.assert_red("inputs", at, "new leader is its old one");
+}
+
+#[test]
+fn a_set_leader_from_a_leader_that_never_led_that_wins_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(LeaderUuid(98)),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.assert_red("inputs", at, "no set leader named before");
+}
+
+#[test]
+fn an_empty_write_that_is_taken_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 0,
+        },
+    );
+    h.assert_red("inputs", at, "a write with no block is refused");
+}
+
+#[test]
+fn a_write_at_the_last_position_that_is_taken_is_red_and_the_chain_does_not_overflow() {
+    let (mut h, [_, _, b3]) = start();
+    let blocks = (0..2)
+        .map(|nonce| Block {
+            n: u64::MAX,
+            prev: b3.digest(),
+            nonce: 10 + nonce,
+            pad: 0,
+        })
+        .collect();
+    let at = h.call(
+        OTHER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(u64::MAX),
+            blocks,
+        },
+        Answer::Written {
+            seq: Seq(u64::MAX),
+            count: 2,
+        },
+    );
+    h.assert_red("inputs", at, "position u64::MAX is refused");
+    assert!(h.verdict("chain").is_red(), "the chain breaks too");
+}
+
+#[test]
+fn a_view_with_first_seq_above_next_seq_is_red() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(u64::MAX),
+        },
+        Answer::Trimmed(view(L1, 3, 3)),
+    );
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(3),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(3),
+            blocks: vec![],
+            view: view(L1, 3, 4),
+        },
+    );
+    h.assert_red("inputs", at, "first_seq above its next_seq");
+}
+
+/// `refused_inputs` with `answer` in place of the refusal of `change`.
+fn change_answered(change: Change, answer: ChangeAnswer) -> (History, u64) {
+    let (mut h, _) = start();
+    h.push(Event::Change {
+        change: Change::Members,
+        answer: members(),
+    });
+    let at = h.push(Event::Change { change, answer });
+    (h, at)
+}
+
+#[test]
+fn a_move_outside_the_pool_refused_for_another_reason_is_red() {
+    let (h, at) = change_answered(
+        Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![TaskId(0), TaskId(9)],
+        },
+        ChangeAnswer::Refused("stale"),
+    );
+    h.assert_red("inputs", at, "outside the pool is refused");
+}
+
+#[test]
+fn a_handover_outside_the_pool_that_starts_is_red() {
+    let (h, at) = change_answered(
+        Change::HandOver {
+            generation: 0,
+            matchmakers: vec![TaskId(4), TaskId(9)],
+        },
+        ChangeAnswer::HandingOver(0),
+    );
+    h.assert_red("inputs", at, "outside the matchmaker pool");
+}
+
+#[test]
+fn a_move_with_no_member_that_starts_is_red() {
+    let (h, at) = change_answered(
+        Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![],
+        },
+        ChangeAnswer::Started(ConfigTag(2, 1)),
+    );
+    h.assert_red("inputs", at, "no member never starts");
+}
+
+#[test]
+fn a_move_from_a_forged_tag_that_starts_is_red() {
+    let (h, at) = change_answered(
+        Change::Reconfigure {
+            since: ConfigTag(u64::MAX, 0),
+            members: vec![TaskId(1), TaskId(2), TaskId(3)],
+        },
+        ChangeAnswer::Started(ConfigTag(2, 1)),
+    );
+    h.assert_red("inputs", at, "no configuration has never starts");
+}
+
+#[test]
+fn a_handover_to_no_matchmaker_that_starts_is_red() {
+    let (h, at) = change_answered(
+        Change::HandOver {
+            generation: 0,
+            matchmakers: vec![],
+        },
+        ChangeAnswer::HandingOver(0),
+    );
+    h.assert_red("inputs", at, "no matchmaker never starts");
+}
+
+#[test]
+fn a_handover_of_a_forged_generation_that_starts_is_red() {
+    let (h, at) = change_answered(
+        Change::HandOver {
+            generation: u64::MAX,
+            matchmakers: vec![TaskId(5)],
+        },
+        ChangeAnswer::HandingOver(u64::MAX),
+    );
+    h.assert_red("inputs", at, "no set has never starts");
+}
+
+#[test]
+fn a_retired_node_that_answers_again_as_running_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::Change {
+        change: Change::Retire(TaskId(3)),
+        answer: ChangeAnswer::Retired,
+    });
+    let at = h.push(Event::Change {
+        change: Change::Retire(TaskId(3)),
+        answer: ChangeAnswer::Waits("member"),
+    });
+    h.assert_red("inputs", at, "never runs again");
 }

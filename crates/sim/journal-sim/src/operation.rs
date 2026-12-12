@@ -19,7 +19,8 @@
 pub struct Seq(pub u64);
 
 /// The writer fence: the uuid of the leader that may write. The workload
-/// draws a fresh one before each `SetLeader`, and never draws zero.
+/// draws a fresh one before each `SetLeader`. Zero is the unset uuid: a
+/// careful client never sends it, and the workload sends it on purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LeaderUuid(pub u128);
 
@@ -159,14 +160,15 @@ pub enum Operation {
         leader: LeaderUuid,
         /// The position the first record asks for.
         seq: Seq,
-        /// The blocks, in order. Never empty.
+        /// The blocks, in order. Empty only on purpose: the journal refuses
+        /// a write with no record.
         blocks: Vec<Block>,
     },
     /// Read at most `max` records from position `from`.
     Read {
         /// The first position to read.
         from: Seq,
-        /// The most records to return. At least one.
+        /// The most records to return. Zero asks for an empty page.
         max: u32,
     },
     /// Let every record below `up_to` go, under `leader`.
@@ -247,6 +249,10 @@ pub enum Answer {
     /// The write carries more blocks or more bytes than the write limits
     /// of the journal: nothing happened.
     TooLarge,
+    /// The call names the unset leader uuid (zero), the shape of a call to
+    /// a journal of many writers: this journal has one writer, and nothing
+    /// moved.
+    WrongMode(View),
     /// No answer came before the client gave up. The call may be applied
     /// later, or never.
     Unknown,
@@ -263,6 +269,7 @@ impl Answer {
             | Answer::LeaderRefused(view)
             | Answer::Trimmed(view)
             | Answer::TruncateRefused(view)
+            | Answer::WrongMode(view)
             | Answer::Records { view, .. } => Some(*view),
             Answer::Written { .. }
             | Answer::Duplicate { .. }
@@ -285,6 +292,7 @@ impl Answer {
             Answer::Trimmed(_) => "trimmed",
             Answer::TruncateRefused(_) => "truncate refused",
             Answer::TooLarge => "too large",
+            Answer::WrongMode(_) => "wrong mode",
             Answer::Unknown => "unknown",
         }
     }
@@ -371,6 +379,12 @@ impl ChangeAnswer {
             ChangeAnswer::Members { .. } => "members after a handover",
             ChangeAnswer::Started(_) => "move started",
             ChangeAnswer::HandingOver(_) => "handover started",
+            ChangeAnswer::Refused("stale") => "change refused: stale",
+            ChangeAnswer::Refused("moving") => "change refused: moving",
+            ChangeAnswer::Refused("unchanged") => "change refused: unchanged",
+            ChangeAnswer::Refused("unknown member") => "change refused: unknown member",
+            ChangeAnswer::Refused("retired member") => "change refused: retired member",
+            ChangeAnswer::Refused("handing over") => "change refused: handing over",
             ChangeAnswer::Refused(_) => "change refused",
             ChangeAnswer::Retired => "retired",
             ChangeAnswer::Waits("member") => "retire waits: member",
