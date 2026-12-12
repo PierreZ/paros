@@ -354,8 +354,9 @@ pub struct Cluster {
     /// (`specs/tla/retire-fence`, `Rebook = FALSE`), since a retirement is
     /// final.
     removed: BTreeSet<NodeId>,
-    /// The node a [`Steer::Retiring`] operator asked the matchmakers to
-    /// check, and retires on its next retire moves while it may still.
+    /// The node a [`Steer::Retiring`] or [`Steer::HeldCheck`] operator asked
+    /// the matchmakers to check, and retires on its next retire moves while
+    /// it may still.
     checking: Option<NodeId>,
     /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
     /// retirement check runs, and the node that asked the check
