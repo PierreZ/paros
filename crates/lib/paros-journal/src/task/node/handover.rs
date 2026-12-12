@@ -68,8 +68,8 @@ const PATIENCE_DOUBLINGS: u32 = 6;
 /// the handover (a round trip and the durable writes of the node and of
 /// the matchmakers) would give up every try for ever. The doubling makes
 /// the patience pass any step time that the cap allows, so the handover
-/// ends once the faults stop. A handover that ends sets it back to
-/// `stall`.
+/// ends once the faults stop. Once no handover runs and the node believes
+/// a newer set, the patience is `stall` again.
 fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
     let cap = stall.saturating_mul(1 << PATIENCE_DOUBLINGS);
     patience.saturating_mul(2).min(cap).max(stall)
@@ -293,15 +293,17 @@ where
     /// too long, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) -> Result<(), TaskError> {
         self.taught.clear();
-        // The patience raised by give-ups belongs to one set: once this
-        // node believes a newer set (its own handover is done, another
-        // node finished one, or a matchmaker named it), it starts again.
-        let believed = self.core.matchmaker_set().map(|set| set.generation);
-        if believed != self.patience_generation {
-            self.patience_generation = believed;
-            self.handover_patience = self.config.tunables.handover_stall_ticks;
-        }
         if !self.handover.is_busy() {
+            // The patience raised by give-ups belongs to one set: once this
+            // node believes a newer set (its own handover is done, another
+            // node finished one, or a matchmaker named it), it starts again.
+            // Only while no handover runs: the belief moves at `Chosen`,
+            // and the publication that follows keeps the raised patience.
+            let believed = self.core.matchmaker_set().map(|set| set.generation);
+            if believed != self.patience_generation {
+                self.patience_generation = believed;
+                self.handover_patience = self.config.tunables.handover_stall_ticks;
+            }
             return Ok(());
         }
         self.handover.tick();

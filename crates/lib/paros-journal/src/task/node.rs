@@ -1306,9 +1306,9 @@ mod tests {
     #[test]
     fn a_node_never_teaches_a_matchmaker_outside_its_set() {
         assert_eq!(
-            lessons_after(&[3, 3]),
-            Vec::<Address>::new(),
-            "a matchmaker that the set left out cannot apply the lesson"
+            lessons_after(&[3, 3, 1]),
+            vec![Address::from("mm-1")],
+            "a matchmaker that the set left out cannot apply the lesson; a member can"
         );
     }
 }
