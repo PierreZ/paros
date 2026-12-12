@@ -21,6 +21,7 @@
 //! promises and votes, and each promise and vote that a task sends. The
 //! judge of votes ([`crate::judge::votes`]) reads them.
 
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -37,6 +38,12 @@ use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
 pub trait Tasks: Send + Sync + 'static {
     /// Draws the tasks of one seed.
     fn draw(&self, ctx: &SimContext) -> Shape;
+
+    /// How many processes a seed may have: moonpool draws a count in this
+    /// range. [`PROCESSES`] unless the system needs more.
+    fn process_count(&self) -> RangeInclusive<usize> {
+        PROCESSES
+    }
 
     /// Runs `task` until it stops or the process reboots. The task finds
     /// its peers in `topology`, and reports through `recorder` from the
@@ -56,10 +63,10 @@ pub trait Tasks: Send + Sync + 'static {
 }
 
 /// Registers the processes of the runner in `builder`: one group of
-/// [`PROCESSES`] processes that run the tasks of `tasks`.
+/// [`Tasks::process_count`] processes that run the tasks of `tasks`.
 #[must_use]
 pub fn processes<T: Tasks>(builder: SimulationBuilder, tasks: Arc<T>) -> SimulationBuilder {
-    builder.processes(PROCESSES, move || {
+    builder.processes(tasks.process_count(), move || {
         Box::new(Runner {
             tasks: Arc::clone(&tasks),
         })
@@ -175,6 +182,13 @@ impl Recorder {
             slot,
             ballot,
             value,
+        });
+    }
+
+    /// The disk of the task was wiped: it lost what it promised and voted.
+    pub fn wiped(&self) {
+        self.record(Event::Wiped {
+            acceptor: self.acceptor,
         });
     }
 

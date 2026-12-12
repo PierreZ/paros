@@ -596,6 +596,36 @@ fn catch_up_start() -> History {
 }
 
 #[test]
+fn a_wiped_acceptor_that_boots_again_under_its_id_is_red() {
+    let (mut h, _) = start();
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    h.push(Event::Wiped {
+        acceptor: AcceptorId(1),
+    });
+    // Another acceptor goes on: only the wiped id is held.
+    h.push(Event::Promise {
+        acceptor: AcceptorId(2),
+        ballot: Ballot { round: 3, node: 2 },
+    });
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+    // The wiped disk was formatted again under the old id: its promise is
+    // back at zero, but the rule names the id itself.
+    let at = h.push(Event::Boot {
+        acceptor: AcceptorId(1),
+        promise: Ballot { round: 0, node: 0 },
+        votes: Vec::new(),
+    });
+    h.assert_red(
+        "votes",
+        at,
+        "came back under its id after its disk was wiped",
+    );
+}
+
+#[test]
 fn a_vote_below_the_promise_is_red() {
     let (mut h, _) = start();
     h.push(Event::Promise {

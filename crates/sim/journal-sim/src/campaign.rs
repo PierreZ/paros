@@ -36,7 +36,8 @@ pub struct Campaign {
 impl Campaign {
     /// A campaign of `system` at `level`, with 20 seeds.
     #[must_use]
-    pub fn new(system: impl System, level: Level) -> Self {
+    pub fn new(mut system: impl System, level: Level) -> Self {
+        system.at_level(level);
         Self {
             system: Arc::new(system),
             level,

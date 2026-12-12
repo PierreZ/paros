@@ -10,6 +10,7 @@
 //! [`runner`](crate::runner) starts their tasks, and its wrappers report
 //! their promises and votes to the [`Registry`](crate::event::Registry).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -18,7 +19,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{AttritionVictims, SimContext, SimulationBuilder, SimulationResult};
 
+use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation};
+use crate::topology::TaskId;
 
 /// A journal that the simulation runs and judges.
 #[async_trait]
@@ -30,6 +33,13 @@ pub trait System: Send + Sync + 'static {
     /// each record cannot: the levels never rot its disk.
     fn survives_rot(&self) -> bool;
 
+    /// The system runs at `level`. A campaign calls it once, before it
+    /// builds the simulation. A system that does nothing more at a higher
+    /// level ignores it.
+    fn at_level(&mut self, level: Level) {
+        let _ = level;
+    }
+
     /// Adds the processes of the system to `builder`.
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder;
 
@@ -37,12 +47,30 @@ pub trait System: Send + Sync + 'static {
     /// one time.
     fn victims(&self) -> (AttritionVictims, usize);
 
+    /// The wipes of the run so far, for the quiet tail: the nodes that lost
+    /// their disk, and the spare nodes of the journal. A system with no
+    /// wipes gives none.
+    fn wipes(&self, ctx: &SimContext) -> Wipes {
+        let _ = ctx;
+        Wipes::default()
+    }
+
     /// A connection to the system, for the workload.
     ///
     /// # Errors
     ///
     /// The network runtime of the client does not start.
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection>;
+}
+
+/// What a system says about the wipes of a run ([`System::wipes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wipes {
+    /// The nodes whose disk was wiped, by task.
+    pub wiped: BTreeSet<TaskId>,
+    /// The spare nodes of the journal, by task: the nodes outside its
+    /// first configuration, which can replace a wiped node.
+    pub spares: BTreeSet<TaskId>,
 }
 
 /// The future that runs the network of a client. The workload polls it

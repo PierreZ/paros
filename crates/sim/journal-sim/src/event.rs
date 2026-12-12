@@ -9,8 +9,9 @@
 //! - the system under test, through the wrappers of the runner
 //!   ([`crate::runner::Recorder`]): what each acceptor promises and votes
 //!   once it is durable ([`Event::Boot`], [`Event::Promise`],
-//!   [`Event::Vote`]), and each promise and vote that it sends
-//!   ([`Event::PromiseSent`], [`Event::VoteSent`]).
+//!   [`Event::Vote`]), each promise and vote that it sends
+//!   ([`Event::PromiseSent`], [`Event::VoteSent`]), and the loss of its
+//!   disk ([`Event::Wiped`]).
 //!
 //! The registry keeps only what a judge reads.
 //!
@@ -141,6 +142,12 @@ pub enum Event {
         /// A fingerprint of the value voted for.
         value: u64,
     },
+    /// The disk of an acceptor was wiped: it lost every promise and every
+    /// vote. The acceptor must never run again under its id.
+    Wiped {
+        /// The acceptor.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
@@ -166,6 +173,7 @@ impl Event {
             Event::Vote { .. } => Some("vote"),
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
+            Event::Wiped { .. } => Some("wiped"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }

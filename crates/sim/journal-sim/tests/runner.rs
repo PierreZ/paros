@@ -433,6 +433,7 @@ impl Tasks for StandIn {
                 .map(|id| TaskId(u16::try_from(id).expect("a few tasks")))
                 .collect(),
             tolerates: f,
+            kept: Vec::new(),
         }
     }
 

@@ -2,16 +2,18 @@
 //!
 //! Each seed draws its own topology (plan, "The simulation of one
 //! journal"). moonpool draws how many processes the seed has
-//! ([`PROCESSES`]). The system under test draws its tasks ([`Shape`]). The
+//! ([`PROCESSES`], or the range of the system). The system under test draws its tasks ([`Shape`]). The
 //! runner then draws where each task runs: all tasks in one process, each
-//! task alone as far as the processes go, or a random spread. No topology is
+//! task alone as far as the processes go, or a random spread. A shape that
+//! keeps some roles apart ([`Shape::kept`]) is always split instead: those
+//! roles in the first process, the others on the rest. No topology is
 //! fixed by hand, and no test names a seed.
 //!
 //! The topology is drawn once per seed, by the first process or workload
 //! that asks, and kept in the state of the iteration. So every process sees
 //! the same topology, and a process that reboots finds its tasks again.
 
-use moonpool_sim::{RandomProvider, SimContext};
+use moonpool_sim::{RandomProvider, SimContext, StateHandle};
 
 /// The group of the runner's processes, as moonpool names it.
 pub const GROUP: &str = "journal";
@@ -42,6 +44,12 @@ pub struct Shape {
     /// and keep its data. The runner reads it only with `holders`: a
     /// system that declares its own shards gives its tolerance in them.
     pub tolerates: usize,
+    /// The roles that must never share a process with the other roles,
+    /// for a seed whose faults can destroy the disk of a process: the
+    /// roles that may not lose their disk run together in the first
+    /// process ([`Placement::Split`]). Empty: the runner draws the
+    /// placement.
+    pub kept: Vec<&'static str>,
 }
 
 /// Where the tasks of a seed run.
@@ -53,6 +61,11 @@ pub enum Placement {
     Apart,
     /// Each task in a process drawn at random.
     Spread,
+    /// The tasks of the kept roles ([`Shape::kept`]) in the first process,
+    /// and the other tasks apart on the other processes: the `k`-th of them
+    /// in process `1 + k` modulo their count. With one process, every task
+    /// in it.
+    Split,
 }
 
 /// One task as the runner starts it.
@@ -106,14 +119,26 @@ impl Topology {
         topology
     }
 
+    /// The topology of this seed, when a process or the workload drew it.
+    #[must_use]
+    pub fn drawn(state: &StateHandle) -> Option<Self> {
+        state.get::<Topology>(TOPOLOGY)
+    }
+
     /// Places the tasks of `shape` on `processes`.
     fn place(processes: Vec<String>, shape: Shape, random: &impl RandomProvider) -> Self {
-        let placement = match random.random_range(0..3u8) {
-            0 => Placement::Together,
-            1 => Placement::Apart,
-            _ => Placement::Spread,
+        let placement = if shape.kept.is_empty() {
+            match random.random_range(0..3u8) {
+                0 => Placement::Together,
+                1 => Placement::Apart,
+                _ => Placement::Spread,
+            }
+        } else {
+            Placement::Split
         };
         let count = processes.len();
+        // The index of each task among the tasks that are not kept.
+        let mut other = 0usize;
         let tasks = (0u16..)
             .zip(&shape.roles)
             .map(|(id, role)| {
@@ -121,6 +146,11 @@ impl Topology {
                     Placement::Together => 0,
                     Placement::Apart => usize::from(id) % count,
                     Placement::Spread => random.random_range(0..count),
+                    Placement::Split if count == 1 || shape.kept.contains(role) => 0,
+                    Placement::Split => {
+                        other += 1;
+                        1 + (other - 1) % (count - 1)
+                    }
                 };
                 Task {
                     id: TaskId(id),

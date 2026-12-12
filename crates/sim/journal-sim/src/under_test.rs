@@ -18,6 +18,21 @@
 //! runs. A node that retired stops; the
 //! runner does not start it again at the next boot of its process.
 //!
+//! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
+//! also draws one or two journal controllers (`run_controller`) and at
+//! least one spare node, and keeps the matchmakers in a process of their
+//! own ([`Shape::kept`]); the wipe levels draw four to eight processes, so
+//! the nodes get processes of their own. It tells moonpool which wipes the
+//! journal survives with a kill policy: never a process that runs a
+//! matchmaker, and never more nodes that may hold data than `F` and than
+//! the fresh spares in the other processes; the shard gate of moonpool is
+//! the second guard. When a process boots after moonpool wiped it, each of
+//! its nodes finds a blank disk, records [`Recorder::wiped`] once, and
+//! never runs again under its id: a node with no identity mark does not
+//! run. The controller sees it silent, and moves the journal onto a spare.
+//! The planted break [`ParosJournal::rebooking_wiped`] formats the blank
+//! disk again under the old id, and the judge of votes turns red.
+//!
 //! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
 //! runtime, listening at its address, and the client of the workload owns
 //! one too. So the faults of the network of moonpool reach the journal. The
@@ -41,24 +56,28 @@ use async_trait::async_trait;
 use futures::future::{self, Either};
 use moonpool_rpc::{RpcConfig, RpcDriver};
 use moonpool_sim::{
-    AttritionVictims, RandomProvider, SimContext, SimProviders, SimTimeProvider, SimulationBuilder,
-    SimulationError, SimulationResult, TimeProvider,
+    AttritionVictims, KillPolicy, KillVerdict, RandomProvider, SimContext, SimProviders,
+    SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
+    WipeLedger,
 };
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal::task::{Policy, run_controller, run_matchmaker, run_node};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork};
 
+use crate::event::{Event, Registry};
+use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
 use crate::runner::{self, Recorder, Tasks};
-use crate::system::{Connection, JournalClient, System};
+use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
+use crate::workload::wipes_on;
 use recorded::{RecordedNetwork, RecordedStorage};
 use stand_in::Disks;
 
@@ -79,6 +98,16 @@ const MATCHMAKER: &str = "matchmaker";
 /// the first set.
 const SPARE_MATCHMAKER: &str = "spare matchmaker";
 
+/// The role of a journal controller task.
+const CONTROLLER: &str = "controller";
+
+/// The thresholds of the controllers: a feedback is fresh for two seconds
+/// of beats, and a member is silent after two windows of the leader.
+const CONTROLLER_POLICY: Policy = Policy {
+    max_age: 8,
+    silent_windows: 2,
+};
+
 /// The id of the journal of every seed.
 const JOURNAL: JournalId = JournalId(1);
 
@@ -92,7 +121,101 @@ const CLIENT_PORT: u16 = 6000;
 
 /// One journal of `paros-journal` on moonpool-rpc and the stand-in disks.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ParosJournal;
+pub struct ParosJournal {
+    /// The level that the campaign runs at.
+    level: Level,
+    /// The planted break: a node whose disk was wiped runs again under its
+    /// id, on a disk formatted again.
+    rebook_wiped: bool,
+}
+
+impl ParosJournal {
+    /// The journal with the planted break of a wiped node that comes back
+    /// under its old id. The judge of votes must turn red on it.
+    #[must_use]
+    pub fn rebooking_wiped() -> Self {
+        Self {
+            rebook_wiped: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// What moonpool may wipe in a seed that wipes disks (`wipes`): the disk
+/// of a process that runs no matchmaker, where the nodes that may hold data
+/// are at most `F` (what the first configuration tolerates) and at most
+/// the fresh spares in the other processes, so the controller has a fresh
+/// spare for each. A node may hold data when it is a node of the first
+/// configuration, or a spare that already sent a vote (the controller moved
+/// the journal onto it). A fresh spare never sent a vote, and its disk is
+/// not blank. The shard
+/// gate of moonpool is the second guard: it turns a wipe that would lose a
+/// majority of a configuration in force into a crash. Every other wipe
+/// runs as a crash. The policy draws nothing.
+fn kill_policy(wipes: bool) -> KillPolicy {
+    KillPolicy::new(move |state, ask| {
+        if !ask.wipes() {
+            return KillVerdict::Allow;
+        }
+        let Some(topology) = Topology::drawn(state).filter(|_| wipes) else {
+            return KillVerdict::KeepDisk;
+        };
+        let Some(victim) = topology.process_of(&ask.victim.to_string()) else {
+            return KillVerdict::KeepDisk;
+        };
+        let used = acted(&Registry::of(state));
+        let disks = Disks::of(state);
+        let holds_data =
+            |task: &Task| task.role == NODE || (task.role == SPARE && used.contains(&task.id));
+        let fresh =
+            |task: &Task| task.role == SPARE && !used.contains(&task.id) && !disks.blank(task.id);
+        let here: Vec<&Task> = topology.tasks_in(victim).collect();
+        let matchmakers = here
+            .iter()
+            .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
+            .count();
+        let lost = here.iter().filter(|task| holds_data(task)).count();
+        let spares = topology
+            .tasks
+            .iter()
+            .filter(|task| task.process != victim && fresh(task))
+            .count();
+        let first = topology
+            .tasks
+            .iter()
+            .filter(|task| task.role == NODE)
+            .count();
+        let tolerates = first.saturating_sub(1) / 2;
+        if matchmakers == 0 && lost <= tolerates && lost <= spares {
+            KillVerdict::Allow
+        } else {
+            KillVerdict::KeepDisk
+        }
+    })
+}
+
+/// The tasks that sent a vote in the run so far: a vote leaves only to a
+/// leader whose configuration names the node. A durable record proves
+/// nothing: a spare writes the records that it catches up.
+fn acted(registry: &Registry) -> BTreeSet<TaskId> {
+    registry
+        .since(0)
+        .iter()
+        .filter_map(|event| match event.event {
+            Event::VoteSent { acceptor, .. } => u16::try_from(acceptor.0).ok().map(TaskId),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Did moonpool wipe the disk of this process, and has it not healed?
+/// Nothing heals a wipe in this simulation, so a process that was wiped
+/// once is wiped for the rest of the run.
+fn wiped_here(ctx: &SimContext) -> bool {
+    WipeLedger::unhealed(ctx.state())
+        .iter()
+        .any(|ip| ip.to_string() == ctx.my_ip())
+}
 
 /// The node id of task `task`: ids start at one.
 fn node_id(task: TaskId) -> NodeId {
@@ -206,23 +329,49 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 
 #[async_trait]
 impl Tasks for ParosJournal {
+    fn process_count(&self) -> std::ops::RangeInclusive<usize> {
+        // A wipe needs the nodes on processes of their own, apart from the
+        // matchmakers: the wipe levels draw more processes.
+        if self.level >= Level::Wipe {
+            4..=8
+        } else {
+            crate::topology::PROCESSES
+        }
+    }
+
     fn draw(&self, ctx: &SimContext) -> Shape {
+        let wipes = wipes_on(self.level);
+        kill_policy(wipes).publish(ctx.state());
         let f = ctx.random().random_range(1..3usize);
         let m = ctx.random().random_range(1..3usize);
-        let spares = ctx.random().random_range(0..4usize);
+        // A seed that wipes disks has a spare to heal onto.
+        let spares = ctx.random().random_range(usize::from(wipes)..4);
         let spare_matchmakers = ctx.random().random_range(0..3usize);
+        let controllers = if wipes {
+            ctx.random().random_range(1..3usize)
+        } else {
+            0
+        };
         let nodes = 2 * f + 1;
         let matchmakers = 2 * m + 1;
         let mut roles = vec![NODE; nodes];
         roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
         roles.extend(vec![SPARE_MATCHMAKER; spare_matchmakers]);
+        roles.extend(vec![CONTROLLER; controllers]);
         Shape {
             roles,
             // The journal declares its own shards: its leader knows which
             // nodes hold the data after each change of members.
             holders: Vec::new(),
             tolerates: f.min(m),
+            // The controllers hold no disk: they run beside the
+            // matchmakers, and leave the other processes to the nodes.
+            kept: if wipes {
+                vec![MATCHMAKER, SPARE_MATCHMAKER, CONTROLLER]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -240,9 +389,31 @@ impl Tasks for ParosJournal {
             ctx.shutdown().cancelled().await;
             return Ok(());
         }
+        let node = task.role == NODE || task.role == SPARE;
+        if node && wiped_here(ctx) && disks.wipe(task.id) {
+            recorder.wiped();
+        }
+        if node && disks.blank(task.id) {
+            if self.rebook_wiped {
+                disks.format_again(task.id, config.node_config(node_id(task.id)));
+            } else {
+                // A node with no identity mark never runs under its id
+                // (`run_node` refuses it): its machine is a new node now,
+                // and the journal heals onto a spare.
+                ctx.shutdown().cancelled().await;
+                return Ok(());
+            }
+        }
         let (driver, network) = runtime(ctx, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
+        let ran = if task.role == CONTROLLER {
+            let me = task_address(task);
+            beside(
+                driver,
+                run_controller(&config, me, network, clock, CONTROLLER_POLICY),
+            )
+            .await
+        } else if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
             let storage = disks.matchmaker(task.id, task.role == MATCHMAKER);
             beside(
                 driver,
@@ -288,6 +459,34 @@ impl System for ParosJournal {
 
     fn survives_rot(&self) -> bool {
         false
+    }
+
+    fn at_level(&mut self, level: Level) {
+        self.level = level;
+    }
+
+    fn wipes(&self, ctx: &SimContext) -> Wipes {
+        let topology = runner::topology(ctx, self);
+        let wiped: Vec<String> = WipeLedger::unhealed(ctx.state())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let nodes = || {
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == NODE || task.role == SPARE)
+        };
+        Wipes {
+            wiped: nodes()
+                .filter(|task| wiped.contains(&topology.processes[task.process]))
+                .map(|task| task.id)
+                .collect(),
+            spares: nodes()
+                .filter(|task| task.role == SPARE)
+                .map(|task| task.id)
+                .collect(),
+        }
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
