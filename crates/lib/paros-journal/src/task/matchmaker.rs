@@ -194,7 +194,7 @@ fn plan(
     {
         probe!(
             reachable,
-            "paros-journal: a matchmaker declares a held bootstrap registry"
+            "paros-journal: a matchmaker declares a bootstrap registry"
         );
     }
     let registry = matchmaker.registry().values().filter(|_| holds);
