@@ -24,6 +24,9 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 [dependencies]
 paros-consensus.workspace = true
 paros-controller.workspace = true
+# The trait of the four calls, which the handle implements for the
+# libraries above a journal (paros-rsm).
+paros-journal-port = { path = "../paros-journal-port" }
 moonpool-buggify = "0.9.0"
 serde = { version = "1", features = ["derive"], optional = true }
 # Pure std, no dependency, wasm-safe. At the version of every other moonpool

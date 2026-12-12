@@ -18,6 +18,11 @@ mark, and `run_node` refuses it.
 The library does no I/O. `paros-journal-moonpool` implements its four traits
 on moonpool: the network on moonpool-rpc and the storage on moonpool-journal.
 
+The handle implements the trait of the four calls,
+`paros_journal_port::Journal`. The libraries above a journal
+(`paros-rsm`, and later `paros-election`) depend on that trait, not on the
+handle, so a client of parosd can take the place of the handle later.
+
 `docs/architecture/02-2-journal-calls.md` (§2.17) says what each call
 promises, each refusal, and what "no answer" means for the caller. The
 limits of this version are in §12.6 of

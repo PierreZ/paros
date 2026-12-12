@@ -864,6 +864,7 @@ dependencies = [
  "moonpool-buggify",
  "paros-consensus",
  "paros-controller",
+ "paros-journal-port",
  "serde",
 ]
 
@@ -884,6 +885,21 @@ dependencies = [
  "prost",
  "serde",
  "tokio",
+]
+
+[[package]]
+name = "paros-journal-port"
+version = "0.2.0"
+dependencies = [
+ "paros-consensus",
+]
+
+[[package]]
+name = "paros-rsm"
+version = "0.2.0"
+dependencies = [
+ "paros-consensus",
+ "paros-journal-port",
 ]
 
 [[package]]

@@ -19,7 +19,9 @@
 LAYER_TABLE='
 0 paros-consensus
 1 paros-controller
+1 paros-journal-port
 2 paros-journal
+2 paros-rsm
 6 paros-authz-biscuit
 6 paros-journal-moonpool
 7 paros

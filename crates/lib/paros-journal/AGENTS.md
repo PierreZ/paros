@@ -96,7 +96,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
   retires on the floor that a leader's beat carried (`may_retire_heard`),
-  and `run_node` then returns `Ok(())`.
+  and `run_node` then returns `Ok(())`. `Written` and `Page` come from
+  `paros-journal-port`; `Handle` implements its trait `Journal` (the four
+  calls, `to_port` maps `CallError`: the refusals of the calls of an
+  operator, which the four calls never get, become `Unexpected`).
 - `src/race.rs` → `first` (the first of two futures) and `Mailbox` (one
   answer for one waiting call), std only.
 - `examples/journal.rs` → the one example, run by the `checks` job: the

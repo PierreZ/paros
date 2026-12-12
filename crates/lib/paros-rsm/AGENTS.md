@@ -1,0 +1,29 @@
+# paros-rsm
+
+A state kept on a journal (step S1 of stage 2 of the journal plan:
+<https://claude.ai/artifact/QRgahNHBiDdKCCwMU9Y8U6>). Layer 2 of
+`scripts/layers.sh`: pure, no runtime, no clock, no random value. It reaches
+a journal only through `paros-journal-port::Journal`; it never depends on
+paros-journal (Pierre, 2026-12-12).
+
+- `src/machine.rs` → `StateMachine` (`Command`, `Outcome`, `encode`,
+  `decode`, `apply`, `checkpoint`, `restore`). `apply` is deterministic and
+  refuses as data; `checkpoint` is a function of the state only.
+- `src/record.rs` → `Record` (`Command`, `Begin`, `Chunk`, `End`), its bytes
+  (`MAGIC`, `VERSION` 0), `run` (the records of a checkpoint run) and
+  `crc32c`. A record that does not decode is data, never a panic.
+- `src/fold.rs` → `Fold` (pure), `Folded`, `FoldError`; the four rules of a
+  run are in the module doc. A fold from a floor holds no state until it
+  takes the run at the floor.
+- `src/member.rs` → `Member` (`sync`, `lead`, `propose`, `settle`,
+  `checkpoint`, `truncate`), `Tunables`, `Applied`, `Settled`, `Error`. One
+  writer: `writer` and `tail`, an `Unsettled` write blocks every other
+  write until `settle`. Many writers: no retry.
+- `examples/kv.rs` → the one example, run by the `checks` job.
+- `tests/scenarios.rs` → one test for each rule, on `MemJournal` and two
+  wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
+  write).
+
+Step S2 adds the simulation `rsm-sim` (the runner, the levels and the
+topology of journal-sim, the whole journal below), with judges that share
+no code with this crate.

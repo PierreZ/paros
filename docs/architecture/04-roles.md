@@ -356,6 +356,29 @@ These points are decided:
   tenant keeps its registration record in the universe directory: it is one write at creation,
   and it is where the fold checks the `TenantId` (section 3.8).
 
+#### The state on a journal
+
+**The libraries above a journal use a trait of the four calls** (Pierre, 2026-12-12, step S1 of
+the journal plan, <https://claude.ai/artifact/QRgahNHBiDdKCCwMU9Y8U6>). `paros-rsm` and
+`paros-election` depend on the trait `Journal` of `paros-journal-port` (write, read, set leader,
+truncate), not on the handle of `paros-journal`. The handle implements the trait, and a client
+of parosd can implement it later, so the libraries and their simulations do not change. The
+trait has its own crate, below both, so that a client of parosd implements it with no
+dependency on the journal library.
+
+**`paros-rsm` is the base engine of Delos** (`docs/references/papers/delos-log-structured-protocols/`
+§3). A `Member` proposes by a write and learns the outcome when its own fold reaches the record;
+`sync` plays the journal to the tail it read first. Every record carries the header of the
+crate. The checkpoint is the run of section 3.9, and the fold takes a run only when its `Begin`
+lands at the position it covers (the rule of the coordination store below), so the same fold
+serves one writer and many writers. With one writer, a write with no answer goes again unchanged
+at the same position, and the journal answers the copy as a duplicate: a command applies once.
+With many writers the journal deduplicates nothing, and a state machine that needs each command
+once carries its own id (the sessions of the store). **Open** (a proposal of step S1, for
+Pierre's read at the end of stage 2): the request table with a bound of #1418 (paros-rsm) is not
+in the crate, because the one writer gets the once rule from the position fence of the journal,
+and the store gets it from its sessions.
+
 #### The coordination store
 
 **The election library owns a journal and gives a ZooKeeper-style client API over it** (Pierre,
