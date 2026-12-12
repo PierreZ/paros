@@ -205,15 +205,15 @@ const BUDGET_SPREAD: u64 = 4;
 /// in half of the seeds, before the persist.
 const CRASH_ODDS: u64 = 150;
 /// The other half of the seeds draws the odds of a crash before the persist
-/// from this up to [`CRASH_ODDS_DENSE_MAX`] (swarm). A walk has only a few
+/// from this up to, not including, [`CRASH_ODDS_DENSE_MAX`] (swarm). A walk has only a few
 /// hundred write batches in its chaos, so at 1 in 150 alone no crash before
 /// a durable batch happens in about 1 walk in 8. A node that crashes reboots
 /// on its durable state, so the denser crashes stay inside the contract of
 /// the core. The crash between a persist and its send keeps [`CRASH_ODDS`]:
-/// denser there, a leader's rounds seldom live long enough to reach a proxy
-/// leader.
+/// denser there too, the proxies walk seldom sees a proxy leader close a
+/// superseded round.
 const CRASH_ODDS_DENSE: u64 = 5;
-/// The sparsest odds of a dense seed.
+/// One past the sparsest odds of a dense seed.
 const CRASH_ODDS_DENSE_MAX: u64 = 40;
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
@@ -654,6 +654,19 @@ impl Model for Cluster {
     }
 
     fn calm(&mut self, cx: &mut Cx<'_, Self>) {
+        // The last loss of the chaos, in half of the seeds: every `Accept`
+        // and `Accepted` in flight. The network may lose any message, and a
+        // round whose messages are lost with no crash or election after them
+        // decides only by the driver's re-send (`Mutant::NoResend`, which the
+        // liveness judge must see).
+        if cx.rng().chance(1, 2) {
+            cx.drop_where(|envelope| {
+                matches!(
+                    envelope.msg,
+                    Wire::Paxos(Message::Accept { .. } | Message::Accepted { .. })
+                )
+            });
+        }
         self.calmed = true;
         // A pool that lags the deployment's registry is a fault of the
         // walk. The contract of the core: the driver admits to the pool
