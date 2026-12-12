@@ -32,7 +32,7 @@ use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
 use journal_sim::judge;
 use journal_sim::level::Level;
 use journal_sim::runner::{self, Recorder, Tasks};
-use journal_sim::topology::{GROUP, PROCESSES, Placement, Shape, Task, TaskId, Topology};
+use journal_sim::topology::{GROUP, Placement, Shape, Task, TaskId, Topology};
 
 /// How long the proposer drives the acceptors while the faults run.
 const RUN_FOR: Duration = Duration::from_secs(10);
@@ -424,6 +424,12 @@ struct StandIn {
 
 #[async_trait]
 impl Tasks for StandIn {
+    fn process_count(&self) -> std::ops::RangeInclusive<usize> {
+        // Three or five acceptors: up to five processes, each with a task
+        // when the seed has five acceptors.
+        1..=5
+    }
+
     fn draw(&self, ctx: &SimContext) -> Shape {
         let f = ctx.random().random_range(1..3usize);
         let count = 2 * f + 1;
@@ -434,6 +440,7 @@ impl Tasks for StandIn {
                 .collect(),
             tolerates: f,
             kept: Vec::new(),
+            first: Vec::new(),
         }
     }
 
@@ -624,7 +631,7 @@ fn campaign(tasks: StandIn, level: Level, seeds: usize) -> (Vec<String>, Seen) {
     let builder = level
         .apply_to(
             AttritionVictims::group(GROUP),
-            *PROCESSES.end(),
+            *tasks.process_count().end(),
             false,
             builder,
         )

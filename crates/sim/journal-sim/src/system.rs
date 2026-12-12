@@ -77,9 +77,11 @@ pub trait System: Send + Sync + 'static {
 pub struct Wipes {
     /// The nodes whose disk was wiped, by task.
     pub wiped: BTreeSet<TaskId>,
-    /// The spare nodes of the journal that did not retire, by task: the
-    /// nodes outside its first configuration, which can replace a wiped
-    /// node. A spare that retired never runs again.
+    /// The spare nodes of the journal that can still replace a wiped node,
+    /// by task: the nodes outside its first configuration that did not
+    /// retire and that no configuration of the run named. A spare that
+    /// retired never runs again, and the controller never offers again a
+    /// spare that a configuration named.
     pub spares: BTreeSet<TaskId>,
 }
 
