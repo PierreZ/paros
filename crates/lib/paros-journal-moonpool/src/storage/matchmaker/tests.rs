@@ -148,6 +148,10 @@ fn every_write_reads_back_as_the_reference_holds_it() {
             ballot: ballot(7),
             registration: registration(&[1, 2, 5]),
         }],
+        // A watermark above every registration drops them all.
+        vec![MatchmakerWriteOp::SetGcWatermark {
+            watermark: ballot(8),
+        }],
     ];
     run(async {
         let mut store = formatted(&dir, true).await;
@@ -160,5 +164,15 @@ fn every_write_reads_back_as_the_reference_holds_it() {
             }
             same_as(&store.load().await.expect("load"), &reference);
         }
+        // The same batches with no load between them: the registry and the
+        // positions ride from batch to batch in the store, so no record
+        // lands on a position another record holds.
+        let carried = Dir::new("mm-writes-carried");
+        let mut store = formatted(&carried, true).await;
+        store.load().await.expect("load");
+        for batch in &batches {
+            store.persist(batch).await.expect("persist");
+        }
+        same_as(&store.load().await.expect("load"), &reference);
     });
 }

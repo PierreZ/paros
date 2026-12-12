@@ -256,27 +256,32 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     ballot,
                     command,
                 } => {
+                    // The core keeps no record below its floor, so it never
+                    // writes one: a record there would vanish at the next
+                    // load, where the reference store keeps it.
+                    assert!(*slot >= next.first, "no record is written below the floor");
                     puts.insert(*slot, (*ballot, command));
                 }
                 WriteOp::SetChosenIndex(slot) => next.hard.chosen_index = Some(*slot),
                 WriteOp::Truncate { first, sealed } => {
                     next.sealed = sealed.clone();
                     next.first = next.first.max(*first);
+                    puts = puts.split_off(&next.first);
                 }
                 WriteOp::TrimmedTo { point, state } => {
                     next.sealed = state.clone();
                     let boundary = Slot(point.0 - 1);
                     next.hard.chosen_index = next.hard.chosen_index.max(Some(boundary));
                     next.first = next.first.max(*point);
+                    puts = puts.split_off(&next.first);
                 }
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
                 WriteOp::RetireMark(mark) => next.retire = *mark,
             }
         }
         let mut batch = Batch::new();
-        // A record below the floor that the same batch raises is dropped
-        // with the slots below it.
-        for (slot, (ballot, command)) in puts.range(next.first..) {
+        // A record that a later floor of the batch drops is already gone.
+        for (slot, (ballot, command)) in &puts {
             let payload = postcard::to_allocvec(command)
                 .map_err(|e| error("a record of a node does not encode", e))?;
             batch.put(slot.0, ballot_id(*ballot), payload);

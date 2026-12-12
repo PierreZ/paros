@@ -42,10 +42,11 @@ pub trait Storage {
     /// Reads the storage at a boot.
     ///
     /// The image holds every batch that [`Storage::persist`] returned for.
-    /// Of the last batch, for which it did not return, the image holds all,
-    /// nothing, or the records with scalars that lag them: nothing of that
-    /// batch left the task, so no peer saw it. Its promise is at or above
-    /// the ballot of every vote it holds.
+    /// After a crash or a failed `persist` (the task stopped), the image
+    /// holds the last batch whole, not at all, or all its records with the
+    /// scalars of the batch before: nothing of that batch left the task,
+    /// so no peer saw it. Its promise is at or above the ballot of every
+    /// vote it holds.
     ///
     /// # Errors
     ///

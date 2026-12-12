@@ -25,8 +25,16 @@ pub enum StoreKind {
 /// The id of the moonpool journal of store `kind` of task `task` of
 /// journal `journal`. moonpool seeds every checksum with it, so the bytes
 /// of another store never read as valid in this one.
+///
+/// # Panics
+///
+/// `task` is not below 2^56: it would reach the bits of the kind.
 #[must_use]
 pub fn journal_id(journal: ParosJournal, kind: StoreKind, task: u64) -> JournalId {
+    assert!(
+        task < 1 << 56,
+        "a task id leaves the bits of the kind alone"
+    );
     JournalId(u128::from(journal.0) << 64 | u128::from(kind as u8) << 56 | u128::from(task))
 }
 

@@ -30,6 +30,12 @@ const MARK: &[u8] = b"paros-journal matchmaker";
 /// registration and puts the new ones, and each batch that changes the
 /// scalars puts them at [`SCALARS`]. So the registrations and the scalars of
 /// a batch are kept whole or absent together.
+///
+/// A store with no journal (never formatted, or a wiped disk) does not
+/// load: the task stops. The core would boot such a bootstrap member
+/// inactive (`MatchmakerHardState::formatted`), but a store needs its
+/// journal to persist what an inactive matchmaker learns later. Stage 1
+/// never wipes the disk of a matchmaker, so this case does not arise yet.
 pub struct MatchmakerStore<P: LocalStorageProvider> {
     provider: P,
     dir: String,
@@ -188,6 +194,18 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             }
         }
         for (ballot, registration) in registry.registrations() {
+            // A registration is never written again at a ballot held: the
+            // core registers strictly above every ballot it holds, and a
+            // held one keeps its value. An install replaces them all.
+            assert!(
+                install
+                    || open
+                        .registry
+                        .registrations()
+                        .get(ballot)
+                        .is_none_or(|held| held == registration),
+                "a held registration keeps its value"
+            );
             if !positions.contains_key(ballot) {
                 batch.put(next, ballot_id(*ballot), encode(registration)?);
                 positions.insert(*ballot, next);
