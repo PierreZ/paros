@@ -1,0 +1,312 @@
+//! The store of a node: [`NodeStore`], and the image it boots from,
+//! [`NodeImage`].
+
+use std::collections::BTreeMap;
+use std::io;
+
+use moonpool_core::LocalStorageProvider;
+use moonpool_journal::{Batch, ID_SIZE, Id, Journal, JournalConfig, JournalId, ReadError};
+use paros_consensus::contract::{AcceptorWrite, RetireMark};
+use paros_consensus::journal::Command;
+use paros_consensus::journal::state::JournalState;
+use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
+use paros_journal::ports::Storage;
+use serde::{Deserialize, Serialize};
+
+use super::files::{clear, error, merge};
+
+/// The metainfo of a node store: its identity mark and its scalars.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct NodeMeta {
+    /// The identity mark: the configuration the program formatted the
+    /// store with. It names the node and its journal.
+    config: Config,
+    /// The promise and the chosen index.
+    hard: HardState,
+    /// The floor: the first slot still kept.
+    first: Slot,
+    /// What the slots below the floor folded to.
+    sealed: JournalState,
+    /// The registration fence.
+    fence: Ballot,
+    /// The retire mark.
+    retire: RetireMark,
+}
+
+impl NodeMeta {
+    /// The metainfo of a store that the program just formatted.
+    fn formatted(config: Config) -> Self {
+        Self {
+            config,
+            hard: HardState::default(),
+            first: Slot(0),
+            sealed: JournalState::default(),
+            fence: Ballot::zero(),
+            retire: RetireMark::default(),
+        }
+    }
+
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        postcard::to_allocvec(self).map_err(|e| error("the metainfo of a node does not encode", e))
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Self> {
+        postcard::from_bytes(bytes).map_err(|e| error("the metainfo of a node does not decode", e))
+    }
+}
+
+/// The id of an entry: the ballot of the record, its round then its node,
+/// little-endian, and zeros after them.
+pub(super) fn ballot_id(ballot: Ballot) -> Id {
+    let mut id = [0; ID_SIZE];
+    id[..8].copy_from_slice(&ballot.round.to_le_bytes());
+    id[8..16].copy_from_slice(&ballot.node.0.to_le_bytes());
+    id
+}
+
+/// The ballot of an entry id, the inverse of [`ballot_id`].
+pub(super) fn id_ballot(id: &Id) -> io::Result<Ballot> {
+    let word = |at: usize| {
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&id[at..at + 8]);
+        u64::from_le_bytes(bytes)
+    };
+    if id[16..].iter().any(|byte| *byte != 0) {
+        return Err(error("an entry id", "it is not a ballot"));
+    }
+    Ok(Ballot {
+        round: word(0),
+        node: NodeId(word(8)),
+    })
+}
+
+/// What a node boots from: the scalars of the metainfo and the records of
+/// the log, read back from the journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeImage {
+    meta: NodeMeta,
+    log: BTreeMap<Slot, (Ballot, Command)>,
+    faulty: Vec<(Slot, Ballot)>,
+}
+
+impl NodeImage {
+    /// The promise the image boots with: the promise of the metainfo, raised
+    /// to the ballot of each record (a damaged one too). The metainfo lands
+    /// after the records of its batch, so a crash can keep a vote and lose
+    /// the promise that came with it; a vote at a ballot is a promise of it.
+    fn raise_promise(&mut self) {
+        let votes = self
+            .log
+            .values()
+            .map(|(ballot, _)| *ballot)
+            .chain(self.faulty.iter().map(|(_, ballot)| *ballot));
+        let promise = &mut self.meta.hard.max_promised_ballot;
+        *promise = votes.fold(*promise, Ord::max);
+    }
+}
+
+impl CoreStorage for NodeImage {
+    fn initial_state(&self) -> (HardState, Config) {
+        (self.meta.hard, self.meta.config.clone())
+    }
+
+    fn accepted(&self, slot: Slot) -> Option<(Ballot, Command)> {
+        self.log.get(&slot).cloned()
+    }
+
+    fn first_slot(&self) -> Slot {
+        self.meta.first
+    }
+
+    fn last_slot(&self) -> Option<Slot> {
+        // A faulty record is a record of the log too.
+        let readable = self.log.keys().next_back().copied();
+        let faulty = self.faulty.iter().map(|(slot, _)| *slot).max();
+        readable.max(faulty)
+    }
+
+    fn sealed_state(&self) -> JournalState {
+        self.meta.sealed.clone()
+    }
+
+    fn faulty_entries(&self) -> Vec<(Slot, Ballot)> {
+        self.faulty.clone()
+    }
+
+    fn registration_fence(&self) -> Ballot {
+        self.meta.fence
+    }
+
+    fn retire_mark(&self) -> RetireMark {
+        self.meta.retire
+    }
+}
+
+/// The store of a node on a moonpool journal in directory `dir`.
+pub struct NodeStore<P: LocalStorageProvider> {
+    provider: P,
+    dir: String,
+    id: JournalId,
+    config: JournalConfig,
+    /// The open journal and the metainfo it holds, from the last load.
+    open: Option<(Journal<P>, NodeMeta)>,
+}
+
+impl<P: LocalStorageProvider> NodeStore<P> {
+    /// The store in `dir`, with the moonpool journal `id`. It reads nothing
+    /// before [`Storage::load`].
+    #[must_use]
+    pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
+        Self {
+            provider,
+            dir: dir.to_string(),
+            id,
+            config,
+            open: None,
+        }
+    }
+
+    /// Formats the store of a new node: it deletes what `dir` holds, then
+    /// creates the journal with the identity mark `node` (the node's
+    /// configuration) and no record. The store is formatted when this
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// The provider failed, or the mark does not fit in the metainfo.
+    pub async fn format(
+        provider: P,
+        dir: &str,
+        id: JournalId,
+        config: JournalConfig,
+        node: Config,
+    ) -> io::Result<()> {
+        clear(&provider, dir).await?;
+        let meta = NodeMeta::formatted(node).encode()?;
+        Journal::create(provider, dir, id, config, &meta)
+            .await
+            .map_err(|e| error("the store of a node cannot be formatted", e))?;
+        Ok(())
+    }
+}
+
+impl<P: LocalStorageProvider> Storage for NodeStore<P> {
+    type Image = Option<NodeImage>;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<Option<NodeImage>> {
+        self.open = None;
+        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+            .await
+            .map_err(|e| error("the store of a node does not open", e))?;
+        // No journal: the store holds no identity mark.
+        let Some((journal, _recovery)) = opened else {
+            return Ok(None);
+        };
+        let meta = NodeMeta::decode(journal.meta())?;
+        let mut log = BTreeMap::new();
+        let mut faulty = Vec::new();
+        let replayed = journal
+            .replay(meta.first.0..)
+            .await
+            .map_err(|e| error("the log of a node does not read", e))?;
+        for (position, read) in replayed {
+            match read {
+                Ok(entry) => {
+                    let command: Command = postcard::from_bytes(&entry.payload)
+                        .map_err(|e| error("a record of a node does not decode", e))?;
+                    log.insert(Slot(position), (id_ballot(&entry.id)?, command));
+                }
+                // The value is lost and the ballot is not: a faulty entry.
+                Err(ReadError::Damaged { id, .. }) => {
+                    faulty.push((Slot(position), id_ballot(&id)?));
+                }
+                Err(failed) => return Err(error("a record of a node does not read", failed)),
+            }
+        }
+        let mut image = NodeImage {
+            meta: meta.clone(),
+            log,
+            faulty,
+        };
+        image.raise_promise();
+        self.open = Some((journal, image.meta.clone()));
+        Ok(Some(image))
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        let Some((journal, meta)) = &mut self.open else {
+            return Err(error("a node store", "it persists before a load"));
+        };
+        let before = meta.clone();
+        let mut next = meta.clone();
+        let mut puts: BTreeMap<Slot, (Ballot, &Command)> = BTreeMap::new();
+        for write in writes {
+            match write {
+                WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot)) => {
+                    next.hard.max_promised_ballot = *ballot;
+                }
+                WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+                    slot,
+                    ballot,
+                    value: command,
+                })
+                | WriteOp::Learned {
+                    slot,
+                    ballot,
+                    command,
+                } => {
+                    puts.insert(*slot, (*ballot, command));
+                }
+                WriteOp::SetChosenIndex(slot) => next.hard.chosen_index = Some(*slot),
+                WriteOp::Truncate { first, sealed } => {
+                    next.sealed = sealed.clone();
+                    next.first = next.first.max(*first);
+                }
+                WriteOp::TrimmedTo { point, state } => {
+                    next.sealed = state.clone();
+                    let boundary = Slot(point.0 - 1);
+                    next.hard.chosen_index = next.hard.chosen_index.max(Some(boundary));
+                    next.first = next.first.max(*point);
+                }
+                WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
+                WriteOp::RetireMark(mark) => next.retire = *mark,
+            }
+        }
+        let mut batch = Batch::new();
+        // A record below the floor that the same batch raises is dropped
+        // with the slots below it.
+        for (slot, (ballot, command)) in puts.range(next.first..) {
+            let payload = postcard::to_allocvec(command)
+                .map_err(|e| error("a record of a node does not encode", e))?;
+            batch.put(slot.0, ballot_id(*ballot), payload);
+        }
+        if next.first > before.first {
+            batch.truncate_prefix(next.first.0);
+        }
+        if next != before {
+            batch.set_meta(next.encode()?);
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let committed = match journal.commit(batch).await {
+            Ok(()) => merge(journal).await,
+            Err(failed) => Err(error("a batch of a node did not commit", failed)),
+        };
+        match committed {
+            Ok(()) => {
+                *meta = next;
+                Ok(())
+            }
+            Err(failed) => {
+                // The journal is poisoned: the next load opens it again.
+                self.open = None;
+                Err(failed)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

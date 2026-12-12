@@ -82,9 +82,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
   break that formats it again under its old id, and `ParosJournal::past_the_edge` the
   planted break that lets the kill policy go one node past a majority. `recorded.rs` holds the
-  wrappers that call the `Recorder`; `stand_in.rs` holds the storage in
-  memory, honest at the levels without storage faults, until the storage of
-  paros-journal-moonpool exists. The network is paros-journal-moonpool on
+  wrappers that call the `Recorder`; `disks.rs` formats the stores of
+  paros-journal-moonpool on the simulated disk, once at the first boot of a
+  task, and knows which disks a wipe made blank. The network is paros-journal-moonpool on
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
   for each connection of the workload. The only module that knows a paros
   crate.

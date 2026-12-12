@@ -1,14 +1,17 @@
 # paros-journal-moonpool
 
 The moonpool side of `paros-journal`. The journal library reaches the
-outside through four traits; this crate implements three of them on
+outside through four traits; this crate implements all four on
 moonpool:
 
 - the network, on moonpool-rpc with protobuf;
+- the storage, on moonpool-journal: one journal (a bitcask) for each store
+  of a task (`NodeStore`, `RoundStore`, `MatchmakerStore`);
 - the clock and the random values, on the moonpool providers.
 
-The storage on moonpool-journal comes next. This version runs in the
-simulation only (stage 1 of the journal plan).
+This version runs in the simulation only (stage 1 of the journal plan).
+moonpool comes from one git commit until it publishes, so the crate does
+not publish yet.
 
 ## How a program uses it
 
@@ -60,7 +63,8 @@ refused with `PacketTooLarge`, never sent to be lost.
    moonpool-sim, and a program that makes the four calls.
 2. `src/network.rs`: `JournalRpc` and `RpcNetwork`.
 3. `src/methods.rs`: the envelope and the methods.
-4. `src/address.rs` and `src/time.rs`.
+4. `src/storage.rs` and its modules: the three stores and the crash rule.
+5. `src/address.rs` and `src/time.rs`.
 
 The simulation that judges this crate with the journal is
 `crates/sim/journal-sim`.

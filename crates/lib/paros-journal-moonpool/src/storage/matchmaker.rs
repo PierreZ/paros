@@ -1,0 +1,224 @@
+//! The store of a matchmaker: [`MatchmakerStore`].
+
+use std::collections::BTreeMap;
+use std::io;
+
+use moonpool_core::LocalStorageProvider;
+use moonpool_journal::{Batch, ID_SIZE, Journal, JournalConfig, JournalId};
+use paros_consensus::Ballot;
+use paros_consensus::matchmaker::{
+    MatchmakerHardState, MatchmakerWriteOp, MemRegistry, Registration,
+};
+use paros_journal::ports::Storage;
+
+use super::files::{clear, error, merge};
+use super::node::{ballot_id, id_ballot};
+
+/// The position of the scalars of a matchmaker. Each registration takes
+/// the next position below it, so the two never meet.
+pub const SCALARS: u64 = u64::MAX;
+
+/// The metainfo of a matchmaker store: a marker that tells it from a store
+/// of another kind. The scalars are an entry, at [`SCALARS`].
+const MARK: &[u8] = b"paros-journal matchmaker";
+
+/// The store of a matchmaker on a moonpool journal in directory `dir`.
+///
+/// Each batch is one commit: a `Register` puts the registration at the
+/// next position, a `SetGcWatermark` clears the positions of the
+/// registrations below the new watermark, an `InstallRegistry` clears every
+/// registration and puts the new ones, and each batch that changes the
+/// scalars puts them at [`SCALARS`]. So the registrations and the scalars of
+/// a batch are kept whole or absent together.
+pub struct MatchmakerStore<P: LocalStorageProvider> {
+    provider: P,
+    dir: String,
+    id: JournalId,
+    config: JournalConfig,
+    /// The open journal and what it holds, from the last load.
+    open: Option<Open<P>>,
+}
+
+/// What a loaded store holds.
+struct Open<P: LocalStorageProvider> {
+    journal: Journal<P>,
+    /// The registry as it stands.
+    registry: MemRegistry,
+    /// The position of each registration of the registry.
+    positions: BTreeMap<Ballot, u64>,
+    /// The position of the next registration.
+    next: u64,
+}
+
+impl<P: LocalStorageProvider> MatchmakerStore<P> {
+    /// The store in `dir`, with the moonpool journal `id`. It reads nothing
+    /// before [`Storage::load`].
+    #[must_use]
+    pub fn new(provider: P, dir: &str, id: JournalId, config: JournalConfig) -> Self {
+        Self {
+            provider,
+            dir: dir.to_string(),
+            id,
+            config,
+            open: None,
+        }
+    }
+
+    /// Formats the store of a new matchmaker: it deletes what `dir` holds,
+    /// then creates the journal. The store of a member of the bootstrap set
+    /// holds the format marker (`member`, [`MatchmakerHardState::formatted`]);
+    /// the store of a spare holds nothing. The store is formatted when this
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// The provider failed.
+    pub async fn format(
+        provider: P,
+        dir: &str,
+        id: JournalId,
+        config: JournalConfig,
+        member: bool,
+    ) -> io::Result<()> {
+        clear(&provider, dir).await?;
+        let mut journal = Journal::create(provider, dir, id, config, MARK)
+            .await
+            .map_err(|e| error("the store of a matchmaker cannot be formatted", e))?;
+        if member {
+            let mut batch = Batch::new();
+            batch.put(
+                SCALARS,
+                [0; ID_SIZE],
+                encode(&MatchmakerHardState::formatted())?,
+            );
+            journal
+                .commit(batch)
+                .await
+                .map_err(|e| error("the store of a matchmaker cannot be formatted", e))?;
+        }
+        Ok(())
+    }
+}
+
+fn encode<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
+    postcard::to_allocvec(value).map_err(|e| error("a matchmaker record does not encode", e))
+}
+
+fn decode<T: for<'a> serde::Deserialize<'a>>(bytes: &[u8]) -> io::Result<T> {
+    postcard::from_bytes(bytes).map_err(|e| error("a matchmaker record does not decode", e))
+}
+
+impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
+    type Image = MemRegistry;
+    type Write = MatchmakerWriteOp;
+
+    async fn load(&mut self) -> io::Result<MemRegistry> {
+        self.open = None;
+        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+            .await
+            .map_err(|e| error("the store of a matchmaker does not open", e))?;
+        let Some((journal, _recovery)) = opened else {
+            return Err(error("the store of a matchmaker", "it was never formatted"));
+        };
+        if journal.meta() != MARK {
+            return Err(error("the store of a matchmaker", "it holds another store"));
+        }
+        let mut scalars = MatchmakerHardState::default();
+        let mut registrations = BTreeMap::new();
+        let mut positions = BTreeMap::new();
+        let mut next = 0;
+        let replayed = journal
+            .replay(..)
+            .await
+            .map_err(|e| error("the store of a matchmaker does not read", e))?;
+        for (position, read) in replayed {
+            // A damaged record of a matchmaker stops it: the core replaces
+            // a matchmaker whose state is lost.
+            let entry = read.map_err(|e| error("a record of a matchmaker does not read", e))?;
+            if position == SCALARS {
+                scalars = decode(&entry.payload)?;
+            } else {
+                let ballot = id_ballot(&entry.id)?;
+                let registration: Registration = decode(&entry.payload)?;
+                registrations.insert(ballot, registration);
+                positions.insert(ballot, position);
+                next = position + 1;
+            }
+        }
+        let registry = MemRegistry::new(scalars, registrations);
+        self.open = Some(Open {
+            journal,
+            registry: registry.clone(),
+            positions,
+            next,
+        });
+        Ok(registry)
+    }
+
+    async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
+        let Some(open) = &mut self.open else {
+            return Err(error("a matchmaker store", "it persists before a load"));
+        };
+        let mut registry = open.registry.clone();
+        for write in writes {
+            registry.apply(write);
+        }
+        let install = writes
+            .iter()
+            .any(|write| matches!(write, MatchmakerWriteOp::InstallRegistry { .. }));
+        let mut batch = Batch::new();
+        let mut positions = open.positions.clone();
+        let mut next = open.next;
+        if install {
+            batch.clear(0..next);
+            positions.clear();
+        } else {
+            // The registrations that the batch dropped (below a raised
+            // watermark) leave the journal too.
+            let kept = registry.registrations();
+            let dropped: Vec<Ballot> = positions
+                .keys()
+                .filter(|ballot| !kept.contains_key(ballot))
+                .copied()
+                .collect();
+            for ballot in dropped {
+                if let Some(position) = positions.remove(&ballot) {
+                    batch.clear(position..position + 1);
+                }
+            }
+        }
+        for (ballot, registration) in registry.registrations() {
+            if !positions.contains_key(ballot) {
+                batch.put(next, ballot_id(*ballot), encode(registration)?);
+                positions.insert(*ballot, next);
+                next += 1;
+            }
+        }
+        if registry.hard_state() != open.registry.hard_state() || install {
+            batch.put(SCALARS, [0; ID_SIZE], encode(registry.hard_state())?);
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let committed = match open.journal.commit(batch).await {
+            Ok(()) => merge(&mut open.journal).await,
+            Err(failed) => Err(error("a batch of a matchmaker did not commit", failed)),
+        };
+        match committed {
+            Ok(()) => {
+                open.registry = registry;
+                open.positions = positions;
+                open.next = next;
+                Ok(())
+            }
+            Err(failed) => {
+                // The journal is poisoned: the next load opens it again.
+                self.open = None;
+                Err(failed)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

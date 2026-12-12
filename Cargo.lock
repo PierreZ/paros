@@ -634,20 +634,17 @@ dependencies = [
 [[package]]
 name = "moonpool-assertions"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "955bd02ea4a2c34e9f0e5bff06010d92d87b28c455bd58bab1008f775497cfd2"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 
 [[package]]
 name = "moonpool-buggify"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07c2ff5e8c6401d8d0b74d838023507386969b27ad5b6a2cb6b7b36c5f01968e"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 
 [[package]]
 name = "moonpool-core"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b08048e58f246885599dd17c56d13c1064617d9afd4f9bb59f81ed2f7f6680b8"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 dependencies = [
  "futures",
  "libc",
@@ -661,18 +658,27 @@ dependencies = [
 [[package]]
 name = "moonpool-explorer"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "544ed583ebc55f43d226353dff22a6ec194b3941d95410b6a5507e0969213659"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 dependencies = [
  "libc",
  "moonpool-assertions",
 ]
 
 [[package]]
+name = "moonpool-journal"
+version = "0.9.0"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
+dependencies = [
+ "crc32c",
+ "moonpool-buggify",
+ "moonpool-core",
+ "thiserror",
+]
+
+[[package]]
 name = "moonpool-rpc"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd0975404830269055b4e6f56db34f249da63e5be351ff84c57d3b71eb2b82fd"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 dependencies = [
  "futures",
  "moonpool-buggify",
@@ -686,8 +692,7 @@ dependencies = [
 [[package]]
 name = "moonpool-sim"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad3d1fd1249b8ddbcbecc7ff24142963f04b9b27b0219265e336729c29894bc"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 dependencies = [
  "async-task",
  "async-trait",
@@ -714,14 +719,12 @@ dependencies = [
 [[package]]
 name = "moonpool-tla"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2708dcd354ecb83b81eb2166d0a2c4184dba088b3129958c903527bee3366e0"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 
 [[package]]
 name = "moonpool-walk"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12b40577309c283ad4bea7a8a5bd2d569dd40086003e97336001e95c551f7a16"
+source = "git+https://github.com/PierreZ/moonpool?rev=989b6d531ce5ba2399775d3ba8bfe15843f99cee#989b6d531ce5ba2399775d3ba8bfe15843f99cee"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",
@@ -871,12 +874,15 @@ dependencies = [
  "futures",
  "moonpool-buggify",
  "moonpool-core",
+ "moonpool-journal",
  "moonpool-rpc",
  "moonpool-sim",
  "paros-consensus",
  "paros-journal",
  "postcard",
  "prost",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

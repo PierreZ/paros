@@ -7,7 +7,7 @@ use moonpool_sim::{ShardState, ShardView};
 
 use super::{Edge, NODE, SPARE};
 use crate::topology::{Placement, Task, TaskId, Topology};
-use crate::under_test::stand_in::Disks;
+use crate::under_test::disks::Disks;
 
 /// Nodes 0, 1 and 2 of the first configuration and spares 3 and 4, each
 /// in a process of its own (process `id + 1`; process 0 holds the
