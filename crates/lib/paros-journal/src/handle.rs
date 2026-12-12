@@ -16,7 +16,9 @@
 //! An operator changes the members through a handle too:
 //! [`Handle::members`] reads the configuration in force,
 //! [`Handle::reconfigure`] moves the journal onto other nodes of the pool,
-//! and [`Handle::retire`] stops a node that no configuration needs any more.
+//! [`Handle::retire`] stops a node that no configuration needs any more,
+//! and [`Handle::hand_over_matchmakers`] replaces the matchmaker set with
+//! other matchmakers of the matchmaker pool.
 //! A change is a compare-and-set on the configuration that the operator
 //! read, as the node that answers knows it. A repeated call is refused. A
 //! deposed leader that does not know it yet can still take a late call,
@@ -31,6 +33,7 @@ use std::time::Duration;
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
@@ -302,6 +305,47 @@ impl<N: Network, C: Clock> Handle<N, C> {
         match self.inner.ask_at(node, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),
             ClientAnswer::RetireWaits(wait) => Err(CallError::RetireWaits(wait)),
+            answer => Err(CallError::Unexpected(answer)),
+        }
+    }
+
+    /// Replaces the matchmaker set of generation `generation` with a new
+    /// set of `matchmakers`, drawn from the matchmaker pool, if the leader
+    /// still believes that generation in force ([`Members::matchmakers`]).
+    /// A set of any size is taken; each of its quorums is a majority, so a
+    /// set of 2f + 1 matchmakers stands the loss of f. Returns the
+    /// generation that the handover replaces: it is done when
+    /// [`Handle::members`] reports a set of a later generation and
+    /// [`Members::handing_over`] is false.
+    ///
+    /// The leader runs the handover of Matchmaker Paxos §5: it stops a
+    /// majority of the old set, hands what they hold to every member of the
+    /// new set, decides the new set by single-decree Paxos among the old
+    /// set, and tells both sets. The journal keeps serving writes during
+    /// the handover. The steps that need the matchmakers wait until it ends:
+    /// a new election, the end of a move of the members (the garbage
+    /// collection of the old configuration) and the check before a
+    /// retirement. A node that
+    /// meets a set stopped with no successor (the node that ran the
+    /// handover crashed) finishes the handover toward the set that the stop
+    /// named.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
+    /// answer came in time: the handover may start later, or never.
+    pub async fn hand_over_matchmakers(
+        &self,
+        generation: MatchmakerGeneration,
+        matchmakers: Vec<MatchmakerId>,
+    ) -> Result<MatchmakerGeneration, CallError> {
+        let call = ClientCall::HandOver {
+            generation,
+            matchmakers,
+        };
+        match self.ask(call).await? {
+            ClientAnswer::HandingOver(generation) => Ok(generation),
+            ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
             answer => Err(CallError::Unexpected(answer)),
         }
     }

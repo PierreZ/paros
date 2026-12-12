@@ -36,7 +36,7 @@ use paros_consensus::{NodeId, Value, WriteOp};
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::Storage;
-use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
 
 /// The id of the journal.
@@ -93,6 +93,28 @@ impl Storage for NodeDisk {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .apply(writes);
+        future::ready(Ok(()))
+    }
+}
+
+/// The disk of the round of a node's handover of the matchmakers, in
+/// memory. This example hands nothing over: the round stays 0.
+struct RoundDisk(Arc<Mutex<u64>>);
+
+impl Storage for RoundDisk {
+    type Image = HandoverRound;
+    type Write = HandoverRound;
+
+    fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
+        future::ready(Ok(HandoverRound(
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner),
+        )))
+    }
+
+    fn persist(&mut self, writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
+        if let Some(HandoverRound(round)) = writes.last() {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = *round;
+        }
         future::ready(Ok(()))
     }
 }
@@ -178,6 +200,7 @@ impl Process for Machine {
                 &config,
                 node,
                 node_disk,
+                RoundDisk(Arc::new(Mutex::new(0))),
                 node_network,
                 MoonpoolClock(ctx.time().clone()),
                 MoonpoolRandom(ctx.random().clone()),

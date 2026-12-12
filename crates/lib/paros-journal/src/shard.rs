@@ -12,7 +12,11 @@
 //!   not effective, the ones before it. During a move the declaration has
 //!   a `next`: the journal must hold on the old configurations **and** on
 //!   the new one, until the move is done.
-//! - its matchmakers ([`matchmakers`]): a majority of the set.
+//! - its matchmakers ([`matchmakers`]): a majority of the set in force.
+//!   The node that runs a handover declares it, because it knows the set
+//!   that it freezes and the target: during a handover the declaration has
+//!   a `next`, a majority of the old set **and** of the target, until the
+//!   new set is chosen and published.
 //!
 //! The program declares the first configuration once with [`declare_first`],
 //! early in the run: until it does, the simulation bounds no fault by the
@@ -24,6 +28,7 @@ use moonpool_buggify::shard::{Need, Replica, Replication};
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
+use paros_consensus::membership::MatchmakerId;
 
 use crate::config::{Address, JournalConfig};
 
@@ -84,8 +89,21 @@ pub(crate) fn hosts(
         .collect()
 }
 
+/// The hosts of the matchmakers `members`, in their order.
+pub(crate) fn matchmaker_hosts(
+    config: &JournalConfig,
+    members: &[MatchmakerId],
+    host: &impl Fn(&Address) -> String,
+) -> Vec<String> {
+    members
+        .iter()
+        .filter_map(|id| config.matchmakers.get(id))
+        .map(host)
+        .collect()
+}
+
 /// Declares the first configuration of the journal of `config` and its
-/// matchmakers. `host` names the process of an address, as
+/// first matchmaker set. `host` names the process of an address, as
 /// [`crate::ports::Network::host`] does. A program calls it once, as early
 /// as it can: before the call, the simulation bounds no fault by the
 /// journal; after it, and until a leader declares, it keeps the first
@@ -93,7 +111,7 @@ pub(crate) fn hosts(
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     let members = hosts(config, &config.members, &host);
     shard!(nodes(config.journal), current = replication(&[members]));
-    let set: Vec<String> = config.matchmakers.values().map(&host).collect();
+    let set = matchmaker_hosts(config, &config.matchmaker_members, &host);
     shard!(matchmakers(config.journal), current = replication(&[set]));
 }
 

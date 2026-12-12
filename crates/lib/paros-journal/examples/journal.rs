@@ -1,12 +1,13 @@
 //! One journal in one process: three nodes, a spare node, three
-//! matchmakers and a handle.
+//! matchmakers, a spare matchmaker and a handle.
 //!
 //! A program that is not paros uses the journal like this. It implements
 //! the four traits of `paros_journal::ports` (here: disks and a network in
 //! memory, a clock that the program moves, a small random source), runs
 //! each task of the journal, and makes the four calls through a handle.
-//! Then an operator moves the journal onto the spare node, and retires the
-//! node that left.
+//! Then an operator moves the journal onto the spare node, retires the
+//! node that left, and hands the matchmakers over to a set with the spare
+//! matchmaker.
 //!
 //! The library starts no runtime, so this example has a small executor of
 //! its own (`Executor`): it polls the tasks that are awake, and when none
@@ -29,13 +30,13 @@ use std::time::Duration;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value, WriteOp};
 use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::{Clock, Network, Random, Storage};
-use paros_journal::task::{run_matchmaker, run_node};
-use paros_journal::wire::{Packet, RetireWait};
+use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
+use paros_journal::wire::{ChangeRefusal, Packet, RetireWait};
 
 // ---- the four traits, in memory ---------------------------------------------
 
@@ -57,7 +58,28 @@ impl Storage for NodeDisk {
     }
 }
 
-/// The disk of a matchmaker, formatted at its creation.
+/// The disk of a node's handover of the matchmakers: the round of its
+/// decree.
+struct RoundDisk(Rc<Cell<u64>>);
+
+impl Storage for RoundDisk {
+    type Image = HandoverRound;
+    type Write = HandoverRound;
+
+    fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
+        std::future::ready(Ok(HandoverRound(self.0.get())))
+    }
+
+    fn persist(&mut self, writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
+        if let Some(HandoverRound(round)) = writes.last() {
+            self.0.set(*round);
+        }
+        std::future::ready(Ok(()))
+    }
+}
+
+/// The disk of a matchmaker: formatted at its creation for a member of the
+/// first set, fresh for a spare.
 struct MatchmakerDisk(Rc<RefCell<MemRegistry>>);
 
 impl Storage for MatchmakerDisk {
@@ -255,15 +277,15 @@ impl Executor {
 
 fn main() {
     // Four nodes in the pool: nodes 1, 2 and 3 are the first
-    // configuration, and node 4 is a spare.
+    // configuration, and node 4 is a spare. Four matchmakers: 0, 1 and 2
+    // are the first set, and matchmaker 3 is a spare.
     let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
-    let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
-    let config = JournalConfig::new(JournalId(7), nodes, matchmakers).with_members([
-        NodeId(1),
-        NodeId(2),
-        NodeId(3),
-    ]);
+    let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
+    let config = JournalConfig::new(JournalId(7), nodes, matchmakers)
+        .with_members([NodeId(1), NodeId(2), NodeId(3)])
+        .with_matchmaker_members([MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)]);
     assert_eq!(config.spares(), [NodeId(4)]);
+    assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
     let mailboxes = Rc::new(RefCell::new(Mailboxes::default()));
     let wire = |me: &Address| Wire {
         me: me.clone(),
@@ -283,19 +305,25 @@ fn main() {
                 let disk = NodeDisk(Rc::new(RefCell::new(MemStorage::new(
                     config.node_config(id),
                 ))));
+                let rounds = RoundDisk(Rc::new(Cell::new(0)));
                 let clock = clock.clone();
                 let random = Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0));
                 executor.spawn(async move {
                     // A node runs until it retires, or until its storage or
                     // its network fails, which never happens here.
-                    match run_node(&config, id, disk, network, clock, random).await {
+                    match run_node(&config, id, disk, rounds, network, clock, random).await {
                         Ok(()) => println!("   node {id} stopped: it retired"),
                         Err(error) => panic!("node {id} stopped: {error}"),
                     }
                 });
             }
             Role::Matchmaker(id) => {
-                let disk = MatchmakerDisk(Rc::new(RefCell::new(MemRegistry::formatted())));
+                let store = if config.matchmaker_members.contains(&id) {
+                    MemRegistry::formatted()
+                } else {
+                    MemRegistry::default()
+                };
+                let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
                 executor.spawn(async move {
                     let stopped = run_matchmaker(&config, id, disk, network).await;
                     panic!("matchmaker {} stopped: {stopped:?}", id.0);
@@ -312,10 +340,13 @@ fn main() {
         let _ = receiver.run().await;
     });
 
-    // 3. The four calls, then a change of members.
+    // 3. The four calls, then a change of members, a retirement and a
+    //    handover of the matchmakers.
     executor.run(&clock, async {
         four_calls(&handle).await;
         change_members(&handle, &clock).await;
+        retire(&handle, &clock).await;
+        hand_over_matchmakers(&handle, &clock).await;
     });
     println!(
         "== done at {} ms of the program's clock, {} packets sent",
@@ -395,8 +426,7 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
 }
 
 /// The operator moves the journal from nodes 1, 2 and 3 onto nodes 1, 2
-/// and 4, then retires node 3. The writer of the journal does not change,
-/// and the records stay.
+/// and 4. The writer of the journal does not change.
 async fn change_members(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     println!("== members: the leader reports the configuration in force");
     let before = handle.members().await.expect("a leader answers");
@@ -437,7 +467,90 @@ async fn change_members(handle: &Handle<Wire, VirtualClock>, clock: &VirtualCloc
         "   done: nodes {:?}, and the leader forgot the old configuration",
         ids(&after.members)
     );
+}
 
+/// The operator hands the matchmakers over from {0, 1, 2} to {1, 2, 3}:
+/// the spare matchmaker 3 joins and matchmaker 0 leaves. The journal keeps
+/// its leader and its records.
+async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
+    println!("== hand over: matchmakers 0, 1 and 2 hand over to 1, 2 and 3");
+    let before = handle.members().await.expect("a leader answers");
+    assert_eq!(before.matchmakers.generation, MatchmakerGeneration(0));
+    let target = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)];
+    let refused = |result: Result<MatchmakerGeneration, CallError>| match result {
+        Err(CallError::ChangeRefused(refusal)) => refusal,
+        other => panic!("the leader refuses the handover: {other:?}"),
+    };
+    // Matchmaker 9 is not in the pool, and the set in force is no change.
+    let outside = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(9)];
+    let same = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)];
+    let generation_0 = before.matchmakers.generation;
+    assert_eq!(
+        refused(handle.hand_over_matchmakers(generation_0, outside).await),
+        ChangeRefusal::UnknownMember
+    );
+    assert_eq!(
+        refused(handle.hand_over_matchmakers(generation_0, same).await),
+        ChangeRefusal::Unchanged
+    );
+    let generation = handle
+        .hand_over_matchmakers(before.matchmakers.generation, target.clone())
+        .await
+        .expect("the leader starts the handover");
+    println!(
+        "   the leader stops generation {}, bootstraps the new set, and decides it",
+        generation.0
+    );
+    // The same call again is refused: one handover at a time.
+    assert_eq!(
+        refused(
+            handle
+                .hand_over_matchmakers(generation_0, target.clone())
+                .await
+        ),
+        ChangeRefusal::HandingOver
+    );
+    let after = loop {
+        clock.sleep(Duration::from_millis(50)).await;
+        if let Ok(members) = handle.members().await
+            && members.matchmakers.generation > generation
+            && !members.handing_over
+        {
+            break members;
+        }
+    };
+    assert_eq!(after.matchmakers.members(), target);
+    assert_eq!(after.matchmakers.generation, MatchmakerGeneration(1));
+    // Once it is done, generation 0 is not in force any more.
+    assert_eq!(
+        refused(
+            handle
+                .hand_over_matchmakers(generation_0, target.clone())
+                .await
+        ),
+        ChangeRefusal::Stale
+    );
+    println!(
+        "   done: generation {} is matchmakers {:?}",
+        after.matchmakers.generation.0,
+        after
+            .matchmakers
+            .members()
+            .iter()
+            .map(|id| id.0)
+            .collect::<Vec<_>>()
+    );
+    let written = handle
+        .write(LeaderUuid(42), Seq(3), vec![Value::from(b"delta".to_vec())])
+        .await
+        .expect("the journal serves writes after the handover");
+    assert_eq!(written.seq, Seq(3));
+    println!("   the writer appends \"delta\" at position 3");
+}
+
+/// Node 3 left the configuration: the operator retires it. Every
+/// matchmaker agrees first. The records stay.
+async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     println!("== retire: node 3 left; it stops once the matchmakers agree");
     loop {
         match handle.retire(NodeId(3)).await {

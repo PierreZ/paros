@@ -1,7 +1,7 @@
 //! One journal of paros-journal under journal-sim, level by level: the four
 //! calls work on every drawn topology, and every judge stays green, also
-//! while an operator moves the journal onto spare nodes and retires the
-//! nodes that left.
+//! while an operator moves the journal onto spare nodes, retires the nodes
+//! that left, and hands the matchmakers over to spare matchmakers.
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc, so the faults of
 //! the moonpool network reach the journal. The storage is the stand-in in
@@ -17,9 +17,10 @@ use journal_sim::under_test::ParosJournal;
 const SEEDS: usize = 20;
 
 /// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
-/// that the seeds did each kind of call and each change of members: the
-/// judges read runs that did something. A move must also reach the
-/// simulation as a `shard!` move that starts and ends.
+/// that the seeds did each kind of call and each change of the operator:
+/// the judges read runs that did something. A move or a handover must also
+/// reach the simulation as a `shard!` move that starts and ends, and a
+/// handover must end with the leader on a later matchmaker set.
 fn green_at(level: Level) -> Report {
     let report = Campaign::new(ParosJournal, level).seeds(SEEDS).run();
     assert!(report.is_green(), "{report:#?}");
@@ -30,6 +31,8 @@ fn green_at(level: Level) -> Report {
         "trimmed",
         "move started",
         "retired",
+        "handover started",
+        "members after a handover",
         "shard move started",
         "shard move done",
     ] {

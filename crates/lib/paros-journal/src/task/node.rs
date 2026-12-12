@@ -1,5 +1,8 @@
 //! The loop of a node: a `ColocatedNode` of paros-consensus, its storage,
-//! its network and its clock.
+//! its network and its clock, and the handover of the matchmaker set that
+//! the node runs ([`handover`]).
+
+mod handover;
 
 use std::collections::BTreeMap;
 
@@ -9,13 +12,13 @@ use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
-use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, WriteOp};
+use paros_consensus::{Ballot, ColocatedNode, MatchmakerReconfigurer, NodeId, Slot, WriteOp};
 
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::TaskError;
+use crate::task::{HandoverRound, TaskError};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
@@ -45,12 +48,18 @@ struct Reading {
 }
 
 /// The node, and the calls that wait on it.
-struct Node<'a, S, N> {
+struct Node<'a, S, D, N> {
     id: NodeId,
     config: &'a JournalConfig,
     core: ColocatedNode,
     storage: S,
+    /// The storage of the round of the handover's decree.
+    rounds: D,
     network: N,
+    /// The handover of the matchmaker set that this node runs, if any.
+    handover: MatchmakerReconfigurer,
+    /// The beats before the next re-send of the handover.
+    handover_resend_in: u64,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The reads open in the core, by their token.
@@ -61,6 +70,10 @@ struct Node<'a, S, N> {
     /// the leader: the hosts of the configurations before the move, and of
     /// the configuration it leads with.
     declared: Option<(Vec<Vec<String>>, Vec<String>)>,
+    /// The matchmaker sets that this node last declared to a simulation:
+    /// the hosts of the set it believes, and of the target of the handover
+    /// it runs.
+    declared_matchmakers: Option<(Vec<String>, Option<Vec<String>>)>,
 }
 
 /// What the loop does after an input.
@@ -75,7 +88,8 @@ enum Flow {
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
 ///
-/// The node boots from `storage`: a fresh storage is a new node of the
+/// The node boots from `storage`, and its handover from `rounds`
+/// ([`HandoverRound`]): a fresh storage is a new node of the
 /// pool (a member of the first configuration, or a spare), a storage that
 /// a crash left is the same node again. It then takes one input at a time
 /// and beats every [`Tunables::tick`](crate::config::Tunables::tick).
@@ -95,10 +109,11 @@ enum Flow {
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
-pub async fn run_node<S, N, C, R>(
+pub async fn run_node<S, D, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
     mut storage: S,
+    mut rounds: D,
     network: N,
     clock: C,
     random: R,
@@ -106,6 +121,7 @@ pub async fn run_node<S, N, C, R>(
 where
     S: Storage<Write = WriteOp>,
     S::Image: paros_consensus::Storage,
+    D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
     C: Clock,
     R: Random,
@@ -117,16 +133,21 @@ where
     let image = storage.load().await.map_err(TaskError::Storage)?;
     let core = ColocatedNode::new(&image, config.limits);
     drop(image);
+    let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
     let mut node = Node {
         id,
         config,
         core,
         storage,
+        rounds,
         network,
+        handover: MatchmakerReconfigurer::new(id, round),
+        handover_resend_in: 0,
         proposed: BTreeMap::new(),
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
+        declared_matchmakers: None,
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -138,12 +159,14 @@ where
         }
         node.drain().await?;
         node.declare();
+        node.declare_matchmakers();
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady traffic would otherwise starve the beats (heartbeats,
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
+            node.beat_handover(&random).await?;
             next_beat += tick;
             continue;
         }
@@ -156,24 +179,24 @@ where
             }
             First::Right(()) => {
                 node.beat();
+                node.beat_handover(&random).await?;
                 next_beat += tick;
             }
         }
     }
 }
 
-impl<S, N> Node<'_, S, N>
+impl<S, D, N> Node<'_, S, D, N>
 where
     S: Storage<Write = WriteOp>,
+    D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
 {
     /// Steps one packet into the node.
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
-            Packet::FromMatchmaker(reply) => {
-                let _ = self.core.step_matchmaker(reply);
-            }
+            Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply).await?,
             Packet::Call {
                 reply_to,
                 id,
@@ -260,11 +283,18 @@ where
             .feedback()
             .leading
             .is_some_and(|leading| !leading.prior.is_empty());
+        let matchmakers = self
+            .core
+            .matchmaker_set()
+            .expect("every journal has matchmakers")
+            .clone();
         Ok(Members {
             since: self.core.acceptors_since(),
             members: self.core.acceptors().members().to_vec(),
             pool: self.core.pool().to_vec(),
             moving,
+            matchmakers,
+            handing_over: self.handover.is_busy(),
         })
     }
 
@@ -365,6 +395,14 @@ where
                     self.drain().await?;
                     hint!("paros-journal: a reconfiguration starts").await;
                 }
+                self.answer(&reply_to, id, answer).await;
+                return Ok(());
+            }
+            ClientCall::HandOver {
+                generation,
+                matchmakers,
+            } => {
+                let answer = self.hand_over(generation, matchmakers).await?;
                 self.answer(&reply_to, id, answer).await;
                 return Ok(());
             }

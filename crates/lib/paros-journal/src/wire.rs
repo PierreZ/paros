@@ -10,8 +10,8 @@
 //! - the four calls of the handle, [`ClientCall`] in [`Packet::Call`],
 //!   answered by [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]
-//!   too: read the members, reconfigure, retire. A network may carry them
-//!   as one call.
+//!   too: read the members, reconfigure, retire, hand the matchmakers
+//!   over. A network may carry them as one call.
 //!
 //! A packet carries the types of paros-consensus as they are. How a packet
 //! becomes bytes is the network's choice: the moonpool crate puts it in
@@ -20,6 +20,7 @@
 
 use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Ballot, Message, NodeId, Value};
 
 use crate::config::Address;
@@ -109,6 +110,18 @@ pub enum ClientCall {
     /// An operator call to the node that receives it: stop for good, if no
     /// configuration in force names it and the matchmakers agree.
     Retire,
+    /// An operator call: replace the matchmaker set of generation
+    /// `generation` with a new set of `matchmakers`, if the leader still
+    /// believes that generation in force.
+    HandOver {
+        /// The generation of the set that the caller replaces: a
+        /// compare-and-set on the set that the node that answers believes,
+        /// so a repeated call is refused once the handover is done.
+        generation: MatchmakerGeneration,
+        /// The matchmakers of the new set, which runs on a majority of
+        /// them.
+        matchmakers: Vec<MatchmakerId>,
+    },
 }
 
 /// The configuration in force, as a leader reports it.
@@ -124,22 +137,31 @@ pub struct Members {
     /// A move is not done: a configuration before it is still in force,
     /// because its garbage collection is not effective yet.
     pub moving: bool,
+    /// The matchmaker set that the leader believes in force.
+    pub matchmakers: MatchmakerSet,
+    /// The leader runs a handover of the matchmaker set.
+    pub handing_over: bool,
 }
 
-/// Why a node refused a reconfiguration. Nothing changed; the operator
+/// Why a node refused a reconfiguration or a handover of the matchmaker
+/// set. Nothing changed; the operator
 /// reads the members again and decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChangeRefusal {
-    /// The configuration in force is not bound to the `since` of the call.
+    /// The configuration in force is not bound to the `since` of the call,
+    /// or the matchmaker set believed in force is not of the `generation`
+    /// of the call.
     Stale,
     /// The last move is not done: a configuration before it is still in
     /// force. One move runs at a time.
     Moving,
-    /// The new configuration is the one in force.
+    /// The new configuration, or the new matchmaker set, is the one in
+    /// force.
     Unchanged,
     /// The new configuration names a node that is not in the pool, or no
-    /// node.
+    /// node; or the new matchmaker set names a matchmaker that is not in
+    /// the matchmaker pool, or no matchmaker.
     UnknownMember,
     /// The matchmakers hold a node of the new configuration retired.
     Retired,
@@ -148,6 +170,9 @@ pub enum ChangeRefusal {
     Unproven,
     /// The round space is exhausted.
     RoundExhausted,
+    /// A handover of the matchmaker set runs at this node: one runs at a
+    /// time.
+    HandingOver,
 }
 
 /// Why a node does not retire yet. Nothing changed but, for
@@ -202,7 +227,11 @@ pub enum ClientAnswer {
     /// leader reports the new configuration bound to this ballot or a later
     /// one, and no move.
     Reconfiguring(Ballot),
-    /// The reconfiguration was refused.
+    /// The handover of the matchmaker set of this generation started. It
+    /// is done when the leader reports a matchmaker set of a later
+    /// generation.
+    HandingOver(MatchmakerGeneration),
+    /// The reconfiguration or the handover was refused.
     ChangeRefused(ChangeRefusal),
     /// The node retired: it stopped for good.
     Retired,

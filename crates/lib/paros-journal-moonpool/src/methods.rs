@@ -96,9 +96,10 @@ impl Kind {
                 ClientCall::Read { .. } => Self::Read,
                 ClientCall::SetLeader { .. } => Self::SetLeader,
                 ClientCall::Truncate { .. } => Self::Truncate,
-                ClientCall::Members | ClientCall::Reconfigure { .. } | ClientCall::Retire => {
-                    Self::Operate
-                }
+                ClientCall::Members
+                | ClientCall::Reconfigure { .. }
+                | ClientCall::Retire
+                | ClientCall::HandOver { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
         }
@@ -237,6 +238,7 @@ mod tests {
     }
 
     use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+    use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
     use paros_consensus::{Message, NodeId, Value};
     use paros_journal::config::Address;
     use paros_journal::wire::ClientAnswer;
@@ -286,6 +288,38 @@ mod tests {
             Packet::Answer {
                 id: 12,
                 answer: ClientAnswer::RetireWaits(paros_journal::wire::RetireWait::Checking),
+            },
+            Packet::Call {
+                reply_to: Address::from("10.0.0.1:6000/operator"),
+                id: 13,
+                call: ClientCall::HandOver {
+                    generation: MatchmakerGeneration(0),
+                    matchmakers: vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
+                },
+            },
+            Packet::Answer {
+                id: 13,
+                answer: ClientAnswer::Members(paros_journal::wire::Members {
+                    since: paros_consensus::Ballot::zero(),
+                    members: vec![NodeId(1), NodeId(2), NodeId(3)],
+                    pool: vec![NodeId(1), NodeId(2), NodeId(3), NodeId(4)],
+                    moving: false,
+                    matchmakers: MatchmakerSet::new(
+                        MatchmakerGeneration(1),
+                        vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
+                    ),
+                    handing_over: false,
+                }),
+            },
+            Packet::Answer {
+                id: 14,
+                answer: ClientAnswer::HandingOver(MatchmakerGeneration(0)),
+            },
+            Packet::Answer {
+                id: 15,
+                answer: ClientAnswer::ChangeRefused(
+                    paros_journal::wire::ChangeRefusal::HandingOver,
+                ),
             },
             Packet::Answer {
                 id: 11,

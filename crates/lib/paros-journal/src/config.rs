@@ -92,16 +92,23 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
+    /// How many beats a handover of the matchmaker set may run with no
+    /// progress before its node gives it up. A node that meets the stopped
+    /// set finishes it later, and the operator can ask again. Floor: above
+    /// zero.
+    pub handover_stall_ticks: u64,
 }
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
-    /// 10 to 20 beats, a call timeout of 3 s.
+    /// 10 to 20 beats, a call timeout of 3 s, and a handover that may stall
+    /// for 100 beats (5 s).
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
+        handover_stall_ticks: 100,
     };
 }
 
@@ -123,6 +130,10 @@ impl Tunables {
         );
         assert!(!self.call_timeout.is_zero(), "a call timeout is above zero");
         assert!(self.pending_ticks > 0, "a node keeps a call for a tick");
+        assert!(
+            self.handover_stall_ticks > 0,
+            "a handover runs for a tick before its node gives it up"
+        );
     }
 }
 
@@ -148,8 +159,12 @@ pub struct JournalConfig {
     /// The nodes of the first configuration, sorted. Every other node of
     /// [`JournalConfig::nodes`] is a spare.
     pub members: Vec<NodeId>,
-    /// The address of each matchmaker.
+    /// The address of each matchmaker of the pool: the members of the
+    /// first matchmaker set and the spare matchmakers.
     pub matchmakers: BTreeMap<MatchmakerId, Address>,
+    /// The matchmakers of the first set, sorted. Every other matchmaker of
+    /// [`JournalConfig::matchmakers`] is a spare.
+    pub matchmaker_members: Vec<MatchmakerId>,
     /// The limits of the core.
     pub limits: Limits,
     /// The tunables of the loops.
@@ -171,11 +186,13 @@ impl JournalConfig {
         matchmakers: impl IntoIterator<Item = (MatchmakerId, Address)>,
     ) -> Self {
         let nodes: BTreeMap<NodeId, Address> = nodes.into_iter().collect();
+        let matchmakers: BTreeMap<MatchmakerId, Address> = matchmakers.into_iter().collect();
         let config = Self {
             journal,
             members: nodes.keys().copied().collect(),
             nodes,
-            matchmakers: matchmakers.into_iter().collect(),
+            matchmaker_members: matchmakers.keys().copied().collect(),
+            matchmakers,
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
         };
@@ -213,6 +230,38 @@ impl JournalConfig {
             .collect()
     }
 
+    /// The same journal, with `members` as its first matchmaker set. The
+    /// other matchmakers are spares.
+    ///
+    /// # Panics
+    ///
+    /// When `members` is empty or names a matchmaker that the journal does
+    /// not have: a programmer error.
+    #[must_use]
+    pub fn with_matchmaker_members(
+        mut self,
+        members: impl IntoIterator<Item = MatchmakerId>,
+    ) -> Self {
+        let members: BTreeSet<MatchmakerId> = members.into_iter().collect();
+        assert!(!members.is_empty(), "a matchmaker set has a member");
+        assert!(
+            members.iter().all(|id| self.matchmakers.contains_key(id)),
+            "a member is a matchmaker of the journal"
+        );
+        self.matchmaker_members = members.into_iter().collect();
+        self
+    }
+
+    /// The matchmakers that are not in the first set.
+    #[must_use]
+    pub fn spare_matchmakers(&self) -> Vec<MatchmakerId> {
+        self.matchmakers
+            .keys()
+            .filter(|id| !self.matchmaker_members.contains(id))
+            .copied()
+            .collect()
+    }
+
     /// Every task of the journal, with its address: the nodes, then the
     /// matchmakers. A program runs each of them once.
     #[must_use]
@@ -239,25 +288,85 @@ impl JournalConfig {
 
     /// The configuration of the core for node `id`: the members of the
     /// first configuration are its peers, every node of the journal is in
-    /// its pool, and every matchmaker is in the bootstrap set. A storage of
+    /// its pool, the first matchmaker set is its bootstrap set, and every
+    /// matchmaker is in its matchmaker pool. A storage of
     /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
     #[must_use]
     pub fn node_config(&self, id: NodeId) -> Config {
         let mut config = Config::new(id, self.journal).with_peers(self.members.iter().copied());
         config.nodes = self.nodes.keys().copied().collect();
-        config.matchmakers = self.matchmakers.keys().copied().collect();
-        config.matchmaker_pool = config.matchmakers.clone();
+        config.matchmakers.clone_from(&self.matchmaker_members);
+        config.matchmaker_pool = self.matchmakers.keys().copied().collect();
         config.assert_valid();
         config
     }
 
-    /// The configuration of the core for matchmaker `id`.
+    /// The configuration of the core for matchmaker `id`: the first
+    /// matchmaker set is the bootstrap set. A member of it boots active on a
+    /// formatted storage; a spare boots inactive on a fresh one, and a
+    /// handover activates it.
     #[must_use]
     pub fn matchmaker_config(&self, id: MatchmakerId) -> MatchmakerConfig {
         MatchmakerConfig {
             id,
-            bootstrap: self.matchmakers.keys().copied().collect(),
+            bootstrap: self.matchmaker_members.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn journal() -> JournalConfig {
+        let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        JournalConfig::new(JournalId(1), nodes, matchmakers)
+    }
+
+    #[test]
+    fn every_matchmaker_is_in_the_first_set_by_default() {
+        let config = journal();
+        assert_eq!(config.matchmaker_members.len(), 4);
+        assert_eq!(config.spare_matchmakers(), Vec::<MatchmakerId>::new());
+    }
+
+    #[test]
+    fn a_spare_matchmaker_is_in_the_pool_and_not_in_the_bootstrap_set() {
+        let first = [MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)];
+        let config = journal().with_matchmaker_members(first);
+        assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
+        // A matchmaker boots active only in the bootstrap set.
+        assert_eq!(config.matchmaker_config(MatchmakerId(3)).bootstrap, first);
+        // A node believes the first set, and may learn a set with the spare.
+        let node = config.node_config(NodeId(1));
+        assert_eq!(node.matchmakers, first);
+        assert_eq!(
+            node.matchmaker_pool,
+            [0, 1, 2, 3].map(MatchmakerId).to_vec()
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a member is a matchmaker of the journal")]
+    fn a_first_set_names_only_matchmakers_of_the_journal() {
+        let _ = journal().with_matchmaker_members([MatchmakerId(9)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a matchmaker set has a member")]
+    fn a_first_set_is_not_empty() {
+        let _ = journal().with_matchmaker_members([]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a handover runs for a tick")]
+    fn a_handover_stall_is_above_zero() {
+        Tunables {
+            handover_stall_ticks: 0,
+            ..Tunables::DEFAULT
+        }
+        .assert_valid();
     }
 }

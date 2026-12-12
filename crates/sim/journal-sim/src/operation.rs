@@ -249,8 +249,9 @@ impl Answer {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConfigTag(pub u64, pub u64);
 
-/// A call of the operator that changes the members of the journal. The
-/// nodes are named by their task in the topology.
+/// A call of the operator that changes the members of the journal or its
+/// matchmakers. The nodes and the matchmakers are named by their task in
+/// the topology.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     /// Read the configuration in force.
@@ -265,6 +266,14 @@ pub enum Change {
     },
     /// Ask a node to stop for good.
     Retire(crate::topology::TaskId),
+    /// Replace the matchmaker set of `generation` with `matchmakers`, if
+    /// that set is still in force.
+    HandOver {
+        /// The generation of the set that the operator read.
+        generation: u64,
+        /// The matchmakers of the new set.
+        matchmakers: Vec<crate::topology::TaskId>,
+    },
 }
 
 /// The answer to a [`Change`].
@@ -280,9 +289,19 @@ pub enum ChangeAnswer {
         pool: Vec<crate::topology::TaskId>,
         /// A configuration before it is still in force.
         moving: bool,
+        /// The generation of the matchmaker set in force.
+        generation: u64,
+        /// The matchmakers of that set.
+        matchmakers: Vec<crate::topology::TaskId>,
+        /// Every matchmaker that a set may name.
+        matchmaker_pool: Vec<crate::topology::TaskId>,
+        /// A handover of the matchmaker set runs.
+        handing_over: bool,
     },
     /// The move started, at this tag.
     Started(ConfigTag),
+    /// The handover of the matchmaker set of this generation started.
+    HandingOver(u64),
     /// The move was refused, for this reason.
     Refused(&'static str),
     /// The node retired.
@@ -298,10 +317,15 @@ impl ChangeAnswer {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
-            ChangeAnswer::Members { moving: false, .. } => "members",
             ChangeAnswer::Members { moving: true, .. } => "members moving",
+            ChangeAnswer::Members {
+                handing_over: true, ..
+            } => "members handing over",
+            ChangeAnswer::Members { generation: 0, .. } => "members",
+            ChangeAnswer::Members { .. } => "members after a handover",
             ChangeAnswer::Started(_) => "move started",
-            ChangeAnswer::Refused(_) => "move refused",
+            ChangeAnswer::HandingOver(_) => "handover started",
+            ChangeAnswer::Refused(_) => "change refused",
             ChangeAnswer::Retired => "retired",
             ChangeAnswer::Waits("member") => "retire waits: member",
             ChangeAnswer::Waits("leader") => "retire waits: leader",
