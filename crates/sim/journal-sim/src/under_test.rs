@@ -64,6 +64,7 @@
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod aimed_rot;
 pub mod disks;
 pub mod planted;
 pub mod recorded;
@@ -1222,7 +1223,14 @@ impl System for ParosJournal {
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
-        runner::processes(builder, Arc::new(*self))
+        let builder = runner::processes(builder, Arc::new(*self));
+        // The rot levels also aim rot at the newest vote of a node while
+        // another node is down: the case that keeps a repair probe open.
+        if self.level >= Level::Rot {
+            builder.fault_factory(|| Box::new(aimed_rot::AimedRot))
+        } else {
+            builder
+        }
     }
 
     /// Every process of the journal, as many at one time as it has: the

@@ -170,7 +170,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   `paros_journal_moonpool::storage::is_damage` (evidence of damage: rot, a
   misdirected or phantom write, a latent sector error) loses the state of
   the task: it never runs again under its id (`Event::Damaged` for a node,
-  `Event::MatchmakerDamaged`), as a wiped node. The stores publish their
+  `Event::MatchmakerDamaged`), as a wiped node. From the rot level, the aimed rot
+  (`aimed_rot.rs`, a `FaultInjector`, on half of the seeds) rots one byte of
+  the payload of the newest vote of a node that is ahead, restarts it, and
+  then stops the leader: the next election needs the rotted node and lacks
+  the other copy, so the leader keeps a repair probe open while a member is
+  silent (rule 8 of `paros-controller`). Every step goes through the shard
+  gate and the kill policy. The stores publish their
   layout as whole copies in the shards of the journal, so the shard gate
   of moonpool places damage only where the journal can lose that copy. Any
   other refusal (a broken rule of the store) fails the seed, and any other

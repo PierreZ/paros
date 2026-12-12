@@ -69,7 +69,7 @@ fn store_config() -> JournalConfig {
     JournalConfig::small()
 }
 
-fn node_dir(task: TaskId) -> String {
+pub(super) fn node_dir(task: TaskId) -> String {
     format!("journal/node-{}", task.0)
 }
 
