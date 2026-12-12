@@ -1194,3 +1194,39 @@ fn a_retirement_check_on_a_closed_probe_moves_to_a_later_set() {
             && r.purpose == MatchPurpose::Retire { watermark: w }
     }));
 }
+
+/// The check's probe closes on a quorum whose effective configuration
+/// names a node outside the pool: the probe ends with nothing kept, so the
+/// check that rode on it ends too, and the next call asks again.
+#[test]
+fn a_retirement_check_whose_probe_meets_an_unknown_member_asks_again() {
+    let (mut n3, _, w, _) = checking_outsider();
+    let tag = n3.membership_probe().expect("open").ballot();
+    let outside = MatchOutcome::Probed {
+        effective: Some((ballot(13, 0), cfg(&[0, 1, 9]))),
+        latest: None,
+        named: None,
+        retiring: Some(w),
+    };
+    let mut last = MatchStep::Ignored;
+    for mm in 0..2 {
+        last = n3.on_match_reply(MatchReply {
+            matchmaker: MatchmakerId(mm),
+            to: NodeId(3),
+            ballot: tag,
+            generation: MatchmakerGeneration(0),
+            outcome: outside.clone(),
+        });
+        n3.ready().advance();
+    }
+    assert_eq!(last, MatchStep::UnknownMember);
+    assert!(n3.membership_probe().is_none());
+    assert!(n3.check_retirement_heard(), "the check asks again");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| r.purpose == MatchPurpose::Retire { watermark: w })
+    );
+}

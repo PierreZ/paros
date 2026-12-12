@@ -448,6 +448,14 @@ impl ColocatedNode {
                 !self.belief.config().contains(self.config.id),
                 "a retirement check runs with the node outside"
             );
+            // Only a probe at the check's tag, open or closed outside,
+            // folds the answers that complete it: a check with no such
+            // probe would wait for ever.
+            assert!(
+                self.query.open_tag() == Some(check.tag())
+                    || self.query.closed_tag() == Some(check.tag()),
+                "a retirement check rides on the probe at its tag"
+            );
         }
     }
 

@@ -1071,6 +1071,9 @@ impl ColocatedNode {
                 reachable,
                 "matchmaking: a membership probe meets a configuration outside the pool"
             );
+            // The probe ended with nothing kept: a retirement check that
+            // rode on it ends too, and the next call asks again.
+            self.query.drop_retire();
             return MatchStep::UnknownMember;
         }
         // A belief heard since the probe opened would have closed it
@@ -1247,10 +1250,6 @@ impl ColocatedNode {
             // node learns it, and a retirement check asks that set.
             Answer::Refused(refusal) => match refusal.successor() {
                 Some(set) if self.learn_matchmakers(set) => {
-                    probe!(
-                        reachable,
-                        "matchmaking: a closed probe learns a later set from a refusal"
-                    );
                     MatchStep::Superseded { set: set.clone() }
                 }
                 _ => MatchStep::Ignored,
@@ -1278,8 +1277,12 @@ impl ColocatedNode {
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
+            // A refusal ends the probe with nothing kept: no later answer at
+            // its tag counts, so a retirement check that rides on it ends
+            // too, and the next `check_retirement` asks on a fresh probe.
             Answer::Refused(refusal) => {
                 self.query.end_open();
+                self.query.drop_retire();
                 self.fold_refusal(refusal)
             }
             // A registration's page at a probe's tag: not an answer to
