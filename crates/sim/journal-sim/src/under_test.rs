@@ -130,11 +130,12 @@ const SPARE_MATCHMAKER: &str = "spare matchmaker";
 const CONTROLLER: &str = "controller";
 
 /// The thresholds of the controllers on half of the seeds: a feedback is
-/// fresh for two seconds of beats, and a member is silent after two windows
-/// of the leader.
+/// fresh for two seconds of beats, a member is silent after two windows of
+/// the leader, and a matchmaker is stuck after five seconds of beats.
 const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
+    install_ticks: 20,
 };
 
 /// The key of the pace of the controllers of a seed in its state.
@@ -146,15 +147,19 @@ const PACE: &str = "journal-sim controller pace";
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
 /// windows of the leader (at most [`SILENT_WINDOWS`], where the judge of
 /// the quiet tail calls a member silent, so a member that it calls silent
-/// is silent for every controller), and a beat of 25 to 250 ms. A program picks
+/// is silent for every controller), a matchmaker stuck after 3 to 10
+/// seconds of beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
 fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
-    if let Some((max_age, silent_windows, beat_ms)) = ctx.state().get::<(u64, u64, u64)>(PACE) {
+    if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
+        ctx.state().get::<(u64, u64, u64, u64)>(PACE)
+    {
         let policy = Policy {
             max_age,
             silent_windows,
+            install_ticks,
         };
         return (policy, Duration::from_millis(beat_ms));
     }
@@ -162,18 +167,27 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     let (policy, beat) = if random.random_bool(0.5) {
         (CONTROLLER_POLICY, tunables_tick)
     } else {
+        let beat_ms = random.random_range(25..251u64);
+        // Rule 15 tells a member that missed its `Chosen` again at each
+        // beat; rule 3b waits a few seconds more before it replaces it.
+        let install_ms = random.random_range(3_000..10_001u64);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
+            install_ticks: install_ms.div_ceil(beat_ms),
         };
-        (
-            policy,
-            Duration::from_millis(random.random_range(25..251u64)),
-        )
+        (policy, Duration::from_millis(beat_ms))
     };
     let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of a few milliseconds");
-    ctx.state()
-        .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
+    ctx.state().publish(
+        PACE,
+        (
+            policy.max_age,
+            policy.silent_windows,
+            policy.install_ticks,
+            beat_ms,
+        ),
+    );
     (policy, beat)
 }
 

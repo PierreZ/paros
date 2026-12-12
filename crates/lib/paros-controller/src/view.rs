@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
-use paros_consensus::membership::{MatchmakerId, ProxyId};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, ProxyId};
 
 /// A feedback and its age, in ticks of the holder of the view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,11 +29,21 @@ pub struct Aged<F> {
 /// way costs a wasted order at most, never safety: each order is a call
 /// that the node judges again (`may_retire`, and `reconfigure` at the
 /// leader's own ballot).
+///
+/// The view also keeps, for the latest matchmaker generation that a member
+/// reported it serves, the ticks since the first such report
+/// ([`View::serving_for`]). Rule 3b of [`super::rules`] waits on it: a
+/// member of a new set activates only when a `Chosen` reaches it, so a
+/// member that does not serve a set that serves for a short time is not
+/// stuck yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     nodes: BTreeMap<NodeId, Aged<NodeFeedback>>,
     proxies: BTreeMap<ProxyId, Aged<ProxyFeedback>>,
     matchmakers: BTreeMap<MatchmakerId, Aged<MatchmakerFeedback>>,
+    /// The latest generation that a member reported it serves, and the
+    /// ticks since the first such report. Empty until one does.
+    serving: Option<(MatchmakerGeneration, u64)>,
 }
 
 impl View {
@@ -103,6 +113,13 @@ impl View {
     pub fn observe_matchmaker(&mut self, feedback: MatchmakerFeedback) {
         let id = feedback.id;
         let before = self.matchmakers.len();
+        let generation = feedback.set.generation;
+        if feedback.active
+            && feedback.set.contains(id)
+            && self.serving.is_none_or(|(latest, _)| generation > latest)
+        {
+            self.serving = Some((generation, 0));
+        }
         self.matchmakers.insert(id, Aged { feedback, age: 0 });
         assert!(
             self.matchmakers.len() <= before + 1,
@@ -130,6 +147,9 @@ impl View {
         }
         for aged in self.matchmakers.values_mut() {
             aged.age = aged.age.saturating_add(1);
+        }
+        if let Some((_, ticks)) = &mut self.serving {
+            *ticks = ticks.saturating_add(1);
         }
         assert!(
             known == (self.nodes.len(), self.proxies.len(), self.matchmakers.len()),
@@ -171,6 +191,16 @@ impl View {
             "each feedback is kept under its own sender"
         );
         &self.proxies
+    }
+
+    /// The ticks since a member first reported that it serves `generation`,
+    /// when `generation` is the latest generation that a member reported it
+    /// serves; `None` otherwise.
+    #[must_use]
+    pub fn serving_for(&self, generation: MatchmakerGeneration) -> Option<u64> {
+        self.serving
+            .filter(|(latest, _)| *latest == generation)
+            .map(|(_, ticks)| ticks)
     }
 
     /// The last feedback of each matchmaker.

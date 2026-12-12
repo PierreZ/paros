@@ -29,10 +29,10 @@ use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, Prox
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, Order, Policy, View, evaluate};
+use paros_controller::{Decision, Order, Policy, Spares, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, reach};
-use crate::oracle::healed::{Facts, HEALED, judge, judge_order};
+use crate::oracle::healed::{Facts, HEALED, judge, judge_hand_over, judge_order};
 
 /// The control rounds by which the stale controller lags the fresh one.
 pub(super) const LAG: usize = 8;
@@ -46,9 +46,14 @@ pub(super) const LAG: usize = 8;
 /// tell the thresholds apart, and they are no default of the core. The heal
 /// takes 9 to 82 control rounds after the calm (p50 24, p90 41, p99 59), in
 /// the 200 settle rounds that bound goal 2 here.
+///
+/// A matchmaker of the set in force is stuck once the set served for 32
+/// control rounds and it still does not serve it (rule 3b): longer than a
+/// handover takes to publish its `Chosen` to every member here.
 pub const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
+    install_ticks: 32,
 };
 
 /// One round of feedback: each party that runs, as the driver read it.
@@ -133,12 +138,16 @@ impl Cluster {
         );
         sometimes!(
             matches!(fresh, Decision::Order(Order::Reconfigure { .. }))
-                && round_waits(&self.control.behind, &spares),
+                && round_waits(&self.control.behind, &spares.nodes),
             reach::CONTROL_HEAL_PAST_RETIRE
         );
         if !chaos && let Decision::Order(order @ Order::Reconfigure { leader, .. }) = &fresh {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
+        }
+        if !chaos && let Decision::Order(order @ Order::HandOver { leader, .. }) = &fresh {
+            let set = self.matchmaker_set_of(*leader);
+            judge_hand_over(order, &set, |id| self.serves(id, &set));
         }
         for decision in [fresh, stale] {
             if let Decision::Order(order) = decision {
@@ -173,12 +182,22 @@ impl Cluster {
         round
     }
 
-    /// The spares that the driver offers: each node of the pool that no
-    /// configuration in force named, that is not retired, that did not
+    /// The spares that the driver offers: the nodes of
+    /// [`Self::spare_nodes`], and every matchmaker of the matchmaker pool
+    /// (the rules take one outside the set in force that answers).
+    fn spares(&self) -> Spares {
+        Spares {
+            nodes: self.spare_nodes(),
+            matchmakers: self.matchmaker_ids(),
+        }
+    }
+
+    /// The spare nodes that the driver offers: each node of the pool that
+    /// no configuration in force named, that is not retired, that did not
     /// stop for good and that does not leave the cell, in the order of the
     /// pool. A node that was a member is no spare: rule 6 retires it once a
     /// floor is effective, as it retires the node that leaves.
-    fn spares(&self) -> Vec<NodeId> {
+    fn spare_nodes(&self) -> Vec<NodeId> {
         let spares: Vec<NodeId> = self
             .pool
             .iter()
@@ -269,7 +288,15 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
+            // The two start the reconfigurer of the leader in the same way:
+            // toward the target the stopped set kept, or toward the set that
+            // replaces a stuck member.
             Order::FinishHandover {
+                leader,
+                generation,
+                target,
+            }
+            | Order::HandOver {
                 leader,
                 generation,
                 target,
@@ -403,6 +430,24 @@ impl Cluster {
         })
     }
 
+    /// The members of the matchmaker set that the node `leader` believes in
+    /// force, or none when it does not run or has no matchmakers.
+    fn matchmaker_set_of(&self, leader: NodeId) -> Vec<MatchmakerId> {
+        self.node(leader)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set())
+            .map_or_else(Vec::new, |set| set.members().to_vec())
+    }
+
+    /// Whether matchmaker `id` runs and is active in the set of `members`.
+    fn serves(&self, id: MatchmakerId, members: &[MatchmakerId]) -> bool {
+        self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
+            let feedback = matchmaker.feedback();
+            feedback.active && feedback.set.members() == members
+        })
+    }
+
     /// Goal 2, judged once the faults stop: each member of the
     /// configuration in force runs and the fresh controller is `Steady`, or
     /// it holds for a reason that the oracle confirms with its own count of
@@ -440,6 +485,19 @@ impl Cluster {
         } else {
             Vec::new()
         };
+        // The driver's own count of the matchmaker set in force: the members
+        // of the leader's set that do not serve it, and whether a matchmaker
+        // runs outside it.
+        let set = self.matchmaker_set_of(*leader);
+        let unserved: Vec<MatchmakerId> = set
+            .iter()
+            .copied()
+            .filter(|id| !self.serves(*id, &set))
+            .collect();
+        let spare_matchmaker_runs = self
+            .matchmaker_ids()
+            .into_iter()
+            .any(|id| !set.contains(&id) && self.matchmaker(id).live.is_some());
         let decision = evaluate(&self.control.fresh, &self.spares(), &POLICY);
         judge(
             &decision,
@@ -448,6 +506,8 @@ impl Cluster {
                 down: &down,
                 spare_runs,
                 lingering: &lingering,
+                unserved: &unserved,
+                spare_matchmaker_runs,
             },
         )
     }
