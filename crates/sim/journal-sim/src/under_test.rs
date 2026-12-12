@@ -3,7 +3,8 @@
 //!
 //! Each seed draws the tasks of the journal: `2F + 1` nodes of the first
 //! configuration, zero to three spare nodes, `2M + 1` matchmakers of the
-//! first set and zero to two spare matchmakers, with `F` and `M` in
+//! first set and zero to two spare matchmakers (one or two where the level
+//! loses stores), with `F` and `M` in
 //! `1..=2`. The runner places them in the processes of the
 //! seed and starts each one at each boot, with the recording wrappers
 //! around its storage and its network ([`recorded`]). The client of the
@@ -68,7 +69,7 @@ pub mod disks;
 pub mod recorded;
 pub mod stale;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -103,7 +104,7 @@ use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
-use recorded::{Framed, RecordedNetwork, RecordedStorage};
+use recorded::{Framed, RecordedNetwork, RecordedStorage, ServingNetwork};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -115,6 +116,9 @@ const SPARE: &str = "spare";
 
 /// The key of the nodes that retired, in the state of the iteration.
 const RETIRED: &str = "journal-sim retired nodes";
+/// The key of the generation that each matchmaker serves, in the state of
+/// the iteration.
+const SERVING: &str = "journal-sim serving matchmakers";
 
 /// The role of a matchmaker task of the first set.
 const MATCHMAKER: &str = "matchmaker";
@@ -127,11 +131,13 @@ const SPARE_MATCHMAKER: &str = "spare matchmaker";
 const CONTROLLER: &str = "controller";
 
 /// The thresholds of the controllers on half of the seeds: a feedback is
-/// fresh for two seconds of beats, and a member is silent after two windows
-/// of the leader.
+/// fresh for two seconds of beats, a member is silent after two windows
+/// of the leader, and a matchmaker that does not serve the set in force is
+/// stuck once the set served for five seconds of beats.
 const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
+    install_ticks: 20,
 };
 
 /// The key of the pace of the controllers of a seed in its state.
@@ -141,15 +147,19 @@ const PACE: &str = "journal-sim controller pace";
 /// their thresholds and the time between two of their beats. Half of the
 /// seeds run [`CONTROLLER_POLICY`] at the beat of the tunables; the others
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
-/// windows of the leader, and a beat of 25 to 250 ms. A program picks
+/// windows of the leader, a matchmaker stuck after 3 to 10 seconds of
+/// beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
 fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
-    if let Some((max_age, silent_windows, beat_ms)) = ctx.state().get::<(u64, u64, u64)>(PACE) {
+    if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
+        ctx.state().get::<(u64, u64, u64, u64)>(PACE)
+    {
         let policy = Policy {
             max_age,
             silent_windows,
+            install_ticks,
         };
         return (policy, Duration::from_millis(beat_ms));
     }
@@ -157,18 +167,28 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     let (policy, beat) = if random.random_bool(0.5) {
         (CONTROLLER_POLICY, tunables_tick)
     } else {
+        let beat_ms = random.random_range(25..251u64);
+        // A leader tells its set again every two seconds (paros-journal's
+        // `REPUBLISH_TICKS` beats of 50 ms): a controller that waits less
+        // would replace a member that only missed a publication.
+        let install_ms = random.random_range(3_000..10_001u64);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..3u64),
+            install_ticks: install_ms.div_ceil(beat_ms),
         };
-        (
-            policy,
-            Duration::from_millis(random.random_range(25..251u64)),
-        )
+        (policy, Duration::from_millis(beat_ms))
     };
     let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of a few milliseconds");
-    ctx.state()
-        .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
+    ctx.state().publish(
+        PACE,
+        (
+            policy.max_age,
+            policy.silent_windows,
+            policy.install_ticks,
+            beat_ms,
+        ),
+    );
     (policy, beat)
 }
 
@@ -504,6 +524,30 @@ impl Retired {
     }
 }
 
+/// The set that a matchmaker serves: its generation and its members.
+type Served = (u64, Vec<TaskId>);
+
+/// The set that each matchmaker last said it serves, in its feedback
+/// (`None`: it serves none). A matchmaker that never sent one is not in the
+/// map.
+#[derive(Clone, Default)]
+struct Serving(Arc<Mutex<BTreeMap<TaskId, Option<Served>>>>);
+
+impl Serving {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(serving) = state.get::<Serving>(SERVING) {
+            return serving;
+        }
+        let serving = Self::default();
+        state.publish(SERVING, serving.clone());
+        serving
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Option<Served>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The key of the log of the controllers, in the state of the iteration.
 const CONTROLLERS: &str = "journal-sim controllers";
 
@@ -665,6 +709,25 @@ async fn controller<N: paros_journal::ports::Network>(
     }
 }
 
+/// The network of the matchmaker of `task`, which keeps in [`Serving`]
+/// the generation that each of its feedbacks says it serves.
+fn serving_network<N>(ctx: &SimContext, task: TaskId, network: N) -> ServingNetwork<N> {
+    let serving = Serving::of(ctx.state());
+    ServingNetwork {
+        inner: network,
+        serving: Arc::new(move |served: Option<(u64, Vec<u64>)>| {
+            let served = served.map(|(generation, members)| {
+                let members = members
+                    .into_iter()
+                    .map(|id| matchmaker_task(MatchmakerId(id)))
+                    .collect();
+                (generation, members)
+            });
+            serving.lock().insert(task, served);
+        }),
+    }
+}
+
 /// The matchmaker id of task `task`.
 fn matchmaker_id(task: TaskId) -> MatchmakerId {
     MatchmakerId(u64::from(task.0))
@@ -802,7 +865,9 @@ impl Tasks for ParosJournal {
         let m = ctx.random().random_range(1..3usize);
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
-        let spare_matchmakers = ctx.random().random_range(0..3usize);
+        let spare_matchmakers = ctx
+            .random()
+            .random_range(usize::from(self.level >= Level::TornWrite)..3usize);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
@@ -882,6 +947,7 @@ impl Tasks for ParosJournal {
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
                 .await
                 .map_err(disk)?;
+            let network = serving_network(ctx, task.id, network);
             beside(
                 driver,
                 run_matchmaker(&config, matchmaker_id(task.id), storage, network),
@@ -1032,6 +1098,14 @@ impl System for ParosJournal {
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
         Retired::of(ctx.state()).lock().clone()
+    }
+
+    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<u64>> {
+        Serving::of(ctx.state())
+            .lock()
+            .iter()
+            .map(|(id, served)| (*id, served.as_ref().map(|(generation, _)| *generation)))
+            .collect()
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

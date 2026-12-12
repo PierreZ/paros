@@ -29,7 +29,7 @@ use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, Prox
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, Order, Policy, View, evaluate};
+use paros_controller::{Decision, Order, Policy, Spares, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, reach};
 use crate::oracle::healed::{Facts, HEALED, judge, judge_order};
@@ -46,9 +46,14 @@ pub(super) const LAG: usize = 8;
 /// tell the thresholds apart, and they are no default of the core. The heal
 /// takes 9 to 82 control rounds after the calm (p50 24, p90 41, p99 59), in
 /// the 200 settle rounds that bound goal 2 here.
+///
+/// A matchmaker of the set in force is stuck once the set served for 32
+/// control rounds and it still does not serve it (rule 3b): longer than a
+/// handover takes to publish its `Chosen` to every member here.
 pub const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
+    install_ticks: 32,
 };
 
 /// One round of feedback: each party that runs, as the driver read it.
@@ -133,7 +138,7 @@ impl Cluster {
         );
         sometimes!(
             matches!(fresh, Decision::Order(Order::Reconfigure { .. }))
-                && round_waits(&self.control.behind, &spares),
+                && round_waits(&self.control.behind, &spares.nodes),
             reach::CONTROL_HEAL_PAST_RETIRE
         );
         if !chaos && let Decision::Order(order @ Order::Reconfigure { leader, .. }) = &fresh {
@@ -173,12 +178,22 @@ impl Cluster {
         round
     }
 
-    /// The spares that the driver offers: each node of the pool that no
-    /// configuration in force named, that is not retired, that did not
+    /// The spares that the driver offers: the nodes of
+    /// [`Self::spare_nodes`], and every matchmaker of the matchmaker pool
+    /// (the rules take one outside the set in force that answers).
+    fn spares(&self) -> Spares {
+        Spares {
+            nodes: self.spare_nodes(),
+            matchmakers: self.matchmaker_ids(),
+        }
+    }
+
+    /// The spare nodes that the driver offers: each node of the pool that
+    /// no configuration in force named, that is not retired, that did not
     /// stop for good and that does not leave the cell, in the order of the
     /// pool. A node that was a member is no spare: rule 6 retires it once a
     /// floor is effective, as it retires the node that leaves.
-    fn spares(&self) -> Vec<NodeId> {
+    fn spare_nodes(&self) -> Vec<NodeId> {
         let spares: Vec<NodeId> = self
             .pool
             .iter()
@@ -269,7 +284,15 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
+            // The two start the reconfigurer of the leader in the same way:
+            // toward the target the stopped set kept, or toward the set that
+            // replaces a stuck member.
             Order::FinishHandover {
+                leader,
+                generation,
+                target,
+            }
+            | Order::HandOver {
                 leader,
                 generation,
                 target,

@@ -1,0 +1,20 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# `NoStuck`, a reachability control: a member of the set in force is stuck.
+reach   violation  ci
+# The rule: after the faults and the operator stop, every member of the set
+# in force serves it (`Heals`), a completed registration is carried, and the
+# set keeps a majority that can serve it.
+heal    pass       ci
+# Controls of `Heals`: no controller (`none`); a controller that does not
+# wait and also replaces a member that only waits for its `Chosen`
+# (`eager`): it spends a generation on each such member, and a fault in the
+# last generation is then left with no handover.
+none    violation  ci
+eager   violation  ci
+# The rule with five matchmakers (two outside the set) and two faults.
+heal_two  pass     ci

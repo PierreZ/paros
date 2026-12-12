@@ -65,6 +65,9 @@ struct Node<'a, S, D, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     handover_resend_in: u64,
+    /// The beats before a leader with no running handover tells each
+    /// member of its matchmaker set again that the set was chosen.
+    republish_in: u64,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -184,6 +187,7 @@ where
         network,
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
+        republish_in: 0,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),

@@ -23,6 +23,14 @@
 //! matchmaker that missed the publication answers a later request as
 //! inactive, or as a member of an older set: the node tells it the set that
 //! it knows was chosen (the `Chosen` request, relayed as the core allows).
+//! A handover publishes its choice until a quorum of each set learned it,
+//! and a steady leader asks no matchmaker anything, so a member that missed
+//! the publication could stay inactive in a quiet journal. So a leader with
+//! no running handover tells each member of its set again, every
+//! [`REPUBLISH_TICKS`] beats: a member that serves answers that it learned
+//! the set, and a member that holds the bootstrap activates. The journal
+//! controller replaces a member that still does not serve (rule 3b of
+//! `paros-controller`): its store lost the bootstrap.
 //!
 //! The reconfigurer keeps one value on disk: the round of its decree. The
 //! node writes each new round to its round storage before a request of that
@@ -55,6 +63,11 @@ use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 /// at the same beat for ever. A handover that starts re-sends at the next
 /// beat.
 const RESEND_TICKS: (u64, u64) = (1, 4);
+
+/// The beats between two publications of its set by a leader with no
+/// running handover (the module doc). A journal controller waits longer
+/// than this before it replaces a member that does not serve.
+const REPUBLISH_TICKS: u64 = 40;
 
 impl<S, D, N> Node<'_, S, D, N>
 where
@@ -166,6 +179,27 @@ where
         Ok(true)
     }
 
+    /// The beat of a leader with no running handover: every
+    /// [`REPUBLISH_TICKS`] beats, tell each member of its set that the set
+    /// was chosen.
+    async fn beat_republish(&mut self) {
+        if !self.core.is_leader() {
+            self.republish_in = 0;
+            return;
+        }
+        if self.republish_in > 0 {
+            self.republish_in -= 1;
+            return;
+        }
+        self.republish_in = REPUBLISH_TICKS;
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return;
+        };
+        for &member in believed.members() {
+            self.republish(member, &believed).await;
+        }
+    }
+
     /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
     /// another set. A matchmaker records it only when it fits what it holds.
     async fn republish(&self, to: MatchmakerId, set: &MatchmakerSet) {
@@ -238,6 +272,7 @@ where
     /// too long, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) -> Result<(), TaskError> {
         if !self.handover.is_busy() {
+            self.beat_republish().await;
             return Ok(());
         }
         self.handover.tick();

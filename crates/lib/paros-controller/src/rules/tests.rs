@@ -14,7 +14,16 @@ use paros_consensus::{Ballot, NodeId};
 const POLICY: Policy = Policy {
     max_age: 3,
     silent_windows: 2,
+    install_ticks: 6,
 };
+
+/// The caller offers the spare nodes `spares` and no spare matchmaker.
+fn nodes(spares: &[NodeId]) -> Spares {
+    Spares {
+        nodes: spares.to_vec(),
+        matchmakers: Vec::new(),
+    }
+}
 
 fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
@@ -106,7 +115,7 @@ fn view_of(config: &AcceptorConfig, missed: &[(u64, u64)], fresh: &[u64]) -> Vie
 }
 
 fn decide(view: &View) -> Decision {
-    evaluate(view, &[], &POLICY)
+    evaluate(view, &nodes(&[]), &POLICY)
 }
 
 // ---- rule 1 ---------------------------------------------------------------
@@ -438,6 +447,346 @@ fn rule_3_an_inactive_matchmaker_of_a_later_generation_does_not_count() {
     );
 }
 
+// ---- rule 3b --------------------------------------------------------------
+
+fn set(generation: u64, members: &[u64]) -> MatchmakerSet {
+    MatchmakerSet::new(
+        MatchmakerGeneration(generation),
+        members.iter().copied().map(MatchmakerId).collect(),
+    )
+}
+
+/// What matchmaker `id` reports while it serves `set`, or, when `active`
+/// is false, while it does not serve the set it last knew.
+fn in_set(
+    id: u64,
+    set: &MatchmakerSet,
+    active: bool,
+    config: &AcceptorConfig,
+) -> MatchmakerFeedback {
+    MatchmakerFeedback {
+        set: set.clone(),
+        active,
+        ..matchmaker(id, config)
+    }
+}
+
+/// `ticks` ticks of the controller, each followed by the feedback of every
+/// node of `config` that `nodes` names (node 1 leads) and of `matchmakers`.
+fn beats(
+    view: &mut View,
+    ticks: u64,
+    config: &AcceptorConfig,
+    nodes: &[NodeFeedback],
+    matchmakers: &[MatchmakerFeedback],
+) {
+    for _ in 0..ticks {
+        view.tick();
+        view.observe_node(leader(config, &[]));
+        for node in nodes {
+            view.observe_node(node.clone());
+        }
+        for feedback in matchmakers {
+            view.observe_matchmaker(feedback.clone());
+        }
+    }
+}
+
+fn offer(nodes: &[u64], matchmakers: &[u64]) -> Spares {
+    Spares {
+        nodes: ids(nodes),
+        matchmakers: matchmakers.iter().copied().map(MatchmakerId).collect(),
+    }
+}
+
+/// Matchmaker 2 of `{0, 1, 2}` boots inactive; matchmaker 3 is outside.
+fn stuck_two(config: &AcceptorConfig) -> Vec<MatchmakerFeedback> {
+    let first = set(0, &[0, 1, 2]);
+    vec![
+        in_set(0, &first, true, config),
+        in_set(1, &first, true, config),
+        in_set(2, &first, false, config),
+        in_set(3, &first, false, config),
+    ]
+}
+
+#[test]
+fn rule_3b_hands_the_set_over_off_a_member_that_stays_inactive() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &stuck_two(&config),
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
+        })
+    );
+    // The caller's order: the first spare outside the set that answers.
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[1, 9, 3]), &POLICY),
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
+        }),
+        "a member and a matchmaker with no feedback are no spare"
+    );
+}
+
+#[test]
+fn rule_3b_waits_until_the_set_served_for_the_install_ticks() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks,
+        &config,
+        &followers,
+        &stuck_two(&config),
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady,
+        "a member of a set that serves for a short time may wait for its Chosen"
+    );
+    beats(&mut view, 1, &config, &followers, &stuck_two(&config));
+    assert!(matches!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::HandOver { .. })
+    ));
+}
+
+#[test]
+fn rule_3b_replaces_a_member_that_knows_only_an_older_set() {
+    // Generation 1 is {0, 1, 4}; matchmaker 4 missed its install and still
+    // reports generation 0, where it was no member.
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let later = set(1, &[0, 1, 4]);
+    let feedback = [
+        in_set(0, &later, true, &config),
+        in_set(1, &later, true, &config),
+        MatchmakerFeedback {
+            id: MatchmakerId(4),
+            ..in_set(4, &set(0, &[0, 1, 2]), false, &config)
+        },
+        MatchmakerFeedback {
+            id: MatchmakerId(2),
+            ..in_set(2, &set(0, &[0, 1, 2]), false, &config)
+        },
+    ];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &feedback,
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[0, 1, 2, 3, 4]), &POLICY),
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(1),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        }),
+        "a matchmaker that left an earlier set is a spare"
+    );
+}
+
+#[test]
+fn rule_3b_holds_when_no_spare_matchmaker_answers() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &stuck_two(&config),
+    );
+    let hold = Decision::Hold(HoldReason::NoSpareMatchmaker {
+        matchmaker: MatchmakerId(2),
+    });
+    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), hold, "none");
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[0, 2, 8]), &POLICY),
+        hold,
+        "members and silent matchmakers"
+    );
+    assert_eq!(
+        HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2)
+        }
+        .node(),
+        None,
+        "the hold names no node"
+    );
+    // A spare whose feedback is stale does not answer.
+    let mut view = View::new();
+    view.observe_matchmaker(stuck_two(&config)[3].clone());
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &stuck_two(&config)[..3],
+    );
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), hold, "stale");
+}
+
+#[test]
+fn rule_3b_reads_no_silent_member_and_no_healed_set() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    // Matchmaker 2 sends no feedback: it may be down for a restart.
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &[
+            stuck_two(&config)[0].clone(),
+            stuck_two(&config)[1].clone(),
+            stuck_two(&config)[3].clone(),
+        ],
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady
+    );
+    // Matchmaker 2 serves again: the set is whole.
+    let first = set(0, &[0, 1, 2]);
+    beats(
+        &mut view,
+        1,
+        &config,
+        &followers,
+        &[in_set(2, &first, true, &config)],
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady
+    );
+}
+
+#[test]
+fn rule_3b_comes_after_a_reconfiguration_and_before_a_retirement() {
+    let config = majority(&[1, 2, 3]);
+    let first = set(0, &[0, 1, 2]);
+    // Node 3 is silent and node 4 is a spare: the reconfiguration first.
+    let mut view = View::new();
+    for _ in 0..=POLICY.install_ticks {
+        view.tick();
+        view.observe_node(leader(&config, &[(3, 2)]));
+        view.observe_node(follower(2, &config));
+        view.observe_node(follower(4, &config));
+        for feedback in stuck_two(&config) {
+            view.observe_matchmaker(feedback);
+        }
+    }
+    assert!(matches!(
+        evaluate(&view, &offer(&[4], &[3]), &POLICY),
+        Decision::Order(Order::Reconfigure { .. })
+    ));
+    // Node 4 waits for a retirement at an effective floor: the handover
+    // first, since the check needs every member of the set.
+    let floor = ballot(4, 1);
+    let mut view = View::new();
+    for _ in 0..=POLICY.install_ticks {
+        view.tick();
+        let mut lead = leader(&config, &[]);
+        if let Some(leading) = &mut lead.leading {
+            leading.gc_effective = Some(floor);
+        }
+        view.observe_node(lead);
+        view.observe_node(follower(2, &config));
+        view.observe_node(follower(3, &config));
+        view.observe_node(outside(4, &config, Some(floor)));
+        for feedback in stuck_two(&config) {
+            view.observe_matchmaker(feedback);
+        }
+    }
+    assert!(matches!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::HandOver { .. })
+    ));
+    // With no spare matchmaker, the retirement: its check meets the stuck
+    // member, and tells a member that only waits for its `Chosen` again.
+    assert!(matches!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Order(Order::Retire { .. })
+    ));
+    // With the set whole, the retirement.
+    view.observe_matchmaker(in_set(2, &first, true, &config));
+    assert!(matches!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Order(Order::Retire { .. })
+    ));
+}
+
+#[test]
+fn the_view_counts_the_service_of_the_latest_generation_only() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(0)),
+        None,
+        "no report yet"
+    );
+    view.observe_matchmaker(in_set(3, &set(0, &[0, 1, 2]), false, &config));
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(0)),
+        None,
+        "an inactive report"
+    );
+    view.observe_matchmaker(in_set(9, &set(0, &[0, 1, 2]), true, &config));
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(0)),
+        None,
+        "a report of a non-member"
+    );
+    view.observe_matchmaker(in_set(0, &set(0, &[0, 1, 2]), true, &config));
+    view.tick();
+    view.tick();
+    view.observe_matchmaker(in_set(1, &set(0, &[0, 1, 2]), true, &config));
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(0)),
+        Some(2),
+        "a later report keeps the first"
+    );
+    view.observe_matchmaker(in_set(4, &set(1, &[0, 1, 4]), true, &config));
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(1)),
+        Some(0),
+        "a later generation starts over"
+    );
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(0)),
+        None,
+        "an older generation is forgotten"
+    );
+    view.tick();
+    view.observe_matchmaker(in_set(2, &set(0, &[0, 1, 2]), true, &config));
+    assert_eq!(
+        view.serving_for(MatchmakerGeneration(1)),
+        Some(1),
+        "a late report of an older set"
+    );
+}
+
 // ---- two leaders ----------------------------------------------------------
 
 #[test]
@@ -675,7 +1024,7 @@ fn rule_6_yields_to_the_replacement_of_a_silent_member() {
     // still replaces the silent member.
     let (_, view) = silent_three_and_unchecked(&[4]);
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         reconfigure_to(majority(&[1, 2, 4])),
         "a replacement does not wait for a retirement"
     );
@@ -689,14 +1038,14 @@ fn rule_6_takes_the_place_of_a_hold_of_rules_7_to_13() {
     });
     // Rule 10: no spare can replace the silent member.
     let (_, view) = silent_three_and_unchecked(&[]);
-    assert_eq!(evaluate(&view, &[], &POLICY), retire);
+    assert_eq!(evaluate(&view, &nodes(&[]), &POLICY), retire);
     // Rule 8: the leadership is not settled.
     let (config, mut view) = silent_three_and_unchecked(&[4]);
     relead(&mut view, &config, |leading| {
         leading.gc_effective = Some(LEADS);
         leading.settled = false;
     });
-    assert_eq!(evaluate(&view, &[spare(4)], &POLICY), retire);
+    assert_eq!(evaluate(&view, &nodes(&[spare(4)]), &POLICY), retire);
 }
 
 // ---- rule 7 ---------------------------------------------------------------
@@ -766,7 +1115,7 @@ fn rule_8_holds_while_the_leadership_is_not_settled() {
     let (config, mut view) = silent_three(&[4]);
     relead(&mut view, &config, |leading| leading.settled = false);
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         Decision::Hold(HoldReason::Unsettled)
     );
 }
@@ -780,7 +1129,10 @@ fn rule_8_and_9_do_not_hold_without_a_silent_member() {
     leading.settled = false;
     leading.prior = vec![majority(&[1, 2, 4])];
     view.observe_node(leader);
-    assert_eq!(evaluate(&view, &[spare(4)], &POLICY), Decision::Steady);
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
+        Decision::Steady
+    );
 }
 
 #[test]
@@ -790,7 +1142,7 @@ fn rule_9_holds_while_a_prior_configuration_is_in_force() {
         leading.prior = vec![majority(&[1, 2, 5])];
     });
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         Decision::Hold(HoldReason::GcNotEffective)
     );
 }
@@ -799,19 +1151,19 @@ fn rule_9_holds_while_a_prior_configuration_is_in_force() {
 fn rule_10_holds_without_a_spare_that_can_replace() {
     let no_spare = Decision::Hold(HoldReason::NoSpare { node: NodeId(3) });
     let (_, view) = silent_three(&[4]);
-    assert_eq!(evaluate(&view, &[], &POLICY), no_spare, "no spare");
+    assert_eq!(evaluate(&view, &nodes(&[]), &POLICY), no_spare, "no spare");
     assert_eq!(
-        evaluate(&view, &[spare(2)], &POLICY),
+        evaluate(&view, &nodes(&[spare(2)]), &POLICY),
         no_spare,
         "a member is no spare"
     );
     assert_eq!(
-        evaluate(&view, &[spare(3)], &POLICY),
+        evaluate(&view, &nodes(&[spare(3)]), &POLICY),
         no_spare,
         "the silent member is no spare of itself"
     );
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         no_spare,
         "a spare with no feedback does not run the journal"
     );
@@ -828,14 +1180,22 @@ fn rule_10_holds_without_a_spare_that_can_replace() {
     for aged in view.matchmakers().values() {
         stale.observe_matchmaker(aged.feedback.clone());
     }
-    assert_eq!(evaluate(&stale, &[spare(4)], &POLICY), no_spare, "stale");
+    assert_eq!(
+        evaluate(&stale, &nodes(&[spare(4)]), &POLICY),
+        no_spare,
+        "stale"
+    );
     // A retired spare.
     let (config, mut view) = silent_three(&[]);
     view.observe_node(NodeFeedback {
         retire_mark: RetireMark { checked: true },
         ..follower(4, &config)
     });
-    assert_eq!(evaluate(&view, &[spare(4)], &POLICY), no_spare, "retired");
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
+        no_spare,
+        "retired"
+    );
 }
 
 #[test]
@@ -844,7 +1204,7 @@ fn rule_11_holds_when_a_role_cannot_address_the_spare() {
     // The leader's pool.
     let (config, mut view) = silent_three(&[8]);
     assert_eq!(
-        evaluate(&view, &[spare(8)], &POLICY),
+        evaluate(&view, &nodes(&[spare(8)]), &POLICY),
         not_admitted,
         "leader"
     );
@@ -855,7 +1215,7 @@ fn rule_11_holds_when_a_role_cannot_address_the_spare() {
         ..follower(2, &config)
     });
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         not_admitted,
         "member"
     );
@@ -866,7 +1226,11 @@ fn rule_11_holds_when_a_role_cannot_address_the_spare() {
         ballot: LEADS,
         pool: ids(&[1, 2, 3]),
     });
-    assert_eq!(evaluate(&view, &[spare(4)], &POLICY), not_admitted, "proxy");
+    assert_eq!(
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
+        not_admitted,
+        "proxy"
+    );
 }
 
 #[test]
@@ -880,7 +1244,7 @@ fn rule_11_reads_no_pool_of_a_fresh_node_outside_the_configuration() {
         ..follower(9, &config)
     });
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         reconfigure_to(majority(&[1, 2, 4]))
     );
 }
@@ -889,7 +1253,7 @@ fn rule_11_reads_no_pool_of_a_fresh_node_outside_the_configuration() {
 fn rule_11_takes_the_first_spare_that_every_role_can_address() {
     let (_, view) = silent_three(&[8, 5, 4]);
     assert_eq!(
-        evaluate(&view, &[spare(8), spare(5), spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(8), spare(5), spare(4)]), &POLICY),
         reconfigure_to(majority(&[1, 2, 5])),
         "8 is outside the leader's pool; 5 comes before 4 in the caller's list"
     );
@@ -905,7 +1269,7 @@ fn rule_13_holds_when_a_column_of_the_new_grid_has_no_fresh_quorum() {
     let mut view = view_of(&config, &[(4, 2)], &[1, 2]);
     view.observe_node(follower(5, &config));
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         Decision::Hold(HoldReason::NewConfigurationLost { node: NodeId(4) })
     );
 }
@@ -916,7 +1280,7 @@ fn rule_14_replaces_the_silent_member_of_a_grid() {
     let mut view = view_of(&config, &[(4, 2)], &[1, 2, 3]);
     view.observe_node(follower(5, &config));
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         reconfigure_to(AcceptorConfig::new(
             ids(&[1, 2, 3, 5]),
             QuorumSystem::grid(2, 2)
@@ -930,7 +1294,7 @@ fn rule_14_keeps_the_counts_of_proxy_leaders_and_replicas() {
     let mut view = view_of(&config, &[(3, 2)], &[1, 2]);
     view.observe_node(follower(4, &config));
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         reconfigure_to(majority(&[1, 2, 4]).with_counts(2, 3))
     );
 }
@@ -943,7 +1307,7 @@ fn rule_14_names_the_leadership_that_the_view_saw() {
         ballot,
         since,
         config,
-    }) = evaluate(&view, &[spare(4)], &POLICY)
+    }) = evaluate(&view, &nodes(&[spare(4)]), &POLICY)
     else {
         panic!("an order to reconfigure");
     };
@@ -957,10 +1321,11 @@ fn rule_14_names_the_leadership_that_the_view_saw() {
 fn a_policy_with_no_silent_window_is_refused() {
     let _ = evaluate(
         &View::new(),
-        &[],
+        &Spares::default(),
         &Policy {
             max_age: 1,
             silent_windows: 0,
+            install_ticks: 1,
         },
     );
 }
@@ -981,7 +1346,7 @@ fn rule_13_holds_when_another_member_of_the_new_grid_is_not_fresh() {
         ..follower(5, &config)
     });
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         Decision::Hold(HoldReason::NewConfigurationLost { node: NodeId(4) })
     );
 }
@@ -996,14 +1361,14 @@ fn rule_6_never_retires_a_spare_of_the_caller() {
     with_floor(&mut view, &config, floor);
     view.observe_node(outside(4, &config, Some(floor)));
     assert_eq!(
-        evaluate(&view, &[], &POLICY),
+        evaluate(&view, &nodes(&[]), &POLICY),
         Decision::Order(Order::Retire {
             node: NodeId(4),
             watermark: floor,
         })
     );
     assert_eq!(
-        evaluate(&view, &[spare(4)], &POLICY),
+        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         Decision::Steady,
         "a spare that the caller offers stays"
     );
@@ -1021,7 +1386,7 @@ fn rule_11_holds_when_the_spare_would_not_vote_for_the_leader() {
         ..follower(5, &config)
     });
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         Decision::Hold(HoldReason::SpareNotAdmitted { node: NodeId(4) })
     );
     view.observe_node(NodeFeedback {
@@ -1029,7 +1394,7 @@ fn rule_11_holds_when_the_spare_would_not_vote_for_the_leader() {
         ..follower(5, &config)
     });
     assert_eq!(
-        evaluate(&view, &[spare(5)], &POLICY),
+        evaluate(&view, &nodes(&[spare(5)]), &POLICY),
         reconfigure_to(AcceptorConfig::new(
             ids(&[1, 2, 3, 5]),
             QuorumSystem::grid(2, 2)
@@ -1050,12 +1415,12 @@ fn rules_10_to_13_replace_a_higher_silent_member_when_the_lowest_has_no_spare() 
         ..follower(6, &config)
     });
     assert_eq!(
-        evaluate(&view, &[], &POLICY),
+        evaluate(&view, &nodes(&[]), &POLICY),
         Decision::Hold(HoldReason::NoSpare { node: NodeId(2) }),
         "with no spare, the hold names the lowest silent member"
     );
     assert_eq!(
-        evaluate(&view, &[spare(6)], &POLICY),
+        evaluate(&view, &nodes(&[spare(6)]), &POLICY),
         reconfigure_to(majority(&[1, 2, 4, 5, 6]))
     );
 }

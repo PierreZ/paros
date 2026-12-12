@@ -830,6 +830,7 @@ struct Operator<'a> {
     moves: bool,
     /// The seed hands the matchmaker set over.
     hand_over: bool,
+    stores_lost: bool,
     /// The highest matchmaker generation that the operator read.
     generation: u64,
     /// The system, which says which nodes retired.
@@ -986,6 +987,7 @@ impl Operator<'_> {
             journal,
             moves,
             hand_over,
+            stores_lost: level >= Level::TornWrite,
             generation: 0,
             system,
             seen: BTreeSet::new(),
@@ -1188,11 +1190,11 @@ impl Operator<'_> {
         let pool = read.matchmaker_pool;
         let (generation, matchmakers) = match case {
             0 if read.generation == 0 => return,
-            0 => (read.generation - 1, self.draw(pool, &[3])),
-            1 => (u64::MAX, self.draw(pool, &[3])),
+            0 => (read.generation - 1, self.draw_matchmakers(pool, &[3])),
+            1 => (u64::MAX, self.draw_matchmakers(pool, &[3])),
             2 => (read.generation, read.matchmakers.to_vec()),
             3 => {
-                let mut set = self.draw(pool, &[2]);
+                let mut set = self.draw_matchmakers(pool, &[2]);
                 set.push(TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1));
                 (read.generation, set)
             }
@@ -1202,24 +1204,24 @@ impl Operator<'_> {
                 // one runs, as the operator knows from its answer.
                 let first = Change::HandOver {
                     generation: read.generation,
-                    matchmakers: self.draw(pool, &[3, 5]),
+                    matchmakers: self.draw_matchmakers(pool, &[3, 5]),
                 };
                 if !read.handing_over
                     && !matches!(self.send(first).await, ChangeAnswer::HandingOver(_))
                 {
                     return;
                 }
-                (read.generation, self.draw(pool, &[3, 5]))
+                (read.generation, self.draw_matchmakers(pool, &[3, 5]))
             }
             5 => {
-                let mut set = self.draw(pool, &[2, 3]);
+                let mut set = self.draw_matchmakers(pool, &[2, 3]);
                 if let Some(&id) = set.first() {
                     set.push(id);
                 }
                 (read.generation, set)
             }
-            7 => (read.generation, self.draw(pool, &[1])),
-            _ => (read.generation, self.draw(pool, &[2, 4])),
+            7 => (read.generation, self.draw_matchmakers(pool, &[1])),
+            _ => (read.generation, self.draw_matchmakers(pool, &[2, 4])),
         };
         self.send(Change::HandOver {
             generation,
@@ -1282,7 +1284,7 @@ impl Operator<'_> {
     /// Hands the matchmaker set of `generation` over to 3 or 5 matchmakers
     /// drawn from the matchmaker pool.
     async fn hand_over(&mut self, generation: u64, matchmakers: &[TaskId], pool: &[TaskId]) {
-        let chosen = self.draw(pool, &[3, 5]);
+        let chosen = self.draw_matchmakers(pool, &[3, 5]);
         if chosen.is_empty() || chosen == matchmakers {
             return;
         }
@@ -1292,6 +1294,21 @@ impl Operator<'_> {
             matchmakers: chosen,
         })
         .await;
+    }
+
+    fn draw_matchmakers(&self, pool: &[TaskId], sizes: &[usize]) -> Vec<TaskId> {
+        if !self.stores_lost {
+            return self.draw(pool, sizes);
+        }
+        let sizes: Vec<usize> = sizes
+            .iter()
+            .copied()
+            .filter(|n| *n >= 3 && *n < pool.len())
+            .collect();
+        if sizes.is_empty() {
+            return Vec::new();
+        }
+        self.draw(pool, &sizes)
     }
 
     /// A sorted draw of `n` of `from`, with `n` drawn among the `sizes`
@@ -1403,7 +1420,7 @@ impl Workload for JournalWorkload {
                 end,
             )
             .await?;
-            left_nodes_retire(
+            journal_settles(
                 ctx,
                 &registry,
                 system.as_ref(),
@@ -1577,7 +1594,11 @@ fn names(
 /// gives up a stalled handover can leave the old set stopped with no
 /// successor, which the next node that meets it finishes; in a quiet
 /// journal no node may meet it (#1727 (a stopped matchmaker set stays
-/// stopped in a quiet journal)). A node that left is settled when:
+/// stopped in a quiet journal)). The judge also waits until each member of
+/// the matchmaker set in force says that it serves it ([`System::serving`]):
+/// a member that never serves holds every retirement check, and the journal
+/// controller hands the set over off it (rule 3b of `paros-controller`). A
+/// node that left is settled when:
 ///
 /// - it retired: the journal controller retires each node that left and
 ///   knows it (rule 6 of `paros-controller`, and rule 2 when a node is
@@ -1593,7 +1614,7 @@ fn names(
 ///   refuses the move (`retired member`): the node is no spare, and it
 ///   settles only by its retirement (the controller reads the retired
 ///   nodes from the matchmakers and finishes it, rule 6).
-async fn left_nodes_retire(
+async fn journal_settles(
     ctx: &SimContext,
     registry: &Registry,
     system: &dyn System,
@@ -1614,16 +1635,25 @@ async fn left_nodes_retire(
             },
         );
         let mut waiting = Vec::new();
+        let mut unserved = Vec::new();
         if let ChangeAnswer::Members {
             since,
             members,
             moving,
             handing_over,
+            generation,
+            matchmakers,
             ..
         } = &answer
             && !moving
             && !handing_over
         {
+            let serving = system.serving(ctx);
+            unserved = matchmakers
+                .iter()
+                .filter(|id| serving.get(id).copied().flatten() != Some(*generation))
+                .copied()
+                .collect();
             let retired = system.retired(ctx);
             let left: Vec<TaskId> = named
                 .iter()
@@ -1635,7 +1665,7 @@ async fn left_nodes_retire(
                 .filter(|node| !retired.contains(node))
                 .copied()
                 .collect();
-            if waiting.is_empty() {
+            if waiting.is_empty() && unserved.is_empty() {
                 if !left.is_empty() {
                     assert_sometimes!(true, "journal-sim: every node that left retired");
                 }
@@ -1676,7 +1706,8 @@ async fn left_nodes_retire(
         }
         if now_ms(ctx) > end {
             return Err(SimulationError::InvalidState(format!(
-                "liveness: nodes {waiting:?} left and did not settle within {QUIET_FOR:?} \
+                "liveness: nodes {waiting:?} left and did not settle, or matchmakers \
+                 {unserved:?} of the set in force do not serve it, within {QUIET_FOR:?} \
                  (booked again: {booked:?}); the journal last answered {answer:?}"
             )));
         }
