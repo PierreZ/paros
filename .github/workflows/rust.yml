@@ -23,7 +23,8 @@ env:
   CARGO_TERM_COLOR: always
   # The sets of tests that the jobs below split (nextest filter expressions).
   # Every test of the workspace runs in exactly one job: `test` runs the
-  # complement of COVERAGE and TRACES, the two shards of `trace-edits` run
+  # complement of COVERAGE, TRACES and CAMPAIGNS, `journal-sim` runs
+  # CAMPAIGNS in release, the two shards of `trace-edits` run
   # EDITS, which is inside TRACES, cut in two by count, and the two shards of
   # `traces` run the rest of TRACES, cut in two by REFUSALS. `coverage-shard`
   # runs COVERAGE (`--test coverage`).
@@ -35,6 +36,10 @@ env:
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
   JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool)
+  # The campaigns of journal-sim: many seeds of the whole journal on the
+  # simulated disk and network, too slow in debug for the `test` job. They
+  # run in release, in the `journal-sim` job.
+  CAMPAIGNS: package(journal-sim) & binary(paros_journal)
 
 jobs:
   # Which jobs a pull request needs (`scripts/ci-plan.py rust`). `rust` is
@@ -189,11 +194,31 @@ jobs:
           CONSENSUS: ${{ needs.scope.outputs.consensus }}
         run: |
           if [ "$CONSENSUS" = true ]; then
-            filter="not (($COVERAGE) | ($TRACES))"
+            filter="not (($COVERAGE) | ($TRACES) | ($CAMPAIGNS))"
           else
-            filter="$JOURNAL"
+            filter="($JOURNAL) & not ($CAMPAIGNS)"
           fi
           nix develop --command cargo nextest run --profile ci -E "$filter"
+
+  # The campaigns of journal-sim (`CAMPAIGNS`), in release: each runs dozens
+  # of seeds of the whole journal, and in debug they took most of the 30
+  # minutes of the `test` job. Its inputs are those of `test` (every crate
+  # the journal builds on, the consensus core included), so it runs when
+  # `test` runs.
+  journal-sim:
+    needs: scope
+    if: ${{ needs.scope.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/nix
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: journal-sim
+          cache-on-failure: true
+      - name: Run the campaigns of journal-sim
+        run: nix develop --command cargo nextest run --profile ci --release -E "$CAMPAIGNS"
 
   # Mutation testing of the pull request's diff (Pierre, 2026-12-10: the only
   # mutation testing; no nightly, no full run). cargo-mutants mutates the

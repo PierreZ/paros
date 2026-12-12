@@ -36,8 +36,10 @@ use super::JOURNAL;
 /// What the program knows of the disk of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Disk {
-    /// The stores of the task are formatted.
+    /// The stores of the node task are formatted.
     Formatted,
+    /// The store of the matchmaker task is formatted.
+    Matchmaker,
     /// The disk of a node after a wipe: its store holds no identity mark.
     Blank,
 }
@@ -89,6 +91,7 @@ impl Disks {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Are the stores of node `task` formatted?
     fn formatted(&self, task: TaskId) -> bool {
         self.lock().get(&task) == Some(&Disk::Formatted)
     }
@@ -144,8 +147,18 @@ impl Disks {
     /// machine lost it. Returns whether the disk held stores: `false` when
     /// it was blank already, or never formatted.
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// When `task` is a matchmaker: the disk of a matchmaker is never wiped.
     pub fn wipe(&self, task: TaskId) -> bool {
-        self.lock().insert(task, Disk::Blank) == Some(Disk::Formatted)
+        let before = self.lock().insert(task, Disk::Blank);
+        assert_ne!(
+            before,
+            Some(Disk::Matchmaker),
+            "the disk of a matchmaker is never wiped"
+        );
+        before == Some(Disk::Formatted)
     }
 
     /// Is the disk of node `task` blank: wiped?
@@ -188,7 +201,7 @@ impl Disks {
     ) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
-        if !self.formatted(task) {
+        if self.lock().get(&task) != Some(&Disk::Matchmaker) {
             MatchmakerStore::format(
                 provider.clone(),
                 &matchmaker_dir(task),
@@ -197,7 +210,7 @@ impl Disks {
                 member,
             )
             .await?;
-            self.lock().insert(task, Disk::Formatted);
+            self.lock().insert(task, Disk::Matchmaker);
         }
         Ok(MatchmakerStore::new(
             provider,
