@@ -119,18 +119,21 @@ impl Kind {
     pub const ALL: [Self; 4] = [Self::Write, Self::Read, Self::Truncate, Self::SetLeader];
 
     /// The kinds that this seed turns on: a subset drawn once per seed, or
-    /// every kind when the draw turns them all off.
+    /// every kind when the draw turns them all off. A truncate keeps the
+    /// last block, so it needs blocks: a seed that truncates also writes.
     fn enabled() -> Vec<Self> {
-        let on: Vec<Self> = (0u8..)
+        let mut on: Vec<Self> = (0u8..)
             .zip(Self::ALL)
             .filter(|(id, _)| swarm_op_enabled(*id))
             .map(|(_, kind)| kind)
             .collect();
         if on.is_empty() {
-            Self::ALL.to_vec()
-        } else {
-            on
+            return Self::ALL.to_vec();
         }
+        if on.contains(&Self::Truncate) && !on.contains(&Self::Write) {
+            on.insert(0, Self::Write);
+        }
+        on
     }
 }
 
@@ -944,8 +947,12 @@ impl Operator<'_> {
     ) -> Option<Operator<'a>> {
         // In a seed that wipes disks, the controller alone moves the
         // journal off a wiped node: the operator only hands the
-        // matchmakers over.
-        let moves = !wipes_on(level) && swarm_op_enabled(RECONFIGURE);
+        // matchmakers over. At the reboot level every other seed moves, so
+        // that the attrition, which strikes the replicas of a moving shard
+        // more often (`level::AIM`), finds a move in flight in as many seeds
+        // as it can. The levels above keep the swarm's choice, and with it
+        // the seeds that reboot and never move.
+        let moves = !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,
@@ -1522,7 +1529,11 @@ fn names(
 /// wiped node never runs under its id again). The judge reads the nodes
 /// only once no move and no matchmaker handover is under way, so it also
 /// waits until both end: the journal settles in one configuration and one
-/// matchmaker set. A node that left is settled when:
+/// matchmaker set. The handover half reads the leader only: a node that
+/// gives up a stalled handover can leave the old set stopped with no
+/// successor, which the next node that meets it finishes; in a quiet
+/// journal no node may meet it (#1727 (a stopped matchmaker set stays
+/// stopped in a quiet journal)). A node that left is settled when:
 ///
 /// - it retired: the journal controller retires each node that left and
 ///   knows it (rule 6 of `paros-controller`, and rule 2 when a node is

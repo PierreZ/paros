@@ -12,6 +12,26 @@ paros-consensus = { path = "crates/lib/paros-consensus", version = "0.2.0", defa
 paros-controller = { path = "crates/lib/paros-controller", version = "0.2.0", default-features = false }
 
 
+# moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
+# storage of paros-journal-moonpool needs the bitcask moonpool-journal, which
+# is not on crates.io yet, and paros-journal declares its nodes with
+# `shard!(.., by = ..)` (moonpool #613), which is not on crates.io either.
+# Every moonpool crate of the build comes from that one commit, so the
+# simulator, its storage provider and the journal agree.
+# The lines of the crates keep their crates.io `version`: a publish replaces
+# this patch with that version, so a release of paros waits until moonpool
+# publishes the commit (accepted, Pierre 2026-12-11).
+[patch.crates-io]
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141" }
+
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
@@ -35,3 +55,12 @@ disallowed_types = "deny"
 inherits = "release"
 incremental = true
 codegen-units = 256
+
+# The build of the campaigns of journal-sim (the `journal-sim` job of
+# `rust.yml`): release code, so many seeds fit in the 30 minutes of the job,
+# with the checks of a debug build kept on (`debug_assert!` of moonpool and an
+# integer overflow are a red seed, as in the `test` job).
+[profile.campaigns]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

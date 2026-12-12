@@ -260,7 +260,11 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   two `traces` jobs of `rust.yml` (`refusals`: the `tlc_refuses_*` tests of consensus-sim;
   `rest`: the others). The `test` job leaves every trace check and the coverage gate out. The
   sets are nextest filters in the `env` of `rust.yml` (`COVERAGE`, `TRACES`, `EDITS`,
-  `REFUSALS`), and every test of the workspace runs in exactly one job.
+  `REFUSALS`, `CAMPAIGNS`), and every test of the workspace runs in exactly one job.
+- the campaigns of journal-sim (`tests/paros_journal.rs`, many seeds of the whole journal
+  at each fault level), in the `journal-sim` job of `rust.yml`, built in the `campaigns`
+  profile of `Cargo.toml` (release, with debug assertions and overflow checks on); the
+  `test` job leaves them out.
 - on a pull request that changes `crates/lib/paros-consensus/src`, the `mutants` job of
   `rust.yml` runs cargo-mutants on the lines the pull request changes
   (`scripts/mutants.sh --in-diff crate.diff`). This is the only mutation testing (Pierre,
@@ -775,8 +779,12 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   one-way method for each kind of packet, well-known endpoints, fault points for a repeated
   and a reordered packet), and the clock and random values on the moonpool providers. The
   program owns the moonpool-rpc runtime; one runtime carries many tasks, picked by the name
-  after the socket of their address (`ip:port/task`). The storage on moonpool-journal comes
-  next. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
+  after the socket of their address (`ip:port/task`). The storage is one moonpool-journal
+  (a bitcask) for each store of a task: a node, the round of its handover, a matchmaker.
+  A node keeps its scalars in the metainfo and raises its promise to its highest vote at
+  load; a matchmaker keeps its scalars as one record, so a batch stays whole. moonpool
+  comes from one git commit (`[patch.crates-io]` of the root `Cargo.toml`) until it
+  publishes. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
   (stage 1 of the journal plan): the four calls, a hash-chain workload, an operator that
   moves the journal onto spare nodes, retires the nodes that left and hands the
@@ -786,9 +794,9 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   five judges tested on hand-written histories (one of them holds each bad
   input to its exact refusal), and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
-  `paros-journal` (`src/under_test.rs`), on the network of `paros-journal-moonpool` and a
-  storage in memory until the storage of that crate exists; it is judged at every level
-  without storage faults (calm to wipe). The judges and the
+  `paros-journal` (`src/under_test.rs`), on the network and the storage of
+  `paros-journal-moonpool`, on the simulated disk; it is judged at every level without
+  storage faults (calm to wipe). The judges and the
   operations share no code with it. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the

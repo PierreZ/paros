@@ -4,11 +4,10 @@
 //! matchmakers over to spare matchmakers, and the journal controller
 //! retires the nodes that left.
 //!
-//! The network is paros-journal-moonpool on moonpool-rpc, so the faults of
-//! the moonpool network reach the journal. The storage is the stand-in in
-//! memory (`journal_sim::under_test::stand_in`), which is honest up to the
-//! wipe level: the levels with storage faults come with the storage of
-//! paros-journal-moonpool. From the wipe level on, moonpool wipes the disk
+//! The network is paros-journal-moonpool on moonpool-rpc, and the storage
+//! is paros-journal-moonpool on moonpool-journal on the simulated disk, so
+//! the faults of the moonpool network and every reboot reach the journal.
+//! The levels with storage faults (torn writes, rot) come next. From the wipe level on, moonpool wipes the disk
 //! of a process that runs Paxos nodes, and the journal must heal onto a
 //! spare with nobody watching.
 
@@ -26,7 +25,8 @@ const SEEDS: usize = 20;
 const WIPE_SEEDS: usize = 60;
 
 /// The seeds of the reboot level: about one seed in ten leaves an orphan
-/// vote at a member and reaches its fill (8 of 80 seeds when measured), so 20
+/// vote at a member and reaches its fill (8 of 80 seeds when measured, before
+/// every seed of the level moved), so 20
 /// seeds miss it about one run in eight, and 100 seeds about one run in
 /// thirty thousand.
 const REBOOT_SEEDS: usize = 100;

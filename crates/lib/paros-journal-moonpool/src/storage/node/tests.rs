@@ -1,0 +1,369 @@
+use std::path::PathBuf;
+
+use moonpool_core::TokioStorageProvider;
+use moonpool_journal::{Batch, Journal, JournalConfig};
+use paros_consensus::contract::{AcceptorWrite, MemStorage, RetireMark};
+use paros_consensus::journal::state::JournalState;
+use paros_consensus::journal::{
+    Command, Control, Entry, JournalId as ParosJournal, LeaderUuid, Seq,
+};
+use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
+use paros_journal::ports::Storage;
+
+use super::{NodeImage, NodeStore, ballot_id, id_ballot};
+use crate::storage::{StoreKind, journal_id};
+
+/// A directory of its own for each test, removed at the end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "paros-journal-moonpool-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().expect("a temp path is UTF-8")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime")
+        .block_on(future)
+}
+
+const ID: moonpool_journal::JournalId = moonpool_journal::JournalId(0x6e6f_6465);
+
+fn config() -> Config {
+    Config::new(NodeId(1), ParosJournal(1))
+}
+
+fn ballot(round: u64, node: u64) -> Ballot {
+    Ballot {
+        round,
+        node: NodeId(node),
+    }
+}
+
+fn write(seq: u64, bytes: &[u8]) -> Command {
+    Command::Write(Entry {
+        leader: LeaderUuid(7),
+        seq: Seq(seq),
+        records: vec![Value::from(bytes.to_vec())],
+    })
+}
+
+fn accept(slot: u64, at: Ballot, command: Command) -> WriteOp {
+    WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+        slot: Slot(slot),
+        ballot: at,
+        value: command,
+    })
+}
+
+async fn formatted(dir: &Dir, journal: JournalConfig) -> NodeStore<TokioStorageProvider> {
+    let provider = TokioStorageProvider::new();
+    NodeStore::format(provider.clone(), dir.path(), ID, journal, config())
+        .await
+        .expect("format");
+    NodeStore::new(provider, dir.path(), ID, journal)
+}
+
+/// Every read of the core port, compared with the reference store.
+fn same_as(image: &NodeImage, reference: &MemStorage) {
+    assert_eq!(image.initial_state(), reference.initial_state());
+    assert_eq!(image.first_slot(), reference.first_slot());
+    assert_eq!(image.last_slot(), reference.last_slot());
+    assert_eq!(image.sealed_state(), reference.sealed_state());
+    assert_eq!(image.faulty_entries(), reference.faulty_entries());
+    assert_eq!(image.registration_fence(), reference.registration_fence());
+    assert_eq!(image.retire_mark(), reference.retire_mark());
+    if let Some(last) = reference.last_slot() {
+        for slot in 0..=last.0 + 1 {
+            assert_eq!(
+                image.accepted(Slot(slot)),
+                reference.accepted(Slot(slot)),
+                "slot {slot}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ballot_survives_its_entry_id() {
+    for at in [ballot(0, 0), ballot(3, 2), ballot(u64::MAX, u64::MAX)] {
+        assert_eq!(id_ballot(&ballot_id(at)).expect("a ballot id"), at);
+    }
+    let mut other = ballot_id(ballot(1, 1));
+    other[20] = 1;
+    assert!(
+        id_ballot(&other).is_err(),
+        "an id that is no ballot is refused"
+    );
+}
+
+#[test]
+fn a_formatted_store_holds_its_mark_and_nothing_else() {
+    let dir = Dir::new("node-format");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        let image = store.load().await.expect("load").expect("a mark");
+        same_as(&image, &MemStorage::new(config()));
+    });
+}
+
+#[test]
+fn a_store_with_no_journal_loads_as_no_mark() {
+    let dir = Dir::new("node-blank");
+    run(async {
+        let provider = TokioStorageProvider::new();
+        let mut store = NodeStore::new(provider, dir.path(), ID, JournalConfig::small());
+        assert_eq!(store.load().await.expect("load"), None);
+    });
+}
+
+#[test]
+fn a_format_starts_again_from_nothing() {
+    let dir = Dir::new("node-reformat");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        store
+            .persist(&[accept(0, ballot(1, 1), write(0, b"a"))])
+            .await
+            .expect("persist");
+        drop(store);
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        let image = store.load().await.expect("load").expect("a mark");
+        same_as(&image, &MemStorage::new(config()));
+    });
+}
+
+/// Batches of every kind of write, each followed by a load: the store reads
+/// back what the reference store holds after the same batches.
+#[test]
+fn every_write_reads_back_as_the_reference_store_holds_it() {
+    let dir = Dir::new("node-writes");
+    let sealed = JournalState {
+        next_seq: Seq(4),
+        ..JournalState::default()
+    };
+    let batches = vec![
+        vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2))),
+            accept(0, ballot(1, 2), write(0, b"zero")),
+            accept(2, ballot(1, 2), write(2, b"two")),
+        ],
+        vec![
+            accept(1, ballot(1, 2), Command::Control(Control::Noop)),
+            WriteOp::SetChosenIndex(Slot(1)),
+        ],
+        // An overwrite of a slot, and a fence.
+        vec![
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(2, 3))),
+            accept(2, ballot(2, 3), write(2, b"two again")),
+            WriteOp::RegistrationFence(ballot(2, 3)),
+        ],
+        // A floor that drops a record of its own batch.
+        vec![
+            accept(3, ballot(2, 3), write(3, b"three")),
+            accept(5, ballot(2, 3), write(5, b"five")),
+            WriteOp::SetChosenIndex(Slot(3)),
+            WriteOp::Truncate {
+                first: Slot(4),
+                sealed: sealed.clone(),
+            },
+        ],
+        // A jump below a trim point, then the retire mark.
+        vec![WriteOp::TrimmedTo {
+            point: Slot(5),
+            state: sealed,
+        }],
+        vec![WriteOp::RetireMark(RetireMark { checked: true })],
+    ];
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let mut reference = MemStorage::new(config());
+        for batch in &batches {
+            store.persist(batch).await.expect("persist");
+            reference.apply(batch);
+            let image = store.load().await.expect("load").expect("a mark");
+            same_as(&image, &reference);
+        }
+        // The same batches with no load between them: the scalars that
+        // each batch leaves alone ride from batch to batch in the store.
+        let carried = Dir::new("node-writes-carried");
+        let mut store = formatted(&carried, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        for batch in &batches {
+            store.persist(batch).await.expect("persist");
+        }
+        let image = store.load().await.expect("load").expect("a mark");
+        same_as(&image, &reference);
+    });
+}
+
+/// Flips one byte of the first file under `dir` that holds `marker`.
+fn damage(dir: &Dir, marker: &[u8]) {
+    for file in std::fs::read_dir(&dir.0).expect("a store dir") {
+        let path = file.expect("an entry").path();
+        let mut bytes = std::fs::read(&path).expect("a file");
+        if let Some(at) = bytes.windows(marker.len()).position(|w| w == marker) {
+            bytes[at] ^= 0xff;
+            std::fs::write(&path, bytes).expect("write back");
+            return;
+        }
+    }
+    panic!("no file holds the marker");
+}
+
+/// A record whose bytes rot reads back as a faulty entry at its ballot,
+/// as the core expects, and a later write at its slot makes it whole.
+#[test]
+fn a_damaged_record_reads_as_faulty_until_a_write_repairs_it() {
+    let dir = Dir::new("node-damaged");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        let rotten = accept(0, ballot(1, 2), write(0, b"rotten-record-bytes"));
+        let kept = accept(1, ballot(1, 2), write(1, b"kept"));
+        let first = vec![promise, rotten, kept];
+        store.persist(&first).await.expect("persist");
+        drop(store);
+        damage(&dir, b"rotten-record-bytes");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
+        assert_eq!(image.last_slot(), Some(Slot(1)));
+        let repair = vec![accept(0, ballot(1, 2), write(0, b"whole again"))];
+        store.persist(&repair).await.expect("persist");
+        let image = store.load().await.expect("load").expect("a mark");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&first);
+        reference.apply(&repair);
+        same_as(&image, &reference);
+    });
+}
+
+/// moonpool writes the metainfo after the entries of a batch, so a crash
+/// can keep a vote and lose its promise: the boot promise covers the vote.
+#[test]
+fn a_vote_whose_promise_was_lost_raises_the_promise() {
+    let dir = Dir::new("node-lost-promise");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        store
+            .persist(&[WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 1)))])
+            .await
+            .expect("persist");
+        drop(store);
+        // The entries of the batch, without its metainfo: what a crash
+        // between the two leaves.
+        let provider = TokioStorageProvider::new();
+        let (mut journal, _) =
+            Journal::open(provider.clone(), dir.path(), ID, JournalConfig::small())
+                .await
+                .expect("open")
+                .expect("a journal");
+        let payload = postcard::to_allocvec(&write(0, b"vote")).expect("encode");
+        let mut batch = Batch::new();
+        batch.put(0, ballot_id(ballot(4, 2)), payload);
+        journal.commit(batch).await.expect("commit");
+        drop(journal);
+        let mut store = NodeStore::new(provider, dir.path(), ID, JournalConfig::small());
+        let image = store.load().await.expect("load").expect("a mark");
+        let (hard, _) = image.initial_state();
+        assert_eq!(hard.max_promised_ballot, ballot(4, 2));
+        assert_eq!(
+            image.accepted(Slot(0)),
+            Some((ballot(4, 2), write(0, b"vote")))
+        );
+    });
+}
+
+/// A vote below the promise (a chosen value learned at its ballot) leaves
+/// the promise where it is.
+#[test]
+fn a_vote_below_the_promise_keeps_the_promise() {
+    let dir = Dir::new("node-low-vote");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let batch = [
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(5, 1))),
+            accept(0, ballot(2, 3), write(0, b"chosen")),
+        ];
+        store.persist(&batch).await.expect("persist");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&batch);
+        same_as(
+            &store.load().await.expect("load").expect("a mark"),
+            &reference,
+        );
+    });
+}
+
+/// Many batches on small files: the store merges its oldest pairs, keeps
+/// a bounded number of them, and reads back what the reference holds.
+#[test]
+fn a_busy_store_merges_its_old_files() {
+    let dir = Dir::new("node-merge");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let mut reference = MemStorage::new(config());
+        let big = vec![7_u8; 2_000];
+        for round in 1..400_u64 {
+            // The same few slots again and again: most entries die.
+            let batch = [
+                WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(round, 1))),
+                accept(round % 8, ballot(round, 1), write(round, &big)),
+            ];
+            store.persist(&batch).await.expect("persist");
+            reference.apply(&batch);
+        }
+        let pairs = store
+            .open
+            .as_ref()
+            .map(|(journal, _)| journal.pairs().len());
+        assert!(
+            pairs.is_some_and(|pairs| pairs <= crate::storage::MERGE_ABOVE + 1),
+            "the store keeps few pairs: {pairs:?}"
+        );
+        same_as(
+            &store.load().await.expect("load").expect("a mark"),
+            &reference,
+        );
+    });
+}
+
+#[test]
+fn the_stores_of_a_task_have_distinct_ids() {
+    let journal = ParosJournal(9);
+    let node = journal_id(journal, StoreKind::Node, 1);
+    assert_ne!(node, journal_id(journal, StoreKind::Round, 1));
+    assert_ne!(node, journal_id(journal, StoreKind::Matchmaker, 1));
+    assert_ne!(node, journal_id(journal, StoreKind::Node, 2));
+    assert_ne!(node, journal_id(ParosJournal(8), StoreKind::Node, 1));
+}
