@@ -539,7 +539,10 @@ impl Operator<'_> {
         // A seed that wipes disks runs a controller, which owns the
         // members: the operator then only hands the matchmakers over.
         let members = !wipes_on(level);
-        let retire = members && swarm_op_enabled(RETIRE);
+        // From the wipe level, only the seeds whose swarm turns wipes off
+        // change members, about half of them: those seeds always retire,
+        // so that every batch of seeds still sees a node retire.
+        let retire = members && (level >= Level::Wipe || swarm_op_enabled(RETIRE));
         // A node retires only after a move took it out: a seed that retires
         // nodes also moves the journal.
         let moves = members && (swarm_op_enabled(RECONFIGURE) || retire);
