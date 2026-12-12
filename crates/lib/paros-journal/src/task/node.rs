@@ -490,7 +490,7 @@ where
     /// second apply can reach further than the first. The node remembers a
     /// call as long as it keeps a call that waits (`pending_ticks`). A copy
     /// that comes later (a cut held it back) or after a restart of the node
-    /// is taken again: known limit L24.
+    /// is taken again: known limit L25.
     fn take_once(&mut self, reply_to: &Address, id: u64) -> bool {
         let key = (reply_to.clone(), id);
         if self.taken.contains_key(&key) {
