@@ -73,10 +73,15 @@ fn the_journal_is_green_with_no_fault() {
     }
 }
 
-/// Clean reboots and crashes of the processes.
+/// Clean reboots and crashes of the processes. A leader that crashes after
+/// it voted a slot alone leaves an orphan vote, and a node that holds one
+/// reports it on its beat ack, so the next leader fills the slot and a read
+/// at that node is served (#1709 (orphan vote blocks reads)).
 #[test]
 fn the_journal_is_green_across_reboots() {
-    green_at(Level::Reboot);
+    let report = green_at(Level::Reboot);
+    let orphan = "beat ack: a member reports a vote past the leader's frontier";
+    assert!(report.reached(orphan), "no seed reached {orphan:?}");
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the

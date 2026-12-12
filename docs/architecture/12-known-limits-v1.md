@@ -131,11 +131,6 @@ when its part is built again.
   paros-journal limits counts of records, never bytes, and moonpool-rpc refuses a frame above
   `max_frame_bytes` (1 MiB by default). A larger packet is lost on each try, so a large write or
   page can stop the journal. journal-sim writes small blocks only. #1708 decides the byte limit.
-- **L22. A read at a follower with an orphan vote** (#1709 (orphan vote blocks reads)). A
-  follower that holds a vote above the frontier of the leader cannot finish a leaderless read
-  until another node moves that slot; the core drops the read with no answer. The handle of
-  paros-journal asks the next node after a call with no answer. A fix in the core waits for
-  Pierre's answer on #1709.
 - **L23. A retirement can wait for ever after a matchmaker handover** (#1711 (retirement
   check outlives its probe)). A node that opens its retirement check under a matchmaker set
   that a handover replaced learns the new set from a refusal. The core ends the probe, keeps

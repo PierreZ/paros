@@ -66,7 +66,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-  recorded event; at the wipe level a wiped node, and the quiet tail waits
+  recorded event; at the reboot level a leader that fills the orphan vote
+  that a member reports on its beat ack (#1709 (orphan vote blocks reads));
+  at the wipe level a wiped node, and the quiet tail waits
   until the configuration in force names no wiped node (the heal). The
   planted break of a wiped node that comes back under its id turns red in
   the judge of votes.

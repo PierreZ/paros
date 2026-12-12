@@ -36,6 +36,7 @@ fn a_message_names_its_variant() {
             node: NodeId(2),
         },
         chosen: None,
+        watermark: None,
     };
     assert_eq!(beat_ack(1).kind(), "HeartbeatAck");
     assert_eq!(beat_ack(9).kind(), "HeartbeatAck");

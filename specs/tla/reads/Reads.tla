@@ -87,6 +87,21 @@
 (*         ballot, outside the promise quorum, is then chosen on an idle     *)
 (*         log. FALSE = a control: only the recovery and the clients propose.*)
 (*                                                                           *)
+(* Report : how the leader hears the vote watermark of a member, for the   *)
+(*         fill (#1709 (orphan vote blocks reads)).                          *)
+(*   "ack"  = a member reports it on its beat ack (`BeatAck`, the             *)
+(*            `watermark` of `HeartbeatAck`, the code): the leader fills up  *)
+(*            to the highest watermark that it heard.                         *)
+(*   "any"  = the leader knows the watermark of each member with no message. *)
+(*            Each watermark that a beat ack reports is one that the member  *)
+(*            holds then, and a watermark only grows, so each fill that      *)
+(*            "ack" allows, "any" allows too: the safety checks use "any",   *)
+(*            a superset of the code, with no variable to grow the state.    *)
+(*   "none" = no ack carries it: a control, the code before the fix of       *)
+(*            #1709. A leader hears a watermark only in the answers to the   *)
+(*            reads it is asked for, so an orphan that only the reader       *)
+(*            counts is never filled.                                        *)
+(*                                                                           *)
 (* LiveLeader : TRUE = `LiveSpec` makes the campaign of the last ballot     *)
 (*         fair: it registers, wins, proposes again each slot that its       *)
 (*         Phase 1 reported, fills (with `Fill`), and its configuration      *)
@@ -104,7 +119,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Matchmakers, Configs, Values, Slots, NB, Owner,
           Readers, Basis, Fence, Laggers, Restarters, Fill, Learner, Q1s, Q2s,
-          Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas
+          Targets, Seal, ReaderGate, ReadAgain, LiveLeader, Replicas, Report
 
 ASSUME Seal \in {"quorum", "reads", "others"}
 ASSUME ReaderGate \in {"promise", "belief"}
@@ -113,6 +128,7 @@ ASSUME Laggers \cup Restarters \subseteq Acceptors
 ASSUME Fill \in BOOLEAN
 ASSUME ReadAgain \in BOOLEAN
 ASSUME LiveLeader \in BOOLEAN
+ASSUME Report \in {"ack", "any", "none"}
 \* A read replica is a reader and no acceptor, and learns its basis from a beat.
 ASSUME Replicas \subseteq Readers /\ Replicas \cap Acceptors = {}
 ASSUME Replicas # {} => Basis = "won"
@@ -146,10 +162,11 @@ VARIABLES status,    \* ballot -> "matching" | "matched" | "leading" | "abandone
           own,       \* reader -> the ballot of its own abandoned campaign (0: none)
           since,     \* acceptor -> the ballot of the configuration it believes
           heard,     \* acceptor -> TRUE when its belief is one it heard
-          returned   \* the slots that a read which ended returned to its client
+          returned,  \* the slots that a read which ended returned to its client
+          told       \* ballot -> the highest vote watermark that a beat ack told its leader
 
 vars == <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, proposals,
-          acked, basis, rd, own, since, heard, returned>>
+          acked, basis, rd, own, since, heard, returned, told>>
 
 NoRead == [state |-> "none", node |-> CHOOSE n \in Readers : TRUE, b |-> 0, fence |-> 0,
            snap |-> {}, to |-> {}, answers |-> {}, index |-> 0]
@@ -175,6 +192,7 @@ Init == /\ status = [b \in Ballots |-> "matching"]
         /\ since = [a \in Acceptors |-> 0]
         /\ heard = [a \in Acceptors |-> TRUE]
         /\ returned = {}
+        /\ told = [b \in Ballots |-> 0]
 
 \* Matchmaker m registers b if it holds no ballot at or above b, and answers
 \* with what it held.
@@ -186,13 +204,13 @@ Register(b, m) ==
     /\ reg' = [reg EXCEPT ![m] = @ \cup {<<b, cfgOf[b]>>}]
     /\ replied' = [replied EXCEPT ![b] = @ \cup {m}]
     /\ hist' = [hist EXCEPT ![b] = @ \cup reg[m]]
-    /\ UNCHANGED <<status, cfgOf, promised, votes, promises, safe, proposals, acked, basis, rd, own, since, heard, returned>>
+    /\ UNCHANGED <<status, cfgOf, promised, votes, promises, safe, proposals, acked, basis, rd, own, since, heard, returned, told>>
 
 MatchDone(b) ==
     /\ status[b] = "matching"
     /\ 2 * Cardinality(replied[b]) > Cardinality(Matchmakers)
     /\ status' = [status EXCEPT ![b] = "matched"]
-    /\ UNCHANGED <<cfgOf, reg, replied, hist, promised, votes, promises, safe, proposals, acked, basis, rd, own, since, heard, returned>>
+    /\ UNCHANGED <<cfgOf, reg, replied, hist, promised, votes, promises, safe, proposals, acked, basis, rd, own, since, heard, returned, told>>
 
 PriorCfgs(b) == {r[2] : r \in hist[b]}
 
@@ -205,7 +223,7 @@ Learn(a, b) ==
        /\ since' = [since EXCEPT ![a] = b]
        /\ heard' = [heard EXCEPT ![a] = TRUE]
     \/ /\ b <= since[a] \/ a \in Laggers
-       /\ UNCHANGED <<since, heard, returned>>
+       /\ UNCHANGED <<since, heard, returned, told>>
 
 \* Acceptor a promises b and reports its votes. The owner of b sends a
 \* Prepare once its campaign matched (PromiseMatched).
@@ -218,7 +236,7 @@ Promise(a, b) ==
     /\ promises' = promises \cup
           {<<a, b, {<<w[2], w[3], w[4]>> : w \in {x \in votes : x[1] = a}}>>}
     /\ Learn(a, b)
-    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, votes, safe, proposals, acked, basis, rd, own, returned>>
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, votes, safe, proposals, acked, basis, rd, own, returned, told>>
 
 PromisedAt(b) == {p[1] : p \in {q \in promises : q[2] = b}}
 
@@ -248,14 +266,14 @@ Phase1Done(b) ==
     /\ Covered(b)
     /\ status' = [status EXCEPT ![b] = "leading"]
     /\ safe' = [safe EXCEPT ![b] = [s \in Slots |-> SafeAt(b, s)]]
-    /\ UNCHANGED <<cfgOf, reg, replied, hist, promised, votes, promises, proposals, acked, basis, rd, own, since, heard, returned>>
+    /\ UNCHANGED <<cfgOf, reg, replied, hist, promised, votes, promises, proposals, acked, basis, rd, own, since, heard, returned, told>>
 
 Propose(b, s, v) ==
     /\ status[b] = "leading"
     /\ ~ \E p \in proposals : p[1] = b /\ p[2] = s
     /\ safe[b][s] = Free \/ safe[b][s] = v
     /\ proposals' = proposals \cup {<<b, s, v>>}
-    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked, basis, rd, own, since, heard, returned>>
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked, basis, rd, own, since, heard, returned, told>>
 
 \* A second Accept of the same round adds no vote. It lets a lagging acceptor
 \* learn the configuration of b, as a resent Accept does. `Next` takes the
@@ -266,7 +284,7 @@ Accept(a, b, s, v) ==
     /\ promised' = [promised EXCEPT ![a] = b]
     /\ votes' = votes \cup {<<a, s, b, v>>}
     /\ Learn(a, b)
-    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promises, safe, proposals, acked, basis, rd, own, returned>>
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promises, safe, proposals, acked, basis, rd, own, returned, told>>
 
 \* ---------------------------------------------------------------------------
 \* The acks and the read.
@@ -283,7 +301,7 @@ OwnCampaign(n, b) ==
     /\ promised' = [promised EXCEPT ![n] = b]
     /\ own' = [own EXCEPT ![n] = b]
     /\ UNCHANGED <<cfgOf, reg, replied, hist, votes, promises, safe, proposals, acked,
-                   basis, rd, since, heard, returned>>
+                   basis, rd, since, heard, returned, told>>
 
 \* The promise of reader n does not stop a read basis at ballot b.
 \* A read replica has no promise.
@@ -301,7 +319,7 @@ Ack(b, s) ==
     /\ \E v \in AllValues : \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
     /\ acked' = acked \cup {s}
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, basis, rd, own, since, heard, returned>>
+                   proposals, basis, rd, own, since, heard, returned, told>>
 
 \* Everything that an earlier configuration chose is at or below the fence of
 \* b: the slots that the Phase 1 of b recovered.
@@ -317,7 +335,7 @@ LearnBasis(n, b) ==
     /\ b > basis[n][1]
     /\ basis' = [basis EXCEPT ![n] = <<b, FenceOf(b)>>]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, rd, own, since, heard, returned>>
+                   proposals, acked, rd, own, since, heard, returned, told>>
 
 \* The gate of reader n to open, keep and serve a read on a basis at b.
 ReadGate(n, b) ==
@@ -336,7 +354,7 @@ ReadStart(n) ==
           rd' = [state |-> "open", node |-> n, b |-> BasisOf(n)[1], fence |-> BasisOf(n)[2],
                  snap |-> acked \cup returned, to |-> T, answers |-> {}, index |-> 0]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard, returned>>
+                   proposals, acked, basis, own, since, heard, returned, told>>
 
 Watermark(a) == Max({w[2] : w \in {x \in votes : x[1] = a}} \cup {0})
 
@@ -358,7 +376,7 @@ PreReadAck(a) ==
              THEN NoRead
              ELSE [rd EXCEPT !.answers = @ \cup {<<a, Watermark(a)>>}]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard, returned>>
+                   proposals, acked, basis, own, since, heard, returned, told>>
 
 \* The reader learns a newer configuration: it ends its open read.
 ReadAbandon ==
@@ -366,7 +384,7 @@ ReadAbandon ==
     /\ BasisOf(rd.node)[1] # rd.b \/ ~ ReadGate(rd.node, rd.b)
     /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard, returned>>
+                   proposals, acked, basis, own, since, heard, returned, told>>
 
 \* The answers are a Phase-1 quorum of the basis configuration, and the
 \* prefix of the reader covers the index.
@@ -381,24 +399,41 @@ ReadServe ==
                       \E Q \in Q2s[cfgOf[b]] : \A a \in Q : <<a, s, b, v>> \in votes
            /\ rd' = [rd EXCEPT !.state = "done", !.index = i]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard, returned>>
+                   proposals, acked, basis, own, since, heard, returned, told>>
+
+\* Member a of the configuration of b acks a beat of the leader of b
+\* (`on_heartbeat`): its promise is at or below b. The ack carries its vote
+\* watermark, and the leader keeps the highest (`on_heartbeat_ack`). Only
+\* with Report = "ack".
+BeatAck(a, b) ==
+    /\ Report = "ack"
+    /\ status[b] = "leading"
+    /\ a \in cfgOf[b]
+    /\ promised[a] <= b
+    /\ Watermark(a) > told[b]
+    /\ told' = [told EXCEPT ![b] = Watermark(a)]
+    /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
+                   proposals, acked, basis, rd, own, since, heard, returned>>
+
+\* The watermark that the leader of b knows reaches s (Report).
+Heard(b, s) ==
+    CASE Report = "ack"  -> told[b] >= s
+      [] Report = "any"  -> \E a \in cfgOf[b] : Watermark(a) >= s
+      [] Report = "none" -> FALSE
 
 \* The leader of b fills slot s with a Noop (`fill_to_watermark`): its
 \* Phase 1 is done, it has not proposed s, the Phase 1 reported nothing
-\* there, and a member of its configuration voted at s or above. The fill is
-\* an ordinary proposal at a free slot. An assumption: the leader hears the
-\* watermark of each member with no message. In the code it hears it only
-\* from its own acceptor and from the answers to its own reads, which ask its
-\* configuration (`specs/tla/README.md`, `reads/`).
+\* there, and it heard a watermark of a member at s or above (Report). The
+\* fill is an ordinary proposal at a free slot.
 FillNoop(b, s) ==
     /\ Fill
     /\ status[b] = "leading"
     /\ ~ \E p \in proposals : p[1] = b /\ p[2] = s
     /\ safe[b][s] = Free
-    /\ \E a \in cfgOf[b] : Watermark(a) >= s
+    /\ Heard(b, s)
     /\ proposals' = proposals \cup {<<b, s, Noop>>}
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe, acked,
-                   basis, rd, own, since, heard, returned>>
+                   basis, rd, own, since, heard, returned, told>>
 
 \* The open read expires (`READ_TTL_TICKS`): it returns nothing, and the
 \* client may ask again.
@@ -406,7 +441,7 @@ ReadExpire ==
     /\ rd.state = "open"
     /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard, returned>>
+                   proposals, acked, basis, own, since, heard, returned, told>>
 
 \* Acceptor a restarts. The promise and the votes are durable; the belief,
 \* the read basis and the open read of a reader are not.
@@ -417,14 +452,14 @@ Restart(a) ==
     /\ basis' = IF a \in Readers THEN [basis EXCEPT ![a] = <<0, 0>>] ELSE basis
     /\ rd' = IF rd.state # "none" /\ rd.node = a THEN NoRead ELSE rd
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, own, returned>>
+                   proposals, acked, own, returned, told>>
 
 \* Read replica n restarts: its read basis and its open read are volatile.
 ReplicaRestart(n) ==
     /\ basis' = [basis EXCEPT ![n] = <<0, 0>>]
     /\ rd' = IF rd.state # "none" /\ rd.node = n THEN NoRead ELSE rd
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, own, since, heard, returned>>
+                   proposals, acked, own, since, heard, returned, told>>
 
 \* The membership probe of a node that did not hear: a matchmaker majority
 \* answers, and the node adopts the configuration of the highest ballot that
@@ -438,7 +473,7 @@ Probe(a) ==
           /\ since' = [since EXCEPT ![a] = Max({r[1] : r \in UNION {reg[m] : m \in M}} \cup {0})]
     /\ heard' = [heard EXCEPT ![a] = TRUE]
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, rd, own, returned>>
+                   proposals, acked, basis, rd, own, returned, told>>
 
 \* With ReadAgain, the client of a served read gets its answer: the slots at
 \* or below the index are what it observed, and the reader can open another
@@ -449,7 +484,7 @@ ReadClose ==
     /\ returned' = returned \cup {s \in Slots : s <= rd.index}
     /\ rd' = NoRead
     /\ UNCHANGED <<status, cfgOf, reg, replied, hist, promised, votes, promises, safe,
-                   proposals, acked, basis, own, since, heard>>
+                   proposals, acked, basis, own, since, heard, told>>
 
 Next ==
     \/ \E b \in Ballots, m \in Matchmakers : Register(b, m)
@@ -458,6 +493,7 @@ Next ==
     \* A client value, or the value that the Phase 1 of b reported (a Noop too).
     \/ \E b \in Ballots, s \in Slots : \E v \in Values \cup ({safe[b][s]} \ {Free}) : Propose(b, s, v)
     \/ \E b \in Ballots, s \in Slots : FillNoop(b, s)
+    \/ \E a \in Acceptors, b \in Ballots : BeatAck(a, b)
     \/ \E a \in Acceptors, p \in proposals : Accept(a, p[1], p[2], p[3])
     \/ \E b \in Ballots, s \in Slots : Ack(b, s)
     \/ \E n \in Readers, b \in Ballots : LearnBasis(n, b)
@@ -476,7 +512,8 @@ Spec == Init /\ [][Next]_vars
 \* hear probes, and an open read is served or abandoned. With LiveLeader, the
 \* campaign of the last ballot is fair too: it registers and wins, it
 \* proposes again each slot that its Phase 1 reported (the recovery), it
-\* fills with `Fill`, and each member of its configuration accepts each of
+\* fills with `Fill`, each member acks its beats (with Report = "ack"),
+\* and each member of its configuration accepts each of
 \* its proposals. A client write is not fair: on an idle log, only the
 \* recovery and the fill propose. Without LiveLeader, no leader finishes a
 \* slot that only a minority voted (a control). Restarts and the expiry are
@@ -491,6 +528,7 @@ LiveSpec ==
           /\ \A a \in Acceptors : WF_vars(Promise(a, NB))
           /\ \A s \in Slots : WF_vars(safe[NB][s] # Free /\ Propose(NB, s, safe[NB][s]))
           /\ \A s \in Slots : WF_vars(FillNoop(NB, s))
+          /\ \A a \in Acceptors : WF_vars(BeatAck(a, NB))
           /\ \A a \in Acceptors, s \in Slots :
                 WF_vars(\E p \in proposals : p[1] = NB /\ p[2] = s /\ Accept(a, NB, s, p[3]))
 

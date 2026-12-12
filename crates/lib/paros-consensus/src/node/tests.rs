@@ -291,6 +291,7 @@ fn close_window_alone(n: &mut ColocatedNode, from: &[u64]) {
             from: NodeId(id),
             ballot: n.ballot(),
             chosen: None,
+            watermark: None,
         });
         drain(n);
     }

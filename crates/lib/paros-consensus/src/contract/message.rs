@@ -481,10 +481,11 @@ pub enum Message {
 
     /// Follower → leader: acknowledges a [`Message::Heartbeat`] whose ballot the
     /// follower accepts (its promise is at or below it), echoing its ballot.
-    /// The acks at the leader's current ballot refill its `CheckQuorum` window
-    /// and, on a matchmaker deployment, feed its GC fence. Carries no durable
+    /// The acks at the leader's current ballot refill its `CheckQuorum` window,
+    /// report the follower's vote watermark to the leader's `Noop` fill and,
+    /// on a matchmaker deployment, feed its GC fence. Carries no durable
     /// obligation: the ack claims only "my promise is at or below `ballot`
-    /// right now".
+    /// right now" and facts that the follower's durable log already holds.
     HeartbeatAck {
         /// The acknowledging follower.
         from: NodeId,
@@ -496,6 +497,16 @@ pub enum Message {
         /// on plain Multi-Paxos, whose acks are byte-for-byte today's.
         #[cfg_attr(feature = "serde", serde(default))]
         chosen: Option<Slot>,
+        /// The follower's vote watermark
+        /// (`crate::acceptor::Acceptor::vote_watermark`), `None` on a log
+        /// that never voted. A vote at or past the leader's frontier is an
+        /// orphan of an earlier ballot that the leader's Phase-1 quorum did
+        /// not hold, and a leaderless read that counts it waits until the
+        /// slot is chosen: the leader fills it with a `Noop` (#1709 (orphan
+        /// vote blocks reads); the replica report of frankenpaxos's
+        /// `ChosenWatermark`).
+        #[cfg_attr(feature = "serde", serde(default))]
+        watermark: Option<Slot>,
     },
 }
 

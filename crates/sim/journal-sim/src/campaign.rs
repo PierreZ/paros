@@ -15,7 +15,7 @@
 //! finding: the report names it, so that a person can replay it with
 //! [`Campaign::replay`], and a campaign never runs it again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,6 +109,12 @@ impl Campaign {
             red,
             stalled: report.seeds_stalled.clone(),
             answers: answers.counts(),
+            reached: report
+                .assertion_results
+                .iter()
+                .filter(|(_, stats)| stats.successes > 0)
+                .map(|(message, _)| message.clone())
+                .collect(),
         }
     }
 }
@@ -129,6 +135,10 @@ pub struct Report {
     /// How many answers of each kind the seeds got, and how many events of
     /// each kind the system under test recorded, across all seeds.
     pub answers: BTreeMap<&'static str, u64>,
+    /// The message of each coverage mark that held at least once across the
+    /// seeds: the `assert_sometimes!` of journal-sim and the `probe!` of
+    /// paros-consensus, which share moonpool's table.
+    pub reached: BTreeSet<String>,
 }
 
 /// One seed that failed.
@@ -159,6 +169,12 @@ impl Report {
     #[must_use]
     pub fn recorded(&self, kind: &str) -> u64 {
         self.answered(kind)
+    }
+
+    /// Did the coverage mark `message` hold on at least one seed?
+    #[must_use]
+    pub fn reached(&self, message: &str) -> bool {
+        self.reached.contains(message)
     }
 
     /// Did `judge` turn red on at least one seed?

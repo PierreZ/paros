@@ -117,12 +117,17 @@ impl ColocatedNode {
                 .has_matchmakers()
                 .then_some(self.replica.chosen_index())
                 .flatten();
+            // The vote watermark rides every ack, on every deployment: a
+            // vote past the leader's frontier is an orphan that a read at
+            // this node waits on, and only the leader can fill it
+            // (`on_heartbeat_ack`).
             self.send(
                 from,
                 Message::HeartbeatAck {
                     from: me,
                     ballot,
                     chosen,
+                    watermark: self.acceptor.vote_watermark(),
                 },
             );
         } else if let Some(basis) =
@@ -236,10 +241,25 @@ impl ColocatedNode {
     }
 
     /// Leader: a peer answered a beat at `ballot`. An ack at our own ballot
-    /// credits the `CheckQuorum` window and the GC fence tally; stale or
-    /// cross-ballot acks are dropped whole.
+    /// credits the `CheckQuorum` window and the GC fence tally, and fills
+    /// the log up to the peer's vote watermark; stale or cross-ballot acks
+    /// are dropped whole.
+    ///
+    /// The fill closes the orphan vote of #1709 (orphan vote blocks reads): a
+    /// member that voted past this leader's frontier, at an earlier ballot
+    /// that the leader's Phase-1 quorum did not hold, counts that vote in
+    /// every read it opens, and no peer read need ever report it. The ack
+    /// reports it within one beat, so a read at that member waits one beat
+    /// and one Phase 2, not for ever (`specs/tla/reads-live/`, `live`; the
+    /// control `live_no_report` finds the read that waits for ever).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = from.0, round = ballot.round)))]
-    pub(super) fn on_heartbeat_ack(&mut self, from: NodeId, ballot: Ballot, chosen: Option<Slot>) {
+    pub(super) fn on_heartbeat_ack(
+        &mut self,
+        from: NodeId,
+        ballot: Ballot,
+        chosen: Option<Slot>,
+        watermark: Option<Slot>,
+    ) {
         // Quorum sets are keyed by NodeId, over the **active configuration**:
         // a beat reaches the whole pool, but only a member's ack may count
         // toward the `CheckQuorum` window (a joining acceptor
@@ -259,5 +279,13 @@ impl ColocatedNode {
         self.proposer.authority_mut().credit(from);
         // The GC fence tally (#123): a configured member's chosen index.
         self.note_peer_chosen(from, chosen);
+        // A watermark at or past the frontier is an orphan that a read at
+        // `from` waits on.
+        probe!(
+            sometimes,
+            watermark.is_some_and(|w| w >= self.proposer.next_slot()),
+            "beat ack: a member reports a vote past the leader's frontier"
+        );
+        self.fill_to_watermark(watermark);
     }
 }

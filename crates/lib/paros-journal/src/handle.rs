@@ -376,10 +376,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // Until this node answers, the call is pending: when it ends with
             // no answer (a timeout, or a caller that drops the call), the
             // next call asks the node after it. The node may be down, or
-            // unable to serve (a node may hold a read that it can never
-            // finish; the core drops it after its read window, with no
-            // answer). So each node gets its turn, and no node holds the
-            // handle for ever.
+            // unable to serve in time (the core drops a read after its read
+            // window, with no answer). So each node gets its turn, and no
+            // node holds the handle for ever.
             let mut pending = Pending::new(inner, id, target, mailbox.clone());
             let packet = Packet::Call {
                 reply_to: inner.me.clone(),
