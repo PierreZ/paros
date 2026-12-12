@@ -39,9 +39,9 @@ when its part is built again.
   the paper (MMP §5: the proposer chooses `M_new`). No component of the tree names a new
   target today. Rule 3b of `paros-controller` (#1736) can make this case: the spare that it
   names can stop for good before it holds the bootstrap, and rule 3a then orders a finish
-  toward the same target. The retarget of such a handover, with the lost member replaced by a
-  spare, is the follow-up work that decides it (the thread that makes the journal survive disk
-  rot).
+  toward the same target. Rule 3a now names the new target (§4.8): each silent member is
+  replaced by a spare, or, with too few spares, dropped while a majority of the target stays.
+  A handover whose target lost a majority still waits.
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (§4.1, rule 2; #1230
   (rules no check tests)) need a control journal that records the size. The core proposes the
@@ -246,3 +246,11 @@ when its part is built again.
     on its own executor. moonpool comes from one git commit until it publishes, so neither
     crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
     the network are public: there is no tenant and no token.
+- **L30. A shrunk matchmaker set is not grown back** (§4.8, the retarget with too few spares,
+  Pierre 2026-12-12). When rot takes more matchmaker stores than there are spares, rule 3a of
+  `paros-controller` finishes the handover toward the target without its silent members, while
+  a majority of the target stays. The set in force then has fewer members than the caller
+  named, and so survives fewer faults. Rule 3b replaces a member that does not serve the set,
+  one for one; it does not add a member. A rule that grows the set back to the named size once
+  a spare answers needs the named size in a record of the journal (the size rules of L17), and
+  it is the step that decides this limit.

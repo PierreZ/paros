@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | 1 | No fresh feedback of a leader | Rule 3a when it replaces a silent member of the kept target, to the fresh node with the highest ballot; else hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
-//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; toward the kept target when no member is silent or the spares do not cover them |
+//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; when the spares do not cover them, without the silent members while the others are a majority of the target; else toward the kept target |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -245,7 +245,10 @@ fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Ve
 /// bootstrap, and a reconfigurer waits for the bootstrap of every member of
 /// its target, so a finish toward the kept target cannot end; the caller
 /// names a new target of live members (`Retarget` of `specs/tla/handover/`).
-/// The kept target stays when the spares do not cover each silent member.
+/// When the spares do not cover each silent member, the new target is the
+/// kept target without its silent members, as long as they leave a majority
+/// of it (`ShrinkTarget` of `specs/tla/handover/`); else the kept target
+/// stays.
 fn finish(
     view: &View,
     policy: &Policy,
@@ -280,7 +283,14 @@ fn finish(
         })
         .take(replaced.len())
         .collect();
-    if replaced.is_empty() || joining.len() < replaced.len() {
+    // With too few spares the new target is the kept target without its
+    // silent members, and only while they leave a majority of it: that
+    // majority is what the handover declares durable (`shard!`), so the
+    // target can still bootstrap whole (`ShrinkTarget`; the control
+    // `shrink_any` loses a chosen set below a majority).
+    let covered = joining.len() == replaced.len();
+    let survivors = kept.len() - replaced.len();
+    if replaced.is_empty() || (!covered && 2 * survivors <= kept.len()) {
         return Decision::Order(Order::FinishHandover {
             node,
             generation,
@@ -292,13 +302,20 @@ fn finish(
         .iter()
         .copied()
         .filter(|id| !replaced.contains(id))
-        .chain(joining)
+        .chain(joining.into_iter().filter(|_| covered))
         .collect();
     target.sort_unstable();
-    assert!(
-        target.len() == kept.len(),
-        "a new target keeps the size of the kept target"
-    );
+    if covered {
+        assert!(
+            target.len() == kept.len(),
+            "a new target with a spare for each silent member keeps its size"
+        );
+    } else {
+        assert!(
+            2 * target.len() > kept.len(),
+            "a shrunk target keeps a majority of the kept target"
+        );
+    }
     assert!(
         replaced.iter().all(|id| !target.contains(id)),
         "no silent member stays in the new target"

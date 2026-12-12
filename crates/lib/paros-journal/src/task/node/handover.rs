@@ -201,6 +201,11 @@ where
         if generation != believed.generation {
             return Ok(false);
         }
+        let stopped_size = match self.handover.phase() {
+            ReconfigurerPhase::Stopping { target, .. } => target.len(),
+            ReconfigurerPhase::Bootstrapping { bootstrap, .. } => bootstrap.set.members().len(),
+            _ => 0,
+        };
         let waits_on_replaced = match self.handover.phase() {
             ReconfigurerPhase::Stopping { target, .. } => {
                 target.iter().any(|id| replaced.contains(id))
@@ -218,6 +223,15 @@ where
                 "paros-journal: handover: a finish gives way to a new target"
             );
             let _ = self.handover.abandon();
+        }
+        // Rule 3a names a new target smaller than the stopped one when no
+        // spare covers a silent member (`ShrinkTarget` of
+        // `specs/tla/handover/`).
+        if target.len() < stopped_size {
+            probe!(
+                reachable,
+                "paros-journal: handover: a finish shrinks the target"
+            );
         }
         if self.handover.is_busy() {
             return Ok(false);

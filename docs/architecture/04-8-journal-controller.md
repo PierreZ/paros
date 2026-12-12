@@ -246,6 +246,19 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   `Retarget` of `specs/tla/handover/`, which its liveness checks need. The decree keeps the
   choice safe: a prior vote for the kept target is adopted (P2c), and a chosen set with a lost
   member is then a case of rule 3b.
+- **A retarget with too few spares shrinks the target (Pierre, 2026-12-12, option 3 of the rot
+  thread; it amends #1668 (named target in Stop), where the successor kept the size that the
+  caller named).** Rot can take more matchmaker stores than there are spares, and a target that
+  keeps its size then has no live members to fill it, so the journal stops for good. When the
+  spares do not cover each silent member, rule 3a orders the finish toward the kept target
+  without its silent members, and takes no spare into it, as long as the members that stay are
+  a majority of the kept target; else it keeps the kept target. The majority is what the
+  handover declares durable (`shard!`), so a fault inside that declaration never leaves less.
+  This is `ShrinkTarget` of `specs/tla/handover/`: `live_shrink` ends, `live_noshrink` (no
+  shrink) never ends, and `shrink_any` is the control below a majority. The bound is a rule of
+  the caller and not a safety rule: `shrink_any_safe` shows that the floor, the registrations
+  and the stop still cross below it. A shrunk set has a smaller size than the one that the
+  caller named; no rule grows it back yet (L30 of §12).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
   journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
   the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler

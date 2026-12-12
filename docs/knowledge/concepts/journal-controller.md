@@ -86,7 +86,9 @@ target that the stopped matchmakers keep, so any number of finishers choose one 
 [MMP §5]. A member of the kept target that stays silent never takes its bootstrap, and a finish
 waits for every bootstrap, so rule 3a then names a new target with a spare in its place, also to a
 node that does not lead, since no campaign wins while the stop stands; the decree still chooses
-one successor [MMP §5]. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
+one successor [MMP §5]. With too few spares the new target drops the silent members while a majority
+of the kept target stays: MMP lets the proposer choose any `M_new` [MMP §5], so a smaller set is
+still a correct handover, and only its size is a rule of paros. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
 that never serves the set in force (it reports `Inactive`, or it is silent past
 `Policy::install_ticks`), to a spare matchmaker: the set serves one member short, and a retirement
 check needs every member (#1736 (no component replaces a matchmaker that stays Inactive in the

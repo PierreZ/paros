@@ -11,6 +11,11 @@
 (*   Issue      a caller (the coordinator) starts a reconfigurer on a       *)
 (*              target of live members. It can name a new target when a     *)
 (*              member of the last one is down.                             *)
+(*   Shrink     when no named target is whole any more (no spare is left    *)
+(*              to replace a member that is down), the caller starts a      *)
+(*              reconfigurer on the named target without its members that   *)
+(*              are down, never below a majority of the named target: the   *)
+(*              part of the target that the simulation keeps durable.       *)
 (*   Stop       a member of M0 freezes and keeps the target that the first  *)
 (*              `Stop` named, durably. A later `Stop` changes nothing.      *)
 (*   Close      a reconfigurer closes the stop at the `Stopped` that        *)
@@ -49,6 +54,11 @@
 (*                 bootstrap member with no format marker would.            *)
 (* Retarget   : TRUE = the caller names a new target when a member of the   *)
 (*                 current one is down.                                     *)
+(* Shrink     : "majority" = with no whole named target left, the caller    *)
+(*                 drops the members that are down, down to a majority of   *)
+(*                 the named target (the rule).                             *)
+(*              "none" = a control: the caller never shrinks a target.      *)
+(*              "any"  = a control: the caller shrinks below a majority.    *)
 (* Clients    : TRUE = the candidates and the leader act (safety checks).   *)
 (* Faults     : the most machines that are down at one time, for good.      *)
 (* Wipes      : the most stores that are lost (in the whole run).           *)
@@ -57,12 +67,13 @@
 (*                 clients.                                                 *)
 EXTENDS Naturals, FiniteSets, Sequences
 
-CONSTANTS M0, Targets, Finish, FirstWrite, WipeBoots, Retarget, Clients,
-          Faults, Wipes, FrozenServes
+CONSTANTS M0, Targets, Finish, FirstWrite, WipeBoots, Retarget, Shrink,
+          Clients, Faults, Wipes, FrozenServes
 
 ASSUME Finish \in {"target", "answerers"}
 ASSUME FirstWrite \in {"every", "majority"}
 ASSUME WipeBoots \in {"inactive", "active"}
+ASSUME Shrink \in {"majority", "none", "any"}
 
 Pool    == M0 \cup UNION {Targets[i] : i \in 1..Len(Targets)}
 TIdx    == 1..Len(Targets)
@@ -75,9 +86,10 @@ VARIABLES gen,      \* machine -> its generation (0 or 1)
           up,       \* machine -> FALSE once it is down for good
           wm,       \* machine -> GC floor
           regs,     \* machine -> the ballots it registered
-          tgt,      \* machine -> index of the target its first Stop named (0: none)
-          issued,   \* index of the target that the caller named last (0: none)
-          started,  \* the indexes of the targets that a reconfigurer started on
+          tgt,      \* machine -> the target its first Stop named ({}: none)
+          named,    \* the target of Targets that the caller named last ({}: none)
+          issued,   \* the target that the caller started on last ({}: none)
+          started,  \* the targets that a reconfigurer started on
           wiped,    \* the machines that lost their store
           props,    \* set of <<proposed set, successor state>>
           boot,     \* set of <<machine, proposal>>: bootstraps stored
@@ -85,8 +97,8 @@ VARIABLES gen,      \* machine -> its generation (0 or 1)
           done,     \* set of <<b, g>>: the registration of b completed at g
           floors    \* set of <<b, g>>: the floor b is effective at generation g
 
-vars == <<gen, phase, up, wm, regs, tgt, issued, started, wiped, props, boot,
-          chosen, done, floors>>
+vars == <<gen, phase, up, wm, regs, tgt, named, issued, started, wiped, props,
+          boot, chosen, done, floors>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Up(a, b) == IF a >= b THEN a ELSE b
@@ -112,8 +124,9 @@ Init == /\ gen = [m \in Pool |-> 0]
         /\ up = [m \in Pool |-> TRUE]
         /\ wm = [m \in Pool |-> 0]
         /\ regs = [m \in Pool |-> {}]
-        /\ tgt = [m \in Pool |-> 0]
-        /\ issued = 0
+        /\ tgt = [m \in Pool |-> {}]
+        /\ named = {}
+        /\ issued = {}
         /\ started = {}
         /\ wiped = {}
         /\ props = {}
@@ -136,7 +149,7 @@ Register(b, Q) ==
     /\ \A m \in Q : \A x \in regs[m] : x <= b
     /\ regs' = [m \in Pool |-> IF m \in Q THEN regs[m] \cup {b} ELSE regs[m]]
     /\ done' = done \cup {<<b, 0>>}
-    /\ UNCHANGED <<gen, phase, up, wm, tgt, issued, started, wiped, props,
+    /\ UNCHANGED <<gen, phase, up, wm, tgt, named, issued, started, wiped, props,
                    boot, chosen, floors>>
 
 \* The leader raises the GC floor to 1 at the quorum Q: the floor is
@@ -145,7 +158,7 @@ Gc(Q) ==
     /\ Q \in Serving(0)
     /\ wm' = [m \in Pool |-> IF m \in Q THEN 1 ELSE wm[m]]
     /\ floors' = floors \cup {<<1, 0>>}
-    /\ UNCHANGED <<gen, phase, up, regs, tgt, issued, started, wiped, props,
+    /\ UNCHANGED <<gen, phase, up, regs, tgt, named, issued, started, wiped, props,
                    boot, chosen, done>>
 
 -----------------------------------------------------------------------------
@@ -155,17 +168,39 @@ Gc(Q) ==
 \* new one only when a member of the last one is down.
 Issue(i) ==
     /\ \A m \in Targets[i] : up[m]
-    /\ IF issued = 0 THEN TRUE
-       ELSE Retarget /\ \E m \in Targets[issued] : ~ up[m]
-    /\ issued' = i
-    /\ started' = started \cup {i}
+    /\ IF issued = {} THEN TRUE
+       ELSE Retarget /\ \E m \in issued : ~ up[m]
+    /\ named' = Targets[i]
+    /\ issued' = Targets[i]
+    /\ started' = started \cup {Targets[i]}
     /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, wiped, props, boot, chosen,
                    done, floors>>
+
+\* A whole named target: every member is up.
+Whole == {i \in TIdx : \A m \in Targets[i] : up[m]}
+
+\* The caller started on a target with a member down, and no named target is
+\* whole: no spare is left to replace that member. It starts a reconfigurer
+\* on the named target without its members that are down. With the rule the
+\* shrunk target keeps a majority of the named target; the control "any"
+\* keeps one member.
+ShrinkTarget ==
+    /\ Shrink # "none"
+    /\ issued # {}
+    /\ \E m \in issued : ~ up[m]
+    /\ Whole = {}
+    /\ LET kept == named \ Down IN
+       /\ kept # {}
+       /\ Shrink = "majority" => kept \in Majorities(named)
+       /\ issued' = kept
+       /\ started' = started \cup {kept}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, wiped, props, boot,
+                   chosen, done, floors>>
 
 Crash(m) ==
     /\ Cardinality(Down) < Faults
     /\ up' = [up EXCEPT ![m] = FALSE]
-    /\ UNCHANGED <<gen, phase, wm, regs, tgt, issued, started, wiped, props,
+    /\ UNCHANGED <<gen, phase, wm, regs, tgt, named, issued, started, wiped, props,
                    boot, chosen, done, floors>>
 
 \* A member of M0 at generation 0 loses its store: the floor, the
@@ -180,22 +215,22 @@ Wipe(m) ==
                                      ELSE "inactive"]
     /\ wm' = [wm EXCEPT ![m] = 0]
     /\ regs' = [regs EXCEPT ![m] = {}]
-    /\ tgt' = [tgt EXCEPT ![m] = 0]
+    /\ tgt' = [tgt EXCEPT ![m] = {}]
     /\ boot' = {x \in boot : x[1] # m}
-    /\ UNCHANGED <<gen, up, issued, started, props, chosen, done, floors>>
+    /\ UNCHANGED <<gen, up, named, issued, started, props, chosen, done, floors>>
 
 -----------------------------------------------------------------------------
 (* The handover. *)
 
-\* A reconfigurer that started on target i stops m: m freezes at
-\* generation 0 and keeps i. A frozen member keeps its state and its first
+\* A reconfigurer that started on target t stops m: m freezes at
+\* generation 0 and keeps t. A frozen member keeps its state and its first
 \* target, so a later `Stop` is a step that changes nothing.
-Stop(m, i) ==
-    /\ i \in started
+Stop(m, t) ==
+    /\ t \in started
     /\ m \in M0 /\ gen[m] = 0 /\ up[m] /\ phase[m] = "active"
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ tgt' = [tgt EXCEPT ![m] = i]
-    /\ UNCHANGED <<gen, up, wm, regs, issued, started, wiped, props, boot,
+    /\ tgt' = [tgt EXCEPT ![m] = t]
+    /\ UNCHANGED <<gen, up, wm, regs, named, issued, started, wiped, props, boot,
                    chosen, done, floors>>
 
 \* The members that answered, thinned to an odd count (the control).
@@ -207,14 +242,14 @@ OddAnswerers(Q) ==
 Reconstruct(Q) ==
     <<Max({wm[m] : m \in Q}), UNION {regs[m] : m \in Q}>>
 
-\* A reconfigurer on target i closes the stop on the f + 1 frozen members
+\* A reconfigurer on target t closes the stop on the f + 1 frozen members
 \* Q and proposes its target.
-Close(Q, i) ==
-    /\ i \in started
+Close(Q, t) ==
+    /\ t \in started
     /\ Q \in Smallest(M0)
     /\ \A m \in Q : phase[m] = "frozen" /\ up[m]
-    /\ props' = props \cup {<<Targets[i], Reconstruct(Q)>>}
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+    /\ props' = props \cup {<<t, Reconstruct(Q)>>}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, issued, started, wiped,
                    boot, chosen, done, floors>>
 
 \* A node meets the frozen member m, which names no successor, and finishes
@@ -231,13 +266,13 @@ FinishFrom(m, Q) ==
             /\ \A x \in Q : phase[x] = "frozen" /\ up[x]
             /\ props' = props \cup {<<OddAnswerers(Q), Reconstruct(Q)>>}
             /\ UNCHANGED started
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, wiped, boot, chosen,
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, issued, wiped, boot, chosen,
                    done, floors>>
 
 Bootstrap(m, p) ==
     /\ m \in p[1] /\ up[m] /\ gen[m] = 0
     /\ boot' = boot \cup {<<m, p>>}
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, issued, started, wiped,
                    props, chosen, done, floors>>
 
 Booted(p) == {m \in p[1] : <<m, p>> \in boot}
@@ -250,7 +285,7 @@ Decide(p) ==
     /\ IF FirstWrite = "every" THEN Booted(p) = p[1]
        ELSE Booted(p) \in Majorities(p[1])
     /\ chosen' = p
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
+    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, issued, started, wiped,
                    props, boot, done, floors>>
 
 \* A member of the chosen set activates with its bootstrap (only a member of
@@ -264,7 +299,7 @@ Activate(m) ==
        /\ phase' = [phase EXCEPT ![m] = "active"]
        /\ wm' = [wm EXCEPT ![m] = Up(@, s[1])]
        /\ regs' = [regs EXCEPT ![m] = s[2]]
-    /\ UNCHANGED <<up, tgt, issued, started, wiped, props, boot, chosen,
+    /\ UNCHANGED <<up, tgt, named, issued, started, wiped, props, boot, chosen,
                    done, floors>>
 
 -----------------------------------------------------------------------------
@@ -277,8 +312,9 @@ ClientNext ==
 
 HandoverNext ==
     \/ \E i \in TIdx : Issue(i)
-    \/ \E m \in M0, i \in TIdx : Stop(m, i)
-    \/ \E Q \in SUBSET M0, i \in TIdx : Close(Q, i)
+    \/ ShrinkTarget
+    \/ \E m \in M0, t \in started : Stop(m, t)
+    \/ \E Q \in SUBSET M0, t \in started : Close(Q, t)
     \/ \E m \in M0, Q \in SUBSET M0 : FinishFrom(m, Q)
     \/ \E m \in Pool, p \in props : Bootstrap(m, p)
     \/ \E p \in props : Decide(p)
@@ -295,8 +331,9 @@ Spec == Init /\ [][Next]_vars
 LiveSpec ==
     /\ Spec
     /\ WF_vars(\E i \in TIdx : Issue(i))
-    /\ \A m \in M0 : WF_vars(\E i \in TIdx : Stop(m, i))
-    /\ WF_vars(\E Q \in SUBSET M0, i \in TIdx : Close(Q, i))
+    /\ WF_vars(ShrinkTarget)
+    /\ \A m \in M0 : WF_vars(\E t \in started : Stop(m, t))
+    /\ WF_vars(\E Q \in SUBSET M0, t \in started : Close(Q, t))
     /\ \A m \in Pool : WF_vars(\E p \in props : Bootstrap(m, p))
     /\ WF_vars(\E p \in props : Decide(p))
     /\ \A m \in Pool : WF_vars(Activate(m))
@@ -310,14 +347,20 @@ TypeOK ==
     /\ up \in [Pool -> BOOLEAN]
     /\ wm \in [Pool -> {0, 1}]
     /\ regs \in [Pool -> SUBSET Ballots]
-    /\ tgt \in [Pool -> {0} \cup TIdx]
-    /\ issued \in {0} \cup TIdx
-    /\ started \subseteq TIdx
+    /\ tgt \in [Pool -> SUBSET Pool]
+    /\ named \in {{}} \cup {Targets[i] : i \in TIdx}
+    /\ issued \in SUBSET Pool
+    /\ started \subseteq SUBSET Pool
     /\ wiped \subseteq M0
 
 \* The chosen set is a target that a caller started a reconfigurer on: a
-\* finish proposes a target, never a set of its own.
-TargetKept == chosen # None => \E i \in started : chosen[1] = Targets[i]
+\* finish proposes a target, never a set of its own. A shrunk target keeps
+\* a majority of a named target.
+TargetKept ==
+    chosen # None =>
+        /\ chosen[1] \in started
+        /\ \E i \in TIdx : chosen[1] \subseteq Targets[i]
+                           /\ chosen[1] \in Majorities(Targets[i])
 
 \* A frozen member keeps a target that a caller started on.
 StopKept == \A m \in M0 : phase[m] = "frozen" => tgt[m] \in started
@@ -345,6 +388,12 @@ ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 \* The handover ends: the decree chose a set, and each live member of it
 \* serves generation 1, from then on.
 Ends == <>[](chosen # None /\ \A m \in chosen[1] : up[m] => gen[m] = 1 /\ phase[m] = "active")
+
+\* Once a caller started a handover, it ends: also when a fault leaves no
+\* whole named target (no spare is left), so the caller shrinks it.
+EndsOnceIssued ==
+    [](issued # {} =>
+        <>[](chosen # None /\ \A m \in chosen[1] : up[m] => gen[m] = 1 /\ phase[m] = "active"))
 
 \* Not a real invariant. TLC must find a trace: the handover ends after a
 \* registration and an effective floor, with a member of M0 down and a

@@ -610,12 +610,14 @@ Constants select the rule. The first value of each is the rule of the code.
 | `FirstWrite` | `"every"`: the decree chooses a proposal only when every member holds the bootstrap. `"majority"`: a majority of the proposed set is enough. |
 | `WipeBoots` | `"inactive"`: a member of `M0` that lost its store boots inactive. `"active"`: a control, it boots active and empty, as a bootstrap member with no format marker would. |
 | `Retarget` | `TRUE`: the caller names a new target when a member of the last one is down. |
+| `Shrink` | `"majority"`: when no named target has every member up, the caller starts on the last target without its members that are down, while they leave a majority of it (rule 3a with too few spares). `"none"`: a control, the caller never shrinks. `"any"`: a control, it shrinks to any non-empty set. |
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still serves its clients. |
 | `Faults`, `Wipes` | how many machines can go down for good, and how many stores can be lost. |
 
 The properties:
 
-- `TargetKept`: the chosen set is a target that a caller started a reconfigurer on.
+- `TargetKept`: the chosen set is a target that a caller started a reconfigurer on, and a
+  majority of a target that a caller named (a shrunk target keeps a majority).
 - `StopKept`: a frozen member keeps a target that a caller started on.
 - `FirstWriteFull`: the decree chooses a set only when every member holds the successor state.
 - `FloorCarried`: an effective floor is held by each serving quorum of generation 0 and 1.
@@ -625,6 +627,8 @@ The properties:
 - `Ends` (with `LiveSpec`): from some point on, the decree chose a set and each live member
   of it serves generation 1, active. The handover steps are fair, the clients and the faults
   are not.
+- `EndsOnceIssued` (with `LiveSpec`, one named target): once a caller named a target, the
+  handover ends, also when a crash leaves no whole target.
 
 The old set is `{X, Y, Z}`. The targets are `{Y, Z, W}` and `{Z, W, V}`. The liveness checks
 have four targets of three, so that one target of live machines is left whichever machine is
@@ -645,6 +649,13 @@ serves nothing until a bootstrap reaches it.
 `live_noretarget`: `W` goes down after the caller named `{Y, Z, W}`. The bootstrap waits for `W`
 for good, because the first write needs every new member. Only a new target of the caller ends
 the handover: a frozen set never picks its own successor.
+
+`live_noshrink`: one named target `{Y, Z, W}`, and `W` goes down. No whole target is left, and
+with `Shrink = "none"` the handover never ends. With the rule (`live_shrink`) the caller starts
+on `{Y, Z}`, a majority of `{Y, Z, W}`, and the handover ends. `shrink_any` lets the caller
+shrink to one member after two crashes, and `TargetKept` breaks. That bound is a rule of the
+caller, not of safety: `shrink_any_safe` (a `long` check) runs the same shrink with the clients,
+and the floor, the registrations and the stop still cross.
 
 Finding: the rule "the first write needs every new member" is not a safety rule. With
 `FirstWrite = "majority"`, the floor and the registrations still cross

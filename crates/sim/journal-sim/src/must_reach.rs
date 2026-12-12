@@ -526,6 +526,10 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: handover: a finish gives way to a new target",
         "a node gives up its finish toward a target with a silent member for the retarget of rule 3a",
     ),
+    mark(
+        "paros-journal: handover: a finish shrinks the target",
+        "rule 3a drops a silent member that no spare replaces, and a majority of the target stays",
+    ),
     count(
         "damaged",
         "a node that lost its state to rot never runs again under its id",
