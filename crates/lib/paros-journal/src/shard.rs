@@ -39,12 +39,13 @@
 //! bootstrap: the decree starts only once every member of the target
 //! answered, so each member of a chosen set declared the registry that it
 //! activates on before the set is chosen. A stopped matchmaker registers
-//! nothing and keeps its last view, until it learns a successor that it is
-//! not a member of: the successor's members then hold the registry in
-//! their views, and the stopped one withdraws its view
-//! ([`withdraw_registry`]). A matchmaker that holds a bootstrap of a set
-//! that the decree never chooses keeps that view: a stricter simulation,
-//! never a looser one.
+//! nothing and declares its frozen registry, which a stop reports into a
+//! reconstruction, until it learns a successor that it is not a member of:
+//! the successor's members then hold the registry in their views, and the
+//! stopped one withdraws its view ([`withdraw_registry`]), unless it holds
+//! a bootstrap of a later set. A matchmaker that holds a bootstrap of a
+//! set that the decree never chooses keeps that view: a stricter
+//! simulation, never a looser one.
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
 //!   The node that runs a handover declares it, because it knows the set
 //!   that it freezes and the target: during a handover the declaration has

@@ -1,0 +1,235 @@
+//! The view that a matchmaker declares ([`plan`]) across a handover, a
+//! bootstrap and a reboot.
+
+use std::collections::BTreeMap;
+
+use paros_consensus::matchmaker::{
+    JournalRegistry, MatchPurpose, MatchRequest, MatchmakerConfig, MemRegistry, PendingBootstrap,
+    ReconfigurePurpose, ReconfigureRequest, Registration, RegistrationKind,
+};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+};
+use paros_consensus::{Ballot, Limits, Matchmaker, NodeId};
+
+use super::{Declared, Plan, View, plan};
+
+const G0: MatchmakerGeneration = MatchmakerGeneration(0);
+
+/// Generation 0 is matchmakers 0, 1 and 2.
+fn config(id: u64) -> MatchmakerConfig {
+    MatchmakerConfig {
+        id: MatchmakerId(id),
+        bootstrap: (0..3).map(MatchmakerId).collect(),
+    }
+}
+
+fn fresh(id: u64) -> Matchmaker {
+    Matchmaker::new(&config(id), &MemRegistry::formatted(), Limits::DEFAULT)
+}
+
+fn reboot(matchmaker: &Matchmaker) -> Matchmaker {
+    let image = MemRegistry::new(
+        matchmaker.hard_state().clone(),
+        matchmaker.registry().clone(),
+    );
+    Matchmaker::new(&config(matchmaker.id().0), &image, Limits::DEFAULT)
+}
+
+fn nodes(ids: &[u64]) -> AcceptorConfig {
+    AcceptorConfig::new(
+        ids.iter().copied().map(NodeId).collect(),
+        QuorumSystem::Majority,
+    )
+}
+
+fn hosts(acceptors: &AcceptorConfig) -> Vec<String> {
+    acceptors
+        .members()
+        .iter()
+        .map(|id| format!("n{}", id.0))
+        .collect()
+}
+
+fn names(ids: &[u64]) -> Vec<String> {
+    ids.iter().map(|id| format!("n{id}")).collect()
+}
+
+fn set(generation: u64, members: &[u64]) -> MatchmakerSet {
+    MatchmakerSet::new(
+        MatchmakerGeneration(generation),
+        members.iter().copied().map(MatchmakerId).collect(),
+    )
+}
+
+/// A candidate registers its belief `members` at round `round`.
+fn register(matchmaker: &mut Matchmaker, round: u64, members: &[u64]) {
+    matchmaker.step(MatchRequest {
+        from: NodeId(members[0]),
+        ballot: Ballot {
+            round,
+            node: NodeId(members[0]),
+        },
+        config: nodes(members),
+        purpose: MatchPurpose::Register(RegistrationKind::Belief),
+        generation: G0,
+        from_ballot: None,
+    });
+    matchmaker.ready().advance();
+}
+
+fn reconfigure(matchmaker: &mut Matchmaker, purpose: ReconfigurePurpose) {
+    matchmaker.step(ReconfigureRequest {
+        from: NodeId(9),
+        purpose,
+    });
+    matchmaker.ready().advance();
+}
+
+fn stop(matchmaker: &mut Matchmaker, target: &[u64]) {
+    reconfigure(
+        matchmaker,
+        ReconfigurePurpose::Stop {
+            generation: G0,
+            target: target.iter().copied().map(MatchmakerId).collect(),
+        },
+    );
+}
+
+/// Bootstraps `matchmaker` into `set` with one registration of `members`.
+fn bootstrap(matchmaker: &mut Matchmaker, set: &MatchmakerSet, round: u64, members: &[u64]) {
+    let ballot = Ballot {
+        round,
+        node: NodeId(members[0]),
+    };
+    let mut registry = JournalRegistry::default();
+    registry.history = BTreeMap::from([(ballot, Registration::belief(nodes(members)))]);
+    reconfigure(
+        matchmaker,
+        ReconfigurePurpose::Bootstrap {
+            bootstrap: PendingBootstrap {
+                set: set.clone(),
+                registry,
+            },
+        },
+    );
+}
+
+fn chosen(matchmaker: &mut Matchmaker, generation: u64, successor: &MatchmakerSet) {
+    reconfigure(
+        matchmaker,
+        ReconfigurePurpose::Chosen {
+            generation: MatchmakerGeneration(generation),
+            successor: successor.clone(),
+        },
+    );
+}
+
+#[test]
+fn an_active_matchmaker_declares_its_registry() {
+    let mut matchmaker = fresh(0);
+    assert_eq!(
+        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        Plan::Keep,
+        "an empty registry needs nothing"
+    );
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    assert_eq!(
+        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+}
+
+/// A frozen member that holds a bootstrap and reboots still declares its
+/// frozen registry: a later stop can report it into a reconstruction.
+#[test]
+fn a_frozen_matchmaker_keeps_its_registry_across_a_reboot() {
+    let mut matchmaker = fresh(0);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    stop(&mut matchmaker, &[0, 3, 4]);
+    bootstrap(&mut matchmaker, &set(1, &[0, 3, 4]), 2, &[5, 6, 7]);
+    let rebooted = reboot(&matchmaker);
+    assert_eq!(
+        plan(&rebooted, &Declared::Nothing, View::Durable, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3]), names(&[5, 6, 7])])
+    );
+}
+
+/// A matchmaker that a chosen successor replaced withdraws its view once
+/// the successor is durable, also after a reboot, and only once.
+#[test]
+fn a_replaced_matchmaker_withdraws_its_view() {
+    let mut matchmaker = fresh(1);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    stop(&mut matchmaker, &[0, 3, 4]);
+    let last = Declared::View(vec![names(&[1, 2, 3])]);
+    assert_eq!(
+        plan(&matchmaker, &last, View::Durable, hosts),
+        Plan::Keep,
+        "a frozen matchmaker with no successor keeps its view"
+    );
+    chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
+    assert_eq!(
+        plan(&matchmaker, &last, View::Writing, hosts),
+        Plan::Keep,
+        "the successor is not durable yet"
+    );
+    assert_eq!(
+        plan(&matchmaker, &last, View::Durable, hosts),
+        Plan::Withdraw
+    );
+    assert_eq!(
+        plan(&matchmaker, &Declared::Withdrawn, View::Durable, hosts),
+        Plan::Keep
+    );
+    let rebooted = reboot(&matchmaker);
+    assert_eq!(
+        plan(&rebooted, &Declared::Nothing, View::Durable, hosts),
+        Plan::Withdraw
+    );
+}
+
+/// A member of the successor that learned the choice before it activated
+/// keeps its frozen registry: it is not replaced.
+#[test]
+fn a_member_of_the_successor_keeps_its_view_until_it_activates() {
+    let mut matchmaker = fresh(0);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    stop(&mut matchmaker, &[0, 3, 4]);
+    chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
+    assert_eq!(
+        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+}
+
+/// A replaced matchmaker that a later handover bootstraps declares that
+/// bootstrap before it answers it.
+#[test]
+fn a_replaced_matchmaker_declares_a_later_bootstrap() {
+    let mut matchmaker = fresh(1);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    stop(&mut matchmaker, &[0, 3, 4]);
+    chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
+    bootstrap(&mut matchmaker, &set(2, &[1, 3, 4]), 5, &[8, 9, 10]);
+    assert_eq!(
+        plan(&matchmaker, &Declared::Withdrawn, View::Durable, hosts),
+        Plan::Declare(vec![names(&[8, 9, 10])])
+    );
+}
+
+/// A spare that holds a bootstrap declares it; a spare that holds nothing
+/// withdraws whatever an earlier boot left.
+#[test]
+fn a_spare_declares_only_its_bootstraps() {
+    let mut spare = fresh(4);
+    assert_eq!(
+        plan(&spare, &Declared::Nothing, View::Durable, hosts),
+        Plan::Withdraw
+    );
+    bootstrap(&mut spare, &set(1, &[0, 3, 4]), 2, &[5, 6, 7]);
+    assert_eq!(
+        plan(&spare, &Declared::Withdrawn, View::Writing, hosts),
+        Plan::Declare(vec![names(&[5, 6, 7])])
+    );
+}

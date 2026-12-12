@@ -49,9 +49,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   registers its belief there, and no leader knows it. Each matchmaker also
   declares the registry of each bootstrap it holds, before it answers the
   bootstrap, so every member of a chosen set declared first. A stopped
-  matchmaker keeps its last view until it learns a successor set that it is
-  not a member of; then it withdraws its view (`withdraw_registry`, moonpool
-  `shard!(.., withdraw)`).
+  matchmaker declares its frozen registry until it learns a successor set
+  that it is not a member of; a matchmaker that then holds nothing
+  withdraws its view (`withdraw_registry`, moonpool `shard!(.., withdraw)`).
+  The pure `plan` of `task/matchmaker.rs` decides, and its unit tests walk
+  a handover, a later bootstrap and a reboot.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
