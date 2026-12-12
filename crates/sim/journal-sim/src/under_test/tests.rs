@@ -19,6 +19,7 @@ fn topology() -> Topology {
         placement: Placement {
             split: true,
             used: 5,
+            piled: 0,
         },
         tasks: (0u16..)
             .zip(roles)

@@ -4,10 +4,13 @@
 //! journal"). moonpool draws how many processes the seed has
 //! ([`PROCESSES`], or the range of the system). The system under test draws its tasks ([`Shape`]). The
 //! runner then draws how much the tasks share processes ([`collocation`]):
-//! a degree from all the tasks in one process to each task alone, drawn
-//! from a normal spread around the middle and with as much weight near
-//! each extreme. The degree gives how many processes
-//! the tasks use, and the tasks go round-robin, in a drawn order, over
+//! a degree from all the tasks piled in one process to the tasks spread
+//! evenly, drawn from a normal spread around the middle and with as much
+//! weight near each extreme. Each process gets one task first, in a drawn
+//! order, so that no process is idle: moonpool draws the victim of a kill
+//! or a wipe among all the processes, and a fault on a process with no task
+//! tests nothing. The degree then gives how many of the other tasks pile
+//! up on one process ([`piled`]); the rest go round-robin over all of
 //! them. A shape that keeps some roles apart ([`Shape::kept`]) puts those
 //! roles in the first process, and the degree places the others on the
 //! rest. No topology is fixed by hand, and no test names a seed.
@@ -22,10 +25,10 @@ use moonpool_sim::{RandomProvider, SimContext, StateHandle};
 pub const GROUP: &str = "journal";
 
 /// How many processes a seed may have: moonpool draws a count in this range.
-/// The top lets a shape of every role of a journal (17 tasks at most) run
-/// each task alone; a seed whose degree uses fewer processes leaves the
-/// others idle.
-pub const PROCESSES: std::ops::RangeInclusive<usize> = 1..=17;
+/// A shape has at least six tasks (three nodes and three matchmakers), so
+/// a process stays idle only when the count is above the tasks of a small
+/// shape; at eight, each task of a small shape can still run alone.
+pub const PROCESSES: std::ops::RangeInclusive<usize> = 1..=8;
 
 /// The spread of the normal draws of [`collocation`]: around the middle,
 /// and from each extreme.
@@ -69,13 +72,16 @@ pub struct Placement {
     /// The tasks of the kept roles ([`Shape::kept`]) run in the first
     /// process, and the other tasks on the other processes.
     pub split: bool,
-    /// How many processes the tasks that are not kept use: one is every
-    /// such task together, their count is each alone.
+    /// How many processes the tasks that are not kept use: each of them
+    /// runs at least one such task.
     pub used: usize,
+    /// How many tasks, beyond one for each process, pile up on the first
+    /// process that the tasks that are not kept use ([`piled`]).
+    pub piled: usize,
 }
 
-/// Draws how much the tasks of a seed share processes: `0.0` puts every
-/// task in one process, `1.0` puts each task alone. A third of the seeds
+/// Draws how much the tasks of a seed share processes: `0.0` piles every
+/// task it can on one process, `1.0` spreads the tasks evenly. A third of the seeds
 /// draw from a normal spread around the middle, a third near all together
 /// and a third near all apart, so that both extremes come as often as the
 /// mix between them.
@@ -94,21 +100,21 @@ pub fn collocation(random: &impl RandomProvider) -> f64 {
     degree.clamp(0.0, 1.0)
 }
 
-/// How many of `slots` processes `tasks` tasks use at the degree `degree`
-/// of [`collocation`]: one at `0.0`, as many as can each hold one task at
-/// `1.0`.
+/// How many of `extra` tasks (the tasks beyond one for each process) pile
+/// up on one process at the degree `degree` of [`collocation`]: all of them
+/// at `0.0`, none at `1.0`.
 #[must_use]
-pub fn used(degree: f64, slots: usize, tasks: usize) -> usize {
-    let most = slots.min(tasks).max(1);
-    // `most` is at most 17 tasks: the cast to f64 and back is exact.
+pub fn piled(degree: f64, extra: usize) -> usize {
+    // `extra` is at most a few tens of tasks: the cast to f64 and back is
+    // exact, and the degree in 0..=1 keeps the product in 0..=extra.
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "a count of at most a few tens of processes, rounded from a degree in 0..=1"
+        reason = "a count of at most a few tens of tasks, rounded from a degree in 0..=1"
     )]
-    let extra = (degree * (most - 1) as f64).round() as usize;
-    1 + extra.min(most - 1)
+    let piled = ((1.0 - degree) * extra as f64).round() as usize;
+    piled.min(extra)
 }
 
 /// One task as the runner starts it.
@@ -179,18 +185,29 @@ impl Topology {
             .map(|(id, _)| id)
             .collect();
         let first = usize::from(split);
-        let degree = collocation(random);
-        let used = used(degree, count - first, moving.len());
-        // A drawn order, so that the roles mix in each process.
+        let used = (count - first).min(moving.len()).max(1);
+        let piled = piled(collocation(random), moving.len().saturating_sub(used));
+        // A drawn order, so that the roles mix in each process. The first
+        // `used` tasks give each process one; the next `piled` go to the
+        // first of them; the rest go round-robin over all of them.
         let mut order = moving.clone();
         for at in (1..order.len()).rev() {
             order.swap(at, random.random_range(0..at + 1));
         }
+        let slot = |rank: usize| {
+            if rank < used {
+                rank
+            } else if rank < used + piled {
+                0
+            } else {
+                (rank - used - piled) % used
+            }
+        };
         let tasks = (0u16..)
             .zip(&shape.roles)
             .map(|(id, role)| {
                 let process = match order.iter().position(|moved| *moved == id) {
-                    Some(rank) => first + rank % used,
+                    Some(rank) => first + slot(rank),
                     None => 0,
                 };
                 Task {
@@ -203,7 +220,7 @@ impl Topology {
             .collect();
         Self {
             processes,
-            placement: Placement { split, used },
+            placement: Placement { split, used, piled },
             tasks,
             holders: shape.holders,
             tolerates: shape.tolerates,
@@ -261,13 +278,12 @@ mod tests {
     }
 
     #[test]
-    fn the_degree_gives_one_process_or_one_for_each_task() {
-        assert_eq!(used(0.0, 10, 8), 1);
-        assert_eq!(used(1.0, 10, 8), 8);
-        assert_eq!(used(1.0, 3, 8), 3, "no more processes than the seed has");
-        assert_eq!(used(0.5, 9, 9), 5);
-        assert_eq!(used(0.7, 1, 5), 1);
-        assert_eq!(used(1.0, 4, 0), 1, "a shape with no task to move");
+    fn the_degree_piles_every_extra_task_or_none() {
+        assert_eq!(piled(0.0, 7), 7);
+        assert_eq!(piled(1.0, 7), 0);
+        assert_eq!(piled(0.5, 8), 4);
+        assert_eq!(piled(0.25, 4), 3);
+        assert_eq!(piled(0.0, 0), 0, "no task beyond one for each process");
     }
 
     #[test]
@@ -310,22 +326,29 @@ mod tests {
     }
 
     #[test]
-    fn the_tasks_fill_the_processes_that_the_degree_names() {
-        let processes: Vec<String> = (1..=9).map(|p| format!("10.0.1.{p}")).collect();
-        let mut used_counts = BTreeSet::new();
+    fn every_process_runs_a_task_and_the_degree_piles_the_rest() {
+        let processes: Vec<String> = (1..=4).map(|p| format!("10.0.1.{p}")).collect();
+        let mut piles = BTreeSet::new();
         for kept in [Vec::new(), vec!["matchmaker"]] {
             for topology in each_run(500, |random| {
                 Topology::place(processes.clone(), shape(kept.clone()), random)
             }) {
                 let split = topology.placement.split;
                 assert_eq!(split, !kept.is_empty());
-                let moving: BTreeSet<usize> = topology
+                let first = usize::from(split);
+                let moving = topology
                     .tasks
                     .iter()
                     .filter(|task| !kept.contains(&task.role))
-                    .map(|task| task.process)
-                    .collect();
-                assert_eq!(moving.len(), topology.placement.used, "{topology:?}");
+                    .count();
+                let used = topology.placement.used;
+                assert_eq!(used, processes.len() - first, "{topology:?}");
+                for process in 0..processes.len() {
+                    assert!(
+                        topology.tasks_in(process).next().is_some(),
+                        "process {process} is idle: {topology:?}"
+                    );
+                }
                 for task in &topology.tasks {
                     if kept.contains(&task.role) {
                         assert_eq!(task.process, 0, "a kept role runs in the first process");
@@ -334,14 +357,26 @@ mod tests {
                     }
                     assert!(task.address.starts_with(&topology.processes[task.process]));
                 }
-                used_counts.insert((split, topology.placement.used));
+                let extra = moving - used;
+                let heap = topology.placement.piled;
+                assert!(heap <= extra);
+                let rest = extra - heap;
+                let heaviest = topology
+                    .tasks_in(first)
+                    .filter(|task| !kept.contains(&task.role))
+                    .count();
+                assert_eq!(heaviest, 1 + heap + rest.div_ceil(used), "{topology:?}");
+                piles.insert((split, heap * 2 / extra.max(1)));
             }
         }
-        for extreme in [(false, 1), (false, 9), (true, 1), (true, 8)] {
-            assert!(
-                used_counts.contains(&extreme),
-                "never {extreme:?}: {used_counts:?}"
-            );
+        // Each placement reaches all piled, none piled and a mix.
+        for split in [false, true] {
+            for pile in 0..=2 {
+                assert!(
+                    piles.contains(&(split, pile)),
+                    "never {pile} for split {split}: {piles:?}"
+                );
+            }
         }
     }
 }

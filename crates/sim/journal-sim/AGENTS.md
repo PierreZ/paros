@@ -45,11 +45,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   on the live state (no wipe budget).
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the processes that moonpool
-  draws (1 to 17, so that each task can run alone), and how much the
-  tasks share processes: a degree drawn per seed (Pierre, 2026-12-12) from
-  a normal spread around the middle and as often near all together and
-  near all apart (`collocation`), which gives how many processes the
-  tasks use.
+  draws (1 to 8; 4 to 8 at the wipe levels), and how much the tasks share
+  processes: a degree drawn per seed (Pierre, 2026-12-12) from a normal
+  spread around the middle and as often near each extreme
+  (`collocation`). Each process gets one task first, so no process is
+  idle (moonpool draws fault victims among all processes, and a fault on
+  an idle one tests nothing); the degree then gives how many of the other
+  tasks pile up on one process (`piled`), from all of them to none.
 - `src/runner.rs`: the runner. It starts the tasks of each process at each
   boot, declares the data of the journal with `shard!` when the system
   gives its holders (`Shape::holders`; paros-journal declares its own), and
