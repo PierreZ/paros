@@ -108,7 +108,10 @@ impl Disks {
         task: TaskId,
         config: Config,
     ) -> io::Result<(NodeDisk, RoundDisk)> {
-        if !self.formatted(task) {
+        // A blank disk is never formatted again here: the node finds no
+        // identity mark on it and refuses to run (only the planted break
+        // formats it again, with [`Disks::format_again`]).
+        if !self.formatted(task) && !self.blank(task) {
             self.format_node(ctx, task, config).await?;
         }
         let provider = ctx.storage().clone();

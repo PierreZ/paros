@@ -1,0 +1,207 @@
+# journal-sim
+
+The simulation of one paros journal under moonpool-sim: clients make the
+four calls, an operator and journal controllers change the nodes and the
+matchmakers, faults stay on while they run, and five judges read one event
+stream. `AGENTS.md` is the map of the code.
+
+## The nightly run
+
+A judge says that nothing wrong happened. It cannot say that the hard paths
+ran. So the workflow `.github/workflows/journal-sim-nightly.yml` runs the
+binary `nightly` every night: many new seeds at each level that the journal
+passes today (calm, reboot, messages, cuts, long down, wipe, torn write,
+top; rot joins when the journal survives rot). The night fails when a seed is red
+or stalled, and when an entry of the list below held on no seed of any
+level. It records only what failed: each red seed is named in the log, to
+replay with `Campaign::replay`. Nothing starts a fix by itself.
+
+To run it locally:
+
+```sh
+cargo build --profile campaigns -p journal-sim --bin nightly
+target/campaigns/nightly run calm 100 calm.hits
+target/campaigns/nightly judge *.hits
+```
+
+## The must-reach list
+
+`src/must_reach.rs` holds the list; this table is the same list, and the
+test `tests/must_reach.rs` fails when the two differ. A **mark** is the
+message of a coverage mark that moonpool counts: a `probe!` of
+paros-journal (`src/probe.rs` there) or of paros-consensus, or an
+`assert_sometimes!` of journal-sim. A **count** is a kind of answer, event
+or `shard!` declaration that the workload counts. Every input class of
+`src/inputs.rs` (`CLASSES`) is on the list too.
+
+No entry is optional. An entry that no seed reaches gets a steer of the
+workload or of the faults, never a place on a list of excused entries.
+Every probe of paros-journal is on the list. A few answers of a node have
+no mark, because no run of this journal can reach them; each says why
+beside its match arm: a write above the limits (the handle refuses it
+first), a move refused because the round counter ran out, and the
+controller holds of rules 11 and 13 (one pool for every node, and only
+majorities).
+
+### The four calls, as the client sees them
+
+| Kind | Name | Proves |
+|---|---|---|
+| count | `written` | a write inside the limits is acknowledged |
+| count | `duplicate` | a write sent again is applied once (the retry of a lost answer) |
+| count | `refused` | a write of a stale leader or at a taken position is refused |
+| count | `truncated` | a call below the first position answers truncated |
+| count | `records` | a read returns the records from its position |
+| count | `leader` | a set leader with the right old leader wins |
+| count | `leader refused` | a set leader with a wrong old leader loses |
+| count | `trimmed` | a truncate of the leader applies |
+| count | `truncate refused` | a truncate of another leader is refused |
+| count | `too large` | a write above the limits is refused whole (#1708 (10 MB payloads)) |
+| count | `wrong mode` | a call with the unset leader uuid is refused |
+| count | `unknown` | a call with no answer is judged both ways |
+
+### The four calls, as a node answers them
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `paros-journal: a node answers a write accepted` | a node acknowledges a write once its slot is chosen |
+| mark | `paros-journal: a node answers a write duplicate` | a node answers a retry with the first position |
+| mark | `paros-journal: a node answers a write refused` | the fence of the leader uuid refuses a write |
+| mark | `paros-journal: a node answers a write truncated` | a write below the first position is refused |
+| mark | `paros-journal: a node answers a set leader won` | a set leader is a compare and set that wins |
+| mark | `paros-journal: a node answers a set leader refused` | a set leader is a compare and set that loses |
+| mark | `paros-journal: a node answers a truncate applied` | a truncate is decided by Paxos |
+| mark | `paros-journal: a node answers a truncate refused` | a truncate is fenced like a write |
+| mark | `paros-journal: a node answers a call of the wrong mode` | a call of a journal of many writers is refused |
+| mark | `paros-journal: a node answers a read with records` | a read at its linearizable point returns a page |
+| mark | `paros-journal: a node answers a read truncated` | a read below the first position is refused |
+| mark | `paros-journal: a node answers not leader` | a node that does not lead names the leader it knows |
+| mark | `paros-journal: a node answers a read not served` | a node with no read basis does not serve a read |
+| mark | `paros-journal: a node answers a call lost` | a call whose slot another command took is lost, not applied |
+| mark | `paros-journal: a write is applied across a move` | a write proposed before a move is acknowledged after it |
+| mark | `journal-sim: a write is acknowledged across a move` | a client hears a write acknowledged after a move that ended while it waited |
+| mark | `journal-sim: a read is answered across a move` | a read dropped by a move is answered after it (the core drops a read whose configuration moved) |
+
+### The orphan vote (#1709 (orphan vote blocks reads))
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `beat ack: a member reports a vote past the leader's frontier` | a leader fills the slot of an orphan vote, so a read at that member is served (#1709) |
+
+### The calls of the operator, as the operator sees them
+
+| Kind | Name | Proves |
+|---|---|---|
+| count | `members` | the operator reads the members |
+| count | `members moving` | the operator sees a move under way |
+| count | `members handing over` | the operator sees a handover under way |
+| count | `members after a handover` | the leader runs on a later matchmaker set |
+| count | `move started` | a move onto spare nodes starts |
+| count | `handover started` | a handover of the matchmakers starts |
+| count | `change refused: stale` | a change from a stale tag is refused |
+| count | `change refused: moving` | a change while a move runs is refused |
+| count | `change refused: unchanged` | a change onto the members in force is refused |
+| count | `change refused: unknown member` | a change onto a node outside the pool is refused |
+| count | `change refused: retired member` | a change onto a retired node is refused |
+| count | `change refused: handing over` | a handover while one runs is refused |
+| count | `retired` | a retirement ends |
+| count | `retire waits: member` | a member does not retire |
+| count | `retire waits: leader` | the operator asks the leader to retire, and it waits |
+| count | `change unknown` | a change with no answer is judged both ways |
+
+### The calls of the operator and of the controller, as a node answers them
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `paros-journal: a node answers the members` | a leader reports the configuration in force |
+| mark | `paros-journal: a node answers a move started` | a leader starts a move as a round change |
+| mark | `paros-journal: a node answers a handover started` | a leader starts a matchmaker handover |
+| mark | `paros-journal: a node refuses a change: stale` | a change is fenced by the tag it read |
+| mark | `paros-journal: a node refuses a change: moving` | one move at a time |
+| mark | `paros-journal: a node refuses a change: unchanged` | a move onto the members in force is refused |
+| mark | `paros-journal: a node refuses a change: unknown member` | a move outside the pool is refused |
+| mark | `paros-journal: a node refuses a change: retired member` | a move onto a node that a matchmaker holds retired is refused |
+| mark | `paros-journal: a node refuses a change: handing over` | one handover at a time |
+| mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
+| mark | `paros-journal: a node answers a retire waits: member` | a member does not retire |
+| mark | `paros-journal: a node refuses a change: unproven` | a leader that has not proven its leadership starts no move |
+| mark | `paros-journal: a node answers a retire waits: leader` | a leader does not retire |
+| mark | `paros-journal: a node answers a retire waits: no floor` | a node with no effective floor does not retire |
+| mark | `paros-journal: a node answers a retire waits: checking` | a node retires only once every matchmaker checked it |
+| mark | `paros-journal: a node answers stepped down` | a leader steps down on the order of rule 2 (#1711) |
+
+### Each step of a matchmaker handover (MMP §5)
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `paros-journal: handover: the operator starts one` | the operator hands the matchmakers over |
+| mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
+| mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
+| mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
+| mark | `paros-journal: handover: every target holds the bootstrap` | the decree opens once every target holds the bootstrap |
+| mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |
+| mark | `paros-journal: handover: the decree proposes its target` | the decree proposes the kept target |
+| mark | `paros-journal: handover: a target votes the decree` | the decree runs Phase 2 |
+| mark | `paros-journal: handover: the decree adopts a prior vote` | the decree proposes the value of a prior vote, not its own (P2c) |
+| mark | `paros-journal: handover: a higher promise preempts the decree` | two decrees race, and the lower one opens again above |
+| mark | `paros-journal: handover: a chosen successor supersedes it` | a node adopts a successor that another node chose |
+| mark | `paros-journal: handover: the successor is chosen` | the decree chooses the successor |
+| mark | `paros-journal: handover: a matchmaker learns the successor` | the successor is published |
+| mark | `paros-journal: handover: the successor is published` | the handover ends |
+| mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
+| mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
+| mark | `paros-journal: handover: a stopped answer finishes it` | a node that meets a stopped set finishes the handover |
+| mark | `paros-journal: handover: a frozen gc answer finishes it` | a leader whose gc meets a frozen set finishes the handover |
+| mark | `paros-journal: handover: a controller order finishes it` | a leader finishes a handover on the order of rule 3a (#1715) |
+| mark | `paros-journal: handover: a stale matchmaker learns the set` | a matchmaker that missed a publication learns the set |
+| mark | `paros-journal: handover: an inactive matchmaker learns the set` | an inactive matchmaker learns the set |
+| mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
+| mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |
+
+### Each rule of the journal controller (paros-controller)
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `paros-journal: controller: steady` | a whole journal gets no order |
+| mark | `paros-journal: controller: order a move onto a spare` | rule 14: a silent member is replaced by a spare |
+| mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
+| mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
+| mark | `paros-journal: controller: order to finish a handover` | rule 3a: a handover that its node left is finished (#1715) |
+| mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
+| mark | `paros-journal: controller: hold, the leadership moves` | rule 2: a higher ballot, no order |
+| mark | `paros-journal: controller: hold, the matchmakers` | rule 3: the matchmakers are not a majority, no order |
+| mark | `paros-journal: controller: hold, unsettled` | rule 8: a recovery is open, no order |
+| mark | `paros-journal: controller: hold, gc not effective` | rule 9: an old configuration is in force, no order |
+| mark | `paros-journal: controller: hold, no spare` | rule 10: no spare, no order |
+| mark | `paros-journal: controller: hold, phase 1 lost` | rule 4: the fresh members are no Phase-1 quorum, no order |
+
+### Moves, wipes and retirements, as the workload and the shards see them
+
+| Kind | Name | Proves |
+|---|---|---|
+| mark | `journal-sim: the operator moves the journal` | the operator moves the journal onto spares |
+| mark | `journal-sim: a call is sent again` | a client sends a call again |
+| mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
+| mark | `journal-sim: no fresh spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |
+| mark | `journal-sim: every node that left retired` | every node that left retires |
+| mark | `journal-sim: a node that forgot it left is booked again` | a node that left and forgot it is a spare again (#1711) |
+| mark | `paros-journal: a node refuses a blank storage` | a wiped node never runs under its id |
+| count | `wiped` | moonpool wipes the disk of a node |
+| count | `disk failed` | a task whose disk fails a call stops, and its process crashes and restarts (fsyncgate) |
+| count | `seed with many wiped processes` | a seed loses more than one process |
+| count | `shard move started` | a move reaches the simulation as a shard move |
+| count | `shard move done` | a shard move ends |
+| count | `shard move aborted` | a move that ends without its target reaches the simulation as an aborted shard move |
+| count | `shard edge` | the attrition pushes a shard to its edge |
+| count | `shard aimed` | the attrition strikes a moving shard |
+
+### The recording wrappers: the judge of votes reads them
+
+| Kind | Name | Proves |
+|---|---|---|
+| count | `boot` | a node boots from its disk |
+| count | `promise` | a node makes a promise durable |
+| count | `vote` | a node makes a vote durable |
+| count | `promise sent` | a node sends a promise |
+| count | `vote sent` | a node sends a vote |
+| count | `named` | a node reports whether a configuration names it |

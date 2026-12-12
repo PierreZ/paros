@@ -126,12 +126,51 @@ const SPARE_MATCHMAKER: &str = "spare matchmaker";
 /// The role of a journal controller task.
 const CONTROLLER: &str = "controller";
 
-/// The thresholds of the controllers: a feedback is fresh for two seconds
-/// of beats, and a member is silent after two windows of the leader.
+/// The thresholds of the controllers on half of the seeds: a feedback is
+/// fresh for two seconds of beats, and a member is silent after two windows
+/// of the leader.
 const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
 };
+
+/// The key of the pace of the controllers of a seed in its state.
+const PACE: &str = "journal-sim controller pace";
+
+/// The pace of the controllers of this seed, drawn on the first call:
+/// their thresholds and the time between two of their beats. Half of the
+/// seeds run [`CONTROLLER_POLICY`] at the beat of the tunables; the others
+/// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
+/// windows of the leader, and a beat of 25 to 250 ms. A program picks
+/// these, and a fast, tight controller acts while the leader still
+/// recovers (rule 8) or while the configuration before a move is still in
+/// force (rule 9): the journal must stay safe and heal at any pace.
+fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
+    if let Some((max_age, silent_windows, beat_ms)) = ctx.state().get::<(u64, u64, u64)>(PACE) {
+        let policy = Policy {
+            max_age,
+            silent_windows,
+        };
+        return (policy, Duration::from_millis(beat_ms));
+    }
+    let random = ctx.random();
+    let (policy, beat) = if random.random_bool(0.5) {
+        (CONTROLLER_POLICY, tunables_tick)
+    } else {
+        let policy = Policy {
+            max_age: random.random_range(1..9u64),
+            silent_windows: random.random_range(1..3u64),
+        };
+        (
+            policy,
+            Duration::from_millis(random.random_range(25..251u64)),
+        )
+    };
+    let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of a few milliseconds");
+    ctx.state()
+        .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
+    (policy, beat)
+}
 
 /// The id of the journal of every seed.
 pub(crate) const JOURNAL: JournalId = JournalId(1);
@@ -577,10 +616,12 @@ async fn controller<N: paros_journal::ports::Network>(
     clock: MoonpoolClock<SimTimeProvider>,
     level: Level,
 ) -> Result<(), paros_journal::task::TaskError> {
+    let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
+    let mut config = config.clone();
+    config.tunables.controller_tick = tick;
     let log = ControllerLog::of(ctx.state());
     let registry = Registry::of(ctx.state());
     let restarts = controller_restarts_on(level);
-    let tick = config.tunables.controller_tick;
     let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
     let lifetimes = u64::try_from((2 * tick).as_millis()).unwrap_or(u64::MAX)
         ..u64::try_from(CONTROLLER_LIFETIME_MAX.as_millis()).unwrap_or(u64::MAX);
@@ -596,12 +637,12 @@ async fn controller<N: paros_journal::ports::Network>(
             beat,
         };
         let run = run_controller(
-            config,
+            &config,
             task_address(task),
             watched,
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
-            CONTROLLER_POLICY,
+            policy,
         );
         if !restarts || registry.quiet() {
             return run.await;
@@ -820,20 +861,17 @@ impl Tasks for ParosJournal {
         if node && wiped_here(ctx) && disks.wipe(task.id) {
             recorder.wiped();
         }
-        if node && disks.blank(task.id) {
-            if self.rebook_wiped {
-                disks
-                    .format_again(ctx, task.id, config.node_config(node_id(task.id)))
-                    .await
-                    .map_err(disk)?;
-            } else {
-                // A node with no identity mark never runs under its id
-                // (`run_node` refuses it): its machine is a new node now,
-                // and the journal heals onto a spare.
-                ctx.shutdown().cancelled().await;
-                return Ok(());
-            }
+        // A node with no identity mark never runs under its id: `run_node`
+        // refuses its blank disk (below), its machine is a new node now, and
+        // the journal heals onto a spare.
+        let blank = node && disks.blank(task.id);
+        if blank && self.rebook_wiped {
+            disks
+                .format_again(ctx, task.id, config.node_config(node_id(task.id)))
+                .await
+                .map_err(disk)?;
         }
+        let blank = blank && !self.rebook_wiped;
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
@@ -887,6 +925,9 @@ impl Tasks for ParosJournal {
                 } else {
                     run_node(&config, id, storage, rounds, network, clock, random).await
                 };
+                if blank {
+                    return ran;
+                }
                 if ran.is_ok() {
                     // The node retired: it never runs again in this
                     // iteration. Its runtime stays up, so that the answer
@@ -901,7 +942,28 @@ impl Tasks for ParosJournal {
             // kept on the heap.
             Box::pin(beside(driver, node)).await
         };
-        ran.map_err(stopped)?.map_err(task_stopped)
+        let ran = ran.map_err(stopped)?;
+        if blank {
+            // A node must refuse its blank disk, and nothing else: then it
+            // never runs again in this iteration of the workload.
+            refused_blank(&ran, node_id(task.id), task)?;
+            ctx.shutdown().cancelled().await;
+            return Ok(());
+        }
+        ran.map_err(task_stopped)
+    }
+}
+
+/// Checks that the run of a node on a blank disk ended with the refusal of
+/// that disk, under the node's own id.
+fn refused_blank(ran: &Result<(), TaskError>, id: NodeId, task: &Task) -> SimulationResult<()> {
+    if matches!(ran, Err(TaskError::Blank(refused)) if *refused == id) {
+        Ok(())
+    } else {
+        Err(SimulationError::InvalidState(format!(
+            "node task {} did not refuse its blank disk: {ran:?}",
+            task.id.0
+        )))
     }
 }
 

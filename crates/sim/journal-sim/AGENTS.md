@@ -105,6 +105,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   itself and restart (`Event::DiskFailed`): a task never goes on after a
   failed write (fsyncgate), and the restart reads only what the disk
   holds. Any other stop (`Stop::Broken`) fails the seed.
+- `src/must_reach.rs`: the must-reach list, each rare path that the
+  nightly run must reach on some seed of some level, with the rule it
+  proves: marks (`probe!` of paros-journal and paros-consensus,
+  `assert_sometimes!` of journal-sim) and counts of the workload, plus
+  every class of `CLASSES`. `README.md` shows the same list as a table.
+  `src/bin/nightly.rs`: the nightly run (`run <level> <seeds> <hits>`, then
+  `judge <hits>...`), started by `.github/workflows/journal-sim-nightly.yml`
+  at every green level. A red seed or an unreached entry fails the night;
+  nothing starts a fix by itself.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
@@ -112,7 +121,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
   Every network is `Framed`: a packet larger than the frame of the runtime
   (`PacketTooLarge`) fails the seed. A
-  node that retired is never started again in its iteration (`Retired`). A seed that wipes
+  node that retired is never started again in its iteration (`Retired`). Half of the seeds draw the pace of the journal controllers
+  (`controller_pace`: a feedback fresh for 1 to 8 beats, a member silent
+  after 1 or 2 windows, a beat of 25 to 250 ms), so a controller acts
+  while the leader recovers or while a move is not collected yet. A seed that wipes
   disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
   controllers (placed freely: a task of their own that may share a process
   with a node), has a spare node at least, keeps the matchmakers in the first process
@@ -123,7 +135,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   lost member of the newest configuration (the shard gate is the second
   guard). The quiet tail waits until no wiped node is a member, or no fresh
   spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
-  `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
+  `Event::Wiped` once, runs `run_node` on its blank disk, which must refuse
+  it (`TaskError::Blank`, else the seed is red), and never runs again; `ParosJournal::rebooking_wiped` is the planted
   break that formats it again under its old id, `ParosJournal::past_the_edge` the
   planted break that lets the kill policy go one node past a majority, and
   `ParosJournal::stale_accepts` the planted break of a node that takes an
@@ -163,6 +176,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   red in the judge of votes, at the send. These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
+- `tests/must_reach.rs`: the list names real marks (each message is in a
+  source, each count is a kind of journal-sim), every probe of
+  paros-journal is on it, and `README.md` holds the same list.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

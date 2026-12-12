@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::hint;
 use moonpool_buggify::shard::Replication;
-use paros_consensus::journal::{Command, Control, Entry};
+use paros_consensus::journal::{Command, Control, Entry, Outcome};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
@@ -33,6 +33,9 @@ struct Waiting {
     id: u64,
     /// The tick of the node when the call came.
     since: u64,
+    /// The ballot that the configuration in force was bound to when the
+    /// call came: an answer under another one crossed a move.
+    configuration: Ballot,
 }
 
 /// A write, a set leader or a truncate that waits for its slot.
@@ -153,6 +156,7 @@ where
     }
     config.tunables.assert_valid();
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
+        probe!(reachable, "paros-journal: a node refuses a blank storage");
         return Err(TaskError::Blank(id));
     };
     let (holds, of) = {
@@ -570,6 +574,10 @@ where
             }
             ClientCall::FinishHandover { generation, target } => {
                 let answer = if self.finish(generation, target).await? {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a controller order finishes it"
+                    );
                     ClientAnswer::HandingOver(generation)
                 } else {
                     ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
@@ -607,6 +615,7 @@ where
             reply_to,
             id,
             since: self.core.ticks(),
+            configuration: self.core.acceptors_since(),
         }
     }
 
@@ -668,6 +677,11 @@ where
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {
+                        if matches!(proposed.command, Command::Write(_))
+                            && proposed.call.configuration != self.core.acceptors_since()
+                        {
+                            probe!(reachable, "paros-journal: a write is applied across a move");
+                        }
                         ClientAnswer::Applied(committed.outcome)
                     } else {
                         ClientAnswer::Lost
@@ -707,10 +721,187 @@ where
     }
 
     async fn answer(&self, reply_to: &Address, id: u64, answer: ClientAnswer) {
+        mark_answer(&answer);
         let _ = self
             .network
             .send(reply_to, Packet::Answer { id, answer })
             .await;
+    }
+}
+
+/// Marks each kind of answer that a node sends: the simulation must reach
+/// every answer and every refusal of the four calls and of the calls of an
+/// operator.
+fn mark_answer(answer: &ClientAnswer) {
+    match answer {
+        ClientAnswer::Applied(outcome) => mark_outcome(outcome),
+        ClientAnswer::Records { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a read with records"
+            );
+        }
+        ClientAnswer::Truncated(_) => {
+            probe!(reachable, "paros-journal: a node answers a read truncated");
+        }
+        ClientAnswer::NotLeader(_) => {
+            probe!(reachable, "paros-journal: a node answers not leader");
+        }
+        ClientAnswer::NotServed => {
+            probe!(reachable, "paros-journal: a node answers a read not served");
+        }
+        ClientAnswer::Lost => {
+            probe!(reachable, "paros-journal: a node answers a call lost");
+        }
+        ClientAnswer::Members(_) => {
+            probe!(reachable, "paros-journal: a node answers the members");
+        }
+        ClientAnswer::Reconfiguring(_) => {
+            probe!(reachable, "paros-journal: a node answers a move started");
+        }
+        ClientAnswer::HandingOver(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a handover started"
+            );
+        }
+        ClientAnswer::ChangeRefused(refusal) => mark_change_refused(*refusal),
+        ClientAnswer::Retired => {
+            probe!(reachable, "paros-journal: a node answers retired");
+        }
+        ClientAnswer::RetireWaits(wait) => mark_retire_wait(*wait),
+        ClientAnswer::SteppedDown => {
+            probe!(reachable, "paros-journal: a node answers stepped down");
+        }
+        // The handle refuses a write above the limits before it sends it,
+        // so only a client that is not the handle meets this refusal (the
+        // test `a_node_refuses_a_write_above_the_limits_whoever_sends_it`).
+        // journal-sim counts the refusal that its client sees ("too large").
+        ClientAnswer::TooLarge => {}
+    }
+}
+
+/// Marks each outcome of a write, a set leader or a truncate that a node
+/// answers.
+fn mark_outcome(outcome: &Outcome) {
+    match outcome {
+        Outcome::Accepted { .. } => {
+            probe!(reachable, "paros-journal: a node answers a write accepted");
+        }
+        Outcome::Duplicate { .. } => {
+            probe!(reachable, "paros-journal: a node answers a write duplicate");
+        }
+        Outcome::Refused(_) => {
+            probe!(reachable, "paros-journal: a node answers a write refused");
+        }
+        Outcome::Truncated(_) => {
+            probe!(reachable, "paros-journal: a node answers a write truncated");
+        }
+        Outcome::Leader(_) => {
+            probe!(reachable, "paros-journal: a node answers a set leader won");
+        }
+        Outcome::LeaderRefused(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a set leader refused"
+            );
+        }
+        Outcome::Trimmed(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a truncate applied"
+            );
+        }
+        Outcome::TruncateRefused(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a truncate refused"
+            );
+        }
+        Outcome::WrongMode(_) => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a call of the wrong mode"
+            );
+        }
+        // A node answers a call only with the outcome of the command that
+        // it proposed for it, a write or a control, never a noop.
+        Outcome::Noop => {}
+    }
+}
+
+/// Marks each reason why a node waits to retire.
+fn mark_retire_wait(wait: RetireWait) {
+    match wait {
+        RetireWait::Member => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a retire waits: member"
+            );
+        }
+        RetireWait::Leader => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a retire waits: leader"
+            );
+        }
+        RetireWait::NoFloor => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a retire waits: no floor"
+            );
+        }
+        RetireWait::Checking => {
+            probe!(
+                reachable,
+                "paros-journal: a node answers a retire waits: checking"
+            );
+        }
+    }
+}
+
+/// Marks each refusal of a change of the operator or of the controller.
+fn mark_change_refused(refusal: ChangeRefusal) {
+    match refusal {
+        ChangeRefusal::Stale => {
+            probe!(reachable, "paros-journal: a node refuses a change: stale");
+        }
+        ChangeRefusal::Moving => {
+            probe!(reachable, "paros-journal: a node refuses a change: moving");
+        }
+        ChangeRefusal::Unchanged => {
+            probe!(
+                reachable,
+                "paros-journal: a node refuses a change: unchanged"
+            );
+        }
+        ChangeRefusal::UnknownMember => {
+            probe!(
+                reachable,
+                "paros-journal: a node refuses a change: unknown member"
+            );
+        }
+        ChangeRefusal::Retired => {
+            probe!(
+                reachable,
+                "paros-journal: a node refuses a change: retired member"
+            );
+        }
+        ChangeRefusal::Unproven => {
+            probe!(
+                reachable,
+                "paros-journal: a node refuses a change: unproven"
+            );
+        }
+        // Only a leader whose round counter reached its last value meets
+        // it: no run opens that many rounds.
+        ChangeRefusal::RoundExhausted => {}
+        ChangeRefusal::HandingOver => {
+            probe!(
+                reachable,
+                "paros-journal: a node refuses a change: handing over"
+            );
+        }
     }
 }
 

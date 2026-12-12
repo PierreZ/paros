@@ -30,7 +30,12 @@
 //! only crate outside the workspace is `moonpool-buggify`: its `hint!`
 //! marks name the moments where a simulation may crash a task, and its
 //! `shard!` declarations tell a simulation which tasks hold the data. Both
-//! do nothing outside a simulation.
+//! do nothing outside a simulation. With the `assertions` feature (on by
+//! default), `moonpool-assertions` marks the paths that a simulation must
+//! reach (`probe!`); a mark only observes.
+
+#[macro_use]
+mod probe;
 
 pub mod config;
 pub mod handle;

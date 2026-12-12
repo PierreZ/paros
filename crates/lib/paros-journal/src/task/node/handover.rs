@@ -74,6 +74,7 @@ where
         match self.core.step_matchmaker(reply) {
             MatchmakerStep::Handover(reply) => {
                 let step = self.handover.on_reply(reply);
+                mark_step(&step);
                 if let ReconfigurerStep::Chosen { successor }
                 | ReconfigurerStep::Done { successor }
                 | ReconfigurerStep::Superseded { successor } = &step
@@ -88,7 +89,13 @@ where
             // A stable leader meets a set that a handover stopped and did
             // not finish only here: it finishes the handover.
             MatchmakerStep::Gc(GcStep::Frozen { generation, target }) => {
-                self.finish(generation, target).await.map(drop)
+                if self.finish(generation, target).await? {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a frozen gc answer finishes it"
+                    );
+                }
+                Ok(())
             }
             MatchmakerStep::Match(_) | MatchmakerStep::Gc(_) => Ok(()),
         }
@@ -110,12 +117,27 @@ where
                 successor: None,
                 target: Some(target),
             } => {
-                self.finish(reply.generation, target.clone()).await?;
+                if self.finish(reply.generation, target.clone()).await? {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a stopped answer finishes it"
+                    );
+                }
             }
             MatchRefusal::Generation { current } if current.generation < believed.generation => {
+                probe!(
+                    reachable,
+                    "paros-journal: handover: a stale matchmaker learns the set"
+                );
                 self.republish(reply.matchmaker, &believed).await;
             }
-            MatchRefusal::Inactive => self.republish(reply.matchmaker, &believed).await,
+            MatchRefusal::Inactive => {
+                probe!(
+                    reachable,
+                    "paros-journal: handover: an inactive matchmaker learns the set"
+                );
+                self.republish(reply.matchmaker, &believed).await;
+            }
             _ => {}
         }
         Ok(())
@@ -204,6 +226,10 @@ where
         // The handover is declared before its first request leaves.
         self.declare_matchmakers();
         self.flush_handover().await?;
+        probe!(
+            reachable,
+            "paros-journal: handover: the operator starts one"
+        );
         hint!("paros-journal: a handover starts").await;
         Ok(ClientAnswer::HandingOver(generation))
     }
@@ -216,6 +242,10 @@ where
         }
         self.handover.tick();
         if self.handover.stalled_for() >= self.config.tunables.handover_stall_ticks {
+            probe!(
+                reachable,
+                "paros-journal: handover: a stalled handover is given up"
+            );
             let _ = self.handover.abandon();
             return Ok(());
         }
@@ -333,5 +363,93 @@ where
             ),
         }
         self.declared_matchmakers = Some(view);
+    }
+}
+
+/// Marks each step of a matchmaker handover that a reply moves (MMP §5):
+/// the simulation must reach every one.
+fn mark_step(step: &ReconfigurerStep) {
+    match step {
+        ReconfigurerStep::Closed { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: the stop closes at a majority"
+            );
+        }
+        ReconfigurerStep::Deciding { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: every target holds the bootstrap"
+            );
+        }
+        ReconfigurerStep::Proposing { adopted: false, .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: the decree proposes its target"
+            );
+        }
+        ReconfigurerStep::Proposing { adopted: true, .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: the decree adopts a prior vote"
+            );
+        }
+        ReconfigurerStep::Preempted { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a higher promise preempts the decree"
+            );
+        }
+        ReconfigurerStep::Chosen { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: the successor is chosen"
+            );
+        }
+        ReconfigurerStep::Done { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: the successor is published"
+            );
+        }
+        ReconfigurerStep::Superseded { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a chosen successor supersedes it"
+            );
+        }
+        ReconfigurerStep::Ignored => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a reply of another phase is ignored"
+            );
+        }
+        ReconfigurerStep::Stopped { .. } => {
+            probe!(reachable, "paros-journal: handover: a matchmaker stops");
+        }
+        ReconfigurerStep::Bootstrapped { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a target takes the bootstrap"
+            );
+        }
+        ReconfigurerStep::Promised { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a target promises the decree"
+            );
+        }
+        ReconfigurerStep::Accepted { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a target votes the decree"
+            );
+        }
+        ReconfigurerStep::Published { .. } => {
+            probe!(
+                reachable,
+                "paros-journal: handover: a matchmaker learns the successor"
+            );
+        }
     }
 }

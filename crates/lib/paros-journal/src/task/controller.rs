@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, Order, Policy, View, evaluate};
+use paros_controller::{Decision, HoldReason, Order, Policy, View, evaluate};
 
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
@@ -214,6 +214,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, policy);
+        mark_decision(&decision);
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -288,6 +289,70 @@ impl<N: Network> Controller<'_, N> {
         };
         self.next_call += 1;
         let _ = self.network.send(address, packet).await;
+    }
+}
+
+/// Marks each decision of the rules of the controller (`paros-controller`):
+/// the simulation must reach every order and every hold.
+fn mark_decision(decision: &Decision) {
+    match decision {
+        Decision::Steady => probe!(reachable, "paros-journal: controller: steady"),
+        Decision::Order(Order::Reconfigure { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: order a move onto a spare"
+            );
+        }
+        Decision::Order(Order::Retire { .. }) => {
+            probe!(reachable, "paros-journal: controller: order a retirement");
+        }
+        Decision::Order(Order::StepDown { .. }) => {
+            probe!(reachable, "paros-journal: controller: order a step down");
+        }
+        Decision::Order(Order::FinishHandover { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: order to finish a handover"
+            );
+        }
+        Decision::Hold(HoldReason::NoLeader) => {
+            probe!(reachable, "paros-journal: controller: hold, no leader");
+        }
+        Decision::Hold(HoldReason::LeadershipMoves) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the leadership moves"
+            );
+        }
+        Decision::Hold(HoldReason::Matchmakers) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, the matchmakers"
+            );
+        }
+        Decision::Hold(HoldReason::Phase1Lost) => {
+            probe!(reachable, "paros-journal: controller: hold, phase 1 lost");
+        }
+        Decision::Hold(HoldReason::Unsettled) => {
+            probe!(reachable, "paros-journal: controller: hold, unsettled");
+        }
+        Decision::Hold(HoldReason::GcNotEffective) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hold, gc not effective"
+            );
+        }
+        Decision::Hold(HoldReason::NoSpare { .. }) => {
+            probe!(reachable, "paros-journal: controller: hold, no spare");
+        }
+        // Rules 11 and 13 never hold in this journal: every node has the
+        // one pool of the journal, so each spare is admitted; and a
+        // majority whose silent member a fresh spare replaces keeps the
+        // fresh majority that rule 4 found. The tests of paros-controller
+        // reach them with other pools and with grids.
+        Decision::Hold(
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NewConfigurationLost { .. },
+        ) => {}
     }
 }
 
