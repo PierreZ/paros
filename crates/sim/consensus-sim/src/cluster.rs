@@ -656,8 +656,9 @@ impl Model for Cluster {
     fn calm(&mut self, cx: &mut Cx<'_, Self>) {
         // The last loss of the chaos, in half of the seeds: every `Accept`
         // and `Accepted` in flight. The network may lose any message, and a
-        // round whose messages are lost with no crash or election after them
-        // decides only by the driver's re-send (`Mutant::NoResend`, which the
+        // round whose messages are lost decides by the driver's re-send, a
+        // take-back or a new election; with no crash or election after the
+        // loss, only the re-send is left (`Mutant::NoResend`, which the
         // liveness judge must see).
         if cx.rng().chance(1, 2) {
             cx.drop_where(|envelope| {
@@ -1867,7 +1868,8 @@ impl Cluster {
     /// ballot), but hears every `Commit`. So a leader learns a
     /// slot chosen above its ballot while it still leads, the window that
     /// [`Cluster::pick_leader`] meets. A lost message is a fault the contract
-    /// allows; once the faults stop, nothing is lost.
+    /// allows; once the faults stop (after the last loss at `calm`),
+    /// nothing is lost.
     fn deafens(&self, id: NodeId, msg: &Message) -> bool {
         if self.calmed {
             return false;
