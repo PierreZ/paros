@@ -211,8 +211,13 @@ impl Workload for Program {
             .map_err(failed)?
             .network(&journal(), &me)
             .map_err(failed)?;
-        let (handle, receiver) =
-            Handle::new(journal(), me, network, MoonpoolClock(ctx.time().clone()));
+        let (handle, receiver) = Handle::new(
+            journal(),
+            me,
+            network,
+            MoonpoolClock(ctx.time().clone()),
+            &MoonpoolRandom(ctx.random().clone()),
+        );
         let calls = std::pin::pin!(four_calls(&handle));
         let answers = std::pin::pin!(receiver.run());
         match beside(driver, future::select(calls, answers)).await? {

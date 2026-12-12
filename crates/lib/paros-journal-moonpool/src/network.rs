@@ -51,6 +51,13 @@ use crate::methods::{
 /// memory.
 pub const MAILBOX_PACKETS: usize = 1024;
 
+/// The most bytes of bodies that wait for one task, in frames of the
+/// journal ([`crate::frame_bytes`]). A packet that would go above it is
+/// dropped, like a lost one: a frame can hold about ten megabytes, so the
+/// count of packets alone would let one slow task hold gigabytes. A mailbox
+/// that is empty always takes one packet, whatever its size.
+pub const MAILBOX_FRAMES: usize = 4;
+
 /// The key of a task on a runtime: its journal and its name.
 type Key = (u64, String);
 
@@ -147,6 +154,10 @@ impl<P: RpcProviders> JournalRpc<P> {
             Mailbox {
                 owner,
                 packets: VecDeque::new(),
+                bytes: 0,
+                limit: usize::try_from(frame)
+                    .unwrap_or(usize::MAX)
+                    .saturating_mul(MAILBOX_FRAMES),
             },
         );
         drop(router);
@@ -197,7 +208,8 @@ impl Shared {
             .mailboxes
             .get_mut(key)
             .expect("pump keeps every mailbox");
-        if let Some(packet) = mailbox.packets.pop_front() {
+        if let Some((packet, bytes)) = mailbox.packets.pop_front() {
+            mailbox.bytes -= bytes;
             return Poll::Ready(Ok(packet));
         }
         if open {
@@ -216,10 +228,15 @@ struct Router {
     networks: u64,
 }
 
-/// The packets that wait for one task, and the network that owns them.
+/// The packets that wait for one task, each with the size of its body, and
+/// the network that owns them.
 struct Mailbox {
     owner: u64,
-    packets: VecDeque<Packet>,
+    packets: VecDeque<(Packet, usize)>,
+    /// The sum of the sizes of the bodies in `packets`.
+    bytes: usize,
+    /// The most bytes of bodies that may wait ([`MAILBOX_FRAMES`]).
+    limit: usize,
 }
 
 impl Router {
@@ -247,8 +264,8 @@ impl Router {
 
     /// Puts the packet of `envelope` in the mailbox of its task. A packet
     /// for no task of this runtime (one that is not running now), a body
-    /// that does not decode, or a full mailbox drops it: the packet is
-    /// lost.
+    /// that does not decode, or a full mailbox (in packets or in bytes)
+    /// drops it: the packet is lost.
     fn deliver(
         mailboxes: &mut BTreeMap<Key, Mailbox>,
         kind: Kind,
@@ -262,8 +279,11 @@ impl Router {
         let Some(packet) = decode(kind, &envelope.body) else {
             return;
         };
-        if mailbox.packets.len() < MAILBOX_PACKETS {
-            mailbox.packets.push_back(packet);
+        let bytes = envelope.body.len();
+        let fits = mailbox.packets.is_empty() || mailbox.bytes + bytes <= mailbox.limit;
+        if mailbox.packets.len() < MAILBOX_PACKETS && fits {
+            mailbox.packets.push_back((packet, bytes));
+            mailbox.bytes += bytes;
             wakers.wake(&key);
         }
     }
@@ -631,6 +651,12 @@ mod tests {
     /// Opens the mailbox of `task`, as `JournalRpc::network` does; returns
     /// its owner.
     fn open(shared: &Shared, task: &str) -> u64 {
+        open_with(shared, task, usize::MAX)
+    }
+
+    /// Opens the mailbox of `task` that holds at most `limit` bytes of
+    /// bodies; returns its owner.
+    fn open_with(shared: &Shared, task: &str, limit: usize) -> u64 {
         let mut router = shared.router();
         router.networks += 1;
         let owner = router.networks;
@@ -639,6 +665,8 @@ mod tests {
             Mailbox {
                 owner,
                 packets: VecDeque::new(),
+                bytes: 0,
+                limit,
             },
         );
         owner
@@ -758,6 +786,37 @@ mod tests {
             got += 1;
         }
         assert_eq!(got, MAILBOX_PACKETS);
+    }
+
+    #[test]
+    fn a_mailbox_full_of_bytes_drops_a_packet() {
+        let (shared, inbox) = shared(false);
+        let body = envelope("node-1", &peer(0)).body.len();
+        // Room for two bodies and a half: the third packet is dropped.
+        let owner = open_with(&shared, "node-1", body * 5 / 2);
+        let count = Arc::new(Count::default());
+        for ctx in 0..3 {
+            inbox
+                .lock()
+                .unwrap()
+                .push_back(envelope("node-1", &peer(ctx)));
+        }
+        let mut got = 0;
+        while let Poll::Ready(Ok(_)) = poll(&shared, "node-1", owner, &count) {
+            got += 1;
+        }
+        assert_eq!(got, 2);
+        // The bytes of a taken packet are free again, and an empty mailbox
+        // takes a packet larger than its limit.
+        let small = open_with(&shared, "node-2", 1);
+        inbox
+            .lock()
+            .unwrap()
+            .push_back(envelope("node-2", &peer(9)));
+        assert!(matches!(
+            poll(&shared, "node-2", small, &count),
+            Poll::Ready(Ok(_))
+        ));
     }
 
     #[test]

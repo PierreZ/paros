@@ -990,10 +990,15 @@ impl Tasks for ParosJournal {
                 inner,
                 recorder: recorder.clone(),
             };
+            // The node is retired once its answer `Retired` leaves: a crash
+            // of the process right after it boots the node no more (the
+            // early exit above), so the event is recorded here, once.
             let retiring = {
-                let (retired, id) = (retired.clone(), task.id);
+                let (retired, id, recorder) = (retired.clone(), task.id, recorder.clone());
                 Arc::new(move || {
-                    retired.lock().insert(id);
+                    if retired.lock().insert(id) {
+                        recorder.retired();
+                    }
                 })
             };
             let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
@@ -1020,8 +1025,9 @@ impl Tasks for ParosJournal {
                     // The node retired: it never runs again in this
                     // iteration. Its runtime stays up, so that the answer
                     // to the retirement leaves.
-                    retired.lock().insert(task.id);
-                    recorder.retired();
+                    if retired.lock().insert(task.id) {
+                        recorder.retired();
+                    }
                     ctx.shutdown().cancelled().await;
                 }
                 ran
@@ -1133,7 +1139,13 @@ impl System for ParosJournal {
             .iter()
             .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
             .collect();
-        let (handle, receiver) = Handle::new(config, address, network, clock);
+        let (handle, receiver) = Handle::new(
+            config,
+            address,
+            network,
+            clock,
+            &MoonpoolRandom(ctx.random().clone()),
+        );
         let client = ParosClient {
             handle,
             matchmaker_pool,

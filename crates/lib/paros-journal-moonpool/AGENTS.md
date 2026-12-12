@@ -3,16 +3,18 @@
 The moonpool side of the journal (stage 1 of the journal plan:
 <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab "Stage 1: the
 journal"). Layer 6 of `scripts/layers.sh`: an adapter, the only kind of
-crate that does I/O. moonpool comes from crates.io, at the version of every
-other moonpool line of the workspace; never a git dependency.
+crate that does I/O. moonpool comes from one git commit of moonpool, through
+the `[patch.crates-io]` of the root `Cargo.toml`, the same commit for every
+moonpool line of the workspace, until moonpool publishes it.
 
 - `src/network.rs` → `JournalRpc` (the endpoints of one runtime and the
   mailbox of each task on it; `register`, `network`) and `RpcNetwork`
   (paros-journal's `Network`). `receive` takes the packets of every task
   of the runtime and wakes each task that waits (`Fanout`), so no packet
   waits for its own task to poll. A mailbox holds at most
-  `MAILBOX_PACKETS`; a packet beyond it, for no task, or that does not
-  decode is lost, like a lost one. Two `buggify!` fault points: repeat, and
+  `MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes (L27 of
+  §12.6); a packet beyond them, for no task, or that does not decode is
+  lost, like a lost one. Two `buggify!` fault points: repeat, and
   hold back then send after the next one (or at the next receive, or at
   drop). A replaced network gets an error and never takes the waker of
   the new one. `network` refuses a journal whose largest packet does
@@ -23,7 +25,7 @@ other moonpool line of the workspace; never a git dependency.
   a journal, from its write limits and its page sizes) and `rpc_config`
   (the frame and queue sizes of moonpool-rpc for a journal). The
   addresses have a byte limit too (`TASK_NAME_BYTES`, `ADDRESS_BYTES`).
-- `src/methods.rs` → `Envelope` (protobuf), `Kind`, the ten one-way
+- `src/methods.rs` → `Envelope` (protobuf), `Kind`, the thirteen one-way
   methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
   packet of another kind than its method is dropped).
 - `src/storage.rs` + `src/storage/` → `NodeStore`, `MatchmakerStore`,

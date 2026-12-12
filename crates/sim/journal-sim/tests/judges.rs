@@ -2583,3 +2583,140 @@ fn a_node_that_left_and_forgot_it_is_a_spare_again() {
     });
     assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
 }
+
+#[test]
+fn a_read_that_sees_a_first_seq_below_an_earlier_truncate_is_red() {
+    let (mut h, [b1, b2, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(1),
+            seen: Seq(3),
+        },
+        Answer::Trimmed(view(L1, 3, 1)),
+    );
+    // The read is sent after the truncate was answered, and sees the
+    // journal start at 0 again.
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2, b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.assert_red("fresh reads", at, "sees first_seq");
+}
+
+#[test]
+fn a_write_under_a_leader_that_nobody_named_is_red() {
+    let (mut h, [_, _, b3]) = start();
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: LeaderUuid(33),
+            seq: Seq(3),
+            blocks: vec![Block {
+                n: 4,
+                prev: b3.digest(),
+                nonce: 4,
+                pad: 0,
+            }],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red("fence", at, "which no SetLeader named");
+}
+
+#[test]
+fn a_deposed_leader_that_truncates_is_red() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    let at = h.call(
+        WRITER,
+        Operation::Truncate {
+            leader: L1,
+            up_to: Seq(1),
+            seen: Seq(3),
+        },
+        Answer::Trimmed(view(L2, 3, 1)),
+    );
+    h.assert_red("fence", at, "was replaced");
+}
+
+#[test]
+fn a_written_answer_at_another_position_breaks_the_chain() {
+    let (mut h, [_, _, b3]) = start();
+    let op = Operation::Write {
+        leader: L1,
+        seq: Seq(3),
+        blocks: vec![Block {
+            n: 4,
+            prev: b3.digest(),
+            nonce: 4,
+            pad: 0,
+        }],
+    };
+    let call = h.send(WRITER, op);
+    // Pushed by hand: the history would record the chain at the answer's
+    // position.
+    let at = h.push(Event::Answer {
+        client: WRITER,
+        call,
+        answer: Answer::Written {
+            seq: Seq(4),
+            count: 1,
+        },
+    });
+    h.assert_red("chain", at, "the answer says");
+}
+
+#[test]
+fn an_answer_of_another_kind_than_its_call_breaks_the_chain() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Trimmed(view(L1, 3, 0)),
+    );
+    h.assert_red("chain", at, "and its answer is");
+}
+
+#[test]
+fn a_chain_of_zero_blocks_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::AppendBlock {
+        client: WRITER,
+        n: 0,
+        h: Digest::EMPTY,
+    });
+    h.assert_red("chain", at, "a chain of 0 blocks");
+}
+
+#[test]
+fn a_promise_that_goes_down_is_red() {
+    let (mut h, _) = start();
+    let at = h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 0, node: 1 },
+    });
+    h.assert_red("votes", at, "after it promised");
+}

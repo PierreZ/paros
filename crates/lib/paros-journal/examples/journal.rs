@@ -428,7 +428,8 @@ fn main() {
     // 3. Open a handle at its own address, and run its receiver beside the
     //    calls.
     let me = Address::from("client");
-    let (handle, receiver) = Handle::new(config.clone(), me.clone(), wire(&me), clock.clone());
+    let (ids, net) = (Draws(Cell::new(0x6a09_e667_f3bc_c908)), wire(&me));
+    let (handle, receiver) = Handle::new(config.clone(), me.clone(), net, clock.clone(), &ids);
     executor.spawn(async move {
         let _ = receiver.run().await;
     });
