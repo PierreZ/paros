@@ -507,6 +507,10 @@ pub const MUST_REACH: &[Must] = &[
         "rot that the shard gate allowed loses a node's state, and the journal heals onto a spare",
     ),
     mark(
+        "journal-sim: a node boots with a faulty record",
+        "rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL)",
+    ),
+    mark(
         "journal-sim: a matchmaker store refused on damage",
         "rot that the shard gate allowed loses a matchmaker's state, and the set goes on without it",
     ),

@@ -223,6 +223,10 @@ impl Recorder {
     /// The task booted and read `promise`, `votes` and the `damaged`
     /// records from its storage.
     pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
+        moonpool_sim::assert_sometimes!(
+            !damaged.is_empty(),
+            "journal-sim: a node boots with a faulty record"
+        );
         self.record(Event::Boot {
             acceptor: self.acceptor,
             promise,
