@@ -59,9 +59,14 @@ impl Cluster {
             .filter(|site| !members.contains(&site.id))
             .map(|site| site.id)
             .collect();
-        let sticky = self
-            .checking
-            .filter(|id| self.flavor.steer == Steer::Retiring && candidates.contains(id));
+        // An operator that asked a check comes back for that node, so the
+        // check that ends is followed by the retirement it allows. A random
+        // pick seldom meets the node again before a handover or a new floor
+        // asks a new check.
+        let sticky = self.checking.filter(|id| {
+            matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
+                && candidates.contains(id)
+        });
         let Some(id) = sticky.or_else(|| cx.rng().pick(&candidates).copied()) else {
             return;
         };
