@@ -149,10 +149,10 @@ pub mod reach {
     pub const FENCED: &str = "cluster: a superseded writer's write was refused";
     /// A `Truncate` raised `first_seq`.
     pub const TRUNCATE_MOVED: &str = "cluster: a truncate raised first_seq";
-    /// A crash lost a write that no fsync covered. A flavor reaches it
-    /// only with a chosen-index write in a batch of its own; no seed of
-    /// the flavors with matchmakers, or of proxies on a grid, reached it in
-    /// 60 seeds.
+    /// A crash lost a write that no fsync covered. Only a chosen-index
+    /// write in a batch of its own leaves such a write; `node_weight` picks a
+    /// node with one first, and `drain_node` crashes a node in that window
+    /// at [`CRASH_ODDS_DENSE`].
     pub const LOST_UNSYNCED: &str = "cluster: a crash lost a write no fsync covered";
     /// A node campaigned while a leader stood.
     pub const USURPED: &str = "cluster: a node campaigned while a leader stood";
@@ -201,17 +201,19 @@ const TIMEOUT_MIN: u64 = 3;
 const TIMEOUT_SPREAD: u64 = 6;
 /// The driver's resend budgets for the proxies of a seed.
 const BUDGET_SPREAD: u64 = 4;
-/// One crash in this many drains between a persist and its send, and,
-/// in half of the seeds, before the persist.
+/// One crash in this many drains between a persist and its send (when the
+/// persist left no write unsynced), and, in half of the seeds, before the
+/// persist.
 const CRASH_ODDS: u64 = 150;
 /// The other half of the seeds draws the odds of a crash before the persist
 /// from this up to, not including, [`CRASH_ODDS_DENSE_MAX`] (swarm). A walk has only a few
 /// hundred write batches in its chaos, so at 1 in 150 alone no crash before
 /// a durable batch happens in about 1 walk in 8. A node that crashes reboots
 /// on its durable state, so the denser crashes stay inside the contract of
-/// the core. The crash between a persist and its send keeps [`CRASH_ODDS`]:
-/// denser there too, the proxies walk seldom sees a proxy leader close a
-/// superseded round.
+/// the core. A crash between a persist and its send is dense only while the
+/// persist left writes no fsync covers; otherwise it keeps [`CRASH_ODDS`],
+/// because dense crashes there take the open rounds of the proxy leaders
+/// away before a new leader supersedes them.
 const CRASH_ODDS_DENSE: u64 = 5;
 /// One past the sparsest odds of a dense seed.
 const CRASH_ODDS_DENSE_MAX: u64 = 40;
