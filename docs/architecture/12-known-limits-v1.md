@@ -139,3 +139,14 @@ when its part is built again.
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
   matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.
+
+- **L24. journal-sim does not see a stale accept that is never answered** (Pierre's choice
+  of 2026-12-12, "Judge what leaves"). The judge of votes of journal-sim allows a record below
+  the promise in three cases, each tied to one slot and one ballot: a catch-up (another
+  acceptor holds the same value there), a rewrite of a vote the acceptor holds (a scrub), and
+  the write-back of a record that its disk reported damaged at boot. It turns red when an
+  acceptor sends a vote that it wrote below its promise. A late accept below the promise, of a
+  value that a peer holds at that slot and ballot, that the acceptor writes and never answers,
+  looks like a catch-up and stays green. It adds no vote to a majority, so it cannot make a
+  second value chosen: a later leader meets the majority that chose, and its higher vote. The
+  judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
