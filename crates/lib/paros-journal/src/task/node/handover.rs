@@ -27,7 +27,7 @@
 //! and a steady leader asks no matchmaker anything, so a member that missed
 //! the publication could stay inactive in a quiet journal. So a leader with
 //! no running handover tells each member of its set again, every
-//! [`REPUBLISH_TICKS`] beats: a member that serves answers that it learned
+//! [`Tunables::republish_ticks`](crate::config::Tunables::republish_ticks) beats: a member that serves answers that it learned
 //! the set, and a member that holds the bootstrap activates. The journal
 //! controller replaces a member that still does not serve (rule 3b of
 //! `paros-controller`): its store lost the bootstrap.
@@ -63,11 +63,6 @@ use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 /// at the same beat for ever. A handover that starts re-sends at the next
 /// beat.
 const RESEND_TICKS: (u64, u64) = (1, 4);
-
-/// The beats between two publications of its set by a leader with no
-/// running handover (the module doc). A journal controller waits longer
-/// than this before it replaces a member that does not serve.
-const REPUBLISH_TICKS: u64 = 40;
 
 impl<S, D, N> Node<'_, S, D, N>
 where
@@ -180,7 +175,8 @@ where
     }
 
     /// The beat of a leader with no running handover: every
-    /// [`REPUBLISH_TICKS`] beats, tell each member of its set that the set
+    /// [`Tunables::republish_ticks`](crate::config::Tunables::republish_ticks)
+    /// beats, tell each member of its set that the set
     /// was chosen.
     async fn beat_republish(&mut self) {
         if !self.core.is_leader() {
@@ -191,7 +187,7 @@ where
             self.republish_in -= 1;
             return;
         }
-        self.republish_in = REPUBLISH_TICKS;
+        self.republish_in = self.config.tunables.republish_ticks;
         let Some(believed) = self.core.matchmaker_set().cloned() else {
             return;
         };

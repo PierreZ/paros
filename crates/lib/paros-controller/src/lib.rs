@@ -69,10 +69,13 @@ pub struct Policy {
     /// A member of the matchmaker set in force is **stuck** once the set
     /// served for at least this many ticks of the holder of the view
     /// ([`View::serving_for`]) and the member still reports that it does
-    /// not serve it (rule 3b). A new member serves only once a `Chosen`
-    /// reaches it, so this bound is longer than the publication of a
-    /// handover: a member stuck too early costs one handover, never safety
-    /// (`specs/tla/handover-heal/`, the control `eager`).
+    /// not serve it, or sent no feedback for more than this many ticks
+    /// (rule 3b). A new member serves only once a `Chosen` reaches it, so
+    /// this bound is longer than the pace at which a leader publishes its
+    /// set: a member stuck too early costs one handover, never safety
+    /// (`specs/tla/handover-heal/`, the control `eager`). Floor: at least
+    /// [`Policy::max_age`], so a member is silent only once its feedback is
+    /// not fresh.
     pub install_ticks: u64,
 }
 

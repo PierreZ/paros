@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L26 about the journal library. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -37,8 +37,11 @@ when its part is built again.
   of the target, so when a member of the target is gone for good, the handover ends only when
   a caller names a new target (`specs/tla/handover/`, `live_noretarget`). This is the rule of
   the paper (MMP §5: the proposer chooses `M_new`). No component of the tree names a new
-  target today: `paros-controller` has no handover rule. The step that gives the controller a
-  rule for the matchmaker set decides it.
+  target today. Rule 3b of `paros-controller` (#1736) can make this case: the spare that it
+  names can stop for good before it holds the bootstrap, and rule 3a then orders a finish
+  toward the same target. The retarget of such a handover, with the lost member replaced by a
+  spare, is the follow-up work that decides it (the thread that makes the journal survive disk
+  rot).
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
   resize record changes the size" and "a resize waits for the handover" (§4.1, rule 2; #1230
   (rules no check tests)) need a control journal that records the size. The core proposes the
@@ -139,6 +142,17 @@ when its part is built again.
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
   matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.
+- **L26. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
+  bootstrap member of generation 0 is guarded: a store with no format mark boots inactive
+  (#1670 (wiped matchmaker guard)). A member of a later set whose store is lost would boot
+  `Fresh` and inactive, hold a duplicate `Bootstrap` of the set in force that the network
+  delivers late, and activate it on a `Chosen` (which a leader publishes again at
+  `Tunables::republish_ticks`): it would then serve a registry without the registrations that
+  it acked, and two majorities could miss each other. The deployment must keep such a
+  matchmaker down for good (rule 3b of `paros-controller` then replaces it, as a silent
+  member). paros-journal has an identity mark for a node, none for a matchmaker; journal-sim
+  never loses a matchmaker store (a wipe of a matchmaker process is out of its contract). An
+  identity mark for a matchmaker store would close it.
 
 - **L24. journal-sim does not see a stale accept that is never answered** (Pierre's choice
   of 2026-12-12, "Judge what leaves"). The judge of votes of journal-sim allows a record below

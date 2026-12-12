@@ -88,7 +88,7 @@ use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
 };
-use crate::system::{JournalClient, System};
+use crate::system::{JournalClient, Served, System};
 use crate::topology::{TaskId, Topology};
 use crate::writes::WriteLimits;
 
@@ -1565,6 +1565,38 @@ fn names(
     (named, unnamed)
 }
 
+/// The members of the matchmaker set in force that do not serve it. The
+/// set in force is the latest set that a matchmaker serves (`serving`), or,
+/// when none serves a set later than the one the journal answered
+/// (`generation`, `matchmakers`), that one: a leader that took no
+/// matchmaking step since a handover that another node ran may still
+/// believe the set before it, and learns the later one at its next step.
+fn unserved_matchmakers(
+    serving: &BTreeMap<TaskId, Option<Served>>,
+    generation: u64,
+    matchmakers: &[TaskId],
+) -> Vec<TaskId> {
+    let (generation, members) = serving
+        .values()
+        .flatten()
+        .filter(|(served, _)| *served > generation)
+        .max_by_key(|(served, _)| *served)
+        .map_or((generation, matchmakers), |(served, members)| {
+            (*served, members.as_slice())
+        });
+    members
+        .iter()
+        .filter(|id| {
+            serving
+                .get(id)
+                .and_then(Option::as_ref)
+                .map(|(served, _)| *served)
+                != Some(generation)
+        })
+        .copied()
+        .collect()
+}
+
 /// Waits until every node that left the journal is settled, with nobody
 /// watching, until `end`. A node **left** when it sent a vote (a vote
 /// leaves only to a leader whose configuration names the node) or once
@@ -1619,6 +1651,7 @@ async fn journal_settles(
         );
         let mut waiting = Vec::new();
         let mut unserved = Vec::new();
+        let mut serving = BTreeMap::new();
         if let ChangeAnswer::Members {
             since,
             members,
@@ -1631,12 +1664,8 @@ async fn journal_settles(
             && !moving
             && !handing_over
         {
-            let serving = system.serving(ctx);
-            unserved = matchmakers
-                .iter()
-                .filter(|id| serving.get(id).copied().flatten() != Some(*generation))
-                .copied()
-                .collect();
+            serving = system.serving(ctx);
+            unserved = unserved_matchmakers(&serving, *generation, matchmakers);
             let retired = system.retired(ctx);
             let left: Vec<TaskId> = named
                 .iter()
@@ -1691,7 +1720,8 @@ async fn journal_settles(
             return Err(SimulationError::InvalidState(format!(
                 "liveness: nodes {waiting:?} left and did not settle, or matchmakers \
                  {unserved:?} of the set in force do not serve it, within {QUIET_FOR:?} \
-                 (booked again: {booked:?}); the journal last answered {answer:?}"
+                 (booked again: {booked:?}; the matchmakers serve, by their last feedback: \
+                 {serving:?}); the journal last answered {answer:?}"
             )));
         }
         let _ = ctx.time().sleep(Duration::from_millis(500)).await;

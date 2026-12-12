@@ -8,11 +8,9 @@
 (* A handover needs every member of its target to hold the bootstrap before *)
 (* the decree chooses the set (`reconfigurer.rs`), and a member serves the  *)
 (* chosen set only once it activates that bootstrap. A member of a chosen   *)
-(* set can still never serve it: its store lost what it held before it      *)
-(* activated (`Lose`, a fault), so it boots inactive and a `Chosen` that    *)
-(* reaches it again finds no bootstrap (`on_chosen`,                        *)
-(* `matchmaker/generation.rs`). The set in force then runs with one member  *)
-(* short. Quorum steps work, but a retirement check needs every member of   *)
+(* set can still never serve it: its machine stops for good (`Crash`, a     *)
+(* fault), before or after it activated the set. The set in force then runs *)
+(* with one member short. Quorum steps work, but a retirement check needs every member of   *)
 (* the set (`retire_check.rs`), so no node retires under it.                 *)
 (*                                                                           *)
 (* The rule: when a member of the set in force is stuck (it does not serve  *)
@@ -33,8 +31,7 @@
 (* Pool     : every matchmaker of the journal.                              *)
 (* First    : the set of generation 0.                                      *)
 (* MaxGen   : the last generation (keeps the state space finite).           *)
-(* MaxLost  : the faults: stores that lose a bootstrap, and machines that  *)
-(*            stop for good (silent).                                       *)
+(* MaxLost  : the faults: machines that stop for good (silent).            *)
 (* MaxOps   : the handovers of the operator.                                *)
 (* Rule     : "heal"  = the rule;                                           *)
 (*            "none"  = a control: no controller;                           *)
@@ -176,31 +173,10 @@ Activate(m) ==
     /\ UNCHANGED <<sets, ho, lost, ops, done, dead>>
 
 -----------------------------------------------------------------------------
-(* The fault. A store loses what it held before its machine served the set *)
-(* in force: a bootstrap, and the frozen state of a set that a handover     *)
-(* already replaced. A store that serves the set in force, or that a        *)
-(* running handover may still read, loses nothing: the disk keeps what an   *)
-(* fsync covered, and the absolute rule of AGENTS.md keeps every fault      *)
-(* inside the contract. The fault also leaves a majority of the set in      *)
-(* force that can serve it: a set that lost a majority is beyond repair     *)
-(* for any caller.                                                          *)
-Lose(m) ==
-    /\ lost < MaxLost
-    /\ m \notin dead
-    /\ ~ Serves(m)
-    /\ ~ (gen[m] = InForce /\ phase[m] = "frozen")
-    /\ boot[m] # None \/ gen[m] >= 0
-    /\ LET after == {n \in Current : n # m /\ Alive(n)} IN
-       \E Q \in Majorities(Current) : Q \subseteq after
-    /\ gen' = [gen EXCEPT ![m] = -1]
-    /\ phase' = [phase EXCEPT ![m] = "none"]
-    /\ reg' = [reg EXCEPT ![m] = FALSE]
-    /\ boot' = [boot EXCEPT ![m] = None]
-    /\ lost' = lost + 1
-    /\ UNCHANGED <<sets, ho, ops, done, dead>>
-
-\* The other fault: machine m stops for good, whatever it held (crash-stop,
-\* MMP §2.1). Its store never boots again empty under its id. It leaves a
+\* The fault: machine m stops for good, whatever it held (crash-stop, MMP
+\* §2.1). Its store never boots again empty under its id (a duplicate
+\* `Bootstrap` could then activate a stale registry; `12-known-limits-v1.md`,
+\* L26). It leaves a
 \* majority of the set in force that can serve it, and it is no member of
 \* the target of a running handover (that is the retarget, as above).
 Crash(m) ==
@@ -223,8 +199,7 @@ Next ==
     \/ Register
     \/ \E T \in SUBSET Pool : Operator(T)
     \/ Controller
-    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Activate(m) \/ Lose(m)
-                      \/ Crash(m)
+    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Activate(m) \/ Crash(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars

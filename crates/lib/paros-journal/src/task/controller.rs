@@ -87,6 +87,14 @@ where
         "a member is silent for one window at least"
     );
     let beat = config.tunables.controller_tick;
+    // A member that holds the bootstrap of the set in force and only missed
+    // its `Chosen` serves once the leader publishes the set again: a
+    // controller that waits less than that pace spends handovers on it.
+    assert!(
+        beat.saturating_mul(u32::try_from(policy.install_ticks).unwrap_or(u32::MAX))
+            > config.tunables.republish_every(),
+        "a controller waits longer than a leader's publication of its set"
+    );
     let mut controller = Controller {
         config,
         me,

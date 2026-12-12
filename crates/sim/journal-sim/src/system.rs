@@ -23,6 +23,10 @@ use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation};
 use crate::topology::TaskId;
 
+/// A matchmaker set that a matchmaker serves: its generation and its
+/// members.
+pub type Served = (u64, Vec<TaskId>);
+
 /// A journal that the simulation runs and judges.
 #[async_trait]
 pub trait System: Send + Sync + 'static {
@@ -64,10 +68,11 @@ pub trait System: Send + Sync + 'static {
         BTreeSet::new()
     }
 
-    /// The generation that each matchmaker last said it serves (`None`:
-    /// none), for the quiet tail: the set in force must end with each of
-    /// its members serving it. A system with no matchmaker gives none.
-    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<u64>> {
+    /// The set that each matchmaker last said it serves (`None`: none), for
+    /// the quiet tail: the set in force, the latest that a matchmaker
+    /// serves, must end with each of its members serving it. A system with
+    /// no matchmaker gives none.
+    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<Served>> {
         let _ = ctx;
         BTreeMap::new()
     }

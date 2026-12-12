@@ -87,7 +87,7 @@ use moonpool_sim::{
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
-use paros_journal::config::{Address, JournalConfig};
+use paros_journal::config::{Address, JournalConfig, Tunables};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
 use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
@@ -99,12 +99,12 @@ use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
-use crate::system::{Connection, Controllers, JournalClient, System, Wipes};
+use crate::system::{Connection, Controllers, JournalClient, Served, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
-use recorded::{Framed, RecordedNetwork, RecordedStorage, ServingNetwork};
+use recorded::{Framed, RecordedNetwork, RecordedStorage, ServedIds, ServingNetwork};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -152,7 +152,7 @@ const PACE: &str = "journal-sim controller pace";
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
-fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
+fn controller_pace(ctx: &SimContext, tunables: &Tunables) -> (Policy, Duration) {
     if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
         ctx.state().get::<(u64, u64, u64, u64)>(PACE)
     {
@@ -165,13 +165,16 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     }
     let random = ctx.random();
     let (policy, beat) = if random.random_bool(0.5) {
-        (CONTROLLER_POLICY, tunables_tick)
+        (CONTROLLER_POLICY, tunables.controller_tick)
     } else {
         let beat_ms = random.random_range(25..251u64);
-        // A leader tells its set again every two seconds (paros-journal's
-        // `REPUBLISH_TICKS` beats of 50 ms): a controller that waits less
-        // would replace a member that only missed a publication.
-        let install_ms = random.random_range(3_000..10_001u64);
+        // A controller waits longer than a leader's publication of its set
+        // (`Tunables::republish_every`, which `run_controller` asserts), or
+        // it would replace a member that only missed a publication: from
+        // one and a half to five times that pace.
+        let republish_ms =
+            u64::try_from(tunables.republish_every().as_millis()).unwrap_or(u64::MAX);
+        let install_ms = random.random_range(republish_ms * 3 / 2..republish_ms * 5 + 1);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..3u64),
@@ -524,11 +527,11 @@ impl Retired {
     }
 }
 
-/// The generation of the set that each matchmaker last said it serves, in
-/// its feedback (`None`: it serves none). A matchmaker that never sent one is not in the
+/// The set that each matchmaker last said it serves, in its feedback
+/// (`None`: it serves none). A matchmaker that never sent one is not in the
 /// map.
 #[derive(Clone, Default)]
-struct Serving(Arc<Mutex<BTreeMap<TaskId, Option<u64>>>>);
+struct Serving(Arc<Mutex<BTreeMap<TaskId, Option<Served>>>>);
 
 impl Serving {
     fn of(state: &moonpool_sim::StateHandle) -> Self {
@@ -540,7 +543,7 @@ impl Serving {
         serving
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Option<u64>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Option<Served>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -657,7 +660,7 @@ async fn controller<N: paros_journal::ports::Network>(
     clock: MoonpoolClock<SimTimeProvider>,
     level: Level,
 ) -> Result<(), paros_journal::task::TaskError> {
-    let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
+    let (policy, tick) = controller_pace(ctx, &config.tunables);
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
     let log = ControllerLog::of(ctx.state());
@@ -712,7 +715,14 @@ fn serving_network<N>(ctx: &SimContext, task: TaskId, network: N) -> ServingNetw
     let serving = Serving::of(ctx.state());
     ServingNetwork {
         inner: network,
-        serving: Arc::new(move |served: Option<u64>| {
+        serving: Arc::new(move |served: Option<ServedIds>| {
+            let served = served.map(|(generation, members)| {
+                let members = members
+                    .into_iter()
+                    .map(|id| matchmaker_task(MatchmakerId(id)))
+                    .collect();
+                (generation, members)
+            });
             serving.lock().insert(task, served);
         }),
     }
@@ -855,9 +865,7 @@ impl Tasks for ParosJournal {
         let m = ctx.random().random_range(1..3usize);
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
-        let spare_matchmakers = ctx
-            .random()
-            .random_range(usize::from(self.level >= Level::TornWrite)..3usize);
+        let spare_matchmakers = ctx.random().random_range(0..3usize);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
@@ -1090,7 +1098,7 @@ impl System for ParosJournal {
         Retired::of(ctx.state()).lock().clone()
     }
 
-    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<u64>> {
+    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<Served>> {
         Serving::of(ctx.state()).lock().clone()
     }
 

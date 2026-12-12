@@ -26,7 +26,7 @@ grid-move 0.5
 handover 10
 handover-chain 1.5
 handover-gc 1.5
-handover-heal 1.0
+handover-heal 0.5
 handover-scalars 2
 matchmaker 6.5
 multi-paxos 20

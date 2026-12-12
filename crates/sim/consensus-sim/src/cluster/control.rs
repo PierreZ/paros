@@ -32,7 +32,7 @@ use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Order, Policy, Spares, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, reach};
-use crate::oracle::healed::{Facts, HEALED, judge, judge_order};
+use crate::oracle::healed::{Facts, HEALED, judge, judge_hand_over, judge_order};
 
 /// The control rounds by which the stale controller lags the fresh one.
 pub(super) const LAG: usize = 8;
@@ -144,6 +144,10 @@ impl Cluster {
         if !chaos && let Decision::Order(order @ Order::Reconfigure { leader, .. }) = &fresh {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
+        }
+        if !chaos && let Decision::Order(order @ Order::HandOver { leader, .. }) = &fresh {
+            let set = self.matchmaker_set_of(*leader);
+            judge_hand_over(order, &set, |id| self.serves(id, &set));
         }
         for decision in [fresh, stale] {
             if let Decision::Order(order) = decision {
@@ -421,6 +425,24 @@ impl Cluster {
         })
     }
 
+    /// The members of the matchmaker set that the node `leader` believes in
+    /// force, or none when it does not run or has no matchmakers.
+    fn matchmaker_set_of(&self, leader: NodeId) -> Vec<MatchmakerId> {
+        self.node(leader)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set())
+            .map_or_else(Vec::new, |set| set.members().to_vec())
+    }
+
+    /// Whether matchmaker `id` runs and is active in the set of `members`.
+    fn serves(&self, id: MatchmakerId, members: &[MatchmakerId]) -> bool {
+        self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
+            let feedback = matchmaker.feedback();
+            feedback.active && feedback.set.members() == members
+        })
+    }
+
     /// Goal 2, judged once the faults stop: each member of the
     /// configuration in force runs and the fresh controller is `Steady`, or
     /// it holds for a reason that the oracle confirms with its own count of
@@ -458,6 +480,19 @@ impl Cluster {
         } else {
             Vec::new()
         };
+        // The driver's own count of the matchmaker set in force: the members
+        // of the leader's set that do not serve it, and whether a matchmaker
+        // runs outside it.
+        let set = self.matchmaker_set_of(*leader);
+        let unserved: Vec<MatchmakerId> = set
+            .iter()
+            .copied()
+            .filter(|id| !self.serves(*id, &set))
+            .collect();
+        let spare_matchmaker_runs = self
+            .matchmaker_ids()
+            .into_iter()
+            .any(|id| !set.contains(&id) && self.matchmaker(id).live.is_some());
         let decision = evaluate(&self.control.fresh, &self.spares(), &POLICY);
         judge(
             &decision,
@@ -466,6 +501,8 @@ impl Cluster {
                 down: &down,
                 spare_runs,
                 lingering: &lingering,
+                unserved: &unserved,
+                spare_matchmaker_runs,
             },
         )
     }
