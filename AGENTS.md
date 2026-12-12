@@ -769,8 +769,12 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   one-way method for each kind of packet, well-known endpoints, fault points for a repeated
   and a reordered packet), and the clock and random values on the moonpool providers. The
   program owns the moonpool-rpc runtime; one runtime carries many tasks, picked by the name
-  after the socket of their address (`ip:port/task`). The storage on moonpool-journal comes
-  next. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
+  after the socket of their address (`ip:port/task`). The storage is one moonpool-journal
+  (a bitcask) for each store of a task: a node, the round of its handover, a matchmaker.
+  A node keeps its scalars in the metainfo and raises its promise to its highest vote at
+  load; a matchmaker keeps its scalars as one record, so a batch stays whole. moonpool
+  comes from one git commit (`[patch.crates-io]` of the root `Cargo.toml`) until it
+  publishes. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
   (stage 1 of the journal plan): the four calls, a hash-chain workload, an operator that
   moves the journal onto spare nodes, retires the nodes that left and hands the
@@ -779,9 +783,9 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   journal controllers heal the journal onto a spare),
   four judges tested on hand-written histories, and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
-  `paros-journal` (`src/under_test.rs`), on the network of `paros-journal-moonpool` and a
-  storage in memory until the storage of that crate exists; it is judged at every level
-  without storage faults (calm to wipe). The judges and the
+  `paros-journal` (`src/under_test.rs`), on the network and the storage of
+  `paros-journal-moonpool`, on the simulated disk; it is judged at every level without
+  storage faults (calm to wipe). The judges and the
   operations share no code with it. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the

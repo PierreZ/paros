@@ -20,7 +20,7 @@
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
-//!   on a storage and a network in memory until its moonpool crate exists.
+//!   on the storage and the network of paros-journal-moonpool.
 //!
 //! The judges and the operations use no paros crate: they share no code
 //! with what they judge. The judges are tested on hand-written histories

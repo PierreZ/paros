@@ -3,11 +3,10 @@
 //! while an operator moves the journal onto spare nodes, retires the nodes
 //! that left, and hands the matchmakers over to spare matchmakers.
 //!
-//! The network is paros-journal-moonpool on moonpool-rpc, so the faults of
-//! the moonpool network reach the journal. The storage is the stand-in in
-//! memory (`journal_sim::under_test::stand_in`), which is honest up to the
-//! wipe level: the levels with storage faults come with the storage of
-//! paros-journal-moonpool. From the wipe level on, moonpool wipes the disk
+//! The network is paros-journal-moonpool on moonpool-rpc, and the storage
+//! is paros-journal-moonpool on moonpool-journal on the simulated disk, so
+//! the faults of the moonpool network and every reboot reach the journal.
+//! The levels with storage faults (torn writes, rot) come next. From the wipe level on, moonpool wipes the disk
 //! of a process that runs Paxos nodes, and the journal must heal onto a
 //! spare with nobody watching.
 

@@ -40,15 +40,16 @@
 //! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
 //! runtime, listening at its address, and the client of the workload owns
 //! one too. So the faults of the network of moonpool reach the journal. The
-//! storage is still a stand-in in memory ([`stand_in`]) until the storage of
-//! paros-journal-moonpool exists: it is honest for the levels with no
-//! storage fault, and the journal is judged at those levels only.
+//! storage is paros-journal-moonpool on moonpool-journal, on the simulated
+//! disk of each process ([`disks`]): a crash, a reboot and a wipe act on
+//! the files of the stores, and the stores merge their old files as they
+//! run.
 //!
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod disks;
 pub mod recorded;
-pub mod stand_in;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -84,8 +85,8 @@ use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::wipes_on;
 use crate::writes::WriteLimits;
+use disks::Disks;
 use recorded::{Framed, RecordedNetwork, RecordedStorage};
-use stand_in::Disks;
 
 /// The role of a node task of the first configuration.
 const NODE: &str = "node";
@@ -115,7 +116,7 @@ const CONTROLLER_POLICY: Policy = Policy {
 };
 
 /// The id of the journal of every seed.
-const JOURNAL: JournalId = JournalId(1);
+pub(crate) const JOURNAL: JournalId = JournalId(1);
 
 /// The key of the count of connections, for a fresh address for each.
 const CONNECTIONS: &str = "journal-sim connections";
@@ -125,7 +126,7 @@ const CONNECTIONS: &str = "journal-sim connections";
 /// (`crate::topology`), which are in processes of their own anyway.
 const CLIENT_PORT: u16 = 6000;
 
-/// One journal of `paros-journal` on moonpool-rpc and the stand-in disks.
+/// One journal of `paros-journal` on moonpool-rpc and moonpool-journal.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParosJournal {
     /// The level that the campaign runs at.
@@ -586,7 +587,10 @@ impl Tasks for ParosJournal {
         }
         if node && disks.blank(task.id) {
             if self.rebook_wiped {
-                disks.format_again(task.id, config.node_config(node_id(task.id)));
+                disks
+                    .format_again(ctx, task.id, config.node_config(node_id(task.id)))
+                    .await
+                    .map_err(stopped)?;
             } else {
                 // A node with no identity mark never runs under its id
                 // (`run_node` refuses it): its machine is a new node now,
@@ -605,7 +609,10 @@ impl Tasks for ParosJournal {
             )
             .await
         } else if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
-            let storage = disks.matchmaker(task.id, task.role == MATCHMAKER);
+            let storage = disks
+                .matchmaker(ctx, task.id, task.role == MATCHMAKER)
+                .await
+                .map_err(stopped)?;
             beside(
                 driver,
                 run_matchmaker(&config, matchmaker_id(task.id), storage, network),
@@ -613,11 +620,14 @@ impl Tasks for ParosJournal {
             .await
         } else {
             let id = node_id(task.id);
+            let (inner, rounds) = disks
+                .node(ctx, task.id, config.node_config(id))
+                .await
+                .map_err(stopped)?;
             let storage = RecordedStorage {
-                inner: disks.node(task.id, config.node_config(id)),
+                inner,
                 recorder: recorder.clone(),
             };
-            let rounds = disks.rounds(task.id);
             let network = RecordedNetwork {
                 inner: network,
                 recorder,
@@ -645,7 +655,7 @@ impl Tasks for ParosJournal {
 #[async_trait]
 impl System for ParosJournal {
     fn name(&self) -> &'static str {
-        "paros-journal on moonpool-rpc and the stand-in disks"
+        "paros-journal on moonpool-rpc and moonpool-journal"
     }
 
     fn survives_rot(&self) -> bool {

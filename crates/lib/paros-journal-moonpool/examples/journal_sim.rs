@@ -8,8 +8,11 @@
 //! program on a fourth machine makes the four calls through a handle, with
 //! its own runtime.
 //!
-//! The storage is in memory here: the storage on moonpool-journal is the
-//! next step of the plan. No fault of moonpool-sim is on. The two fault
+//! Each task keeps its state in its own moonpool journal on the simulated
+//! disk of its machine: the node in a [`NodeStore`], the round of its
+//! handover of the matchmakers in a [`RoundStore`], the matchmaker in a
+//! [`MatchmakerStore`]. The program formats each store once, before the
+//! task first runs. No fault of moonpool-sim is on. The two fault
 //! points of the adapter (a repeated and a held-back packet) fire as in
 //! every simulation, since moonpool-sim turns `buggify!` on for each
 //! iteration. The fault levels are in `crates/sim/journal-sim`.
@@ -17,9 +20,7 @@
 //! Run it with `cargo run -p paros-journal-moonpool --example journal_sim`.
 
 use std::future::Future;
-use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use futures::future::{self, Either};
@@ -28,16 +29,17 @@ use moonpool_sim::{
     Process, SimContext, SimProviders, SimulationBuilder, SimulationError, SimulationResult,
     Workload,
 };
-use paros_consensus::contract::MemStorage;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_consensus::membership::MatchmakerId;
-use paros_consensus::{NodeId, Value, WriteOp};
+use paros_consensus::{NodeId, Value};
 use paros_journal::config::JournalConfig;
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::ports::Storage;
-use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
-use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address, rpc_config};
+use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
+use paros_journal_moonpool::{
+    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, RoundStore, address,
+    rpc_config,
+};
 
 /// The id of the journal.
 const JOURNAL: JournalId = JournalId(1);
@@ -71,78 +73,6 @@ fn journal() -> JournalConfig {
             )
         }),
     )
-}
-
-/// The disk of a node, in memory, formatted with the node's identity at
-/// its creation. A persist is durable when it returns.
-struct NodeDisk(Arc<Mutex<MemStorage>>);
-
-impl Storage for NodeDisk {
-    type Image = Option<MemStorage>;
-    type Write = WriteOp;
-
-    fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
-        future::ready(Ok(Some(
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        )))
-    }
-
-    fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .apply(writes);
-        future::ready(Ok(()))
-    }
-}
-
-/// The disk of the round of a node's handover of the matchmakers, in
-/// memory. This example hands nothing over: the round stays 0.
-struct RoundDisk(Arc<Mutex<u64>>);
-
-impl Storage for RoundDisk {
-    type Image = HandoverRound;
-    type Write = HandoverRound;
-
-    fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
-        future::ready(Ok(HandoverRound(
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner),
-        )))
-    }
-
-    fn persist(&mut self, writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
-        if let Some(HandoverRound(round)) = writes.last() {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = *round;
-        }
-        future::ready(Ok(()))
-    }
-}
-
-/// The disk of a matchmaker, in memory, formatted at its creation.
-struct MatchmakerDisk(Arc<Mutex<MemRegistry>>);
-
-impl Storage for MatchmakerDisk {
-    type Image = MemRegistry;
-    type Write = MatchmakerWriteOp;
-
-    fn load(&mut self) -> impl Future<Output = io::Result<MemRegistry>> {
-        future::ready(Ok(self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()))
-    }
-
-    fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> impl Future<Output = io::Result<()>> {
-        let mut disk = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        for write in writes {
-            disk.apply(write);
-        }
-        future::ready(Ok(()))
-    }
 }
 
 fn failed(error: impl std::fmt::Display) -> SimulationError {
@@ -194,16 +124,49 @@ impl Process for Machine {
         let matchmaker_network = journal_rpc
             .network(&config, &config.matchmakers[&matchmaker])
             .map_err(failed)?;
-        let node_disk = NodeDisk(Arc::new(Mutex::new(MemStorage::new(
+        // The machine boots once, so it formats its stores here. A program
+        // that restarts formats a store only at the first boot of its task:
+        // a format clears what the store holds.
+        let provider = ctx.storage().clone();
+        let at = |kind| journal_id(JOURNAL, kind, n);
+        let (node_dir, round_dir, matchmaker_dir) = (
+            format!("journal/node-{n}"),
+            format!("journal/round-{n}"),
+            format!("journal/matchmaker-{n}"),
+        );
+        let store = StoreConfig::small();
+        let (node_id, round_id) = (at(StoreKind::Node), at(StoreKind::Round));
+        let matchmaker_id = at(StoreKind::Matchmaker);
+        NodeStore::format(
+            provider.clone(),
+            &node_dir,
+            node_id,
+            store,
             config.node_config(node),
-        ))));
-        let matchmaker_disk = MatchmakerDisk(Arc::new(Mutex::new(MemRegistry::formatted())));
+        )
+        .await
+        .map_err(failed)?;
+        RoundStore::format(provider.clone(), &round_dir, round_id, store)
+            .await
+            .map_err(failed)?;
+        MatchmakerStore::format(
+            provider.clone(),
+            &matchmaker_dir,
+            matchmaker_id,
+            store,
+            true,
+        )
+        .await
+        .map_err(failed)?;
+        let node_disk = NodeStore::new(provider.clone(), &node_dir, node_id, store);
+        let round_disk = RoundStore::new(provider.clone(), &round_dir, round_id, store);
+        let matchmaker_disk = MatchmakerStore::new(provider, &matchmaker_dir, matchmaker_id, store);
         let tasks = future::join(
             run_node(
                 &config,
                 node,
                 node_disk,
-                RoundDisk(Arc::new(Mutex::new(0))),
+                round_disk,
                 node_network,
                 MoonpoolClock(ctx.time().clone()),
                 MoonpoolRandom(ctx.random().clone()),

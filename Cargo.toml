@@ -12,6 +12,24 @@ paros-consensus = { path = "crates/lib/paros-consensus", version = "0.2.0", defa
 paros-controller = { path = "crates/lib/paros-controller", version = "0.2.0", default-features = false }
 
 
+# moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
+# storage of paros-journal-moonpool needs the bitcask moonpool-journal, which
+# is not on crates.io yet. Every moonpool crate of the build comes from that
+# one commit, so the simulator, its storage provider and the journal agree.
+# The lines of the crates keep their crates.io `version`: a publish replaces
+# this patch with that version, so a release of paros waits until moonpool
+# publishes the commit (accepted, Pierre 2026-12-11).
+[patch.crates-io]
+moonpool-assertions = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-buggify = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-core = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-explorer = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-journal = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-rpc = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-sim = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "989b6d531ce5ba2399775d3ba8bfe15843f99cee" }
+
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
