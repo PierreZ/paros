@@ -160,7 +160,7 @@ impl ParosJournal {
     /// wipes: the kill policy lets a configuration lose one node more than
     /// a majority allows and asks for no spare, and the shard gate of
     /// moonpool, the second guard, is off for the nodes. A judge must turn red on it: the edge of
-    /// [`kill_policy`] is the edge.
+    /// `kill_policy` is the edge.
     #[must_use]
     pub fn past_the_edge() -> Self {
         Self {
@@ -631,10 +631,17 @@ impl Tasks for ParosJournal {
                 recorder: recorder.clone(),
             };
             let rounds = disks.rounds(task.id);
+            let retiring = {
+                let (retired, id) = (retired.clone(), task.id);
+                Arc::new(move || {
+                    retired.lock().insert(id);
+                })
+            };
             let network = RecordedNetwork {
                 inner: network,
                 recorder: recorder.clone(),
                 named: std::sync::Mutex::new(None),
+                retiring,
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
@@ -825,9 +832,7 @@ fn refusal(error: CallError) -> Answer {
         CallError::LeaderRefused(at) => Answer::LeaderRefused(view(at)),
         CallError::TruncateRefused(at) => Answer::TruncateRefused(view(at)),
         CallError::Unknown => Answer::Unknown,
-        CallError::WrongMode(at) => {
-            panic!("a single-writer call refused as the other mode: {at:?}")
-        }
+        CallError::WrongMode(at) => Answer::WrongMode(view(at)),
         CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::ChangeRefused(_)

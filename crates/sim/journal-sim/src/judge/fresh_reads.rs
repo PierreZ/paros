@@ -63,7 +63,7 @@ impl FreshReads {
         }
         match answer {
             Answer::Written { seq, count } | Answer::Duplicate { seq, count } => {
-                self.next.raise(at, seq.0 + count);
+                self.next.raise(at, seq.0.saturating_add(*count));
             }
             answer => {
                 if let Some(view) = answer.view() {

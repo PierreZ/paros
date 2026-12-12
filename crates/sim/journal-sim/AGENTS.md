@@ -12,9 +12,41 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shares its code.
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
-- `src/judge.rs` and `src/judge/`: the four judges (chain, fresh reads,
-  fence, votes; votes also turns red on any event of a wiped acceptor).
-  Pure state machines over the stream.
+- `src/judge.rs` and `src/judge/`: the five judges (chain, fresh reads,
+  fence, inputs, votes; votes also turns red on any event of a wiped
+  acceptor). Pure state machines over the stream. The judge of inputs
+  holds each input that the journal must refuse (the unset leader uuid, an
+  empty write, a write at `u64::MAX`, a set leader to zero or to its old
+  leader or from a leader that never led, a change with no member, outside
+  the pool or from a forged tag or generation, a retire of a node that
+  retired) to its exact refusal: never an acceptance, never another
+  answer.
+- `src/inputs.rs`: the input classes of each call and each change (the
+  leader, the position, the size of a write, the `max` of a read, the set
+  of a move...), judged from what the caller knew when it sent the call.
+  The workload records the classes of each call (`Event::Input`) and a
+  campaign counts the seeds that drew each one, so the test at the
+  message level asks for every class in `CLASSES`. `OUTSIDE_THE_CONTRACT`
+  lists the classes that the contract leaves to the caller (a uuid that
+  led before, a move that names a node that left, a retire of a node
+  outside the configuration or outside the pool): the workload never
+  draws them. The journal controller retires the nodes that left; the
+  operator only asks a retire of a member or of a retired node, as edges.
+- `src/edges.rs`: the calls that a careful client never makes (the
+  unset or a foreign leader, an empty write, a write past the end or at a
+  taken position, a record above the byte limit, reads below the first or
+  past the last position, `max` 0 or `u32::MAX`, truncates past the end
+  that let every record go, odd set leaders), and the weights of the kinds
+  of call of a seed. Each seed turns each edge on with odds of three in
+  four and draws its rate; a client takes each case of an edge that is on
+  early, then at the rate. The operator has its own edges (moves from a
+  stale or forged tag, onto the members in force, outside the pool, onto
+  no member, with a repeated node, onto one, two or four nodes, while a
+  move runs; retires of a member and of a node that retired; the same
+  shapes for a handover). An odd write links to H at its position (from
+  the log of the run when the position may be the end), so the chain stays
+  whole when the journal takes it rightly, and breaks when it takes it
+  wrongly.
 - `src/workload.rs`: the workload. The writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. A block is padded
@@ -93,20 +125,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-<<<<<<< HEAD
   recorded event; at the reboot level a leader that fills the orphan vote
   that a member reports on its beat ack (#1709 (orphan vote blocks reads));
-  at the wipe level a wiped node, and the quiet tail waits
-  until the configuration in force names no wiped node (the heal). The
-  planted break of a wiped node that comes back under its id turns red in
-  the judge of votes.
-=======
-  recorded event; at the wipe level a wiped node, and the quiet tail waits
-  until the configuration in force names no wiped node (the heal), and a
-  seed loses more than one process. The planted break of a wiped node that
-  comes back under its id turns red in the judge of votes, and the planted
-  break one node past the edge turns a seed red.
->>>>>>> origin/main
+  at the message level every input class (`src/inputs.rs`) and each
+  refusal that the odd inputs ask for; at the wipe level a wiped node, and
+  the quiet tail waits until the configuration in force names no wiped
+  node (the heal), and a seed loses more than one process. The planted
+  break of a wiped node that comes back under its id turns red in the
+  judge of votes, and the planted break one node past the edge turns a
+  seed red.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk
