@@ -294,7 +294,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         if next.first > before.first {
             batch.truncate_prefix(next.first.0);
         }
-        if next != before {
+        // The metainfo witnesses every batch that writes (its high-water
+        // mark): a last batch that no metainfo names reads as torn when its
+        // hints are damaged, and a vote that `persist` returned for would be
+        // lost in silence. Witnessed, a double fault of it is a refusal at
+        // every load.
+        if next != before || !puts.is_empty() {
             batch.set_meta(next.encode()?);
         }
         if batch.is_empty() {

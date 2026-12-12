@@ -99,6 +99,7 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
                 [0; ID_SIZE],
                 encode(&MatchmakerHardState::formatted())?,
             );
+            batch.set_meta(MARK.to_vec());
             journal
                 .commit(batch)
                 .await
@@ -229,6 +230,11 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         if batch.is_empty() {
             return Ok(());
         }
+        // The metainfo witnesses the batch (its high-water mark): a last
+        // batch that no metainfo names reads as torn when its hints are
+        // damaged, and its loss would be silent. Witnessed, a double fault
+        // of it is a refusal at every load.
+        batch.set_meta(MARK.to_vec());
         let committed = match open.journal.commit(batch).await {
             Ok(()) => merge(&mut open.journal).await,
             Err(failed) => Err(commit_failed(

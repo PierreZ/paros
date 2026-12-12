@@ -265,6 +265,62 @@ fn a_damaged_record_reads_as_faulty_until_a_write_repairs_it() {
     });
 }
 
+/// Flips one byte of every copy of `marker` in every file under `dir`.
+fn damage_everywhere(dir: &Dir, marker: &[u8]) -> usize {
+    let mut flipped = 0;
+    for file in std::fs::read_dir(&dir.0).expect("a store dir") {
+        let path = file.expect("an entry").path();
+        let mut bytes = std::fs::read(&path).expect("a file");
+        let mut changed = false;
+        let mut from = 0;
+        while let Some(at) = bytes[from..]
+            .windows(marker.len())
+            .position(|w| w == marker)
+        {
+            bytes[from + at] ^= 0xff;
+            from += at + marker.len();
+            changed = true;
+            flipped += 1;
+        }
+        if changed {
+            std::fs::write(&path, bytes).expect("write back");
+        }
+    }
+    flipped
+}
+
+/// The last batch of votes under an unchanged promise is witnessed by the
+/// metainfo: when its hint and its entry both rot, the store refuses on
+/// damage at the load, and it never returns an image without a vote that
+/// `persist` returned for (#1745).
+#[test]
+fn a_double_fault_of_the_last_batch_refuses_as_damage() {
+    let dir = Dir::new("node-double-fault");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        let first = vec![promise, accept(0, ballot(1, 2), write(0, b"first"))];
+        store.persist(&first).await.expect("persist");
+        // Only votes, under the same promise: the scalars do not change.
+        let last_ballot = ballot(0x0123_4567_89ab_cdef, 2);
+        let last = vec![accept(1, last_ballot, write(1, b"last"))];
+        store.persist(&last).await.expect("persist");
+        drop(store);
+        // The id of the last vote is in its entry header and in its hint
+        // record, and nowhere else.
+        assert_eq!(damage_everywhere(&dir, &ballot_id(last_ballot)), 2);
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let refused = store.load().await.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+    });
+}
+
 /// moonpool writes the metainfo after the entries of a batch, so a crash
 /// can keep a vote and lose its promise: the boot promise covers the vote.
 #[test]
