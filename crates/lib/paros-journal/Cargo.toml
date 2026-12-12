@@ -22,6 +22,7 @@ exclude = ["AGENTS.md", "CLAUDE.md"]
 # marks are inert outside a simulation.
 [dependencies]
 paros-consensus.workspace = true
+paros-controller.workspace = true
 moonpool-buggify = "0.9.0"
 serde = { version = "1", features = ["derive"], optional = true }
 
@@ -29,7 +30,7 @@ serde = { version = "1", features = ["derive"], optional = true }
 # packets of `wire` and on `Address`, so a network can put a packet in bytes
 # (paros-journal-moonpool does). It decides nothing.
 [features]
-serde = ["dep:serde", "paros-consensus/serde"]
+serde = ["dep:serde", "paros-consensus/serde", "paros-controller/serde"]
 
 [lints]
 workspace = true

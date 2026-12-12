@@ -73,19 +73,21 @@ fn journal() -> JournalConfig {
     )
 }
 
-/// The disk of a node, in memory. A persist is durable when it returns.
+/// The disk of a node, in memory, formatted with the node's identity at
+/// its creation. A persist is durable when it returns.
 struct NodeDisk(Arc<Mutex<MemStorage>>);
 
 impl Storage for NodeDisk {
-    type Image = MemStorage;
+    type Image = Option<MemStorage>;
     type Write = WriteOp;
 
-    fn load(&mut self) -> impl Future<Output = io::Result<MemStorage>> {
-        future::ready(Ok(self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()))
+    fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+        future::ready(Ok(Some(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )))
     }
 
     fn persist(&mut self, writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {

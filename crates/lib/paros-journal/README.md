@@ -9,22 +9,33 @@ This version runs in the simulation only (stage 1 of the journal plan): one
 journal, a single writer, a majority, and a fixed set of matchmakers. The
 nodes change: an operator moves the journal onto spare nodes of the pool
 (`Handle::reconfigure`) and retires the nodes that left (`Handle::retire`).
+A journal controller (`task::run_controller`, the rules of
+`paros-controller`) does the same with nobody watching: it replaces a node
+that stays silent, for example a node whose disk was wiped, with a spare. A
+wiped node never runs again under its id: its storage holds no identity
+mark, and `run_node` refuses it.
 
 ## Reading order
 
 1. `examples/journal.rs`: a program that is not paros. It runs three nodes,
-   a spare node, three matchmakers and one handle in one process, on a
-   storage and a network in memory, and makes the four calls. Then it moves
-   the journal onto the spare node and retires the node that left.
+   two spare nodes, three matchmakers, a spare matchmaker, a journal
+   controller and one handle in one process, on a storage and a network in
+   memory, and makes the four calls. Then it moves the journal onto a spare
+   node, retires the node that left, and hands the matchmakers over. Last,
+   a node loses its disk, its machine comes back as the other spare, and the
+   controller moves the journal onto it.
 2. `src/ports.rs`: the four traits that a program implements: the storage,
    the network, the clock and the random values. The library does no I/O
    and starts no runtime.
 3. `src/handle.rs`: the four calls, their answers and their refusals, and
    the three calls of an operator: members, reconfigure, retire.
 4. `src/task.rs` and `src/task/`: the tasks, one plain loop for each kind of
-   role. Each loop takes one input, steps its role, writes the batch, and
-   only then sends. A role holds its inputs while a batch is in flight.
-5. `src/wire.rs`: the nine calls of the protocol, which carry the types of
+   role (a node, a matchmaker, a journal controller). The node and the
+   matchmaker loops take one input, step their role, write the batch, and
+   only then send. A role holds its inputs while a batch is in flight. The
+   controller persists nothing: each beat it asks for feedback and carries
+   the order of the rules.
+5. `src/wire.rs`: the ten calls of the protocol, which carry the types of
    `paros-consensus` as they are.
 6. `src/config.rs`: the configuration of one journal: the pool of nodes,
    the first configuration, the matchmakers.

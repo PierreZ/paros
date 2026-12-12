@@ -757,10 +757,13 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   runs the handover with its decree round on a storage of its own), the `shard!`
   declarations of the holders of its data, and the four traits a program implements
   (storage, network, clock, random). Pure: its one crate outside the workspace is `moonpool-buggify`,
-  for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). Its example `journal` runs
-  three nodes, a spare node, three matchmakers, a spare matchmaker and a handle in memory,
-  with a small executor of its own, moves the journal onto the spare node, and hands the
-  matchmakers over to a set with the spare matchmaker.
+  for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). It also runs the rules
+  of `paros-controller` as one more task, the journal controller, which replaces a node
+  that stays silent with a spare; a node whose storage holds no identity mark (a wiped
+  disk) never runs under its id again. Its example `journal` runs three nodes, two spare
+  nodes, three matchmakers, a spare matchmaker, a controller and a handle in memory,
+  with a small executor of its own, moves the journal onto a spare node, hands the
+  matchmakers over to a set with the spare matchmaker, and heals a wiped node.
 - `crates/lib/paros-journal-moonpool` — the moonpool side of the journal, layer 6 (an
   adapter): the network of paros-journal on moonpool-rpc (one protobuf envelope, one
   one-way method for each kind of packet, well-known endpoints, fault points for a repeated

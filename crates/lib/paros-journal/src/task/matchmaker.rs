@@ -1,5 +1,6 @@
 //! The loop of a matchmaker: a `Matchmaker` of paros-consensus, its storage
-//! and its network. A matchmaker has no clock: it only answers.
+//! and its network. A matchmaker has no clock: it only answers, the
+//! requests of the nodes and the questions of a journal controller.
 
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
@@ -9,7 +10,7 @@ use paros_consensus::membership::MatchmakerId;
 use crate::config::{JournalConfig, Role};
 use crate::ports::{Network, Storage};
 use crate::task::TaskError;
-use crate::wire::Packet;
+use crate::wire::{Feedback, Packet};
 
 /// Runs matchmaker `id` of the journal until its storage or its network
 /// fails.
@@ -41,10 +42,17 @@ where
     drop(image);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
-        // Only a request of a node reaches a matchmaker. Anything else is
-        // not for it: a correct peer does not send it here.
-        let Packet::ToMatchmaker(request) = packet else {
-            continue;
+        // A request of a node, or a controller that asks for the feedback,
+        // reaches a matchmaker. Anything else is not for it: a correct peer
+        // does not send it here.
+        let request = match packet {
+            Packet::ToMatchmaker(request) => request,
+            Packet::AskFeedback { reply_to } => {
+                let feedback = Feedback::Matchmaker(matchmaker.feedback());
+                let _ = network.send(&reply_to, Packet::Feedback(feedback)).await;
+                continue;
+            }
+            _ => continue,
         };
         matchmaker.step(request);
         let ready = matchmaker.ready();

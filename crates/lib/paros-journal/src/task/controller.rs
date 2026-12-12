@@ -1,0 +1,435 @@
+//! The loop of a journal controller: the rules of `paros-controller` over
+//! the feedback of the tasks of one journal.
+//!
+//! At each beat the controller ages its view, asks every node and every
+//! matchmaker of the journal for its feedback ([`Packet::AskFeedback`]),
+//! and evaluates the rules once. Between two beats it keeps each feedback
+//! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
+//! call that an operator makes: a reconfiguration to the leader, a
+//! retirement to the node. The answer to an order shows only in the next
+//! feedback, with one exception: a reconfiguration refused because the
+//! matchmakers hold a node of it retired ([`ChangeRefusal::Retired`]). The
+//! rules pick the first spare, so without that answer the controller would
+//! send the same refused order at every beat, for ever. The controller
+//! persists nothing and sends nothing else: a controller that restarts
+//! knows nothing and holds until feedback arrives, and two controllers at
+//! one time are safe (`paros_controller`, "Two controllers at the same time
+//! are safe").
+
+use std::collections::BTreeSet;
+
+use paros_consensus::NodeId;
+use paros_consensus::membership::QuorumSystem;
+use paros_controller::{Decision, Order, Policy, View, evaluate};
+
+use crate::config::{Address, JournalConfig};
+use crate::ports::{Clock, Network};
+use crate::race::{First, first};
+use crate::task::TaskError;
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
+
+/// Runs a journal controller of the journal of `config` at `me`, with the
+/// thresholds of `policy`, until its network fails.
+///
+/// The controller offers as spares the spare nodes of the journal
+/// ([`JournalConfig::spares`]) that no configuration it saw named, that no
+/// matchmaker checked for a retirement, and that no reconfiguration onto it
+/// was refused as retired. A spare that never was a
+/// member hears the floor of the leader like a node that left, so only this
+/// memory tells the two apart: the rules retire a node that left (rule 6 of
+/// `paros_controller::rules`), and never a spare that the controller
+/// offers. A controller that restarts forgets what it saw: it may offer
+/// again a spare that was a member and left. When the matchmakers hold it
+/// retired, the leader refuses the order as retired, and the controller
+/// offers the next spare. That costs a
+/// lost order at most, never safety (the module doc of `paros_controller::rules`). The
+/// rules take a spare only once it answers, so a node that never answers
+/// is never a spare. The memory is wide on purpose: a spare that only a
+/// campaign that lost named leaves the spares too, and the rules may then
+/// retire it. That uses up a spare, never safety. A spare that was a member
+/// and that the matchmakers did not hold retired may be offered again by a
+/// restarted controller, and join again: the rules then retire it only once
+/// it leaves again. A node whose storage was wiped never runs under its
+/// id again ([`super::run_node`]): it is silent, and the controller
+/// replaces it with a spare.
+///
+/// # Errors
+///
+/// The network of the controller stopped ([`TaskError::Network`]).
+///
+/// # Panics
+///
+/// When a tunable is below its floor
+/// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
+/// when `policy.silent_windows` is zero.
+pub async fn run_controller<N, C>(
+    config: &JournalConfig,
+    me: Address,
+    network: N,
+    clock: C,
+    policy: Policy,
+) -> Result<(), TaskError>
+where
+    N: Network,
+    C: Clock,
+{
+    config.tunables.assert_valid();
+    assert!(
+        policy.silent_windows > 0,
+        "a member is silent for one window at least"
+    );
+    let beat = config.tunables.controller_tick;
+    let mut controller = Controller {
+        config,
+        me,
+        network,
+        view: View::new(),
+        named: BTreeSet::new(),
+        refused: BTreeSet::new(),
+        last_order: None,
+        next_call: 0,
+    };
+    let mut next_beat = clock.now();
+    loop {
+        let wait = next_beat.saturating_sub(clock.now());
+        // A due beat goes first: `first` polls the network before the clock,
+        // so steady feedback would otherwise starve the beats.
+        if wait.is_zero() {
+            controller.beat(&policy).await;
+            next_beat += beat;
+            continue;
+        }
+        match first(controller.network.receive(), clock.sleep(wait)).await {
+            First::Left(packet) => controller.take(packet.map_err(TaskError::Network)?),
+            First::Right(()) => {
+                controller.beat(&policy).await;
+                next_beat += beat;
+            }
+        }
+    }
+}
+
+/// A controller and its view.
+struct Controller<'a, N> {
+    config: &'a JournalConfig,
+    me: Address,
+    network: N,
+    view: View,
+    /// Every node that a configuration in a feedback named.
+    named: BTreeSet<NodeId>,
+    /// The spares of a reconfiguration that the leader refused because the
+    /// matchmakers hold one of them retired.
+    refused: BTreeSet<NodeId>,
+    /// The id of the last reconfiguration call and the spares that it adds.
+    /// An answer to an older call is late: the rules sent a newer order.
+    last_order: Option<(u64, Vec<NodeId>)>,
+    /// The id of the next call that carries an order.
+    next_call: u64,
+}
+
+impl<N: Network> Controller<'_, N> {
+    /// Keeps a feedback, and the spares of a reconfiguration refused as
+    /// retired. Every other packet is not for a controller (the other
+    /// answers to an order included: the next feedback shows what it did).
+    fn take(&mut self, packet: Packet) {
+        match packet {
+            Packet::Answer {
+                id,
+                answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
+            } => {
+                if let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id) {
+                    self.refused.extend(adds);
+                }
+            }
+            Packet::Feedback(Feedback::Node(feedback))
+                if self.config.nodes.contains_key(&feedback.id) =>
+            {
+                self.named
+                    .extend(feedback.acceptors.members().iter().copied());
+                let prior = feedback.leading.iter().flat_map(|leading| &leading.prior);
+                for config in prior {
+                    self.named.extend(config.members().iter().copied());
+                }
+                self.view.observe_node(feedback);
+            }
+            Packet::Feedback(Feedback::Matchmaker(feedback))
+                if self.config.matchmakers.contains_key(&feedback.id) =>
+            {
+                if let Some((_, effective)) = &feedback.effective {
+                    self.named.extend(effective.members().iter().copied());
+                }
+                self.view.observe_matchmaker(feedback);
+            }
+            // A feedback of a task that the journal does not have, or a
+            // packet that is not a feedback.
+            _ => {}
+        }
+    }
+
+    /// One beat: age the view, ask every task again, and carry the order
+    /// of the rules, if any.
+    async fn beat(&mut self, policy: &Policy) {
+        self.view.tick();
+        let ask = Packet::AskFeedback {
+            reply_to: self.me.clone(),
+        };
+        let tasks = self
+            .config
+            .nodes
+            .values()
+            .chain(self.config.matchmakers.values());
+        for address in tasks {
+            let _ = self.network.send(address, ask.clone()).await;
+        }
+        let spares = self.spares();
+        if let Decision::Order(order) = evaluate(&self.view, &spares, policy) {
+            self.carry(order).await;
+        }
+    }
+
+    /// The nodes that the controller offers to replace a silent member:
+    /// the spares of the journal that no configuration it saw named, that
+    /// no matchmaker checked for a retirement, and that no refused
+    /// reconfiguration added.
+    fn spares(&self) -> Vec<NodeId> {
+        let checked = |id: &NodeId| {
+            self.view
+                .nodes()
+                .get(id)
+                .is_some_and(|aged| aged.feedback.retire_mark.checked)
+        };
+        self.config
+            .spares()
+            .into_iter()
+            .filter(|id| !self.named.contains(id) && !self.refused.contains(id) && !checked(id))
+            .collect()
+    }
+
+    /// Sends the call that carries `order` to the node that carries it.
+    ///
+    /// A node rebuilds the configuration of a reconfiguration call as a
+    /// majority of its members, and `since` alone fences the call (the
+    /// node refuses it when the configuration in force moved). So the order
+    /// must ask for a majority with no proxy leader and no replica: the
+    /// journal of this version has none.
+    async fn carry(&mut self, order: Order) {
+        let id = self.next_call;
+        let (to, call) = match order {
+            Order::Reconfigure {
+                leader,
+                since,
+                config,
+                ..
+            } => {
+                assert_eq!(
+                    config.quorum_system(),
+                    QuorumSystem::Majority,
+                    "the journal asks for majority configurations only"
+                );
+                assert!(!config.has_proxies(), "the journal has no proxy leader");
+                assert!(!config.has_replicas(), "the journal has no replica");
+                let members = config.members().to_vec();
+                let adds = members
+                    .iter()
+                    .filter(|id| self.config.spares().contains(id))
+                    .copied()
+                    .collect();
+                self.last_order = Some((id, adds));
+                (leader, ClientCall::Reconfigure { since, members })
+            }
+            Order::Retire { node, .. } => (node, ClientCall::Retire),
+        };
+        let Some(address) = self.config.nodes.get(&to) else {
+            return;
+        };
+        let packet = Packet::Call {
+            reply_to: self.me.clone(),
+            id,
+            call,
+        };
+        self.next_call += 1;
+        let _ = self.network.send(address, packet).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::future::Future;
+    use std::io;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use paros_consensus::contract::MemStorage;
+    use paros_consensus::contract::feedback::NodeFeedback;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+    use paros_consensus::{Ballot, ColocatedNode};
+
+    use super::*;
+
+    /// A network that records each packet it sends and delivers nothing.
+    #[derive(Default)]
+    struct Recording(RefCell<Vec<(Address, Packet)>>);
+
+    impl Network for Recording {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.0.borrow_mut().push((to.clone(), packet));
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// Five nodes, members 1, 2 and 3; nodes 4 and 5 are spares.
+    fn journal() -> JournalConfig {
+        let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        JournalConfig::new(JournalId(1), nodes, matchmakers).with_members([1, 2, 3].map(NodeId))
+    }
+
+    fn controller(config: &JournalConfig) -> Controller<'_, Recording> {
+        Controller {
+            config,
+            me: Address("controller".to_owned()),
+            network: Recording::default(),
+            view: View::new(),
+            named: BTreeSet::new(),
+            refused: BTreeSet::new(),
+            last_order: None,
+            next_call: 0,
+        }
+    }
+
+    /// The feedback of node `id` just after it booted.
+    fn feedback(config: &JournalConfig, id: u64) -> NodeFeedback {
+        let storage = MemStorage::new(config.node_config(NodeId(id)));
+        ColocatedNode::new(&storage, config.limits).feedback()
+    }
+
+    fn majority(members: [u64; 3]) -> AcceptorConfig {
+        AcceptorConfig::new(members.map(NodeId).to_vec(), QuorumSystem::Majority)
+    }
+
+    fn done<F: Future>(future: F) -> F::Output {
+        let mut future = pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            std::task::Poll::Ready(output) => output,
+            std::task::Poll::Pending => panic!("a send to a recording network is at once"),
+        }
+    }
+
+    #[test]
+    fn a_spare_that_no_configuration_named_is_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // A spare that hears the floor of the leader reports it like a node
+        // that left. It is still a spare.
+        let mut spare = feedback(&config, 4);
+        spare.retirement_unchecked = Some(Ballot::zero());
+        controller.take(Packet::Feedback(Feedback::Node(spare)));
+        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_a_configuration_named_is_not_offered_again() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut member = feedback(&config, 1);
+        member.acceptors = majority([1, 2, 4]);
+        controller.take(Packet::Feedback(Feedback::Node(member)));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+        // Node 4 leaves the configuration again: it stays out of the
+        // spares, so the rules may retire it.
+        let mut member = feedback(&config, 1);
+        member.acceptors = majority([1, 2, 3]);
+        controller.take(Packet::Feedback(Feedback::Node(member)));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_whose_retirement_was_checked_is_not_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut spare = feedback(&config, 5);
+        spare.retire_mark.checked = true;
+        controller.take(Packet::Feedback(Feedback::Node(spare)));
+        assert_eq!(controller.spares(), [NodeId(4)]);
+    }
+
+    #[test]
+    fn a_feedback_of_a_node_outside_the_journal_is_dropped() {
+        let config = journal();
+        let mut controller = controller(&config);
+        let mut stranger = feedback(&config, 1);
+        stranger.id = NodeId(9);
+        stranger.acceptors = majority([1, 4, 5]);
+        controller.take(Packet::Feedback(Feedback::Node(stranger)));
+        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+        assert!(controller.view.nodes().is_empty());
+    }
+
+    #[test]
+    fn a_reconfiguration_refused_as_retired_drops_its_spare() {
+        let config = journal();
+        let mut controller = controller(&config);
+        done(controller.carry(Order::Reconfigure {
+            leader: NodeId(1),
+            ballot: Ballot::zero(),
+            since: Ballot::zero(),
+            config: majority([1, 2, 4]),
+        }));
+        let sent = controller.network.0.borrow();
+        let [(to, Packet::Call { id, call, .. })] = sent.as_slice() else {
+            panic!("one call to the leader: {sent:?}");
+        };
+        assert_eq!(to.0, "node-1");
+        assert_eq!(
+            *call,
+            ClientCall::Reconfigure {
+                since: Ballot::zero(),
+                members: [1, 2, 4].map(NodeId).to_vec(),
+            }
+        );
+        let id = *id;
+        drop(sent);
+        // Another refusal, or an answer to another call, changes nothing:
+        // the next feedback shows what the order did.
+        let refusal = |id, refusal| Packet::Answer {
+            id,
+            answer: ClientAnswer::ChangeRefused(refusal),
+        };
+        controller.take(refusal(id, ChangeRefusal::Moving));
+        controller.take(refusal(id + 1, ChangeRefusal::Retired));
+        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+        // The matchmakers hold node 4 retired: the rules get node 5 next.
+        controller.take(refusal(id, ChangeRefusal::Retired));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_retirement_goes_to_the_node() {
+        let config = journal();
+        let mut controller = controller(&config);
+        done(controller.carry(Order::Retire {
+            node: NodeId(3),
+            watermark: Ballot::zero(),
+        }));
+        let sent = controller.network.0.borrow();
+        let [(to, Packet::Call { call, .. })] = sent.as_slice() else {
+            panic!("one call to the node: {sent:?}");
+        };
+        assert_eq!(to.0, "node-3");
+        assert_eq!(*call, ClientCall::Retire);
+        assert!(controller.last_order.is_none());
+    }
+}

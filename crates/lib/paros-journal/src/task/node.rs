@@ -19,7 +19,7 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{HandoverRound, TaskError};
-use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
 /// leader runs the slot itself. A journal of this version has no proxy
@@ -89,10 +89,22 @@ enum Flow {
 /// network fails.
 ///
 /// The node boots from `storage`, and its handover from `rounds`
-/// ([`HandoverRound`]): a fresh storage is a new node of the
-/// pool (a member of the first configuration, or a spare), a storage that
-/// a crash left is the same node again. It then takes one input at a time
-/// and beats every [`Tunables::tick`](crate::config::Tunables::tick).
+/// ([`HandoverRound`]): a storage that holds only its identity mark is a
+/// new node of the pool (a member of the first configuration, or a spare),
+/// a storage that a crash left is the same node again. It then takes one
+/// input at a time and beats every
+/// [`Tunables::tick`](crate::config::Tunables::tick).
+///
+/// **The identity mark.** The program formats the storage of a node once,
+/// when it creates the node: the storage then holds the `Config` of the
+/// node, with its id and its journal. A storage that holds no mark (a wiped disk, or one
+/// that was never formatted) loads as `None`, and the node does not run:
+/// [`TaskError::Blank`]. A node that lost its disk forgot its promises and
+/// its votes, so its old id would break the safety of the journal. The
+/// program gives the machine a new id, as a spare, and a journal
+/// controller replaces the lost node ([`crate::task::run_controller`]).
+/// The core never books a removed id again, so the new id is the only way
+/// back.
 ///
 /// It returns `Ok(())` when it retired ([`ClientCall::Retire`]): no
 /// configuration needs it any more, and the matchmakers refuse every later
@@ -102,14 +114,15 @@ enum Flow {
 ///
 /// # Errors
 ///
-/// The storage or the network failed ([`TaskError`]), or the journal has
-/// no node `id`.
+/// The storage or the network failed ([`TaskError`]), the journal has no
+/// node `id`, or the storage holds no identity mark, or the mark of
+/// another node or of another journal.
 ///
 /// # Panics
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
-pub async fn run_node<S, D, N, C, R>(
+pub async fn run_node<S, I, D, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
     mut storage: S,
@@ -119,8 +132,8 @@ pub async fn run_node<S, D, N, C, R>(
     random: R,
 ) -> Result<(), TaskError>
 where
-    S: Storage<Write = WriteOp>,
-    S::Image: paros_consensus::Storage,
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
     D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
     C: Clock,
@@ -130,7 +143,21 @@ where
         return Err(TaskError::NotInJournal(Role::Node(id)));
     }
     config.tunables.assert_valid();
-    let image = storage.load().await.map_err(TaskError::Storage)?;
+    let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
+        return Err(TaskError::Blank(id));
+    };
+    let (holds, of) = {
+        let mark = image.initial_state().1;
+        (mark.id, mark.journal)
+    };
+    if holds != id || of != config.journal {
+        return Err(TaskError::NotItsStorage {
+            id,
+            journal: config.journal,
+            holds,
+            of,
+        });
+    }
     let core = ColocatedNode::new(&image, config.limits);
     drop(image);
     let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
@@ -203,9 +230,13 @@ where
                 call: ClientCall::Retire,
             } => return Ok(self.retire(&reply_to, id).await),
             Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await?,
-            // A matchmaker request or an answer to a handle has no business
-            // at a node: a correct peer does not send it here.
-            Packet::ToMatchmaker(_) | Packet::Answer { .. } => {}
+            Packet::AskFeedback { reply_to } => {
+                let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
+                let _ = self.network.send(&reply_to, feedback).await;
+            }
+            // A matchmaker request, an answer to a handle or a feedback has
+            // no business at a node: a correct peer does not send it here.
+            Packet::ToMatchmaker(_) | Packet::Answer { .. } | Packet::Feedback(_) => {}
         }
         Ok(Flow::Go)
     }
@@ -530,5 +561,147 @@ where
             .network
             .send(reply_to, Packet::Answer { id, answer })
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::io;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use paros_consensus::contract::MemStorage;
+    use paros_consensus::journal::JournalId;
+    use paros_consensus::membership::MatchmakerId;
+
+    use super::*;
+
+    /// The decree round of a node that never ran a handover.
+    struct Rounds;
+
+    impl Storage for Rounds {
+        type Image = HandoverRound;
+        type Write = HandoverRound;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
+            std::future::ready(Ok(HandoverRound(0)))
+        }
+
+        fn persist(&mut self, _writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Err(io::Error::other("this test boots only")))
+        }
+    }
+
+    /// A node storage: its writes are the writes of the core.
+    struct NodeDisk(Option<MemStorage>);
+
+    impl Storage for NodeDisk {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.0.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Err(io::Error::other("this test boots only")))
+        }
+    }
+
+    /// A network, a clock and random values that a refused boot never uses.
+    struct Unused;
+
+    impl Network for Unused {
+        fn send(&self, _to: &Address, _packet: Packet) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    impl Clock for Unused {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn sleep(&self, _duration: Duration) -> impl Future<Output = ()> {
+            std::future::pending()
+        }
+    }
+
+    impl Random for Unused {
+        fn between(&self, low: u64, _high: u64) -> u64 {
+            low
+        }
+    }
+
+    fn journal(id: u64) -> JournalConfig {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        JournalConfig::new(JournalId(id), nodes, matchmakers)
+    }
+
+    /// Boots node 1 of `config` on `image`; the boot must end at once.
+    fn boot(config: &JournalConfig, image: Option<MemStorage>) -> Result<(), TaskError> {
+        let run = run_node(
+            config,
+            NodeId(1),
+            NodeDisk(image),
+            Rounds,
+            Unused,
+            Unused,
+            Unused,
+        );
+        match pin!(run)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(result) => result,
+            Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
+        }
+    }
+
+    #[test]
+    fn a_wiped_storage_does_not_run() {
+        assert!(matches!(
+            boot(&journal(1), None),
+            Err(TaskError::Blank(NodeId(1)))
+        ));
+    }
+
+    #[test]
+    fn the_storage_of_another_node_does_not_run() {
+        let config = journal(1);
+        let other = MemStorage::new(config.node_config(NodeId(2)));
+        assert!(matches!(
+            boot(&config, Some(other)),
+            Err(TaskError::NotItsStorage {
+                id: NodeId(1),
+                holds: NodeId(2),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn the_storage_of_another_journal_does_not_run() {
+        let config = journal(1);
+        let other = MemStorage::new(journal(2).node_config(NodeId(1)));
+        assert!(matches!(
+            boot(&config, Some(other)),
+            Err(TaskError::NotItsStorage {
+                journal: JournalId(1),
+                of: JournalId(2),
+                ..
+            })
+        ));
     }
 }
