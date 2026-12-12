@@ -5,7 +5,7 @@
 use moonpool_buggify::hint;
 use paros_consensus::Matchmaker;
 use paros_consensus::matchmaker::{MatchmakerPhase, MatchmakerWriteOp, RegistryStorage};
-use paros_consensus::membership::MatchmakerId;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
 
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Network, Storage};
@@ -42,7 +42,7 @@ where
     let mut matchmaker =
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
-    let mut declared = None;
+    let mut declared = Declared::Nothing;
     declare(config, &matchmaker, &network, &mut declared, View::Durable);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
@@ -75,8 +75,9 @@ where
         }
         let replies = ready.replies();
         ready.advance();
-        // The batch is durable: the view is the registry alone, so a raised
-        // watermark lets the configurations below it go.
+        // The batch is durable: the view is what the matchmaker holds
+        // alone, so a raised watermark lets the configurations below it go
+        // (an empty registry keeps the last view: stricter, never looser).
         declare(config, &matchmaker, &network, &mut declared, View::Durable);
         for (to, reply) in replies {
             if let Some(address) = config.nodes.get(&to) {
@@ -87,43 +88,143 @@ where
 }
 
 /// What a declaration of a matchmaker covers.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
-    /// A batch is being written: the registry in memory, and what the last
-    /// view held, which the disk may still hold after a crash.
+    /// A batch is being written: what the matchmaker holds in memory, and
+    /// what the last view held, which the disk may still hold after a
+    /// crash.
     Writing,
-    /// The registry is durable: it alone.
+    /// The batch is durable: what the matchmaker holds alone.
     Durable,
 }
 
-/// Declares to a simulation the configurations that the registry of
-/// `matchmaker` holds (with `view`), when it is active and they changed
-/// since `declared` ([`crate::shard`]). A matchmaker that is not active
-/// keeps its last view.
+/// What this matchmaker declared last in this run of its task
+/// ([`crate::shard`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Declared {
+    /// Nothing yet in this run of the task. The book of the simulation can
+    /// still hold a view of an earlier boot; a declaration replaces it and
+    /// a withdraw takes it out.
+    Nothing,
+    /// The hosts of each configuration of its view.
+    View(Vec<Vec<String>>),
+    /// Its view was withdrawn.
+    Withdrawn,
+}
+
+/// What [`declare`] does with the view of a matchmaker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Plan {
+    /// Nothing changed.
+    Keep,
+    /// Declare these configurations (the hosts of each one).
+    Declare(Vec<Vec<String>>),
+    /// Withdraw the view.
+    Withdraw,
+}
+
+/// Declares to a simulation the configurations that `matchmaker` holds,
+/// with `view`, when they changed since `declared` ([`crate::shard`],
+/// [`plan`]).
 fn declare<N: Network>(
     config: &JournalConfig,
     matchmaker: &Matchmaker,
     network: &N,
-    declared: &mut Option<Vec<Vec<String>>>,
+    declared: &mut Declared,
     view: View,
 ) {
-    if !moonpool_buggify::shard::is_active() || matchmaker.phase() != MatchmakerPhase::Active {
+    if !moonpool_buggify::shard::is_active() {
         return;
     }
     let host = |address: &Address| network.host(address);
-    let mut configurations: Vec<Vec<String>> = matchmaker
-        .registry()
-        .values()
-        .map(|registration| shard::hosts(config, registration.config.members(), &host))
+    let hosts = |acceptors: &AcceptorConfig| shard::hosts(config, acceptors.members(), &host);
+    match plan(matchmaker, declared, view, hosts) {
+        Plan::Keep => {}
+        Plan::Declare(configurations) => {
+            shard::declare_registry(config, matchmaker.id(), &configurations);
+            *declared = Declared::View(configurations);
+        }
+        Plan::Withdraw => {
+            if matchmaker.phase() == MatchmakerPhase::Stopped {
+                probe!(
+                    reachable,
+                    "paros-journal: a stopped matchmaker withdraws its view of the nodes"
+                );
+            }
+            shard::withdraw_registry(config, matchmaker.id());
+            *declared = Declared::Withdrawn;
+        }
+    }
+}
+
+/// What the view of `matchmaker` holds, after `declared`, with `view`.
+/// `hosts` names the hosts of a configuration.
+///
+/// - A matchmaker that holds a registry declares it: an active one, and a
+///   frozen one that no chosen successor replaced (its frozen registry is
+///   what a stop reports, so a later bootstrap can carry it).
+/// - Every matchmaker also declares the registry of each bootstrap that it
+///   holds for a proposed successor, because the decree can choose that set
+///   and the bootstrap then becomes its registry. A member declares it
+///   before it answers the bootstrap, and the reconfigurer starts the
+///   decree only once every member of the target answered, so every member
+///   of a chosen set declared before the set is chosen.
+/// - A batch that is being written also keeps the last view.
+/// - A matchmaker that holds nothing (a frozen one that a chosen successor
+///   replaced, or one that is not active and holds no bootstrap) withdraws
+///   its view once that is durable. The members of the successor declared
+///   the registry before it was chosen, and a bootstrap goes only when its
+///   set is settled.
+fn plan(
+    matchmaker: &Matchmaker,
+    declared: &Declared,
+    view: View,
+    hosts: impl Fn(&AcceptorConfig) -> Vec<String>,
+) -> Plan {
+    let phase = matchmaker.phase();
+    let replaced = matchmaker
+        .successor()
+        .is_some_and(|successor| !successor.contains(matchmaker.id()));
+    let holds =
+        phase == MatchmakerPhase::Active || (phase == MatchmakerPhase::Stopped && !replaced);
+    let pending = &matchmaker.hard_state().pending;
+    if pending
+        .iter()
+        .any(|bootstrap| !bootstrap.registry.history.is_empty())
+    {
+        probe!(
+            reachable,
+            "paros-journal: a matchmaker declares the registry of a bootstrap it holds"
+        );
+    }
+    let registry = matchmaker.registry().values().filter(|_| holds);
+    let mut configurations: Vec<Vec<String>> = pending
+        .iter()
+        .flat_map(|bootstrap| bootstrap.registry.history.values())
+        .chain(registry)
+        .map(|registration| hosts(&registration.config))
         .collect();
+    let last = match declared {
+        Declared::View(last) => last.as_slice(),
+        Declared::Nothing | Declared::Withdrawn => &[],
+    };
     if view == View::Writing {
-        configurations.extend(declared.iter().flatten().cloned());
+        configurations.extend(last.iter().cloned());
     }
     configurations.sort();
     configurations.dedup();
-    if declared.as_ref() == Some(&configurations) {
-        return;
+    if configurations.is_empty() {
+        // An active matchmaker with an empty registry needs nothing yet.
+        if !holds && view == View::Durable && *declared != Declared::Withdrawn {
+            return Plan::Withdraw;
+        }
+        return Plan::Keep;
     }
-    shard::declare_registry(config, matchmaker.id(), &configurations);
-    *declared = Some(configurations);
+    if configurations == last {
+        return Plan::Keep;
+    }
+    Plan::Declare(configurations)
 }
+
+#[cfg(test)]
+mod tests;

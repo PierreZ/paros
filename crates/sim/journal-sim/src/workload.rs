@@ -195,6 +195,7 @@ impl Tally {
             ("shard move started", shards.moves_started),
             ("shard move done", shards.moves_done),
             ("shard move aborted", shards.moves_aborted),
+            ("shard withdrawn", shards.withdrawn),
             ("shard edge", shards.edge),
             ("shard aimed", shards.aimed),
         ] {
