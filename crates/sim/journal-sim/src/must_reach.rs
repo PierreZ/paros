@@ -399,7 +399,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: controller: hand over off a stuck matchmaker",
-        "rule 3b: a matchmaker that never serves the set in force is replaced (#1736)",
+        "rule 3b: a matchmaker that does not serve the set in force is replaced (#1736)",
     ),
     mark(
         "paros-journal: controller: hold, no leader",

@@ -524,14 +524,11 @@ impl Retired {
     }
 }
 
-/// The set that a matchmaker serves: its generation and its members.
-type Served = (u64, Vec<TaskId>);
-
-/// The set that each matchmaker last said it serves, in its feedback
-/// (`None`: it serves none). A matchmaker that never sent one is not in the
+/// The generation of the set that each matchmaker last said it serves, in
+/// its feedback (`None`: it serves none). A matchmaker that never sent one is not in the
 /// map.
 #[derive(Clone, Default)]
-struct Serving(Arc<Mutex<BTreeMap<TaskId, Option<Served>>>>);
+struct Serving(Arc<Mutex<BTreeMap<TaskId, Option<u64>>>>);
 
 impl Serving {
     fn of(state: &moonpool_sim::StateHandle) -> Self {
@@ -543,7 +540,7 @@ impl Serving {
         serving
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Option<Served>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<TaskId, Option<u64>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -715,14 +712,7 @@ fn serving_network<N>(ctx: &SimContext, task: TaskId, network: N) -> ServingNetw
     let serving = Serving::of(ctx.state());
     ServingNetwork {
         inner: network,
-        serving: Arc::new(move |served: Option<(u64, Vec<u64>)>| {
-            let served = served.map(|(generation, members)| {
-                let members = members
-                    .into_iter()
-                    .map(|id| matchmaker_task(MatchmakerId(id)))
-                    .collect();
-                (generation, members)
-            });
+        serving: Arc::new(move |served: Option<u64>| {
             serving.lock().insert(task, served);
         }),
     }
@@ -1101,11 +1091,7 @@ impl System for ParosJournal {
     }
 
     fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<u64>> {
-        Serving::of(ctx.state())
-            .lock()
-            .iter()
-            .map(|(id, served)| (*id, served.as_ref().map(|(generation, _)| *generation)))
-            .collect()
+        Serving::of(ctx.state()).lock().clone()
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

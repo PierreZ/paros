@@ -644,14 +644,18 @@ a client step that reaches a minority, the clients of generation 1 and a second 
 ### `handover-heal/`: the heal of a set off a member that never serves it, for #1736 (no component replaces a matchmaker that stays Inactive in the set in force)
 
 A handover needs every member of its target to hold the bootstrap before the decree chooses
-the set, but a member can still lose its store before it activates the set. It then boots
-inactive, and a `Chosen` that reaches it again finds no bootstrap. The set in force runs one
+the set, but a member can still be lost before it activates the set, or after: it stays
+`Inactive` with no bootstrap, or it is silent for good (a lost store never boots again empty
+under its id, since a duplicate `Bootstrap` could then activate a stale registry). The model
+makes no difference between the two: a lost member does not serve. The set in force runs one
 member short: quorum steps work, but a retirement check needs every member, so no node
 retires. `handover-heal/HandoverHeal.tla` models the caller that heals it with nobody
 watching: rule 3b of `paros-controller`. When a member of the set in force is stuck (it does
 not serve the set and holds no bootstrap of it), a majority serves, and no handover runs, the
 controller starts a handover to the set with a matchmaker outside it in place of the stuck
-member. The code cannot see a bootstrap that a member holds, so it waits
+member. The code reads a member as stuck when it reports that it does not serve the set, or
+when it sent no feedback for more than `Policy::install_ticks` ticks. It cannot see a bootstrap
+that a member holds, so it waits
 `Policy::install_ticks` ticks after the set first serves; the model takes that wait to its
 limit.
 

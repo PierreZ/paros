@@ -830,7 +830,6 @@ struct Operator<'a> {
     moves: bool,
     /// The seed hands the matchmaker set over.
     hand_over: bool,
-    stores_lost: bool,
     /// The highest matchmaker generation that the operator read.
     generation: u64,
     /// The system, which says which nodes retired.
@@ -987,7 +986,6 @@ impl Operator<'_> {
             journal,
             moves,
             hand_over,
-            stores_lost: level >= Level::TornWrite,
             generation: 0,
             system,
             seen: BTreeSet::new(),
@@ -1190,11 +1188,11 @@ impl Operator<'_> {
         let pool = read.matchmaker_pool;
         let (generation, matchmakers) = match case {
             0 if read.generation == 0 => return,
-            0 => (read.generation - 1, self.draw_matchmakers(pool, &[3])),
-            1 => (u64::MAX, self.draw_matchmakers(pool, &[3])),
+            0 => (read.generation - 1, self.draw(pool, &[3])),
+            1 => (u64::MAX, self.draw(pool, &[3])),
             2 => (read.generation, read.matchmakers.to_vec()),
             3 => {
-                let mut set = self.draw_matchmakers(pool, &[2]);
+                let mut set = self.draw(pool, &[2]);
                 set.push(TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1));
                 (read.generation, set)
             }
@@ -1204,24 +1202,24 @@ impl Operator<'_> {
                 // one runs, as the operator knows from its answer.
                 let first = Change::HandOver {
                     generation: read.generation,
-                    matchmakers: self.draw_matchmakers(pool, &[3, 5]),
+                    matchmakers: self.draw(pool, &[3, 5]),
                 };
                 if !read.handing_over
                     && !matches!(self.send(first).await, ChangeAnswer::HandingOver(_))
                 {
                     return;
                 }
-                (read.generation, self.draw_matchmakers(pool, &[3, 5]))
+                (read.generation, self.draw(pool, &[3, 5]))
             }
             5 => {
-                let mut set = self.draw_matchmakers(pool, &[2, 3]);
+                let mut set = self.draw(pool, &[2, 3]);
                 if let Some(&id) = set.first() {
                     set.push(id);
                 }
                 (read.generation, set)
             }
-            7 => (read.generation, self.draw_matchmakers(pool, &[1])),
-            _ => (read.generation, self.draw_matchmakers(pool, &[2, 4])),
+            7 => (read.generation, self.draw(pool, &[1])),
+            _ => (read.generation, self.draw(pool, &[2, 4])),
         };
         self.send(Change::HandOver {
             generation,
@@ -1284,7 +1282,7 @@ impl Operator<'_> {
     /// Hands the matchmaker set of `generation` over to 3 or 5 matchmakers
     /// drawn from the matchmaker pool.
     async fn hand_over(&mut self, generation: u64, matchmakers: &[TaskId], pool: &[TaskId]) {
-        let chosen = self.draw_matchmakers(pool, &[3, 5]);
+        let chosen = self.draw(pool, &[3, 5]);
         if chosen.is_empty() || chosen == matchmakers {
             return;
         }
@@ -1294,21 +1292,6 @@ impl Operator<'_> {
             matchmakers: chosen,
         })
         .await;
-    }
-
-    fn draw_matchmakers(&self, pool: &[TaskId], sizes: &[usize]) -> Vec<TaskId> {
-        if !self.stores_lost {
-            return self.draw(pool, sizes);
-        }
-        let sizes: Vec<usize> = sizes
-            .iter()
-            .copied()
-            .filter(|n| *n >= 3 && *n < pool.len())
-            .collect();
-        if sizes.is_empty() {
-            return Vec::new();
-        }
-        self.draw(pool, &sizes)
     }
 
     /// A sorted draw of `n` of `from`, with `n` drawn among the `sizes`

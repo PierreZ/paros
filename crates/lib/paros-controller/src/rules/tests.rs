@@ -646,40 +646,82 @@ fn rule_3b_holds_when_no_spare_matchmaker_answers() {
     assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), hold, "stale");
 }
 
+/// The order of rule 3b that hands `{0, 1, 2}` over off matchmaker 2.
+fn off_two() -> Decision {
+    Decision::Order(Order::HandOver {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(0),
+        target: [0, 1, 3].into_iter().map(MatchmakerId).collect(),
+    })
+}
+
 #[test]
-fn rule_3b_reads_no_silent_member_and_no_healed_set() {
+fn rule_3b_replaces_a_member_silent_past_the_install_ticks() {
     let config = majority(&[1, 2, 3]);
     let followers = [follower(2, &config), follower(3, &config)];
-    // Matchmaker 2 sends no feedback: it may be down for a restart.
+    let first = set(0, &[0, 1, 2]);
+    let whole = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+        in_set(2, &first, true, &config),
+        in_set(3, &first, false, &config),
+    ];
     let mut view = View::new();
     beats(
         &mut view,
         POLICY.install_ticks + 1,
         &config,
         &followers,
-        &[
-            stuck_two(&config)[0].clone(),
-            stuck_two(&config)[1].clone(),
-            stuck_two(&config)[3].clone(),
-        ],
+        &whole,
     );
     assert_eq!(
         evaluate(&view, &offer(&[], &[3]), &POLICY),
-        Decision::Steady
+        Decision::Steady,
+        "the set is whole"
     );
-    // Matchmaker 2 serves again: the set is whole.
-    let first = set(0, &[0, 1, 2]);
+    // Matchmaker 2 stops sending: a restart is shorter than the wait.
+    let without = [whole[0].clone(), whole[1].clone(), whole[3].clone()];
     beats(
         &mut view,
-        1,
+        POLICY.install_ticks,
         &config,
         &followers,
-        &[in_set(2, &first, true, &config)],
+        &without,
     );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady,
+        "a member silent for the install ticks only is not stuck"
+    );
+    beats(&mut view, 1, &config, &followers, &without);
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
+    // Matchmaker 2 serves again: the set is whole.
+    beats(&mut view, 1, &config, &followers, &whole);
     assert_eq!(
         evaluate(&view, &offer(&[], &[3]), &POLICY),
         Decision::Steady
     );
+}
+
+#[test]
+fn rule_3b_replaces_a_member_never_heard_once_the_set_served() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let first = set(0, &[0, 1, 2]);
+    let heard = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+        in_set(3, &first, false, &config),
+    ];
+    let mut view = View::new();
+    beats(&mut view, POLICY.install_ticks, &config, &followers, &heard);
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady,
+        "the set did not serve for the install ticks yet"
+    );
+    beats(&mut view, 1, &config, &followers, &heard);
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
 }
 
 #[test]

@@ -14,12 +14,13 @@
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
-- **Four orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
+- **Five orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
   (`ColocatedNode::reconfigure`). `Retire` retires a node outside each configuration in force,
   once the GC floor is effective (`check_retirement`, `may_retire`). `StepDown` deposes a leader
   that a stranded node keeps from retiring (`ColocatedNode::step_down`; §4.8.4, "A stranded
   node"). `FinishHandover` makes the leader finish a matchmaker handover that its node left
-  (§4.8.4, "A handover that its node left").
+  (§4.8.4, "A handover that its node left"). `HandOver` makes the leader hand the matchmaker
+  set over off a member that never serves it (§4.8.4, "A matchmaker that never serves the set").
 - **One controller at a time is the duty of who starts it** (the cell, #1421 (the cell runs the
   controller of each journal)). The Paxos leader never runs the controller.
 
@@ -223,6 +224,26 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
   finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
   target, so any number of finishers choose one successor (`specs/tla/handover/`).
+- **A matchmaker that never serves the set (decided by Pierre on 2026-12-12, #1736 (no
+  component replaces a matchmaker that stays Inactive in the set in force)).** A member of a
+  chosen set serves it only once it activates the bootstrap of the handover. A member that lost
+  that bootstrap stays `Inactive`, and a member whose store is lost for good stays silent. The
+  set then serves one member short: quorum steps work, but a retirement check needs every
+  member, so no node retires under it (#1734 (retire check stalls on an inactive matchmaker)).
+  Rule 3b of `paros-controller` hands the set over to the same set with a spare matchmaker in
+  place of the lowest such member (`Order::HandOver`, the call of an operator). A member is
+  stuck when its fresh feedback says that it does not serve the set in force, or when it sent
+  no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
+  for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
+  is the first matchmaker of the caller's list outside the set that sends fresh feedback; with
+  none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
+  every such set once the faults stop, with two controls: no rule (the set stays short), and a
+  rule that does not wait (handovers spent on members that would have served). A lost store
+  never boots again empty under its id: a duplicate `Bootstrap` of the set in force could reach
+  it, and a relayed `Chosen` would then activate a stale registry. A leader also sends the
+  `Chosen` of the set in force to each member at a slow pace, so a member that waits only for
+  it activates in a quiet journal, where no node meets its `Inactive` refusal. journal-sim's
+  quiet tail judges that every member of the set in force serves it.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:

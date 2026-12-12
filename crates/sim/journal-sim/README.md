@@ -167,7 +167,7 @@ majorities).
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: order to finish a handover` | rule 3a: a handover that its node left is finished (#1715) |
-| mark | `paros-journal: controller: hand over off a stuck matchmaker` | rule 3b: a matchmaker that never serves the set in force is replaced (#1736) |
+| mark | `paros-journal: controller: hand over off a stuck matchmaker` | rule 3b: a matchmaker that does not serve the set in force is replaced (#1736) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
 | mark | `paros-journal: controller: hold, the leadership moves` | rule 2: a higher ballot, no order |
 | mark | `paros-journal: controller: hold, the matchmakers` | rule 3: the matchmakers are not a majority, no order |

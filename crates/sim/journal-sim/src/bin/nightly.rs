@@ -57,7 +57,6 @@ fn replay(level: &str, seed: &str) -> ExitCode {
     let report = Campaign::new(ParosJournal::default(), level)
         .replay(seed)
         .run();
-    println!("{} seeds run", report.seeds);
     for red in &report.red {
         println!("red seed {}: {}", red.seed, red.cause);
     }
@@ -92,7 +91,6 @@ fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {
         report.red.len(),
         report.stalled.len()
     );
-    println!("{} seeds run", report.seeds);
     for red in &report.red {
         println!("RED {level:?} seed {}: {}", red.seed, red.cause);
     }

@@ -171,24 +171,20 @@ impl<N: Network> Network for RecordedNetwork<N> {
 }
 
 /// The network of a matchmaker: it keeps, in `serving`, the generation
-/// and the members of the set that the last feedback of the matchmaker
-/// says it serves (`None` while it serves none). The quiet tail reads it:
+/// of the set that the last feedback of the matchmaker says it serves (`None` while it serves none). The quiet tail reads it:
 /// the set in force must end with every member serving it.
 pub struct ServingNetwork<N> {
     /// The network of the matchmaker.
     pub inner: N,
     /// The set that the last feedback says the matchmaker serves.
-    pub serving: Arc<dyn Fn(Option<(u64, Vec<u64>)>) + Send + Sync>,
+    pub serving: Arc<dyn Fn(Option<u64>) + Send + Sync>,
 }
 
 impl<N: Network> Network for ServingNetwork<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
         if let Packet::Feedback(Feedback::Matchmaker(feedback)) = &packet {
             let serves = feedback.active && feedback.set.contains(feedback.id);
-            (self.serving)(serves.then(|| {
-                let members = feedback.set.members().iter().map(|id| id.0).collect();
-                (feedback.set.generation.0, members)
-            }));
+            (self.serving)(serves.then_some(feedback.set.generation.0));
         }
         self.inner.send(to, packet).await
     }

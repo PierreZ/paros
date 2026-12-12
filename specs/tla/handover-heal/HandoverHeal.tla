@@ -33,7 +33,8 @@
 (* Pool     : every matchmaker of the journal.                              *)
 (* First    : the set of generation 0.                                      *)
 (* MaxGen   : the last generation (keeps the state space finite).           *)
-(* MaxLost  : the faults: stores that lose a bootstrap.                     *)
+(* MaxLost  : the faults: stores that lose a bootstrap, and machines that  *)
+(*            stop for good (silent).                                       *)
 (* MaxOps   : the handovers of the operator.                                *)
 (* Rule     : "heal"  = the rule;                                           *)
 (*            "none"  = a control: no controller;                           *)
@@ -61,9 +62,10 @@ VARIABLES sets,    \* the chosen sets, generation g at sets[g + 1]
           ho,      \* the target of the running handover, or {}
           lost,    \* the faults so far
           ops,     \* the handovers of the operator so far
-          done     \* TRUE once the registration completed
+          done,    \* TRUE once the registration completed
+          dead     \* the machines that stopped for good
 
-vars == <<sets, gen, phase, reg, boot, ho, lost, ops, done>>
+vars == <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead>>
 
 InForce == Len(sets) - 1
 Set(g) == sets[g + 1]
@@ -87,6 +89,7 @@ Init == /\ sets = << First >>
         /\ lost = 0
         /\ ops = 0
         /\ done = FALSE
+        /\ dead = {}
 
 -----------------------------------------------------------------------------
 (* The client: one registration, at a majority of the set in force where    *)
@@ -97,7 +100,7 @@ Register ==
           /\ \A m \in Q : Serves(m)
           /\ reg' = [m \in Pool |-> reg[m] \/ m \in Q]
     /\ done' = TRUE
-    /\ UNCHANGED <<sets, gen, phase, boot, ho, lost, ops>>
+    /\ UNCHANGED <<sets, gen, phase, boot, ho, lost, ops, dead>>
 
 -----------------------------------------------------------------------------
 (* The handover (`reconfigurer.rs`), one at a time.                         *)
@@ -108,11 +111,15 @@ Start(T) ==
     /\ Cardinality(T) = Size
     /\ T # Current
     /\ ho' = T
-    /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, done>>
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, done, dead>>
 
 \* The operator hands over to any set of the same size.
+\* It names no machine that stopped for good: a handover whose target lost
+\* a machine is the retarget of the handover (`handover/`, `live.cfg`), not
+\* this model's.
 Operator(T) ==
     /\ ops < MaxOps
+    /\ T \cap dead = {}
     /\ Start(T)
     /\ ops' = ops + 1
 
@@ -124,28 +131,30 @@ Candidate(m) ==
 Controller ==
     /\ Rule # "none"
     /\ \E Q \in Majorities(Current) : \A n \in Q : Serves(n)
-    /\ \E m \in Current, s \in Pool \ Current :
+    /\ \E m \in Current, s \in Pool \ (Current \cup dead) :
           /\ Candidate(m)
           /\ Start((Current \ {m}) \cup {s})
-    /\ UNCHANGED ops
+    /\ UNCHANGED <<ops, dead>>
 
 \* A member of the set in force freezes for the running handover.
 Freeze(m) ==
     /\ ho # {}
+    /\ m \notin dead
     /\ Serves(m)
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ UNCHANGED <<sets, gen, reg, boot, ho, lost, ops, done>>
+    /\ UNCHANGED <<sets, gen, reg, boot, ho, lost, ops, done, dead>>
 
 \* The reconfigurer sends the bootstrap that the frozen quorum Q gives to the
 \* member m of the target (MMP §5); a member keeps the first one.
 Bootstrap(m) ==
     /\ ho # {}
+    /\ m \notin dead
     /\ m \in ho
     /\ boot[m][1] # InForce + 1
     /\ \E Q \in Majorities(Current) :
           /\ \A n \in Q : gen[n] = InForce /\ phase[n] = "frozen"
           /\ boot' = [boot EXCEPT ![m] = << InForce + 1, \E n \in Q : reg[n] >>]
-    /\ UNCHANGED <<sets, gen, phase, reg, ho, lost, ops, done>>
+    /\ UNCHANGED <<sets, gen, phase, reg, ho, lost, ops, done, dead>>
 
 \* Every member of the target holds the bootstrap: the decree chooses it.
 Decide ==
@@ -153,7 +162,7 @@ Decide ==
     /\ \A m \in ho : boot[m][1] = InForce + 1
     /\ sets' = Append(sets, ho)
     /\ ho' = {}
-    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, done>>
+    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, done, dead>>
 
 \* A `Chosen` reaches m: it activates the bootstrap it holds, whole.
 Activate(m) ==
@@ -164,7 +173,7 @@ Activate(m) ==
     /\ phase' = [phase EXCEPT ![m] = "active"]
     /\ reg' = [reg EXCEPT ![m] = boot[m][2]]
     /\ boot' = [boot EXCEPT ![m] = None]
-    /\ UNCHANGED <<sets, ho, lost, ops, done>>
+    /\ UNCHANGED <<sets, ho, lost, ops, done, dead>>
 
 -----------------------------------------------------------------------------
 (* The fault. A store loses what it held before its machine served the set *)
@@ -177,11 +186,30 @@ Activate(m) ==
 (* for any caller.                                                          *)
 Lose(m) ==
     /\ lost < MaxLost
+    /\ m \notin dead
     /\ ~ Serves(m)
     /\ ~ (gen[m] = InForce /\ phase[m] = "frozen")
     /\ boot[m] # None \/ gen[m] >= 0
     /\ LET after == {n \in Current : n # m /\ Alive(n)} IN
        \E Q \in Majorities(Current) : Q \subseteq after
+    /\ gen' = [gen EXCEPT ![m] = -1]
+    /\ phase' = [phase EXCEPT ![m] = "none"]
+    /\ reg' = [reg EXCEPT ![m] = FALSE]
+    /\ boot' = [boot EXCEPT ![m] = None]
+    /\ lost' = lost + 1
+    /\ UNCHANGED <<sets, ho, ops, done, dead>>
+
+\* The other fault: machine m stops for good, whatever it held (crash-stop,
+\* MMP §2.1). Its store never boots again empty under its id. It leaves a
+\* majority of the set in force that can serve it, and it is no member of
+\* the target of a running handover (that is the retarget, as above).
+Crash(m) ==
+    /\ lost < MaxLost
+    /\ m \notin dead
+    /\ m \notin ho
+    /\ LET after == {n \in Current : n # m /\ Alive(n)} IN
+       \E Q \in Majorities(Current) : Q \subseteq after
+    /\ dead' = dead \cup {m}
     /\ gen' = [gen EXCEPT ![m] = -1]
     /\ phase' = [phase EXCEPT ![m] = "none"]
     /\ reg' = [reg EXCEPT ![m] = FALSE]
@@ -196,6 +224,7 @@ Next ==
     \/ \E T \in SUBSET Pool : Operator(T)
     \/ Controller
     \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Activate(m) \/ Lose(m)
+                      \/ Crash(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars
@@ -219,6 +248,7 @@ TypeOK ==
     /\ reg \in [Pool -> BOOLEAN]
     /\ lost \in 0..MaxLost
     /\ ops \in 0..MaxOps
+    /\ dead \subseteq Pool
 
 \* A completed registration stays in every serving majority of the set in
 \* force (MMP Appendix B), across each handover off a stuck member.
