@@ -486,19 +486,25 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
     /// (`have`) and faulty entries (the tri-state's third answer): a rotted
     /// copy is reported as `faulty(ballot)` — silence toward the none-tally,
     /// never "nothing accepted here". The page carries at most `limit`
-    /// entries (#338: a small limit makes a suffix span several pages).
+    /// entries (#338: a small limit makes a suffix span several pages) and
+    /// at most `max_bytes` of record weight ([`Weigh`]), except that its
+    /// first entry always goes in: a record above the budget still crosses.
+    /// A faulty entry weighs nothing. A page that stops at the budget
+    /// carries a continuation like a full one.
     ///
     /// # Panics
     ///
-    /// If `limit` is zero or above [`PROMISE_BATCH`]. Never otherwise: the
-    /// peeked cursors are advanced only after a successful peek.
+    /// If `limit` is zero or above [`PROMISE_BATCH`], or `max_bytes` is
+    /// zero. Never otherwise: the peeked cursors are advanced only after a
+    /// successful peek.
     #[must_use]
-    pub fn promise_page(&self, from_slot: Slot, limit: usize) -> PromisePage<V> {
+    pub fn promise_page(&self, from_slot: Slot, limit: usize, max_bytes: u64) -> PromisePage<V> {
         assert!(limit > 0, "a promise page carries at least one entry");
         assert!(
             limit <= PROMISE_BATCH,
             "a promise page stays under PROMISE_BATCH"
         );
+        assert!(max_bytes > 0, "a promise page budget holds a byte");
         let mut readable = self.records.range(from_slot..).peekable();
         let mut rotted = self.faulty.range(from_slot..).peekable();
         let mut page = PromisePage {
@@ -506,6 +512,8 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
             faulty: BTreeMap::new(),
             next_from_slot: None,
         };
+        let mut bytes = 0_u64;
+        let mut cut = false;
         while page.accepted.len() + page.faulty.len() < limit {
             let take_readable = match (readable.peek(), rotted.peek()) {
                 (None, None) => break,
@@ -516,6 +524,14 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
                 (Some((ra, _)), Some((rf, _))) => ra.cmp(rf).is_lt(),
             };
             if take_readable {
+                let (_, (_, value)) = readable.peek().expect("peeked");
+                let weight = value.weight();
+                let empty = page.accepted.is_empty() && page.faulty.is_empty();
+                if !empty && bytes.saturating_add(weight) > max_bytes {
+                    cut = true;
+                    break;
+                }
+                bytes = bytes.saturating_add(weight);
                 let (slot, record) = readable.next().expect("peeked");
                 page.accepted.insert(*slot, record.clone());
             } else {
@@ -533,6 +549,10 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
         assert!(
             page.accepted.len() + page.faulty.len() <= limit,
             "a promise page is bounded by PROMISE_BATCH"
+        );
+        assert!(
+            page.accepted.len() <= 1 || bytes <= max_bytes,
+            "a promise page honours its byte budget"
         );
         assert!(
             page.faulty.keys().all(|s| !page.accepted.contains_key(s)),
@@ -554,8 +574,8 @@ impl<V: Clone + PartialEq + Weigh> Acceptor<V> {
                 "the continuation cursor lies past every slot the page carried"
             );
             assert!(
-                page.accepted.len() + page.faulty.len() == limit,
-                "only a full page carries a continuation cursor"
+                cut || page.accepted.len() + page.faulty.len() == limit,
+                "only a full page or a page at its byte budget carries a continuation cursor"
             );
         }
         page

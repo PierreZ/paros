@@ -27,16 +27,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use moonpool_buggify::buggify;
+use moonpool_rpc::protocol::request_envelope_len;
 use moonpool_rpc::{
-    AccessClass, IncomingRequest, RequestStream, RpcError, RpcHandle, RpcMethod, RpcProviders,
-    WellKnownRef,
+    AccessClass, IncomingRequest, RequestStream, RpcConfig, RpcError, RpcHandle, RpcMethod,
+    RpcProviders, WellKnownRef,
 };
 use paros_consensus::journal::JournalId;
-use paros_journal::config::Address;
+use paros_journal::config::{Address, JournalConfig};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
+use prost::Message as _;
 
 use crate::address;
+use crate::frame::frame_bytes;
 use crate::methods::{
     AskFeedbackMethod, CallAnswerMethod, CleanUpMethod, Envelope, FeedbackMethod, Kind,
     MatchMethod, MatchmakerAnswerMethod, OperateMethod, PeerMethod, ReadMethod, ReconfigureMethod,
@@ -55,6 +58,8 @@ type Key = (u64, String);
 /// packet, and the mailbox of each task that the runtime carries.
 pub struct JournalRpc<P: RpcProviders> {
     rpc: RpcHandle<P>,
+    /// The `max_frame_bytes` of the runtime of `rpc`.
+    max_frame_bytes: u32,
     shared: Arc<Shared>,
 }
 
@@ -62,20 +67,21 @@ impl<P: RpcProviders> Clone for JournalRpc<P> {
     fn clone(&self) -> Self {
         Self {
             rpc: self.rpc.clone(),
+            max_frame_bytes: self.max_frame_bytes,
             shared: Arc::clone(&self.shared),
         }
     }
 }
 
 impl<P: RpcProviders> JournalRpc<P> {
-    /// Registers the endpoints of the journal on the runtime of `rpc`.
-    /// Call it once for each runtime.
+    /// Registers the endpoints of the journal on the runtime of `rpc`,
+    /// which runs with `config`. Call it once for each runtime.
     ///
     /// # Errors
     ///
     /// The runtime refused a registration: it stopped, or the endpoints of
     /// the journal are already registered on it.
-    pub fn register(rpc: &RpcHandle<P>) -> Result<Self, RpcError> {
+    pub fn register(rpc: &RpcHandle<P>, config: &RpcConfig) -> Result<Self, RpcError> {
         let inlets: Vec<Box<dyn Inlet>> = vec![
             inlet::<P, PeerMethod>(rpc, Kind::Peer)?,
             inlet::<P, MatchMethod>(rpc, Kind::Match)?,
@@ -93,6 +99,7 @@ impl<P: RpcProviders> JournalRpc<P> {
         ];
         Ok(Self {
             rpc: rpc.clone(),
+            max_frame_bytes: config.max_frame_bytes,
             shared: Arc::new(Shared {
                 router: Mutex::new(Router {
                     inlets,
@@ -104,8 +111,8 @@ impl<P: RpcProviders> JournalRpc<P> {
         })
     }
 
-    /// The network of the task at `me` in journal `journal`. `me` is the
-    /// address of the task in the configuration of the journal
+    /// The network of the task at `me` in the journal of `config`. `me` is
+    /// the address of the task in the configuration of the journal
     /// ([`crate::address()`]); its socket is the address of this runtime.
     ///
     /// A second network at the same address replaces the first one: the
@@ -113,8 +120,23 @@ impl<P: RpcProviders> JournalRpc<P> {
     ///
     /// # Errors
     ///
-    /// `me` is not an address of this crate: [`io::ErrorKind::InvalidInput`].
-    pub fn network(&self, journal: JournalId, me: &Address) -> io::Result<RpcNetwork<P>> {
+    /// [`io::ErrorKind::InvalidInput`] when `me` is not an address of this
+    /// crate, or when a packet of the journal can be larger than a frame
+    /// of this runtime ([`crate::frame_bytes`]): such a packet would be
+    /// lost on each try.
+    pub fn network(&self, config: &JournalConfig, me: &Address) -> io::Result<RpcNetwork<P>> {
+        let frame = frame_bytes(config);
+        if frame > self.max_frame_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a packet of journal {} takes up to {frame} bytes, above the frame of \
+                     the runtime ({} bytes)",
+                    config.journal.0, self.max_frame_bytes
+                ),
+            ));
+        }
+        let journal = config.journal;
         let (_, task) = address::parse(me)?;
         let key = (journal.0, task.to_owned());
         let mut router = self.shared.router();
@@ -130,6 +152,7 @@ impl<P: RpcProviders> JournalRpc<P> {
         drop(router);
         Ok(RpcNetwork {
             journal,
+            frame: frame as usize,
             key,
             owner,
             rpc: self.rpc.clone(),
@@ -336,6 +359,8 @@ impl Wake for Fanout {
 /// runtime.
 pub struct RpcNetwork<P: RpcProviders> {
     journal: JournalId,
+    /// The largest frame of a packet of the journal ([`frame_bytes`]).
+    frame: usize,
     key: Key,
     /// The number of this network on its runtime.
     owner: u64,
@@ -355,6 +380,15 @@ impl<P: RpcProviders> RpcNetwork<P> {
             target: task.to_owned(),
             body: encode(packet).map_err(io::Error::other)?,
         };
+        // A packet above the bound would be lost on each try: the bound is
+        // wrong, a programmer error.
+        let len = request_envelope_len(envelope.encoded_len());
+        assert!(
+            len <= self.frame,
+            "a packet of the journal fits its frame: {len} bytes, bound {} ({:?})",
+            self.frame,
+            Kind::of(packet)
+        );
         let sent = match Kind::of(packet) {
             kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, &envelope),
             kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, &envelope),

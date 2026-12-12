@@ -151,6 +151,10 @@ pub enum Event {
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
+    /// The write limits of the journal in this run, and the size of every
+    /// block. The workload records it once, before its first call. A
+    /// stream without it has no limit.
+    Limits(crate::writes::WriteLimits),
     /// The operator made a change of members, and got this answer. No
     /// judge reads it: the chain and the votes judge the journal across
     /// every change. A campaign counts the answers.
@@ -178,6 +182,7 @@ impl Event {
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
             | Event::Quiet
+            | Event::Limits(_)
             | Event::Change { .. } => None,
         }
     }

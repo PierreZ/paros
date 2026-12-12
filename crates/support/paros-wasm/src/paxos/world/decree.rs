@@ -775,9 +775,11 @@ impl DecreeWorld {
             let acceptor = &mut self.acceptors[index];
             match acceptor.role.prepare(ballot, DECREE, &mut acceptor.disk) {
                 PrepareOutcome::Promised { .. } => {
-                    let page = acceptor
-                        .role
-                        .promise_page(DECREE, paros_consensus::contract::limits::PROMISE_BATCH);
+                    let page = acceptor.role.promise_page(
+                        DECREE,
+                        paros_consensus::contract::limits::PROMISE_BATCH,
+                        u64::MAX,
+                    );
                     Message::Promise {
                         from: to,
                         ballot,

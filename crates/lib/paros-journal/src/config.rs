@@ -23,7 +23,7 @@ use paros_consensus::Config;
 use paros_consensus::journal::JournalId;
 use paros_consensus::matchmaker::MatchmakerConfig;
 use paros_consensus::membership::MatchmakerId;
-use paros_consensus::{Limits, NodeId};
+use paros_consensus::{Limits, NodeId, Value};
 
 /// Where a task or a handle receives its packets. The network of the
 /// program gives it a meaning (an `ip:port`, a name in memory).
@@ -102,12 +102,31 @@ pub struct Tunables {
     /// asks every task for its feedback and evaluates its rules once.
     /// Floor: above zero.
     pub controller_tick: Duration,
+    /// The most records one write carries. A node refuses a larger write
+    /// ([`ClientAnswer::TooLarge`](crate::wire::ClientAnswer::TooLarge)),
+    /// and a read page carries at most this many records. Floor: above
+    /// zero.
+    ///
+    /// With [`Tunables::write_bytes`], it bounds every packet of the
+    /// journal: the largest write sets the largest `Accept`, and the byte
+    /// budget of a page of the core ([`JournalConfig::core_limits`]) keeps
+    /// a page at one write's worth of bytes. The network derives the size
+    /// of its frames from the two (in the moonpool crate, `frame_bytes`).
+    /// Never lower either one over the life of a journal: a write that it
+    /// already holds must still fit a frame.
+    pub write_records: usize,
+    /// The most bytes of records one write carries: the sum of the lengths
+    /// of its records. A node refuses a larger write, and a read page
+    /// carries at most this many bytes. Floor: above zero.
+    pub write_bytes: usize,
 }
 
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats (5 s), and a controller that beats every 250 ms.
+    /// for 100 beats (5 s), a controller that beats every 250 ms, and a
+    /// write of at most 1,024 records and 10 MB (10,000,000 bytes, the
+    /// size limit of a `FoundationDB` transaction).
     pub const DEFAULT: Self = Self {
         tick: Duration::from_millis(50),
         election_ticks: (10, 20),
@@ -115,7 +134,20 @@ impl Tunables {
         pending_ticks: 200,
         handover_stall_ticks: 100,
         controller_tick: Duration::from_millis(250),
+        write_records: 1024,
+        write_bytes: 10_000_000,
     };
+
+    /// Whether a write of `records` is inside the write limits
+    /// ([`Tunables::write_records`], [`Tunables::write_bytes`]).
+    #[must_use]
+    pub fn fits(&self, records: &[Value]) -> bool {
+        let mut bytes = 0_usize;
+        for record in records {
+            bytes = bytes.saturating_add(record.as_bytes().len());
+        }
+        records.len() <= self.write_records && bytes <= self.write_bytes
+    }
 }
 
 impl Tunables {
@@ -144,6 +176,8 @@ impl Tunables {
             !self.controller_tick.is_zero(),
             "a controller beat is above zero"
         );
+        assert!(self.write_records > 0, "a write carries a record");
+        assert!(self.write_bytes > 0, "a write carries a byte");
     }
 }
 
@@ -175,7 +209,9 @@ pub struct JournalConfig {
     /// The matchmakers of the first set, sorted. Every other matchmaker of
     /// [`JournalConfig::matchmakers`] is a spare.
     pub matchmaker_members: Vec<MatchmakerId>,
-    /// The limits of the core.
+    /// The limits of the core. The tasks run the core under
+    /// [`JournalConfig::core_limits`]: these, with a page byte budget of
+    /// at most one write.
     pub limits: Limits,
     /// The tunables of the loops.
     pub tunables: Tunables,
@@ -228,6 +264,20 @@ impl JournalConfig {
         );
         self.members = members.into_iter().collect();
         self
+    }
+
+    /// The limits that the core runs under: [`JournalConfig::limits`], with
+    /// a page byte budget (`Limits::page_bytes`) of at most
+    /// [`Tunables::write_bytes`]. A promise page or a catch-up page then
+    /// carries at most one write's worth of bytes, whatever its count of
+    /// entries.
+    #[must_use]
+    pub fn core_limits(&self) -> Limits {
+        let write_bytes = u64::try_from(self.tunables.write_bytes).unwrap_or(u64::MAX);
+        Limits {
+            page_bytes: self.limits.page_bytes.min(write_bytes),
+            ..self.limits
+        }
     }
 
     /// The nodes that are not in the first configuration.
@@ -368,6 +418,48 @@ mod tests {
     #[should_panic(expected = "a matchmaker set has a member")]
     fn a_first_set_is_not_empty() {
         let _ = journal().with_matchmaker_members([]);
+    }
+
+    #[test]
+    fn a_write_fits_up_to_both_limits_included() {
+        let tunables = Tunables {
+            write_records: 2,
+            write_bytes: 5,
+            ..Tunables::DEFAULT
+        };
+        let record = |len: usize| Value::new(vec![7; len]);
+        assert!(tunables.fits(&[]));
+        assert!(tunables.fits(&[record(2), record(3)]));
+        // One byte too many.
+        assert!(!tunables.fits(&[record(3), record(3)]));
+        // One record too many, even with no byte.
+        assert!(!tunables.fits(&[record(0), record(0), record(0)]));
+        // A lone record above the byte limit.
+        assert!(!tunables.fits(&[record(6)]));
+    }
+
+    #[test]
+    fn the_core_pages_hold_at_most_one_write() {
+        let mut config = journal();
+        assert_eq!(config.core_limits().page_bytes, 10_000_000);
+        config.tunables.write_bytes = 7;
+        assert_eq!(config.core_limits().page_bytes, 7);
+        config.limits.page_bytes = 3;
+        assert_eq!(config.core_limits().page_bytes, 3, "a smaller budget stays");
+        assert_eq!(
+            config.core_limits().promise_page,
+            config.limits.promise_page
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a write carries a byte")]
+    fn a_write_limit_is_above_zero() {
+        Tunables {
+            write_bytes: 0,
+            ..Tunables::DEFAULT
+        }
+        .assert_valid();
     }
 
     #[test]

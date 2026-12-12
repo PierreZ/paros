@@ -17,7 +17,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   Pure state machines over the stream.
 - `src/workload.rs`: the workload. The writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
-  event with `N` and `H` for each acknowledged block. Swarm testing of the
+  event with `N` and `H` for each acknowledged block. A block is padded
+  to fill its record (`Block::pad`); the padding comes from the nonce, so
+  the chain judge sees a changed byte. Each run draws its write limits
+  once (`src/writes.rs`: the paros limits of 1,024 records and 10 MB, or a
+  small limit that a few blocks reach) and records them as the first event;
+  writes sit at the edge of the limits and one step above it. The chain
+  judge turns red when a write is refused `TooLarge` inside the limits or
+  taken above them, and when a read is not exactly
+  `min(max, next_seq - from, page)` blocks. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
   pool, retires nodes that left, and hands the matchmaker set over to 3 or 5
   matchmakers of the matchmaker pool, when the swarm turns it on (swarm ids

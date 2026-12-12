@@ -16,6 +16,7 @@ fn the_default_limits_are_the_ceilings() {
         u64::MAX,
         "a proxy keeps every round by default"
     );
+    assert_eq!(limits.page_bytes, u64::MAX, "no byte budget by default");
     limits.assert_valid();
 }
 
@@ -29,6 +30,7 @@ fn a_page_of_one_is_valid() {
         apply_page: 1,
         registry_page: 1,
         proxy_retention: 1,
+        page_bytes: 1,
     }
     .assert_valid();
 }
@@ -63,6 +65,18 @@ fn a_page_above_its_ceiling_is_refused() {
 fn a_proxy_retention_of_zero_is_refused() {
     Limits {
         proxy_retention: 0,
+        ..Limits::DEFAULT
+    }
+    .assert_valid();
+}
+
+/// A byte budget of zero could not hold an empty command. The check
+/// refuses it.
+#[test]
+#[should_panic(expected = "a page budget holds at least one byte")]
+fn a_page_budget_of_zero_is_refused() {
+    Limits {
+        page_bytes: 0,
         ..Limits::DEFAULT
     }
     .assert_valid();

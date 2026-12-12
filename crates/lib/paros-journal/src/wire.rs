@@ -226,7 +226,9 @@ pub enum ClientAnswer {
     /// The verdict of the journal on a write, a set leader or a truncate,
     /// from the slot that holds the call.
     Applied(#[cfg_attr(feature = "serde", serde(with = "outcome"))] Outcome),
-    /// A page of records from `from`, read at a linearizable point.
+    /// A page of records from `from`, read at a linearizable point. A page
+    /// carries at most the write limits of the journal, so it is never
+    /// larger than one write.
     Records {
         /// The position of the first record.
         from: Seq,
@@ -247,6 +249,10 @@ pub enum ClientAnswer {
     /// The slot of the call holds another command: the call was not
     /// applied there, and its leadership was lost.
     Lost,
+    /// The write carries more records or more bytes than the write limits
+    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
+    /// nothing happened. The same write is refused each time; split it.
+    TooLarge,
     /// The configuration in force.
     Members(Members),
     /// The reconfiguration started at this ballot. It is done when the

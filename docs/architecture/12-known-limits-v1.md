@@ -127,10 +127,9 @@ when its part is built again.
 
 ### 12.6 The journal library
 
-- **L21. No byte limit on a packet of the journal** (#1708 (packet above the frame limit)).
-  paros-journal limits counts of records, never bytes, and moonpool-rpc refuses a frame above
-  `max_frame_bytes` (1 MiB by default). A larger packet is lost on each try, so a large write or
-  page can stop the journal. journal-sim writes small blocks only. #1708 decides the byte limit.
+- **L21. No byte limit on a packet of the journal.** Removed on 2026-12-12: #1708 (packet
+  above the frame limit) gave the journal write limits, a `TooLarge` refusal and a frame sized
+  from them (§2.7).
 - **L22. A read at a follower with an orphan vote** (#1709 (orphan vote blocks reads)). A
   follower that holds a vote above the frontier of the leader cannot finish a leaderless read
   until another node moves that slot; the core drops the read with no answer. The handle of

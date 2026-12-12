@@ -158,7 +158,7 @@ where
             of,
         });
     }
-    let core = ColocatedNode::new(&image, config.limits);
+    let core = ColocatedNode::new(&image, config.core_limits());
     drop(image);
     let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
     let mut node = Node {
@@ -398,6 +398,13 @@ where
                 }
                 return Ok(());
             }
+            ClientCall::Write { ref records, .. } if !self.config.tunables.fits(records) => {
+                // A larger write would make a page of the core larger than
+                // a frame of the network, and that page would be lost on
+                // each try.
+                self.answer(&reply_to, id, ClientAnswer::TooLarge).await;
+                return Ok(());
+            }
             ClientCall::Write {
                 leader,
                 seq,
@@ -543,9 +550,14 @@ where
         }
     }
 
-    /// The page of a read whose linearizable point this node reached.
+    /// The page of a read whose linearizable point this node reached. It
+    /// carries at most the write limits, so it fits the frame that a write
+    /// fits. A lone record above the byte limit cannot exist: every record
+    /// came in a write inside the limits.
     fn page(&self, reading: &Reading) -> ClientAnswer {
-        match self.core.read_log(reading.from, reading.max, usize::MAX) {
+        let tunables = &self.config.tunables;
+        let max = reading.max.min(tunables.write_records);
+        match self.core.read_log(reading.from, max, tunables.write_bytes) {
             LogRead::Page(page) => ClientAnswer::Records {
                 from: reading.from,
                 records: page.records,
@@ -572,8 +584,9 @@ mod tests {
     use std::task::{Context, Poll, Waker};
     use std::time::Duration;
 
+    use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
-    use paros_consensus::journal::JournalId;
+    use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
     use paros_consensus::membership::MatchmakerId;
 
     use super::*;
@@ -667,6 +680,109 @@ mod tests {
             Poll::Ready(result) => result,
             Poll::Pending => panic!("node 1 ran on a storage that is not its own"),
         }
+    }
+
+    /// A node storage that keeps nothing and never fails.
+    struct Sink(Option<MemStorage>);
+
+    impl Storage for Sink {
+        type Image = Option<MemStorage>;
+        type Write = WriteOp;
+
+        fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
+            std::future::ready(Ok(self.0.take()))
+        }
+
+        fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+    }
+
+    /// A network that hands out its packets once, then waits for ever, and
+    /// keeps every packet that the node sends.
+    #[derive(Default)]
+    struct Script {
+        inbox: std::sync::Mutex<std::collections::VecDeque<Packet>>,
+        sent: std::sync::Mutex<Vec<(Address, Packet)>>,
+    }
+
+    impl Network for &Script {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            self.sent.lock().unwrap().push((to.clone(), packet));
+            std::future::ready(Ok(()))
+        }
+
+        async fn receive(&self) -> io::Result<Packet> {
+            let next = self.inbox.lock().unwrap().pop_front();
+            match next {
+                Some(packet) => Ok(packet),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    /// The answer that node 1 of `config` sends to a handle for `call`.
+    fn answer_of(config: &JournalConfig, call: ClientCall) -> Option<ClientAnswer> {
+        let script = Script::default();
+        let handle = Address::from("handle");
+        script.inbox.lock().unwrap().push_back(Packet::Call {
+            reply_to: handle.clone(),
+            id: 7,
+            call,
+        });
+        let image = MemStorage::new(config.node_config(NodeId(1)));
+        let run = run_node(
+            config,
+            NodeId(1),
+            Sink(Some(image)),
+            Rounds,
+            &script,
+            Unused,
+            Unused,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..4 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let sent = script.sent.lock().unwrap();
+        sent.iter().find_map(|(to, packet)| match packet {
+            Packet::Answer { id: 7, answer } if *to == handle => Some(answer.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_node_refuses_a_write_above_the_limits_whoever_sends_it() {
+        let mut config = journal(1);
+        config.tunables.write_records = 2;
+        config.tunables.write_bytes = 4;
+        let write = |records: Vec<Value>| ClientCall::Write {
+            leader: LeaderUuid(1),
+            seq: Seq(0),
+            records,
+        };
+        let record = |len: usize| Value::new(vec![1; len]);
+        assert_eq!(
+            answer_of(&config, write(vec![record(3), record(2)])),
+            Some(ClientAnswer::TooLarge),
+            "one byte too many"
+        );
+        assert_eq!(
+            answer_of(&config, write(vec![record(0); 3])),
+            Some(ClientAnswer::TooLarge),
+            "one record too many"
+        );
+        // A write inside the limits is proposed: this node does not lead,
+        // so it answers with no leader known.
+        assert_eq!(
+            answer_of(&config, write(vec![record(2), record(2)])),
+            Some(ClientAnswer::NotLeader(None))
+        );
     }
 
     #[test]

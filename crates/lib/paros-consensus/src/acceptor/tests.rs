@@ -307,26 +307,83 @@ fn promise_pages_walk_the_readable_and_faulty_union() {
     let mut faulty = BTreeMap::new();
     faulty.insert(Slot(3), ballot(1));
     let acceptor = Acceptor::new(ballot(1), records, Slot(1), faulty);
-    let first = acceptor.promise_page(Slot(0), 2);
+    let first = acceptor.promise_page(Slot(0), 2, u64::MAX);
     assert_eq!(
         first.accepted.keys().copied().collect::<Vec<_>>(),
         [Slot(1), Slot(2)]
     );
     assert!(first.faulty.is_empty());
     assert_eq!(first.next_from_slot, Some(Slot(3)));
-    let second = acceptor.promise_page(Slot(3), 2);
+    let second = acceptor.promise_page(Slot(3), 2, u64::MAX);
     assert_eq!(second.faulty.keys().copied().collect::<Vec<_>>(), [Slot(3)]);
     assert_eq!(
         second.accepted.keys().copied().collect::<Vec<_>>(),
         [Slot(5)]
     );
     assert_eq!(second.next_from_slot, None, "the suffix ends on this page");
-    let tail = acceptor.promise_page(Slot(6), 2);
+    let tail = acceptor.promise_page(Slot(6), 2, u64::MAX);
     assert!(tail.accepted.is_empty() && tail.faulty.is_empty());
     assert_eq!(tail.next_from_slot, None, "an empty tail has no cursor");
-    let whole = acceptor.promise_page(Slot(0), 8);
+    let whole = acceptor.promise_page(Slot(0), 8, u64::MAX);
     assert_eq!(whole.accepted.len() + whole.faulty.len(), 4);
     assert_eq!(whole.next_from_slot, None, "a page that fits has no cursor");
+}
+
+/// `promise_page` with a byte budget: the page stops before the record
+/// that would pass the budget and carries a cursor at it; a faulty entry
+/// weighs nothing; the first record always goes in, even above the budget.
+#[test]
+fn a_promise_page_stops_at_its_byte_budget() {
+    let mut records = BTreeMap::new();
+    records.insert(Slot(1), (ballot(1), sized(1, 4)));
+    records.insert(Slot(2), (ballot(1), sized(2, 3)));
+    records.insert(Slot(4), (ballot(1), sized(4, 9)));
+    records.insert(Slot(5), (ballot(1), sized(5, 1)));
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(3), ballot(1));
+    let acceptor = Acceptor::new(ballot(1), records, Slot(1), faulty);
+    let keys = |page: &PromisePage<Command>| {
+        page.accepted
+            .keys()
+            .chain(page.faulty.keys())
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    // 4 + 3 = 7 bytes fit a budget of 7, and the faulty entry at 3 weighs
+    // nothing: the page stops before the 9 bytes of slot 4.
+    let first = acceptor.promise_page(Slot(0), 8, 7);
+    assert_eq!(keys(&first), [Slot(1), Slot(2), Slot(3)].into());
+    assert_eq!(
+        first.next_from_slot,
+        Some(Slot(4)),
+        "a cut page has a cursor"
+    );
+    // Slot 4 alone passes the budget: it goes in, alone.
+    let lone = acceptor.promise_page(Slot(4), 8, 7);
+    assert_eq!(keys(&lone), [Slot(4)].into());
+    assert_eq!(lone.next_from_slot, Some(Slot(5)));
+    // One byte less: the page stops after slot 1.
+    let short = acceptor.promise_page(Slot(0), 8, 6);
+    assert_eq!(keys(&short), [Slot(1)].into());
+    assert_eq!(short.next_from_slot, Some(Slot(2)));
+    // Slot 2 alone passes a budget of 2, and the faulty entry after it
+    // weighs nothing, so it still goes in: only one readable record passes
+    // the budget.
+    let over = acceptor.promise_page(Slot(2), 8, 2);
+    assert_eq!(keys(&over), [Slot(2), Slot(3)].into());
+    assert_eq!(over.next_from_slot, Some(Slot(4)));
+    // The last page fits whole: no cursor.
+    let last = acceptor.promise_page(Slot(5), 8, 1);
+    assert_eq!(keys(&last), [Slot(5)].into());
+    assert_eq!(last.next_from_slot, None);
+}
+
+#[test]
+#[should_panic(expected = "a promise page budget holds a byte")]
+fn a_promise_page_budget_of_zero_is_a_programmer_error() {
+    let acceptor: Acceptor<Command> =
+        Acceptor::new(ballot(1), BTreeMap::new(), Slot(0), BTreeMap::new());
+    let _ = acceptor.promise_page(Slot(0), 1, 0);
 }
 
 fn sized(byte: u8, len: usize) -> Command {

@@ -37,7 +37,7 @@ use paros_journal::config::JournalConfig;
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::Storage;
 use paros_journal::task::{HandoverRound, run_matchmaker, run_node};
-use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address};
+use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, address, rpc_config};
 
 /// The id of the journal.
 const JOURNAL: JournalId = JournalId(1);
@@ -177,21 +177,22 @@ impl Process for Machine {
             .find(|n| socket(*n).ip().to_string() == ctx.my_ip())
             .ok_or_else(|| failed("a machine outside the journal"))?;
         // The program owns the runtime; the journal only registers on it.
+        let rpc_config = rpc_config(&config, RpcConfig::default());
         let (driver, rpc) = RpcDriver::listen(
             ctx.providers().clone(),
             &socket(n).to_string(),
-            RpcConfig::default(),
+            rpc_config.clone(),
         )
         .await
         .map_err(failed)?;
-        let journal_rpc = JournalRpc::register(&rpc).map_err(failed)?;
+        let journal_rpc = JournalRpc::register(&rpc, &rpc_config).map_err(failed)?;
         let node = NodeId(n);
         let matchmaker = MatchmakerId(n);
         let node_network = journal_rpc
-            .network(JOURNAL, &config.nodes[&node])
+            .network(&config, &config.nodes[&node])
             .map_err(failed)?;
         let matchmaker_network = journal_rpc
-            .network(JOURNAL, &config.matchmakers[&matchmaker])
+            .network(&config, &config.matchmakers[&matchmaker])
             .map_err(failed)?;
         let node_disk = NodeDisk(Arc::new(Mutex::new(MemStorage::new(
             config.node_config(node),
@@ -238,14 +239,14 @@ impl Workload for Program {
         let (driver, rpc) = RpcDriver::listen(
             ctx.providers().clone(),
             &me.to_string(),
-            RpcConfig::default(),
+            rpc_config(&journal(), RpcConfig::default()),
         )
         .await
         .map_err(failed)?;
         let me = address(me, "program");
-        let network = JournalRpc::register(&rpc)
+        let network = JournalRpc::register(&rpc, &rpc_config(&journal(), RpcConfig::default()))
             .map_err(failed)?
-            .network(JOURNAL, &me)
+            .network(&journal(), &me)
             .map_err(failed)?;
         let (handle, receiver) =
             Handle::new(journal(), me, network, MoonpoolClock(ctx.time().clone()));
@@ -304,6 +305,14 @@ async fn four_calls(handle: &SimHandle) -> SimulationResult<()> {
         .collect();
     assert_eq!(texts, ["alpha", "bravo", "charlie"]);
     println!("read: {texts:?}");
+
+    // A write above the write limits would make a page larger than a frame:
+    // it is refused, and nothing happens.
+    let limit = journal().tunables.write_bytes;
+    let large = vec![Value::from(vec![0; limit + 1])];
+    let refused = handle.write(writer, Seq(3), large).await;
+    assert!(matches!(refused, Err(CallError::TooLarge)), "{refused:?}");
+    println!("write: {} bytes is too large", limit + 1);
 
     let view = until_answered(|| handle.truncate(writer, Seq(2)))
         .await

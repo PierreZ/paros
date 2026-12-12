@@ -113,9 +113,19 @@ impl ColocatedNode {
                     self.ballot >= ballot,
                     "the operating ballot follows a raised promise"
                 );
-                let page = self
-                    .acceptor
-                    .promise_page(from_slot, self.limits.promise_page);
+                let page = self.acceptor.promise_page(
+                    from_slot,
+                    self.limits.promise_page,
+                    self.limits.page_bytes,
+                );
+                // A small byte budget (`Limits::page_bytes`) cuts a page
+                // before its count is full.
+                probe!(
+                    sometimes,
+                    page.next_from_slot.is_some()
+                        && page.accepted.len() + page.faulty.len() < self.limits.promise_page,
+                    "phase1: a promise page stops at its byte budget"
+                );
                 // The paging paths a small promise page makes run (#338): a
                 // suffix over several pages, and a full page that mixes
                 // readable and faulty entries (the merge order decides it).

@@ -38,7 +38,8 @@ where
         return Err(TaskError::NotInJournal(Role::Matchmaker(id)));
     }
     let image = storage.load().await.map_err(TaskError::Storage)?;
-    let mut matchmaker = Matchmaker::new(&config.matchmaker_config(id), &image, config.limits);
+    let mut matchmaker =
+        Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;

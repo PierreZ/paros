@@ -85,6 +85,10 @@ pub enum CallError {
     ChangeRefused(ChangeRefusal),
     /// The node does not retire yet.
     RetireWaits(RetireWait),
+    /// The write carries more records or more bytes than the write limits
+    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`).
+    /// Nothing was sent: split the write.
+    TooLarge,
     /// No answer came in time. The call may be applied later, or never.
     Unknown,
     /// A node answered with an answer that does not fit the call. A
@@ -165,6 +169,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
         seq: Seq,
         records: Vec<Value>,
     ) -> Result<Written, CallError> {
+        // A write above the limits is refused the same way at every node:
+        // asking would only spend a call.
+        if !self.inner.config.tunables.fits(&records) {
+            return Err(CallError::TooLarge);
+        }
         let call = ClientCall::Write {
             leader,
             seq,
@@ -582,6 +591,7 @@ fn refusal(answer: ClientAnswer) -> CallError {
         ClientAnswer::Applied(Outcome::LeaderRefused(view)) => CallError::LeaderRefused(view),
         ClientAnswer::Applied(Outcome::TruncateRefused(view)) => CallError::TruncateRefused(view),
         ClientAnswer::Applied(Outcome::WrongMode(view)) => CallError::WrongMode(view),
+        ClientAnswer::TooLarge => CallError::TooLarge,
         answer => CallError::Unexpected(answer),
     }
 }

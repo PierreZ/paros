@@ -71,9 +71,15 @@ const PAGED: &[&str] = &[
     "lagging-reads",
 ];
 
-/// Every flavor of the cluster ([`Flavor::all`]) with its own pages, and the
-/// flavors of [`PAGED`] with the smallest pages, each with the name its
-/// report prints.
+/// The flavors that also walk with a page byte budget of one byte
+/// ([`Flavor::byte_paged`]): their promise pages hold several entries
+/// (disk faults: two) and their catch-up pages many, so a page stops at its
+/// byte budget.
+const BYTE_PAGED: &[&str] = &["disk-faults"];
+
+/// Every flavor of the cluster ([`Flavor::all`]) with its own pages, the
+/// flavors of [`PAGED`] with the smallest pages, and the flavors of
+/// [`BYTE_PAGED`] with a byte budget, each with the name its report prints.
 fn flavors() -> Vec<(String, Flavor)> {
     let all = Flavor::all();
     let paged: Vec<(String, Flavor)> = PAGED
@@ -86,9 +92,20 @@ fn flavors() -> Vec<(String, Flavor)> {
             (format!("{name} (paged)"), flavor.clone().paged())
         })
         .collect();
+    let byte_paged: Vec<(String, Flavor)> = BYTE_PAGED
+        .iter()
+        .map(|name| {
+            let flavor = all
+                .iter()
+                .find(|f| f.name == *name)
+                .unwrap_or_else(|| panic!("{name} is a flavor"));
+            (format!("{name} (byte pages)"), flavor.clone().byte_paged())
+        })
+        .collect();
     all.into_iter()
         .map(|f| (f.name.to_owned(), f))
         .chain(paged)
+        .chain(byte_paged)
         .collect()
 }
 

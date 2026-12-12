@@ -44,10 +44,12 @@ never repeats a message. The journal must survive both, so `RpcNetwork`
 has two fault points (`buggify!`), which fire only in a simulation: a
 packet sent two times, and a packet held back and sent after the next one.
 
-A packet larger than one frame of moonpool-rpc (`max_frame_bytes`, 1 MiB
-by default) is lost on each try: paros-journal has no byte limit yet
-(L21 of `docs/architecture/12-known-limits-v1.md`, #1708 (packet above the
-frame limit)).
+A packet of the journal always fits one frame of moonpool-rpc. The
+journal limits each write (`Tunables::write_records`, `write_bytes`:
+1,024 records and 10 MB by default) and refuses a larger one with
+`TooLarge`. `rpc_config` sizes the frame and the queues of the runtime
+from those limits, and `JournalRpc::network` refuses a journal whose
+largest packet does not fit the frame (§2.7 of `docs/architecture/`).
 
 ## Reading order
 

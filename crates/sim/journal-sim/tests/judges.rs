@@ -10,6 +10,7 @@
 use journal_sim::event::{AcceptorId, Ballot, CallId, ClientId, Event, Stamped, VoteRecord};
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
+use journal_sim::writes::WriteLimits;
 
 const L1: LeaderUuid = LeaderUuid(11);
 const L2: LeaderUuid = LeaderUuid(22);
@@ -115,16 +116,19 @@ fn chain() -> [Block; 3] {
         n: 1,
         prev: Digest::EMPTY,
         nonce: 1,
+        pad: 0,
     };
     let b2 = Block {
         n: 2,
         prev: b1.digest(),
         nonce: 2,
+        pad: 0,
     };
     let b3 = Block {
         n: 3,
         prev: b2.digest(),
         nonce: 3,
+        pad: 0,
     };
     [b1, b2, b3]
 }
@@ -141,8 +145,19 @@ fn view(leader: LeaderUuid, next: u64, first: u64) -> View {
 /// three blocks, acknowledged. An acceptor promises and votes, and sends
 /// each once it is durable.
 fn start() -> (History, [Block; 3]) {
-    let [b1, b2, b3] = chain();
+    start_in(History::default())
+}
+
+/// [`start`], in a run with the write limits `limits`.
+fn start_under(limits: WriteLimits) -> (History, [Block; 3]) {
     let mut h = History::default();
+    h.push(Event::Limits(limits));
+    start_in(h)
+}
+
+/// [`start`], after the events of `h`.
+fn start_in(mut h: History) -> (History, [Block; 3]) {
+    let [b1, b2, b3] = chain();
     h.push(Event::Boot {
         acceptor: AcceptorId(1),
         promise: Ballot::default(),
@@ -293,6 +308,7 @@ fn a_second_block_at_one_position_breaks_the_chain() {
         n: 3,
         prev: b2.digest(),
         nonce: 99,
+        pad: 0,
     };
     assert_ne!(other, b3);
     let at = tail(&mut h, 0, vec![b1, b2, other], view(L1, 3, 0));
@@ -386,6 +402,7 @@ fn a_swap_inside_the_chain_breaks_the_chain() {
         n: 4,
         prev: b3.digest(),
         nonce: 4,
+        pad: 0,
     };
     let mut h = History::default();
     h.call(
@@ -404,6 +421,7 @@ fn a_block_that_the_next_block_does_not_link_to_breaks_the_chain() {
         n: 2,
         prev: b1.digest(),
         nonce: 77,
+        pad: 0,
     };
     let mut h = History::default();
     h.call(
@@ -459,6 +477,7 @@ fn a_refusal_with_the_view_of_a_task_behind_is_green() {
                 n: 4,
                 prev: b3.digest(),
                 nonce: 5,
+                pad: 0,
             }],
         },
         Answer::Refused(view(L1, 1, 0)),
@@ -505,7 +524,172 @@ fn a_short_read_breaks_the_chain() {
             view: view(L1, 3, 0),
         },
     );
-    h.assert_red("chain", at, "min(max, next_seq - from)");
+    h.assert_red("chain", at, "min(max, next_seq - from, page)");
+}
+
+/// Limits of two blocks a write: every write of [`start`] fits them.
+const TWO: WriteLimits = WriteLimits {
+    records: 2,
+    bytes: 1000,
+    block: Block::SIZE as u64,
+};
+
+#[test]
+fn a_read_stops_at_a_page_of_the_write_limits() {
+    let (mut h, [b1, b2, b3]) = start_under(TWO);
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2],
+            view: view(L1, 3, 0),
+        },
+    );
+    tail_in_pages(&mut h, [b1, b2, b3]);
+    h.assert_green();
+}
+
+#[test]
+fn a_read_short_of_its_page_breaks_the_chain() {
+    let (mut h, [b1, _, _]) = start_under(TWO);
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(0),
+            max: 16,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.assert_red("chain", at, "min(max, next_seq - from, page)");
+}
+
+/// The last reads of a run under [`TWO`]: two pages.
+fn tail_in_pages(h: &mut History, [b1, b2, b3]: [Block; 3]) {
+    tail(h, 0, vec![b1, b2], view(L1, 3, 0));
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(2),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L1, 3, 0),
+        },
+    );
+}
+
+/// Three blocks after the chain of [`start`]: one more than [`TWO`] takes.
+fn three_more(b3: Block) -> Vec<Block> {
+    let mut prev = b3.digest();
+    (4..7)
+        .map(|n| {
+            let block = Block {
+                n,
+                prev,
+                nonce: n,
+                pad: 0,
+            };
+            prev = block.digest();
+            block
+        })
+        .collect()
+}
+
+#[test]
+fn a_write_above_the_limits_is_refused_as_too_large() {
+    let (mut h, [b1, b2, b3]) = start_under(TWO);
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: three_more(b3),
+        },
+        Answer::TooLarge,
+    );
+    tail_in_pages(&mut h, [b1, b2, b3]);
+    h.assert_green();
+}
+
+#[test]
+fn a_write_above_the_limits_that_is_taken_breaks_the_chain() {
+    let (mut h, [_, _, b3]) = start_under(TWO);
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: three_more(b3),
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 3,
+        },
+    );
+    h.assert_red("chain", at, "too large exactly when it passes the limits");
+}
+
+#[test]
+fn a_write_inside_the_limits_refused_as_too_large_breaks_the_chain() {
+    let (mut h, [_, _, b3]) = start_under(TWO);
+    let mut two = three_more(b3);
+    two.pop();
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: two,
+        },
+        Answer::TooLarge,
+    );
+    h.assert_red("chain", at, "too large exactly when it passes the limits");
+}
+
+#[test]
+fn a_write_above_the_limits_with_no_answer_breaks_the_chain() {
+    let (mut h, [_, _, b3]) = start_under(TWO);
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: three_more(b3),
+        },
+        Answer::Unknown,
+    );
+    h.assert_red("chain", at, "too large exactly when it passes the limits");
+}
+
+#[test]
+fn a_padded_block_reads_back_whole_and_a_changed_byte_shows() {
+    let block = Block {
+        n: 1,
+        prev: Digest::EMPTY,
+        nonce: 9,
+        pad: 100,
+    };
+    let mut bytes = block.to_bytes();
+    assert_eq!(bytes.len(), block.record_len());
+    assert_eq!(Block::from_bytes(&bytes), Some(block));
+    bytes[Block::SIZE + 50] ^= 1;
+    assert_eq!(Block::from_bytes(&bytes), None, "a changed byte of padding");
+    bytes.pop();
+    assert_ne!(
+        Block::from_bytes(&block.to_bytes()[..block.record_len() - 1]).map(Block::digest),
+        Some(block.digest()),
+        "a shorter record is another block"
+    );
 }
 
 #[test]
@@ -548,6 +732,7 @@ fn a_deposed_leader_that_writes_is_red() {
                 n: 4,
                 prev: b3.digest(),
                 nonce: 4,
+                pad: 0,
             }],
         },
         Answer::Written {
@@ -908,6 +1093,7 @@ fn a_reader_after_a_truncate_starts_from_the_block_it_reads() {
         n: b3.n + 1,
         prev: b3.digest(),
         nonce: 4,
+        pad: 0,
     };
     h.call(
         OTHER,
@@ -933,6 +1119,7 @@ fn a_block_of_another_chain_breaks_the_chain() {
         n: 2,
         prev: Digest(12345),
         nonce: 2,
+        pad: 0,
     };
     let mut h = History::default();
     h.call(
