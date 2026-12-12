@@ -11,7 +11,9 @@ data; both do nothing outside a simulation.
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the
   first configuration `members`, the `Tunables`), `Role`, `Address`;
   `node_config` and `matchmaker_config` give the configuration of the core.
-  The nodes are the pool; a node outside `members` is a spare.
+  The nodes are the pool; a node outside `members` is a spare. The
+  matchmakers are the matchmaker pool; one outside `matchmaker_members` is a
+  spare matchmaker (fresh, unformatted storage: it boots inactive).
 - `src/ports.rs` → the four traits: `Storage` (one trait for the shapes of
   storage, `Image` + `Write`), `Network` (`receive` is cancel safe),
   `Clock`, `Random`. No `Send` bound: a future is `Send` when the program's
@@ -19,17 +21,24 @@ data; both do nothing outside a simulation.
   (a lost `host` makes `shard!` name addresses that a simulation does not
   know, and it protects nothing).
 - `src/wire.rs` → `Packet` (the nine calls), `ClientCall`, `ClientAnswer`,
-  and for the operator `Members`, `ChangeRefusal`, `RetireWait`.
+  and for the operator `Members` (with the matchmaker set in force),
+  `ChangeRefusal`, `RetireWait`.
 - `src/shard.rs` → the two shards of a journal (its nodes, its
   matchmakers), `replication`, `declare_first`. The leader declares the
   configurations in force after each batch when they changed: `next` while
   a configuration before them is in force (a move), none once the garbage
-  collection is effective.
+  collection is effective. The leader, or a node that runs a handover,
+  declares the matchmaker set: `next` = the target while a handover runs.
 - `src/task.rs` + `src/task/` → `run_node` and `run_matchmaker`: one plain
   loop each. Take one input, step, persist the batch, `hint!`, send, answer,
-  advance. Inputs wait while a batch is in flight.
+  advance. Inputs wait while a batch is in flight. `task/node/handover.rs`
+  → the handover of the matchmaker set at a node: the
+  `MatchmakerReconfigurer`, its decree round on a storage of its own
+  (`HandoverRound`, written before a request of the round leaves), the
+  finish of a set stopped with no successor (match refusal or GC
+  `Frozen`), the relay of `Chosen` to a matchmaker that missed it.
 - `src/handle.rs` → `Handle` (write, read, set_leader, truncate; members,
-  reconfigure, retire), its `Receiver`, `Written`, `Page`, `CallError`. A
+  reconfigure, retire, hand_over_matchmakers), its `Receiver`, `Written`, `Page`, `CallError`. A
   call that left for a node and got no answer is `Unknown` and is never sent
   again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which
@@ -42,5 +51,4 @@ data; both do nothing outside a simulation.
 
 Rules: the root `AGENTS.md`. Never the word "replica" for a task of the
 journal: the library gives tasks, named by their consensus role. Not in
-this version: a cursor, many writers, a handover of the matchmakers (the
-next pull request of step 4), paros-host.
+this version: a cursor, many writers, paros-host.

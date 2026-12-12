@@ -1,0 +1,300 @@
+//! The handover of the matchmaker set, as a node runs it (Matchmaker Paxos
+//! §5): the `MatchmakerReconfigurer` of paros-consensus, its decree round on
+//! a storage of its own, and the rules by which a node finishes a handover
+//! that another node left.
+//!
+//! A node runs a handover in three cases:
+//!
+//! - the operator asks the leader for one ([`ClientCall::HandOver`]);
+//! - a matchmaker refuses a request because its set is stopped with no
+//!   successor ([`MatchRefusal::Stopped`] with no successor, or a
+//!   garbage-collection ack that reports the set frozen): the node that
+//!   stopped it is gone, and this node finishes the handover toward the
+//!   target that the stop named;
+//! - never else. A node runs one handover at a time.
+//!
+//! When the handover chooses a set, or meets a set that another handover
+//! chose, the node learns it (`ColocatedNode::learn_matchmakers`). A
+//! matchmaker that missed the publication answers a later request as
+//! inactive, or as a member of an older set: the node tells it the set that
+//! it knows was chosen (the `Chosen` request, relayed as the core allows).
+//!
+//! The reconfigurer keeps one value on disk: the round of its decree. The
+//! node writes each new round to its round storage before a request of that
+//! round leaves. A crash loses the rest of a handover; the steps are
+//! idempotent, so the next node that meets the stopped set runs them again.
+//!
+//! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
+
+use moonpool_buggify::hint;
+use paros_consensus::WriteOp;
+use paros_consensus::collector::GcStep;
+use paros_consensus::matchmaker::{
+    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, ReconfigurePurpose, ReconfigureRequest,
+    ReconfigurerPhase, ReconfigurerStep, ToMatchmaker,
+};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::node::MatchmakerStep;
+
+use super::Node;
+use crate::config::Address;
+use crate::ports::{Network, Random, Storage};
+use crate::shard;
+use crate::task::{HandoverRound, TaskError};
+use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
+
+/// The beats between two re-sends of a running handover: drawn in this
+/// range after each re-send, so that two nodes that run the decree of the
+/// same set do not re-open it at the same beat for ever.
+const RESEND_TICKS: (u64, u64) = (1, 4);
+
+impl<S, D, N> Node<'_, S, D, N>
+where
+    S: Storage<Write = WriteOp>,
+    D: Storage<Image = HandoverRound, Write = HandoverRound>,
+    N: Network,
+{
+    /// Steps one answer of a matchmaker: into the core, or into the
+    /// handover when it answers a step of the handover.
+    pub(super) async fn take_matchmaker_answer(
+        &mut self,
+        reply: FromMatchmaker,
+    ) -> Result<(), TaskError> {
+        if let FromMatchmaker::Match(reply) = &reply {
+            self.discover(reply).await?;
+        }
+        match self.core.step_matchmaker(reply) {
+            MatchmakerStep::Handover(reply) => {
+                let step = self.handover.on_reply(reply);
+                if let ReconfigurerStep::Chosen { successor }
+                | ReconfigurerStep::Done { successor }
+                | ReconfigurerStep::Superseded { successor } = &step
+                {
+                    self.core.learn_matchmakers(successor);
+                }
+                if let ReconfigurerStep::Done { .. } = &step {
+                    hint!("paros-journal: a handover is done").await;
+                }
+                self.flush_handover().await
+            }
+            // A stable leader meets a set that a handover stopped and did
+            // not finish only here: it finishes the handover.
+            MatchmakerStep::Gc(GcStep::Frozen { generation, target }) => {
+                self.finish(generation, target).await
+            }
+            MatchmakerStep::Match(_) | MatchmakerStep::Gc(_) => Ok(()),
+        }
+    }
+
+    /// The rules of a node on a matchmaking answer, before the core folds
+    /// it: finish a set that a handover stopped with no successor, and tell
+    /// a matchmaker that missed a publication the set that this node knows
+    /// was chosen.
+    async fn discover(&mut self, reply: &MatchReply) -> Result<(), TaskError> {
+        let MatchOutcome::Refused(refusal) = &reply.outcome else {
+            return Ok(());
+        };
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return Ok(());
+        };
+        match refusal {
+            MatchRefusal::Stopped {
+                successor: None,
+                target: Some(target),
+            } => self.finish(reply.generation, target.clone()).await?,
+            MatchRefusal::Generation { current } if current.generation < believed.generation => {
+                self.republish(reply.matchmaker, &believed).await;
+            }
+            MatchRefusal::Inactive => self.republish(reply.matchmaker, &believed).await,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Finishes the handover that stopped the set of `generation` toward
+    /// `target`, the target that the stop named, when this node believes
+    /// that set and runs no handover.
+    async fn finish(
+        &mut self,
+        generation: MatchmakerGeneration,
+        target: Vec<MatchmakerId>,
+    ) -> Result<(), TaskError> {
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return Ok(());
+        };
+        if generation != believed.generation || self.handover.is_busy() {
+            return Ok(());
+        }
+        if self.handover.start(&believed, target).is_ok() {
+            hint!("paros-journal: a node finishes a stopped handover").await;
+            self.flush_handover().await?;
+        }
+        Ok(())
+    }
+
+    /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
+    /// another set. A matchmaker records it only when it fits what it holds.
+    async fn republish(&self, to: MatchmakerId, set: &MatchmakerSet) {
+        let Some(generation) = set.generation.0.checked_sub(1) else {
+            return;
+        };
+        let Some(address) = self.config.matchmakers.get(&to) else {
+            return;
+        };
+        let request = ReconfigureRequest {
+            from: self.id,
+            purpose: ReconfigurePurpose::Chosen {
+                generation: MatchmakerGeneration(generation),
+                successor: set.clone(),
+            },
+        };
+        let packet = Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request));
+        let _ = self.network.send(address, packet).await;
+    }
+
+    /// The operator asks for a handover of the set of `generation` to
+    /// `matchmakers`. Only the leader takes it, so that the operator reads
+    /// its progress from the same node ([`Node::members`]).
+    pub(super) async fn hand_over(
+        &mut self,
+        generation: MatchmakerGeneration,
+        mut matchmakers: Vec<MatchmakerId>,
+    ) -> Result<ClientAnswer, TaskError> {
+        if !self.core.is_leader() {
+            return Ok(ClientAnswer::NotLeader(self.core.leader()));
+        }
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
+        };
+        if believed.generation != generation {
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Stale));
+        }
+        if self.handover.is_busy() {
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
+        }
+        matchmakers.sort_unstable();
+        matchmakers.dedup();
+        if matchmakers.is_empty()
+            || !matchmakers
+                .iter()
+                .all(|id| self.config.matchmakers.contains_key(id))
+        {
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
+        }
+        if matchmakers == believed.members() {
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged));
+        }
+        if self.handover.start(&believed, matchmakers).is_err() {
+            // Neither busy nor empty: checked above.
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
+        }
+        self.handover_resend_in = 0;
+        // The handover is declared before its first request leaves.
+        self.declare_matchmakers();
+        self.flush_handover().await?;
+        hint!("paros-journal: a handover starts").await;
+        Ok(ClientAnswer::HandingOver(generation))
+    }
+
+    /// The beat of the handover: give up one that made no progress for
+    /// too long, else re-send what is not answered.
+    pub(super) async fn beat_handover(&mut self, random: &impl Random) -> Result<(), TaskError> {
+        if !self.handover.is_busy() {
+            return Ok(());
+        }
+        self.handover.tick();
+        if self.handover.stalled_for() >= self.config.tunables.handover_stall_ticks {
+            let _ = self.handover.abandon();
+            return Ok(());
+        }
+        if self.handover_resend_in > 0 {
+            self.handover_resend_in -= 1;
+            return Ok(());
+        }
+        let (low, high) = RESEND_TICKS;
+        self.handover_resend_in = random.between(low, high);
+        self.handover.resend();
+        self.flush_handover().await
+    }
+
+    /// Sends the batch of the handover: first the round of its decree,
+    /// durably, then the requests.
+    async fn flush_handover(&mut self) -> Result<(), TaskError> {
+        let ready = self.handover.ready();
+        if let Some(round) = ready.round() {
+            self.rounds
+                .persist(&[HandoverRound(round)])
+                .await
+                .map_err(TaskError::Storage)?;
+            hint!("paros-journal: a handover round is durable, not sent").await;
+        }
+        let requests = ready.requests().to_vec();
+        ready.advance();
+        // A set chosen in this batch is declared before the requests that
+        // publish it leave.
+        self.declare_matchmakers();
+        for (to, request) in requests {
+            if let Some(address) = self.config.matchmakers.get(&to) {
+                let packet = Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request));
+                let _ = self.network.send(address, packet).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// The members of the set that the running handover proposes or
+    /// publishes, if one runs.
+    fn handover_target(&self) -> Option<Vec<MatchmakerId>> {
+        match self.handover.phase() {
+            ReconfigurerPhase::Idle => None,
+            ReconfigurerPhase::Stopping { target, .. } => Some(target.clone()),
+            ReconfigurerPhase::Bootstrapping { bootstrap, .. }
+            | ReconfigurerPhase::Deciding { bootstrap, .. } => {
+                Some(bootstrap.set.members().to_vec())
+            }
+            ReconfigurerPhase::Publishing { successor, .. } => Some(successor.members().to_vec()),
+        }
+    }
+
+    /// Declares to a simulation the matchmaker set in force, when this node
+    /// leads or runs a handover, and it changed since its last declaration
+    /// ([`crate::shard`]). While a handover runs, the declaration is a move
+    /// from the set that the node believes to the target: the journal needs
+    /// a majority of each until the new set is chosen and published. A node
+    /// that neither leads nor runs a handover declares nothing, and forgets
+    /// what it declared, as for the nodes.
+    pub(super) fn declare_matchmakers(&mut self) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let busy = self.handover.is_busy();
+        if !self.core.is_leader() && !busy {
+            self.declared_matchmakers = None;
+            return;
+        }
+        let Some(believed) = self.core.matchmaker_set() else {
+            return;
+        };
+        let host = |address: &Address| self.network.host(address);
+        let now = shard::matchmaker_hosts(self.config, believed.members(), &host);
+        let next = self
+            .handover_target()
+            .filter(|target| target.as_slice() != believed.members())
+            .map(|target| shard::matchmaker_hosts(self.config, &target, &host));
+        let view = (now, next);
+        if self.declared_matchmakers.as_ref() == Some(&view) {
+            return;
+        }
+        let name = shard::matchmakers(self.config.journal);
+        let current = shard::replication(std::slice::from_ref(&view.0));
+        match &view.1 {
+            None => moonpool_buggify::shard!(name, current = current),
+            Some(next) => moonpool_buggify::shard!(
+                name,
+                current = current,
+                next = shard::replication(std::slice::from_ref(next))
+            ),
+        }
+        self.declared_matchmakers = Some(view);
+    }
+}

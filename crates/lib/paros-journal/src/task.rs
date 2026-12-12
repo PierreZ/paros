@@ -11,6 +11,11 @@
 //! 4. then send the messages of the batch, and answer the calls that it
 //!    decides.
 //!
+//! A node also runs the handover of the matchmaker set when an operator
+//! asks for one, or when it meets a set that a handover stopped and did
+//! not finish. The handover keeps one value on a storage of its own: the
+//! round of its decree ([`HandoverRound`]).
+//!
 //! A role holds its inputs while a batch is in flight: the loop takes the
 //! next input only once the batch is durable and sent (the flight rule
 //! of the journal plan). So a promise or a vote never leaves before
@@ -24,6 +29,16 @@ mod node;
 
 pub use matchmaker::run_matchmaker;
 pub use node::run_node;
+
+/// The durable state of the handover of the matchmaker set at one node:
+/// the last round of its decree (`MatchmakerReconfigurer`). A node keeps
+/// it in a storage of its own, `Storage<Image = HandoverRound, Write =
+/// HandoverRound>`: a fresh storage reads round 0, and each write replaces
+/// the round. A node writes a round before any request of that round
+/// leaves, so a node that restarts never opens the decree at a round that
+/// it used before (`specs/tla/decree-restart/`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HandoverRound(pub u64);
 
 use std::io;
 

@@ -22,7 +22,8 @@
 //! of the journal, when the swarm of the seed turns it on
 //! ([`Operator`]). It reads the configuration in force, then moves the
 //! journal onto other nodes of the pool (the spares that the seed drew
-//! among them), or asks a node that left to retire. Every change runs
+//! among them), asks a node that left to retire, or hands the matchmaker
+//! set over to other matchmakers of the matchmaker pool. Every change runs
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
@@ -415,10 +416,11 @@ impl Client<'_> {
     }
 }
 
-/// The swarm ids of the two changes of the operator, after the kinds of
+/// The swarm ids of the three changes of the operator, after the kinds of
 /// call ([`Kind::ALL`]).
 const RECONFIGURE: u8 = 4;
 const RETIRE: u8 = 5;
+const HAND_OVER: u8 = 6;
 
 /// The operator: it changes the members of the journal while the clients
 /// write.
@@ -426,8 +428,9 @@ const RETIRE: u8 = 5;
 /// Each round, it reads the configuration in force from the leader. Then,
 /// when no move is under way, it moves the journal onto a new majority of
 /// 3 or 5 nodes drawn from the pool; or it asks a node outside the
-/// configuration to retire. It follows the rules of an operator of
-/// Matchmaker Paxos:
+/// configuration to retire; or, when no handover runs, it hands the
+/// matchmaker set over to 3 or 5 matchmakers drawn from the matchmaker
+/// pool. It follows the rules of an operator of Matchmaker Paxos:
 ///
 /// - a move names the configuration that it replaces (a compare-and-set),
 ///   so a repeated move is refused; a deposed leader that does not know it
@@ -437,13 +440,21 @@ const RETIRE: u8 = 5;
 ///   that names it;
 /// - it asks no node to retire that a move it sent can still name: a move
 ///   with no answer, and a move that started at a tag above the
-///   configuration in force, or at it while a move is under way.
+///   configuration in force, or at it while a move is under way;
+/// - a handover names the generation of the set that it replaces (a
+///   compare-and-set), so a repeated handover is refused.
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
     journal: &'a dyn JournalClient,
+    /// The seed moves the journal onto other nodes.
+    moves: bool,
     /// The seed retires nodes.
     retire: bool,
+    /// The seed hands the matchmaker set over.
+    hand_over: bool,
+    /// The highest matchmaker generation that the operator read.
+    generation: u64,
     /// The nodes that it asked to retire, with any answer.
     asked: BTreeSet<TaskId>,
     /// The nodes that it asked to retire and that did not retire yet.
@@ -454,8 +465,8 @@ struct Operator<'a> {
 }
 
 impl Operator<'_> {
-    /// The operator of this seed, if its swarm turns moves or retirements
-    /// on.
+    /// The operator of this seed, if its swarm turns moves, retirements or
+    /// handovers on.
     fn enabled<'a>(
         ctx: &'a SimContext,
         registry: &'a Registry,
@@ -465,11 +476,15 @@ impl Operator<'_> {
         // A node retires only after a move took it out: a seed that retires
         // nodes also moves the journal.
         let moves = swarm_op_enabled(RECONFIGURE) || retire;
-        moves.then(|| Operator {
+        let hand_over = swarm_op_enabled(HAND_OVER);
+        (moves || hand_over).then(|| Operator {
             ctx,
             registry,
             journal,
+            moves,
             retire,
+            hand_over,
+            generation: 0,
             asked: BTreeSet::new(),
             retiring: BTreeSet::new(),
             open: Vec::new(),
@@ -500,10 +515,18 @@ impl Operator<'_> {
                 members,
                 pool,
                 moving,
+                generation,
+                matchmakers,
+                matchmaker_pool,
+                handing_over,
             } = self.send(Change::Members).await
             else {
                 continue;
             };
+            if generation > self.generation {
+                assert_sometimes!(true, "journal-sim: the matchmakers handed over");
+                self.generation = generation;
+            }
             // A move that started at or below the configuration in force,
             // with no move under way, ran or was overtaken.
             self.open
@@ -513,9 +536,15 @@ impl Operator<'_> {
             // new move raises the floor.
             let again = !self.retiring.is_empty() && self.ctx.random().random_bool(0.8);
             let retire = self.retire && (again || self.ctx.random().random_bool(0.5));
+            let hand_over = self.hand_over
+                && !handing_over
+                && (!self.moves || self.ctx.random().random_bool(0.3));
             if retire {
                 self.retire_one(&members, &pool).await;
-            } else if !moving {
+            } else if hand_over {
+                self.hand_over(generation, &matchmakers, &matchmaker_pool)
+                    .await;
+            } else if self.moves && !moving {
                 self.move_to_new(since, &members, &pool).await;
             }
         }
@@ -524,21 +553,13 @@ impl Operator<'_> {
     /// Moves the journal onto a new majority drawn from the pool, with no
     /// node that it asked to retire.
     async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
-        let mut free: Vec<TaskId> = pool
+        let free: Vec<TaskId> = pool
             .iter()
             .filter(|id| !self.asked.contains(id))
             .copied()
             .collect();
-        let sizes: Vec<usize> = [3, 5].into_iter().filter(|n| *n <= free.len()).collect();
-        let Some(&size) = sizes.get(self.ctx.random().random_range(0..sizes.len().max(1))) else {
-            return;
-        };
-        let mut chosen = Vec::with_capacity(size);
-        while chosen.len() < size {
-            chosen.push(free.swap_remove(self.ctx.random().random_range(0..free.len())));
-        }
-        chosen.sort();
-        if chosen == members {
+        let chosen = self.draw(&free, &[3, 5]);
+        if chosen.is_empty() || chosen == members {
             return;
         }
         assert_sometimes!(true, "journal-sim: the operator moves the journal");
@@ -556,6 +577,37 @@ impl Operator<'_> {
             _ => return,
         };
         self.open.push((started, named));
+    }
+
+    /// Hands the matchmaker set of `generation` over to 3 or 5 matchmakers
+    /// drawn from the matchmaker pool.
+    async fn hand_over(&mut self, generation: u64, matchmakers: &[TaskId], pool: &[TaskId]) {
+        let chosen = self.draw(pool, &[3, 5]);
+        if chosen.is_empty() || chosen == matchmakers {
+            return;
+        }
+        assert_sometimes!(true, "journal-sim: the operator hands the matchmakers over");
+        self.send(Change::HandOver {
+            generation,
+            matchmakers: chosen,
+        })
+        .await;
+    }
+
+    /// A sorted draw of `n` of `from`, with `n` drawn among the `sizes`
+    /// that `from` can fill; empty when it can fill none.
+    fn draw(&self, from: &[TaskId], sizes: &[usize]) -> Vec<TaskId> {
+        let mut free = from.to_vec();
+        let sizes: Vec<usize> = sizes.iter().copied().filter(|n| *n <= free.len()).collect();
+        let Some(&size) = sizes.get(self.ctx.random().random_range(0..sizes.len().max(1))) else {
+            return Vec::new();
+        };
+        let mut chosen = Vec::with_capacity(size);
+        while chosen.len() < size {
+            chosen.push(free.swap_remove(self.ctx.random().random_range(0..free.len())));
+        }
+        chosen.sort();
+        chosen
     }
 
     /// Asks a node outside the configuration in force to retire: one that
