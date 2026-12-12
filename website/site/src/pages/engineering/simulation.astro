@@ -39,7 +39,7 @@ const SIM = `${REPO}/tree/main/crates/sim/consensus-sim`;
 
   <aside class="callout" data-tag="What it does not do">
     <ul>
-      <li>It runs the core only. No simulation runs a whole journal service with its driver: the journal is designed again.</li>
+      <li>These walks run the core only. A whole journal runs in <code>journal-sim</code>; no simulation runs parosd.</li>
       <li>It measures the branches of the code, not the states of the model.</li>
       <li>The core is never buggified. A rare path is reached only through what a driver may do.</li>
     </ul>

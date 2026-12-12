@@ -347,8 +347,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// it asked to retire again.
     ///
     /// The first call asks the matchmakers and answers
-    /// [`RetireWait::Checking`]: call again later. A matchmaker that is
-    /// down delays the retirement; it never blocks it.
+    /// [`RetireWait::Checking`]. Once every matchmaker of the set in force
+    /// agreed, the node retires by itself at its next beat, with no further
+    /// call, so a later call usually gets no answer. A matchmaker that is
+    /// down delays the retirement until a handover replaces it.
     ///
     /// # Errors
     ///

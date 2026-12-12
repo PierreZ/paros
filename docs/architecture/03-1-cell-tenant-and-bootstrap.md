@@ -1,4 +1,4 @@
-[← 02-1-journal-register.md](02-1-journal-register.md) · [Index](README.md) · [03-2-machines.md →](03-2-machines.md)
+[← 02-2-journal-calls.md](02-2-journal-calls.md) · [Index](README.md) · [03-2-machines.md →](03-2-machines.md)
 
 ## 3. The control plane
 

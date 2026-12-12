@@ -662,7 +662,7 @@ a client step that reaches a minority, the clients of generation 1 and a second 
 A handover needs every member of its target to hold the bootstrap before the decree chooses
 the set, but a machine of a chosen set can still stop for good, before or after it activates
 the set (a lost store never boots again empty under its id, since a duplicate `Bootstrap` could
-then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L27). The set in
+then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L28). The set in
 force runs one member short: quorum steps work, but a retirement check needs every member, so
 no node retires. `handover-heal/HandoverHeal.tla` models the caller that heals it with nobody
 watching: rule 3b of `paros-controller`. When a member of the set in force is stuck (it does
