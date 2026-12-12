@@ -624,7 +624,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   candidate sees every owner (a page that hid one chose two values on the canary).
   **A retirement is final** (Pierre, 2026-12-08, bundle M: "no rebooking"; it replaced the
   rejoin of #1037): a removed node id is never booked again, so placement gives a machine
-  that comes back a new id. A check writes a durable `RetireMark { checked }`, and a boot that
+  that comes back a new id. One exception (Pierre, 2026-12-12, #1711): a node that left,
+  restarted and knows of no configuration that names it (`NodeFeedback::named` is zero) is a
+  spare again, as a fresh machine is; a party that knows the node was named never books it
+  (`docs/architecture/04-8-journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back (it still probes its
   membership, and a campaign on a stale belief that names it is refused). `specs/tla/retire-fence/` with
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds

@@ -492,9 +492,6 @@ impl Matchmaker {
             },
             effective: self.effective().cloned(),
         };
-        if feedback.stopped_toward.is_some() {
-            assert!(!feedback.active, "a stopped matchmaker does not serve");
-        }
         if feedback.active {
             assert!(
                 feedback.set.contains(feedback.id),

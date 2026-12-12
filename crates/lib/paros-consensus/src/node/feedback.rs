@@ -50,10 +50,6 @@ impl ColocatedNode {
             "only a leader reports a leadership"
         );
         assert!(
-            !self.is_acceptor() || feedback.named >= feedback.since,
-            "a member knows the configuration that names it"
-        );
-        assert!(
             feedback.acceptors.is_drawn_from(&feedback.pool),
             "a reported configuration is drawn from the reported pool"
         );

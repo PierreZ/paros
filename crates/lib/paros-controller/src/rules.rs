@@ -31,16 +31,19 @@
 //! and its `last_member_ballot` too, so it may retire only at a GC floor
 //! above that ballot, and only a leadership at a higher round makes one
 //! effective. The members follow `L` while it leads, so none opens that
-//! round. Rule 2 orders `L` to step down: the next election opens above
-//! each round that the matchmakers saw (#1711 (a retire stuck after a
+//! round. Rule 2 orders `L` to step down: a later election opens above
+//! the stranded round (one election can open below it when the stranded
+//! campaign registered at no matchmaker; rule 2 then orders again) (#1711 (a retire stuck after a
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
 //! Rule 3a finishes a matchmaker handover that its node left: the node
 //! that stopped the set is gone, and a steady leader sends no matchmaking
 //! request, so no node meets the `Stopped` answer that would make it finish
-//! the handover. While the set stays stopped, rule 3 holds, so no other
-//! rule acts (#1711). A finish proposes the target that the stopped
+//! the handover. Rule 3a fires on one fresh member that reports its set
+//! stopped, so it comes before rules 3 to 14 even while a majority still
+//! serves (#1711). It can also fire while a node still runs that handover:
+//! the two finishers then run one decree. A finish proposes the target that the stopped
 //! matchmakers keep, so two finishers, or a finisher beside the node that
 //! started the handover, choose one successor (the decree of
 //! `specs/tla/handover/`).

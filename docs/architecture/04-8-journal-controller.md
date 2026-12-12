@@ -175,8 +175,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
   ballot above the leader's, does not lead, is outside the leader's configuration, and its own
   belief leaves it outside. When each fresh node and proxy above the leader is stranded, rule 2
-  orders `StepDown` of the leader in place of the hold `LeadershipMoves`. The next election
-  opens a higher round, its GC floor covers the stranded ballot, and rule 6 retires the node.
+  orders `StepDown` of the leader in place of the hold `LeadershipMoves`. A later election opens
+  a round above the stranded ballot (one election can open below it when the stranded campaign
+  registered at no matchmaker, and rule 2 then orders again), its GC floor covers the stranded
+  ballot, and rule 6 retires the node.
   A step-down changes no promise and no record, so it is safe at any time. The papers have no
   such node: Matchmaker Paxos and frankenpaxos run proposers apart from acceptors, and judge no
   configuration. FoundationDB has the same shape of answer: a recovery reads the generation
@@ -189,7 +191,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   matchmaker set in force, then goes away (wiped, cut off or deposed) before the decree chose a
   successor. The core lets any node that meets a `Stopped` answer with no successor finish the
   handover toward the target that the stop named, but a steady leader sends no matchmaking
-  request, so no node meets it. The set stays stopped, and rule 3 holds for ever. Each
+  request, so no node meets it. The set stays stopped, and rule 3 holds for ever. Rule 3a reads
+  one fresh member that reports its set stopped, so it comes before rules 3 to 14 even while a
+  majority still serves, and it can fire beside a node that still runs the handover: the
+  finishers then run one decree. Each
   matchmaker now reports the target that it keeps while it is stopped with no successor
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
   finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
@@ -199,7 +204,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:
   its membership fence and its durable registration fence), so a controller that restarts still
   learns it. A node that left, restarted and knows of no configuration that names it any more
-  (each one was collected) is a spare again, as a fresh machine is. A node that the matchmakers
+  (each one was collected, and it reports `named` zero) is a spare again, as a fresh machine is:
+  journal-sim does not ask it to retire. This narrows "a removed node id is never booked again"
+  (§4.4, bundle M) to the nodes that some party knows were named: the journal-sim operator books
+  no node that it saw as a member or that voted, and a controller offers no node that reported
+  `named` above zero. Rule 6 may still retire such a node, since it hears the floor from the
+  beats. A node that the matchmakers
   checked retires on its own once `may_retire` holds on the floor of its check: rule 6 orders no
   more `Retire` after the check.
 

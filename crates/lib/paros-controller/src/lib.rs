@@ -18,7 +18,7 @@
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
 //! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
 //! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`).
-
+//!
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
 //! controller sends nothing and persists nothing: a controller that
