@@ -45,6 +45,7 @@ fn declared(topology: &Topology, current: &[&[u16]], next: Option<&[u16]>) -> Sh
         name: paros_journal::shard::nodes(super::JOURNAL),
         views: vec![ShardView {
             process: None,
+            by: None,
             site: "test",
             current: paros_journal::shard::replication(&current),
             next: next.map(|n| paros_journal::shard::replication(&[hosts(n)])),

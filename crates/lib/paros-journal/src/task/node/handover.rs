@@ -293,6 +293,7 @@ where
                 let current = shard::replication(std::slice::from_ref(&now));
                 moonpool_buggify::shard!(
                     shard::matchmakers(self.config.journal),
+                    by = shard::declarer(self.id),
                     current = current
                 );
             }
@@ -312,11 +313,13 @@ where
             return;
         }
         let name = shard::matchmakers(self.config.journal);
+        let by = shard::declarer(self.id);
         let current = shard::replication(std::slice::from_ref(&view.0));
         match &view.1 {
-            None => moonpool_buggify::shard!(name, current = current),
+            None => moonpool_buggify::shard!(name, by = by, current = current),
             Some(next) => moonpool_buggify::shard!(
                 name,
+                by = by,
                 current = current,
                 next = shard::replication(std::slice::from_ref(next))
             ),
