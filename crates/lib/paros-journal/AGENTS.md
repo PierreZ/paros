@@ -42,6 +42,10 @@ data; both do nothing outside a simulation.
   and a mark of another node or journal are `TaskError::Blank` and
   `TaskError::NotItsStorage`, so a wiped node never runs under its old id.
   Nodes and matchmakers answer `Packet::AskFeedback` with their feedback.
+  A node takes only the first copy of a client call (by sender and call
+  id, remembered for `pending_ticks`, `Node::take_once`): the network may
+  repeat a packet, and a second apply of a `Truncate` can trim further
+  than the first (L25 of `docs/architecture/12-known-limits-v1.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   `task/controller.rs` → the journal controller (it persists nothing):
