@@ -152,7 +152,7 @@ pub mod reach {
     /// A crash lost a write that no fsync covered. Only a chosen-index
     /// write in a batch of its own leaves such a write; `node_weight` picks a
     /// node with one first, and `drain_node` crashes a node in that window
-    /// at [`CRASH_ODDS_DENSE`].
+    /// at `CRASH_ODDS_DENSE`.
     pub const LOST_UNSYNCED: &str = "cluster: a crash lost a write no fsync covered";
     /// A node campaigned while a leader stood.
     pub const USURPED: &str = "cluster: a node campaigned while a leader stood";
