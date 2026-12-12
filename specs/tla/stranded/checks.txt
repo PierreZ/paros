@@ -1,0 +1,16 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant or property of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+#
+# The rule of the code: a node above the leader that does not lead and
+# whose own belief leaves it outside is stranded, also when the leader's
+# configuration names it. The journal settles.
+belief           pass       ci
+# The control: the guard also asks the node to be outside the leader's
+# configuration. A member that believes itself outside holds the
+# step-down for ever.
+outside          violation  ci
+# Reach: the model meets a member stranded above the leader.
+reach            violation  ci

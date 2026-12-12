@@ -383,6 +383,21 @@ and `skip_falls_reach` is the control that shows the fallback happens) and `"rel
 not taken; `takeover_release`, long). `takeover_operator` shows that one operator that keeps its
 half needs no rule. The checks have a folder of their own so that each folder fits one CI job.
 
+### `stranded/`: rule 2 of the controller steps the leader down past stranded nodes, for #1711 (a retire stuck after a matchmaker handover)
+
+A liveness model of rule 2 of `paros-controller`. A node above the leader that does not lead
+campaigns while its own belief names it, and its campaign ends: it wins, or it hears a
+configuration that leaves it outside and stops. A node whose belief leaves it outside never
+campaigns again, so only a step-down ordered by the controller and the election after it reach
+it. `Settles` says that no node stays above a leader for ever. The constant `Rule` is the guard:
+`"belief"` (the rule of the code: the node's own belief leaves it outside; `belief` passes) and
+`"outside"` (the guard before, which also asked the node to be outside the leader's
+configuration; the control `outside` violates `Settles`). `reach` shows that a member of the
+leader's configuration is stranded above it: a member whose belief is a reconfiguration that
+no matchmaker quorum takes promised above the leader and never learns the leader's
+configuration (a journal-sim seed at the cut level). A step-down changes no promise and no
+record, so the model judges liveness only.
+
 ### `abandoned-ballot/`: skip a registration whose ballot never opened Phase 1, for PR #1064 (gone-node gap)
 
 The model is single-decree Matchmaker Paxos with values and votes. A campaign registers a

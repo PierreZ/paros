@@ -1208,3 +1208,24 @@ fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
     view.tick();
     assert_eq!(decide(&view), told);
 }
+
+#[test]
+fn rule_2_orders_the_leader_down_when_a_member_is_stranded_above_it() {
+    // A member of `C` whose belief is a reconfiguration that leaves it
+    // outside and that no matchmaker quorum takes: it promised above the
+    // leader, so it never learns `C`, and it never campaigns.
+    let config = majority(&[1, 2, 3]);
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_node(NodeFeedback {
+        ballot: ballot(6, 3),
+        acceptors: majority(&[4, 5]),
+        ..follower(3, &config)
+    });
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::StepDown {
+            leader: NodeId(1),
+            ballot: LEADS,
+        })
+    );
+}

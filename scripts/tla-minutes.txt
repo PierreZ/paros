@@ -38,6 +38,7 @@ reads 19
 reads-live 10
 retire-fence 20
 retire-takeover 7
+stranded 0.5
 truncation 8.5
 truncation-reconfig 15
 truncation-retries 1
