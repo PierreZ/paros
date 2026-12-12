@@ -18,7 +18,7 @@
 //! | [`Level::Cuts`] | cuts of the network, clocks that drift | the same, and the journal serves again when the cut ends |
 //! | [`Level::LongDown`] | a process down for a long time, then back with its data | the journal serves while a minority is down, and a process that returns catches up |
 //! | [`Level::Wipe`] | the disk of a process is wiped; the system decides which processes may lose their disk | the journal heals with nobody watching, and a wiped node never comes back under its id |
-//! | [`Level::TornWrite`] | a torn write at a crash, failed syncs, short transfers and writeback errors, a slow disk | a torn batch keeps all or nothing, and a task whose disk fails crashes its process, which restarts and heals |
+//! | [`Level::TornWrite`] | a torn write at a crash, failed syncs, short transfers, writeback errors and writes that fail with `EIO`, a slow disk | a torn batch keeps all or nothing, and a task whose disk fails crashes its process, which restarts and heals |
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write, a read that fails with `EIO` | a rotted record is seen at boot |
 //! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
 //!
@@ -159,14 +159,14 @@ impl Level {
     /// rotted record or not. A failed disk never answers again: it is a
     /// lost process, and no level loses one.
     ///
-    /// `EIO` is in the family of rot: a read that fails with `EIO` is a
-    /// latent sector error (the drive and the kernel retried first), so the
-    /// sector stays unreadable until a write lands on it, across restarts.
-    /// It destroys durable bytes, as a rotted record does, and the store
-    /// counts the block as damaged. moonpool's honest disk leaves it out for
-    /// the same reason. The family also holds the refused write; the failed
-    /// calls of the torn-write level (a failed sync, a short transfer, a
-    /// writeback error) still fail writes there.
+    /// A read that fails with `EIO` is in the family of rot: it is a latent
+    /// sector error (the drive and the kernel retried first), so the sector
+    /// stays unreadable until a write lands on it, across restarts. It
+    /// destroys durable bytes, as a rotted record does, and the store counts
+    /// the block as damaged. moonpool's honest disk leaves it out for the
+    /// same reason. A write that fails with `EIO` destroys nothing that a
+    /// sync covered: it is a failed disk call of the torn-write level, with
+    /// a failed sync, a short transfer and a writeback error.
     #[must_use]
     pub fn storage(self, survives_rot: bool) -> StorageFaultMask {
         let mut mask = StorageFaultMask::none();
@@ -178,6 +178,7 @@ impl Level {
                 StorageFault::SyncFailure,
                 StorageFault::ShortTransfer,
                 StorageFault::WritebackError,
+                StorageFault::WriteEio,
                 StorageFault::Degradation,
             ] {
                 mask = mask.with(fault);
@@ -186,7 +187,7 @@ impl Level {
         if self >= Self::Rot && survives_rot {
             for fault in [
                 StorageFault::Corruption,
-                StorageFault::Eio,
+                StorageFault::ReadEio,
                 StorageFault::Misdirect,
                 StorageFault::PhantomWrite,
             ] {
