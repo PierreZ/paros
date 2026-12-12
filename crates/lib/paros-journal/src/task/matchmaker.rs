@@ -148,7 +148,7 @@ fn declare<N: Network>(
             if matchmaker.phase() == MatchmakerPhase::Stopped {
                 probe!(
                     reachable,
-                    "paros-journal: a stopped matchmaker withdraws its view of the nodes"
+                    "paros-journal: a stopped matchmaker withdraws its node view"
                 );
             }
             shard::withdraw_registry(config, matchmaker.id());
@@ -194,7 +194,7 @@ fn plan(
     {
         probe!(
             reachable,
-            "paros-journal: a matchmaker declares the registry of a bootstrap it holds"
+            "paros-journal: a matchmaker declares a held bootstrap registry"
         );
     }
     let registry = matchmaker.registry().values().filter(|_| holds);

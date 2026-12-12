@@ -195,8 +195,8 @@ majorities).
 | count | `shard move aborted` | a move that ends without its target reaches the simulation as an aborted shard move |
 | count | `shard edge` | the attrition pushes a shard to its edge |
 | count | `shard aimed` | the attrition strikes a moving shard |
-| mark | `paros-journal: a matchmaker declares the registry of a bootstrap it holds` | each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap |
-| mark | `paros-journal: a stopped matchmaker withdraws its view of the nodes` | a matchmaker that a chosen successor set replaced withdraws its view of the nodes |
+| mark | `paros-journal: a matchmaker declares a held bootstrap registry` | each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap |
+| mark | `paros-journal: a stopped matchmaker withdraws its node view` | a matchmaker that a chosen successor set replaced withdraws its view of the nodes |
 | count | `shard withdrawn` | a withdrawn view leaves the shard book of the simulation |
 | mark | `journal-sim: a wipe that a withdrawn view would have kept` | the kill policy frees a process that only the view of a replaced matchmaker held |
 
