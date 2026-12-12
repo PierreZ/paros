@@ -62,7 +62,10 @@ impl Cluster {
         // An operator that asked a check comes back for that node, so the
         // check that ends is followed by the retirement it allows. A random
         // pick seldom meets the node again before a handover or a new floor
-        // asks a new check.
+        // asks a new check. The pick holds while the node is up and does not
+        // lead, also through a restart that lost its heard floor (those
+        // moves then do nothing until a beat or an effective floor comes).
+        // Only the retire moves wait on it; every other move goes on.
         let sticky = self.checking.filter(|id| {
             matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
                 && candidates.contains(id)
