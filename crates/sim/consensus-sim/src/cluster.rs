@@ -189,6 +189,9 @@ pub mod reach {
     pub const MATCHMAKER_ADMITTED: &str = "cluster: a node admitted a late matchmaker";
     /// A handover chose a new matchmaker set.
     pub const HANDED_OVER: &str = "cluster: a handover chose a new matchmaker set";
+    /// A matchmaker that a retirement check waits for stopped, and stays
+    /// down while a handover replaces it ([`Steer::HeldCheck`]).
+    pub const CHECK_HELD: &str = "cluster: a matchmaker that a check waits for stays down";
     /// A matchmaker of the bootstrap set lost its disk, and booted inactive.
     pub const MATCHMAKER_WIPED: &str = "cluster: a wiped bootstrap matchmaker booted inactive";
 }
@@ -354,6 +357,10 @@ pub struct Cluster {
     /// The node a [`Steer::Retiring`] operator asked the matchmakers to
     /// check, and retires on its next retire moves while it may still.
     checking: Option<NodeId>,
+    /// The matchmaker that a [`Steer::HeldCheck`] walk holds down while a
+    /// retirement check runs, and the node that asked the check
+    /// (`Cluster::release_held_check`).
+    held_for_check: Option<(MatchmakerId, NodeId)>,
     /// The late nodes each node and each replica admitted to its pool. The deployment's
     /// registry is durable: a node that boots admits them again.
     admitted: BTreeMap<NodeId, BTreeSet<NodeId>>,
@@ -439,7 +446,9 @@ impl Model for Cluster {
             Action::Rot => self.rot(cx),
             Action::Retire => self.retire(cx),
             Action::Admit => self.admit(cx),
-            Action::Handover => self.handover(cx),
+            Action::Handover => {
+                let _ = self.handover(cx);
+            }
         }
     }
 
@@ -617,7 +626,9 @@ impl Model for Cluster {
             // A matchmaker that the controllers' walk holds down stays
             // down until the member that stopped for good is replaced.
             Party::Matchmaker(id) => {
-                if self.control.held != Some(id) {
+                if self.control.held != Some(id)
+                    && self.held_for_check.is_none_or(|(held, _)| held != id)
+                {
                     let site = self.matchmaker_mut(id);
                     let was_down = site.live.is_none();
                     site.boot();
@@ -832,6 +843,7 @@ impl Cluster {
             asked: Vec::new(),
             removed: BTreeSet::new(),
             checking: None,
+            held_for_check: None,
             admitted: BTreeMap::new(),
             proxy_admitted: BTreeMap::new(),
             matchmakers_admitted: BTreeMap::new(),
@@ -1747,6 +1759,7 @@ impl Cluster {
         if cx.phase() == Phase::Settle {
             self.admit_all();
         }
+        self.release_held_check(cx.phase() == Phase::Settle);
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);

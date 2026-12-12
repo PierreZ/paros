@@ -109,6 +109,17 @@ pub enum Steer {
     /// reboot a member that holds a vote above its chosen prefix, so the
     /// new round's Phase 1 meets a restarted voter (`Cluster::reboot_a_voter`).
     Reconfiguring,
+    /// Steered toward a retirement check that a handover leaves behind
+    /// (#1734 (retire check stalls on an inactive matchmaker)): when the
+    /// operator asks a check, half the time one member of the matchmaker set
+    /// that the node believes stops, a handover starts, and each handover
+    /// draws its target without it. It stays down until the node believes a
+    /// set without it, or until the settle rounds. The check's probe closes on the
+    /// two members that run, a handover moves the set past the one that is
+    /// down, and only the rest of the pool can name the new set to the
+    /// check. A lost matchmaker that a handover replaces is the case the
+    /// check's contract names.
+    HeldCheck,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -505,11 +516,14 @@ impl Flavor {
     /// retires nodes that the effective floor released while the
     /// matchmakers hand over to spare matchmakers. A retirement check that
     /// a handover meets moves to the new set: a refusal of a stopped
-    /// matchmaker names it, and the check asks the new set again.
+    /// matchmaker names it, and the check asks the new set again. Steered
+    /// by [`Steer::HeldCheck`]: a member of the set that a check waits for
+    /// can stay down while a handover replaces it.
     #[must_use]
     pub fn retiring_handover() -> Self {
         Self {
             name: "retiring-handover",
+            steer: Steer::HeldCheck,
             matchmaker_spares: 2,
             options: &[
                 Action::Reconfigure,
@@ -522,6 +536,7 @@ impl Flavor {
                 reach::GC_ACKED,
                 reach::RETIRED,
                 reach::HANDED_OVER,
+                reach::CHECK_HELD,
             ],
             ..Self::retirement()
         }

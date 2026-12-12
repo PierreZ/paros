@@ -587,6 +587,11 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   names a later set (#858 (boot from the cached registry)). A campaign's re-ask on an election
   timeout does the same, and such a refusal abandons the campaign: a node that heard a belief
   naming it skips the probe and campaigns on its boot-time set, which may be gone for good.
+  A retirement check's re-ask under a followed leader asks the members that did not agree and
+  every other matchmaker of the pool: a member that never installs (`Inactive` for good) holds
+  the check, and only a matchmaker that a handover moved on can name the set in force. A refusal
+  at the check's tag that names a later set moves the belief and ends the check; an outsider
+  counts only by a `Generation` refusal (#1734 (retire check stalls on an inactive matchmaker)).
 - **A reconfiguration is a round change** (`ColocatedNode::reconfigure`): a configuration is bound
   to a ballot and never edited; the leader re-campaigns with `C_new`. **Removed is not shut
   down**: a removed node keeps answering Phase 1 for ballots it took part in (acceptor guards are
