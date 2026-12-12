@@ -826,14 +826,18 @@ again: the read waits for ever. SRSM §3.4 has the reader wait until it executed
 index; the paper does not say who chooses an entry that no client writes, and the fill is the
 paros rule for it.
 
-The model takes one assumption about the fill: the leader hears the vote watermark of each
-member of its configuration (`FillNoop` reads it with no message). In the code, the leader
-hears a watermark only from its own acceptor and from the answers to its own reads
-(`fill_to_watermark` is called in `quorum_read_in`, `on_pre_read`, `on_pre_read_ack` and
-`tick_quorum_reads`). So the check shows that a read ends once the leader reads; a read at
-another node that waits on an orphan vote that only a third node holds ends when the leader
-reads, or it expires and the client asks again. **Open**: no rule makes the leader read, and no
-model judges that case.
+The leader hears the vote watermark of a member on its beat ack (`BeatAck`, the `watermark` of
+`HeartbeatAck`; #1709 (orphan vote blocks reads)): the closest pattern in the papers' code is
+the replica report of frankenpaxos (`ChosenWatermark`, `Recover`). The constant `Report` says how
+the leader hears it: `"ack"` is the code and the liveness checks, and `"any"` lets the leader
+read each member's watermark with no message. The leader of the model runs no read, so without
+the ack it hears no watermark of a member, which is `live_no_fill`: the code before #1709 heard a
+watermark only from its own acceptor and from the answers to reads at the leader, so an orphan
+vote that only a reader counts was never filled. The safety checks of `reads/` and
+`read-replica/` use `"any"`: a beat ack reports a watermark that the member holds, and a
+watermark only grows, so each fill from a beat ack is a fill of `"any"`, and the safety checks
+need no new variable. A fill at a free slot after a completed Phase 1 is safe whatever its
+guard, so the fills of the code from a pooled acceptor outside the configuration need no more.
 
 **The read replica** (`replica_node.rs`, #1230 (rules no check tests)): the constant `Replicas`
 names the readers that are not acceptors. A replica has no promise, so nothing of its own gates

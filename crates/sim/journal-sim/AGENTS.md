@@ -84,11 +84,20 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
+<<<<<<< HEAD
+  recorded event; at the reboot level a leader that fills the orphan vote
+  that a member reports on its beat ack (#1709 (orphan vote blocks reads));
+  at the wipe level a wiped node, and the quiet tail waits
+  until the configuration in force names no wiped node (the heal). The
+  planted break of a wiped node that comes back under its id turns red in
+  the judge of votes.
+=======
   recorded event; at the wipe level a wiped node, and the quiet tail waits
   until the configuration in force names no wiped node (the heal), and a
   seed loses more than one process. The planted break of a wiped node that
   comes back under its id turns red in the judge of votes, and the planted
   break one node past the edge turns a seed red.
+>>>>>>> origin/main
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

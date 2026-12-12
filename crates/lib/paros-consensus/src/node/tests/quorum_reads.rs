@@ -1205,3 +1205,69 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
         "the answer of node 1 names b2 and ends the read"
     );
 }
+
+/// An orphan vote at a reader (#1709 (orphan vote blocks reads)). Node 0
+/// led and voted slot 3 alone; node 1 won the next ballot with the promise
+/// quorum `{1, 2}`, so its frontier is slot 3 and its Phase 1 reported
+/// nothing there. A read at node 0 counts its own watermark 3, and no peer
+/// read reports that watermark to the leader: node 0 is the one reader. Its
+/// beat ack carries it (the replica report of frankenpaxos's
+/// `ChosenWatermark`), the leader fills slot 3 with a `Noop` (Paxos Made
+/// Simple §3), and the read is served.
+#[test]
+fn a_readers_orphan_vote_rides_its_beat_ack_and_the_leader_fills_it() {
+    let mut nodes = cluster_with_three_chosen();
+    // Node 0 opens slot 3; only its own acceptor votes it.
+    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = drain(&mut nodes[0]);
+    assert_eq!(nodes[0].acceptor().vote_watermark(), Some(Slot(3)));
+    // Node 1 wins without node 0.
+    campaign(&mut nodes[1]);
+    let q = drain(&mut nodes[1]);
+    let away = |to: NodeId, m: &Message| to != NodeId(0) && m.sender() != Party::Node(NodeId(0));
+    deliver_filtered(&mut nodes, q, away);
+    assert!(nodes[1].is_leader(), "node 1 won on {{1, 2}}");
+    assert_eq!(nodes[1].acceptor().vote_watermark(), Some(Slot(2)));
+    // The read at node 0, before it hears the leader: its row answers 2,
+    // its own watermark is 3, and nothing proposes at slot 3.
+    nodes[0].quorum_read(7);
+    pump(&mut nodes, 0);
+    assert!(
+        !nodes[0].quorum_reads().is_empty(),
+        "the read waits on slot 3"
+    );
+    assert_eq!(nodes[1].counters().watermark_fills, 0, "no read reports 3");
+    // The leader beats; node 0 follows it and acks. Deliver to quiescence,
+    // keeping what node 0 serves.
+    nodes[1].set_election_timeout(NO_CHECK_QUORUM);
+    nodes[1].tick();
+    let mut served = Vec::new();
+    let mut queue = drain(&mut nodes[1]);
+    while let Some((to, m)) = queue.pop() {
+        let n = node_at(&mut nodes, to);
+        n.step(m);
+        let (out, reads) = drain_with(n, |ready| ready.read_states().to_vec());
+        if to == NodeId(0) {
+            served.extend(reads);
+        }
+        queue.extend(out);
+    }
+    assert!(!nodes[0].is_leader(), "node 0 follows the beat");
+    assert_eq!(
+        nodes[1].counters().watermark_fills,
+        1,
+        "the leader fills slot 3 from node 0's beat ack"
+    );
+    for n in &nodes {
+        assert_eq!(n.hard_state().chosen_index, Some(Slot(3)));
+        assert_eq!(n.chosen_at(Slot(3)), Some(&Command::Control(Control::Noop)));
+    }
+    assert_eq!(
+        served,
+        vec![ReadState {
+            ctx: 7,
+            index: Some(Slot(3)),
+        }],
+        "the read at node 0 is served at its own watermark"
+    );
+}

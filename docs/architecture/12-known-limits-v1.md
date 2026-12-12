@@ -139,11 +139,6 @@ when its part is built again.
   of registrations. Also, a journal that restarts with lower write limits can hold a write
   above them; nothing checks it. A page of the handover transfer, like the registry pages of
   matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.
-- **L22. A read at a follower with an orphan vote** (#1709 (orphan vote blocks reads)). A
-  follower that holds a vote above the frontier of the leader cannot finish a leaderless read
-  until another node moves that slot; the core drops the read with no answer. The handle of
-  paros-journal asks the next node after a call with no answer. A fix in the core waits for
-  Pierre's answer on #1709.
 - **L23. A retirement can wait for ever after a matchmaker handover** (#1711 (retirement
   check outlives its probe)). A node that opens its retirement check under a matchmaker set
   that a handover replaced learns the new set from a refusal. The core ends the probe, keeps

@@ -23,17 +23,24 @@ const SEEDS: usize = 20;
 /// nor retires, so the level runs more seeds to see every kind of answer.
 const WIPE_SEEDS: usize = 60;
 
-/// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
-/// that the seeds did each kind of call (a write refused as too large too)
-/// and each change of the operator:
+/// The seeds of the reboot level: about one seed in ten leaves an orphan
+/// vote at a member and reaches its fill (8 of 80 seeds when measured), so 20
+/// seeds miss it about one run in eight, and 100 seeds about one run in
+/// thirty thousand.
+const REBOOT_SEEDS: usize = 100;
+
+/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`] and [`REBOOT_SEEDS`] at
+/// their levels), and checks that every seed is green and that the seeds
+/// did each kind of call (a write refused as too large too) and each change
+/// of the operator:
 /// the judges read runs that did something. A move or a handover must also
 /// reach the simulation as a `shard!` move that starts and ends, and a
 /// handover must end with the leader on a later matchmaker set.
 fn green_at(level: Level) -> Report {
-    let seeds = if level >= Level::Wipe {
-        WIPE_SEEDS
-    } else {
-        SEEDS
+    let seeds = match level {
+        Level::Reboot => REBOOT_SEEDS,
+        _ if level >= Level::Wipe => WIPE_SEEDS,
+        _ => SEEDS,
     };
     let report = Campaign::new(ParosJournal::default(), level)
         .seeds(seeds)
@@ -77,7 +84,11 @@ fn the_journal_is_green_with_no_fault() {
 
 /// Clean reboots and crashes of the processes, near the limit: the
 /// attrition pushes the shards of the journal to their edge (every node
-/// outside one majority down at once) and aims at its moves.
+/// outside one majority down at once) and aims at its moves. A leader that
+/// crashes after it voted a slot alone leaves an orphan vote, and a node
+/// that holds one reports it on its beat ack, so the next leader fills the
+/// slot and a read at that node is served (#1709 (orphan vote blocks
+/// reads)).
 #[test]
 fn the_journal_is_green_across_reboots() {
     let report = green_at(Level::Reboot);
@@ -88,6 +99,8 @@ fn the_journal_is_green_across_reboots() {
             report.answers
         );
     }
+    let orphan = "beat ack: a member reports a vote past the leader's frontier";
+    assert!(report.reached(orphan), "no seed reached {orphan:?}");
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the

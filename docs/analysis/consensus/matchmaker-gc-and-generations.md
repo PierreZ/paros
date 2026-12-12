@@ -88,7 +88,8 @@ GcAck × quorum(M_g)          the floor is EFFECTIVE; retirable = members(H_b) \
   name the retirable acceptors (`GcStep::Effective`, surfaced through `Inspect.retirable`).
   A leader deposed in between never reports; nothing runs ahead of the acks.
 - The `HeartbeatAck.chosen` field is populated only on a matchmaker deployment: the plain
-  Multi-Paxos wire stays byte-identical, per the *first-class and permanent* rule.
+  Multi-Paxos deployment has no GC. (Its `watermark` field rides every deployment: it feeds the
+  leader's `Noop` fill, #1709 (orphan vote blocks reads).)
 
 ### The two floors
 

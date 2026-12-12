@@ -549,6 +549,7 @@ fn the_sender_of_a_request_is_its_reply_address() {
         from: NodeId(4),
         ballot: ballot(1, 0),
         chosen: None,
+        watermark: None,
     };
     assert_eq!(ack.sender(), Party::Node(NodeId(4)));
 }
