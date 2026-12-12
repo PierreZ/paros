@@ -65,6 +65,9 @@ struct Node<'a, S, D, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     handover_resend_in: u64,
+    /// The beats with no progress after which this node gives up its
+    /// handover ([`handover::patience_after_give_up`]).
+    handover_patience: u64,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -184,6 +187,7 @@ where
         network,
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
+        handover_patience: config.tunables.handover_stall_ticks,
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
