@@ -141,7 +141,7 @@ fn size(blocks: &[Block], limits: WriteLimits) -> &'static str {
 }
 
 /// What the operator knew when it made a change: the last configuration
-/// that it read, and the nodes that it asked to retire.
+/// that it read, the nodes that left, and the nodes that retired.
 #[derive(Clone, Debug, Default)]
 pub struct OperatorBelief {
     /// The tag of the configuration in force that it read.
@@ -160,9 +160,11 @@ pub struct OperatorBelief {
     pub matchmaker_pool: Vec<TaskId>,
     /// A handover ran when it read.
     pub handing_over: bool,
-    /// The nodes that it asked to retire.
-    pub asked: BTreeSet<TaskId>,
-    /// The nodes that answered that they retired.
+    /// The nodes of the pool that left: named by a configuration that it
+    /// read, or that sent a vote, and not members now. The journal never
+    /// books them again.
+    pub left: BTreeSet<TaskId>,
+    /// The nodes that retired.
     pub retired: BTreeSet<TaskId>,
 }
 
@@ -184,16 +186,14 @@ pub fn of_change(change: &Change, belief: &OperatorBelief) -> Vec<&'static str> 
                 &belief.pool,
                 belief.moving,
             ),
-            if members.iter().any(|id| belief.asked.contains(id)) {
-                "move: names a node asked to retire"
+            if members.iter().any(|id| belief.left.contains(id)) {
+                "move: names a node that left"
             } else {
-                "move: names no node asked to retire"
+                "move: names no node that left"
             },
         ],
         Change::Retire(node) => vec![if belief.retired.contains(node) {
             "retire: a node that retired"
-        } else if belief.asked.contains(node) {
-            "retire: asked again"
         } else if belief.members.contains(node) {
             "retire: a member"
         } else if belief.pool.contains(node) {
@@ -325,10 +325,8 @@ pub const CLASSES: &[&str] = &[
     "move: one member",
     "move: an even set",
     "move: an odd set",
-    "move: names no node asked to retire",
+    "move: names no node that left",
     "retire: a member",
-    "retire: a node outside the configuration",
-    "retire: asked again",
     "retire: a node that retired",
     "handover: generation read",
     "handover: generation stale",
@@ -351,14 +349,20 @@ pub const CLASSES: &[&str] = &[
 ///   clients to draw fresh uuids, and such a uuid wins again
 ///   (`docs/architecture/02-data-plane.md` §2.3). A retry of a call sends
 ///   the same uuid again, under the same call: it is "a call sent again".
-/// - A move that names a node that the operator asked to retire: a
-///   matchmaker that agreed to the check refuses it, but a deposed leader
-///   can still take it, and its move runs as a campaign that may win
-///   (`Handle::retire`).
+/// - A move that names a node that left: the journal never books such an
+///   id again, and the journal controller may retire it at any time; a
+///   matchmaker that holds it retired refuses the move, but a deposed
+///   leader can still take it (`Handle::retire`).
+/// - A retirement of a node outside the configuration: the journal
+///   controller retires each node that left, and a second actor that
+///   retires nodes would break the rules of an operator (it never names a
+///   node that may retire). The operator asks only members (which wait)
+///   and nodes that retired (which never answer).
 /// - A retirement of a node outside the pool: `Handle::retire` panics, a
 ///   programmer error.
 pub const OUTSIDE_THE_CONTRACT: &[&str] = &[
     "set leader: new led before",
-    "move: names a node asked to retire",
+    "move: names a node that left",
+    "retire: a node outside the configuration",
     "retire: outside the pool",
 ];

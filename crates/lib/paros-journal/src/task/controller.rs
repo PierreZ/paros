@@ -18,8 +18,8 @@
 
 use std::collections::BTreeSet;
 
-use paros_consensus::NodeId;
 use paros_consensus::membership::QuorumSystem;
+use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Order, Policy, View, evaluate};
 
 use crate::config::{Address, JournalConfig};
@@ -35,14 +35,17 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// ([`JournalConfig::spares`]) that no configuration it saw named, that no
 /// matchmaker checked for a retirement, and that no reconfiguration onto it
 /// was refused as retired. A spare that never was a
-/// member hears the floor of the leader like a node that left, so only this
+/// member hears the floor of the leader like a node that left, so this
 /// memory tells the two apart: the rules retire a node that left (rule 6 of
 /// `paros_controller::rules`), and never a spare that the controller
-/// offers. A controller that restarts forgets what it saw: it may offer
-/// again a spare that was a member and left. When the matchmakers hold it
-/// retired, the leader refuses the order as retired, and the controller
-/// offers the next spare. That costs a
-/// lost order at most, never safety (the module doc of `paros_controller::rules`). The
+/// offers. Each node also reports the highest ballot that it knows names
+/// it (`NodeFeedback::named`, read back from its disk after a restart), so
+/// a controller that restarts, or that never saw a short configuration,
+/// still learns that a node was a member. A node that forgot it too may be
+/// offered again; when the matchmakers hold it retired, the leader refuses
+/// the order as retired, and the controller offers the next spare. That
+/// costs a lost order at most, never safety (the module doc of
+/// `paros_controller::rules`). The
 /// rules take a spare only once it answers, so a node that never answers
 /// is never a spare. The memory is wide on purpose: a spare that only a
 /// campaign that lost named leaves the spares too, and the rules may then
@@ -115,7 +118,8 @@ struct Controller<'a, N> {
     me: Address,
     network: N,
     view: View,
-    /// Every node that a configuration in a feedback named.
+    /// Every node that a configuration in a feedback named, that reported
+    /// it was named, or that a matchmaker holds retired.
     named: BTreeSet<NodeId>,
     /// The spares of a reconfiguration that the leader refused because the
     /// matchmakers hold one of them retired.
@@ -146,6 +150,9 @@ impl<N: Network> Controller<'_, N> {
             {
                 self.named
                     .extend(feedback.acceptors.members().iter().copied());
+                if feedback.named > Ballot::zero() {
+                    self.named.insert(feedback.id);
+                }
                 let prior = feedback.leading.iter().flat_map(|leading| &leading.prior);
                 for config in prior {
                     self.named.extend(config.members().iter().copied());
@@ -158,6 +165,9 @@ impl<N: Network> Controller<'_, N> {
                 if let Some((_, effective)) = &feedback.effective {
                     self.named.extend(effective.members().iter().copied());
                 }
+                // A node that a matchmaker holds retired is no spare: rule 6
+                // finishes its retirement.
+                self.named.extend(feedback.retired.iter().copied());
                 self.view.observe_matchmaker(feedback);
             }
             // A feedback of a task that the journal does not have, or a
@@ -182,15 +192,17 @@ impl<N: Network> Controller<'_, N> {
             let _ = self.network.send(address, ask.clone()).await;
         }
         let spares = self.spares();
-        if let Decision::Order(order) = evaluate(&self.view, &spares, policy) {
+        let decision = evaluate(&self.view, &spares, policy);
+        if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
     }
 
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
-    /// no matchmaker checked for a retirement, and that no refused
-    /// reconfiguration added.
+    /// did not report it was named, that no matchmaker holds retired, whose
+    /// retirement no check marked, and that no refused reconfiguration
+    /// added.
     fn spares(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -238,6 +250,12 @@ impl<N: Network> Controller<'_, N> {
                 (leader, ClientCall::Reconfigure { since, members })
             }
             Order::Retire { node, .. } => (node, ClientCall::Retire),
+            Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
+            Order::FinishHandover {
+                leader,
+                generation,
+                target,
+            } => (leader, ClientCall::FinishHandover { generation, target }),
         };
         let Some(address) = self.config.nodes.get(&to) else {
             return;
@@ -353,6 +371,44 @@ mod tests {
         let mut member = feedback(&config, 1);
         member.acceptors = majority([1, 2, 3]);
         controller.take(Packet::Feedback(Feedback::Node(member)));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_reports_it_was_named_is_not_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // A node that left before this controller started: no feedback this
+        // controller saw names it, but the node knows a configuration did.
+        let mut left = feedback(&config, 4);
+        left.named = Ballot {
+            round: 3,
+            node: NodeId(1),
+        };
+        controller.take(Packet::Feedback(Feedback::Node(left)));
+        assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_that_a_matchmaker_holds_retired_is_not_offered() {
+        let config = journal();
+        let mut controller = controller(&config);
+        // Node 4 forgot that a configuration named it, but one matchmaker
+        // holds it retired: it is no spare, so rule 6 may finish it.
+        let set = paros_consensus::membership::MatchmakerSet::new(
+            paros_consensus::membership::MatchmakerGeneration(0),
+            [0, 1, 2].map(MatchmakerId).to_vec(),
+        );
+        controller.take(Packet::Feedback(Feedback::Matchmaker(
+            paros_consensus::contract::feedback::MatchmakerFeedback {
+                id: MatchmakerId(0),
+                set,
+                active: true,
+                stopped_toward: None,
+                effective: None,
+                retired: vec![NodeId(4)],
+            },
+        )));
         assert_eq!(controller.spares(), [NodeId(5)]);
     }
 

@@ -41,6 +41,7 @@ impl ColocatedNode {
             since: self.acceptors_since(),
             pool: self.pool().to_vec(),
             retire_mark: self.retire_mark(),
+            named: self.last_member_ballot().max(self.registration_fence()),
             retirement_unchecked,
             leading: self.leader_feedback(),
         };

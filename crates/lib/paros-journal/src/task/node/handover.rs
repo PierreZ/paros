@@ -3,9 +3,13 @@
 //! a storage of its own, and the rules by which a node finishes a handover
 //! that another node left.
 //!
-//! A node runs a handover in two cases, and in no other:
+//! A node runs a handover in three cases, and in no other:
 //!
 //! - the operator asks the leader for one ([`ClientCall::HandOver`]);
+//! - the journal controller asks the leader to finish a set that its
+//!   matchmakers report stopped ([`ClientCall::FinishHandover`]): a steady
+//!   leader sends no matchmaking request, so it never meets the refusal
+//!   below;
 //! - a matchmaker refuses a request because its set is stopped with no
 //!   successor ([`MatchRefusal::Stopped`] with no successor, or a
 //!   garbage-collection ack that reports the set frozen): the node that
@@ -26,6 +30,7 @@
 //! idempotent, so the next node that meets the stopped set runs them again.
 //!
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
+//! [`ClientCall::FinishHandover`]: crate::wire::ClientCall::FinishHandover
 
 use moonpool_buggify::hint;
 use paros_consensus::WriteOp;
@@ -83,7 +88,7 @@ where
             // A stable leader meets a set that a handover stopped and did
             // not finish only here: it finishes the handover.
             MatchmakerStep::Gc(GcStep::Frozen { generation, target }) => {
-                self.finish(generation, target).await
+                self.finish(generation, target).await.map(drop)
             }
             MatchmakerStep::Match(_) | MatchmakerStep::Gc(_) => Ok(()),
         }
@@ -104,7 +109,9 @@ where
             MatchRefusal::Stopped {
                 successor: None,
                 target: Some(target),
-            } => self.finish(reply.generation, target.clone()).await?,
+            } => {
+                self.finish(reply.generation, target.clone()).await?;
+            }
             MatchRefusal::Generation { current } if current.generation < believed.generation => {
                 self.republish(reply.matchmaker, &believed).await;
             }
@@ -116,24 +123,25 @@ where
 
     /// Finishes the handover that stopped the set of `generation` toward
     /// `target`, the target that the stop named, when this node believes
-    /// that set and runs no handover.
-    async fn finish(
+    /// that set and runs no handover. Whether it started the finish.
+    pub(super) async fn finish(
         &mut self,
         generation: MatchmakerGeneration,
         target: Vec<MatchmakerId>,
-    ) -> Result<(), TaskError> {
+    ) -> Result<bool, TaskError> {
         let Some(believed) = self.core.matchmaker_set().cloned() else {
-            return Ok(());
+            return Ok(false);
         };
         if generation != believed.generation || self.handover.is_busy() {
-            return Ok(());
+            return Ok(false);
         }
-        if self.handover.start(&believed, target).is_ok() {
-            self.handover_resend_in = 0;
-            hint!("paros-journal: a node finishes a stopped handover").await;
-            self.flush_handover().await?;
+        if self.handover.start(&believed, target).is_err() {
+            return Ok(false);
         }
-        Ok(())
+        self.handover_resend_in = 0;
+        hint!("paros-journal: a node finishes a stopped handover").await;
+        self.flush_handover().await?;
+        Ok(true)
     }
 
     /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds

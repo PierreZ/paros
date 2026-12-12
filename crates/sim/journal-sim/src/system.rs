@@ -55,6 +55,15 @@ pub trait System: Send + Sync + 'static {
         Wipes::default()
     }
 
+    /// The nodes that stopped after a retirement in this run, for the
+    /// quiet tail: a retired node answers no call, so a retirement whose
+    /// answer was lost ends only here. A system that never retires a node
+    /// gives none.
+    fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
+        let _ = ctx;
+        BTreeSet::new()
+    }
+
     /// A connection to the system, for the workload.
     ///
     /// # Errors

@@ -137,6 +137,7 @@ macro_rules! for_each_flavor {
             retiring,
             lagging_reads,
             handover,
+            retiring_handover,
             healing,
         }
     };
@@ -497,6 +498,32 @@ impl Flavor {
                 reach::MATCHMAKER_WIPED,
             ],
             ..Self::matchmakers()
+        }
+    }
+
+    /// Retirements across handovers of the matchmaker set: the operator
+    /// retires nodes that the effective floor released while the
+    /// matchmakers hand over to spare matchmakers. A retirement check that
+    /// a handover meets moves to the new set: a refusal of a stopped
+    /// matchmaker names it, and the check asks the new set again.
+    #[must_use]
+    pub fn retiring_handover() -> Self {
+        Self {
+            name: "retiring-handover",
+            matchmaker_spares: 2,
+            options: &[
+                Action::Reconfigure,
+                Action::Retire,
+                Action::Handover,
+                Action::Admit,
+            ],
+            reach: &[
+                reach::RECONFIGURED,
+                reach::GC_ACKED,
+                reach::RETIRED,
+                reach::HANDED_OVER,
+            ],
+            ..Self::retirement()
         }
     }
 

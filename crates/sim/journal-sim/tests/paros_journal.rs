@@ -1,7 +1,8 @@
 //! One journal of paros-journal under journal-sim, level by level: the four
 //! calls work on every drawn topology, and every judge stays green, also
-//! while an operator moves the journal onto spare nodes, retires the nodes
-//! that left, and hands the matchmakers over to spare matchmakers.
+//! while an operator moves the journal onto spare nodes and hands the
+//! matchmakers over to spare matchmakers, and the journal controller
+//! retires the nodes that left.
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc, so the faults of
 //! the moonpool network reach the journal. The storage is the stand-in in

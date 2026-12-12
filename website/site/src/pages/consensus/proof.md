@@ -32,7 +32,7 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `lagging_reads` |
 | Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only) |
 | Retirement | `node/` | `node/RetireTrace.tla` | `retiring`; `retirement` (oracles only) |
-| Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover` |
+| Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover`; `retiring_handover` (retirements across handovers, oracles only) |
 | Truncation | `truncation/`, `truncation-reconfig/`, `node/` | `node/TruncationTrace.tla` | `compaction` |
 | Healing by the journal controller | `retire-fence/`, `node/` | `node/MatchmakerTrace.tla` | `healing` |
 | Disk faults (CTRL) | `node/` | `node/FaultsTrace.tla` | `disk_faults`, `disk_faults_three` |

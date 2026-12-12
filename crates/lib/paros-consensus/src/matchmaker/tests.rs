@@ -1051,6 +1051,34 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
     )
 }
 
+/// A matchmaker reports the kept target of a set stopped with no successor,
+/// so that a controller can order the finish of that handover. A serving
+/// matchmaker and a set whose successor is chosen report none.
+#[test]
+fn the_feedback_reports_the_target_of_a_set_stopped_with_no_successor() {
+    assert_eq!(fresh(0).feedback().stopped_toward, None, "a serving set");
+    let open = stopped(None).feedback();
+    assert_eq!(open.stopped_toward, Some(TARGET.to_vec()));
+    assert!(!open.active);
+    // A set stops toward its target, then the decree chooses the
+    // successor: the stop keeps its target, and the feedback reports none.
+    let hard_state = MatchmakerHardState {
+        generation: MatchmakerGeneration(2),
+        members: [0, 1, 2].map(MatchmakerId).to_vec(),
+        phase: MatchmakerPhase::Stopped,
+        target: Some(TARGET.to_vec()),
+        successor: Some(set(3, &[0, 1, 2])),
+        ..MatchmakerHardState::formatted()
+    };
+    let done = Matchmaker::new(
+        &mmconfig(0, &[0, 1, 2]),
+        &MemRegistry::new(hard_state, BTreeMap::new()),
+        Limits::DEFAULT,
+    )
+    .feedback();
+    assert_eq!(done.stopped_toward, None, "the successor is chosen");
+}
+
 /// A frozen generation with a successor sends every request of its own
 /// generation or of an earlier one to the successor, and serves no later
 /// one.
@@ -1197,8 +1225,14 @@ fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
             ..
         } if named == ballot(1, 1)
     ));
+    assert!(mm.feedback().retired.is_empty(), "no node is retired yet");
     mm.step(probe().retiring(ballot(2, 1)));
     let (writes, replies) = drain(&mut mm);
+    assert_eq!(
+        mm.feedback().retired,
+        vec![NodeId(5)],
+        "the feedback reports the node it holds retired"
+    );
     assert!(matches!(
         replies[0].outcome,
         MatchOutcome::Probed { named: None, .. }

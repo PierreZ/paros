@@ -314,6 +314,11 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 1);
     assert!(n.gc_floor_heard().is_none());
     assert!(!n.may_retire_heard());
+    assert_eq!(
+        n.feedback().named,
+        Ballot::zero(),
+        "no configuration named the spare"
+    );
     let w = ballot(9, 1);
     n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
     n.ready().advance();
@@ -325,6 +330,11 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     let _ = check_registrations(&mut n, w, None);
     assert!(n.may_retire(w));
     assert!(n.may_retire_heard());
+    assert_eq!(
+        n.feedback().named,
+        Ballot::zero(),
+        "a configuration that leaves it outside does not name it"
+    );
     // A beat below the promise is refused whole: its floor is not heard.
     let old = ballot(8, 1);
     n.step(beat(1, old).config(cfg(&[1, 2, 3])).gc_floor(old));
@@ -339,6 +349,11 @@ fn a_followed_beat_s_floor_is_kept_and_a_refused_one_is_not() {
     assert_eq!(n.gc_floor_heard(), Some(newer));
     assert!(n.is_acceptor());
     assert!(!n.may_retire_heard());
+    assert_eq!(
+        n.feedback().named,
+        newer,
+        "the node reports the ballot that names it"
+    );
     // Plain Multi-Paxos hears no floor.
     let mut plain = node(1, &[0, 1, 2]);
     plain.step(beat(0, ballot(2, 0)).gc_floor(ballot(2, 0)));

@@ -9,6 +9,7 @@
 use super::*;
 use crate::contract::write::{RetireMark, WriteOp};
 use crate::matchmaker::{MatchPurpose, MatchRefusal};
+use crate::membership::MatchmakerSet;
 
 /// Persist `n`'s ready batch into `storage`, as a driver does, and return
 /// the matchmaking requests it sends.
@@ -1027,5 +1028,205 @@ fn a_reconfiguration_no_matchmaker_quorum_can_take_is_refused() {
     assert_eq!(
         leader.reconfigure(&cfg(&[0, 1, 4])),
         ReconfigureResult::Refused(ReconfigureRefusal::Retired)
+    );
+}
+
+/// Node 3 is outside `{0,1,2}`, which a reconfiguration made effective at
+/// 12 at every matchmaker; a leader's beat carries that floor. The node
+/// opens its retirement check and drains the requests of its probe.
+/// Returns the node, the matchmakers, the floor and the probe's requests.
+fn checking_outsider() -> (
+    ColocatedNode,
+    Vec<Matchmaker>,
+    Ballot,
+    Vec<(MatchmakerId, MatchRequest)>,
+) {
+    let mut mms = registries(3);
+    let mut n3 = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    let generation = n3
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let new = cfg(&[0, 1, 2]);
+    let w = ballot(12, 0);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(0), w, new.clone(), generation),
+    );
+    for mm in &mut mms {
+        let _ = mm.advance_gc_watermark(generation, w);
+        mm.ready().advance();
+    }
+    hear_leader(&mut n3, w, new, Some(w));
+    assert!(!n3.is_acceptor());
+    assert!(n3.check_retirement_heard(), "the check opens a probe");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| r.purpose == MatchPurpose::Retire { watermark: w })
+    );
+    (n3, mms, w, requests)
+}
+
+/// A refusal of matchmaker `mm` to the probe open on `n`.
+fn refuse_probe(n: &mut ColocatedNode, mm: u64, refusal: MatchRefusal) -> MatchStep {
+    let tag = n.membership_probe().expect("a probe is open").ballot();
+    let generation = n.matchmaker_set().expect("matchmakers").generation;
+    let step = n.on_match_reply(MatchReply {
+        matchmaker: MatchmakerId(mm),
+        to: NodeId(3),
+        ballot: tag,
+        generation,
+        outcome: MatchOutcome::Refused(refusal),
+    });
+    n.ready().advance();
+    step
+}
+
+/// #1711 (retire stuck after a matchmaker handover): a handover replaces
+/// the matchmaker set while a retirement check runs. A matchmaker of the
+/// old set refuses the check's probe as stopped and names the new set; the
+/// node learns it. No agreement of the old set can complete the check, so
+/// the check ends with the old set, and the next call asks the new set.
+#[test]
+fn a_retirement_check_moves_to_the_set_that_a_handover_chose() {
+    let (mut n3, _, w, _) = checking_outsider();
+    let successor = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let step = refuse_probe(
+        &mut n3,
+        0,
+        MatchRefusal::Stopped {
+            successor: Some(successor.clone()),
+            target: None,
+        },
+    );
+    assert_eq!(step, MatchStep::Superseded { set: successor });
+    assert_eq!(
+        n3.matchmaker_set().map(|s| s.generation),
+        Some(MatchmakerGeneration(1))
+    );
+    assert!(n3.check_retirement_heard(), "the check asks again");
+    assert!(n3.membership_probe().is_some(), "on a probe of its own");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|(_, r)| {
+        r.generation == MatchmakerGeneration(1)
+            && r.purpose == MatchPurpose::Retire { watermark: w }
+    }));
+}
+
+/// A refusal that names no later set (here `Inactive`, a matchmaker that
+/// did not join yet) ends the probe that the check rides on. No later
+/// answer can reach the check, so the next call opens a probe for it again,
+/// and the check completes on its answers.
+#[test]
+fn a_retirement_check_whose_probe_ended_asks_again() {
+    let (mut n3, mut mms, w, _) = checking_outsider();
+    let _ = refuse_probe(&mut n3, 0, MatchRefusal::Inactive);
+    assert!(
+        n3.membership_probe().is_none(),
+        "the refusal ends the probe"
+    );
+    assert!(n3.check_retirement_heard(), "the check asks again");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| r.purpose == MatchPurpose::Retire { watermark: w })
+    );
+    for reply in matchmake(&mut mms, requests) {
+        let _ = n3.on_match_reply(reply);
+        n3.ready().advance();
+    }
+    assert!(n3.may_retire(w));
+    assert!(n3.may_retire_heard());
+}
+
+/// The check's probe closes outside on a quorum (matchmakers 0 and 1),
+/// and the check waits for matchmaker 2. A call meanwhile opens nothing:
+/// the closed probe still folds the late answers. Then a handover stops
+/// matchmaker 2, which refuses and names the new set. The node learns it,
+/// the check ends with the old set, and the next call asks the new set.
+#[test]
+fn a_retirement_check_on_a_closed_probe_moves_to_a_later_set() {
+    let (mut n3, mut mms, w, requests) = checking_outsider();
+    // Matchmakers 0 and 1 answer; matchmaker 2 does not yet.
+    let tag = n3.membership_probe().expect("open").ballot();
+    let first: Vec<_> = requests.into_iter().filter(|(mm, _)| mm.0 < 2).collect();
+    for reply in matchmake(&mut mms, first) {
+        let _ = n3.on_match_reply(reply);
+        n3.ready().advance();
+    }
+    assert!(n3.membership_probe().is_none(), "a quorum closed the probe");
+    assert!(n3.retirement_unchecked(w), "matchmaker 2 did not agree yet");
+    assert!(n3.check_retirement_heard());
+    assert!(
+        drain_match_requests(&mut n3).is_empty(),
+        "the closed probe still folds the check's answers"
+    );
+    let successor = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let step = n3.on_match_reply(MatchReply {
+        matchmaker: MatchmakerId(2),
+        to: NodeId(3),
+        ballot: tag,
+        generation: MatchmakerGeneration(0),
+        outcome: MatchOutcome::Refused(MatchRefusal::Stopped {
+            successor: Some(successor.clone()),
+            target: None,
+        }),
+    });
+    n3.ready().advance();
+    assert_eq!(step, MatchStep::Superseded { set: successor });
+    assert!(n3.check_retirement_heard(), "the check asks again");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|(_, r)| {
+        r.generation == MatchmakerGeneration(1)
+            && r.purpose == MatchPurpose::Retire { watermark: w }
+    }));
+}
+
+/// The check's probe closes on a quorum whose effective configuration
+/// names a node outside the pool: the probe ends with nothing kept, so the
+/// check that rode on it ends too, and the next call asks again.
+#[test]
+fn a_retirement_check_whose_probe_meets_an_unknown_member_asks_again() {
+    let (mut n3, _, w, _) = checking_outsider();
+    let tag = n3.membership_probe().expect("open").ballot();
+    let outside = MatchOutcome::Probed {
+        effective: Some((ballot(13, 0), cfg(&[0, 1, 9]))),
+        latest: None,
+        named: None,
+        retiring: Some(w),
+    };
+    let mut last = MatchStep::Ignored;
+    for mm in 0..2 {
+        last = n3.on_match_reply(MatchReply {
+            matchmaker: MatchmakerId(mm),
+            to: NodeId(3),
+            ballot: tag,
+            generation: MatchmakerGeneration(0),
+            outcome: outside.clone(),
+        });
+        n3.ready().advance();
+    }
+    assert_eq!(last, MatchStep::UnknownMember);
+    assert!(n3.membership_probe().is_none());
+    assert!(n3.check_retirement_heard(), "the check asks again");
+    let requests = drain_match_requests(&mut n3);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| r.purpose == MatchPurpose::Retire { watermark: w })
     );
 }
