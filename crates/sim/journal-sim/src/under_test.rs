@@ -23,8 +23,8 @@
 //! least one spare node, and keeps the matchmakers in a process of their
 //! own ([`Shape::kept`]), with the controllers; the wipe levels draw four
 //! to eight processes, and the drawn degree of collocation places the
-//! nodes on the other processes (piled on one of them, spread evenly, or
-//! between). It tells moonpool which wipes the
+//! nodes on the other processes (piled up on one of them, spread evenly,
+//! or between). It tells moonpool which wipes the
 //! journal survives with a kill policy, judged on the live state at each
 //! wipe with no budget (always near the limit): never a
 //! process that runs a matchmaker; each configuration that the journal
@@ -221,12 +221,7 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
         let Some(declared) = shards.get(&name) else {
             return KillVerdict::KeepDisk;
         };
-        let history: Vec<Replication> = shards
-            .events()
-            .into_iter()
-            .filter(|event| event.name == name)
-            .flat_map(|event| event.current.into_iter().chain(event.next))
-            .collect();
+        let history = history(&shards);
         let edge = Edge {
             topology: &topology,
             declared: &declared,
@@ -250,6 +245,18 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
             KillVerdict::KeepDisk
         }
     })
+}
+
+/// Every replication that the journal declared for its nodes in the run,
+/// as a move or not.
+fn history(shards: &Shards) -> Vec<Replication> {
+    let name = paros_journal::shard::nodes(JOURNAL);
+    shards
+        .events()
+        .into_iter()
+        .filter(|event| event.name == name)
+        .flat_map(|event| event.current.into_iter().chain(event.next))
+        .collect()
 }
 
 /// The live state that a wipe is judged on ([`kill_policy`]).
@@ -565,7 +572,9 @@ impl Tasks for ParosJournal {
                 vec![MATCHMAKER, SPARE_MATCHMAKER, CONTROLLER]
             } else {
                 Vec::new()
-            },
+            }, // The nodes and the spares hold the data: each process gets
+            // one of them first, so a kill hits the data as often as it can.
+            first: vec![NODE, SPARE],
         }
     }
 
@@ -662,6 +671,23 @@ impl System for ParosJournal {
     fn wipes(&self, ctx: &SimContext) -> Wipes {
         let topology = runner::topology(ctx, self);
         let retired = Retired::of(ctx.state()).lock().clone();
+        // The nodes that a declaration of the run named. The controller
+        // never offers such a spare again (`run_controller`), so it heals
+        // no one: the same rule as the kill policy's fresh spare.
+        let mut named = BTreeSet::new();
+        if let Some(shards) = ctx.state().get::<Shards>(SHARDS) {
+            for replication in history(&shards) {
+                configurations_of(&replication.durable, &mut |_, replicas| {
+                    named.extend(replicas.iter().filter_map(|replica| {
+                        topology
+                            .tasks
+                            .iter()
+                            .find(|task| task.address == replica.address())
+                            .map(|task| task.id)
+                    }));
+                });
+            }
+        }
         let wiped: Vec<String> = WipeLedger::unhealed(ctx.state())
             .iter()
             .map(ToString::to_string)
@@ -677,9 +703,13 @@ impl System for ParosJournal {
                 .filter(|task| wiped.contains(&topology.processes[task.process]))
                 .map(|task| task.id)
                 .collect(),
-            // A spare that retired never runs again: it replaces no one.
+            // A spare that retired never runs again, and a spare that a
+            // configuration named is never offered again: neither replaces
+            // anyone.
             spares: nodes()
-                .filter(|task| task.role == SPARE && !retired.contains(&task.id))
+                .filter(|task| {
+                    task.role == SPARE && !retired.contains(&task.id) && !named.contains(&task.id)
+                })
                 .map(|task| task.id)
                 .collect(),
         }

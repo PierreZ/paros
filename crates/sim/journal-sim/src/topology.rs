@@ -7,11 +7,12 @@
 //! a degree from all the tasks piled in one process to the tasks spread
 //! evenly, drawn from a normal spread around the middle and with as much
 //! weight near each extreme. Each process gets one task first, in a drawn
-//! order, so that no process is idle: moonpool draws the victim of a kill
-//! or a wipe among all the processes, and a fault on a process with no task
-//! tests nothing. The degree then gives how many of the other tasks pile
-//! up on one process ([`piled`]); the rest go round-robin over all of
-//! them. A shape that keeps some roles apart ([`Shape::kept`]) puts those
+//! order that starts with the roles that hold data ([`Shape::first`]):
+//! moonpool draws the victim of a kill or a wipe among all the processes,
+//! and a fault on a process with no task tests nothing. A process is idle
+//! only when the seed has more processes than tasks to place. The degree
+//! then gives how many of the other tasks pile up on one process
+//! ([`piled`]); the rest go round-robin over all of them. A shape that keeps some roles apart ([`Shape::kept`]) puts those
 //! roles in the first process, and the degree places the others on the
 //! rest. No topology is fixed by hand, and no test names a seed.
 //!
@@ -25,9 +26,10 @@ use moonpool_sim::{RandomProvider, SimContext, StateHandle};
 pub const GROUP: &str = "journal";
 
 /// How many processes a seed may have: moonpool draws a count in this range.
-/// A shape has at least six tasks (three nodes and three matchmakers), so
-/// a process stays idle only when the count is above the tasks of a small
-/// shape; at eight, each task of a small shape can still run alone.
+/// A shape of the journal has at least six tasks (three nodes and three
+/// matchmakers), so at most two of its processes stay idle, and each task
+/// of a small shape can still run alone. A system with fewer tasks gives
+/// its own range ([`crate::runner::Tasks::process_count`]).
 pub const PROCESSES: std::ops::RangeInclusive<usize> = 1..=8;
 
 /// The spread of the normal draws of [`collocation`]: around the middle,
@@ -64,6 +66,10 @@ pub struct Shape {
     /// process ([`Placement::split`]). Empty: the runner draws the
     /// placement.
     pub kept: Vec<&'static str>,
+    /// The roles whose tasks take the processes first, one task each: the
+    /// roles that hold data, so that a kill hits them as often as it can.
+    /// Empty: every role is drawn alike.
+    pub first: Vec<&'static str>,
 }
 
 /// Where the tasks of a seed run.
@@ -87,10 +93,10 @@ pub struct Placement {
 /// mix between them.
 pub fn collocation(random: &impl RandomProvider) -> f64 {
     let normal = || {
-        // Box-Muller: one draw of the standard normal law.
-        let u: f64 = 1.0 - random.random::<f64>();
-        let v: f64 = random.random::<f64>();
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+        // Irwin-Hall: twelve uniforms less six is close to the standard
+        // normal law, with only `+`, so a seed draws the same degree on
+        // every platform (`ln` and `cos` come from the platform's libm).
+        (0..12).map(|_| random.random::<f64>()).sum::<f64>() - 6.0
     };
     let degree = match random.random_range(0..3u8) {
         0 => (normal() * EDGE_SPREAD).abs(),
@@ -187,13 +193,15 @@ impl Topology {
         let first = usize::from(split);
         let used = (count - first).min(moving.len()).max(1);
         let piled = piled(collocation(random), moving.len().saturating_sub(used));
-        // A drawn order, so that the roles mix in each process. The first
-        // `used` tasks give each process one; the next `piled` go to the
-        // first of them; the rest go round-robin over all of them.
+        // A drawn order, so that the roles mix in each process, with the
+        // roles of `Shape::first` ahead. The first `used` tasks give each
+        // process one; the next `piled` go to the first of them; the rest
+        // go round-robin over all of them.
         let mut order = moving.clone();
         for at in (1..order.len()).rev() {
             order.swap(at, random.random_range(0..at + 1));
         }
+        order.sort_by_key(|id| !shape.first.contains(&shape.roles[usize::from(*id)]));
         let slot = |rank: usize| {
             if rank < used {
                 rank
@@ -322,51 +330,80 @@ mod tests {
             holders: Vec::new(),
             tolerates: 1,
             kept,
+            first: vec!["node", "spare"],
         }
     }
 
     #[test]
     fn every_process_runs_a_task_and_the_degree_piles_the_rest() {
-        let processes: Vec<String> = (1..=4).map(|p| format!("10.0.1.{p}")).collect();
         let mut piles = BTreeSet::new();
-        for kept in [Vec::new(), vec!["matchmaker"]] {
-            for topology in each_run(500, |random| {
-                Topology::place(processes.clone(), shape(kept.clone()), random)
-            }) {
-                let split = topology.placement.split;
-                assert_eq!(split, !kept.is_empty());
-                let first = usize::from(split);
-                let moving = topology
-                    .tasks
-                    .iter()
-                    .filter(|task| !kept.contains(&task.role))
-                    .count();
-                let used = topology.placement.used;
-                assert_eq!(used, processes.len() - first, "{topology:?}");
-                for process in 0..processes.len() {
-                    assert!(
-                        topology.tasks_in(process).next().is_some(),
-                        "process {process} is idle: {topology:?}"
-                    );
-                }
-                for task in &topology.tasks {
-                    if kept.contains(&task.role) {
-                        assert_eq!(task.process, 0, "a kept role runs in the first process");
-                    } else if split {
-                        assert_ne!(task.process, 0, "a moving task leaves the kept roles alone");
+        for count in 1..=12 {
+            let processes: Vec<String> = (1..=count).map(|p| format!("10.0.1.{p}")).collect();
+            for kept in [Vec::new(), vec!["matchmaker"]] {
+                for topology in each_run(200, |random| {
+                    Topology::place(processes.clone(), shape(kept.clone()), random)
+                }) {
+                    let split = topology.placement.split;
+                    assert_eq!(split, !kept.is_empty() && count > 1);
+                    let first = usize::from(split);
+                    let moving: Vec<&Task> = topology
+                        .tasks
+                        .iter()
+                        .filter(|task| !split || !kept.contains(&task.role))
+                        .collect();
+                    let used = topology.placement.used;
+                    assert_eq!(used, (count - first).min(moving.len()), "{topology:?}");
+                    for process in 0..count {
+                        let runs = topology.tasks_in(process).next().is_some();
+                        assert_eq!(
+                            runs,
+                            process < first + used,
+                            "process {process} of {count}: {topology:?}"
+                        );
                     }
-                    assert!(task.address.starts_with(&topology.processes[task.process]));
+                    for task in &topology.tasks {
+                        if split && kept.contains(&task.role) {
+                            assert_eq!(task.process, 0, "a kept role runs in the first process");
+                        } else if split {
+                            assert_ne!(
+                                task.process, 0,
+                                "a moving task leaves the kept roles alone"
+                            );
+                        }
+                        assert!(task.address.starts_with(&topology.processes[task.process]));
+                    }
+                    // The roles that hold data take the processes first.
+                    let data = moving
+                        .iter()
+                        .filter(|task| task.role != "matchmaker")
+                        .count();
+                    let with_data = (first..first + used)
+                        .filter(|p| topology.tasks_in(*p).any(|task| task.role != "matchmaker"))
+                        .count();
+                    assert_eq!(with_data, used.min(data), "{topology:?}");
+                    let extra = moving.len() - used;
+                    let heap = topology.placement.piled;
+                    let rest = extra - heap;
+                    for process in first..first + used {
+                        let tasks = topology
+                            .tasks_in(process)
+                            .filter(|task| !split || !kept.contains(&task.role))
+                            .count();
+                        let round = rest / used + usize::from(process - first < rest % used);
+                        let pile = if process == first { heap } else { 0 };
+                        assert_eq!(tasks, 1 + pile + round, "process {process}: {topology:?}");
+                    }
+                    if extra > 1 {
+                        let bucket = if heap == 0 {
+                            0
+                        } else if heap == extra {
+                            2
+                        } else {
+                            1
+                        };
+                        piles.insert((split, bucket));
+                    }
                 }
-                let extra = moving - used;
-                let heap = topology.placement.piled;
-                assert!(heap <= extra);
-                let rest = extra - heap;
-                let heaviest = topology
-                    .tasks_in(first)
-                    .filter(|task| !kept.contains(&task.role))
-                    .count();
-                assert_eq!(heaviest, 1 + heap + rest.div_ceil(used), "{topology:?}");
-                piles.insert((split, heap * 2 / extra.max(1)));
             }
         }
         // Each placement reaches all piled, none piled and a mix.
