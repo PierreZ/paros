@@ -259,7 +259,7 @@ where
     /// ([`crate::shard`]). A node that does not lead declares nothing: its
     /// last declaration stays, and only makes the simulation stricter. It
     /// forgets what it declared, so that it declares again when it leads
-    /// again: another node of the same process may have declared between.
+    /// again.
     fn declare(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -313,16 +313,19 @@ where
     }
 
     /// The one place that declares the nodes of the journal: `current`, and
-    /// `next` during a move. A simulation knows a move by the site of the
-    /// `shard!` that starts it and aims its faults at the move until a
-    /// declaration of the same site resolves it, so the move that
-    /// [`Self::declare_reconfiguration`] starts and the declarations of the
-    /// leader that ends it share this site.
+    /// `next` during a move, in the name of this node. A simulation keys
+    /// the aim of its faults by the site of the `shard!` that starts a move,
+    /// so every move of the nodes starts at this one site. Any leader that
+    /// declares the target of a move as `current` ends it; only this node
+    /// aborts a move that it declared.
     fn declare_nodes(&self, current: Replication, next: Option<Replication>) {
         let name = shard::nodes(self.config.journal);
+        let by = shard::declarer(self.id);
         match next {
-            None => moonpool_buggify::shard!(name, current = current),
-            Some(next) => moonpool_buggify::shard!(name, current = current, next = next),
+            None => moonpool_buggify::shard!(name, by = by, current = current),
+            Some(next) => {
+                moonpool_buggify::shard!(name, by = by, current = current, next = next);
+            }
         }
     }
 

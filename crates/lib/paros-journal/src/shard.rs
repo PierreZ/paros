@@ -14,9 +14,16 @@
 //!   the new one, until the move is done. The leader that starts a move
 //!   declares it at once, before the registration of the new configuration
 //!   leaves: the registration can make it effective while the node is
-//!   still a candidate, and a candidate declares nothing. A later
-//!   declaration of another node can still resolve that move in the book
-//!   of the simulation (#1719 (a move that another declarer aborts)).
+//!   still a candidate, and a candidate declares nothing.
+//!
+//! Each node declares in its own name ([`declarer`]): a simulation keeps one
+//! view for each node, also when one process runs several nodes, and only
+//! the node that declared a move aborts it. A stale leader that still
+//! declares the old configuration adds its view and leaves the move in
+//! place: the target of the move can still become the effective
+//! configuration (#1719 (a move that another declarer aborts)). A move ends
+//! for every view when a leader declares its target as the configuration in
+//! force.
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
 //!   The node that runs a handover declares it, because it knows the set
 //!   that it freezes and the target: during a handover the declaration has
@@ -47,6 +54,13 @@ pub fn nodes(journal: JournalId) -> String {
 #[must_use]
 pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
+}
+
+/// The name under which the node `id` declares: one view for each node in
+/// the book of a simulation.
+#[must_use]
+pub fn declarer(id: NodeId) -> String {
+    format!("node {}", id.0)
 }
 
 /// The replication of a set of configurations: each one needs a majority of
