@@ -1547,7 +1547,10 @@ impl<N> Declared<N> {
         // registry again without it (`shard::declare_registry`), so the
         // configuration may leave every view first. It is collected when the
         // views of a majority of the matchmaker set in force exclude it; else
-        // it must still be declared.
+        // it must still be declared. A chosen successor is in force before
+        // any of its members reports that it serves: the set that it
+        // replaces withdraws its views once it learns the successor
+        // (`shard::withdraw_registry`).
         let set = self.recorder.matchmakers_in_force();
         for prior in &leading.prior {
             let prior = hosts(prior.members());

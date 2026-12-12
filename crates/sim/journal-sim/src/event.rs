@@ -123,6 +123,9 @@ pub struct MatchmakerReport {
     /// The target that the `Stop` which froze its generation named, while
     /// it knows no successor: a handover stopped the set and did not finish.
     pub stopped_toward: Option<Vec<MatchmakerRef>>,
+    /// The successor that the handover of its generation chose, once it
+    /// learned it: its generation and its matchmakers.
+    pub successor: Option<(u64, Vec<MatchmakerRef>)>,
     /// The nodes it holds retired: it refuses every registration that names
     /// one, so none of them is a spare.
     pub retired: Vec<AcceptorId>,
@@ -349,15 +352,19 @@ impl Registry {
             let mut promised = self.promised();
             *promised = (*promised).max(Some(*ballot));
         }
-        if let Event::MatchmakerReport { report, .. } = &event
-            && report.active
-        {
-            let mut set = self.matchmaker_set();
-            if set
-                .as_ref()
-                .is_none_or(|(generation, _)| report.generation > *generation)
-            {
-                *set = Some((report.generation, report.members.clone()));
+        if let Event::MatchmakerReport { report, .. } = &event {
+            // A set is in force once a member serves it, or once a member of
+            // the set before it learned that the handover chose it.
+            let newer = if report.active {
+                Some((report.generation, report.members.clone()))
+            } else {
+                report.successor.clone()
+            };
+            if let Some((generation, members)) = newer {
+                let mut set = self.matchmaker_set();
+                if set.as_ref().is_none_or(|(known, _)| generation > *known) {
+                    *set = Some((generation, members));
+                }
             }
         }
         let mut events = self.lock();
@@ -414,7 +421,8 @@ impl Registry {
     }
 
     /// The members of the matchmaker set in force: the set of the highest
-    /// generation that an active matchmaker reported
+    /// generation that an active matchmaker reported, or that a matchmaker
+    /// of the generation before it reported as the chosen successor
     /// ([`Event::MatchmakerReport`]); empty before any report.
     #[must_use]
     pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {

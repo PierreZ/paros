@@ -9,7 +9,7 @@
 
 use journal_sim::event::{
     AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, LeadReport, MatchmakerRef,
-    MatchmakerReport, NodeReport, Stamped, VoteRecord,
+    MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
 use journal_sim::judge::settle::Settle;
 use journal_sim::judge::{self, Verdict};
@@ -2202,6 +2202,7 @@ fn serves() -> MatchmakerReport {
         members: matchmakers(&[10, 11, 12]),
         active: true,
         stopped_toward: None,
+        successor: None,
         retired: Vec::new(),
     }
 }
@@ -2387,6 +2388,7 @@ fn a_handover_left_half_done_is_red() {
     let stopped = MatchmakerReport {
         active: false,
         stopped_toward: Some(matchmakers(&[10, 11, 13])),
+        successor: None,
         ..serves()
     };
     let after = (10..13).fold(Journal::new(), |journal, id| {
@@ -2427,6 +2429,7 @@ fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
             MatchmakerReport {
                 active: false,
                 stopped_toward: Some(set),
+                successor: None,
                 ..serves()
             },
         );
@@ -2582,4 +2585,38 @@ fn a_node_that_left_and_forgot_it_is_a_spare_again() {
         });
     });
     assert_eq!(Settle::of(&h.events).spares_again(), Vec::new());
+}
+
+/// The set in force follows a chosen successor as soon as a member of the
+/// set it replaces reports it, before any of its members serves: the
+/// replaced set withdraws its views then. A stale report of an older
+/// generation moves nothing back.
+#[test]
+fn the_set_in_force_follows_a_chosen_successor() {
+    let registry = Registry::default();
+    let report = |matchmaker: u64, report: MatchmakerReport| Event::MatchmakerReport {
+        matchmaker: MatchmakerRef(matchmaker),
+        report,
+    };
+    registry.record(1, report(10, serves()));
+    assert_eq!(registry.matchmakers_in_force(), matchmakers(&[10, 11, 12]));
+    // Frozen toward {11}, no successor yet: the set in force stays.
+    let stopped = MatchmakerReport {
+        active: false,
+        stopped_toward: Some(matchmakers(&[11])),
+        ..serves()
+    };
+    registry.record(2, report(10, stopped));
+    assert_eq!(registry.matchmakers_in_force(), matchmakers(&[10, 11, 12]));
+    // The decree chose {11}; matchmaker 10 learned it.
+    let replaced = MatchmakerReport {
+        active: false,
+        successor: Some((1, matchmakers(&[11]))),
+        ..serves()
+    };
+    registry.record(3, report(10, replaced));
+    assert_eq!(registry.matchmakers_in_force(), matchmakers(&[11]));
+    // A late report that generation 0 serves moves nothing back.
+    registry.record(4, report(12, serves()));
+    assert_eq!(registry.matchmakers_in_force(), matchmakers(&[11]));
 }

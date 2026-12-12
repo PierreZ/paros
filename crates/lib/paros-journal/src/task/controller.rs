@@ -557,6 +557,7 @@ mod tests {
                 set,
                 active: true,
                 stopped_toward: None,
+                successor: None,
                 effective: None,
                 retired: vec![NodeId(4)],
             },
