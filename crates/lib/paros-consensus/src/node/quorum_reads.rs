@@ -231,10 +231,8 @@ impl ColocatedNode {
     /// counts it, and its own count never leaves it), a `PreReadAck` of a
     /// read at the leader reports it, and the leader's own acceptor holds it.
     /// `specs/tla/reads-live/` checks the rule: `live` passes with the fill
-    /// fed by the beat acks, its control `live_no_fill` finds the read that
-    /// waits for ever on an orphan vote of an earlier ballot, and its control
-    /// `live_no_report` finds the same read when no ack carries the
-    /// watermark.
+    /// fed by the beat acks, and its control `live_no_fill` finds the read
+    /// that waits for ever on an orphan vote of an earlier ballot.
     ///
     /// The leader's own vote is filled too, when it reads or answers a
     /// `PreRead`: the leader's own acceptor need not sit in the promise

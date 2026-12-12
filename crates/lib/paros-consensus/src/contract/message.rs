@@ -494,7 +494,7 @@ pub enum Message {
         /// The follower's contiguous chosen index, on a matchmaker
         /// deployment: what the leader's garbage collection (#123) counts
         /// toward "a Phase-2 quorum holds the prefix below my fence". Absent
-        /// on plain Multi-Paxos, whose acks are byte-for-byte today's.
+        /// on plain Multi-Paxos, which has no GC.
         #[cfg_attr(feature = "serde", serde(default))]
         chosen: Option<Slot>,
         /// The follower's vote watermark

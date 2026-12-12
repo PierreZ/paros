@@ -816,10 +816,9 @@ of its configuration accepts each of its proposals. A client write is not fair, 
 log only the recovery and the fill propose. Restarts and the expiry are not fair. `ReadEnds`: an
 open read ends with no expiry.
 
-`reads-live/checks.txt` holds four checks (a folder of their own that links `Reads.tla` and
+`reads-live/checks.txt` holds three checks (a folder of their own that links `Reads.tla` and
 `MC.tla`, so that the `reads` job stays inside its minutes): `live` (`ReadEnds` passes) and its controls
-`live_no_leader` (no fair campaign, `LiveLeader = FALSE`), `live_no_fill` (`Fill = FALSE`) and
-`live_no_report` (no watermark on the beat ack, `Report = "none"`).
+`live_no_leader` (no fair campaign, `LiveLeader = FALSE`) and `live_no_fill` (`Fill = FALSE`).
 The trace of `live_no_fill` is the orphan vote that `fill_to_watermark` names: `a3` votes slot 1
 at ballot 1, alone. Ballot 2 wins on a promise quorum without `a3`, so its Phase 1 reports
 nothing at slot 1. A read asks `a3`, its index is 1, and on an idle log no step proposes slot 1
@@ -829,14 +828,16 @@ paros rule for it.
 
 The leader hears the vote watermark of a member on its beat ack (`BeatAck`, the `watermark` of
 `HeartbeatAck`; #1709 (orphan vote blocks reads)): the closest pattern in the papers' code is
-the replica report of frankenpaxos (`ChosenWatermark`). The constant `Report` says how the leader
-hears it: `"ack"` is the code and the liveness checks, `"none"` is the control (the code before
-#1709, where the leader heard a watermark only from its own acceptor and from the answers to its
-own reads, so an orphan vote that only the reader counts was never filled), and `"any"` lets the
-leader read each member's watermark with no message. The safety checks of `reads/` and
+the replica report of frankenpaxos (`ChosenWatermark`, `Recover`). The constant `Report` says how
+the leader hears it: `"ack"` is the code and the liveness checks, and `"any"` lets the leader
+read each member's watermark with no message. The leader of the model runs no read, so without
+the ack it hears no watermark of a member, which is `live_no_fill`: the code before #1709 heard a
+watermark only from its own acceptor and from the answers to reads at the leader, so an orphan
+vote that only a reader counts was never filled. The safety checks of `reads/` and
 `read-replica/` use `"any"`: a beat ack reports a watermark that the member holds, and a
-watermark only grows, so each fill of `"ack"` is a fill of `"any"`, and the safety checks need no
-new variable.
+watermark only grows, so each fill from a beat ack is a fill of `"any"`, and the safety checks
+need no new variable. A fill at a free slot after a completed Phase 1 is safe whatever its
+guard, so the fills of the code from a pooled acceptor outside the configuration need no more.
 
 **The read replica** (`replica_node.rs`, #1230 (rules no check tests)): the constant `Replicas`
 names the readers that are not acceptors. A replica has no promise, so nothing of its own gates

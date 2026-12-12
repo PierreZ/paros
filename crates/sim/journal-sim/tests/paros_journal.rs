@@ -23,16 +23,23 @@ const SEEDS: usize = 20;
 /// nor retires, so the level runs more seeds to see every kind of answer.
 const WIPE_SEEDS: usize = 60;
 
-/// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
+/// The seeds of the reboot level: about one seed in eight leaves an orphan
+/// vote at a member and reaches its fill (5 of 40 seeds when measured), so 20
+/// seeds miss it about one run in fourteen and 60 seeds about one run in
+/// three thousand.
+const REBOOT_SEEDS: usize = 60;
+
+/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`] and [`REBOOT_SEEDS`] at
+/// their levels), and checks that every seed is green and
 /// that the seeds did each kind of call and each change of the operator:
 /// the judges read runs that did something. A move or a handover must also
 /// reach the simulation as a `shard!` move that starts and ends, and a
 /// handover must end with the leader on a later matchmaker set.
 fn green_at(level: Level) -> Report {
-    let seeds = if level >= Level::Wipe {
-        WIPE_SEEDS
-    } else {
-        SEEDS
+    let seeds = match level {
+        Level::Reboot => REBOOT_SEEDS,
+        _ if level >= Level::Wipe => WIPE_SEEDS,
+        _ => SEEDS,
     };
     let report = Campaign::new(ParosJournal::default(), level)
         .seeds(seeds)

@@ -8,14 +8,13 @@
 # that the `reads` job stays inside its minutes). `ReadEnds`, with
 # `LiveSpec`: an open read ends with no expiry. Only the recovery and the
 # leader's `Noop` fill propose; a client write is not fair. The leader hears
-# the vote watermark of a member on its beat ack (`Report = "ack"`, #1709
-# (orphan vote blocks reads)). The controls: no leader finishes a slot that a
-# minority voted (`LiveLeader = FALSE`); no fill (`Fill = FALSE`): an orphan
-# vote of ballot 1, outside the promise quorum of ballot 2, holds the read for
-# ever (#1673 (reads/ checks for the fill and the expiry)); and no watermark on
-# the ack (`Report = "none"`, the code before #1709): the same orphan holds a
-# read that only its holder counts.
+# the vote watermark of a member only on its beat ack (`Report = "ack"`,
+# #1709 (orphan vote blocks reads)): the leader of the model runs no read. The
+# controls: no leader finishes a slot that a minority voted
+# (`LiveLeader = FALSE`), and no fill (`Fill = FALSE`, which is also the code
+# before #1709 for a reader that is the only node that counts the orphan): an
+# orphan vote of ballot 1, outside the promise quorum of ballot 2, holds the
+# read for ever (#1673 (reads/ checks for the fill and the expiry)).
 live                     pass       ci
 live_no_leader           violation  ci
 live_no_fill             violation  ci
-live_no_report           violation  ci

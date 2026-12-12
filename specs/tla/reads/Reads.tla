@@ -89,18 +89,16 @@
 (*                                                                           *)
 (* Report : how the leader hears the vote watermark of a member, for the   *)
 (*         fill (#1709 (orphan vote blocks reads)).                          *)
-(*   "ack"  = a member reports it on its beat ack (`BeatAck`, the             *)
-(*            `watermark` of `HeartbeatAck`, the code): the leader fills up  *)
-(*            to the highest watermark that it heard.                         *)
-(*   "any"  = the leader knows the watermark of each member with no message. *)
-(*            Each watermark that a beat ack reports is one that the member  *)
-(*            holds then, and a watermark only grows, so each fill that      *)
-(*            "ack" allows, "any" allows too: the safety checks use "any",   *)
-(*            a superset of the code, with no variable to grow the state.    *)
-(*   "none" = no ack carries it: a control, the code before the fix of       *)
-(*            #1709. A leader hears a watermark only in the answers to the   *)
-(*            reads it is asked for, so an orphan that only the reader       *)
-(*            counts is never filled.                                        *)
+(*   "ack" = a member reports it on its beat ack (`BeatAck`, the             *)
+(*           `watermark` of `HeartbeatAck`, the code): the leader fills up   *)
+(*           to the highest watermark that it heard.                         *)
+(*   "any" = the leader knows the watermark of each member with no message. *)
+(*           Each watermark that a beat ack reports is one that the member   *)
+(*           holds then, and a watermark only grows, so each fill that       *)
+(*           "ack" allows, "any" allows too. The safety checks use "any",    *)
+(*           with no variable to grow the state.                             *)
+(*   The leader of the model runs no read, so without the ack it hears no   *)
+(*   watermark of a member: that control is `Fill = FALSE`.                  *)
 (*                                                                           *)
 (* LiveLeader : TRUE = `LiveSpec` makes the campaign of the last ballot     *)
 (*         fair: it registers, wins, proposes again each slot that its       *)
@@ -128,7 +126,7 @@ ASSUME Laggers \cup Restarters \subseteq Acceptors
 ASSUME Fill \in BOOLEAN
 ASSUME ReadAgain \in BOOLEAN
 ASSUME LiveLeader \in BOOLEAN
-ASSUME Report \in {"ack", "any", "none"}
+ASSUME Report \in {"ack", "any"}
 \* A read replica is a reader and no acceptor, and learns its basis from a beat.
 ASSUME Replicas \subseteq Readers /\ Replicas \cap Acceptors = {}
 ASSUME Replicas # {} => Basis = "won"
@@ -417,9 +415,7 @@ BeatAck(a, b) ==
 
 \* The watermark that the leader of b knows reaches s (Report).
 Heard(b, s) ==
-    CASE Report = "ack"  -> told[b] >= s
-      [] Report = "any"  -> \E a \in cfgOf[b] : Watermark(a) >= s
-      [] Report = "none" -> FALSE
+    IF Report = "ack" THEN told[b] >= s ELSE \E a \in cfgOf[b] : Watermark(a) >= s
 
 \* The leader of b fills slot s with a Noop (`fill_to_watermark`): its
 \* Phase 1 is done, it has not proposed s, the Phase 1 reported nothing

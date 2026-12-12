@@ -151,9 +151,8 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   The reader may be the only node that counts the orphan, so each follower reports its vote
   watermark to the leader on its `HeartbeatAck` (#1709 (orphan vote blocks reads)); the closest
   pattern is the replica-to-leader report of frankenpaxos (`Recover`, `ChosenWatermark`,
-  [frankenpaxos ProxyReplica]). `specs/tla/reads-live/` checks it: `live` passes, `live_no_fill`
-  finds the read that waits for ever (#1673 (reads/ checks for the fill and the expiry)), and
-  `live_no_report` finds it when no ack carries the watermark.
+  [frankenpaxos ProxyReplica]). `specs/tla/reads-live/` checks it: `live` passes, and `live_no_fill`
+  finds the read that waits for ever (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
