@@ -130,6 +130,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.pop();
     wrong.push(
         Record::End {
+            covers_up_to: Seq(0),
             chunks: 99,
             checksum: crc32c(0, &7_u64.to_le_bytes()),
         }
@@ -144,6 +145,7 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     wrong.pop();
     wrong.push(
         Record::End {
+            covers_up_to: Seq(0),
             chunks: 3,
             checksum: 1,
         }
@@ -153,6 +155,29 @@ fn a_run_with_no_end_or_a_wrong_end_is_never_taken() {
     fold_all(&mut fold, &wrong);
     assert_eq!(fold.checkpoint(), None);
     assert_ne!(end, wrong[wrong.len() - 1]);
+}
+
+#[test]
+fn the_records_of_another_run_do_not_complete_the_open_one() {
+    // Two writers, each with its run cut into several writes: the run of B
+    // begins at 1, a command at 2 drops it, the run of A begins at 3, and
+    // the chunks and the end of the run of B land after it. Taken by the
+    // run of A, they would give a state that misses the command at 2.
+    let mut records = vec![add(5)];
+    let b = run_of(1, 5);
+    records.push(b[0].clone());
+    records.push(add(7));
+    let a = run_of(3, 12);
+    records.push(a[0].clone());
+    records.extend(b[1..].iter().cloned());
+    let mut fold = Fold::new(Sum::default());
+    fold_all(&mut fold, &records);
+    assert_eq!((fold.state(), fold.checkpoint()), (Some(&Sum(12)), None));
+    // A new member from the floor at 3 takes nothing either.
+    let mut late = Fold::<Sum>::from_floor(Seq(3));
+    let folded = fold_all(&mut late, &records[3..]);
+    assert!(folded.iter().any(Result::is_err));
+    assert_eq!(late.state(), None);
 }
 
 #[test]

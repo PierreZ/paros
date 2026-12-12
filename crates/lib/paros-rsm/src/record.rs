@@ -11,6 +11,10 @@
 //! - [`Record::End`], the commit point: the count of the chunks and the
 //!   CRC-32C of the chunks put end to end.
 //!
+//! A `Chunk` and an `End` name their run by its `covers_up_to`. With many
+//! writers, the records of two runs can mix: a record that names another
+//! run is not part of the open one.
+//!
 //! The bytes of a record are [`MAGIC`], the format version and a kind, then
 //! the fields in little-endian. The format is version 0: it changes with no
 //! upgrade path until the real components freeze it.
@@ -44,9 +48,16 @@ pub enum Record {
         covers_up_to: Seq,
     },
     /// A piece of the state ([`crate::StateMachine::checkpoint`]).
-    Chunk(Vec<u8>),
+    Chunk {
+        /// The run of the chunk: the `covers_up_to` of its `Begin`.
+        covers_up_to: Seq,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
     /// The last record of a run: its commit point.
     End {
+        /// The run that it ends: the `covers_up_to` of its `Begin`.
+        covers_up_to: Seq,
         /// How many chunks the run holds.
         chunks: u64,
         /// The CRC-32C of the chunks, put end to end.
@@ -70,12 +81,21 @@ impl Record {
                 bytes.push(BEGIN);
                 bytes.extend_from_slice(&covers_up_to.0.to_le_bytes());
             }
-            Self::Chunk(chunk) => {
+            Self::Chunk {
+                covers_up_to,
+                bytes: chunk,
+            } => {
                 bytes.push(CHUNK);
+                bytes.extend_from_slice(&covers_up_to.0.to_le_bytes());
                 bytes.extend_from_slice(chunk);
             }
-            Self::End { chunks, checksum } => {
+            Self::End {
+                covers_up_to,
+                chunks,
+                checksum,
+            } => {
                 bytes.push(END);
+                bytes.extend_from_slice(&covers_up_to.0.to_le_bytes());
                 bytes.extend_from_slice(&chunks.to_le_bytes());
                 bytes.extend_from_slice(&checksum.to_le_bytes());
             }
@@ -98,10 +118,18 @@ impl Record {
             BEGIN => Some(Self::Begin {
                 covers_up_to: Seq(u64::from_le_bytes(body.try_into().ok()?)),
             }),
-            CHUNK => Some(Self::Chunk(body.to_vec())),
+            CHUNK => {
+                let (run, chunk) = body.split_at_checked(8)?;
+                Some(Self::Chunk {
+                    covers_up_to: Seq(u64::from_le_bytes(run.try_into().ok()?)),
+                    bytes: chunk.to_vec(),
+                })
+            }
             END => {
-                let (chunks, checksum) = body.split_at_checked(8)?;
+                let (run, rest) = body.split_at_checked(8)?;
+                let (chunks, checksum) = rest.split_at_checked(8)?;
                 Some(Self::End {
+                    covers_up_to: Seq(u64::from_le_bytes(run.try_into().ok()?)),
                     chunks: u64::from_le_bytes(chunks.try_into().ok()?),
                     checksum: u32::from_le_bytes(checksum.try_into().ok()?),
                 })
@@ -121,9 +149,13 @@ impl Record {
 pub fn run(covers_up_to: Seq, state: &[u8], chunk_bytes: usize) -> Vec<Record> {
     assert!(chunk_bytes > 0, "a chunk holds a byte");
     let mut records = vec![Record::Begin { covers_up_to }];
-    records.extend(state.chunks(chunk_bytes).map(|c| Record::Chunk(c.to_vec())));
+    records.extend(state.chunks(chunk_bytes).map(|c| Record::Chunk {
+        covers_up_to,
+        bytes: c.to_vec(),
+    }));
     let chunks = (records.len() - 1) as u64;
     records.push(Record::End {
+        covers_up_to,
         chunks,
         checksum: crc32c(0, state),
     });

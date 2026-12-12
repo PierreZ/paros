@@ -72,8 +72,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - Same records in the same order, deterministic `apply` ⇒ same state at the same position
   ([PMS §3]).
-- A checkpoint run counts only when its `Begin` lands at the position it covers, and any other
-  record inside the run drops it (`docs/architecture/` §3.9; the rule `ViewTrue` of the
+- A checkpoint run counts only when its `Begin` lands at the position it covers. Each `Chunk`
+  and `End` names its run by that position, and any other record inside the run (a record of
+  another run too) drops it (`docs/architecture/` §3.9; the rule `ViewTrue` of the
   coordination store in `docs/architecture/04-roles.md`). So a run never skips a record, with one
   writer or many.
 - A truncate goes only to a run that the fold took, so the first record above the floor begins a
@@ -113,6 +114,11 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 - A record that does not decode is data: the fold voids it, never panics.
 - A checkpoint written behind other records would skip them: hence the rule of the `Begin`
   position.
+- With many writers, the records of two runs can mix. A `Chunk` that did not name its run let
+  one run end on the chunks of another, and the state lost a command (found by the review of
+  PR #1754, test `the_records_of_another_run_do_not_complete_the_open_one`).
+- A deposed writer gets `Truncated` (judged before the fence) once the new writer truncated
+  above its tail; the member treats any refusal that names another writer as deposed.
 - A state machine whose `checkpoint` depends on history breaks "restored equals folded".
 - With many writers, a write sent again can land two times: the member never sends it again.
 

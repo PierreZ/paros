@@ -237,12 +237,18 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::ManyWriters`], [`Error::Journal`] (with
+    /// [`Error::ManyWriters`], [`Error::Unsettled`] while a write of the
+    /// member waits for [`Member::settle`], [`Error::Journal`] (with
     /// [`CallError::LeaderRefused`] when another writer won first), or
     /// [`Error::Fold`].
     pub async fn lead(&mut self, new: LeaderUuid) -> Result<JournalView, Error> {
         if self.mode == WriterMode::Multi {
             return Err(Error::ManyWriters);
+        }
+        // A write with no answer may still land: the member settles it
+        // before it takes the journal again, or its outcome is lost.
+        if let Some(unsettled) = &self.unsettled {
+            return Err(Error::Unsettled { seq: unsettled.seq });
         }
         self.sync().await?;
         let seen = self.view;
@@ -253,16 +259,12 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             _ => match self.journal.set_leader(new, old).await {
                 Ok(view) => view,
                 Err(CallError::LeaderRefused(view)) if view.leader == Some(new) => view,
-                Err(error) => {
-                    self.learn_from(&error);
-                    return Err(error.into());
-                }
+                Err(error) => return Err(self.refusal(error)),
             },
         };
         self.learn(view);
         self.writer = Some(new);
         self.tail = view.next_seq;
-        self.unsettled = None;
         self.fold_until(view.next_seq, None).await?;
         Ok(view)
     }
@@ -290,11 +292,11 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// # Errors
     ///
     /// [`Error::Unsettled`] when it gets no answer again,
-    /// [`Error::Deposed`] (the write did not land: the journal answers a
-    /// copy of a write it took as a duplicate, under any writer),
-    /// [`Error::Journal`] with [`CallError::Truncated`] (the floor passed the
-    /// position: whether it landed is unknowable), [`Error::Jumped`] or
-    /// [`Error::Fold`].
+    /// [`Error::Deposed`] (with a `Refused`, the write did not land: the
+    /// journal answers a copy of a write it took as a duplicate, under any
+    /// writer; with a `Truncated`, the floor passed the position, and
+    /// whether it landed is unknowable), [`Error::Journal`],
+    /// [`Error::Jumped`] or [`Error::Fold`].
     pub async fn settle(&mut self) -> Result<Option<Settled<S::Outcome>>, Error> {
         let Some(unsettled) = self.unsettled.take() else {
             return Ok(None);
@@ -448,12 +450,26 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     fn refusal(&mut self, error: CallError) -> Error {
         self.learn_from(&error);
         match (&error, self.writer) {
-            (CallError::Refused(view) | CallError::TruncateRefused(view), Some(writer))
-                if view.leader != Some(writer) =>
-            {
+            // Any refusal that names another writer deposes the member: a
+            // `Truncated` too, which the journal judges before the fence, so
+            // a deposed member whose tail is below the new floor learns it.
+            (
+                CallError::Refused(view)
+                | CallError::Truncated(view)
+                | CallError::LeaderRefused(view)
+                | CallError::TruncateRefused(view),
+                Some(writer),
+            ) if view.leader != Some(writer) => {
                 self.writer = None;
                 self.unsettled = None;
                 Error::Deposed(*view)
+            }
+            // A write refused under the member's own uuid: the end of the
+            // journal is not where the member thought. It writes at the end
+            // the journal names next time, never at the same position again.
+            (CallError::Refused(view), Some(_)) => {
+                self.tail = self.tail.max(view.next_seq);
+                Error::Journal(error)
             }
             _ => Error::Journal(error),
         }
@@ -473,12 +489,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
                     self.fold_page(page.from, &page.records)?;
                     return Ok(page.view.next_seq);
                 }
-                Err(CallError::Truncated(view)) => {
-                    // The records below the floor are gone: start again
-                    // from the checkpoint at the floor.
-                    self.learn(view);
-                    self.fold = Fold::from_floor(view.first_seq);
-                }
+                Err(CallError::Truncated(view)) => self.restart_from_floor(view)?,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -497,8 +508,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
             let page = match self.journal.read(from, self.tunables.read_max).await {
                 Ok(page) => page,
                 Err(CallError::Truncated(view)) => {
-                    self.learn(view);
-                    self.fold = Fold::from_floor(view.first_seq);
+                    self.restart_from_floor(view)?;
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -519,10 +529,27 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
         Ok(wanted)
     }
 
+    /// Starts the fold again from the floor of `view`, which a read below
+    /// it got: the records below the floor are gone, and a checkpoint run
+    /// begins at the floor.
+    fn restart_from_floor(&mut self, view: JournalView) -> Result<(), Error> {
+        self.learn(view);
+        if view.first_seq <= self.fold.next() {
+            // A correct journal never refuses a read at or above its floor.
+            return Err(Error::Journal(CallError::Unexpected));
+        }
+        self.fold = Fold::from_floor(view.first_seq);
+        Ok(())
+    }
+
     /// Folds the records of a page that starts at `from`, from the next
     /// position of the fold; returns what each record did.
     fn fold_page(&mut self, from: Seq, records: &[Value]) -> Result<Trail<S::Outcome>, Error> {
-        let skip = usize::try_from(self.fold.next().0.saturating_sub(from.0)).unwrap_or(usize::MAX);
+        if from > self.fold.next() {
+            // A correct journal answers a read from the position it asked.
+            return Err(Error::Journal(CallError::Unexpected));
+        }
+        let skip = usize::try_from(self.fold.next().0 - from.0).unwrap_or(usize::MAX);
         let mut folded = Vec::new();
         for record in records.iter().skip(skip) {
             let at = self.fold.next();

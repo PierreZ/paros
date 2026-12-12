@@ -224,6 +224,69 @@ fn a_deposed_writer_changes_nothing() {
 }
 
 #[test]
+fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut first = member(&journal, WriterMode::Single);
+    let mut second = member(&journal, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    now(first.propose(&1)).unwrap();
+    now(second.lead(B)).unwrap();
+    now(second.propose(&2)).unwrap();
+    now(second.checkpoint()).unwrap();
+    now(second.truncate()).unwrap();
+    // The tail of `first` is below the floor: the journal answers
+    // `Truncated` before it judges the writer, and that view names B.
+    assert!(
+        matches!(now(first.propose(&100)), Err(Error::Deposed(view)) if view.leader == Some(B))
+    );
+    assert_eq!(first.writer(), None);
+    now(first.sync()).unwrap();
+    assert_eq!(first.state(), second.state());
+}
+
+#[test]
+fn a_member_with_a_write_in_flight_settles_it_before_it_leads_again() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    lossy.lose.set(1);
+    lossy.applied.set(1);
+    assert_eq!(
+        now(writer.propose(&4)),
+        Err(Error::Unsettled { seq: Seq(0) })
+    );
+    // Leading again would drop the write that may still land, and its
+    // outcome with it.
+    assert_eq!(now(writer.lead(A)), Err(Error::Unsettled { seq: Seq(0) }));
+    assert_eq!(
+        now(writer.settle()).unwrap(),
+        Some(Settled {
+            seq: Seq(0),
+            outcome: Some(4)
+        })
+    );
+    assert_eq!(now(writer.propose(&1)).unwrap().outcome, 5);
+}
+
+#[test]
+fn a_write_refused_under_its_own_writer_moves_to_the_end_of_the_journal() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    // A write under the uuid of the member lands that it does not know of
+    // (a program that shares its uuid between two members breaks the rule
+    // of fresh uuids; the member must still not loop on one position).
+    now(journal.write(A, Seq(0), vec![Record::Command(Sum::encode(&3)).encode()])).unwrap();
+    assert!(matches!(
+        now(writer.propose(&1)),
+        Err(Error::Journal(CallError::Refused(_)))
+    ));
+    let applied = now(writer.propose(&1)).unwrap();
+    assert_eq!((applied.seq, applied.outcome), (Seq(1), 4));
+}
+
+#[test]
 fn a_member_that_lost_the_race_to_lead_is_refused() {
     let journal = MemJournal::new(WriterMode::Single);
     let mut first = member(&journal, WriterMode::Single);

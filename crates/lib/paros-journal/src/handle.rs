@@ -630,6 +630,11 @@ fn refusal(answer: ClientAnswer) -> CallError {
 /// refusal keeps its view; an answer that does not fit the call, and the
 /// refusals of the calls of an operator, which the four calls never get, are
 /// `Unexpected`.
+///
+/// The journal of this library has one writer. The mode with many writers
+/// comes in step S4 of the journal plan; until then, a write that lands at
+/// another position than the one it names answers `Unknown`, which the trait
+/// does not ask of a journal with many writers.
 impl<N: Network, C: Clock> paros_journal_port::Journal for Handle<N, C> {
     async fn write(
         &self,

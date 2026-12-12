@@ -50,6 +50,9 @@ memory of the tests, and a client of parosd later all fit.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).
+- The fold puts no bound on the bytes of an open run: a writer that never
+  ends its run grows the memory of each member until another record drops
+  it.
 - The format of the records is version 0.
 
 ## Reading order

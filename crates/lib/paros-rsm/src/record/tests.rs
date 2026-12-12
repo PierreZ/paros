@@ -18,8 +18,16 @@ fn every_record_comes_back_from_its_bytes() {
         Record::Begin {
             covers_up_to: Seq(42),
         },
-        Record::Chunk(vec![0, 1, 2]),
+        Record::Chunk {
+            covers_up_to: Seq(42),
+            bytes: vec![0, 1, 2],
+        },
+        Record::Chunk {
+            covers_up_to: Seq(1),
+            bytes: Vec::new(),
+        },
         Record::End {
+            covers_up_to: Seq(42),
             chunks: 3,
             checksum: 0xDEAD_BEEF,
         },
@@ -48,6 +56,7 @@ fn bytes_of_another_format_are_no_record() {
     assert_eq!(Record::decode(&other_kind), None);
     assert_eq!(Record::decode(&good[..good.len() - 1]), None);
     let end = Record::End {
+        covers_up_to: Seq(0),
         chunks: 1,
         checksum: 2,
     }
@@ -65,10 +74,20 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
             Record::Begin {
                 covers_up_to: Seq(5)
             },
-            Record::Chunk(b"ab".to_vec()),
-            Record::Chunk(b"cd".to_vec()),
-            Record::Chunk(b"e".to_vec()),
+            Record::Chunk {
+                covers_up_to: Seq(5),
+                bytes: b"ab".to_vec()
+            },
+            Record::Chunk {
+                covers_up_to: Seq(5),
+                bytes: b"cd".to_vec()
+            },
+            Record::Chunk {
+                covers_up_to: Seq(5),
+                bytes: b"e".to_vec()
+            },
             Record::End {
+                covers_up_to: Seq(5),
                 chunks: 3,
                 checksum: crc32c(0, b"abcde")
             },
@@ -81,6 +100,7 @@ fn a_run_cuts_the_state_into_chunks_and_sums_them() {
                 covers_up_to: Seq(0)
             },
             Record::End {
+                covers_up_to: Seq(0),
                 chunks: 0,
                 checksum: 0
             }

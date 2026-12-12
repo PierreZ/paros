@@ -8,8 +8,9 @@
 //!
 //! 1. The run counts only when its `Begin` lands at `covers_up_to`: a run
 //!    behind other records would skip them.
-//! 2. Any other record inside a run (a command, a new `Begin`, a record of
-//!    no format) drops the run.
+//! 2. Any other record inside a run (a command, a new `Begin`, a `Chunk`
+//!    or an `End` that names another run, a record of no format) drops
+//!    the run.
 //! 3. A run whose `End` gives another count of chunks or another checksum,
 //!    or whose state does not restore, is never taken.
 //! 4. A fold that starts at the floor of a truncated journal holds no state
@@ -119,6 +120,13 @@ impl<S: StateMachine> Fold<S> {
         self.checkpoint
     }
 
+    /// Whether the open run is the run of `covers_up_to`.
+    fn in_run(&self, covers_up_to: Seq) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|run| run.covers_up_to == covers_up_to)
+    }
+
     /// Folds `record`, the record of the journal at `at`.
     ///
     /// # Errors
@@ -142,13 +150,20 @@ impl<S: StateMachine> Fold<S> {
                 });
                 Folded::InRun
             }
-            Some(Record::Chunk(chunk)) if self.run.is_some() => {
+            Some(Record::Chunk {
+                covers_up_to,
+                bytes,
+            }) if self.in_run(covers_up_to) => {
                 let run = self.run.as_mut().expect("a run is open");
                 run.chunks += 1;
-                run.state.extend_from_slice(&chunk);
+                run.state.extend_from_slice(&bytes);
                 Folded::InRun
             }
-            Some(Record::End { chunks, checksum }) if self.run.is_some() => {
+            Some(Record::End {
+                covers_up_to,
+                chunks,
+                checksum,
+            }) if self.in_run(covers_up_to) => {
                 let run = self.run.take().expect("a run is open");
                 match S::restore(&run.state) {
                     Some(state) if run.chunks == chunks && crc32c(0, &run.state) == checksum => {
