@@ -181,7 +181,9 @@ fn the_journal_is_green_when_a_process_stays_down() {
 /// The disk of a process that runs Paxos nodes (never matchmakers) is
 /// wiped. Its nodes never run again under their ids, and the journal
 /// controller moves the journal onto a spare: the quiet tail waits until
-/// the configuration in force names no wiped node.
+/// the configuration in force names no wiped node. The controllers restart
+/// with no memory, and two of them act at one time, while the journal
+/// heals.
 ///
 /// No budget counts the wipes: the kill policy allows every wipe that
 /// leaves each configuration in force a majority and a fresh spare for
@@ -195,6 +197,18 @@ fn the_journal_heals_a_wiped_node() {
             "no {kind:?} at the wipe level: {:?}",
             report.answers
         );
+    }
+    // The controllers restart (their process, or the task alone) and come
+    // back with no memory, the move that heals the journal comes
+    // from a controller run that started after the last wipe, and two controllers order a
+    // move in the same beat: the journal still heals and no judge turns
+    // red.
+    for mark in [
+        "journal-sim: a controller task restarted",
+        "journal-sim: controllers restarted, then a heal ended",
+        "journal-sim: two controllers ordered a move in the same beat",
+    ] {
+        assert!(report.reached(mark), "no seed reached {mark:?}");
     }
 }
 

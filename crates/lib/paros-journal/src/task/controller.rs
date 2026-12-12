@@ -14,7 +14,9 @@
 //! persists nothing and sends nothing else: a controller that restarts
 //! knows nothing and holds until feedback arrives, and two controllers at
 //! one time are safe (`paros_controller`, "Two controllers at the same time
-//! are safe").
+//! are safe"). Each run of a controller draws the id of its first call
+//! ([`first_call`]): an answer to an order of an earlier run at the same
+//! address can still arrive, and it must not match an order of this run.
 
 use std::collections::BTreeSet;
 
@@ -23,13 +25,14 @@ use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Order, Policy, View, evaluate};
 
 use crate::config::{Address, JournalConfig};
-use crate::ports::{Clock, Network};
+use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs a journal controller of the journal of `config` at `me`, with the
-/// thresholds of `policy`, until its network fails.
+/// thresholds of `policy`, until its network fails. `random` draws the id
+/// of its first call ([`first_call`]).
 ///
 /// The controller offers as spares the spare nodes of the journal
 /// ([`JournalConfig::spares`]) that no configuration it saw named, that no
@@ -65,16 +68,18 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
 /// when `policy.silent_windows` is zero.
-pub async fn run_controller<N, C>(
+pub async fn run_controller<N, C, R>(
     config: &JournalConfig,
     me: Address,
     network: N,
     clock: C,
+    random: R,
     policy: Policy,
 ) -> Result<(), TaskError>
 where
     N: Network,
     C: Clock,
+    R: Random,
 {
     config.tunables.assert_valid();
     assert!(
@@ -90,7 +95,7 @@ where
         named: BTreeSet::new(),
         refused: BTreeSet::new(),
         last_order: None,
-        next_call: 0,
+        next_call: first_call(&random),
     };
     let mut next_beat = clock.now();
     loop {
@@ -112,6 +117,21 @@ where
     }
 }
 
+/// The ids that a run of a controller draws its first call id from. The
+/// calls of a run count up from it, and the upper half of the ids stays
+/// free for them.
+const FIRST_CALLS: u64 = u64::MAX / 2;
+
+/// The id of the first call of a run of a controller, drawn from
+/// [`FIRST_CALLS`]. A run that restarts at the same address keeps nothing,
+/// so an answer to an order of the earlier run can reach it. A refusal as
+/// retired of that order would then drop a spare of a newer order, and a
+/// journal with one fresh spare left would never heal. Two runs draw the
+/// same id with odds of one in [`FIRST_CALLS`] for each late answer.
+fn first_call(random: &impl Random) -> u64 {
+    random.between(0, FIRST_CALLS)
+}
+
 /// A controller and its view.
 struct Controller<'a, N> {
     config: &'a JournalConfig,
@@ -127,7 +147,8 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
-    /// The id of the next call that carries an order.
+    /// The id of the next call that carries an order, from
+    /// [`first_call`] up.
     next_call: u64,
 }
 
@@ -470,6 +491,68 @@ mod tests {
         // The matchmakers hold node 4 retired: the rules get node 5 next.
         controller.take(refusal(id, ChangeRefusal::Retired));
         assert_eq!(controller.spares(), [NodeId(5)]);
+    }
+
+    #[test]
+    fn a_late_refusal_to_an_order_of_an_earlier_run_drops_no_spare() {
+        let config = journal();
+        // The first run of the controller sends an order that adds node 4,
+        // and stops before the refusal comes back.
+        let mut first = Controller {
+            next_call: first_call(&Fixed(3)),
+            ..controller(&config)
+        };
+        done(first.carry(Order::Reconfigure {
+            leader: NodeId(1),
+            ballot: Ballot::zero(),
+            since: Ballot::zero(),
+            config: majority([1, 2, 4]),
+        }));
+        let sent = first.network.0.borrow();
+        let [(_, Packet::Call { id: old, .. })] = sent.as_slice() else {
+            panic!("one call to the leader: {sent:?}");
+        };
+        let old = *old;
+        drop(sent);
+        // The controller restarts at the same address, with no memory, and
+        // orders a move onto node 5.
+        let mut second = Controller {
+            next_call: first_call(&Fixed(1 << 40)),
+            ..controller(&config)
+        };
+        done(second.carry(Order::Reconfigure {
+            leader: NodeId(1),
+            ballot: Ballot::zero(),
+            since: Ballot::zero(),
+            config: majority([1, 2, 5]),
+        }));
+        // The refusal of the first run's order reaches the second run: it
+        // says nothing of node 5.
+        second.take(Packet::Answer {
+            id: old,
+            answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
+        });
+        assert_eq!(second.spares(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn each_run_draws_its_first_call_id() {
+        // `Fixed` checks that the draw spans the lower half of the ids, so
+        // the calls of a run have the upper half to count up into.
+        let draws = [7u64, 1 << 41].map(|draw| first_call(&Fixed(draw)));
+        assert_eq!(draws, [7, 1 << 41]);
+    }
+
+    /// A random source that draws `self.0` and checks that it is asked for
+    /// the range of the first call ids.
+    struct Fixed(u64);
+
+    impl crate::ports::Random for Fixed {
+        fn between(&self, low: u64, high: u64) -> u64 {
+            assert_eq!((low, high), (0, FIRST_CALLS), "the range of first ids");
+            assert!(self.0 < high, "a draw inside the range");
+            self.0
+        }
     }
 
     #[test]

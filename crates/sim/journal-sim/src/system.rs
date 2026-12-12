@@ -64,6 +64,13 @@ pub trait System: Send + Sync + 'static {
         BTreeSet::new()
     }
 
+    /// The journal controllers of the run, for the coverage marks of the
+    /// quiet tail. A system with no controller gives none.
+    fn controllers(&self, ctx: &SimContext) -> Controllers {
+        let _ = ctx;
+        Controllers::default()
+    }
+
     /// A connection to the system, for the workload.
     ///
     /// # Errors
@@ -83,6 +90,40 @@ pub struct Wipes {
     /// retired never runs again, and the controller never offers again a
     /// spare that a configuration named.
     pub spares: BTreeSet<TaskId>,
+}
+
+/// What a system says about its journal controllers
+/// ([`System::controllers`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Controllers {
+    /// Each start of a controller, with the length of the event stream
+    /// ([`Registry::len`](crate::event::Registry::len)) when it started: the
+    /// first start, and each restart (of its process, or of the task
+    /// alone). A controller keeps nothing across a restart. The place in
+    /// the stream orders a start against the events with no clock: the
+    /// clocks of the processes drift apart from the cut level on.
+    pub starts: Vec<(TaskId, usize)>,
+    /// Each move that a controller ordered: the members that it asked for,
+    /// and the place in the stream where the run that ordered it started.
+    pub moves: Vec<(Vec<TaskId>, usize)>,
+}
+
+impl Controllers {
+    /// Did a run of a controller that started after the event at place
+    /// `seq` of the stream order a move onto exactly `members`? Every
+    /// controller first starts with the stream, before any event of the
+    /// system, so such a run is a restart, and it remembers nothing from
+    /// before that event.
+    #[must_use]
+    pub fn moved_by_a_run_after(&self, members: &[TaskId], seq: u64) -> bool {
+        let mut members = members.to_vec();
+        members.sort_unstable();
+        self.moves.iter().any(|(asked, started)| {
+            let mut asked = asked.clone();
+            asked.sort_unstable();
+            asked == members && *started as u64 > seq
+        })
+    }
 }
 
 /// The future that runs the network of a client. The workload polls it
