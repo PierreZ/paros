@@ -33,8 +33,9 @@ other moonpool line of the workspace; never a git dependency.
   (`storage::refuses`): evidence of damage that moonpool will not guess
   about, or a broken rule of the store. On a device whose damage stays,
   to load the same store again gives the same refusal. moonpool-journal
-  reads a medium error (EIO on a read) as damage, so a read error that
-  the next read would not repeat can also be a refusal.
+  reads a medium error (EIO on a read) as damage; in moonpool-sim such an
+  error is a latent sector error that stays until the sector is written,
+  so the refusal comes back at every load, as on a real disk.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.

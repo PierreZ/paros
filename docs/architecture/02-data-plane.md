@@ -62,6 +62,18 @@ To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/02
 
 To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/02-data-plane.md` §J2.6 at the tag `journal-design-a`.
 
+**A truncate names the end its caller saw** (decided by Pierre on 2026-12-12, #1731 (a repeated
+Truncate trims an acknowledged block)). `Truncate(leader, up_to, seen)`: `seen` is the
+`next_seq` of the latest view the caller saw. At apply, `first_seq` rises to
+`min(up_to, seen, next_seq)` and never falls (`Control::Truncate`, `JournalState::trim`).
+A network may deliver one call two times. `next_seq` only grows, so a copy that is decided
+after more writes reaches the same position as the first one, and trims no record written
+after the caller's view. Without `seen`, the clamp to `next_seq` alone let a late copy trim
+records acknowledged after the first answer. A caller that names a `seen` past the end lets
+each copy trim up to it: that is what it asked for. The two rejected options were a time window
+at the node only (kept as a saving, known limit L25) and a table of the applied calls in the
+replicated state.
+
 ### 2.7 Limits
 
 Decided by Pierre on 2026-12-12 (#1708 (packet above the frame limit)): the size limit is a

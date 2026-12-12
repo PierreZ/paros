@@ -109,7 +109,11 @@ impl JournalSpec {
             Command::Control(Control::Noop) => Outcome::Noop,
             Command::Write(entry) => self.write(entry),
             Command::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
-            Command::Control(Control::Truncate { leader, up_to }) => self.truncate(*leader, *up_to),
+            Command::Control(Control::Truncate {
+                leader,
+                up_to,
+                seen,
+            }) => self.truncate(*leader, *up_to, *seen),
         }
     }
 
@@ -151,14 +155,14 @@ impl JournalSpec {
         Outcome::Leader(self.view())
     }
 
-    fn truncate(&mut self, leader: LeaderUuid, up_to: Seq) -> Outcome {
+    fn truncate(&mut self, leader: LeaderUuid, up_to: Seq, seen: Seq) -> Outcome {
         if leader == LeaderUuid::UNSET {
             return Outcome::WrongMode(self.view());
         }
         if self.leader != Some(leader) {
             return Outcome::TruncateRefused(self.view());
         }
-        self.first = self.first.max(up_to.0.min(self.next));
+        self.first = self.first.max(up_to.0.min(seen.0).min(self.next));
         Outcome::Trimmed(self.view())
     }
 }
@@ -185,9 +189,14 @@ mod tests {
     }
 
     fn truncate(uuid: u128, up_to: u64) -> Command {
+        truncate_seen(uuid, up_to, u64::MAX)
+    }
+
+    fn truncate_seen(uuid: u128, up_to: u64, seen: u64) -> Command {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(uuid),
             up_to: Seq(up_to),
+            seen: Seq(seen),
         })
     }
 
@@ -304,6 +313,23 @@ mod tests {
         assert_eq!(outcomes[5], Outcome::Truncated(view(Some(1), 3, 3)));
         assert_eq!(outcomes[6], Outcome::WrongMode(view(Some(1), 3, 3)));
         assert_eq!(outcomes[7], Outcome::WrongMode(view(Some(1), 3, 3)));
+    }
+
+    #[test]
+    fn a_truncate_stops_at_the_end_its_caller_saw() {
+        let outcomes = fold(&[
+            claim(1, None),
+            write(1, 0, b"abc"),
+            truncate_seen(1, 3, 1),
+            write(1, 3, b"de"),
+            truncate_seen(1, u64::MAX, 1),
+        ]);
+        assert_eq!(outcomes[2], Outcome::Trimmed(view(Some(1), 3, 1)));
+        assert_eq!(
+            outcomes[4],
+            Outcome::Trimmed(view(Some(1), 5, 1)),
+            "a copy after more writes trims no more"
+        );
     }
 
     #[test]

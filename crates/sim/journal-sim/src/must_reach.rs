@@ -402,6 +402,10 @@ pub const MUST_REACH: &[Must] = &[
         "rule 3a: a handover that its node left is finished (#1715)",
     ),
     mark(
+        "paros-journal: controller: order to republish the set",
+        "rule 15: a matchmaker that missed the publication is told the set (#1727)",
+    ),
+    mark(
         "paros-journal: controller: hold, no leader",
         "rule 1: no fresh leader, no order",
     ),
@@ -478,13 +482,36 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count("shard edge", "the attrition pushes a shard to its edge"),
     count("shard aimed", "the attrition strikes a moving shard"),
+    mark(
+        "paros-journal: a matchmaker declares a bootstrap registry",
+        "each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap",
+    ),
+    mark(
+        "paros-journal: a stopped matchmaker withdraws its node view",
+        "a matchmaker that a chosen successor set replaced withdraws its view of the nodes",
+    ),
+    count(
+        "shard withdrawn",
+        "a withdrawn view leaves the shard book of the simulation",
+    ),
+    mark(
+        "journal-sim: a wipe that a withdrawn view would have kept",
+        "the kill policy frees a process that only the view of a replaced matchmaker held",
+    ),
     // The recording wrappers: the judge of votes reads them.
     count("boot", "a node boots from its disk"),
     count("promise", "a node makes a promise durable"),
     count("vote", "a node makes a vote durable"),
     count("promise sent", "a node sends a promise"),
     count("vote sent", "a node sends a vote"),
-    count("named", "a node reports whether a configuration names it"),
+    count(
+        "node report",
+        "a node reports its state to the judge of the quiet tail",
+    ),
+    count(
+        "matchmaker report",
+        "a matchmaker reports its state to the judge of the quiet tail",
+    ),
 ];
 
 /// What one run reached: the marks that held and the kinds that it

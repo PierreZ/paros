@@ -17,6 +17,7 @@ use journal_sim::campaign::{Campaign, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::under_test::ParosJournal;
+use journal_sim::under_test::planted::Break;
 
 /// The seeds of each level.
 const SEEDS: usize = 20;
@@ -58,6 +59,23 @@ fn green_at(level: Level) -> Report {
         .seeds(seeds)
         .run();
     assert!(report.is_green(), "{report:#?}");
+    // The judge of the quiet tail reads the reports of the tasks: a
+    // campaign whose tasks report nothing judges no change.
+    for kind in ["node report", "matchmaker report"] {
+        assert!(
+            report.recorded(kind) > 0,
+            "no task recorded a {kind:?} at {level:?}: {:?}",
+            report.answers
+        );
+    }
+    // The check that every configuration in force is declared reads a
+    // leader after the faults stop: a higher promise that a lost campaign
+    // left behind does not turn it off.
+    let declared = "journal-sim: the declared check reads a quiet leader";
+    assert!(
+        report.reached(declared),
+        "no seed reached {declared:?} at {level:?}"
+    );
     for kind in [
         "written",
         "too large",
@@ -70,6 +88,7 @@ fn green_at(level: Level) -> Report {
         "members after a handover",
         "shard move started",
         "shard move done",
+        "shard withdrawn",
     ] {
         assert!(
             report.answered(kind) > 0,
@@ -267,7 +286,8 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
     }
 }
 
-/// Torn writes at a crash, disk errors and a slow disk, on top of the wipes.
+/// Torn writes at a crash, failed disk calls and a slow disk, on top of the
+/// wipes.
 /// A task whose disk fails never goes on: its process crashes itself and
 /// restarts (fsyncgate), and every judge stays green. A refusal of a store
 /// (evidence of damage) is red: no fault of this level damages what a sync
@@ -336,4 +356,55 @@ fn a_stale_accept_that_answers_turns_red() {
         "no seed turned red at the send of a stale accept: {:?}",
         report.red
     );
+}
+
+/// The seeds of each planted break of a change: about one seed in three
+/// draws the change that a break keeps from ending (6 of 20 seeds for the
+/// handover when measured), so 40 seeds miss it about one run in a million.
+const PLANTED_SEEDS: usize = 40;
+
+/// Runs the planted break `planted` at the calm level, and checks that a
+/// seed turns red in the judge of the quiet tail for `rule`, and that no
+/// seed turns red without that judge. A seed that does not draw the change
+/// that the break keeps from ending stays green.
+fn a_change_that_never_ends_turns_red(planted: Break, rule: &str) {
+    let report = Campaign::new(ParosJournal::planted(planted), Level::Calm)
+        .seeds(PLANTED_SEEDS)
+        .run();
+    assert!(
+        report.red.iter().any(|red| red.cause.contains(rule)),
+        "no seed turned red for {rule:?}: {:?}",
+        report.red
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge settle:"),
+            "red without the judge of the quiet tail: {}",
+            red.cause
+        );
+    }
+}
+
+/// The planted break of a move that never ends: the leader's garbage
+/// collection never reaches a matchmaker, so the configuration before the
+/// move stays in force.
+#[test]
+fn a_move_that_never_ends_turns_red() {
+    a_change_that_never_ends_turns_red(Break::StuckMove, "a move did not end");
+}
+
+/// The planted break of a retirement that answers "checking" for ever: the
+/// check of the registrations never reaches a matchmaker, so a node that
+/// left never retires.
+#[test]
+fn a_retirement_that_never_ends_turns_red() {
+    a_change_that_never_ends_turns_red(Break::EndlessCheck, "left and did not retire");
+}
+
+/// The planted break of a handover left half done: the decree of the
+/// successor never reaches a matchmaker, so the set stays stopped with no
+/// successor.
+#[test]
+fn a_handover_left_half_done_turns_red() {
+    a_change_that_never_ends_turns_red(Break::HalfHandover, "a handover was left half done");
 }

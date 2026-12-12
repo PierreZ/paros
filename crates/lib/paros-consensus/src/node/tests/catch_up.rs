@@ -204,6 +204,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
     let r = nodes[0].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
+        seen: Seq(u64::MAX),
     });
     assert!(
         matches!(r, ProposeResult::Accepted(Slot(4))),
@@ -513,6 +514,7 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let r = nodes[1].propose_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(5),
+        seen: Seq(u64::MAX),
     });
     assert!(matches!(r, ProposeResult::Accepted(_)));
     let q = drain(&mut nodes[1]);
@@ -726,6 +728,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ];
     for (slot, command) in (0u64..).zip(commands) {

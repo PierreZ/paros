@@ -13,6 +13,7 @@
 //! | [`fence::Fence`] | a write or a truncate is accepted under a leader after a `SetLeader` that replaced that leader was acknowledged |
 //! | [`inputs::Inputs`] | an input that the journal must refuse (the unset leader uuid, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
+//! | [`settle::Settle`] | after the faults stop, a change of members that started never ends (a move, a retirement, a handover of the matchmakers, the heal of a wiped node), the journal does not settle in one leader and one configuration, or no write is acknowledged any more |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`): a
 //! correct history stays green, and each planted break turns its judge red
@@ -34,6 +35,7 @@ pub mod chain;
 pub mod fence;
 pub mod fresh_reads;
 pub mod inputs;
+pub mod settle;
 pub mod votes;
 
 use std::collections::BTreeMap;
@@ -76,7 +78,7 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// The five judges, fresh, in the order of the table above.
+/// The six judges, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![
@@ -85,6 +87,7 @@ pub fn all() -> Vec<Box<dyn Judge>> {
         Box::new(fence::Fence::default()),
         Box::new(inputs::Inputs::default()),
         Box::new(votes::Votes::default()),
+        Box::new(settle::Settle::default()),
     ]
 }
 

@@ -38,13 +38,17 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
 
 ## 4. Normal flow
 
-1. The writer (or a checkpoint owner, #230) sends `Truncate(leader_uuid, up_to_seq)`.
+1. The writer (or a checkpoint owner, #230) sends `Truncate(leader_uuid, up_to_seq, seen)`,
+   where `seen` is the `next_seq` of the latest view it saw.
 2. The leader proposes it in a slot, like any command.
 3. When the apply walk reaches that slot, the journal state machine judges it. On a
    single-writer journal it is accepted iff the uuid is the current leader; a stale or foreign
    caller is refused in place (`Outcome::TruncateRefused`). On a multi-writer journal it carries
    the unset uuid, and anyone may send it (`WriterMode::Multi`). Accepted, `first_seq` rises to
-   `up_to_seq`, clamped to `next_seq`, and never goes down (`Outcome::Trimmed`).
+   `up_to_seq`, clamped to `seen` and to `next_seq`, and never goes down (`Outcome::Trimmed`).
+   The clamp to `seen` makes a copy of the call harmless: a network may deliver it two times,
+   and a copy decided after more writes trims none of them (#1731 (repeated client call),
+   decided by Pierre on 2026-12-12; `docs/architecture/02-data-plane.md` §2.6).
 4. After the walk, the node compacts: it drops every record up to the compaction target and
    emits `WriteOp::Truncate` with the sealed journal state, ordered after the walk's
    `SetChosenIndex` writes (`ColocatedNode::advance_chosen_index`).
@@ -57,7 +61,7 @@ sequenceDiagram
     participant L as Leader
     participant A as Acceptors
     participant N as Laggard
-    W->>L: Truncate(uuid, up_to 500)
+    W->>L: Truncate(uuid, up_to 500, seen 620)
     L->>A: Accept(b, 90, Truncate)
     A->>L: Accepted
     Note over L,A: slot 90 applied: first_seq = 500; each node compacts below it

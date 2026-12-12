@@ -277,7 +277,7 @@ async fn four_calls(handle: &SimHandle) -> SimulationResult<()> {
     assert!(matches!(refused, Err(CallError::TooLarge)), "{refused:?}");
     println!("write: {} bytes is too large", limit + 1);
 
-    let view = until_answered(|| handle.truncate(writer, Seq(2)))
+    let view = until_answered(|| handle.truncate(writer, Seq(2), page.view.next_seq))
         .await
         .map_err(|error| failed(format!("truncate: {error:?}")))?;
     assert_eq!(view.first_seq, Seq(2));

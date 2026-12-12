@@ -553,9 +553,20 @@ impl ColocatedNode {
         );
     }
 
-    /// Ask again every matchmaker of the set that has not agreed to the open
-    /// check whose probe closed: the probe needed a quorum, the check needs
-    /// every matchmaker (#1002 (retire fence gaps)).
+    /// Ask the open check whose probe closed again: the probe needed a
+    /// quorum, the check needs every matchmaker (#1002 (retire fence gaps)).
+    ///
+    /// The members that did not agree get the check's question again. Every
+    /// other matchmaker of the pool gets it too, as a probe's re-ask asks the
+    /// pool outside its set (#858 (boot from the cached registry)): a member
+    /// that never installs (`Inactive` for good) can hold the check forever,
+    /// and only a matchmaker that a handover moved on can then name the set
+    /// in force. A member that agreed answers with the refusal of a stopped
+    /// or later generation, an outsider with a `Generation` refusal
+    /// (`fold_check_successor`); a member that still serves agrees again,
+    /// which counts once (#1734 (retire check stalls on an inactive
+    /// matchmaker)). While a check stays stuck, each re-ask costs one message
+    /// per matchmaker of the pool.
     fn queue_check_requests(&mut self) {
         let Some(check) = self.query.retire() else {
             return;
@@ -575,10 +586,31 @@ impl ColocatedNode {
             self.belief.config().clone(),
             matchmakers.generation,
         ));
-        for matchmaker in check.unanswered(matchmakers) {
+        let mut asked = check.unanswered(matchmakers);
+        let members = asked.len();
+        let rest: Vec<MatchmakerId> = self
+            .matchmaker_pool
+            .iter()
+            .copied()
+            .filter(|m| !asked.contains(m))
+            .collect();
+        asked.extend(rest);
+        probe!(
+            sometimes,
+            asked.len() > members,
+            "gc: a retirement check asks the rest of the pool"
+        );
+        let queued = self.pending_match_requests.len();
+        for matchmaker in asked {
             self.pending_match_requests
                 .push((matchmaker, request.clone()));
         }
+        assert!(
+            self.pending_match_requests[queued..]
+                .iter()
+                .all(|(m, _)| self.matchmaker_pool.binary_search(m).is_ok()),
+            "a check's re-ask addresses the matchmaker pool"
+        );
     }
 
     /// Whether a matchmaking phase or a membership probe is open — the
@@ -727,6 +759,10 @@ impl ColocatedNode {
             return MatchStep::Ignored;
         }
         let answer = self.screen_retired(matchmaker, answer);
+        if let Some(step) = self.fold_check_successor(matchmaker, ballot, &answer) {
+            self.assert_invariants();
+            return step;
+        }
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             unreachable!("a matchmaker deployment was checked above");
         };
@@ -810,6 +846,51 @@ impl ColocatedNode {
         }
         self.assert_invariants();
         step
+    }
+
+    /// A `Generation` refusal at the tag of an open retirement check whose
+    /// probe closed, from a matchmaker of the pool, that names a later set:
+    /// the node learns the set, which ends the check, and the next
+    /// [`ColocatedNode::check_retirement`] asks the new set (#1734 (retire
+    /// check stalls on an inactive matchmaker)). This is how an outsider
+    /// names the set in force, as for a probe (#858 (boot from the cached
+    /// registry)): it serves no other generation than its own, so nothing
+    /// else it answers counts. A member that a handover moved on answers the
+    /// same refusal. Every other refusal of a member goes to the closed
+    /// probe's fold. `None` leaves the answer to the other folds.
+    fn fold_check_successor(
+        &mut self,
+        matchmaker: MatchmakerId,
+        ballot: Ballot,
+        answer: &Answer,
+    ) -> Option<MatchStep> {
+        if self.query.open_tag() == Some(ballot) {
+            return None;
+        }
+        self.query.retire().filter(|check| check.tag() == ballot)?;
+        let Answer::Refused(MatchRefusal::Generation { current: set }) = answer else {
+            return None;
+        };
+        // Wire input: a matchmaker outside the pool is not one this
+        // deployment asked.
+        if self.matchmaker_pool.binary_search(&matchmaker).is_err() {
+            return None;
+        }
+        let believed = self.deployment_matchmakers().generation;
+        let set = set.clone();
+        if !self.learn_matchmakers(&set) {
+            return None;
+        }
+        probe!(
+            reachable,
+            "gc: a check learns a later set from a Generation refusal"
+        );
+        assert!(
+            self.deployment_matchmakers().generation > believed,
+            "a check's refusal moves the belief forward"
+        );
+        assert!(self.query.retire().is_none(), "a later set ends the check");
+        Some(MatchStep::Superseded { set })
     }
 
     /// Learn from a refusal that a matchmaker holds a node retired, and drop

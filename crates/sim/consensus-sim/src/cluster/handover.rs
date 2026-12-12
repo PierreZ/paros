@@ -28,8 +28,8 @@ impl Cluster {
     }
 
     /// A node starts a handover from the set it believes to a target drawn
-    /// from the matchmaker pool.
-    pub(super) fn handover(&mut self, cx: &mut Cx<'_, Self>) {
+    /// from the matchmaker pool. Returns whether a handover started.
+    pub(super) fn handover(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let live: Vec<NodeId> = self
             .nodes
             .iter()
@@ -37,25 +37,30 @@ impl Cluster {
             .map(|site| site.id)
             .collect();
         let Some(&id) = cx.rng().pick(&live) else {
-            return;
+            return false;
         };
         let node = self.node(id).live.as_ref().expect("a live node");
         let Some(set) = node.matchmaker_set().cloned() else {
-            return;
+            return false;
         };
         let mut pool = self.matchmaker_ids();
+        // A matchmaker held down for a retirement check is the lost member
+        // that the handover replaces (`Steer::HeldCheck`).
+        pool.retain(|m| self.held_for_check.is_none_or(|(held, _)| held != *m));
         let size = if cx.rng().chance(1, 4) { 1 } else { 3 };
         while pool.len() > size {
             let out = Self::index(cx.rng().below(pool.len() as u64));
             pool.remove(out);
         }
         if pool == set.members() {
-            return;
+            return false;
         }
         let index = Self::index(id.0);
-        if self.reconfigurers[index].start(&set, pool).is_ok() {
-            self.flush_reconfigurer(id, cx);
+        if self.reconfigurers[index].start(&set, pool).is_err() {
+            return false;
         }
+        self.flush_reconfigurer(id, cx);
+        true
     }
 
     /// Send the reconfigurer's batch of node `id`.
@@ -231,6 +236,29 @@ impl Cluster {
             && id.0 < self.flavor.matchmakers
             && self.matchmakers.iter().all(|site| site.generation().0 == 0)
             && !self.matchmaker(id).holds_a_bootstrap()
+    }
+
+    /// The driver of node `id` carries the controller's `Republish` (rule
+    /// 15): it tells matchmaker `to` the set of `generation`, when the node
+    /// runs and believes that set.
+    pub(super) fn republish_believed(
+        &mut self,
+        id: NodeId,
+        generation: MatchmakerGeneration,
+        to: MatchmakerId,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(believed) = self
+            .node(id)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set().cloned())
+        else {
+            return;
+        };
+        if believed.generation == generation && generation.0 > 0 {
+            Self::republish(id, to, &believed, cx);
+        }
     }
 
     /// Tell matchmaker `to` the set `set` that node `from` knows was chosen.

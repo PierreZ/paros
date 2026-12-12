@@ -10,10 +10,16 @@ fn write(leader: u128, seq: u64, records: &[&[u8]]) -> Command {
     })
 }
 
+/// A truncate whose caller saw every position (`seen` never clamps).
 fn truncate(leader: u128, up_to: u64) -> Command {
+    truncate_seen(leader, up_to, u64::MAX)
+}
+
+fn truncate_seen(leader: u128, up_to: u64, seen: u64) -> Command {
     Command::Control(Control::Truncate {
         leader: LeaderUuid(leader),
         up_to: Seq(up_to),
+        seen: Seq(seen),
     })
 }
 
@@ -271,4 +277,65 @@ fn a_term_that_goes_back_is_a_bug() {
         ..JournalState::default()
     };
     JournalState::default().assert_transition(&before, &Outcome::Noop);
+}
+
+/// A transport can deliver one call two times (#1731 (repeated client
+/// call)). A copy of a truncate past the end, decided after more writes,
+/// trims nothing more than the first one: both clamp to the end the caller
+/// saw, so no record written after it goes.
+#[test]
+fn a_copy_of_a_truncate_past_the_end_trims_no_later_record() {
+    let (state, outcomes) = fold(&[
+        set_leader(1, None),
+        write(1, 0, &[b"a", b"b"]),
+        truncate_seen(1, u64::MAX, 2),
+        write(1, 2, &[b"c", b"d"]),
+        truncate_seen(1, u64::MAX, 2),
+    ]);
+    assert!(matches!(outcomes[2], Outcome::Trimmed(v) if v.first_seq == Seq(2)));
+    assert!(matches!(
+        outcomes[3],
+        Outcome::Accepted {
+            seq: Seq(2),
+            count: 2
+        }
+    ));
+    assert!(matches!(outcomes[4], Outcome::Trimmed(v) if v.first_seq == Seq(2)));
+    assert_eq!(state.view().first_seq, Seq(2), "records 2 and 3 stay");
+    assert_eq!(state.view().next_seq, Seq(4));
+}
+
+/// The clamp to `seen` also holds on a multi-writer journal.
+#[test]
+fn a_multi_writer_truncate_stops_at_the_end_its_caller_saw() {
+    let (state, _) = fold_in(
+        WriterMode::Multi,
+        &[write(0, 0, &[b"a", b"b", b"c"]), truncate_seen(0, 3, 1)],
+    );
+    assert_eq!(state.view().first_seq, Seq(1));
+}
+
+/// A truncate whose caller saw an end below `first_seq` trims nothing and
+/// lowers nothing.
+#[test]
+fn a_truncate_that_saw_an_end_below_first_seq_changes_nothing() {
+    let (state, outcomes) = fold(&[
+        set_leader(1, None),
+        write(1, 0, &[b"a", b"b", b"c"]),
+        truncate(1, 2),
+        truncate_seen(1, 3, 1),
+    ]);
+    assert!(matches!(outcomes[3], Outcome::Trimmed(v) if v.first_seq == Seq(2)));
+    assert_eq!(state.view().first_seq, Seq(2));
+}
+
+/// `seen` is part of the identity of a truncate: two truncates that differ
+/// only in it are two values for Paxos.
+#[test]
+fn the_fingerprint_of_a_truncate_folds_its_seen_end() {
+    use crate::journal::command_fingerprint;
+    assert_ne!(
+        command_fingerprint(&truncate_seen(1, 3, 3)),
+        command_fingerprint(&truncate_seen(1, 3, 4)),
+    );
 }

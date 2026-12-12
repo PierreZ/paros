@@ -114,6 +114,9 @@ impl Cluster {
             may
         };
         self.checking = (!may).then_some(id);
+        if !may {
+            self.hold_for_check(id, cx);
+        }
         // A matchmaker that agreed holds the node retired for good: the
         // operator never names it again.
         self.removed.insert(id);
@@ -126,6 +129,81 @@ impl Cluster {
             return;
         }
         self.drain_node(id, cx);
+    }
+
+    /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its
+    /// retirement check before the settle rounds: half the time, while no
+    /// matchmaker is held yet, one member of the set that the node believes
+    /// stops and stays down (#1734 (retire check stalls on an inactive
+    /// matchmaker)) until `release_held_check` brings it back. The
+    /// two members that run close the check's probe, and the check waits
+    /// for the third; a handover starts at once and replaces it
+    /// (`Cluster::handover` draws no target with it), so only the rest of
+    /// the pool can name the new set to the check.
+    fn hold_for_check(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        if self.flavor.steer != Steer::HeldCheck
+            || cx.phase() == moonpool_walk::Phase::Settle
+            || self.held_for_check.is_some()
+            || !cx.rng().chance(1, 2)
+        {
+            return;
+        }
+        let Some(set) = self
+            .node(id)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set().cloned())
+        else {
+            return;
+        };
+        let running: Vec<MatchmakerId> = set
+            .members()
+            .iter()
+            .copied()
+            .filter(|m| self.matchmaker(*m).live.is_some())
+            .collect();
+        // A set of one has no quorum without its member: hold none.
+        if running.len() < 3 {
+            return;
+        }
+        let Some(&held) = cx.rng().pick(&running) else {
+            return;
+        };
+        self.held_for_check = Some((held, id));
+        // A handover starts at once toward a set without the held member,
+        // as an operator replaces a lost matchmaker. With no handover the
+        // member is not held: nothing would replace it.
+        if !self.handover(cx) {
+            self.held_for_check = None;
+            return;
+        }
+        sometimes!(true, reach::CHECK_HELD);
+        let party = super::Party::Matchmaker(held);
+        moonpool_walk::Model::crash(self, &party, cx);
+        cx.crashed(&party);
+    }
+
+    /// Bring back the matchmaker held down for a retirement check, once the
+    /// node that asked the check is down or believes a set without it (a
+    /// handover replaced it), and at the latest when the settle rounds
+    /// start: every check of the set in force can then end.
+    pub(super) fn release_held_check(&mut self, settle: bool) {
+        let Some((held, id)) = self.held_for_check else {
+            return;
+        };
+        let moved_on = self
+            .node(id)
+            .live
+            .as_ref()
+            .is_none_or(|node| node.matchmaker_set().is_none_or(|set| !set.contains(held)));
+        if !(moved_on || settle) {
+            return;
+        }
+        self.held_for_check = None;
+        let site = self.matchmaker_mut(held);
+        if site.live.is_none() {
+            site.boot();
+        }
     }
 
     /// One operator move of a [`Steer::Retiring`](super::Steer::Retiring)

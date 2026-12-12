@@ -108,7 +108,8 @@ impl Kind {
                 | ClientCall::Retire
                 | ClientCall::HandOver { .. }
                 | ClientCall::StepDown { .. }
-                | ClientCall::FinishHandover { .. } => Self::Operate,
+                | ClientCall::FinishHandover { .. }
+                | ClientCall::Republish { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,

@@ -34,9 +34,18 @@
 //! registers its belief above the watermark, and every later leader needs
 //! a majority of it (or the promise of the campaign's owner) until a
 //! leader raises the watermark above it. A matchmaker declares again when
-//! its registry changes. A stopped matchmaker registers nothing and keeps
-//! its last view: the successor set takes the registry, and the stale view
-//! only makes the simulation stricter.
+//! its registry changes. It also declares the registry of each bootstrap
+//! that it holds for a proposed successor set, before it answers the
+//! bootstrap: the decree starts only once every member of the target
+//! answered, so each member of a chosen set declared the registry that it
+//! activates on before the set is chosen. A stopped matchmaker registers
+//! nothing and declares its frozen registry, which a stop reports into a
+//! reconstruction, until it learns a successor that it is not a member of:
+//! the successor's members then hold the registry in their views, and the
+//! stopped one withdraws its view (`withdraw_registry`), unless it holds
+//! a bootstrap of a later set. A matchmaker that holds a bootstrap of a
+//! set that the decree never chooses keeps that view: a stricter
+//! simulation, never a looser one.
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
 //!   The node that runs a handover declares it, because it knows the set
 //!   that it freezes and the target: during a handover the declaration has
@@ -98,6 +107,19 @@ pub(crate) fn declare_registry(
         nodes(config.journal),
         by = matchmaker_declarer(id),
         current = replication(configurations)
+    );
+}
+
+/// Withdraws the view of the nodes of the journal of `config` that
+/// matchmaker `id` declared ([`declare_registry`]): its generation has a
+/// chosen successor that it is not a member of, and the members of that
+/// successor declared the registry before the decree chose them. A
+/// withdraw of a matchmaker that has no view changes nothing.
+pub(crate) fn withdraw_registry(config: &JournalConfig, id: MatchmakerId) {
+    shard!(
+        nodes(config.journal),
+        by = matchmaker_declarer(id),
+        withdraw
     );
 }
 

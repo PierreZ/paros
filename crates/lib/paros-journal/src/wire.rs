@@ -112,12 +112,17 @@ pub enum ClientCall {
         /// The writer the caller believes current.
         old: Option<LeaderUuid>,
     },
-    /// Let every record below `up_to` go, under the writer `leader`.
+    /// Let every record below `up_to` go, under the writer `leader`, but
+    /// none at or above `seen`.
     Truncate {
         /// The writer fence.
         leader: LeaderUuid,
         /// The first position the caller still needs.
         up_to: Seq,
+        /// The `next_seq` of the latest view the caller saw. A copy of the
+        /// call that the network delivers after more writes trims no record
+        /// written after that view.
+        seen: Seq,
     },
     /// An operator call: the configuration in force, as the leader knows
     /// it.
@@ -164,6 +169,16 @@ pub enum ClientCall {
         generation: MatchmakerGeneration,
         /// The target that the stop named.
         target: Vec<MatchmakerId>,
+    },
+    /// An operator call to the node that receives it: tell `matchmaker`
+    /// that the set of `generation` was chosen, if the node believes that
+    /// set, as the node does when a matchmaker answers it as inactive or as
+    /// a member of an older set.
+    Republish {
+        /// The generation of the set in force.
+        generation: MatchmakerGeneration,
+        /// The matchmaker that missed the publication.
+        matchmaker: MatchmakerId,
     },
 }
 

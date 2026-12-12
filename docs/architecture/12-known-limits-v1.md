@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21, L25 and L26 about the journal library. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -153,15 +153,30 @@ when its part is built again.
 - **L25. A node takes each client call once only while it remembers it** (#1731 (a repeated
   Truncate trims an acknowledged block)). The network may repeat a packet, so a node takes only
   the first copy of a call (by sender and call id) and drops the others. It remembers a call for
-  `pending_ticks`, as long as it keeps a call that waits, and a restart forgets it. A `Write`
-  and a `SetLeader` stay safe after that time (the position and the compare-and-set fence a
-  second apply), but a copy of a `Truncate` that comes later can apply again: the core clamps a
-  truncation to the end of the log at each apply, so the copy can trim records written after the
-  first answer. The network of paros-journal-moonpool sends the two copies of a repeated packet
-  one after the other, but they leave as two frames, so a cut that falls between them and lasts
-  longer than `pending_ticks` brings the copy late. Also, a sender that restarts at the same
-  address and counts its call ids from zero again has its first calls dropped for that time (a
-  handle; the journal controller draws its first id since #1729 (controller across restarts)):
-  no call is lost for good, the sender times out and sends a new id. A fence that a late copy
-  cannot pass (a truncate that names the end its caller saw, or a table of taken calls in the
-  replicated state) is a change of the journal call or of the core: it needs Pierre's go.
+  `pending_ticks`, as long as it keeps a call that waits, and a restart forgets it. A copy that
+  comes after that time changes no record: a `Write` names its position (paros-journal is
+  single-writer), a `SetLeader` is a compare-and-set, and a `Truncate` never trims past the end
+  its caller saw (§2.6, decided by Pierre on 2026-12-12). But the copy can apply after the node answered the first one with a
+  refusal such as "not the leader", so the caller can see a refusal of a call that took effect.
+  The network of paros-journal-moonpool sends the two copies of a repeated packet one after the
+  other, as two frames, so a cut that falls between them and lasts longer than `pending_ticks`
+  brings the copy late. Also, a sender that restarts at the same address and counts its call ids
+  from zero again has its first calls dropped for that time (a handle; the journal controller
+  draws its first id since #1729 (controller across restarts)): no call is lost for good, the
+  sender times out and sends a new id. The refused-then-applied case is red in the chain judge
+  of journal-sim (a refused truncate allows no `first_seq`); no seed has reached it, since a
+  copy must come after `pending_ticks`. A call that takes effect at most once, whatever the
+  delay (a table of the applied calls in the replicated state), is a change of the core: it
+  needs Pierre's go.
+- **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
+  judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). A handover publishes the
+  chosen set to a quorum of the old set and a quorum of the new one (quorum everywhere), so a
+  member of the old set that is not in the new one can stay frozen with no known successor.
+  It serves nothing: a node that meets it learns the set in force from the others, and finishes
+  nothing, since a finish needs the set that the node believes. The judge of the quiet tail
+  does not judge such a matchmaker; it judges each member of the set in force, and rule 15 of
+  `paros-controller` tells a member of the set in force that missed the publication. A
+  member of the set in force that lost its store cannot activate on that order (it holds no
+  bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
+  its feedback is fresh, a cost of one `Chosen` per beat of the controller, and nothing heals
+  it, since journal-sim never wipes a matchmaker.

@@ -1537,7 +1537,8 @@ added. The rules of `paros-consensus` that meet at the floor of an acceptor, and
 each of them:
 
 - **The decided truncation and the fold.** A truncation is a value in a slot
-  (`Control::Truncate { up_to }`): each value of `Cuts` truncates up to its position `CutAt`. The
+  (`Control::Truncate { up_to, seen }`): each value of `Cuts` truncates up to its position `CutAt`,
+  which ranges over every `min(up_to, seen)`. The
   fold raises `first_seq` to that position, clamped to `next_seq`, and never lowers it
   (`JournalState::apply`). A position of `NS` or more (`trunc`) releases every record before the
   slot. A node compacts when it learned the slot and every slot below it. Its floor goes to the

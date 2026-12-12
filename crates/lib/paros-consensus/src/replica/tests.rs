@@ -68,6 +68,7 @@ fn a_jumped_fold_behind_its_truncation_does_not_hold_the_base_records() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ];
     let mut r = replica(&commands[..1]);
@@ -108,6 +109,7 @@ fn a_floor_keeps_every_record_a_retained_slot_compares_against() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ];
     let mut r = replica(&commands);
@@ -199,6 +201,7 @@ fn a_truncation_below_a_jumped_floor_keeps_the_floor() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ];
     let mut recs = records(&commands);
@@ -249,6 +252,7 @@ fn a_read_at_the_end_is_empty_and_below_first_seq_is_truncated() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
+            seen: Seq(u64::MAX),
         }),
     ]);
     let p = page(r.read(Seq(2), 64, 64));
@@ -270,6 +274,7 @@ fn truncation_keeps_the_write_holding_the_first_record_and_seals_its_base() {
         Command::Control(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(2),
+            seen: Seq(u64::MAX),
         }),
     ]);
     // Slot 2 holds position 2: everything below it may go.
@@ -320,6 +325,7 @@ fn truncate_to(up_to: u64, leader: u128) -> Command {
     Command::Control(Control::Truncate {
         leader: LeaderUuid(leader),
         up_to: Seq(up_to),
+        seen: Seq(u64::MAX),
     })
 }
 

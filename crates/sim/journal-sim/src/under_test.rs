@@ -65,10 +65,11 @@
 //! the operations share no code with it.
 
 pub mod disks;
+pub mod planted;
 pub mod recorded;
 pub mod stale;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -94,17 +95,19 @@ use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
 use crate::event::{Event, Registry};
+use crate::judge::settle::SILENT_WINDOWS;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
-use crate::system::{Connection, Controllers, JournalClient, System, Wipes};
+use crate::system::{Connection, Controllers, JournalClient, System};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
-use recorded::{Framed, RecordedNetwork, RecordedStorage};
+use planted::{Break, Planted};
+use recorded::{Framed, Ordered, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -204,7 +207,9 @@ const PACE: &str = "journal-sim controller pace";
 /// their thresholds and the time between two of their beats. Half of the
 /// seeds run [`CONTROLLER_POLICY`] at the beat of the tunables; the others
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
-/// windows of the leader, and a beat of 25 to 250 ms. A program picks
+/// windows of the leader (at most [`SILENT_WINDOWS`], where the judge of
+/// the quiet tail calls a member silent, so a member that it calls silent
+/// is silent for every controller), and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
@@ -222,7 +227,7 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     } else {
         let policy = Policy {
             max_age: random.random_range(1..9u64),
-            silent_windows: random.random_range(1..3u64),
+            silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
         };
         (
             policy,
@@ -234,6 +239,10 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
         .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
     (policy, beat)
 }
+
+// The judge of the quiet tail calls a member silent no sooner than the
+// controllers act on it.
+const _: () = assert!(CONTROLLER_POLICY.silent_windows <= SILENT_WINDOWS);
 
 /// The id of the journal of every seed.
 pub(crate) const JOURNAL: JournalId = JournalId(1);
@@ -262,9 +271,52 @@ pub struct ParosJournal {
     /// accept below its durable promise, writes the vote and answers it
     /// (`stale`).
     stale_accepts: bool,
+    /// The planted break of a change of members ([`planted`]), if any.
+    planted: Option<Break>,
 }
 
 impl ParosJournal {
+    /// The network of a node, as the run sees it: the planted break of a
+    /// change, the check that every configuration in force is declared,
+    /// and the recorder of its promises, votes and reports.
+    fn node_network<N>(
+        self,
+        network: N,
+        ctx: &SimContext,
+        config: &JournalConfig,
+        recorder: Recorder,
+        retiring: Arc<dyn Fn() + Send + Sync>,
+    ) -> RecordedNetwork<Declared<Planted<N>>> {
+        RecordedNetwork::new(
+            Declared {
+                recorder: recorder.clone(),
+                inner: Planted {
+                    inner: network,
+                    planted: self.planted,
+                },
+                shards: (!self.past_the_edge).then(|| ctx.shards()),
+                hosts: config
+                    .nodes
+                    .iter()
+                    .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
+                    .collect(),
+            },
+            recorder,
+            retiring,
+        )
+    }
+
+    /// The journal with the planted break `planted`, which keeps one kind
+    /// of change from ever ending. The judge of the quiet tail must turn
+    /// red on it.
+    #[must_use]
+    pub fn planted(planted: Break) -> Self {
+        Self {
+            planted: Some(planted),
+            ..Self::default()
+        }
+    }
+
     /// The journal with the planted break of a wiped node that comes back
     /// under its old id. The judge of votes must turn red on it.
     #[must_use]
@@ -374,11 +426,41 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
             .tasks_in(victim)
             .any(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER);
         if !matchmakers && edge.keeps_majorities(slack) && (slack > 0 || edge.can_heal(victim)) {
+            // A view that a stopped matchmaker withdrew would have kept
+            // this disk: the withdraw freed the process.
+            assert_sometimes!(
+                !edge.keeps(&withdrawn(&shards), slack),
+                "journal-sim: a wipe that a withdrawn view would have kept"
+            );
             KillVerdict::Allow
         } else {
             KillVerdict::KeepDisk
         }
     })
+}
+
+/// The replications of the views of the nodes that a declarer withdrew and
+/// did not declare again: the last stable view of each one before its
+/// withdraw.
+fn withdrawn(shards: &Shards) -> Vec<Replication> {
+    let name = paros_journal::shard::nodes(JOURNAL);
+    let mut last: std::collections::BTreeMap<_, (Option<Replication>, bool)> =
+        std::collections::BTreeMap::new();
+    for event in shards
+        .events()
+        .into_iter()
+        .filter(|event| event.name == name)
+    {
+        let entry = last.entry((event.process, event.by)).or_default();
+        if event.withdrawn {
+            entry.1 = true;
+        } else {
+            *entry = (event.current, false);
+        }
+    }
+    last.into_values()
+        .filter_map(|(replication, gone)| replication.filter(|_| gone))
+        .collect()
 }
 
 /// Every replication that the journal declared for its nodes in the run,
@@ -440,11 +522,11 @@ impl Edge<'_> {
             .collect()
     }
 
-    /// Each declared configuration: the count of its nodes that it needs,
-    /// and its nodes.
-    fn configurations(&self) -> Vec<(usize, Vec<&Task>)> {
+    /// Each configuration of `replications`: the count of its nodes that it
+    /// needs, and its nodes.
+    fn configurations(&self, replications: &[Replication]) -> Vec<(usize, Vec<&Task>)> {
         let mut out = Vec::new();
-        for replication in self.declared.replications() {
+        for replication in replications {
             configurations_of(&replication.durable, &mut |needs, replicas| {
                 out.push((needs, self.nodes(replicas)));
             });
@@ -456,10 +538,18 @@ impl Edge<'_> {
     /// majority) among the nodes that are not lost, give or take `slack`
     /// (the planted break)?
     fn keeps_majorities(&self, slack: usize) -> bool {
-        self.configurations().iter().all(|(needs, members)| {
-            let kept = members.iter().filter(|task| !self.lost(task)).count();
-            kept.saturating_add(slack) >= *needs
-        })
+        self.keeps(&self.declared.replications(), slack)
+    }
+
+    /// Does each configuration of `replications` keep its majority among
+    /// the nodes that are not lost, give or take `slack`?
+    fn keeps(&self, replications: &[Replication], slack: usize) -> bool {
+        self.configurations(replications)
+            .iter()
+            .all(|(needs, members)| {
+                let kept = members.iter().filter(|task| !self.lost(task)).count();
+                kept.saturating_add(slack) >= *needs
+            })
     }
 
     /// Are the lost members of the newest configurations no more than the
@@ -825,8 +915,9 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 /// failure of the disk restarts the process, and a refusal of the store
 /// (evidence of damage, a broken rule of the store) fails the seed. No
 /// level of a system that does not survive rot damages what a sync
-/// covered, so a refusal is a finding: of the system, or of a store that
-/// read a passing read error as damage.
+/// covered (a read `EIO` is a latent sector error that stays, so it is in
+/// the family of rot), so a refusal is a finding of the system or of the
+/// store.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -942,6 +1033,7 @@ impl Tasks for ParosJournal {
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
+            let network = Ordered { inner: network };
             let controller = controller(ctx, &config, task, &network, clock, self.level);
             beside(driver, controller).await
         } else if matchmaker {
@@ -949,6 +1041,7 @@ impl Tasks for ParosJournal {
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
                 .await
                 .map_err(disk)?;
+            let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
                 driver,
                 run_matchmaker(&config, matchmaker_id(task.id), storage, network),
@@ -964,7 +1057,13 @@ impl Tasks for ParosJournal {
                 inner,
                 recorder: recorder.clone(),
             };
-            let network = node_network(network, &recorder, &retired, task);
+            let retiring = {
+                let (retired, id) = (retired.clone(), task.id);
+                Arc::new(move || {
+                    retired.lock().insert(id);
+                })
+            };
+            let network = self.node_network(network, ctx, &config, recorder.clone(), retiring);
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -1010,27 +1109,6 @@ impl Tasks for ParosJournal {
     }
 }
 
-/// The network of the node `task`, recorded.
-fn node_network<N: paros_journal::ports::Network>(
-    network: N,
-    recorder: &Recorder,
-    retired: &Retired,
-    task: &Task,
-) -> RecordedNetwork<N> {
-    let retiring = {
-        let (retired, id) = (retired.clone(), task.id);
-        Arc::new(move || {
-            retired.lock().insert(id);
-        })
-    };
-    RecordedNetwork {
-        inner: network,
-        recorder: recorder.clone(),
-        named: std::sync::Mutex::new(None),
-        retiring,
-    }
-}
-
 /// Checks that the run of a node on a blank disk ended with the refusal of
 /// that disk, under the node's own id. A failed call of the disk while the
 /// node reads the blank store is a failure of the disk ([`disk`]): the
@@ -1058,53 +1136,6 @@ impl System for ParosJournal {
 
     fn at_level(&mut self, level: Level) {
         self.level = level;
-    }
-
-    fn wipes(&self, ctx: &SimContext) -> Wipes {
-        let topology = runner::topology(ctx, self);
-        let retired = Retired::of(ctx.state()).lock().clone();
-        // The nodes that a declaration of the run named. The controller
-        // never offers such a spare again (`run_controller`), so it heals
-        // no one: the same rule as the kill policy's fresh spare.
-        let mut named = BTreeSet::new();
-        if let Some(shards) = ctx.state().get::<Shards>(SHARDS) {
-            for replication in history(&shards) {
-                configurations_of(&replication.durable, &mut |_, replicas| {
-                    named.extend(replicas.iter().filter_map(|replica| {
-                        topology
-                            .tasks
-                            .iter()
-                            .find(|task| task.address == replica.address())
-                            .map(|task| task.id)
-                    }));
-                });
-            }
-        }
-        let wiped: Vec<String> = WipeLedger::unhealed(ctx.state())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let nodes = || {
-            topology
-                .tasks
-                .iter()
-                .filter(|task| task.role == NODE || task.role == SPARE)
-        };
-        Wipes {
-            wiped: nodes()
-                .filter(|task| wiped.contains(&topology.processes[task.process]))
-                .map(|task| task.id)
-                .collect(),
-            // A spare that retired never runs again, and a spare that a
-            // configuration named is never offered again: neither replaces
-            // anyone.
-            spares: nodes()
-                .filter(|task| {
-                    task.role == SPARE && !retired.contains(&task.id) && !named.contains(&task.id)
-                })
-                .map(|task| task.id)
-                .collect(),
-        }
     }
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
@@ -1286,9 +1317,13 @@ impl ParosClient {
                     Err(error) => refusal(error),
                 }
             }
-            Operation::Truncate { leader, up_to } => {
+            Operation::Truncate {
+                leader,
+                up_to,
+                seen,
+            } => {
                 match handle
-                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0))
+                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0), CoreSeq(seen.0))
                     .await
                 {
                     Ok(at) => Answer::Trimmed(view(at)),
@@ -1397,6 +1432,152 @@ impl ParosClient {
             "a move to {members:?} started, and the journal declared it in no event since the call left: {:?}",
             &events[from.min(events.len())..]
         );
+    }
+}
+
+/// The network of a node, checked: each configuration that the node, as
+/// the leader, reports in force (its own and each prior one whose garbage
+/// collection is not effective) is one that the journal declares to the
+/// simulation now (`shard!`), as the current or the next configuration of
+/// some view. The kill policy and the shard gate protect only what the
+/// journal declares, so a configuration in force that no view names would
+/// lose its protection: a move whose declaration a later one replaced, and
+/// that still ended, is such a case. It changes nothing.
+///
+/// A leader that a later ballot deposed and that does not know it yet
+/// reports the configuration it believes, which the journal may have
+/// collected since. A later ballot is promised durably before its leader
+/// can bind or collect a configuration, so the check reads only a leader
+/// whose ballot no durable promise exceeds
+/// ([`Registry::highest_promise`](crate::event::Registry::highest_promise)).
+/// A lost campaign that leaves a higher promise behind turns the check off
+/// until the leader moves above it, so a must-reach mark proves that the
+/// check still reads a leader after the faults stop at every level. The
+/// rule is not narrower: a winner may need no quorum of the deposed
+/// leader's configuration (it was collected long before), and may send no
+/// vote and no report before the deposed leader's next feedback.
+struct Declared<N> {
+    inner: N,
+    /// Where the promises of the run are recorded.
+    recorder: Recorder,
+    /// The shards of the run; `None` when the planted break turns the
+    /// shard gate off for the nodes.
+    shards: Option<Shards>,
+    /// The host of each node, as the journal declares it.
+    hosts: std::collections::BTreeMap<NodeId, String>,
+}
+
+impl<N> Declared<N> {
+    /// Asserts that each configuration in force in `feedback` of a leader
+    /// is declared.
+    ///
+    /// # Panics
+    ///
+    /// When one is not: a bug of the journal, which fails the seed.
+    fn assert_declared(&self, feedback: &paros_consensus::contract::feedback::NodeFeedback) {
+        let (Some(shards), Some(leading)) = (&self.shards, &feedback.leading) else {
+            return;
+        };
+        if self
+            .recorder
+            .highest_promise()
+            .is_some_and(|promised| promised > recorded::ballot(feedback.ballot))
+        {
+            return;
+        }
+        assert_sometimes!(
+            self.recorder.quiet(),
+            "journal-sim: the declared check reads a quiet leader"
+        );
+        let hosts = |members: &[NodeId]| {
+            let mut hosts: Vec<String> = members
+                .iter()
+                .filter_map(|id| self.hosts.get(id).cloned())
+                .collect();
+            hosts.sort_unstable();
+            hosts.dedup();
+            hosts
+        };
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let mut declared = BTreeSet::new();
+        // What the view of each matchmaker declares, by matchmaker.
+        let mut by_matchmaker: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
+        if let Some(state) = shards.get(&name) {
+            for view in &state.views {
+                for replication in std::iter::once(&view.current).chain(view.next.iter()) {
+                    configurations_of(&replication.durable, &mut |_, replicas| {
+                        let mut hosts: Vec<String> =
+                            replicas.iter().map(|r| r.address().to_owned()).collect();
+                        hosts.sort_unstable();
+                        if let Some(by) = &view.by {
+                            by_matchmaker
+                                .entry(by.clone())
+                                .or_default()
+                                .insert(hosts.clone());
+                        }
+                        declared.insert(hosts);
+                    });
+                }
+            }
+        }
+        let config = hosts(feedback.acceptors.members());
+        assert!(
+            declared.contains(&config),
+            "the leader {:?} reports its configuration {config:?} in force, and the journal \
+             declares it in no view: {declared:?}",
+            feedback.id
+        );
+        // A prior configuration is in force at the leader until it hears
+        // that a matchmaker quorum acked the GC floor above it. The
+        // matchmakers that acked raised their watermark and declared their
+        // registry again without it (`shard::declare_registry`), so the
+        // configuration may leave every view first. It is collected when the
+        // views of a majority of the matchmaker set in force exclude it; else
+        // it must still be declared.
+        let set = self.recorder.matchmakers_in_force();
+        for prior in &leading.prior {
+            let prior = hosts(prior.members());
+            if declared.contains(&prior) {
+                continue;
+            }
+            let collected = set
+                .iter()
+                .filter(|matchmaker| {
+                    let by = paros_journal::shard::matchmaker_declarer(MatchmakerId(matchmaker.0));
+                    by_matchmaker
+                        .get(&by)
+                        .is_some_and(|configs| !configs.contains(&prior))
+                })
+                .count();
+            assert!(
+                collected > set.len() / 2,
+                "the leader {:?} reports the prior configuration {prior:?} in force, the journal \
+                 declares it in no view, and only {collected} of the matchmakers {set:?} in force \
+                 declare a registry without it: {declared:?}",
+                feedback.id
+            );
+            assert_sometimes!(true, "journal-sim: a prior config left the views at GC");
+        }
+    }
+}
+
+impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Declared<N> {
+    async fn send(&self, to: &Address, packet: paros_journal::wire::Packet) -> io::Result<()> {
+        if let paros_journal::wire::Packet::Feedback(paros_journal::wire::Feedback::Node(
+            feedback,
+        )) = &packet
+        {
+            self.assert_declared(feedback);
+        }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<paros_journal::wire::Packet> {
+        self.inner.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
     }
 }
 

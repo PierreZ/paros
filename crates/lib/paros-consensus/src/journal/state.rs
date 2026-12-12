@@ -24,9 +24,10 @@
 //!   that led before wins again (decided on 2026-10-09: the journal trusts
 //!   its clients to draw fresh uuids, `docs/architecture/02-data-plane.md` §2.3). No lease,
 //!   no clock.
-//! - **`Truncate(leader_uuid, up_to_seq)`** ([`Control::Truncate`], #228) is
+//! - **`Truncate(leader_uuid, up_to_seq, seen)`** ([`Control::Truncate`], #228) is
 //!   fenced like a `Write`: it is accepted iff `leader_uuid` is current, and
-//!   then raises `first_seq` to `up_to_seq`, clamped to `next_seq`. Monotone.
+//!   then raises `first_seq` to `up_to_seq`, clamped to `seen` (the end its
+//!   caller saw) and to `next_seq`. Monotone.
 //!   A superseded or foreign caller is refused ([`Outcome::TruncateRefused`])
 //!   and nothing moves: any caller of the journal could otherwise truncate to
 //!   a position that is not the leader's checkpoint.
@@ -40,7 +41,7 @@
 //!   it names: the journal assigns the position at apply. There is no
 //!   expected position and no deduplication, so a retried write may land
 //!   twice (at-least-once).
-//! - **`Truncate(up_to_seq)`** is a [`Control::Truncate`] under the unset
+//! - **`Truncate(up_to_seq, seen)`** is a [`Control::Truncate`] under the unset
 //!   uuid, and anyone may send it. It moves `first_seq` as above.
 //! - **`SetLeader`** is refused.
 //!
@@ -386,17 +387,25 @@ impl JournalState {
             (WriterMode::Single, Command::Control(Control::SetLeader { new, old })) => {
                 self.apply_set_leader(*new, *old)
             }
-            (WriterMode::Single, Command::Control(Control::Truncate { leader, up_to })) => {
-                self.apply_truncate(*leader, *up_to)
-            }
+            (
+                WriterMode::Single,
+                Command::Control(Control::Truncate {
+                    leader,
+                    up_to,
+                    seen,
+                }),
+            ) => self.apply_truncate(*leader, *up_to, *seen),
             (WriterMode::Multi, Command::Write(entry)) if !entry.leader.is_set() => {
                 self.apply_append(entry)
             }
-            (WriterMode::Multi, Command::Control(Control::Truncate { leader, up_to }))
-                if !leader.is_set() =>
-            {
-                self.trim(*up_to)
-            }
+            (
+                WriterMode::Multi,
+                Command::Control(Control::Truncate {
+                    leader,
+                    up_to,
+                    seen,
+                }),
+            ) if !leader.is_set() => self.trim(*up_to, *seen),
             (
                 WriterMode::Multi,
                 Command::Write(_)
@@ -490,18 +499,22 @@ impl JournalState {
     ///
     /// Proved in simulation (#228, #241): unfenced, 81 of 300 seeds go red
     /// on "a Truncate is accepted only from the writer in force".
-    fn apply_truncate(&mut self, leader: LeaderUuid, up_to: Seq) -> Outcome {
+    fn apply_truncate(&mut self, leader: LeaderUuid, up_to: Seq, seen: Seq) -> Outcome {
         if !self.is_current(leader) {
             return Outcome::TruncateRefused(self.view());
         }
-        self.trim(up_to)
+        self.trim(up_to, seen)
     }
 
-    /// Raise `first_seq` to `up_to`, clamped to `next_seq`, never lowered:
-    /// an accepted `Truncate` of either mode.
-    fn trim(&mut self, up_to: Seq) -> Outcome {
+    /// Raise `first_seq` to `up_to`, clamped to the end the caller saw and
+    /// to `next_seq`, never lowered: an accepted `Truncate` of either mode.
+    ///
+    /// The clamp to `seen` makes a copy of the call harmless: `next_seq`
+    /// only grows, so a copy applied after more writes reaches the same
+    /// position as the first one when `seen` was at most `next_seq` then.
+    fn trim(&mut self, up_to: Seq, seen: Seq) -> Outcome {
         let before = self.first_seq;
-        self.first_seq = self.first_seq.max(up_to.min(self.next_seq));
+        self.first_seq = self.first_seq.max(up_to.min(seen).min(self.next_seq));
         assert!(
             self.first_seq >= before,
             "a truncation never lowers first_seq"

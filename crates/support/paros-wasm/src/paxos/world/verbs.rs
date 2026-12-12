@@ -475,6 +475,8 @@ impl World {
             .journal()
             .leader
             .unwrap_or(ClientId(0).uuid());
+        // The caller saw the node's own end: no record past it goes.
+        let seen = node.replica().journal().next_seq;
         let mark = self.narration.len();
         let accepted = self
             .drive(id, index, move |node| {
@@ -482,6 +484,7 @@ impl World {
                     node.propose_control(Control::Truncate {
                         leader,
                         up_to: Seq(up_to),
+                        seen,
                     }),
                     ProposeResult::Accepted(_)
                 )
