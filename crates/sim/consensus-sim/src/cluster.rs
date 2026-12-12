@@ -654,20 +654,18 @@ impl Model for Cluster {
     }
 
     fn calm(&mut self, cx: &mut Cx<'_, Self>) {
-        // The last loss of the chaos, in half of the seeds: every `Accept`
+        // The last loss of the chaos: every `Accept`
         // and `Accepted` in flight. The network may lose any message, and a
         // round whose messages are lost decides by the driver's re-send, a
         // take-back or a new election; with no crash or election after the
         // loss, only the re-send is left (`Mutant::NoResend`, which the
         // liveness judge must see).
-        if cx.rng().chance(1, 2) {
-            cx.drop_where(|envelope| {
-                matches!(
-                    envelope.msg,
-                    Wire::Paxos(Message::Accept { .. } | Message::Accepted { .. })
-                )
-            });
-        }
+        cx.drop_where(|envelope| {
+            matches!(
+                envelope.msg,
+                Wire::Paxos(Message::Accept { .. } | Message::Accepted { .. })
+            )
+        });
         self.calmed = true;
         // A pool that lags the deployment's registry is a fault of the
         // walk. The contract of the core: the driver admits to the pool
