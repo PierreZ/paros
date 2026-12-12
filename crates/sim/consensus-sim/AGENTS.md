@@ -144,7 +144,12 @@ Test only: `publish = false`, never a dependency of another crate.
     a delegation that carries it; `reconfigured-compartments` has a late spare for this). The
     pools of the nodes and replicas catch up at the calm, and those of the proxy leaders at the
     settle rounds, so a reconfiguration onto the late spare in the quiet phase meets a proxy
-    that ignores its delegations.
+    that ignores its delegations. `Steer::HeldCheck` (`retiring-handover`): when the operator
+    asks a check before the settle rounds, half the time a member of the node's matchmaker set
+    stops and stays down, and a handover starts toward a set without it, so only the rest of
+    the pool can name the new set to the check (#1734 (retire check stalls on an inactive
+    matchmaker)); it comes back once the node believes a set without it, or at the settle
+    rounds.
   - `cluster/control.rs` → the two journal controllers of a flavor with `controllers` (#1564):
     each tick the driver gathers the `feedback()` of every party that runs (in the chaos, one
     feedback in four is lost), the fresh controller observes each round at once and the stale

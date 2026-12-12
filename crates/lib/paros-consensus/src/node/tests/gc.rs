@@ -522,7 +522,9 @@ fn a_check_outlives_its_probe() {
     assert!(n.membership_probe().is_none(), "no second probe");
     assert_eq!(drain_match_requests(&mut n), Vec::new());
     // Under a followed leader, the check asks the missing matchmaker again
-    // once an election timeout passed.
+    // once an election timeout passed, and the rest of the pool, which can
+    // name a later set if a handover replaced this one (#1734 (retire check
+    // stalls on an inactive matchmaker)).
     n.set_election_timeout(3);
     let mut asked = Vec::new();
     for _ in 0..3 {
@@ -530,7 +532,11 @@ fn a_check_outlives_its_probe() {
         n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
         asked.extend(drain_match_requests(&mut n).into_iter().map(|(m, _)| m));
     }
-    assert_eq!(asked, vec![MatchmakerId(2)], "only the missing one");
+    assert_eq!(
+        asked,
+        vec![MatchmakerId(2), MatchmakerId(0), MatchmakerId(1)],
+        "the missing one first, then the rest of the pool"
+    );
 }
 
 /// A check whose last agreement lands after the node heard a later

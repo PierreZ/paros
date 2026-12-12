@@ -1230,3 +1230,101 @@ fn a_retirement_check_whose_probe_meets_an_unknown_member_asks_again() {
             .all(|(_, r)| r.purpose == MatchPurpose::Retire { watermark: w })
     );
 }
+
+/// #1734 (retire check stalls on an inactive matchmaker): node 3 follows a
+/// leader and checks its retirement at generation 0, `{0,1,2}`, in a pool of
+/// six matchmakers. Matchmakers 0 and 1 agree; matchmaker 2 never installed
+/// and answers `Inactive` for good. A handover meanwhile put generation 1,
+/// `{1,3,4}`, in force. The check's re-ask must reach a matchmaker that can
+/// name generation 1: one of the pool outside the set (its `Generation`
+/// refusal) or a member that already agreed (its refusal of the old
+/// generation). Then the check ends with the old set, and the next call asks
+/// generation 1.
+#[test]
+fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
+    let mut storage = MemStorage::for_node(3, &[0, 1, 2]);
+    storage.config.nodes = [0, 1, 2, 3].into_iter().map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.config.matchmaker_pool = (0..6).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let mut mms = registries(3);
+    let w = ballot(9, 1);
+    let beat = beat(1, w).config(cfg(&[1, 2])).gc_floor(w);
+    n.step(beat.clone());
+    n.ready().advance();
+    assert!(n.check_retirement_heard());
+    let requests = drain_match_requests(&mut n);
+    let tag = requests[0].1.ballot;
+    // Matchmakers 0 and 1 agree; the probe closes on their quorum.
+    let agreeing: Vec<_> = requests.into_iter().filter(|(mm, _)| mm.0 < 2).collect();
+    for reply in matchmake(&mut mms, agreeing) {
+        let _ = n.on_match_reply(reply);
+        n.ready().advance();
+    }
+    assert!(n.membership_probe().is_none(), "a quorum closed the probe");
+    assert!(n.retirement_unchecked(w), "matchmaker 2 did not agree");
+    let inactive = |n: &mut ColocatedNode| {
+        let step = n.on_match_reply(MatchReply {
+            matchmaker: MatchmakerId(2),
+            to: NodeId(3),
+            ballot: tag,
+            generation: MatchmakerGeneration(0),
+            outcome: MatchOutcome::Refused(MatchRefusal::Inactive),
+        });
+        n.ready().advance();
+        step
+    };
+    assert_eq!(inactive(&mut n), MatchStep::Ignored);
+    // An election timeout under the followed leader asks the check again.
+    n.set_election_timeout(3);
+    for _ in 0..2 {
+        n.step(beat.clone());
+        n.tick();
+        assert!(drain_match_requests(&mut n).is_empty(), "not yet");
+    }
+    n.step(beat.clone());
+    n.tick();
+    let again = drain_match_requests(&mut n);
+    assert_eq!(n.leader(), Some(NodeId(1)), "the leader is still followed");
+    let asked: Vec<u64> = again.iter().map(|(mm, _)| mm.0).collect();
+    assert!(
+        asked.iter().any(|&mm| mm != 2),
+        "the re-ask reaches a matchmaker that can name a later set: {asked:?}"
+    );
+    assert!(
+        again
+            .iter()
+            .all(|(_, r)| r.ballot == tag && r.purpose == MatchPurpose::Retire { watermark: w }),
+        "the re-ask is the check's own question: {again:?}"
+    );
+    let later = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(1), MatchmakerId(3), MatchmakerId(4)],
+    );
+    assert_eq!(inactive(&mut n), MatchStep::Ignored);
+    // Matchmaker 3, outside the believed set, names generation 1.
+    let step = n.on_match_reply(MatchReply {
+        matchmaker: MatchmakerId(3),
+        to: NodeId(3),
+        ballot: tag,
+        generation: MatchmakerGeneration(0),
+        outcome: MatchOutcome::Refused(MatchRefusal::Generation {
+            current: later.clone(),
+        }),
+    });
+    n.ready().advance();
+    assert_eq!(step, MatchStep::Superseded { set: later });
+    assert_eq!(
+        n.leader(),
+        Some(NodeId(1)),
+        "learning a set keeps the leader"
+    );
+    assert!(n.check_retirement_heard(), "the check asks again");
+    let requests = drain_match_requests(&mut n);
+    let asked: Vec<u64> = requests.iter().map(|(mm, _)| mm.0).collect();
+    assert_eq!(asked, vec![1, 3, 4]);
+    assert!(requests.iter().all(|(_, r)| {
+        r.generation == MatchmakerGeneration(1)
+            && r.purpose == MatchPurpose::Retire { watermark: w }
+    }));
+}

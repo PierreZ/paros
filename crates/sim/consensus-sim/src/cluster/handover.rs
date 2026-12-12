@@ -44,6 +44,9 @@ impl Cluster {
             return;
         };
         let mut pool = self.matchmaker_ids();
+        // A matchmaker held down for a retirement check is the lost member
+        // that the handover replaces (`Steer::HeldCheck`).
+        pool.retain(|m| self.held_for_check.is_none_or(|(held, _)| held != *m));
         let size = if cx.rng().chance(1, 4) { 1 } else { 3 };
         while pool.len() > size {
             let out = Self::index(cx.rng().below(pool.len() as u64));

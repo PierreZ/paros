@@ -15,7 +15,11 @@
 //! TLA+ model of PR #1021 (retire fence) found that trace; with every
 //! matchmaker agreeing, no matchmaker can take such a registration any more.
 //! The cost: a retirement waits until every matchmaker of the set answers (a
-//! lost matchmaker is first replaced by a handover).
+//! lost matchmaker is first replaced by a handover). So the check's re-ask
+//! also asks the rest of the matchmaker pool: once a handover replaced the
+//! set, a matchmaker of the pool names the later set, the node learns it, and
+//! the check ends with the old set (#1734 (retire check stalls on an inactive
+//! matchmaker), `ColocatedNode::queue_check_requests`).
 //!
 //! A retirement is final: a removed node id is never booked again, so no
 //! later reconfiguration names it (`specs/tla/retire-fence`,
