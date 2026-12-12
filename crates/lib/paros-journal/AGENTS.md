@@ -46,8 +46,12 @@ data; both do nothing outside a simulation. With the `assertions` feature
   Each active matchmaker declares the nodes too, in its own name: a
   majority of each configuration of its registry (at or above its GC
   watermark), before the answers of a batch leave. A stale campaign
-  registers its belief there, and no leader knows it; a stopped matchmaker
-  keeps its last view.
+  registers its belief there, and no leader knows it. Each matchmaker also
+  declares the registry of each bootstrap it holds, before it answers the
+  bootstrap, so every member of a chosen set declared first. A stopped
+  matchmaker keeps its last view until it learns a successor set that it is
+  not a member of; then it withdraws its view (`withdraw_registry`, moonpool
+  `shard!(.., withdraw)`).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)

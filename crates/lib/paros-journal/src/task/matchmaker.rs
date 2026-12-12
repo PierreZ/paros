@@ -42,7 +42,7 @@ where
     let mut matchmaker =
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
-    let mut declared = None;
+    let mut declared = Declared::Nothing;
     declare(config, &matchmaker, &network, &mut declared, View::Durable);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
@@ -92,38 +92,102 @@ enum View {
     /// A batch is being written: the registry in memory, and what the last
     /// view held, which the disk may still hold after a crash.
     Writing,
-    /// The registry is durable: it alone.
+    /// The batch is durable: what the disk holds alone.
     Durable,
 }
 
-/// Declares to a simulation the configurations that the registry of
-/// `matchmaker` holds (with `view`), when it is active and they changed
-/// since `declared` ([`crate::shard`]). A matchmaker that is not active
-/// keeps its last view.
+/// What this matchmaker declared last ([`crate::shard`]).
+#[derive(Clone, PartialEq, Eq)]
+enum Declared {
+    /// Nothing yet in this run of the task: the book may still hold a view
+    /// of an earlier boot.
+    Nothing,
+    /// The hosts of each configuration of its view.
+    View(Vec<Vec<String>>),
+    /// Its view was withdrawn: its generation has a successor that it is
+    /// not a member of.
+    Withdrawn,
+}
+
+/// Declares to a simulation the configurations that `matchmaker` holds,
+/// with `view`, when they changed since `declared` ([`crate::shard`]):
+///
+/// - an active matchmaker declares its registry;
+/// - every matchmaker also declares the registry of each bootstrap that it
+///   holds for a proposed successor, because the decree can choose that set
+///   and the bootstrap then becomes its registry. A member declares it
+///   before it answers the bootstrap, and the reconfigurer starts the
+///   decree only once every member of the target answered, so every member
+///   of a chosen set declared before the set is chosen;
+/// - a frozen matchmaker keeps its last view, until it learns a successor
+///   that it is not a member of: then the members of the successor declared
+///   (above), and it withdraws its view, once that successor is durable;
+/// - a matchmaker with nothing to declare keeps its last view.
 fn declare<N: Network>(
     config: &JournalConfig,
     matchmaker: &Matchmaker,
     network: &N,
-    declared: &mut Option<Vec<Vec<String>>>,
+    declared: &mut Declared,
     view: View,
 ) {
-    if !moonpool_buggify::shard::is_active() || matchmaker.phase() != MatchmakerPhase::Active {
+    if !moonpool_buggify::shard::is_active() {
         return;
     }
+    let phase = matchmaker.phase();
+    if phase == MatchmakerPhase::Stopped {
+        let replaced = matchmaker
+            .successor()
+            .is_some_and(|successor| !successor.contains(matchmaker.id()));
+        if replaced {
+            if view == View::Durable && *declared != Declared::Withdrawn {
+                probe!(
+                    reachable,
+                    "paros-journal: a stopped matchmaker withdraws its view of the nodes"
+                );
+                shard::withdraw_registry(config, matchmaker.id());
+                *declared = Declared::Withdrawn;
+            }
+            return;
+        }
+    }
     let host = |address: &Address| network.host(address);
-    let mut configurations: Vec<Vec<String>> = matchmaker
-        .registry()
-        .values()
-        .map(|registration| shard::hosts(config, registration.config.members(), &host))
-        .collect();
-    if view == View::Writing {
-        configurations.extend(declared.iter().flatten().cloned());
+    let pending = &matchmaker.hard_state().pending;
+    if pending
+        .iter()
+        .any(|bootstrap| !bootstrap.registry.history.is_empty())
+    {
+        probe!(
+            reachable,
+            "paros-journal: a matchmaker declares the registry of a bootstrap it holds"
+        );
+    }
+    let registrations = pending
+        .iter()
+        .flat_map(|bootstrap| bootstrap.registry.history.values());
+    let mut configurations: Vec<Vec<String>> = if phase == MatchmakerPhase::Active {
+        registrations
+            .chain(matchmaker.registry().values())
+            .map(|registration| shard::hosts(config, registration.config.members(), &host))
+            .collect()
+    } else {
+        registrations
+            .map(|registration| shard::hosts(config, registration.config.members(), &host))
+            .collect()
+    };
+    let last = match declared {
+        Declared::View(last) => last.as_slice(),
+        Declared::Nothing | Declared::Withdrawn => &[],
+    };
+    // A batch that is being written, or a frozen matchmaker, keeps what
+    // its last view held.
+    if view == View::Writing || phase == MatchmakerPhase::Stopped {
+        configurations.extend(last.iter().cloned());
     }
     configurations.sort();
     configurations.dedup();
-    if declared.as_ref() == Some(&configurations) {
+    if configurations.is_empty() || configurations == last {
         return;
     }
     shard::declare_registry(config, matchmaker.id(), &configurations);
-    *declared = Some(configurations);
+    *declared = Declared::View(configurations);
 }

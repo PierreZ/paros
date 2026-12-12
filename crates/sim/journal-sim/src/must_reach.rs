@@ -474,6 +474,22 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count("shard edge", "the attrition pushes a shard to its edge"),
     count("shard aimed", "the attrition strikes a moving shard"),
+    mark(
+        "paros-journal: a matchmaker declares the registry of a bootstrap it holds",
+        "each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap",
+    ),
+    mark(
+        "paros-journal: a stopped matchmaker withdraws its view of the nodes",
+        "a matchmaker that a chosen successor set replaced withdraws its view of the nodes",
+    ),
+    count(
+        "shard withdrawn",
+        "a withdrawn view leaves the shard book of the simulation",
+    ),
+    mark(
+        "journal-sim: a wipe that a withdrawn view would have kept",
+        "the kill policy frees a process that only the view of a replaced matchmaker held",
+    ),
     // The recording wrappers: the judge of votes reads them.
     count("boot", "a node boots from its disk"),
     count("promise", "a node makes a promise durable"),
