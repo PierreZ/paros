@@ -156,6 +156,7 @@ fn propose_control_is_leader_only() {
     let r = nodes[1].propose_control(Control::Truncate {
         leader: LeaderUuid(7),
         up_to: Seq(1),
+        seen: Seq(u64::MAX),
     });
     assert!(
         matches!(r, ProposeResult::NotLeader(Some(NodeId(0)))),

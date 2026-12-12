@@ -49,7 +49,7 @@ shows the term.
    + n)`.
 3. A retry below `next_seq` that is **exactly** the write accepted there is an idempotent ack
    (`Outcome::Duplicate`). Anything else is refused, and below `first_seq` it is `Truncated`.
-4. `Truncate(uuid, up_to_seq)` is fenced the same way ([truncation](truncation.md)).
+4. `Truncate(uuid, up_to_seq, seen)` is fenced the same way ([truncation](truncation.md)).
 
 ```mermaid
 sequenceDiagram

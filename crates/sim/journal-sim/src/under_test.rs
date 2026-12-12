@@ -1209,9 +1209,13 @@ impl ParosClient {
                     Err(error) => refusal(error),
                 }
             }
-            Operation::Truncate { leader, up_to } => {
+            Operation::Truncate {
+                leader,
+                up_to,
+                seen,
+            } => {
                 match handle
-                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0))
+                    .truncate(LeaderUuid(leader.0), CoreSeq(up_to.0), CoreSeq(seen.0))
                     .await
                 {
                     Ok(at) => Answer::Trimmed(view(at)),

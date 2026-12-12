@@ -1987,10 +1987,15 @@ impl Cluster {
         };
         let span = journal.next_seq.0.saturating_sub(journal.first_seq.0);
         let up_to = journal.first_seq.0 + cx.rng().below(span + 1);
+        // The end the caller saw: from `first_seq` to one past the leader's
+        // `next_seq`, so that a `seen` below `up_to`, equal to `up_to` and
+        // past the end all occur.
+        let seen = journal.first_seq.0 + cx.rng().below(span + 2);
         let node = self.node_mut(leader).live.as_mut().expect("a leader is up");
         let _ = node.propose_control(Control::Truncate {
             leader: uuid,
             up_to: Seq(up_to),
+            seen: Seq(seen),
         });
         self.drain_node(leader, cx);
     }

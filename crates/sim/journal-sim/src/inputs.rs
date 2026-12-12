@@ -57,13 +57,25 @@ pub fn of_call(op: &Operation, belief: &Belief) -> Vec<&'static str> {
                 _ => "read: max inside a page",
             },
         ],
-        Operation::Truncate { leader, up_to } => vec![
+        Operation::Truncate {
+            leader,
+            up_to,
+            seen,
+        } => vec![
             leader_class("truncate", *leader, belief),
             if view.next_seq <= view.first_seq {
                 "truncate: on an empty journal"
             } else {
                 position("truncate", up_to.0, view)
             },
+            pick(
+                "truncate",
+                match seen.cmp(&view.next_seq) {
+                    std::cmp::Ordering::Less => "seen below next_seq",
+                    std::cmp::Ordering::Equal => "seen at next_seq",
+                    std::cmp::Ordering::Greater => "seen past next_seq",
+                },
+            ),
         ],
         Operation::SetLeader { new, old } => vec![
             if new.0 == 0 {
@@ -305,6 +317,9 @@ pub const CLASSES: &[&str] = &[
     "truncate: inside the journal",
     "truncate: at next_seq",
     "truncate: past next_seq",
+    "truncate: seen below next_seq",
+    "truncate: seen at next_seq",
+    "truncate: seen past next_seq",
     "set leader: new unset",
     "set leader: new is the current leader",
     "set leader: new fresh",
