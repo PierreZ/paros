@@ -2,6 +2,7 @@ use super::{BTreeMap, Ballot, ColocatedNode, Command, Message, NodeId, Slot};
 use crate::journal::state::JournalState;
 
 use crate::contract::limits::CATCHUP_BATCH;
+use crate::types::Weigh;
 
 impl ColocatedNode {
     /// Serve a lagging peer's catch-up request by replaying the decided range.
@@ -74,6 +75,8 @@ impl ColocatedNode {
         );
         let mut entries: BTreeMap<Slot, (Ballot, Command)> = BTreeMap::new();
         let mut expected = from_slot;
+        let mut bytes = 0_u64;
+        let mut cut = false;
         for slot in self.replica.chosen().range(from_slot..=ci) {
             if entries.len() >= CATCHUP_BATCH {
                 break;
@@ -102,6 +105,18 @@ impl ColocatedNode {
                 .acceptor
                 .record(*slot)
                 .expect("a chosen slot holds its authoritative accepted record");
+            // The byte budget (`Limits::page_bytes`): a page always holds
+            // its first entry, so a command above the budget still crosses.
+            let weight = command.weight();
+            if !entries.is_empty() && bytes.saturating_add(weight) > self.limits.page_bytes {
+                probe!(
+                    reachable,
+                    "catch-up: a replay page stops at its byte budget"
+                );
+                cut = true;
+                break;
+            }
+            bytes = bytes.saturating_add(weight);
             entries.insert(*slot, (*ballot, command.clone()));
         }
         if entries.is_empty() {
@@ -110,6 +125,10 @@ impl ColocatedNode {
         // A replay page is bounded, contiguous from the requested slot, and
         // decided end to end.
         assert!(entries.len() <= CATCHUP_BATCH, "a catch-up page is bounded");
+        assert!(
+            entries.len() == 1 || bytes <= self.limits.page_bytes,
+            "a catch-up page honours its byte budget"
+        );
         assert!(
             entries.keys().next() == Some(&from_slot),
             "a catch-up page starts at the requested slot"
@@ -125,15 +144,17 @@ impl ColocatedNode {
                 .all(|(a, b)| b.0 == a.0 + 1),
             "a catch-up page is contiguous"
         );
-        // A page stops only at its bound, at the end of the prefix, or at the
-        // server's own hole: never short of a chosen slot it could serve
-        // (#269: a mutant that cut every page after one entry survived).
+        // A page stops only at its bound, at its byte budget, at the end of
+        // the prefix, or at the server's own hole: never short of a chosen
+        // slot it could serve (#269: a mutant that cut every page after one
+        // entry survived).
         let last = *entries.keys().next_back().expect("a non-empty page");
         assert!(
             entries.len() == CATCHUP_BATCH
+                || cut
                 || last == ci
                 || !self.replica.chosen().contains(&Slot(last.0 + 1)),
-            "a catch-up page stops only at its bound, the prefix's end or a hole"
+            "a catch-up page stops only at its bound, its byte budget, the prefix's end or a hole"
         );
         self.send(to, Message::CatchUpResponse { from: me, entries });
     }

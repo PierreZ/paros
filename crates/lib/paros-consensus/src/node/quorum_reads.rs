@@ -225,9 +225,14 @@ impl ColocatedNode {
     /// every slot past the frontier and reported nothing chosen there. An
     /// unsettled leader leaves it to its recovery; the read retries.
     ///
-    /// `specs/tla/reads/` checks the rule: `live` passes with the fill, and
-    /// its control `live_no_fill` finds the read that waits for ever on an
-    /// orphan vote of an earlier ballot.
+    /// The leader hears a watermark three ways: a member's
+    /// [`Message::HeartbeatAck`] reports it within one beat (#1709 (orphan
+    /// vote blocks reads): the reader itself may be the only node that
+    /// counts it, and its own count never leaves it), a `PreReadAck` of a
+    /// read at the leader reports it, and the leader's own acceptor holds it.
+    /// `specs/tla/reads-live/` checks the rule: `live` passes with the fill
+    /// fed by the beat acks, and its control `live_no_fill` finds the read
+    /// that waits for ever on an orphan vote of an earlier ballot.
     ///
     /// The leader's own vote is filled too, when it reads or answers a
     /// `PreRead`: the leader's own acceptor need not sit in the promise
@@ -242,7 +247,7 @@ impl ColocatedNode {
     /// on each tick for the highest watermark an open read counted.
     ///
     /// [`Control::Noop`]: crate::journal::Control::Noop
-    fn fill_to_watermark(&mut self, watermark: Option<Slot>) {
+    pub(super) fn fill_to_watermark(&mut self, watermark: Option<Slot>) {
         let Some(watermark) = watermark else {
             return;
         };

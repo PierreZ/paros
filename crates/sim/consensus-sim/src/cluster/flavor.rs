@@ -578,6 +578,21 @@ impl Flavor {
         }
     }
 
+    /// The same flavor with a page byte budget of one byte
+    /// (`Limits::page_bytes`): a promise page and a catch-up page carry one
+    /// command with bytes, and the entries that weigh nothing beside it, so
+    /// a page stops at its byte budget before its count is full.
+    #[must_use]
+    pub fn byte_paged(self) -> Self {
+        Self {
+            limits: Limits {
+                page_bytes: 1,
+                ..self.limits
+            },
+            ..self
+        }
+    }
+
     /// Whether the walk may make `action` on this flavor.
     #[must_use]
     pub fn allows(&self, action: Action) -> bool {

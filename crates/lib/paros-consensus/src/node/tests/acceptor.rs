@@ -189,6 +189,7 @@ fn a_stale_beat_ack_does_not_hold_the_leadership() {
                     from: NodeId(from),
                     ballot: acked,
                     chosen: None,
+                    watermark: None,
                 });
             }
         }

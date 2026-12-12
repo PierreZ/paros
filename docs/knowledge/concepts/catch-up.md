@@ -46,7 +46,9 @@ matter.
      `commit + 1`).
 3. The server answers from its own chosen prefix (`serve_catchup`,
    `paros-consensus/src/node/catch_up.rs`): at most `CATCHUP_BATCH` = 64 contiguous decided slots,
-   each with its choosing ballot, in one `CatchUpResponse`.
+   each with its choosing ballot, in one `CatchUpResponse`. The page stops before the command
+   that would pass the byte budget `Limits::page_bytes` (no budget by default); the first one
+   always goes in.
 4. The requester learns each entry (`on_catchup_response` → `mark_chosen`) and walks its prefix
    on. If more is missing, the next beat pulls again.
 

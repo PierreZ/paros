@@ -148,11 +148,11 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   promise, and on an idle log no client writes its slot again: a settled leader proposes a `Noop`
   into each slot up to a watermark it hears (`fill_to_watermark`). [SRSM §3.4] says only that
   the replica waits until it executed the entry; the fill is the paros rule that chooses it.
-  `specs/tla/reads/` checks it: `live` passes, and `live_no_fill` finds the read that waits for
-  ever (#1673 (reads/ checks for the fill and the expiry)). The leader hears a watermark only
-  from its own acceptor and its own reads, so a read at another node that waits on an orphan
-  vote of a third node ends when the leader reads, or expires; the model assumes the leader
-  hears it (`specs/tla/README.md`, `reads/`, **Open**).
+  The reader may be the only node that counts the orphan, so each follower reports its vote
+  watermark to the leader on its `HeartbeatAck` (#1709 (orphan vote blocks reads)); the closest
+  pattern is the replica-to-leader report of frankenpaxos (`Recover`, `ChosenWatermark`,
+  [frankenpaxos ProxyReplica]). `specs/tla/reads-live/` checks it: `live` passes, and `live_no_fill`
+  finds the read that waits for ever (#1673 (reads/ checks for the fill and the expiry)).
 - The read window is fixed (`READ_TTL_TICKS` = 20 ticks); a driver answers the client inside
   it. The sim floors the driver's `read_retry_ticks` at two round trips of the slowest link it keeps,
   because a shorter window is not winnable (PR #789 (fix main: three sim reds)).
@@ -267,6 +267,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 [SRSM §3.5]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [SRSM §3.6]: ../../references/papers/scaling-rsm-compartmentalization/transcript.md
 [PQR §4]: ../../references/papers/paxos-quorum-reads/transcript.md
+[frankenpaxos ProxyReplica]: ../../references/frankenpaxos/04-compartmentalization.md
 [PQR §4.1]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §4.2]: ../../references/papers/paxos-quorum-reads/transcript.md
 [PQR §1]: ../../references/papers/paxos-quorum-reads/transcript.md

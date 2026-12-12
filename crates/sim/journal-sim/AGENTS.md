@@ -17,7 +17,15 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   Pure state machines over the stream.
 - `src/workload.rs`: the workload. The writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
-  event with `N` and `H` for each acknowledged block. Swarm testing of the
+  event with `N` and `H` for each acknowledged block. A block is padded
+  to fill its record (`Block::pad`); the padding comes from the nonce, so
+  the chain judge sees a changed byte. Each run draws its write limits
+  once (`src/writes.rs`: the paros limits of 1,024 records and 10 MB, or a
+  small limit that a few blocks reach) and records them as the first event;
+  writes sit at the edge of the limits and one step above it. The chain
+  judge turns red when a write is refused `TooLarge` inside the limits or
+  taken above them, and when a read is not exactly
+  `min(max, next_seq - from, page)` blocks. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
   pool, retires nodes that left, and hands the matchmaker set over to 3 or 5
   matchmakers of the matchmaker pool, when the swarm turns it on (swarm ids
@@ -28,8 +36,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   configuration in force names. A handover is a compare-and-set on the
   generation that it read.
 - `src/level.rs`: the fault levels, from no fault family to every family
-  (the `buggify!` points of the system under test fire at every level). No disk
-  wipe and no process lost for good at any level.
+  (the `buggify!` points of the system under test fire at every level). No
+  process is lost for good at any level. Near the limit (Pierre, 2026-12-12):
+  no fault budget sits below the edge. The shard gate bounds kills and cuts
+  by what the journal declares (`max_dead` is the count of processes), the
+  attrition pushes a shard to its edge on half of its rounds and aims at
+  moves, and from the wipe level the system's kill policy judges each wipe
+  on the live state (no wipe budget).
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the processes that moonpool
   draws, and where each task runs (together, apart, or spread).
@@ -44,17 +57,22 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the run of many seeds at one level.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes, 0 to 3 spare nodes, 2M + 1
-  matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client. A
+  matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client.
+  Every network is `Framed`: a packet larger than the frame of the runtime
+  (`PacketTooLarge`) fails the seed. A
   node that retired is never started again in its iteration (`Retired`). A seed that wipes
   disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
   controllers, has a spare node at least, keeps the matchmakers in the first process
-  (`Shape::kept`, `Placement::Split`), and publishes a `KillPolicy`: moonpool wipes only a
-  process with no matchmaker, and with no more nodes that may hold data than `F` and than
-  the fresh spares elsewhere (the shard gate is the second guard); the wipe levels draw
-  4 to 8 processes. The quiet tail waits until no wiped node is a member, or no fresh
+  (`Shape::kept`, `Placement::Split`), and publishes a `KillPolicy` judged on
+  the live state, with no budget: moonpool wipes only a process with no
+  matchmaker, whose loss leaves each configuration that the journal declares
+  a majority of nodes that are not lost, and a fresh spare elsewhere for each
+  lost member of the newest configuration (the shard gate is the second
+  guard); the wipe levels draw 4 to 8 processes. The quiet tail waits until no wiped node is a member, or no fresh
   spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
   `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
-  break that formats it again under its old id. `recorded.rs` holds the
+  break that formats it again under its old id, and `ParosJournal::past_the_edge` the
+  planted break that lets the kill policy go one node past a majority. `recorded.rs` holds the
   wrappers that call the `Recorder`; `stand_in.rs` holds the storage in
   memory, honest at the levels without storage faults, until the storage of
   paros-journal-moonpool exists. The network is paros-journal-moonpool on
@@ -66,10 +84,20 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-  recorded event; at the wipe level a wiped node, and the quiet tail waits
+<<<<<<< HEAD
+  recorded event; at the reboot level a leader that fills the orphan vote
+  that a member reports on its beat ack (#1709 (orphan vote blocks reads));
+  at the wipe level a wiped node, and the quiet tail waits
   until the configuration in force names no wiped node (the heal). The
   planted break of a wiped node that comes back under its id turns red in
   the judge of votes.
+=======
+  recorded event; at the wipe level a wiped node, and the quiet tail waits
+  until the configuration in force names no wiped node (the heal), and a
+  seed loses more than one process. The planted break of a wiped node that
+  comes back under its id turns red in the judge of votes, and the planted
+  break one node past the edge turns a seed red.
+>>>>>>> origin/main
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

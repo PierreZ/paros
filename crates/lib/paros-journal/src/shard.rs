@@ -11,7 +11,12 @@
 //!   the one it leads with, and, while the garbage collection of a move is
 //!   not effective, the ones before it. During a move the declaration has
 //!   a `next`: the journal must hold on the old configurations **and** on
-//!   the new one, until the move is done.
+//!   the new one, until the move is done. The leader that starts a move
+//!   declares it at once, before the registration of the new configuration
+//!   leaves: the registration can make it effective while the node is
+//!   still a candidate, and a candidate declares nothing. A later
+//!   declaration of another node can still resolve that move in the book
+//!   of the simulation (#1719 (a move that another declarer aborts)).
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
 //!   The node that runs a handover declares it, because it knows the set
 //!   that it freezes and the target: during a handover the declaration has

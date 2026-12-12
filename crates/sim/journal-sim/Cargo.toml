@@ -11,10 +11,12 @@ authors.workspace = true
 # Test only. The judges and the operations share no code with the journal
 # they judge: only `src/under_test.rs` uses the paros crates. Every moonpool
 # line uses the same crates.io version as the `moonpool-assertions` line of
-# paros-consensus.
+# paros-consensus. The `assertions` feature puts the `probe!` marks of the
+# core in moonpool's table, so a campaign reports which ones its seeds reach
+# (`Report::reached`).
 [dependencies]
 moonpool-sim = "0.9.0"
-paros-consensus.workspace = true
+paros-consensus = { workspace = true, features = ["assertions"] }
 paros-journal = { path = "../../lib/paros-journal" }
 paros-journal-moonpool = { path = "../../lib/paros-journal-moonpool" }
 moonpool-rpc = "0.9.0"

@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L22 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 about the journal library. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -127,12 +127,15 @@ when its part is built again.
 
 ### 12.6 The journal library
 
-- **L21. No byte limit on a packet of the journal** (#1708 (packet above the frame limit)).
-  paros-journal limits counts of records, never bytes, and moonpool-rpc refuses a frame above
-  `max_frame_bytes` (1 MiB by default). A larger packet is lost on each try, so a large write or
-  page can stop the journal. journal-sim writes small blocks only. #1708 decides the byte limit.
-- **L22. A read at a follower with an orphan vote** (#1709 (orphan vote blocks reads)). A
-  follower that holds a vote above the frontier of the leader cannot finish a leaderless read
-  until another node moves that slot; the core drops the read with no answer. The handle of
-  paros-journal asks the next node after a call with no answer. A fix in the core waits for
-  Pierre's answer on #1709.
+- **L21. Two packets of the journal have no byte limit** (#1708 (packet above the frame
+  limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
+  of one write and a frame sized from them (§2.7). Two packets still carry data that only the
+  garbage collection bounds: the registry that a handover of the matchmakers hands over
+  (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and the earlier
+  configurations of the leader feedback (`LeaderFeedback::prior`). Both hold every
+  registration above the GC watermark, so a long run of campaigns with no leader that makes
+  its floor effective can grow them past one frame. The adapter then refuses the packet
+  (`PacketTooLarge`) and journal-sim fails the seed. A frame of 10 MB holds tens of thousands
+  of registrations. Also, a journal that restarts with lower write limits can hold a write
+  above them; nothing checks it. A page of the handover transfer, like the registry pages of
+  matchmaking, is a change of the handover protocol: it needs a TLA+ check and Pierre's go.

@@ -751,3 +751,43 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
     assert!(c.is_leader());
     assert!(c.proposer().probe().is_none());
 }
+
+/// A replay page stops at the byte budget of its server
+/// (`Limits::page_bytes`): one entry per page when the budget holds one,
+/// and the first entry always crosses, even above the budget.
+#[test]
+fn a_replay_page_stops_at_its_byte_budget() {
+    use crate::types::Weigh;
+    let weight = Command::Write(entry(1, 1, 10)).weight();
+    let replay_under = |page_bytes: u64| -> Vec<Slot> {
+        let limits = Limits {
+            page_bytes,
+            ..Limits::DEFAULT
+        };
+        let mut nodes: [ColocatedNode; 3] =
+            std::array::from_fn(|i| limited_node(i as u64, &[0, 1, 2], limits));
+        make_leader(&mut nodes, 0);
+        for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
+            let _ = nodes[0].propose(entry(1, seq, b));
+            pump(&mut nodes, 0);
+        }
+        let n = &mut nodes[1];
+        n.step(beat(0, n.hard_state().max_promised_ballot).commit(Some(Slot(0))));
+        drain(n)
+            .into_iter()
+            .filter_map(|(_, m)| match m {
+                Message::CatchUpResponse { entries, .. } => Some(entries.into_keys()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    assert_eq!(replay_under(u64::MAX), vec![Slot(1), Slot(2)]);
+    assert_eq!(replay_under(2 * weight), vec![Slot(1), Slot(2)]);
+    assert_eq!(
+        replay_under(2 * weight - 1),
+        vec![Slot(1)],
+        "one byte short"
+    );
+    assert_eq!(replay_under(1), vec![Slot(1)], "the first entry crosses");
+}

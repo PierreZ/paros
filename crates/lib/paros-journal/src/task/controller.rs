@@ -323,7 +323,7 @@ mod tests {
     /// The feedback of node `id` just after it booted.
     fn feedback(config: &JournalConfig, id: u64) -> NodeFeedback {
         let storage = MemStorage::new(config.node_config(NodeId(id)));
-        ColocatedNode::new(&storage, config.limits).feedback()
+        ColocatedNode::new(&storage, config.core_limits()).feedback()
     }
 
     fn majority(members: [u64; 3]) -> AcceptorConfig {

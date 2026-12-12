@@ -24,16 +24,24 @@ const SEEDS: usize = 20;
 /// nor retires, so the level runs more seeds to see every kind of answer.
 const WIPE_SEEDS: usize = 60;
 
-/// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
-/// that the seeds did each kind of call and each change of the operator:
+/// The seeds of the reboot level: about one seed in ten leaves an orphan
+/// vote at a member and reaches its fill (8 of 80 seeds when measured), so 20
+/// seeds miss it about one run in eight, and 100 seeds about one run in
+/// thirty thousand.
+const REBOOT_SEEDS: usize = 100;
+
+/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`] and [`REBOOT_SEEDS`] at
+/// their levels), and checks that every seed is green and that the seeds
+/// did each kind of call (a write refused as too large too) and each change
+/// of the operator:
 /// the judges read runs that did something. A move or a handover must also
 /// reach the simulation as a `shard!` move that starts and ends, and a
 /// handover must end with the leader on a later matchmaker set.
 fn green_at(level: Level) -> Report {
-    let seeds = if level >= Level::Wipe {
-        WIPE_SEEDS
-    } else {
-        SEEDS
+    let seeds = match level {
+        Level::Reboot => REBOOT_SEEDS,
+        _ if level >= Level::Wipe => WIPE_SEEDS,
+        _ => SEEDS,
     };
     let report = Campaign::new(ParosJournal::default(), level)
         .seeds(seeds)
@@ -41,6 +49,7 @@ fn green_at(level: Level) -> Report {
     assert!(report.is_green(), "{report:#?}");
     for kind in [
         "written",
+        "too large",
         "records",
         "leader",
         "trimmed",
@@ -74,10 +83,25 @@ fn the_journal_is_green_with_no_fault() {
     }
 }
 
-/// Clean reboots and crashes of the processes.
+/// Clean reboots and crashes of the processes, near the limit: the
+/// attrition pushes the shards of the journal to their edge (every node
+/// outside one majority down at once) and aims at its moves. A leader that
+/// crashes after it voted a slot alone leaves an orphan vote, and a node
+/// that holds one reports it on its beat ack, so the next leader fills the
+/// slot and a read at that node is served (#1709 (orphan vote blocks
+/// reads)).
 #[test]
 fn the_journal_is_green_across_reboots() {
-    green_at(Level::Reboot);
+    let report = green_at(Level::Reboot);
+    for kind in ["shard edge", "shard aimed"] {
+        assert!(
+            report.answered(kind) > 0,
+            "the attrition never did {kind:?}: {:?}",
+            report.answers
+        );
+    }
+    let orphan = "beat ack: a member reports a vote past the leader's frontier";
+    assert!(report.reached(orphan), "no seed reached {orphan:?}");
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the
@@ -106,14 +130,46 @@ fn the_journal_is_green_when_a_process_stays_down() {
 /// wiped. Its nodes never run again under their ids, and the journal
 /// controller moves the journal onto a spare: the quiet tail waits until
 /// the configuration in force names no wiped node.
+///
+/// No budget counts the wipes: the kill policy allows every wipe that
+/// leaves each configuration in force a majority and a fresh spare for
+/// each lost member, so a seed loses more than one process.
 #[test]
 fn the_journal_heals_a_wiped_node() {
     let report = green_at(Level::Wipe);
+    for kind in ["wiped", "seed with many wiped processes"] {
+        assert!(
+            report.recorded(kind) > 0,
+            "no {kind:?} at the wipe level: {:?}",
+            report.answers
+        );
+    }
+}
+
+/// The planted break one step past the edge: the kill policy lets a
+/// configuration lose one node more than a majority allows and asks for no
+/// spare, and the shard gate is off for the nodes. A seed turns red, in the
+/// judge of the chain (acknowledged blocks lost) or in liveness (the
+/// journal stops for good): one node past the majority edge loses the
+/// journal. The gate off and the spares ignored without the extra node
+/// keep every seed green, so the reds come from the extra node.
+#[test]
+fn a_wipe_past_the_edge_turns_red() {
+    let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
+        .seeds(WIPE_SEEDS)
+        .run();
     assert!(
-        report.recorded("wiped") > 0,
-        "no seed wiped a node: {:?}",
+        !report.red.is_empty(),
+        "no seed turned red: {:?}",
         report.answers
     );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge chain:") || red.cause.contains("liveness:"),
+            "red for another reason: {}",
+            red.cause
+        );
+    }
 }
 
 /// The planted break: a node whose disk was wiped runs again under its old

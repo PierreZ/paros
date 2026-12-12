@@ -27,16 +27,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use moonpool_buggify::buggify;
+use moonpool_rpc::protocol::request_envelope_len;
 use moonpool_rpc::{
-    AccessClass, IncomingRequest, RequestStream, RpcError, RpcHandle, RpcMethod, RpcProviders,
-    WellKnownRef,
+    AccessClass, IncomingRequest, RequestStream, RpcConfig, RpcError, RpcHandle, RpcMethod,
+    RpcProviders, WellKnownRef,
 };
 use paros_consensus::journal::JournalId;
-use paros_journal::config::Address;
+use paros_journal::config::{Address, JournalConfig};
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
+use prost::Message as _;
 
 use crate::address;
+use crate::frame::frame_bytes;
 use crate::methods::{
     AskFeedbackMethod, CallAnswerMethod, CleanUpMethod, Envelope, FeedbackMethod, Kind,
     MatchMethod, MatchmakerAnswerMethod, OperateMethod, PeerMethod, ReadMethod, ReconfigureMethod,
@@ -55,6 +58,8 @@ type Key = (u64, String);
 /// packet, and the mailbox of each task that the runtime carries.
 pub struct JournalRpc<P: RpcProviders> {
     rpc: RpcHandle<P>,
+    /// The `max_frame_bytes` of the runtime of `rpc`.
+    max_frame_bytes: u32,
     shared: Arc<Shared>,
 }
 
@@ -62,20 +67,21 @@ impl<P: RpcProviders> Clone for JournalRpc<P> {
     fn clone(&self) -> Self {
         Self {
             rpc: self.rpc.clone(),
+            max_frame_bytes: self.max_frame_bytes,
             shared: Arc::clone(&self.shared),
         }
     }
 }
 
 impl<P: RpcProviders> JournalRpc<P> {
-    /// Registers the endpoints of the journal on the runtime of `rpc`.
-    /// Call it once for each runtime.
+    /// Registers the endpoints of the journal on the runtime of `rpc`,
+    /// which runs with `config`. Call it once for each runtime.
     ///
     /// # Errors
     ///
     /// The runtime refused a registration: it stopped, or the endpoints of
     /// the journal are already registered on it.
-    pub fn register(rpc: &RpcHandle<P>) -> Result<Self, RpcError> {
+    pub fn register(rpc: &RpcHandle<P>, config: &RpcConfig) -> Result<Self, RpcError> {
         let inlets: Vec<Box<dyn Inlet>> = vec![
             inlet::<P, PeerMethod>(rpc, Kind::Peer)?,
             inlet::<P, MatchMethod>(rpc, Kind::Match)?,
@@ -93,6 +99,7 @@ impl<P: RpcProviders> JournalRpc<P> {
         ];
         Ok(Self {
             rpc: rpc.clone(),
+            max_frame_bytes: config.max_frame_bytes,
             shared: Arc::new(Shared {
                 router: Mutex::new(Router {
                     inlets,
@@ -104,8 +111,8 @@ impl<P: RpcProviders> JournalRpc<P> {
         })
     }
 
-    /// The network of the task at `me` in journal `journal`. `me` is the
-    /// address of the task in the configuration of the journal
+    /// The network of the task at `me` in the journal of `config`. `me` is
+    /// the address of the task in the configuration of the journal
     /// ([`crate::address()`]); its socket is the address of this runtime.
     ///
     /// A second network at the same address replaces the first one: the
@@ -113,8 +120,23 @@ impl<P: RpcProviders> JournalRpc<P> {
     ///
     /// # Errors
     ///
-    /// `me` is not an address of this crate: [`io::ErrorKind::InvalidInput`].
-    pub fn network(&self, journal: JournalId, me: &Address) -> io::Result<RpcNetwork<P>> {
+    /// [`io::ErrorKind::InvalidInput`] when `me` is not an address of this
+    /// crate, or when a packet of the journal can be larger than a frame
+    /// of this runtime ([`crate::frame_bytes`]): such a packet would be
+    /// lost on each try.
+    pub fn network(&self, config: &JournalConfig, me: &Address) -> io::Result<RpcNetwork<P>> {
+        let frame = frame_bytes(config);
+        if frame > self.max_frame_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a packet of journal {} takes up to {frame} bytes, above the frame of \
+                     the runtime ({} bytes)",
+                    config.journal.0, self.max_frame_bytes
+                ),
+            ));
+        }
+        let journal = config.journal;
         let (_, task) = address::parse(me)?;
         let key = (journal.0, task.to_owned());
         let mut router = self.shared.router();
@@ -130,6 +152,7 @@ impl<P: RpcProviders> JournalRpc<P> {
         drop(router);
         Ok(RpcNetwork {
             journal,
+            frame: self.max_frame_bytes as usize,
             key,
             owner,
             rpc: self.rpc.clone(),
@@ -336,6 +359,9 @@ impl Wake for Fanout {
 /// runtime.
 pub struct RpcNetwork<P: RpcProviders> {
     journal: JournalId,
+    /// The `max_frame_bytes` of the runtime: a larger packet is refused
+    /// with [`PacketTooLarge`].
+    frame: usize,
     key: Key,
     /// The number of this network on its runtime.
     owner: u64,
@@ -343,34 +369,98 @@ pub struct RpcNetwork<P: RpcProviders> {
     shared: Arc<Shared>,
     /// A packet held back by the reorder fault point, sent after the next
     /// one.
-    held: Mutex<Option<(Address, Packet)>>,
+    held: Mutex<Option<Outgoing>>,
 }
 
+/// A packet ready to leave: its socket, its envelope and its kind.
+struct Outgoing {
+    socket: SocketAddr,
+    envelope: Envelope,
+    kind: Kind,
+}
+
+/// The error of [`Network::send`] for a packet larger than one frame of
+/// the runtime: the packet does not leave. [`frame_bytes`] bounds every
+/// packet of the data path (writes, reads, pages of the core), so only a
+/// packet whose size the core does not bound yet gets it (the registry
+/// that a handover of the matchmakers carries, and the configurations of
+/// the leader feedback; L21 of `docs/architecture/12-known-limits-v1.md`).
+/// A simulation treats it as a finding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacketTooLarge {
+    /// The bytes of the frame of the packet.
+    pub len: usize,
+    /// The `max_frame_bytes` of the runtime.
+    pub frame: usize,
+    /// The method of the packet, as its name.
+    pub kind: String,
+}
+
+impl std::fmt::Display for PacketTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a {} packet of {} bytes is larger than the frame of the runtime ({} bytes)",
+            self.kind, self.len, self.frame
+        )
+    }
+}
+
+impl std::error::Error for PacketTooLarge {}
+
 impl<P: RpcProviders> RpcNetwork<P> {
-    /// Sends `packet` to `to` once, with no fault point.
-    fn send_once(&self, to: &Address, packet: &Packet) -> io::Result<()> {
+    /// The envelope of `packet` for `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::InvalidInput`] for an address of another crate, and
+    /// [`io::ErrorKind::InvalidData`] with a [`PacketTooLarge`] for a packet
+    /// larger than a frame of the runtime.
+    fn outgoing(&self, to: &Address, packet: &Packet) -> io::Result<Outgoing> {
         let (socket, task) = address::parse(to)?;
+        let kind = Kind::of(packet);
         let envelope = Envelope {
             journal: self.journal.0,
             target: task.to_owned(),
             body: encode(packet).map_err(io::Error::other)?,
         };
-        let sent = match Kind::of(packet) {
-            kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, &envelope),
-            kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, &envelope),
-            kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, &envelope),
-            kind @ Kind::Reconfigure => self.send_as::<ReconfigureMethod>(kind, socket, &envelope),
-            kind @ Kind::Write => self.send_as::<WriteMethod>(kind, socket, &envelope),
-            kind @ Kind::Read => self.send_as::<ReadMethod>(kind, socket, &envelope),
-            kind @ Kind::SetLeader => self.send_as::<SetLeaderMethod>(kind, socket, &envelope),
-            kind @ Kind::Truncate => self.send_as::<TruncateMethod>(kind, socket, &envelope),
+        let len = request_envelope_len(envelope.encoded_len());
+        if len > self.frame {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                PacketTooLarge {
+                    len,
+                    frame: self.frame,
+                    kind: format!("{kind:?}"),
+                },
+            ));
+        }
+        Ok(Outgoing {
+            socket,
+            envelope,
+            kind,
+        })
+    }
+
+    /// Sends `out` once, with no fault point.
+    fn send_once(&self, out: &Outgoing) -> io::Result<()> {
+        let (socket, envelope) = (out.socket, &out.envelope);
+        let sent = match out.kind {
+            kind @ Kind::Peer => self.send_as::<PeerMethod>(kind, socket, envelope),
+            kind @ Kind::Match => self.send_as::<MatchMethod>(kind, socket, envelope),
+            kind @ Kind::CleanUp => self.send_as::<CleanUpMethod>(kind, socket, envelope),
+            kind @ Kind::Reconfigure => self.send_as::<ReconfigureMethod>(kind, socket, envelope),
+            kind @ Kind::Write => self.send_as::<WriteMethod>(kind, socket, envelope),
+            kind @ Kind::Read => self.send_as::<ReadMethod>(kind, socket, envelope),
+            kind @ Kind::SetLeader => self.send_as::<SetLeaderMethod>(kind, socket, envelope),
+            kind @ Kind::Truncate => self.send_as::<TruncateMethod>(kind, socket, envelope),
             kind @ Kind::MatchmakerAnswer => {
-                self.send_as::<MatchmakerAnswerMethod>(kind, socket, &envelope)
+                self.send_as::<MatchmakerAnswerMethod>(kind, socket, envelope)
             }
-            kind @ Kind::CallAnswer => self.send_as::<CallAnswerMethod>(kind, socket, &envelope),
-            kind @ Kind::Operate => self.send_as::<OperateMethod>(kind, socket, &envelope),
-            kind @ Kind::AskFeedback => self.send_as::<AskFeedbackMethod>(kind, socket, &envelope),
-            kind @ Kind::Feedback => self.send_as::<FeedbackMethod>(kind, socket, &envelope),
+            kind @ Kind::CallAnswer => self.send_as::<CallAnswerMethod>(kind, socket, envelope),
+            kind @ Kind::Operate => self.send_as::<OperateMethod>(kind, socket, envelope),
+            kind @ Kind::AskFeedback => self.send_as::<AskFeedbackMethod>(kind, socket, envelope),
+            kind @ Kind::Feedback => self.send_as::<FeedbackMethod>(kind, socket, envelope),
         };
         sent.map_err(io::Error::other)
     }
@@ -398,9 +488,9 @@ impl<P: RpcProviders> RpcNetwork<P> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some((to, packet)) = held {
+        if let Some(out) = held {
             // The held packet already counts as sent: an error loses it.
-            let _ = self.send_once(&to, &packet);
+            let _ = self.send_once(&out);
         }
     }
 }
@@ -408,7 +498,7 @@ impl<P: RpcProviders> RpcNetwork<P> {
 impl<P: RpcProviders> Network for RpcNetwork<P> {
     fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
         // moonpool-rpc queues a one-way request at once: nothing to wait for.
-        std::future::ready(self.send_now(to, packet))
+        std::future::ready(self.send_now(to, &packet))
     }
 
     /// The socket of `address`: the process that serves it, as moonpool
@@ -424,7 +514,10 @@ impl<P: RpcProviders> Network for RpcNetwork<P> {
 
 impl<P: RpcProviders> RpcNetwork<P> {
     /// [`Network::send`], with the two fault points.
-    fn send_now(&self, to: &Address, packet: Packet) -> io::Result<()> {
+    fn send_now(&self, to: &Address, packet: &Packet) -> io::Result<()> {
+        // A packet that cannot leave is refused before a fault point can
+        // hold it.
+        let out = self.outgoing(to, packet)?;
         // Reorder: hold this packet back, and send it after the next one.
         // It also leaves when the task waits for a packet again, or when
         // its network is dropped. A handle whose last call is held sends
@@ -433,14 +526,14 @@ impl<P: RpcProviders> RpcNetwork<P> {
         if buggify!() {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if held.is_none() {
-                *held = Some((to.clone(), packet));
+                *held = Some(out);
                 return Ok(());
             }
         }
-        let sent = self.send_once(to, &packet);
+        let sent = self.send_once(&out);
         // Repeat: the same packet a second time.
         if sent.is_ok() && buggify!() {
-            let _ = self.send_once(to, &packet);
+            let _ = self.send_once(&out);
         }
         self.release_held();
         sent

@@ -48,8 +48,8 @@ pub trait System: Send + Sync + 'static {
     fn victims(&self) -> (AttritionVictims, usize);
 
     /// The wipes of the run so far, for the quiet tail: the nodes that lost
-    /// their disk, and the spare nodes of the journal. A system with no
-    /// wipes gives none.
+    /// their disk, and the spare nodes of the journal that did not retire.
+    /// A system with no wipes gives none.
     fn wipes(&self, ctx: &SimContext) -> Wipes {
         let _ = ctx;
         Wipes::default()
@@ -77,8 +77,9 @@ pub trait System: Send + Sync + 'static {
 pub struct Wipes {
     /// The nodes whose disk was wiped, by task.
     pub wiped: BTreeSet<TaskId>,
-    /// The spare nodes of the journal, by task: the nodes outside its
-    /// first configuration, which can replace a wiped node.
+    /// The spare nodes of the journal that did not retire, by task: the
+    /// nodes outside its first configuration, which can replace a wiped
+    /// node. A spare that retired never runs again.
     pub spares: BTreeSet<TaskId>,
 }
 

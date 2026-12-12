@@ -27,14 +27,18 @@
 //! - an answer does not have the shape of its call: a `Written` or
 //!   `Duplicate` answer at another position or with another count than its
 //!   write, or a read that does not return exactly `min(max, next_seq -
-//!   from)` blocks from the position it asked for, or a `Truncated` answer
-//!   to a position at or above the `first_seq` it names.
+//!   from, page)` blocks from the position it asked for (`page` is the
+//!   page of the write limits, [`WriteLimits::page`]), or a `Truncated`
+//!   answer to a position at or above the `first_seq` it names;
+//! - a write above the write limits ([`Event::Limits`]) gets another answer
+//!   than `TooLarge`, or a write inside them gets `TooLarge`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::event::{Event, Stamped};
+use crate::event::{CallId, Event, Stamped};
 use crate::judge::{Calls, Floor, Judge, Verdict, red};
-use crate::operation::{Answer, Block, Digest, Operation};
+use crate::operation::{Answer, Block, Digest, Operation, Seq, View};
+use crate::writes::WriteLimits;
 
 /// Turns red when the journal breaks the hash chain or loses a block.
 #[derive(Debug, Default)]
@@ -57,6 +61,8 @@ pub struct Chain {
     read_after_quiet: BTreeSet<u64>,
     /// The highest `first_seq` that an answer after [`Event::Quiet`] named.
     first_after_quiet: u64,
+    /// The write limits of the run ([`Event::Limits`]).
+    limits: WriteLimits,
     verdict: Option<Verdict>,
 }
 
@@ -163,6 +169,72 @@ impl Chain {
     /// the read was sent: a read is linearizable. A refusal may name the
     /// view of a task that is behind, so its `next_seq` is not judged. No
     /// view, of any answer, may name a `first_seq` that no truncate asked.
+    /// A write is refused as too large exactly when it passes the write
+    /// limits of the run.
+    fn too_large(&self, at: u64, call: CallId, op: &Operation, answer: &Answer) -> Option<Verdict> {
+        let Operation::Write { blocks, .. } = op else {
+            return None;
+        };
+        // The real sizes of the records, not the block size of the run.
+        let bytes: u64 = blocks.iter().map(|block| block.record_len() as u64).sum();
+        let fits = blocks.len() as u64 <= self.limits.records && bytes <= self.limits.bytes;
+        (fits == (*answer == Answer::TooLarge)).then(|| {
+            red(
+                at,
+                format!(
+                    "call {} wrote {} blocks of {bytes} bytes in all under the limits \
+                     {:?} and the answer is {}: a write is too large exactly when it \
+                     passes the limits",
+                    call.0,
+                    blocks.len(),
+                    self.limits,
+                    answer.kind()
+                ),
+            )
+        })
+    }
+
+    /// A read returns `min(max, next_seq - from, page)` blocks from `from`,
+    /// and each block claims its position in the chain.
+    fn records(
+        &mut self,
+        at: u64,
+        call: CallId,
+        (from, max): (Seq, u32),
+        got: Seq,
+        blocks: &[Block],
+        view: &View,
+    ) -> Option<Verdict> {
+        let expected = view
+            .next_seq
+            .0
+            .saturating_sub(from.0)
+            .min(u64::from(max))
+            .min(self.limits.page());
+        if got != from || from < view.first_seq || blocks.len() as u64 != expected {
+            return Some(red(
+                at,
+                format!(
+                    "call {} read at most {max} from {} and got {} blocks from {} \
+                     with the view {view:?} and a page of {}: a read returns \
+                     min(max, next_seq - from, page)",
+                    call.0,
+                    from.0,
+                    blocks.len(),
+                    got.0,
+                    self.limits.page()
+                ),
+            ));
+        }
+        if self.quiet {
+            self.read_after_quiet
+                .extend(from.0..from.0 + blocks.len() as u64);
+        }
+        (from.0..)
+            .zip(blocks.iter().copied())
+            .find_map(|(position, block)| self.claim(at, position, block))
+    }
+
     fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
         let view = answer.view()?;
         if let Operation::Read { .. } = op
@@ -201,6 +273,10 @@ impl Chain {
                 self.quiet = true;
                 return None;
             }
+            Event::Limits(limits) => {
+                self.limits = *limits;
+                return None;
+            }
             Event::Call {
                 op: Operation::Truncate { up_to, .. },
                 ..
@@ -217,7 +293,11 @@ impl Chain {
         if let Some(verdict) = self.view(at, &op, sent, answer) {
             return Some(verdict);
         }
+        if let Some(verdict) = self.too_large(at, call, &op, answer) {
+            return Some(verdict);
+        }
         match (op, answer) {
+            (Operation::Write { .. }, Answer::TooLarge) => None,
             (
                 Operation::Write { seq, blocks, .. },
                 Answer::Written { seq: got, count } | Answer::Duplicate { seq: got, count },
@@ -245,29 +325,7 @@ impl Chain {
                     blocks,
                     view,
                 },
-            ) => {
-                let expected = view.next_seq.0.saturating_sub(from.0).min(u64::from(max));
-                if *got != from || from < view.first_seq || blocks.len() as u64 != expected {
-                    return Some(red(
-                        at,
-                        format!(
-                            "call {} read at most {max} from {} and got {} blocks from {} \
-                             with the view {view:?}: a read returns min(max, next_seq - from)",
-                            call.0,
-                            from.0,
-                            blocks.len(),
-                            got.0
-                        ),
-                    ));
-                }
-                if self.quiet {
-                    self.read_after_quiet
-                        .extend(from.0..from.0 + blocks.len() as u64);
-                }
-                (from.0..)
-                    .zip(blocks.clone())
-                    .find_map(|(position, block)| self.claim(at, position, block))
-            }
+            ) => self.records(at, call, (from, max), *got, blocks, view),
             (
                 Operation::Read { from: position, .. } | Operation::Write { seq: position, .. },
                 Answer::Truncated(view),
