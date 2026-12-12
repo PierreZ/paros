@@ -204,6 +204,64 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             let image = store.load().await.expect("load").expect("a mark");
             same_as(&image, &reference);
         }
+        // The same batches with no load between them: the scalars that
+        // each batch leaves alone ride from batch to batch in the store.
+        let carried = Dir::new("node-writes-carried");
+        let mut store = formatted(&carried, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        for batch in &batches {
+            store.persist(batch).await.expect("persist");
+        }
+        let image = store.load().await.expect("load").expect("a mark");
+        same_as(&image, &reference);
+    });
+}
+
+/// Flips one byte of the first file under `dir` that holds `marker`.
+fn damage(dir: &Dir, marker: &[u8]) {
+    for file in std::fs::read_dir(&dir.0).expect("a store dir") {
+        let path = file.expect("an entry").path();
+        let mut bytes = std::fs::read(&path).expect("a file");
+        if let Some(at) = bytes.windows(marker.len()).position(|w| w == marker) {
+            bytes[at] ^= 0xff;
+            std::fs::write(&path, bytes).expect("write back");
+            return;
+        }
+    }
+    panic!("no file holds the marker");
+}
+
+/// A record whose bytes rot reads back as a faulty entry at its ballot,
+/// as the core expects, and a later write at its slot makes it whole.
+#[test]
+fn a_damaged_record_reads_as_faulty_until_a_write_repairs_it() {
+    let dir = Dir::new("node-damaged");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        let rotten = accept(0, ballot(1, 2), write(0, b"rotten-record-bytes"));
+        let kept = accept(1, ballot(1, 2), write(1, b"kept"));
+        let first = vec![promise, rotten, kept];
+        store.persist(&first).await.expect("persist");
+        drop(store);
+        damage(&dir, b"rotten-record-bytes");
+        let mut store = NodeStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let image = store.load().await.expect("load").expect("a mark");
+        assert_eq!(image.faulty_entries(), vec![(Slot(0), ballot(1, 2))]);
+        assert_eq!(image.last_slot(), Some(Slot(1)));
+        let repair = vec![accept(0, ballot(1, 2), write(0, b"whole again"))];
+        store.persist(&repair).await.expect("persist");
+        let image = store.load().await.expect("load").expect("a mark");
+        let mut reference = MemStorage::new(config());
+        reference.apply(&first);
+        reference.apply(&repair);
+        same_as(&image, &reference);
     });
 }
 
