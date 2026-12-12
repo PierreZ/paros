@@ -45,7 +45,11 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   on the live state (no wipe budget).
 - `src/topology.rs`: the topology that each seed draws: the tasks that
   the system under test draws (`Shape`), the processes that moonpool
-  draws, and where each task runs (together, apart, or spread).
+  draws (1 to 17, so that each task can run alone), and how much the
+  tasks share processes: a degree drawn per seed (Pierre, 2026-12-12) from
+  a normal spread around the middle and as often near all together and
+  near all apart (`collocation`), which gives how many processes the
+  tasks use.
 - `src/runner.rs`: the runner. It starts the tasks of each process at each
   boot, declares the data of the journal with `shard!` when the system
   gives its holders (`Shape::holders`; paros-journal declares its own), and
@@ -63,12 +67,12 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   node that retired is never started again in its iteration (`Retired`). A seed that wipes
   disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
   controllers, has a spare node at least, keeps the matchmakers in the first process
-  (`Shape::kept`, `Placement::Split`), and publishes a `KillPolicy` judged on
+  (`Shape::kept`, `Placement::split`), and publishes a `KillPolicy` judged on
   the live state, with no budget: moonpool wipes only a process with no
   matchmaker, whose loss leaves each configuration that the journal declares
   a majority of nodes that are not lost, and a fresh spare elsewhere for each
   lost member of the newest configuration (the shard gate is the second
-  guard); the wipe levels draw 4 to 8 processes. The quiet tail waits until no wiped node is a member, or no fresh
+  guard). The quiet tail waits until no wiped node is a member, or no fresh
   spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
   `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
   break that formats it again under its old id, and `ParosJournal::past_the_edge` the

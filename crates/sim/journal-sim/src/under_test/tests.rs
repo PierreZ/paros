@@ -16,7 +16,10 @@ fn topology() -> Topology {
     let roles = [NODE, NODE, NODE, SPARE, SPARE];
     Topology {
         processes: (0..=5).map(|p| format!("10.0.1.{p}")).collect(),
-        placement: Placement::Split,
+        placement: Placement {
+            split: true,
+            used: 5,
+        },
         tasks: (0u16..)
             .zip(roles)
             .map(|(id, role)| Task {

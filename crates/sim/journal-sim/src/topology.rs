@@ -3,11 +3,14 @@
 //! Each seed draws its own topology (plan, "The simulation of one
 //! journal"). moonpool draws how many processes the seed has
 //! ([`PROCESSES`], or the range of the system). The system under test draws its tasks ([`Shape`]). The
-//! runner then draws where each task runs: all tasks in one process, each
-//! task alone as far as the processes go, or a random spread. A shape that
-//! keeps some roles apart ([`Shape::kept`]) is always split instead: those
-//! roles in the first process, the others on the rest. No topology is
-//! fixed by hand, and no test names a seed.
+//! runner then draws how much the tasks share processes ([`collocation`]):
+//! a degree from all the tasks in one process to each task alone, drawn
+//! from a normal spread around the middle and with as much weight near
+//! each extreme. The degree gives how many processes
+//! the tasks use, and the tasks go round-robin, in a drawn order, over
+//! them. A shape that keeps some roles apart ([`Shape::kept`]) puts those
+//! roles in the first process, and the degree places the others on the
+//! rest. No topology is fixed by hand, and no test names a seed.
 //!
 //! The topology is drawn once per seed, by the first process or workload
 //! that asks, and kept in the state of the iteration. So every process sees
@@ -19,7 +22,15 @@ use moonpool_sim::{RandomProvider, SimContext, StateHandle};
 pub const GROUP: &str = "journal";
 
 /// How many processes a seed may have: moonpool draws a count in this range.
-pub const PROCESSES: std::ops::RangeInclusive<usize> = 1..=5;
+/// The top lets a shape of every role of a journal (17 tasks at most) run
+/// each task alone; a seed whose degree uses fewer processes leaves the
+/// others idle.
+pub const PROCESSES: std::ops::RangeInclusive<usize> = 1..=17;
+
+/// The spread of the normal draws of [`collocation`]: around the middle,
+/// and from each extreme.
+const MIDDLE_SPREAD: f64 = 0.2;
+const EDGE_SPREAD: f64 = 0.1;
 
 /// The first port of a task. Task `n` listens on `PORT + n` of its process.
 const PORT: u16 = 4500;
@@ -47,25 +58,57 @@ pub struct Shape {
     /// The roles that must never share a process with the other roles,
     /// for a seed whose faults can destroy the disk of a process: the
     /// roles that may not lose their disk run together in the first
-    /// process ([`Placement::Split`]). Empty: the runner draws the
+    /// process ([`Placement::split`]). Empty: the runner draws the
     /// placement.
     pub kept: Vec<&'static str>,
 }
 
 /// Where the tasks of a seed run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Placement {
-    /// Every task in the first process.
-    Together,
-    /// Task `n` in process `n` modulo the count of processes.
-    Apart,
-    /// Each task in a process drawn at random.
-    Spread,
-    /// The tasks of the kept roles ([`Shape::kept`]) in the first process,
-    /// and the other tasks apart on the other processes: the `k`-th of them
-    /// in process `1 + k` modulo their count. With one process, every task
-    /// in it.
-    Split,
+pub struct Placement {
+    /// The tasks of the kept roles ([`Shape::kept`]) run in the first
+    /// process, and the other tasks on the other processes.
+    pub split: bool,
+    /// How many processes the tasks that are not kept use: one is every
+    /// such task together, their count is each alone.
+    pub used: usize,
+}
+
+/// Draws how much the tasks of a seed share processes: `0.0` puts every
+/// task in one process, `1.0` puts each task alone. A third of the seeds
+/// draw from a normal spread around the middle, a third near all together
+/// and a third near all apart, so that both extremes come as often as the
+/// mix between them.
+pub fn collocation(random: &impl RandomProvider) -> f64 {
+    let normal = || {
+        // Box-Muller: one draw of the standard normal law.
+        let u: f64 = 1.0 - random.random::<f64>();
+        let v: f64 = random.random::<f64>();
+        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+    };
+    let degree = match random.random_range(0..3u8) {
+        0 => (normal() * EDGE_SPREAD).abs(),
+        1 => 1.0 - (normal() * EDGE_SPREAD).abs(),
+        _ => 0.5 + normal() * MIDDLE_SPREAD,
+    };
+    degree.clamp(0.0, 1.0)
+}
+
+/// How many of `slots` processes `tasks` tasks use at the degree `degree`
+/// of [`collocation`]: one at `0.0`, as many as can each hold one task at
+/// `1.0`.
+#[must_use]
+pub fn used(degree: f64, slots: usize, tasks: usize) -> usize {
+    let most = slots.min(tasks).max(1);
+    // `most` is at most 17 tasks: the cast to f64 and back is exact.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count of at most a few tens of processes, rounded from a degree in 0..=1"
+    )]
+    let extra = (degree * (most - 1) as f64).round() as usize;
+    1 + extra.min(most - 1)
 }
 
 /// One task as the runner starts it.
@@ -125,32 +168,30 @@ impl Topology {
         state.get::<Topology>(TOPOLOGY)
     }
 
-    /// Places the tasks of `shape` on `processes`.
+    /// Places the tasks of `shape` on `processes`, at a degree of
+    /// [`collocation`] drawn for the seed.
     fn place(processes: Vec<String>, shape: Shape, random: &impl RandomProvider) -> Self {
-        let placement = if shape.kept.is_empty() {
-            match random.random_range(0..3u8) {
-                0 => Placement::Together,
-                1 => Placement::Apart,
-                _ => Placement::Spread,
-            }
-        } else {
-            Placement::Split
-        };
         let count = processes.len();
-        // The index of each task among the tasks that are not kept.
-        let mut other = 0usize;
+        let split = !shape.kept.is_empty() && count > 1;
+        let moving: Vec<u16> = (0u16..)
+            .zip(&shape.roles)
+            .filter(|(_, role)| !split || !shape.kept.contains(role))
+            .map(|(id, _)| id)
+            .collect();
+        let first = usize::from(split);
+        let degree = collocation(random);
+        let used = used(degree, count - first, moving.len());
+        // A drawn order, so that the roles mix in each process.
+        let mut order = moving.clone();
+        for at in (1..order.len()).rev() {
+            order.swap(at, random.random_range(0..at + 1));
+        }
         let tasks = (0u16..)
             .zip(&shape.roles)
             .map(|(id, role)| {
-                let process = match placement {
-                    Placement::Together => 0,
-                    Placement::Apart => usize::from(id) % count,
-                    Placement::Spread => random.random_range(0..count),
-                    Placement::Split if count == 1 || shape.kept.contains(role) => 0,
-                    Placement::Split => {
-                        other += 1;
-                        1 + (other - 1) % (count - 1)
-                    }
+                let process = match order.iter().position(|moved| *moved == id) {
+                    Some(rank) => first + rank % used,
+                    None => 0,
                 };
                 Task {
                     id: TaskId(id),
@@ -162,7 +203,7 @@ impl Topology {
             .collect();
         Self {
             processes,
-            placement,
+            placement: Placement { split, used },
             tasks,
             holders: shape.holders,
             tolerates: shape.tolerates,
@@ -196,5 +237,111 @@ impl Topology {
             .filter_map(|id| self.task(*id))
             .map(|task| task.address.clone())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use moonpool_sim::{SimRandomProvider, reset_sim_rng, set_sim_seed};
+
+    use super::*;
+
+    /// Runs `draw` on the random values of each of `runs` seeds in a row.
+    fn each_run<T>(runs: u64, mut draw: impl FnMut(&SimRandomProvider) -> T) -> Vec<T> {
+        let out = (0..runs)
+            .map(|run| {
+                set_sim_seed(run);
+                draw(&SimRandomProvider::new())
+            })
+            .collect();
+        reset_sim_rng();
+        out
+    }
+
+    #[test]
+    fn the_degree_gives_one_process_or_one_for_each_task() {
+        assert_eq!(used(0.0, 10, 8), 1);
+        assert_eq!(used(1.0, 10, 8), 8);
+        assert_eq!(used(1.0, 3, 8), 3, "no more processes than the seed has");
+        assert_eq!(used(0.5, 9, 9), 5);
+        assert_eq!(used(0.7, 1, 5), 1);
+        assert_eq!(used(1.0, 4, 0), 1, "a shape with no task to move");
+    }
+
+    #[test]
+    fn the_degrees_reach_both_extremes_and_the_middle() {
+        let degrees = each_run(3000, collocation);
+        assert!(degrees.iter().all(|d| (0.0..=1.0).contains(d)));
+        let share = |range: std::ops::Range<f64>| {
+            let hits = degrees.iter().filter(|d| range.contains(d)).count();
+            hits * 100 / degrees.len()
+        };
+        // A third of the draws near each extreme, two thirds of them
+        // within one spread of it: about 23% of all draws.
+        assert!(
+            share(0.0..0.1) >= 20,
+            "all together is rare: {}%",
+            share(0.0..0.1)
+        );
+        assert!(
+            share(0.9..1.01) >= 20,
+            "all apart is rare: {}%",
+            share(0.9..1.01)
+        );
+        assert!(
+            share(0.3..0.7) >= 20,
+            "the middle is rare: {}%",
+            share(0.3..0.7)
+        );
+    }
+
+    fn shape(kept: Vec<&'static str>) -> Shape {
+        let mut roles = vec!["node"; 5];
+        roles.extend(["spare"; 3]);
+        roles.extend(["matchmaker"; 3]);
+        Shape {
+            roles,
+            holders: Vec::new(),
+            tolerates: 1,
+            kept,
+        }
+    }
+
+    #[test]
+    fn the_tasks_fill_the_processes_that_the_degree_names() {
+        let processes: Vec<String> = (1..=9).map(|p| format!("10.0.1.{p}")).collect();
+        let mut used_counts = BTreeSet::new();
+        for kept in [Vec::new(), vec!["matchmaker"]] {
+            for topology in each_run(500, |random| {
+                Topology::place(processes.clone(), shape(kept.clone()), random)
+            }) {
+                let split = topology.placement.split;
+                assert_eq!(split, !kept.is_empty());
+                let moving: BTreeSet<usize> = topology
+                    .tasks
+                    .iter()
+                    .filter(|task| !kept.contains(&task.role))
+                    .map(|task| task.process)
+                    .collect();
+                assert_eq!(moving.len(), topology.placement.used, "{topology:?}");
+                for task in &topology.tasks {
+                    if kept.contains(&task.role) {
+                        assert_eq!(task.process, 0, "a kept role runs in the first process");
+                    } else if split {
+                        assert_ne!(task.process, 0, "a moving task leaves the kept roles alone");
+                    }
+                    assert!(task.address.starts_with(&topology.processes[task.process]));
+                }
+                used_counts.insert((split, topology.placement.used));
+            }
+        }
+        for extreme in [(false, 1), (false, 9), (true, 1), (true, 8)] {
+            assert!(
+                used_counts.contains(&extreme),
+                "never {extreme:?}: {used_counts:?}"
+            );
+        }
     }
 }

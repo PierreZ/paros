@@ -21,8 +21,9 @@
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws one or two journal controllers (`run_controller`) and at
 //! least one spare node, and keeps the matchmakers in a process of their
-//! own ([`Shape::kept`]); the wipe levels draw four to eight processes, so
-//! the nodes get processes of their own. It tells moonpool which wipes the
+//! own ([`Shape::kept`]), with the controllers; the drawn degree of
+//! collocation places the nodes on the other processes (all in one of
+//! them, each alone, or between). It tells moonpool which wipes the
 //! journal survives with a kill policy, judged on the live state at each
 //! wipe with no budget (always near the limit): never a
 //! process that runs a matchmaker; each configuration that the journal
@@ -515,16 +516,6 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 
 #[async_trait]
 impl Tasks for ParosJournal {
-    fn process_count(&self) -> std::ops::RangeInclusive<usize> {
-        // A wipe needs the nodes on processes of their own, apart from the
-        // matchmakers: the wipe levels draw more processes.
-        if self.level >= Level::Wipe {
-            4..=8
-        } else {
-            crate::topology::PROCESSES
-        }
-    }
-
     fn draw(&self, ctx: &SimContext) -> Shape {
         let wipes = wipes_on(self.level);
         let shards = ctx.shards();
