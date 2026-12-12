@@ -292,9 +292,10 @@ impl Cluster {
             // toward the target the stopped set kept, or toward the set that
             // replaces a stuck member.
             Order::FinishHandover {
-                leader,
+                node: leader,
                 generation,
                 target,
+                ..
             }
             | Order::HandOver {
                 leader,

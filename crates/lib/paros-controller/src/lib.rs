@@ -149,20 +149,26 @@ pub enum Order {
         /// Its ballot.
         ballot: Ballot,
     },
-    /// The leader `leader` finishes the handover that stopped the matchmaker
-    /// set of `generation` toward `target` (rule 3). A driver does the same
-    /// when a matchmaker answers it `Stopped` with no successor; a steady
-    /// leader sends no matchmaking request, so the controller asks. The
+    /// The node `node` finishes the handover that stopped the matchmaker
+    /// set of `generation` toward `target` (rule 3a). A driver does the
+    /// same, toward the kept target, when a matchmaker answers it `Stopped`
+    /// with no successor; a steady leader sends no matchmaking request, so
+    /// the controller asks, and a silent member of the kept target needs a
+    /// new target, which only the controller names. The
     /// driver drops the order when the node believes another generation or
     /// runs a handover already.
     FinishHandover {
-        /// The leader that the view saw.
-        leader: NodeId,
+        /// The node that runs the finish: the leader that the view saw, or,
+        /// with no leader, the fresh node with the highest ballot.
+        node: NodeId,
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
         /// The target that the stop named, as the stopped matchmakers keep
-        /// it.
+        /// it, or that target with its silent members replaced.
         target: Vec<MatchmakerId>,
+        /// The silent members of the kept target that `target` replaces;
+        /// empty when `target` is the kept target.
+        replaced: Vec<MatchmakerId>,
     },
     /// The leader `leader` tells the matchmaker `matchmaker` that the set
     /// of `generation` it believes was chosen (rule 15): the `Chosen`

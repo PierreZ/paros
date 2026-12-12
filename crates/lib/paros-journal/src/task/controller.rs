@@ -296,10 +296,11 @@ impl<N: Network> Controller<'_, N> {
             Order::Retire { node, .. } => (node, ClientCall::Retire),
             Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
             Order::FinishHandover {
-                leader,
+                node,
                 generation,
                 target,
-            } => (leader, ClientCall::FinishHandover { generation, target }),
+                ..
+            } => (node, ClientCall::FinishHandover { generation, target }),
             Order::HandOver {
                 leader,
                 generation,
@@ -353,11 +354,17 @@ fn mark_decision(decision: &Decision) {
         Decision::Order(Order::StepDown { .. }) => {
             probe!(reachable, "paros-journal: controller: order a step down");
         }
-        Decision::Order(Order::FinishHandover { .. }) => {
+        Decision::Order(Order::FinishHandover { replaced, .. }) => {
             probe!(
                 reachable,
                 "paros-journal: controller: order to finish a handover"
             );
+            if !replaced.is_empty() {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: finish toward a new target"
+                );
+            }
         }
         Decision::Order(Order::HandOver { .. }) => {
             probe!(

@@ -231,6 +231,19 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
   finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
   target, so any number of finishers choose one successor (`specs/tla/handover/`).
+- **A handover whose target lost a member (2026-12-12, the rot level of journal-sim, under
+  Pierre's go for #1736).** A reconfigurer waits for the bootstrap of every member of its target
+  before its decree, so a member of the kept target that lost its store, or that stays down,
+  holds every finish for ever. A campaign that meets the stopped set finishes it by itself, so no
+  campaign wins and no leader can take an order. Once the stop stood for
+  `Policy::install_ticks` ticks (`View::stopped_for`), rule 3a replaces each member of the kept
+  target that sent no feedback for that long by a spare matchmaker that answers, and orders the
+  finish toward that new target (`Order::FinishHandover::replaced`). With no fresh leader it
+  orders the fresh node with the highest ballot, the last to campaign, and only to replace. The
+  caller that names a new target of live members when a member of the last one is down is the
+  `Retarget` of `specs/tla/handover/`, which its liveness checks need. The decree keeps the
+  choice safe: a prior vote for the kept target is adopted (P2c), and a chosen set with a lost
+  member is then a case of rule 3b.
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
   journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
   the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler

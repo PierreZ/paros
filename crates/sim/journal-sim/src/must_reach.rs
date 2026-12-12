@@ -402,6 +402,10 @@ pub const MUST_REACH: &[Must] = &[
         "rule 3a: a handover that its node left is finished (#1715)",
     ),
     mark(
+        "paros-journal: controller: finish toward a new target",
+        "rule 3a: a silent member of the kept target is replaced by a spare matchmaker",
+    ),
+    mark(
         "paros-journal: controller: hand over off a stuck matchmaker",
         "rule 3b: a matchmaker that does not serve the set in force is replaced (#1736)",
     ),

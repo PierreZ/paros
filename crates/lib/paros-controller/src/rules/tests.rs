@@ -849,10 +849,112 @@ fn rule_3a_orders_the_finish_of_a_stopped_set() {
     assert_eq!(
         decide(&view),
         Decision::Order(Order::FinishHandover {
-            leader: NodeId(1),
+            node: NodeId(1),
             generation: MatchmakerGeneration(0),
             target,
+            replaced: Vec::new(),
         })
+    );
+}
+
+/// A view where matchmakers 0 and 1 report generation 0 stopped toward
+/// `[0, 1, 4]`, matchmaker 5 answers as a spare, and matchmaker 4 is never
+/// heard. Node 1 leads when `leading`; else node 2 campaigned last. Each
+/// node and each heard matchmaker reports again at each of `ticks` ticks.
+fn stopped_toward_a_silent_member(leading: bool, ticks: u64) -> View {
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)];
+    let observe = |view: &mut View| {
+        if leading {
+            view.observe_node(leader(&config, &[]));
+            view.observe_node(follower(2, &config));
+        } else {
+            // Node 2 campaigned last, above the ballot that the others
+            // follow.
+            view.observe_node(follower(1, &config));
+            view.observe_node(NodeFeedback {
+                ballot: ballot(LEADS.round + 1, 2),
+                ..follower(2, &config)
+            });
+        }
+        view.observe_node(follower(3, &config));
+        for id in 0..2 {
+            view.observe_matchmaker(MatchmakerFeedback {
+                active: false,
+                stopped_toward: Some(target.clone()),
+                ..matchmaker(id, &config)
+            });
+        }
+        view.observe_matchmaker(matchmaker(2, &config));
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            ..matchmaker(5, &config)
+        });
+    };
+    observe(&mut view);
+    for _ in 0..ticks {
+        view.tick();
+        observe(&mut view);
+    }
+    view
+}
+
+fn spare_matchmakers(ids: &[u64]) -> Spares {
+    Spares {
+        nodes: Vec::new(),
+        matchmakers: ids.iter().copied().map(MatchmakerId).collect(),
+    }
+}
+
+#[test]
+fn rule_3a_finishes_toward_a_new_target_off_a_silent_member() {
+    let view = stopped_toward_a_silent_member(true, POLICY.install_ticks);
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(5)],
+            replaced: vec![MatchmakerId(4)],
+        })
+    );
+}
+
+#[test]
+fn rule_3a_keeps_the_target_until_the_stop_stood_long_enough_or_with_no_spare() {
+    let kept = Decision::Order(Order::FinishHandover {
+        node: NodeId(1),
+        generation: MatchmakerGeneration(0),
+        target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)],
+        replaced: Vec::new(),
+    });
+    // The stop is too recent: a member may only restart.
+    let view = stopped_toward_a_silent_member(true, POLICY.install_ticks - 1);
+    assert_eq!(evaluate(&view, &spare_matchmakers(&[5]), &POLICY), kept);
+    // No spare answers.
+    let view = stopped_toward_a_silent_member(true, POLICY.install_ticks);
+    assert_eq!(evaluate(&view, &spare_matchmakers(&[]), &POLICY), kept);
+    // A spare inside the kept target is no spare.
+    assert_eq!(evaluate(&view, &spare_matchmakers(&[1]), &POLICY), kept);
+}
+
+#[test]
+fn rule_3a_with_no_leader_orders_the_node_of_the_highest_ballot_only_to_replace() {
+    let view = stopped_toward_a_silent_member(false, POLICY.install_ticks);
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(2),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(5)],
+            replaced: vec![MatchmakerId(4)],
+        })
+    );
+    // A finish toward the kept target is what a campaign does by itself.
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[]), &POLICY),
+        Decision::Hold(HoldReason::NoLeader)
     );
 }
 

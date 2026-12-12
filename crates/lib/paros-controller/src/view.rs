@@ -44,6 +44,10 @@ pub struct View {
     /// The latest generation that a member reported it serves, and the
     /// ticks since the first such report. Empty until one does.
     serving: Option<(MatchmakerGeneration, u64)>,
+    /// The latest generation that a member reported stopped toward a
+    /// target, and the ticks since the first such report. Empty until one
+    /// does.
+    stopped: Option<(MatchmakerGeneration, u64)>,
 }
 
 impl View {
@@ -120,6 +124,12 @@ impl View {
         {
             self.serving = Some((generation, 0));
         }
+        if feedback.stopped_toward.is_some()
+            && feedback.set.contains(id)
+            && self.stopped.is_none_or(|(latest, _)| generation > latest)
+        {
+            self.stopped = Some((generation, 0));
+        }
         self.matchmakers.insert(id, Aged { feedback, age: 0 });
         assert!(
             self.matchmakers.len() <= before + 1,
@@ -148,7 +158,7 @@ impl View {
         for aged in self.matchmakers.values_mut() {
             aged.age = aged.age.saturating_add(1);
         }
-        if let Some((_, ticks)) = &mut self.serving {
+        for (_, ticks) in self.serving.iter_mut().chain(self.stopped.iter_mut()) {
             *ticks = ticks.saturating_add(1);
         }
         assert!(
@@ -199,6 +209,16 @@ impl View {
     #[must_use]
     pub fn serving_for(&self, generation: MatchmakerGeneration) -> Option<u64> {
         self.serving
+            .filter(|(latest, _)| *latest == generation)
+            .map(|(_, ticks)| ticks)
+    }
+
+    /// The ticks since a member first reported its set of `generation`
+    /// stopped toward a target, when `generation` is the latest generation
+    /// that a member reported stopped; `None` otherwise.
+    #[must_use]
+    pub fn stopped_for(&self, generation: MatchmakerGeneration) -> Option<u64> {
+        self.stopped
             .filter(|(latest, _)| *latest == generation)
             .map(|(_, ticks)| ticks)
     }

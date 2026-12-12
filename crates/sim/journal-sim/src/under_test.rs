@@ -1010,7 +1010,10 @@ impl Tasks for ParosJournal {
         let m = ctx.random().random_range(1..3usize);
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
-        let spare_matchmakers = ctx.random().random_range(0..3usize);
+        // A seed whose disks may rot can lose a matchmaker store: it has a
+        // spare matchmaker to heal onto (rule 3b of the controller).
+        let rots = self.level >= Level::Rot;
+        let spare_matchmakers = ctx.random().random_range(usize::from(rots)..3);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
