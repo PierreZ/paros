@@ -217,6 +217,22 @@ const CRASH_ODDS: u64 = 150;
 const CRASH_ODDS_DENSE: u64 = 5;
 /// One past the sparsest odds of a dense seed.
 const CRASH_ODDS_DENSE_MAX: u64 = 40;
+/// What the chaos does to the `Accepted`s and `Nack`s bound for a proxy
+/// leader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyAnswers {
+    /// The network delivers them as it delivers any message.
+    Delivered,
+    /// The network loses every one of them during the chaos, in three in
+    /// four seeds of a walk with proxy leaders, and those proxies keep a
+    /// round for ten election timeouts more. A proxy's rounds then stay
+    /// open until a crash, an eviction or a new leadership's delegation
+    /// closes them, and the last one is [`reach::PROXY_SUPERSEDED`]. A lost
+    /// message is a fault the contract allows: a leader's take-back still
+    /// decides each round, and the calm phase loses none.
+    Lost,
+}
+
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
 /// The first replica's id; replicas are never acceptors.
@@ -348,6 +364,9 @@ pub struct Cluster {
     expire_after: u64,
     /// One crash before a persist in this many drains: drawn per seed.
     crash_odds: u64,
+    /// What the chaos does to the answers bound for the proxy leaders:
+    /// drawn per seed.
+    proxy_answers: ProxyAnswers,
     /// The highest ballot a leader was seen at.
     leader_ballot: Option<paros_consensus::Ballot>,
     /// The ballots [`Mutant::EarlyGc`] asked GC at.
@@ -523,6 +542,12 @@ impl Model for Cluster {
                 self.drain_node(id, cx);
             }
             (Party::Proxy(id), Wire::Paxos(msg)) => {
+                if self.proxy_answers == ProxyAnswers::Lost
+                    && !self.calmed
+                    && matches!(msg, Message::Accepted { .. } | Message::Nack { .. })
+                {
+                    return;
+                }
                 let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
                     return;
                 };
@@ -852,6 +877,16 @@ impl Cluster {
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
+        let proxy_answers = if flavor.proxies > 0 && cx.rng().chance(3, 4) {
+            ProxyAnswers::Lost
+        } else {
+            ProxyAnswers::Delivered
+        };
+        let expire_after = if proxy_answers == ProxyAnswers::Lost {
+            expire_after + 10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)
+        } else {
+            expire_after
+        };
         let mut cluster = Self {
             config,
             nodes: Vec::new(),
@@ -869,6 +904,7 @@ impl Cluster {
             take_back_after,
             expire_after,
             crash_odds,
+            proxy_answers,
             leader_ballot: None,
             early_gc: BTreeSet::new(),
             tracer: trace::Tracer::default(),
