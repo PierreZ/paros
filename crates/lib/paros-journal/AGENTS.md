@@ -99,8 +99,11 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and `run_node` then returns `Ok(())`.
 - `src/race.rs` → `first` (the first of two futures) and `Mailbox` (one
   answer for one waiting call), std only.
-- `examples/journal.rs` → the one example, run by the `checks` job. It has
-  its own small executor, since the crate has no runtime. Its last step
+- `examples/journal.rs` → the one example, run by the `checks` job: the
+  story, each call with what it asserts. `examples/common/` holds the rest:
+  the four traits in memory (`disks.rs`, `wire.rs`, `clock.rs`), a small
+  executor (`executor.rs`, the crate has no runtime) and `machines.rs`,
+  which runs the tasks, loses a disk and brings a machine back. Its last step
   wipes the disk of node 2, shows `run_node` refuse the blank disk, runs
   the machine again as spare node 5, and lets the controller move the
   journal onto it.

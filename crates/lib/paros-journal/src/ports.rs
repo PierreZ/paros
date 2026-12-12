@@ -116,7 +116,8 @@ pub trait Clock {
     async fn sleep(&self, duration: Duration);
 }
 
-/// The random values of a task: the election timeouts.
+/// The random values of a task: the election timeouts, the first call id
+/// of a handle and of a controller.
 pub trait Random {
     /// A value drawn in `range`, `low..high`, with `low < high`.
     fn between(&self, low: u64, high: u64) -> u64;

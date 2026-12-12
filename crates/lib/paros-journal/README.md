@@ -5,30 +5,44 @@ tasks, and has a durable, ordered, fenced journal with four calls: write,
 read, set leader and truncate. The journal is Matchmaker Paxos from
 `paros-consensus`, as the core builds it.
 
-This version runs in the simulation only (stage 1 of the journal plan): one
-journal, a single writer, a majority, and a fixed set of matchmakers. The
-nodes change: an operator moves the journal onto spare nodes of the pool
-(`Handle::reconfigure`) and retires the nodes that left (`Handle::retire`).
-A journal controller (`task::run_controller`, the rules of
-`paros-controller`) does the same with nobody watching: it replaces a node
-that stays silent, for example a node whose disk was wiped, with a spare. A
-wiped node never runs again under its id: its storage holds no identity
+The nodes and the matchmakers change. An operator moves the journal onto
+spare nodes of the pool (`Handle::reconfigure`), retires the nodes that left
+(`Handle::retire`), and hands the matchmakers over to another set of the
+matchmaker pool (`Handle::hand_over_matchmakers`). A journal controller
+(`task::run_controller`, the rules of `paros-controller`) does the same with
+nobody watching: it replaces a node that stays silent, for example a node
+whose disk was wiped, with a spare, and it finishes a handover that stopped.
+A wiped node never runs again under its id: its storage holds no identity
 mark, and `run_node` refuses it.
+
+The library does no I/O. `paros-journal-moonpool` implements its four traits
+on moonpool: the network on moonpool-rpc and the storage on moonpool-journal.
+
+`docs/architecture/02-2-journal-calls.md` (§2.17) says what each call
+promises, each refusal, and what "no answer" means for the caller. The
+limits of this version are in §12.6 of
+`docs/architecture/12-known-limits-v1.md`: one writer, majorities only, a
+lost matchmaker store that is not healed under its id, one journal for each
+set of tasks, formats of version 0, and the simulation only (L29), with the
+bounds of L21, L25, L27 and L28.
 
 ## Reading order
 
 1. `examples/journal.rs`: a program that is not paros. It runs three nodes,
    two spare nodes, three matchmakers, a spare matchmaker, a journal
-   controller and one handle in one process, on a storage and a network in
-   memory, and makes the four calls. Then it moves the journal onto a spare
-   node, retires the node that left, and hands the matchmakers over. Last,
-   a node loses its disk, its machine comes back as the other spare, and the
-   controller moves the journal onto it.
+   controller and one handle in one process, and makes the four calls. Then
+   it moves the journal onto a spare node, hands the matchmakers over, and
+   retires the node that left. Last, a node loses its disk, its machine
+   comes back as the other spare, and the controller moves the journal onto
+   it. The file is the story; `examples/common/` holds what a real program
+   puts in its place: the storage and the network in memory, the clock, the
+   random values, a small executor, and the machines that run the tasks.
 2. `src/ports.rs`: the four traits that a program implements: the storage,
    the network, the clock and the random values. The library does no I/O
    and starts no runtime.
 3. `src/handle.rs`: the four calls, their answers and their refusals, and
-   the three calls of an operator: members, reconfigure, retire.
+   the four calls of an operator: members, reconfigure, retire, hand over
+   the matchmakers.
 4. `src/task.rs` and `src/task/`: the tasks, one plain loop for each kind of
    role (a node, a matchmaker, a journal controller). The node and the
    matchmaker loops take one input, step their role, write the batch, and

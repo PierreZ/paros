@@ -2,8 +2,43 @@
 
 The simulation of one paros journal under moonpool-sim: clients make the
 four calls, an operator and journal controllers change the nodes and the
-matchmakers, faults stay on while they run, and five judges read one event
+matchmakers, faults stay on while they run, and six judges read one event
 stream. `AGENTS.md` is the map of the code.
+
+## The judges
+
+Each judge is a pure state machine over the event stream. It shares no code
+and no type with the journal, so it cannot agree with a bug. Each one has
+hand-written histories in `tests/judges.rs`, and each red test names its
+rule.
+
+- **chain**: the writers write one hash chain. Every acknowledged block is
+  in the chain at its position, with no hole, no swap and no lost block.
+- **fresh reads**: a read never sees a journal older than what a client
+  already learned from an earlier answer.
+- **fence**: once a set leader replaced a writer, no write or truncate of
+  that writer sent after the answer is accepted.
+- **inputs**: each input that the journal must refuse (the unset leader
+  uuid, an empty write, a change outside the pool, a forged tag, and more)
+  gets exactly the refusal that the journal promises.
+- **votes**: an acceptor never takes back what it promised or voted, and
+  never sends a vote that it wrote below its promise. Known limit: a stale
+  accept below the promise that the acceptor writes and never sends stays
+  green (L24 of `docs/architecture/12-known-limits-v1.md`).
+- **settle**, the judge of the quiet tail: after the faults stop, the
+  journal converges to one stable state. Each move, retirement, handover of
+  the matchmakers and heal of a wiped node that started ends; one live node
+  leads; each member follows the leader's configuration; each matchmaker of
+  the set in force serves it; and one more write is acknowledged. A
+  matchmaker of an old set that never learns its successor is not judged
+  (L26); rule 15 of `paros-controller` tells a member of the set in force
+  that missed the publication, and rule 3b replaces a member that lost its
+  store.
+
+The fault levels stay inside what the journal can heal (Pierre,
+2026-12-12: no excuses, and the system always converges), but at the edge
+of what its F allows. No process is lost for good at any level, and moonpool
+never wipes the disk of a matchmaker process.
 
 ## The nightly run
 

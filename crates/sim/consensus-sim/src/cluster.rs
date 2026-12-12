@@ -149,10 +149,10 @@ pub mod reach {
     pub const FENCED: &str = "cluster: a superseded writer's write was refused";
     /// A `Truncate` raised `first_seq`.
     pub const TRUNCATE_MOVED: &str = "cluster: a truncate raised first_seq";
-    /// A crash lost a write that no fsync covered. A flavor reaches it
-    /// only with a chosen-index write in a batch of its own; no seed of
-    /// the flavors with matchmakers, or of proxies on a grid, reached it in
-    /// 60 seeds.
+    /// A crash lost a write that no fsync covered. Only a chosen-index
+    /// write in a batch of its own leaves such a write; `node_weight` picks a
+    /// node with one first, and `drain_node` crashes a node in that window
+    /// at `CRASH_ODDS_DENSE`.
     pub const LOST_UNSYNCED: &str = "cluster: a crash lost a write no fsync covered";
     /// A node campaigned while a leader stood.
     pub const USURPED: &str = "cluster: a node campaigned while a leader stood";
@@ -201,8 +201,22 @@ const TIMEOUT_MIN: u64 = 3;
 const TIMEOUT_SPREAD: u64 = 6;
 /// The driver's resend budgets for the proxies of a seed.
 const BUDGET_SPREAD: u64 = 4;
-/// One crash in this many drains, at each of the two crash points.
+/// One crash in this many drains between a persist and its send (when the
+/// persist left no write unsynced), and, in half of the seeds, before the
+/// persist.
 const CRASH_ODDS: u64 = 150;
+/// The other half of the seeds draws the odds of a crash before the persist
+/// from this up to, not including, [`CRASH_ODDS_DENSE_MAX`] (swarm). A walk has only a few
+/// hundred write batches in its chaos, so at 1 in 150 alone no crash before
+/// a durable batch happens in about 1 walk in 8. A node that crashes reboots
+/// on its durable state, so the denser crashes stay inside the contract of
+/// the core. A crash between a persist and its send is dense only while the
+/// persist left writes no fsync covers; otherwise it keeps [`CRASH_ODDS`],
+/// because dense crashes there take the open rounds of the proxy leaders
+/// away before a new leader supersedes them.
+const CRASH_ODDS_DENSE: u64 = 5;
+/// One past the sparsest odds of a dense seed.
+const CRASH_ODDS_DENSE_MAX: u64 = 40;
 /// A party drains at most this many batches in a row.
 const DRAIN_LIMIT: usize = 64;
 /// The first replica's id; replicas are never acceptors.
@@ -332,6 +346,8 @@ pub struct Cluster {
     take_back_after: u64,
     /// The re-sends a proxy gives a round before it evicts it.
     expire_after: u64,
+    /// One crash before a persist in this many drains: drawn per seed.
+    crash_odds: u64,
     /// The highest ballot a leader was seen at.
     leader_ballot: Option<paros_consensus::Ballot>,
     /// The ballots [`Mutant::EarlyGc`] asked GC at.
@@ -640,6 +656,18 @@ impl Model for Cluster {
     }
 
     fn calm(&mut self, cx: &mut Cx<'_, Self>) {
+        // The last loss of the chaos: every `Accept`
+        // and `Accepted` in flight. The network may lose any message, and a
+        // round whose messages are lost decides by the driver's re-send, a
+        // take-back or a new election; with no crash or election after the
+        // loss, only the re-send is left (`Mutant::NoResend`, which the
+        // liveness judge must see).
+        cx.drop_where(|envelope| {
+            matches!(
+                envelope.msg,
+                Wire::Paxos(Message::Accept { .. } | Message::Accepted { .. })
+            )
+        });
         self.calmed = true;
         // A pool that lags the deployment's registry is a fault of the
         // walk. The contract of the core: the driver admits to the pool
@@ -819,6 +847,11 @@ impl Cluster {
         let rule = Phase2Rule::new(&members, flavor.quorum);
         let take_back_after = 1 + cx.rng().below(3);
         let expire_after = 1 + cx.rng().below(BUDGET_SPREAD);
+        let crash_odds = if cx.rng().chance(1, 2) {
+            CRASH_ODDS
+        } else {
+            CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
+        };
         let mut cluster = Self {
             config,
             nodes: Vec::new(),
@@ -835,6 +868,7 @@ impl Cluster {
             next_uuid: 0,
             take_back_after,
             expire_after,
+            crash_odds,
             leader_ballot: None,
             early_gc: BTreeSet::new(),
             tracer: trace::Tracer::default(),
@@ -1216,7 +1250,7 @@ impl Cluster {
         let replicas = self.replica_ids();
         for _ in 0..DRAIN_LIMIT {
             let chaos = cx.phase() == Phase::Chaos;
-            let crash_before = chaos && cx.rng().chance(1, CRASH_ODDS);
+            let crash_before = chaos && cx.rng().chance(1, self.crash_odds);
             let crash_between = chaos && cx.rng().chance(1, CRASH_ODDS);
             let mutant = self.flavor.mutant;
             let site = self.node_mut(id);
@@ -1288,7 +1322,13 @@ impl Cluster {
                 // A fault stopped it between the persist and the send.
                 return;
             }
-            if crash_between {
+            // A persist that left writes no fsync covers opens a short window
+            // (the next synced batch closes it): the node crashes in it at the
+            // densest odds, and the crash may lose them
+            // ([`reach::LOST_UNSYNCED`]), as the contract allows.
+            let window =
+                chaos && self.node(id).unsynced() > 0 && cx.rng().chance(1, CRASH_ODDS_DENSE);
+            if crash_between || window {
                 sometimes!(true, reach::CRASH_BEFORE_SEND);
                 self.crash_node(id, cx);
                 cx.crashed(&Party::Node(id));
@@ -1834,7 +1874,8 @@ impl Cluster {
     /// ballot), but hears every `Commit`. So a leader learns a
     /// slot chosen above its ballot while it still leads, the window that
     /// [`Cluster::pick_leader`] meets. A lost message is a fault the contract
-    /// allows; once the faults stop, nothing is lost.
+    /// allows; once the faults stop (after the last loss at `calm`),
+    /// nothing is lost.
     fn deafens(&self, id: NodeId, msg: &Message) -> bool {
         if self.calmed {
             return false;

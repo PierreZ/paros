@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21, L25, L26 and L27 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L24 to L29 about the journal library (§12.6). L22 and L23 were closed and their numbers are not used again. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -162,10 +162,11 @@ when its part is built again.
   refusal such as "not the leader", so the caller can see a refusal of a call that took effect.
   The network of paros-journal-moonpool sends the two copies of a repeated packet one after the
   other, as two frames, so a cut that falls between them and lasts longer than `pending_ticks`
-  brings the copy late. Also, a sender that restarts at the same address and counts its call ids
-  from zero again has its first calls dropped for that time (a handle; the journal controller
-  draws its first id since #1729 (controller across restarts)): no call is lost for good, the
-  sender times out and sends a new id. The refused-then-applied case is red in the chain judge
+  brings the copy late. A sender that restarts at the same address draws the first id of its
+  calls at random (the journal controller since #1729 (controller across restarts), the handle
+  since the fresh review C5 of the stage 1 close-out): with ids that count from zero again, the
+  node would drop the new call as a copy of the old one, and the answer to the old call would
+  reach the new call. A handle also takes a write answer only at the position it asked for. The refused-then-applied case is red in the chain judge
   of journal-sim (a refused truncate allows no `first_seq`); no seed has reached it, since a
   copy must come after `pending_ticks`. A call that takes effect at most once, whatever the
   delay (a table of the applied calls in the replicated state), is a change of the core: it
@@ -181,9 +182,26 @@ when its part is built again.
   member of the set in force that lost its store cannot activate on that order (it holds no
   bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
   its feedback is fresh, a cost of one `Chosen` per beat of the controller, until rule 3b of
-  `paros-controller` hands the set over off it (#1736; L27 says why such a store must stay
+  `paros-controller` hands the set over off it (#1736; L28 says why such a store must stay
   down).
-- **L27. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
+- **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
+  close-out, 2026-12-12). These bounds are known and not checked at the call:
+  - A node remembers each client call that it took, and each call that waits, for
+    `pending_ticks` (L25), with no limit on their count: a client that sends many call ids grows
+    the memory of the node by its call rate times `pending_ticks`.
+  - The mailbox of a task in paros-journal-moonpool holds at most `MAILBOX_PACKETS` packets and
+    `MAILBOX_FRAMES` frames of bytes (an empty mailbox always takes one packet). A packet beyond
+    either bound is dropped, as a lost packet is.
+  - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
+    in one batch, so a registry above about 65,000 registrations is refused at every load, and
+    the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
+  - The metainfo of a node store (its configuration and its sealed state) must fit one
+    metainfo block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large
+    ids does not fit, and the node does not format.
+  - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
+    journal must use it: a runtime with a smaller frame drops a large packet with no error at
+    the sender.
+- **L28. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
   bootstrap member of generation 0 is guarded: a store with no format mark boots inactive
   (#1670 (wiped matchmaker guard)). A member of a later set whose store is lost would boot
   `Fresh` and inactive, hold a duplicate `Bootstrap` of the set in force that the network
@@ -194,3 +212,37 @@ when its part is built again.
   member). paros-journal has an identity mark for a node, none for a matchmaker; journal-sim
   never loses a matchmaker store (a wipe of a matchmaker process is out of its contract). An
   identity mark for a matchmaker store would close it.
+- **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
+  by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
+  user that needs it: stage 2 lifts the first one for the election library, and parosd is the
+  user of the others.
+  - **One writer.** A journal of `paros-journal` is single-writer: a `Write` and a `Truncate`
+    carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core has
+    `WriterMode::Multi`, but no walk of consensus-sim runs its fold, and the TLA+ model of its
+    rules is not in the tree (the batcher models and walks cover the batches of a journal of
+    many writers, not the switch of modes). Stage 2 verifies it in the core first, then adds
+    many writers to the journal.
+  - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
+    quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
+    controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
+    spare outside a pool, and a new configuration that loses a column) never fire in this
+    journal: it has one pool for every node, and only majorities.
+  - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
+    under its id, and the controller moves the journal onto a spare. A matchmaker has no
+    identity mark, so the deployment keeps a matchmaker with a lost store down, and rule 3b
+    of `paros-controller` replaces it (L28). journal-sim never wipes the disk of a
+    matchmaker process.
+  - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
+    task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
+    paros-journal-moonpool can carry the tasks of many journals, each at its own address. A
+    service that holds many journals on one machine (parosd) adds its own key above this.
+  - **Formats of version 0.** The packets carry the types of `paros-consensus` in `postcard`
+    over their `serde` derives, inside one protobuf envelope, and the stores of
+    paros-journal-moonpool keep the layout of today. Nothing reads an older format: a change
+    of a type of the core changes the bytes on the wire and on the disk. The formats freeze
+    with parosd.
+  - **The simulation only.** paros-journal-moonpool runs only under moonpool-sim, and
+    journal-sim judges the two crates there; the example of paros-journal runs in one process
+    on its own executor. moonpool comes from one git commit until it publishes, so neither
+    crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
+    the network are public: there is no tenant and no token.

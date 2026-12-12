@@ -52,17 +52,27 @@ pub(super) fn ballot(ballot: paros_consensus::Ballot) -> Ballot {
 /// The storage of a matchmaker, recorded.
 pub struct RecordedMatchmakerStorage<S> {
     /// The storage of the matchmaker.
-    pub inner: S,
+    inner: S,
     /// Where the events go.
-    pub recorder: Recorder,
+    recorder: Recorder,
     /// The generation of the last chosen set recorded since this boot.
-    pub learned: Option<u64>,
+    learned: Option<u64>,
     /// The sets that the matchmaker holds a bootstrap for, by generation:
     /// a member installs only the registry of one of them, once chosen.
-    pub bootstraps: BTreeMap<u64, Vec<MatchmakerRef>>,
+    bootstraps: BTreeMap<u64, Vec<MatchmakerRef>>,
 }
 
 impl<S> RecordedMatchmakerStorage<S> {
+    /// The storage `inner` of a matchmaker that boots, recorded.
+    pub fn new(inner: S, recorder: &Recorder) -> Self {
+        Self {
+            inner,
+            recorder: recorder.clone(),
+            learned: None,
+            bootstraps: BTreeMap::new(),
+        }
+    }
+
     /// Remembers the bootstraps of `scalars` and records their successor
     /// once.
     fn learn(&mut self, scalars: &MatchmakerHardState) {

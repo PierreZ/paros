@@ -11,6 +11,9 @@ That folder was removed with the journal crates; it is at the git tag `journal-d
 heading below stays so that a reference such as "§2.10" in an issue, a PR or another chapter
 still finds where design A had its rule. What stays here is the part of the service around the
 journal.
+§2.17 ([02-2-journal-calls.md](02-2-journal-calls.md)) describes the calls of `paros-journal`, the
+journal library that is built today: what each call promises, each refusal, and what "no
+answer" means.
 
 To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/02-data-plane.md` §J2 at the tag `journal-design-a` (the calls and the two modes).
 
