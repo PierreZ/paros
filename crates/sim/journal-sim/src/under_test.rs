@@ -693,6 +693,7 @@ impl Tasks for ParosJournal {
                         me: id,
                         config: config.clone(),
                         kept: Mutex::new(Vec::new()),
+                        accepts: AtomicU64::new(0),
                     };
                     run_node(&config, id, storage, rounds, network, clock, random).await
                 } else {

@@ -1135,10 +1135,11 @@ fn a_rewrite_with_another_value_than_the_held_vote_is_red() {
 }
 
 #[test]
-fn a_send_after_a_rewrite_below_the_promise_is_red() {
-    // The vote at (1, 1) was written at its ballot and sent. A scrub writes
-    // it again below a promise of (2, 1): a send of it after the rewrite
-    // is a stale accept, since the acceptor answers only at its promise.
+fn a_send_after_a_rewrite_below_the_promise_is_green() {
+    // The vote at (1, 1) was written at its ballot. A scrub writes it again
+    // below a promise of (2, 1). The rewrite adds no vote: the vote was
+    // already there, and the promise of (2, 1) reported it. A send of it is
+    // no stale accept.
     let (mut h, _) = start();
     h.push(Event::Promise {
         acceptor: AcceptorId(1),
@@ -1150,13 +1151,41 @@ fn a_send_after_a_rewrite_below_the_promise_is_red() {
         ballot: Ballot { round: 1, node: 1 },
         value: 7,
     });
-    let at = h.push(Event::VoteSent {
+    h.push(Event::VoteSent {
         acceptor: AcceptorId(1),
         slot: 0,
         ballot: Ballot { round: 1, node: 1 },
         value: 7,
     });
-    h.assert_red("votes", at, "a stale accept");
+    assert_eq!(h.verdict("votes"), Verdict::Green);
+}
+
+#[test]
+fn a_rewrite_of_a_vote_that_a_higher_vote_replaced_is_red() {
+    // Acceptor 1 voted 7 at slot 0 under (1, 1), then 9 there under (2, 1).
+    // It holds 9 at the slot: a write of 7 under (1, 1) lowers its vote.
+    let (mut h, _) = start();
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 2, node: 1 },
+    });
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 2, node: 1 },
+        value: 9,
+    });
+    h.push(Event::Promise {
+        acceptor: AcceptorId(1),
+        ballot: Ballot { round: 3, node: 1 },
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 7,
+    });
+    h.assert_red("votes", at, "below its");
 }
 
 /// The start, then acceptor 1 promises (3, 1) and boots with its record of
@@ -1239,6 +1268,27 @@ fn a_write_back_of_another_value_than_another_acceptor_voted_there_is_red() {
         slot: 2,
         ballot,
         value: 8,
+    });
+    h.assert_red("votes", at, "below its");
+}
+
+#[test]
+fn a_write_back_after_the_slot_was_written_again_is_red() {
+    // The acceptor wrote 7 at slot 0 under (3, 1), at its promise: that ends
+    // the repair of the damaged record. A write at (1, 1) then lowers its
+    // vote.
+    let mut h = damaged_start();
+    h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 3, node: 1 },
+        value: 7,
+    });
+    let at = h.push(Event::Vote {
+        acceptor: AcceptorId(1),
+        slot: 0,
+        ballot: Ballot { round: 1, node: 1 },
+        value: 7,
     });
     h.assert_red("votes", at, "below its");
 }

@@ -4,21 +4,23 @@
 //! The core refuses such an accept, so the break sits in two wrappers of
 //! the node, outside the core. [`SharedStorage`] lets the network wrapper
 //! write to the storage of the node, and follows the durable promise, the
-//! floor and the ballot of each record. [`StaleAccepts`] keeps the last
-//! accepts that reached the node (the core gets each one as it comes). At
-//! each send of the node, a kept accept whose ballot is now below the
-//! durable promise is taken late: the wrapper writes its vote through the
-//! storage (so the recorder sees a `Vote`), sends the answer through the
-//! network (so the recorder sees a `VoteSent`), and forgets it. The work
-//! waits for a send because a receive must be cancel safe: the loop of the
-//! node drops it when its clock fires, and a write cut there would poison
-//! the storage.
+//! floor and the ballot of each record. [`StaleAccepts`] holds back one
+//! accept in [`HELD_BACK`] from the core, as a lost packet, and keeps the
+//! last [`KEPT`] of them. At each send of the node, a kept accept whose
+//! ballot is now below the durable promise, at a slot that holds no record
+//! at its ballot or above, is taken late: the wrapper writes its vote
+//! through the storage (so the recorder sees a `Vote`), sends the answer
+//! through the network (so the recorder sees a `VoteSent`), and forgets it.
+//! The work waits for a send because a receive must be cancel safe: the
+//! loop of the node drops it when its clock fires, and a write cut there
+//! would poison the storage.
 //! The judge of votes must turn red at the send. The vote of such an accept
 //! is often one that a peer accepted at that ballot: it looks like a
 //! catch-up, and only the rule on what leaves the acceptor sees it.
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::lock::Mutex as AsyncMutex;
@@ -31,6 +33,9 @@ use paros_journal::wire::Packet;
 
 /// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
 pub const KEPT: usize = 64;
+
+/// [`StaleAccepts`] holds back one accept in this many from the core.
+pub const HELD_BACK: u64 = 2;
 
 /// What the wrappers know of the disk of the node.
 #[derive(Debug, Default)]
@@ -141,8 +146,10 @@ pub struct StaleAccepts<N, S> {
     pub me: NodeId,
     /// The journal, for the address of the proposer.
     pub config: JournalConfig,
-    /// The last accepts that reached the node, at most [`KEPT`].
+    /// The last accepts held back from the core, at most [`KEPT`].
     pub kept: Mutex<Vec<Message>>,
+    /// How many accepts reached the node.
+    pub accepts: AtomicU64,
 }
 
 impl<N, S, I> StaleAccepts<N, S>
@@ -152,8 +159,8 @@ where
     I: paros_consensus::Storage,
 {
     /// Writes and answers `message` when it is an accept below the durable
-    /// promise, above the floor, at or above the record of its slot, from
-    /// a node of the journal. Returns whether the accept is spent: taken,
+    /// promise, above the floor, above the record of its slot, from a node
+    /// of the journal. Returns whether the accept is spent: taken,
     /// or never to be taken.
     async fn take_stale(&self, message: &Message) -> io::Result<bool> {
         let Message::Accept {
@@ -171,8 +178,10 @@ where
         };
         let (stale, spent) = {
             let durable = self.storage.durable();
+            // A record at the ballot or above means the core took this
+            // accept, or a later one: a write of it adds no vote.
             let spent = *slot < durable.first
-                || durable.records.get(slot).is_some_and(|held| held > ballot);
+                || durable.records.get(slot).is_some_and(|held| held >= ballot);
             (*ballot < durable.promise, spent)
         };
         if spent || !stale {
@@ -222,19 +231,25 @@ where
     }
 
     async fn receive(&self) -> io::Result<Packet> {
-        let packet = self.inner.receive().await?;
-        if let Packet::Peer {
-            message: message @ Message::Accept { .. },
-            ..
-        } = &packet
-        {
-            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-            if kept.len() == KEPT {
-                kept.remove(0);
+        loop {
+            let packet = self.inner.receive().await?;
+            if let Packet::Peer {
+                message: message @ Message::Accept { .. },
+                ..
+            } = &packet
+                && (self.accepts.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(HELD_BACK)
+            {
+                // Held back: the core never sees it, as a lost packet. A
+                // cancel of the next receive keeps it.
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                if kept.len() == KEPT {
+                    kept.remove(0);
+                }
+                kept.push(message.clone());
+                continue;
             }
-            kept.push(message.clone());
+            return Ok(packet);
         }
-        Ok(packet)
     }
 
     fn host(&self, address: &Address) -> String {

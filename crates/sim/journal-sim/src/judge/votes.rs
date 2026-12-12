@@ -13,13 +13,14 @@
 //!     at the same slot and ballot. A catch-up writes a value that was
 //!     chosen, at the ballot that chose it; a chosen value has the votes of
 //!     a quorum, so at least one other acceptor voted it;
-//!   - a rewrite: the acceptor writes again a vote that it holds in this
-//!     incarnation (written since its boot, or read back at its boot), with
-//!     the same slot, ballot and value. A scrub repairs a damaged copy so,
-//!     and changes no vote;
+//!   - a rewrite: the acceptor writes again the record that it holds at
+//!     the slot in this incarnation (its last write there since its boot,
+//!     or the record read back at its boot), with the same ballot and
+//!     value. A scrub repairs a damaged copy so, and changes no vote. An
+//!     older vote that a higher one replaced is not held;
 //!   - a write-back of a damaged record: the disk reported the slot and
-//!     ballot as damaged at the last boot, and no other acceptor holds
-//!     another value there. An acceptor that learns a chosen value at a
+//!     ballot as damaged at the last boot, the acceptor wrote no record at
+//!     the slot since, and no other acceptor holds another value there. An acceptor that learns a chosen value at a
 //!     slot whose record it lost writes it at the higher of the choosing
 //!     ballot and the lost ballot, so that it never lowers a vote it cast;
 //!     a vote above the choosing ballot carries the chosen value.
@@ -28,8 +29,9 @@
 //!   wrote below the promise of its last incarnation, is held to the same
 //!   rule;
 //! - it never answers with a vote that it wrote below its promise: a
-//!   `VoteSent` of a vote whose last write was below the promise at that
-//!   time is red. An acceptor answers a proposer's accept only once it
+//!   `VoteSent` of a vote that a catch-up, a write-back or a forbidden
+//!   write put below the promise is red. A rewrite marks nothing: the vote
+//!   was already there, and the promise that rose above it reported it. An acceptor answers a proposer's accept only once it
 //!   promised that ballot, so such an answer is a stale accept, and it can
 //!   complete a majority that a newer leader did not see. The promise is
 //!   judged at the time of the write, never at the send: one batch can
@@ -65,6 +67,17 @@ use crate::judge::{Judge, Verdict, red};
 /// One vote of one acceptor: the acceptor, the slot and the ballot.
 type Key = (AcceptorId, u64, Ballot);
 
+/// Why a record below the promise is allowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Below {
+    /// Another acceptor holds the same vote.
+    CatchUp,
+    /// The acceptor writes again the record that it holds.
+    Rewrite,
+    /// The acceptor writes back a record that its disk lost.
+    WriteBack,
+}
+
 /// Turns red when an acceptor takes back a promise or a vote, or answers
 /// with a vote that its promise forbade.
 #[derive(Debug, Default)]
@@ -73,13 +86,14 @@ pub struct Votes {
     promised: BTreeMap<AcceptorId, Ballot>,
     /// The value of each vote, by acceptor, slot and ballot.
     voted: BTreeMap<Key, u64>,
-    /// The votes that each acceptor holds in its incarnation: written since
-    /// its last boot, or read back at it.
-    held: BTreeSet<Key>,
+    /// The record that each acceptor holds at each slot in its
+    /// incarnation, as a ballot and a value: its last write there since its
+    /// last boot, or the record read back at it.
+    held: BTreeMap<(AcceptorId, u64), (Ballot, u64)>,
     /// The records that the disk of each acceptor reported as damaged at
-    /// its last boot, and that it did not write again since.
+    /// its last boot, at a slot where it wrote no record since.
     damaged: BTreeSet<Key>,
-    /// The votes whose last write was below the promise of their acceptor.
+    /// The votes that a write put below the promise of their acceptor.
     written_below: BTreeSet<Key>,
     /// The acceptors that hold a durable vote, by slot, ballot and value.
     holders: BTreeMap<(u64, Ballot, u64), BTreeSet<AcceptorId>>,
@@ -127,7 +141,7 @@ impl Votes {
                 .entry((slot, ballot, value))
                 .or_default()
                 .insert(acceptor);
-            self.held.insert((acceptor, slot, ballot));
+            self.held.insert((acceptor, slot), (ballot, value));
         }
         (first != value).then(|| {
             red(
@@ -167,24 +181,23 @@ impl Votes {
             .any(|(_, holders)| holders.iter().any(|&other| other != acceptor))
     }
 
-    /// The reason why a record of `acceptor` below its promise is allowed,
-    /// or `None` when no rule allows it.
+    /// Why a record of `acceptor` below its promise is allowed, or `None`
+    /// when no rule allows it.
     fn allowed_below(
         &self,
         acceptor: AcceptorId,
         slot: u64,
         ballot: Ballot,
         value: u64,
-    ) -> Option<&'static str> {
-        let key = (acceptor, slot, ballot);
-        if self.voted_elsewhere(acceptor, slot, ballot, value) {
-            Some("catch-up")
-        } else if self.held.contains(&key) && self.voted.get(&key) == Some(&value) {
-            Some("rewrite")
-        } else if self.damaged.contains(&key)
+    ) -> Option<Below> {
+        if self.held.get(&(acceptor, slot)) == Some(&(ballot, value)) {
+            Some(Below::Rewrite)
+        } else if self.voted_elsewhere(acceptor, slot, ballot, value) {
+            Some(Below::CatchUp)
+        } else if self.damaged.contains(&(acceptor, slot, ballot))
             && !self.other_value_elsewhere(acceptor, slot, ballot, value)
         {
-            Some("write-back")
+            Some(Below::WriteBack)
         } else {
             None
         }
@@ -192,8 +205,10 @@ impl Votes {
 
     /// A record of `acceptor` at `slot` and `ballot`, of `value`, written
     /// under the promise `promised`: red when it lies below the promise and
-    /// no rule allows it. A record below the promise is marked, so that a
-    /// later send of it is red.
+    /// no rule allows it. A record below the promise that is not a rewrite
+    /// is marked, so that a later send of it is red. Any record at the slot
+    /// ends the write-back of the damaged records there, as it ends their
+    /// repair in the acceptor.
     fn record(
         &mut self,
         at: u64,
@@ -208,7 +223,7 @@ impl Votes {
         } = vote;
         let key = (acceptor, slot, ballot);
         if ballot < promised {
-            if self.allowed_below(acceptor, slot, ballot, value).is_none() {
+            let Some(why) = self.allowed_below(acceptor, slot, ballot, value) else {
                 return Some(red(
                     at,
                     format!(
@@ -218,12 +233,13 @@ impl Votes {
                         acceptor.0
                     ),
                 ));
+            };
+            if why != Below::Rewrite {
+                self.written_below.insert(key);
             }
-            self.written_below.insert(key);
-        } else {
-            self.written_below.remove(&key);
         }
-        self.damaged.remove(&key);
+        self.damaged
+            .retain(|&(held, at, _)| (held, at) != (acceptor, slot));
         self.vote_once(at, acceptor, slot, ballot, value)
     }
 
@@ -253,7 +269,7 @@ impl Votes {
         }
         // A new incarnation holds what it read back, and its disk reports
         // its damaged records again.
-        self.held.retain(|(held, ..)| *held != acceptor);
+        self.held.retain(|(held, _), _| *held != acceptor);
         self.damaged.retain(|(held, ..)| *held != acceptor);
         self.damaged.extend(
             damaged
