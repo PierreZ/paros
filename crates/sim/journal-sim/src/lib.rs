@@ -2,7 +2,7 @@
 //!
 //! It runs one journal under moonpool-sim: clients make the four calls
 //! (`Write`, `Read`, `Truncate`, `SetLeader`), faults stay on while they
-//! run, and four judges read one event stream. The writers write one hash
+//! run, and six judges read one event stream. The writers write one hash
 //! chain, so a hole, a swap or a lost block breaks the chain that a reader
 //! folds.
 //!
@@ -10,7 +10,7 @@
 //!   can get. These are the simulation's own types.
 //! - [`event`]: the one event stream of a run, held in a [`event::Registry`]
 //!   in memory that survives every reboot.
-//! - [`judge`]: the four judges. Each reads the event stream and gives a
+//! - [`judge`]: the six judges. Each reads the event stream and gives a
 //!   [`judge::Verdict`].
 //! - [`level`]: the fault levels, from no fault to every fault family.
 //! - [`system`]: what a system under test gives the simulation.

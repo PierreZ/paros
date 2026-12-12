@@ -26,6 +26,7 @@ grid-move 0.5
 handover 10
 handover-chain 1.5
 handover-gc 1.5
+handover-heal 0.5
 handover-scalars 2
 matchmaker 6.5
 multi-paxos 20
@@ -36,7 +37,7 @@ read-replica 1
 reconfig-guards 0.5
 reads 19
 reads-live 10
-retire-fence 18.5
+retire-fence 20
 retire-takeover 7
 truncation 8.5
 truncation-reconfig 15

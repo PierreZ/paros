@@ -59,6 +59,15 @@
 (*         matchmaker drops a retirement it recorded. An ordinary campaign   *)
 (*         of a stale belief can still name such a node and be refused.      *)
 (*                                                                           *)
+(* Spare : the one exception to `Rebook = FALSE` (#1711, "spare again").     *)
+(*         "none" = no exception.                                            *)
+(*         "rule" = a reconfiguration may name again a removed node that is  *)
+(*                  a spare again: it runs, it knows no configuration that   *)
+(*                  names it (its fence is 0 and its belief leaves it out:   *)
+(*                  `NodeFeedback::named` is zero), and no matchmaker holds  *)
+(*                  it retired (`MatchmakerFeedback::retired`).              *)
+(*         "noTomb" = the control: the same without the matchmaker leg.      *)
+(*                                                                           *)
 (* Fix : the candidate rules of #1692 (no leader after a check of a named   *)
 (*         node). A check whose node a reconfiguration names fails, but the  *)
 (*         matchmakers that agreed first hold the node retired; when that    *)
@@ -87,7 +96,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS Nodes, Matchmakers, Configs, C0, Leader0, NB, Restarts, Rebook,
           Fence, Ask, OperatorRule, Phase1All, Kinds, Crashes, Abandon,
-          Fix
+          Fix, Spare
 
 Ballots == 1..NB
 Belief  == "belief"
@@ -189,6 +198,14 @@ Removed ==
     {x \in UNION ({C0} \cup {cfgOf[b] : b \in {y \in Ballots : status[y] # "idle"}}) :
         \E r \in Ballots : status[r] # "idle" /\ kind[r] = Reconf /\ x \notin cfgOf[r]}
 
+\* The removed nodes that a reconfiguration may name again (`Spare`).
+SpareAgain(x) ==
+    /\ x \notin retired \cup crashed
+    /\ fence[x] = 0
+    /\ x \notin belief[x][2]
+    /\ Spare = "rule" => \A m \in Matchmakers : \A t \in tomb[m] : t[1] # x
+SparesAgain == IF Spare = "none" THEN {} ELSE {x \in Nodes : SpareAgain(x)}
+
 \* Fix = "skip": a node that heard L (which matchmaker holds which node
 \* retired) skips c when those matchmakers leave no quorum for c.
 SkippedBy(L, c) ==
@@ -209,7 +226,7 @@ Campaign(n, b) ==
 Reconfigure(n, b, c) ==
     /\ IsLeader(n)
     /\ OperatorRule => c \cap retired = {}
-    /\ ~Rebook => c \cap Removed = {}
+    /\ ~Rebook => c \cap Removed \subseteq SparesAgain
     /\ Live(c)
     \* Fix = "skip": a leader refuses a configuration it skips
     \* (`ReconfigureRefusal::Retired`).
@@ -712,6 +729,16 @@ NoTombNamed ==
     [][\A b \in Ballots :
           (status[b] = "idle" /\ status'[b] # "idle" /\ kind'[b] = Reconf)
               => \A m \in Matchmakers : \A t \in tomb[m] : t[1] \notin cfgOf'[b]]_vars
+
+\* Not a real invariant. TLC must find a trace where a reconfiguration
+\* names again a node that an earlier reconfiguration left out: this shows
+\* that the model reaches the exception of `Spare`.
+NoSpareBooked ==
+    ~ \E r, b \in Ballots :
+        /\ r < b
+        /\ status[r] # "idle" /\ kind[r] = Reconf
+        /\ status[b] # "idle" /\ kind[b] = Reconf
+        /\ cfgOf[b] \ cfgOf[r] # {}
 
 \* Not a real invariant. TLC must find a trace where a node retires: this
 \* shows that the model reaches a retirement.

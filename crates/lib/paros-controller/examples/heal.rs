@@ -19,6 +19,12 @@
 //! 4. The leader made a GC floor effective on `{1, 2, 4}`. Node 3 runs again
 //!    outside it and waits for the check of the matchmakers: the controller
 //!    orders its retirement.
+//! 5. Matchmaker 2 restarts on a store that lost what it held: it boots
+//!    inactive, and no `Chosen` can activate it. Once the set served for
+//!    `install_ticks`, the controller orders the leader to hand the set over
+//!    to `{0, 1, 3}`, with the spare matchmaker 3 in place of matchmaker 2.
+//!    The retirement of node 3 waits: its check needs every member of the
+//!    set.
 //!
 //! Run it with `cargo run -p paros-controller --example heal`.
 
@@ -28,13 +34,16 @@ use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
 };
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, HoldReason, Order, Policy, View, evaluate};
+use paros_controller::{Decision, HoldReason, Order, Policy, Spares, View, evaluate};
 
-/// A feedback is fresh for 4 ticks of the controller, and a member is silent
-/// after 2 missed windows. The caller chooses them: the core has no default.
+/// A feedback is fresh for 4 ticks of the controller, a member is silent
+/// after 2 missed windows, and a matchmaker that does not serve the set in
+/// force is stuck once the set served for 8 ticks. The caller chooses them:
+/// the core has no default.
 const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
+    install_ticks: 8,
 };
 
 /// The ballot of node 1's leadership, and the ballot its configuration is
@@ -107,7 +116,10 @@ fn main() {
     for id in 0..3 {
         view.observe_matchmaker(matchmaker(id, &first, SINCE));
     }
-    assert_eq!(evaluate(&view, &[], &POLICY), Decision::Steady);
+    assert_eq!(
+        evaluate(&view, &Spares::default(), &POLICY),
+        Decision::Steady
+    );
     println!("   steady");
 
     println!("== 2. node 3 stops, and no spare is offered");
@@ -121,7 +133,7 @@ fn main() {
             view.observe_matchmaker(matchmaker(id, &first, SINCE));
         }
     }
-    let hold = evaluate(&view, &[], &POLICY);
+    let hold = evaluate(&view, &Spares::default(), &POLICY);
     assert_eq!(
         hold,
         Decision::Hold(HoldReason::NoSpare { node: NodeId(3) })
@@ -130,7 +142,10 @@ fn main() {
 
     println!("== 3. the driver offers node 4");
     view.observe_node(node(4, &first));
-    let spares = [NodeId(4)];
+    let spares = Spares {
+        nodes: vec![NodeId(4)],
+        matchmakers: Vec::new(),
+    };
     let Decision::Order(Order::Reconfigure {
         leader: who,
         ballot,
@@ -186,4 +201,62 @@ fn main() {
         })
     );
     println!("   {order:?}: its driver calls check_retirement, then may_retire");
+
+    stuck_matchmaker(&mut view, &next, bound, spares);
+}
+
+/// Step 5: matchmaker 2 boots inactive, and the driver offers matchmaker 3.
+fn stuck_matchmaker(view: &mut View, next: &AcceptorConfig, bound: Ballot, spares: Spares) {
+    let floor = bound;
+    println!("== 5. matchmaker 2 boots inactive, and the driver offers matchmaker 3");
+    let spares = Spares {
+        matchmakers: vec![MatchmakerId(3)],
+        ..spares
+    };
+    let lost = MatchmakerFeedback {
+        active: false,
+        ..matchmaker(2, next, bound)
+    };
+    let spare = MatchmakerFeedback {
+        id: MatchmakerId(3),
+        active: false,
+        effective: None,
+        ..matchmaker(3, next, bound)
+    };
+    for _ in 0..POLICY.install_ticks {
+        view.tick();
+        view.observe_node(NodeFeedback {
+            since: bound,
+            ballot: bound,
+            ..leader(next, &[], Some(floor))
+        });
+        for id in [2, 4] {
+            view.observe_node(NodeFeedback {
+                since: bound,
+                ballot: bound,
+                ..node(id, next)
+            });
+        }
+        view.observe_node(NodeFeedback {
+            ballot: bound,
+            since: bound,
+            retirement_unchecked: Some(floor),
+            ..node(3, next)
+        });
+        for id in 0..2 {
+            view.observe_matchmaker(matchmaker(id, next, bound));
+        }
+        view.observe_matchmaker(lost.clone());
+        view.observe_matchmaker(spare.clone());
+    }
+    let order = evaluate(view, &spares, &POLICY);
+    assert_eq!(
+        order,
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
+        })
+    );
+    println!("   {order:?}: the leader starts the handover");
 }

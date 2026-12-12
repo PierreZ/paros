@@ -24,8 +24,10 @@
 //!   recorder. The code of the task does not know that it is observed.
 //!
 //! The registry keeps only what a judge reads: the boot, the durable
-//! promises and votes, and each promise and vote that a task sends. The
-//! judge of votes ([`crate::judge::votes`]) reads them.
+//! promises and votes, and each promise and vote that a task sends, which
+//! the judge of votes ([`crate::judge::votes`]) reads; and what each task
+//! reports about itself in its feedback, which the judge of the quiet tail
+//! ([`crate::judge::settle`]) reads.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -38,7 +40,10 @@ use moonpool_sim::{
     shard::{Replica, Replication},
 };
 
-use crate::event::{AcceptorId, Ballot, DamagedRecord, Event, Registry, VoteRecord};
+use crate::event::{
+    AcceptorId, Ballot, DamagedRecord, Event, MatchmakerRef, MatchmakerReport, NodeReport,
+    Registry, VoteRecord,
+};
 use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
 
 /// How long a process that crashed itself on a failed disk stays down, in
@@ -251,13 +256,40 @@ impl Recorder {
         });
     }
 
-    /// The node of this acceptor reports whether it knows a configuration
-    /// that names it.
-    pub fn reports_named(&self, named: bool) {
-        self.record(Event::Named {
+    /// The node of this acceptor reports its state.
+    pub fn reports_node(&self, report: NodeReport) {
+        self.record(Event::NodeReport {
             acceptor: self.acceptor,
-            named,
+            report,
         });
+    }
+
+    /// The matchmaker of this task reports its state.
+    pub fn reports_matchmaker(&self, report: MatchmakerReport) {
+        self.record(Event::MatchmakerReport {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            report,
+        });
+    }
+
+    /// Did the faults stop ([`Event::Quiet`])?
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.registry.quiet()
+    }
+
+    /// The members of the matchmaker set in force
+    /// ([`Registry::matchmakers_in_force`]).
+    #[must_use]
+    pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {
+        self.registry.matchmakers_in_force()
+    }
+
+    /// The highest ballot that an acceptor promised durably
+    /// ([`Registry::highest_promise`]).
+    #[must_use]
+    pub fn highest_promise(&self) -> Option<Ballot> {
+        self.registry.highest_promise()
     }
 
     /// The node of this acceptor retired.

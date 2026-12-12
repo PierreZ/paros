@@ -1,0 +1,425 @@
+//! The judge of the quiet tail: every change of members that started ends,
+//! and the journal settles in one stable state after the faults stop.
+//!
+//! The faults of a level stay inside what the journal can heal, so after
+//! they stop the journal must converge to one stable state. This judge says what "healed" is, from the event
+//! stream alone: the reports of the nodes and of the matchmakers
+//! ([`Event::NodeReport`], [`Event::MatchmakerReport`]), the wipes, the
+//! retirements, the votes and the calls. It knows no paros type.
+//!
+//! The recorder records a report when it changes and once more after
+//! [`Event::Quiet`], so the last report of a task that runs is its state
+//! now, and a task whose last report comes before [`Event::Quiet`] did not
+//! report since the faults stopped. A node is **live** when its disk was
+//! not wiped and it did not retire: a wiped node never runs again under its
+//! id, and a retired node stops for good.
+//!
+//! The journal is **settled** when all of this holds:
+//!
+//! 1. Exactly one live node leads, and it reported after the faults
+//!    stopped. Two leaders means a deposed leader never stepped down.
+//! 2. Its leadership is settled (no election recovery, no repair probe),
+//!    and no configuration other than its own is in force: each move ended,
+//!    its garbage collection effective.
+//! 3. Each member of the configuration in force that is not wiped is live,
+//!    reported after the faults stopped, follows the leader's ballot and
+//!    believes the leader's configuration. So a node that a move booked is
+//!    proven used, not only named: a Phase-2 quorum of the old members can
+//!    end a move alone.
+//! 4. No member that is not wiped missed two windows of beats in a row
+//!    ([`SILENT_WINDOWS`]). One missed window is a beat that a leader change
+//!    or a slow packet cut short, and the next window heals it; two are the
+//!    silence that the journal controller acts on.
+//! 5. No wiped node is a member while a fresh spare is free: a live node
+//!    outside the configuration that no configuration or registration ever
+//!    named, that never voted, and that no matchmaker holds retired. The
+//!    journal controller replaces a silent member with such a spare, so a
+//!    wiped member with a fresh spare free is a heal that did not end. With
+//!    no fresh spare left, the journal cannot heal, and that is the
+//!    contract of the controller.
+//! 6. No matchmaker of the set in force (the highest generation that a
+//!    matchmaker reports) reports it stopped with no known successor: a
+//!    handover of it was left half done. Every matchmaker of the set in
+//!    force reported after the faults stopped, serves that generation and
+//!    is active. A matchmaker outside the set in force is not judged: a
+//!    handover tells a quorum of the old set (quorum everywhere), and the
+//!    old set serves nothing once its successor is chosen.
+//! 7. Each node that left is retired: a node that a configuration or a
+//!    registration named, or that voted, and that is not a member now and
+//!    not wiped. A node that left and forgot it (it reports that no
+//!    configuration names it, and no matchmaker holds it retired) is a
+//!    spare again ([`Settle::spares_again`]); the quiet tail books it, so it
+//!    ends as a member, or it left again and retires. So a retirement that
+//!    waits for the matchmakers' check for ever is unsettled.
+//!
+//! At the end of the run the journal must be settled, and a write first
+//! sent after the faults stopped must be acknowledged: the settled journal
+//! still takes writes. The judge reads only once the stream holds a report
+//! of a node: a system that reports nothing (the stand-in of the runner's
+//! tests) has no changes of members to judge. A seed of a system that
+//! reports never ends green with no report: the quiet tail waits until
+//! [`Settle::unsettled`] is empty, and with no report no node leads. A
+//! campaign of the journal also checks that its seeds report.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Calls, Judge, Verdict, red};
+
+/// The windows of beats in a row that a member misses before the judge
+/// calls it silent: the `silent_windows` of the journal controller that
+/// journal-sim runs.
+pub const SILENT_WINDOWS: u64 = 2;
+use crate::event::{AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped};
+use crate::operation::{Answer, Operation};
+
+/// The judge of the quiet tail.
+#[derive(Debug, Default)]
+pub struct Settle {
+    /// The place of [`Event::Quiet`].
+    quiet: Option<u64>,
+    /// The place of the last event read.
+    last: u64,
+    /// The last report of each node, and its place.
+    nodes: BTreeMap<AcceptorId, (u64, NodeReport)>,
+    /// The last report of each matchmaker, and its place.
+    matchmakers: BTreeMap<MatchmakerRef, (u64, MatchmakerReport)>,
+    /// The nodes whose disk was wiped.
+    wiped: BTreeSet<AcceptorId>,
+    /// The nodes that retired.
+    retired: BTreeSet<AcceptorId>,
+    /// The nodes that a configuration or a registration named, or that
+    /// voted.
+    named: BTreeSet<AcceptorId>,
+    calls: Calls,
+    /// A write first sent after the faults stopped was acknowledged.
+    written: bool,
+}
+
+impl Settle {
+    /// A judge that read `events`.
+    #[must_use]
+    pub fn of(events: &[Stamped]) -> Self {
+        let mut settle = Self::default();
+        for event in events {
+            settle.observe(event);
+        }
+        settle
+    }
+
+    /// Is `node` live: not wiped, not retired?
+    fn live(&self, node: AcceptorId) -> bool {
+        !self.wiped.contains(&node) && !self.retired.contains(&node)
+    }
+
+    /// Did the report at `place` come after the faults stopped?
+    fn fresh(&self, place: u64) -> bool {
+        self.quiet.is_some_and(|quiet| place > quiet)
+    }
+
+    /// The nodes that a matchmaker holds retired, by its last report.
+    fn held_retired(&self) -> BTreeSet<AcceptorId> {
+        self.matchmakers
+            .values()
+            .flat_map(|(_, report)| report.retired.iter().copied())
+            .collect()
+    }
+
+    /// The live node that leads, if exactly one leads; else why not.
+    fn leader(&self) -> Result<(AcceptorId, u64, &NodeReport), String> {
+        let leaders: Vec<(AcceptorId, u64, &NodeReport)> = self
+            .nodes
+            .iter()
+            .filter(|(node, (_, report))| self.live(**node) && report.leading.is_some())
+            .map(|(node, (place, report))| (*node, *place, report))
+            .collect();
+        match leaders.as_slice() {
+            [leader] => Ok(*leader),
+            [] => Err("no live node leads".into()),
+            many => Err(format!(
+                "nodes {:?} all lead: a deposed leader never stepped down",
+                many.iter().map(|(node, ..)| node.0).collect::<Vec<_>>()
+            )),
+        }
+    }
+
+    /// The members of the configuration that the one live leader binds;
+    /// empty when no single live node leads.
+    #[must_use]
+    pub fn members(&self) -> Vec<AcceptorId> {
+        self.leader()
+            .map_or_else(|_| Vec::new(), |(_, _, report)| report.members.clone())
+    }
+
+    /// Did a wipe leave the journal with no fresh spare: a node was wiped,
+    /// and no live node outside the configuration in force is fresh?
+    #[must_use]
+    pub fn no_spare_left(&self) -> bool {
+        !self.wiped.is_empty() && self.fresh_spares(&self.members()).is_empty()
+    }
+
+    /// Did a node retire?
+    #[must_use]
+    pub fn retired_any(&self) -> bool {
+        !self.retired.is_empty()
+    }
+
+    /// Why the journal is not settled now, empty when it is (rules 1 to 7
+    /// of the module). The quiet tail waits until it is empty.
+    #[must_use]
+    pub fn unsettled(&self) -> Vec<String> {
+        let mut why = Vec::new();
+        let members = match self.leader() {
+            Ok((leader, place, report)) => {
+                self.judge_leader(leader, place, report, &mut why);
+                report.members.clone()
+            }
+            Err(no_leader) => {
+                why.push(no_leader);
+                Vec::new()
+            }
+        };
+        self.judge_heal(&members, &mut why);
+        self.judge_matchmakers(&mut why);
+        if !members.is_empty() {
+            let left: Vec<u64> = self
+                .named
+                .iter()
+                .filter(|node| self.live(**node) && !members.contains(node))
+                .map(|node| node.0)
+                .collect();
+            if !left.is_empty() {
+                why.push(format!("nodes {left:?} left and did not retire"));
+            }
+        }
+        why
+    }
+
+    /// Rules 1 to 4 for the leader `leader`.
+    fn judge_leader(
+        &self,
+        leader: AcceptorId,
+        place: u64,
+        report: &NodeReport,
+        why: &mut Vec<String>,
+    ) {
+        if !self.fresh(place) {
+            why.push(format!(
+                "the leader {} reported nothing since the faults stopped",
+                leader.0
+            ));
+        }
+        let lead = report.leading.as_ref().expect("a leader reports its lead");
+        if !lead.settled {
+            why.push(format!(
+                "the leadership of {} is not settled: an election recovery or a repair probe is open",
+                leader.0
+            ));
+        }
+        if !lead.prior.is_empty() {
+            why.push(format!(
+                "a move did not end: configurations {:?} are still in force beside {:?}",
+                lead.prior, report.members
+            ));
+        }
+        let silent: Vec<u64> = lead
+            .missed
+            .iter()
+            .filter(|(node, windows)| *windows >= SILENT_WINDOWS && !self.wiped.contains(node))
+            .map(|(node, _)| node.0)
+            .collect();
+        if !silent.is_empty() {
+            why.push(format!(
+                "members {silent:?} missed {SILENT_WINDOWS} or more windows of beats in a row"
+            ));
+        }
+        for member in report.members.iter().filter(|m| !self.wiped.contains(m)) {
+            if self.retired.contains(member) {
+                why.push(format!("member {} retired", member.0));
+                continue;
+            }
+            match self.nodes.get(member) {
+                Some((at, _)) if !self.fresh(*at) => why.push(format!(
+                    "member {} reported nothing since the faults stopped",
+                    member.0
+                )),
+                Some((_, follows))
+                    if follows.since == report.since && follows.ballot == report.ballot => {}
+                Some((_, follows)) => why.push(format!(
+                    "member {} does not follow the configuration in force: it believes the one \
+                     since {:?} at ballot {:?}, the leader {} the one since {:?} at {:?}",
+                    member.0, follows.since, follows.ballot, leader.0, report.since, report.ballot
+                )),
+                None => why.push(format!("member {} never reported", member.0)),
+            }
+        }
+    }
+
+    /// The fresh spares: live nodes outside `members` that nothing ever
+    /// named, that never voted, and that no matchmaker holds retired.
+    fn fresh_spares(&self, members: &[AcceptorId]) -> Vec<u64> {
+        let held = self.held_retired();
+        self.nodes
+            .keys()
+            .filter(|node| {
+                self.live(**node)
+                    && !members.contains(node)
+                    && !self.named.contains(node)
+                    && !held.contains(node)
+            })
+            .map(|node| node.0)
+            .collect()
+    }
+
+    /// Rule 5: no wiped member while a fresh spare is free.
+    fn judge_heal(&self, members: &[AcceptorId], why: &mut Vec<String>) {
+        let wiped: Vec<u64> = members
+            .iter()
+            .filter(|node| self.wiped.contains(node))
+            .map(|node| node.0)
+            .collect();
+        let fresh = self.fresh_spares(members);
+        if !wiped.is_empty() && !fresh.is_empty() {
+            why.push(format!(
+                "the journal did not heal: wiped nodes {wiped:?} are members, and spares {fresh:?} are free"
+            ));
+        }
+    }
+
+    /// Rule 6: no handover of the set in force left half done, and the set
+    /// in force serves.
+    fn judge_matchmakers(&self, why: &mut Vec<String>) {
+        let Some((_, set)) = self
+            .matchmakers
+            .values()
+            .max_by_key(|(_, report)| report.generation)
+        else {
+            why.push("no matchmaker reported".into());
+            return;
+        };
+        for (matchmaker, (_, report)) in &self.matchmakers {
+            if report.generation == set.generation
+                && let Some(target) = &report.stopped_toward
+            {
+                why.push(format!(
+                    "matchmaker {} froze generation {} toward {:?} and knows no successor: a \
+                     handover was left half done",
+                    matchmaker.0,
+                    report.generation,
+                    target.iter().map(|m| m.0).collect::<Vec<_>>()
+                ));
+            }
+        }
+        for member in &set.members {
+            match self.matchmakers.get(member) {
+                Some((at, _)) if !self.fresh(*at) => why.push(format!(
+                    "matchmaker {} reported nothing since the faults stopped",
+                    member.0
+                )),
+                Some((_, report)) if report.generation == set.generation && report.active => {}
+                Some((_, report)) => why.push(format!(
+                    "matchmaker {} of the set in force (generation {}) does not serve it: it \
+                     reports generation {}, active {}",
+                    member.0, set.generation, report.generation, report.active
+                )),
+                None => why.push(format!("matchmaker {} never reported", member.0)),
+            }
+        }
+    }
+
+    /// The nodes that left and forgot it: live, named once, not a member
+    /// of the configuration in force, reporting that no configuration names
+    /// them, and held retired by no matchmaker. Each is a spare again, as a
+    /// fresh machine is (#1711), and the quiet tail books it to
+    /// prove it usable.
+    #[must_use]
+    pub fn spares_again(&self) -> Vec<AcceptorId> {
+        let Ok((_, _, leader)) = self.leader() else {
+            return Vec::new();
+        };
+        let held = self.held_retired();
+        self.named
+            .iter()
+            .filter(|node| self.live(**node) && !leader.members.contains(node))
+            .filter(|node| !held.contains(node))
+            .filter(|node| {
+                self.nodes
+                    .get(node)
+                    .is_some_and(|(_, report)| !report.named)
+            })
+            .copied()
+            .collect()
+    }
+}
+
+impl Judge for Settle {
+    fn name(&self) -> &'static str {
+        "settle"
+    }
+
+    fn observe(&mut self, event: &Stamped) -> Verdict {
+        self.last = event.seq;
+        self.calls.observe(event);
+        match &event.event {
+            Event::Quiet => self.quiet = Some(event.seq),
+            Event::NodeReport { acceptor, report } => {
+                if report.named {
+                    self.named.insert(*acceptor);
+                }
+                self.named.extend(report.members.iter().copied());
+                if let Some(lead) = &report.leading {
+                    self.named.extend(lead.prior.iter().flatten().copied());
+                }
+                self.nodes.insert(*acceptor, (event.seq, report.clone()));
+            }
+            Event::MatchmakerReport { matchmaker, report } => {
+                self.matchmakers
+                    .insert(*matchmaker, (event.seq, report.clone()));
+            }
+            Event::Wiped { acceptor } => {
+                self.wiped.insert(*acceptor);
+            }
+            Event::Retired { acceptor } => {
+                self.retired.insert(*acceptor);
+            }
+            Event::VoteSent { acceptor, .. } => {
+                self.named.insert(*acceptor);
+            }
+            Event::Answer {
+                call,
+                answer: Answer::Written { .. } | Answer::Duplicate { .. },
+                ..
+            } => {
+                if let Some((Operation::Write { .. }, sent)) = self.calls.get(*call)
+                    && self.fresh(sent)
+                {
+                    self.written = true;
+                }
+            }
+            _ => {}
+        }
+        Verdict::Green
+    }
+
+    fn finish(&mut self) -> Verdict {
+        // A history with no report is one of the systems or the
+        // hand-written histories that record no state: nothing to judge.
+        // The quiet tail of the workload never ends green on such a seed
+        // of a system that reports: it waits until `unsettled` is empty,
+        // and with no report no node leads.
+        if self.quiet.is_none() || self.nodes.is_empty() {
+            return Verdict::Green;
+        }
+        let mut why = self.unsettled();
+        if !self.written {
+            why.push("no write sent after the faults stopped was acknowledged".into());
+        }
+        if why.is_empty() {
+            Verdict::Green
+        } else {
+            red(
+                self.last,
+                format!("the journal did not settle: {}", why.join("; ")),
+            )
+        }
+    }
+}

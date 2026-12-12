@@ -491,6 +491,7 @@ fn spawn_controller(
     let policy = Policy {
         max_age: 4,
         silent_windows: 2,
+        install_ticks: 16,
     };
     executor.spawn(async move {
         start.await;

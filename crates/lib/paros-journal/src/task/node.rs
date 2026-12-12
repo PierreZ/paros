@@ -3,13 +3,16 @@
 //! the node runs ([`handover`]).
 
 mod handover;
+mod resend;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::hint;
 use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry, Outcome};
-use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, QuorumSystem,
+};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
@@ -20,6 +23,8 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::{HandoverRound, TaskError};
+use resend::Resend;
+
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
@@ -65,6 +70,17 @@ struct Node<'a, S, D, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     handover_resend_in: u64,
+    /// The beats with no progress after which this node gives up its
+    /// handover ([`handover::patience_after_give_up`]).
+    handover_patience: u64,
+    /// The generation of the believed matchmaker set when the patience was
+    /// last set: a newer set starts again at the configured stall.
+    patience_generation: Option<MatchmakerGeneration>,
+    /// The matchmakers that this node taught the believed set since the
+    /// last beat: at most one lesson per matchmaker and beat.
+    taught: BTreeSet<MatchmakerId>,
+    /// The wait between two re-sends of the open rounds.
+    resend: Resend,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -184,6 +200,10 @@ where
         network,
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
+        handover_patience: config.tunables.handover_stall_ticks,
+        patience_generation: None,
+        taught: BTreeSet::new(),
+        resend: Resend::new(config.tunables.resend_max_ticks),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
@@ -468,6 +488,13 @@ where
         ClientAnswer::SteppedDown
     }
 
+    /// Re-sends the open rounds when their wait ([`Resend`]) is over.
+    fn resend(&mut self) {
+        if self.resend.beat(self.core.has_pending_accepts()) {
+            self.core.resend_pending();
+        }
+    }
+
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -475,7 +502,7 @@ where
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
-        self.core.resend_pending();
+        self.resend();
         let _ = self.core.take_back_delegated(TAKE_BACK_AFTER);
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
@@ -506,6 +533,58 @@ where
         true
     }
 
+    /// Runs a call of an operator or a controller that changes or reads
+    /// the members of the journal: its answer, or the call back when it is
+    /// a call of the data plane.
+    async fn change(
+        &mut self,
+        call: ClientCall,
+    ) -> Result<Result<ClientAnswer, ClientCall>, TaskError> {
+        let answer = match call {
+            ClientCall::Members => self
+                .members()
+                .map_or_else(|refused| refused, ClientAnswer::Members),
+            ClientCall::Reconfigure { since, members } => {
+                let answer = self.reconfigure(since, members);
+                if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    // The round of the move is durable before the operator
+                    // hears that it started.
+                    self.drain().await?;
+                    hint!("paros-journal: a reconfiguration starts").await;
+                }
+                answer
+            }
+            ClientCall::HandOver {
+                generation,
+                matchmakers,
+            } => self.hand_over(generation, matchmakers).await?,
+            ClientCall::FinishHandover { generation, target } => {
+                if self.finish(generation, target).await? {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a controller order finishes it"
+                    );
+                    ClientAnswer::HandingOver(generation)
+                } else {
+                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+                }
+            }
+            ClientCall::Republish {
+                generation,
+                matchmaker,
+            } => {
+                if self.republish_believed(generation, matchmaker).await {
+                    ClientAnswer::HandingOver(generation)
+                } else {
+                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+                }
+            }
+            ClientCall::StepDown { ballot } => self.step_down(ballot),
+            call => return Ok(Err(call)),
+        };
+        Ok(Ok(answer))
+    }
+
     /// One call of a handle.
     async fn call(
         &mut self,
@@ -513,6 +592,13 @@ where
         id: u64,
         call: ClientCall,
     ) -> Result<(), TaskError> {
+        let call = match self.change(call).await? {
+            Ok(answer) => {
+                self.answer(&reply_to, id, answer).await;
+                return Ok(());
+            }
+            Err(call) => call,
+        };
         let command = match call {
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
@@ -554,52 +640,15 @@ where
                 up_to,
                 seen,
             }),
-            ClientCall::Members => {
-                let answer = self
-                    .members()
-                    .map_or_else(|refused| refused, ClientAnswer::Members);
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::Reconfigure { since, members } => {
-                let answer = self.reconfigure(since, members);
-                if matches!(answer, ClientAnswer::Reconfiguring(_)) {
-                    // The round of the move is durable before the operator
-                    // hears that it started.
-                    self.drain().await?;
-                    hint!("paros-journal: a reconfiguration starts").await;
-                }
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::HandOver {
-                generation,
-                matchmakers,
-            } => {
-                let answer = self.hand_over(generation, matchmakers).await?;
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::FinishHandover { generation, target } => {
-                let answer = if self.finish(generation, target).await? {
-                    probe!(
-                        reachable,
-                        "paros-journal: handover: a controller order finishes it"
-                    );
-                    ClientAnswer::HandingOver(generation)
-                } else {
-                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
-                };
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            ClientCall::StepDown { ballot } => {
-                let answer = self.step_down(ballot);
-                self.answer(&reply_to, id, answer).await;
-                return Ok(());
-            }
-            // `take` answers a retirement.
-            ClientCall::Retire => return Ok(()),
+            // `take` answers a retirement, and `change` the calls that
+            // change or read the members.
+            ClientCall::Retire
+            | ClientCall::Members
+            | ClientCall::Reconfigure { .. }
+            | ClientCall::HandOver { .. }
+            | ClientCall::FinishHandover { .. }
+            | ClientCall::Republish { .. }
+            | ClientCall::StepDown { .. } => return Ok(()),
         };
         let proposed = match &command {
             Command::Write(entry) => self.core.propose(entry.clone()),
@@ -682,6 +731,9 @@ where
             // 3. Learn: the slots that this batch decided, and the reads
             //    that it served.
             let mut answers = Vec::new();
+            if !committed.is_empty() {
+                self.resend.decided();
+            }
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {
@@ -924,7 +976,11 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::matchmaker::{
+        FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase,
+        ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
+    };
+    use paros_consensus::membership::MatchmakerSet;
 
     use super::*;
 
@@ -1210,5 +1266,95 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The `Chosen` lessons that node 1 sends after it learned the set
+    /// {0, 1, 2} of generation 1 (the journal starts on {0, 1, 2, 3}) and
+    /// then met each refusal of `refusers`, all for generation 0.
+    fn lessons_after(refusers: &[u64]) -> Vec<Address> {
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let set_of = |generation, members: &[u64]| {
+            MatchmakerSet::new(
+                MatchmakerGeneration(generation),
+                members.iter().copied().map(MatchmakerId).collect(),
+            )
+        };
+        let newer = set_of(1, &[0, 1, 2]);
+        let script = Script::default();
+        script
+            .inbox
+            .lock()
+            .unwrap()
+            .push_back(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                matchmaker: MatchmakerId(0),
+                to: NodeId(1),
+                ballot: Ballot::default(),
+                generation: MatchmakerGeneration(0),
+                outcome: MatchOutcome::Refused(MatchRefusal::Generation {
+                    current: newer.clone(),
+                }),
+            })));
+        for &from in refusers {
+            script
+                .inbox
+                .lock()
+                .unwrap()
+                .push_back(Packet::FromMatchmaker(FromMatchmaker::Reconfigure(
+                    ReconfigureReply {
+                        matchmaker: MatchmakerId(from),
+                        outcome: ReconfigureOutcome::Refused {
+                            current: set_of(0, &[0, 1, 2, 3]),
+                            phase: MatchmakerPhase::Stopped,
+                            successor: None,
+                        },
+                    },
+                )));
+        }
+        let image = MemStorage::new(config.node_config(NodeId(1)));
+        let run = run_node(
+            &config,
+            NodeId(1),
+            Sink(Some(image)),
+            Rounds,
+            &script,
+            Unused,
+            Unused,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..refusers.len() + 4 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        assert!(script.inbox.lock().unwrap().is_empty(), "every packet read");
+        let sent = script.sent.lock().unwrap();
+        sent.iter()
+            .filter_map(|(to, packet)| match packet {
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { successor, .. },
+                    ..
+                })) if *successor == newer => Some(to.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_node_teaches_a_stale_member_of_its_set_once_a_beat() {
+        assert_eq!(
+            lessons_after(&[1, 1, 1]),
+            vec![Address::from("mm-1")],
+            "one lesson, however often the member refuses in one beat"
+        );
+    }
+
+    #[test]
+    fn a_node_never_teaches_a_matchmaker_outside_its_set() {
+        assert_eq!(
+            lessons_after(&[3, 3, 1]),
+            vec![Address::from("mm-1")],
+            "a matchmaker that the set left out cannot apply the lesson; a member can"
+        );
     }
 }
