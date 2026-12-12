@@ -446,7 +446,9 @@ impl Model for Cluster {
             Action::Rot => self.rot(cx),
             Action::Retire => self.retire(cx),
             Action::Admit => self.admit(cx),
-            Action::Handover => self.handover(cx),
+            Action::Handover => {
+                let _ = self.handover(cx);
+            }
         }
     }
 

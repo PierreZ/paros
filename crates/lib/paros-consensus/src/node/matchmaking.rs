@@ -565,7 +565,8 @@ impl ColocatedNode {
     /// or later generation, an outsider with a `Generation` refusal
     /// (`fold_check_successor`); a member that still serves agrees again,
     /// which counts once (#1734 (retire check stalls on an inactive
-    /// matchmaker)).
+    /// matchmaker)). While a check stays stuck, each re-ask costs one message
+    /// per matchmaker of the pool.
     fn queue_check_requests(&mut self) {
         let Some(check) = self.query.retire() else {
             return;
@@ -854,7 +855,8 @@ impl ColocatedNode {
     /// `None` leaves the answer to the other folds.
     ///
     /// A member of the believed set counts at its generation, by any refusal
-    /// that names a successor (a stopped or a later generation). A matchmaker
+    /// that names a successor (a stopped or a later generation), as the
+    /// closed probe's fold counts it. A matchmaker
     /// of the pool outside the set counts only by a `Generation` refusal, as
     /// for a probe (#858 (boot from the cached registry)): it serves no other
     /// generation than its own.
@@ -887,10 +889,6 @@ impl ColocatedNode {
         if !counts || !self.learn_matchmakers(&set) {
             return None;
         }
-        probe!(
-            reachable,
-            "gc: a retirement check learns a later matchmaker set"
-        );
         probe!(
             sometimes,
             discovered,

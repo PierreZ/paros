@@ -169,14 +169,18 @@ impl Cluster {
         let Some(&held) = cx.rng().pick(&running) else {
             return;
         };
-        sometimes!(true, reach::CHECK_HELD);
         self.held_for_check = Some((held, id));
+        // A handover starts at once toward a set without the held member,
+        // as an operator replaces a lost matchmaker. With no handover the
+        // member is not held: nothing would replace it.
+        if !self.handover(cx) {
+            self.held_for_check = None;
+            return;
+        }
+        sometimes!(true, reach::CHECK_HELD);
         let party = super::Party::Matchmaker(held);
         moonpool_walk::Model::crash(self, &party, cx);
         cx.crashed(&party);
-        // A handover starts at once toward a set without the held member,
-        // as an operator replaces a lost matchmaker.
-        self.handover(cx);
     }
 
     /// Bring back the matchmaker held down for a retirement check, once the
