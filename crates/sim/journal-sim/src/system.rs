@@ -18,7 +18,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{AttritionVictims, SimContext, SimulationBuilder, SimulationResult};
 
-use crate::operation::{Answer, Operation};
+use crate::operation::{Answer, Change, ChangeAnswer, Operation};
 
 /// A journal that the simulation runs and judges.
 #[async_trait]
@@ -68,4 +68,9 @@ pub trait JournalClient: Send + Sync {
     /// retry has the same operation, and the system must see it as the
     /// same call.
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer;
+
+    /// Sends one change of members and waits for its answer, at most
+    /// `timeout`. Like [`JournalClient::call`], it never sends it again by
+    /// itself.
+    async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer;
 }

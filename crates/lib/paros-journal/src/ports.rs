@@ -84,6 +84,17 @@ pub trait Network {
     ///
     /// The network of this address stopped. The task stops.
     async fn receive(&self) -> io::Result<Packet>;
+
+    /// The name of the process that serves `address`, as a simulation
+    /// knows it: an `ip` or an `ip:port`. The journal names the holders of
+    /// its data with it when it declares them to a simulation
+    /// ([`crate::shard`]). A network with no simulation gives the address
+    /// itself.
+    ///
+    /// The method has no default on purpose: a wrapper around a network
+    /// must forward it, or the simulation does not know the holders and
+    /// protects nothing.
+    fn host(&self, address: &Address) -> String;
 }
 
 /// The time of a task or a handle.

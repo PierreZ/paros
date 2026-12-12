@@ -22,6 +22,14 @@ pub fn address(socket: SocketAddr, task: &str) -> Address {
     Address(format!("{socket}/{task}"))
 }
 
+/// The socket of `address`, `ip:port`: the name of the process that serves
+/// it, as moonpool-sim knows it (`shard!` of paros-journal). An address that
+/// does not parse names itself.
+#[must_use]
+pub fn host(address: &Address) -> String {
+    parse(address).map_or_else(|_| address.0.clone(), |(socket, _)| socket.to_string())
+}
+
 /// The socket and the task name of `address`.
 ///
 /// # Errors
@@ -53,6 +61,7 @@ mod tests {
         let address = address(socket, "node-3");
         assert_eq!(address.0, "10.0.1.2:4500/node-3");
         assert_eq!(parse(&address).unwrap(), (socket, "node-3"));
+        assert_eq!(host(&address), "10.0.1.2:4500");
     }
 
     #[test]

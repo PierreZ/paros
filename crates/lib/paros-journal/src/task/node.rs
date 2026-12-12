@@ -5,16 +5,18 @@ use std::collections::BTreeMap;
 
 use moonpool_buggify::hint;
 use paros_consensus::journal::{Command, Control, Entry};
-use paros_consensus::node::ProposeResult;
+use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
-use paros_consensus::{ColocatedNode, NodeId, Slot, WriteOp};
+use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, WriteOp};
 
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
+use crate::shard;
 use crate::task::TaskError;
-use crate::wire::{ClientAnswer, ClientCall, Packet};
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 /// The re-sends of a slot that a proxy leader did not answer, before the
 /// leader runs the slot itself. A journal of this version has no proxy
@@ -55,13 +57,33 @@ struct Node<'a, S, N> {
     reading: BTreeMap<u64, Reading>,
     /// The token of the next read.
     next_read: u64,
+    /// The configurations that this node last declared to a simulation as
+    /// the leader: the hosts of the configurations before the move, and of
+    /// the configuration it leads with.
+    declared: Option<(Vec<Vec<String>>, Vec<String>)>,
 }
 
-/// Runs node `id` of the journal until its storage or its network fails.
+/// What the loop does after an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    /// Take the next input.
+    Go,
+    /// The node retired: the task ends.
+    Retired,
+}
+
+/// Runs node `id` of the journal until it retires, or its storage or its
+/// network fails.
 ///
-/// The node boots from `storage`: a fresh storage is a new member, a
-/// storage that a crash left is the same node again. It then takes one
-/// input at a time and beats every [`Tunables::tick`](crate::config::Tunables::tick).
+/// The node boots from `storage`: a fresh storage is a new node of the
+/// pool (a member of the first configuration, or a spare), a storage that
+/// a crash left is the same node again. It then takes one input at a time
+/// and beats every [`Tunables::tick`](crate::config::Tunables::tick).
+///
+/// It returns `Ok(())` when it retired ([`ClientCall::Retire`]): no
+/// configuration needs it any more, and the matchmakers refuse every later
+/// one that names it. A program does not run a retired node again; one
+/// that does gets a node that serves nothing.
 ///
 /// # Errors
 ///
@@ -103,6 +125,7 @@ where
         proposed: BTreeMap::new(),
         reading: BTreeMap::new(),
         next_read: 0,
+        declared: None,
     };
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
@@ -113,6 +136,7 @@ where
                 .set_election_timeout(random.between(low, high.max(low + 1)));
         }
         node.drain().await?;
+        node.declare();
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady traffic would otherwise starve the beats (heartbeats,
@@ -125,7 +149,9 @@ where
         match first(node.network.receive(), clock.sleep(wait)).await {
             First::Left(packet) => {
                 let packet = packet.map_err(TaskError::Network)?;
-                node.take(packet).await;
+                if node.take(packet).await == Flow::Retired {
+                    return Ok(());
+                }
             }
             First::Right(()) => {
                 node.beat();
@@ -141,16 +167,128 @@ where
     N: Network,
 {
     /// Steps one packet into the node.
-    async fn take(&mut self, packet: Packet) {
+    async fn take(&mut self, packet: Packet) -> Flow {
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
             Packet::FromMatchmaker(reply) => {
                 let _ = self.core.step_matchmaker(reply);
             }
+            Packet::Call {
+                reply_to,
+                id,
+                call: ClientCall::Retire,
+            } => return self.retire(&reply_to, id).await,
             Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await,
             // A matchmaker request or an answer to a handle has no business
             // at a node: a correct peer does not send it here.
             Packet::ToMatchmaker(_) | Packet::Answer { .. } => {}
+        }
+        Flow::Go
+    }
+
+    /// Declares to a simulation the configurations in force, when this
+    /// node leads and they changed since its last declaration
+    /// ([`crate::shard`]). A node that does not lead declares nothing: its
+    /// last declaration stays, and only makes the simulation stricter.
+    fn declare(&mut self) {
+        if !moonpool_buggify::shard::is_active() || !self.core.is_leader() {
+            return;
+        }
+        let Some(leading) = self.core.feedback().leading else {
+            return;
+        };
+        let host = |address: &Address| self.network.host(address);
+        let prior: Vec<Vec<String>> = leading
+            .prior
+            .iter()
+            .map(|config| shard::hosts(self.config, config.members(), &host))
+            .collect();
+        let now = shard::hosts(self.config, self.core.acceptors().members(), &host);
+        let view = (prior, now);
+        if self.declared.as_ref() == Some(&view) {
+            return;
+        }
+        let name = shard::nodes(self.config.journal);
+        let current = shard::replication(std::slice::from_ref(&view.1));
+        if view.0.is_empty() {
+            moonpool_buggify::shard!(name, current = current);
+        } else {
+            moonpool_buggify::shard!(name, current = shard::replication(&view.0), next = current);
+        }
+        self.declared = Some(view);
+    }
+
+    /// The operator asks this node to retire. It retires when
+    /// `may_retire` holds on the garbage-collection floor that a leader's
+    /// beat carried: no configuration in force names it, and every
+    /// matchmaker agreed that no later registration does. Else it asks the
+    /// matchmakers, when it may, and answers why it waits.
+    async fn retire(&mut self, reply_to: &Address, id: u64) -> Flow {
+        if self.core.may_retire_heard() {
+            hint!("paros-journal: a node retires").await;
+            self.answer(reply_to, id, ClientAnswer::Retired).await;
+            return Flow::Retired;
+        }
+        let wait = if self.core.is_leader() {
+            RetireWait::Leader
+        } else if self.core.is_acceptor() {
+            RetireWait::Member
+        } else if self.core.check_retirement_heard() {
+            RetireWait::Checking
+        } else {
+            RetireWait::NoFloor
+        };
+        self.answer(reply_to, id, ClientAnswer::RetireWaits(wait))
+            .await;
+        Flow::Go
+    }
+
+    /// The configuration in force, if this node leads.
+    fn members(&self) -> Result<Members, ClientAnswer> {
+        if !self.core.is_leader() {
+            return Err(ClientAnswer::NotLeader(self.core.leader()));
+        }
+        let moving = self
+            .core
+            .feedback()
+            .leading
+            .is_some_and(|leading| !leading.prior.is_empty());
+        Ok(Members {
+            since: self.core.acceptors_since(),
+            members: self.core.acceptors().members().to_vec(),
+            pool: self.core.pool().to_vec(),
+            moving,
+        })
+    }
+
+    /// The operator moves the journal onto `members`, if the configuration
+    /// in force is still bound to `since` and no move is under way.
+    fn reconfigure(&mut self, since: Ballot, members: Vec<NodeId>) -> ClientAnswer {
+        let now = match self.members() {
+            Ok(now) => now,
+            Err(answer) => return answer,
+        };
+        if now.since != since {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+        }
+        if now.moving {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::Moving);
+        }
+        let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
+        };
+        match self.core.reconfigure(&config) {
+            ReconfigureResult::Started(ballot) => ClientAnswer::Reconfiguring(ballot),
+            ReconfigureResult::NotLeader(hint) => ClientAnswer::NotLeader(hint),
+            ReconfigureResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
+                ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,
+                ReconfigureRefusal::Retired => ChangeRefusal::Retired,
+                ReconfigureRefusal::UnknownMember
+                | ReconfigureRefusal::Malformed
+                | ReconfigureRefusal::NoMatchmakers => ChangeRefusal::UnknownMember,
+                ReconfigureRefusal::Unproven => ChangeRefusal::Unproven,
+                ReconfigureRefusal::RoundExhausted => ChangeRefusal::RoundExhausted,
+            }),
         }
     }
 
@@ -200,6 +338,23 @@ where
             ClientCall::Truncate { leader, up_to } => {
                 Command::Control(Control::Truncate { leader, up_to })
             }
+            ClientCall::Members => {
+                let answer = self
+                    .members()
+                    .map_or_else(|refused| refused, ClientAnswer::Members);
+                self.answer(&reply_to, id, answer).await;
+                return;
+            }
+            ClientCall::Reconfigure { since, members } => {
+                let answer = self.reconfigure(since, members);
+                if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    hint!("paros-journal: a reconfiguration starts").await;
+                }
+                self.answer(&reply_to, id, answer).await;
+                return;
+            }
+            // `take` answers a retirement.
+            ClientCall::Retire => return,
         };
         let proposed = match &command {
             Command::Write(entry) => self.core.propose(entry.clone()),

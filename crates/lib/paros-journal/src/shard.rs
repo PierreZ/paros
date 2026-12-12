@@ -1,0 +1,124 @@
+//! What the journal declares to a simulation with `shard!`: which nodes
+//! hold its data, and what it needs from them.
+//!
+//! A simulation keeps every fault that it draws survivable: before it stops
+//! or cuts a process, it checks that each declared shard still has what it
+//! needs (moonpool-buggify, `shard`). The journal declares two shards:
+//!
+//! - its nodes ([`nodes`]): a majority of each configuration in force
+//!   keeps the journal working and keeps its data. The leader declares
+//!   them, because only the leader knows which configurations are in force:
+//!   the one it leads with, and, while the garbage collection of a move is
+//!   not effective, the ones before it. During a move the declaration has
+//!   a `next`: the journal must hold on the old configurations **and** on
+//!   the new one, until the move is done.
+//! - its matchmakers ([`matchmakers`]): a majority of the set.
+//!
+//! The program declares the first configuration once with [`declare_first`],
+//! before any leader exists. Outside a simulation, every declaration is
+//! inert: nothing is evaluated and nothing is recorded.
+
+use moonpool_buggify::shard;
+use moonpool_buggify::shard::{Need, Replica, Replication};
+
+use paros_consensus::NodeId;
+use paros_consensus::journal::JournalId;
+
+use crate::config::{Address, JournalConfig};
+
+/// The name of the shard of the nodes of `journal`.
+#[must_use]
+pub fn nodes(journal: JournalId) -> String {
+    format!("journal {} nodes", journal.0)
+}
+
+/// The name of the shard of the matchmakers of `journal`.
+#[must_use]
+pub fn matchmakers(journal: JournalId) -> String {
+    format!("journal {} matchmakers", journal.0)
+}
+
+/// The replication of a set of configurations: each one needs a majority of
+/// its hosts, to work and to keep the data. `configurations` holds the
+/// hosts of each configuration.
+///
+/// # Panics
+///
+/// When `configurations` is empty, or one of them is: a programmer error.
+#[must_use]
+pub fn replication(configurations: &[Vec<String>]) -> Replication {
+    assert!(!configurations.is_empty(), "a shard has a configuration");
+    let majorities: Vec<Need> = configurations
+        .iter()
+        .map(|hosts| {
+            assert!(!hosts.is_empty(), "a configuration has a member");
+            Need::majority(hosts.iter().map(Replica::new).collect())
+        })
+        .collect();
+    let mut replicas: Vec<Replica> = configurations.iter().flatten().map(Replica::new).collect();
+    replicas.sort();
+    replicas.dedup();
+    let need = if let [one] = majorities.as_slice() {
+        one.clone()
+    } else {
+        Need::All(majorities)
+    };
+    Replication {
+        replicas,
+        progress: need.clone(),
+        durable: need,
+    }
+}
+
+/// The hosts of `members`, in the order of the members.
+pub(crate) fn hosts(
+    config: &JournalConfig,
+    members: &[NodeId],
+    host: &impl Fn(&Address) -> String,
+) -> Vec<String> {
+    members
+        .iter()
+        .filter_map(|id| config.nodes.get(id))
+        .map(host)
+        .collect()
+}
+
+/// Declares the first configuration of the journal of `config` and its
+/// matchmakers. `host` names the process of an address, as
+/// [`crate::ports::Network::host`] does. A program calls it once, before
+/// it starts the tasks: until a leader declares, it keeps the first
+/// configuration whole.
+pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
+    let members = hosts(config, &config.members, &host);
+    shard!(nodes(config.journal), current = replication(&[members]));
+    let set: Vec<String> = config.matchmakers.values().map(&host).collect();
+    shard!(matchmakers(config.journal), current = replication(&[set]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hosts(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn one_configuration_needs_its_majority() {
+        let replication = replication(&[hosts(&["a", "b", "c"])]);
+        let up = |names: &'static [&'static str]| move |r: &Replica| names.contains(&r.address());
+        assert!(replication.progress.holds(&up(&["a", "b"])));
+        assert!(!replication.progress.holds(&up(&["a"])));
+        assert_eq!(replication.replicas.len(), 3);
+    }
+
+    #[test]
+    fn a_move_needs_a_majority_of_each_configuration() {
+        let replication = replication(&[hosts(&["a", "b", "c"]), hosts(&["c", "d", "e"])]);
+        let up = |names: &'static [&'static str]| move |r: &Replica| names.contains(&r.address());
+        assert!(replication.progress.holds(&up(&["a", "c", "d"])));
+        assert!(!replication.progress.holds(&up(&["a", "b", "d"])));
+        assert!(!replication.durable.holds(&up(&["d", "e", "a"])));
+        assert_eq!(replication.replicas.len(), 5);
+    }
+}

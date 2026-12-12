@@ -1,14 +1,17 @@
 //! The protocol of one journal: the packets between its tasks, and between
 //! a handle and a node.
 //!
-//! The protocol has eight calls:
+//! The protocol has nine calls:
 //!
 //! - one between nodes: [`Packet::Peer`], a consensus [`Message`];
 //! - three to a matchmaker: match, clean up and reconfigure, the three
 //!   kinds of [`ToMatchmaker`] in [`Packet::ToMatchmaker`], answered by
 //!   [`Packet::FromMatchmaker`];
 //! - the four calls of the handle, [`ClientCall`] in [`Packet::Call`],
-//!   answered by [`Packet::Answer`].
+//!   answered by [`Packet::Answer`];
+//! - the calls of an operator that changes the members, [`ClientCall`]
+//!   too: read the members, reconfigure, retire. A network may carry them
+//!   as one call.
 //!
 //! A packet carries the types of paros-consensus as they are. How a packet
 //! becomes bytes is the network's choice: the moonpool crate puts it in
@@ -17,7 +20,7 @@
 
 use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
 use paros_consensus::matchmaker::{FromMatchmaker, ToMatchmaker};
-use paros_consensus::{Message, NodeId, Value};
+use paros_consensus::{Ballot, Message, NodeId, Value};
 
 use crate::config::Address;
 
@@ -89,6 +92,78 @@ pub enum ClientCall {
         /// The first position the caller still needs.
         up_to: Seq,
     },
+    /// An operator call: the configuration in force, as the leader knows
+    /// it.
+    Members,
+    /// An operator call: move the journal onto `members`, if the
+    /// configuration in force is still the one bound to `since`.
+    Reconfigure {
+        /// The ballot of the configuration that the caller replaces: a
+        /// compare-and-set, so a late or repeated call changes nothing.
+        since: Ballot,
+        /// The nodes of the new configuration, a majority.
+        members: Vec<NodeId>,
+    },
+    /// An operator call to the node that receives it: stop for good, if no
+    /// configuration in force names it and the matchmakers agree.
+    Retire,
+}
+
+/// The configuration in force, as a leader reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Members {
+    /// The ballot that the configuration is bound to.
+    pub since: Ballot,
+    /// Its nodes, sorted.
+    pub members: Vec<NodeId>,
+    /// The pool: every node that a configuration may name.
+    pub pool: Vec<NodeId>,
+    /// A move is not done: a configuration before it is still in force,
+    /// because its garbage collection is not effective yet.
+    pub moving: bool,
+}
+
+/// Why a node refused a reconfiguration. Nothing changed; the operator
+/// reads the members again and decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ChangeRefusal {
+    /// The configuration in force is not bound to the `since` of the call.
+    Stale,
+    /// The last move is not done: a configuration before it is still in
+    /// force. One move runs at a time.
+    Moving,
+    /// The new configuration is the one in force.
+    Unchanged,
+    /// The new configuration names a node that is not in the pool, or no
+    /// node.
+    UnknownMember,
+    /// The matchmakers hold a node of the new configuration retired.
+    Retired,
+    /// Nothing proves that the configuration in force still answers the
+    /// leader: ask again after a beat.
+    Unproven,
+    /// The round space is exhausted.
+    RoundExhausted,
+}
+
+/// Why a node does not retire yet. Nothing changed but, for
+/// [`RetireWait::Checking`], a question to the matchmakers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum RetireWait {
+    /// The node is a member of the configuration that it believes in
+    /// force.
+    Member,
+    /// The node leads.
+    Leader,
+    /// The node heard no garbage-collection floor at which it may retire:
+    /// a configuration that names it may still be needed.
+    NoFloor,
+    /// The node asked the matchmakers whether a registration names it.
+    /// Ask again once they answered.
+    Checking,
 }
 
 /// What a node answers to a call.
@@ -119,6 +194,18 @@ pub enum ClientAnswer {
     /// The slot of the call holds another command: the call was not
     /// applied there, and its leadership was lost.
     Lost,
+    /// The configuration in force.
+    Members(Members),
+    /// The reconfiguration started at this ballot. It is done when the
+    /// leader reports the new configuration bound to this ballot or a later
+    /// one, and no move.
+    Reconfiguring(Ballot),
+    /// The reconfiguration was refused.
+    ChangeRefused(ChangeRefusal),
+    /// The node retired: it stopped for good.
+    Retired,
+    /// The node does not retire yet.
+    RetireWaits(RetireWait),
 }
 
 /// The `serde` form of [`Outcome`], which paros-consensus gives without

@@ -8,10 +8,11 @@
 //!   and moonpool draws how many the seed has;
 //! - each process, at each boot, reads the [`Topology`] of the seed and
 //!   starts the tasks placed in it, with fresh memory;
-//! - it declares the data of the journal with `shard!`: the addresses of the
-//!   tasks that hold it, and how many of them it may lose. So the faults of
-//!   moonpool stay inside what the journal tolerates, also when several
-//!   tasks share one process;
+//! - it declares the data of the journal with `shard!`, for a system that
+//!   gives its holders ([`Shape::holders`]): the addresses of the tasks that
+//!   hold it, and how many of them it may lose. So the faults of moonpool
+//!   stay inside what the journal tolerates, also when several tasks share
+//!   one process. A system whose holders change declares its own shards;
 //! - it gives each task a [`Recorder`]. The system under test puts thin
 //!   wrappers around its storage and its network, and the wrappers call the
 //!   recorder. The code of the task does not know that it is observed.
@@ -91,15 +92,17 @@ impl<T: Tasks> Process for Runner<T> {
                 ctx.my_ip()
             ))
         })?;
-        let replicas = topology
-            .holder_addresses()
-            .into_iter()
-            .map(Replica::new)
-            .collect();
-        shard!(
-            "journal",
-            current = Replication::tolerates(replicas, topology.tolerates, topology.tolerates)
-        );
+        if !topology.holders.is_empty() {
+            let replicas = topology
+                .holder_addresses()
+                .into_iter()
+                .map(Replica::new)
+                .collect();
+            shard!(
+                "journal",
+                current = Replication::tolerates(replicas, topology.tolerates, topology.tolerates)
+            );
+        }
         let registry = Registry::of(ctx.state());
         let tasks = topology.tasks_in(me).map(|task| {
             let recorder = Recorder::new(registry.clone(), task.id, ctx);

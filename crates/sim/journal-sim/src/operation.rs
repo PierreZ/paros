@@ -243,3 +243,71 @@ impl Answer {
         }
     }
 }
+
+/// A configuration of the journal, as the leader reports it: the opaque
+/// tag that it is bound to (a ballot), and its nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConfigTag(pub u64, pub u64);
+
+/// A call of the operator that changes the members of the journal. The
+/// nodes are named by their task in the topology.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Read the configuration in force.
+    Members,
+    /// Move the journal onto `members`, if the configuration in force is
+    /// still bound to `since`.
+    Reconfigure {
+        /// The tag of the configuration that the operator read.
+        since: ConfigTag,
+        /// The nodes of the new configuration.
+        members: Vec<crate::topology::TaskId>,
+    },
+    /// Ask a node to stop for good.
+    Retire(crate::topology::TaskId),
+}
+
+/// The answer to a [`Change`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeAnswer {
+    /// The configuration in force.
+    Members {
+        /// Its tag.
+        since: ConfigTag,
+        /// Its nodes.
+        members: Vec<crate::topology::TaskId>,
+        /// Every node that a configuration may name.
+        pool: Vec<crate::topology::TaskId>,
+        /// A configuration before it is still in force.
+        moving: bool,
+    },
+    /// The move started.
+    Started,
+    /// The move was refused, for this reason.
+    Refused(&'static str),
+    /// The node retired.
+    Retired,
+    /// The node does not retire yet, for this reason.
+    Waits(&'static str),
+    /// No answer came in time.
+    Unknown,
+}
+
+impl ChangeAnswer {
+    /// The name of the kind of answer, as the report shows it.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ChangeAnswer::Members { moving: false, .. } => "members",
+            ChangeAnswer::Members { moving: true, .. } => "members moving",
+            ChangeAnswer::Started => "move started",
+            ChangeAnswer::Refused(_) => "move refused",
+            ChangeAnswer::Retired => "retired",
+            ChangeAnswer::Waits("member") => "retire waits: member",
+            ChangeAnswer::Waits("leader") => "retire waits: leader",
+            ChangeAnswer::Waits("checking") => "retire waits: checking",
+            ChangeAnswer::Waits(_) => "retire waits: no floor",
+            ChangeAnswer::Unknown => "change unknown",
+        }
+    }
+}
