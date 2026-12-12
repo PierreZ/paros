@@ -55,7 +55,12 @@ from those limits, and `JournalRpc::network` refuses a journal whose
 largest packet does not fit the frame (§2.7 of `docs/architecture/`).
 Two control packets are bounded only by the garbage collection (L21 of
 `docs/architecture/12-known-limits-v1.md`): a packet above the frame is
-refused with `PacketTooLarge`, never sent to be lost.
+refused with `PacketTooLarge`, never sent to be lost. This holds when
+every runtime that carries a task of the journal uses `rpc_config` of that
+journal: a runtime with a smaller frame drops a large packet. A task that
+does not keep up loses packets, never memory: its mailbox holds at most
+`MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes. L27 of
+§12.6 lists these bounds and the bounds of the stores.
 
 ## Reading order
 

@@ -150,11 +150,24 @@ where
     /// Finishes the handover that stopped the set of `generation` toward
     /// `target`, the target that the stop named, when this node believes
     /// that set and runs no handover. Whether it started the finish.
+    ///
+    /// A target that names a matchmaker outside the pool of the journal is
+    /// never finished: the bootstrap of such a set waits for a member that
+    /// has no address, and every later finish would aim at it, so one bad
+    /// call would freeze the matchmakers for good. [`Self::hand_over`]
+    /// holds a new target to the same rule.
     pub(super) async fn finish(
         &mut self,
         generation: MatchmakerGeneration,
         target: Vec<MatchmakerId>,
     ) -> Result<bool, TaskError> {
+        if target.is_empty()
+            || !target
+                .iter()
+                .all(|id| self.config.matchmakers.contains_key(id))
+        {
+            return Ok(false);
+        }
         let Some(believed) = self.core.matchmaker_set().cloned() else {
             return Ok(false);
         };

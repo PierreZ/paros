@@ -160,14 +160,32 @@ when its part is built again.
   refusal such as "not the leader", so the caller can see a refusal of a call that took effect.
   The network of paros-journal-moonpool sends the two copies of a repeated packet one after the
   other, as two frames, so a cut that falls between them and lasts longer than `pending_ticks`
-  brings the copy late. Also, a sender that restarts at the same address and counts its call ids
-  from zero again has its first calls dropped for that time (a handle; the journal controller
-  draws its first id since #1729 (controller across restarts)): no call is lost for good, the
-  sender times out and sends a new id. The refused-then-applied case is red in the chain judge
+  brings the copy late. A sender that restarts at the same address draws the first id of its
+  calls at random (the journal controller since #1729 (controller across restarts), the handle
+  since the fresh review C5 of the stage 1 close-out): with ids that count from zero again, the
+  node would drop the new call as a copy of the old one, and the answer to the old call would
+  reach the new call. A handle also takes a write answer only at the position it asked for. The refused-then-applied case is red in the chain judge
   of journal-sim (a refused truncate allows no `first_seq`); no seed has reached it, since a
   copy must come after `pending_ticks`. A call that takes effect at most once, whatever the
   delay (a table of the applied calls in the replicated state), is a change of the core: it
   needs Pierre's go.
+- **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
+  close-out, 2026-12-12). These bounds are known and not checked at the call:
+  - A node remembers each client call that it took, and each call that waits, for
+    `pending_ticks` (L25), with no limit on their count: a client that sends many call ids grows
+    the memory of the node by its call rate times `pending_ticks`.
+  - The mailbox of a task in paros-journal-moonpool holds at most `MAILBOX_PACKETS` packets and
+    `MAILBOX_FRAMES` frames of bytes (an empty mailbox always takes one packet). A packet beyond
+    either bound is dropped, as a lost packet is.
+  - A moonpool-journal batch holds at most 65,535 writes. A matchmaker installs a registry
+    in one batch, so a registry above about 65,000 registrations is refused at every load, and
+    the matchmaker stops. L21 stops the run before: such a registry does not fit one frame.
+  - The metainfo of a node store (its configuration and its sealed state) must fit one
+    metainfo block of moonpool-journal (about 4 KB). A pool of about a hundred nodes with large
+    ids does not fit, and the node does not format.
+  - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
+    journal must use it: a runtime with a smaller frame drops a large packet with no error at
+    the sender.
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
   judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). A handover publishes the
   chosen set to a quorum of the old set and a quorum of the new one (quorum everywhere), so a

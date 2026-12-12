@@ -6,6 +6,7 @@ mod handover;
 mod resend;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use moonpool_buggify::hint;
 use moonpool_buggify::shard::Replication;
@@ -216,7 +217,7 @@ where
         if wait.is_zero() {
             node.beat();
             node.beat_handover(&random).await?;
-            next_beat += tick;
+            next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
                 return Ok(());
             }
@@ -232,13 +233,23 @@ where
             First::Right(()) => {
                 node.beat();
                 node.beat_handover(&random).await?;
-                next_beat += tick;
+                next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
                     return Ok(());
                 }
             }
         }
     }
+}
+
+/// The time of the beat after the beat due at `due`, at `now`. A node that
+/// stalled (a slow disk, a long drain) skips the beats it missed: run in a
+/// row, they would tick the election timer past its end before the node
+/// reads the heartbeats that wait in its network, and a follower of a
+/// healthy leader would campaign.
+fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
+    let next = due + tick;
+    if next < now { now + tick } else { next }
 }
 
 impl<S, D, N> Node<'_, S, D, N>
@@ -544,6 +555,14 @@ where
                 generation,
                 matchmakers,
             } => self.hand_over(generation, matchmakers).await?,
+            ClientCall::FinishHandover { target, .. }
+                if target.is_empty()
+                    || !target
+                        .iter()
+                        .all(|id| self.config.matchmakers.contains_key(id)) =>
+            {
+                ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)
+            }
             ClientCall::FinishHandover { generation, target } => {
                 if self.finish(generation, target).await? {
                     probe!(
@@ -962,7 +981,7 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 
     use super::*;
 
@@ -1158,6 +1177,41 @@ mod tests {
             answer_of(&config, write(vec![record(2), record(2)])),
             Some(ClientAnswer::NotLeader(None))
         );
+    }
+
+    #[test]
+    fn a_node_skips_the_beats_it_missed() {
+        let tick = Duration::from_millis(10);
+        let ms = Duration::from_millis;
+        assert_eq!(next_beat_after(ms(100), tick, ms(100)), ms(110), "on time");
+        assert_eq!(
+            next_beat_after(ms(100), tick, ms(105)),
+            ms(110),
+            "a bit late"
+        );
+        assert_eq!(
+            next_beat_after(ms(100), tick, ms(170)),
+            ms(180),
+            "six beats missed: none is run again"
+        );
+    }
+
+    #[test]
+    fn a_finish_toward_a_matchmaker_outside_the_pool_is_refused() {
+        let config = journal(1);
+        for target in [vec![], vec![MatchmakerId(0), MatchmakerId(99)]] {
+            let finish = ClientCall::FinishHandover {
+                generation: MatchmakerGeneration(0),
+                target: target.clone(),
+            };
+            // A stop toward such a target would wait for ever for a member
+            // with no address; the node sends none and says why.
+            assert_eq!(
+                answer_of(&config, finish),
+                Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)),
+                "target {target:?}"
+            );
+        }
     }
 
     #[test]
