@@ -7,6 +7,7 @@ mod handover;
 use std::collections::BTreeMap;
 
 use moonpool_buggify::hint;
+use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
@@ -269,14 +270,48 @@ where
         if self.declared.as_ref() == Some(&view) {
             return;
         }
-        let name = shard::nodes(self.config.journal);
-        let current = shard::replication(std::slice::from_ref(&view.1));
+        let now = shard::replication(std::slice::from_ref(&view.1));
         if view.0.is_empty() {
-            moonpool_buggify::shard!(name, current = current);
+            self.declare_nodes(now, None);
         } else {
-            moonpool_buggify::shard!(name, current = shard::replication(&view.0), next = current);
+            self.declare_nodes(shard::replication(&view.0), Some(now));
         }
         self.declared = Some(view);
+    }
+
+    /// Declares to a simulation the move from `from` to `target` that this
+    /// node just started ([`crate::shard`]). The registration of `target`
+    /// has not left yet: once it reaches a matchmaker quorum, `target` is
+    /// the effective configuration, and every later leader needs a majority
+    /// of it, so the simulation must hold on `target` from now on, while
+    /// this node is a candidate and declares nothing. It forgets what it
+    /// declared as the leader, so that it declares again when it leads.
+    fn declare_reconfiguration(&mut self, from: &[NodeId], target: &[NodeId]) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let host = |address: &Address| self.network.host(address);
+        let from = shard::hosts(self.config, from, &host);
+        let target = shard::hosts(self.config, target, &host);
+        self.declare_nodes(
+            shard::replication(&[from]),
+            Some(shard::replication(&[target])),
+        );
+        self.declared = None;
+    }
+
+    /// The one place that declares the nodes of the journal: `current`, and
+    /// `next` during a move. A simulation knows a move by the site of the
+    /// `shard!` that starts it and aims its faults at the move until a
+    /// declaration of the same site resolves it, so the move that
+    /// [`Self::declare_reconfiguration`] starts and the declarations of the
+    /// leader that ends it share this site.
+    fn declare_nodes(&self, current: Replication, next: Option<Replication>) {
+        let name = shard::nodes(self.config.journal);
+        match next {
+            None => moonpool_buggify::shard!(name, current = current),
+            Some(next) => moonpool_buggify::shard!(name, current = current, next = next),
+        }
     }
 
     /// The operator asks this node to retire. It retires when
@@ -345,8 +380,12 @@ where
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
+        let from = now.members;
         match self.core.reconfigure(&config) {
-            ReconfigureResult::Started(ballot) => ClientAnswer::Reconfiguring(ballot),
+            ReconfigureResult::Started(ballot) => {
+                self.declare_reconfiguration(&from, config.members());
+                ClientAnswer::Reconfiguring(ballot)
+            }
             ReconfigureResult::NotLeader(hint) => ClientAnswer::NotLeader(hint),
             ReconfigureResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
                 ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,
