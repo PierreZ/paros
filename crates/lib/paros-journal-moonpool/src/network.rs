@@ -806,8 +806,19 @@ mod tests {
             got += 1;
         }
         assert_eq!(got, 2);
-        // The bytes of a taken packet are free again, and an empty mailbox
-        // takes a packet larger than its limit.
+        // The bytes of the taken packets are free again.
+        for ctx in 3..5 {
+            inbox
+                .lock()
+                .unwrap()
+                .push_back(envelope("node-1", &peer(ctx)));
+        }
+        let mut again = 0;
+        while let Poll::Ready(Ok(_)) = poll(&shared, "node-1", owner, &count) {
+            again += 1;
+        }
+        assert_eq!(again, 2);
+        // An empty mailbox takes a packet larger than its limit.
         let small = open_with(&shared, "node-2", 1);
         inbox
             .lock()

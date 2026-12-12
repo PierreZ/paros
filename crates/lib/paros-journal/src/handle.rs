@@ -124,7 +124,8 @@ pub struct Receiver<N, C> {
 /// The ids that a handle draws its first call id from. Its calls count up
 /// from it, and the upper half of the ids stays free for them. Two runs of a
 /// handle at one address draw the same id with odds of one in [`FIRST_IDS`]
-/// for each late answer.
+/// for each late answer: such an answer is taken only if it fits the call,
+/// and a write answer at another position never does.
 const FIRST_IDS: u64 = u64::MAX / 2;
 
 struct Inner<N, C> {
@@ -870,6 +871,64 @@ mod tests {
         // Node 1 refuses, node 2 is silent: the next call asks node 3.
         assert_eq!(sent, ["node-1", "node-2", "node-3"]);
         *handle.inner.network.answers.lock().unwrap() = None;
+    }
+
+    /// A network whose node 1 answers every call with `answer`.
+    struct Answering {
+        answer: ClientAnswer,
+        answers: Mutex<Option<Arc<Inner<Answering, Still>>>>,
+    }
+
+    impl Network for Answering {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let (Packet::Call { id, .. }, "node-1") = (&packet, to.0.as_str())
+                && let Some(inner) = self.answers.lock().unwrap().as_ref()
+                && let Some(mailbox) = inner.waiting().get(id)
+            {
+                mailbox.put(self.answer.clone());
+            }
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_write_answer_at_another_position_is_not_this_calls_answer() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        for (at, expected) in [(5, None), (9, Some(CallError::Unknown))] {
+            let network = Answering {
+                answer: ClientAnswer::Applied(Outcome::Accepted {
+                    seq: Seq(at),
+                    count: 1,
+                }),
+                answers: Mutex::new(None),
+            };
+            let (handle, _receiver) = Handle::new(
+                config.clone(),
+                Address::from("client"),
+                network,
+                Still { sleeps_end: true },
+                &Zero,
+            );
+            *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
+            *handle.inner.first_mut() = Some(NodeId(1));
+            let answer = poll_once(handle.write(LeaderUuid(1), Seq(5), vec![Value::new(vec![1])]));
+            *handle.inner.network.answers.lock().unwrap() = None;
+            match (answer, expected) {
+                (Poll::Ready(Ok(written)), None) => assert_eq!(written.seq, Seq(5)),
+                (Poll::Ready(Err(error)), Some(expected)) => assert_eq!(error, expected),
+                (answer, _) => panic!("answer at {at}: {answer:?}"),
+            }
+        }
     }
 
     #[test]

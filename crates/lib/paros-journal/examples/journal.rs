@@ -262,7 +262,9 @@ impl VirtualClock {
     }
 }
 
-/// A small random source (xorshift): it only draws election timeouts.
+/// A small random source (xorshift): it draws election timeouts and the first
+/// call id of the handle. A fixed seed keeps the example the same at each run;
+/// a program draws from a source that differs at each start.
 struct Draws(Cell<u64>);
 
 impl Random for Draws {

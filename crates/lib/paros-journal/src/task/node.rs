@@ -249,7 +249,7 @@ where
 /// healthy leader would campaign.
 fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
     let next = due + tick;
-    if next <= now { now + tick } else { next }
+    if next < now { now + tick } else { next }
 }
 
 impl<S, D, N> Node<'_, S, D, N>
