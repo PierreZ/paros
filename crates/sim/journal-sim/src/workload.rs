@@ -53,8 +53,10 @@
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`]
 //! and reads the whole journal from its `first_seq`, sending each read
-//! again until it has an answer. A system that never answers there fails
-//! the seed: the quiet tail is where liveness is judged. Last, the four
+//! again until it has an answer. A seed whose operator hands the
+//! matchmakers over then waits until no handover is under way. A system
+//! that never answers there fails the seed: the quiet tail is where
+//! liveness is judged. Last, the four
 //! judges read the stream, and a red verdict fails the seed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,18 +107,21 @@ impl Kind {
     pub const ALL: [Self; 4] = [Self::Write, Self::Read, Self::Truncate, Self::SetLeader];
 
     /// The kinds that this seed turns on: a subset drawn once per seed, or
-    /// every kind when the draw turns them all off.
+    /// every kind when the draw turns them all off. A truncate keeps the
+    /// last block, so it needs blocks: a seed that truncates also writes.
     fn enabled() -> Vec<Self> {
-        let on: Vec<Self> = (0u8..)
+        let mut on: Vec<Self> = (0u8..)
             .zip(Self::ALL)
             .filter(|(id, _)| swarm_op_enabled(*id))
             .map(|(_, kind)| kind)
             .collect();
         if on.is_empty() {
-            Self::ALL.to_vec()
-        } else {
-            on
+            return Self::ALL.to_vec();
         }
+        if on.contains(&Self::Truncate) && !on.contains(&Self::Write) {
+            on.insert(0, Self::Write);
+        }
+        on
     }
 }
 
@@ -737,6 +742,7 @@ impl Workload for JournalWorkload {
         let system = Arc::clone(&self.system);
         let quiet = async {
             reader.read_all(end).await?;
+            handed_over(ctx, &registry, connection.client.as_ref(), end).await?;
             healed(
                 ctx,
                 &registry,
@@ -775,6 +781,47 @@ impl Workload for JournalWorkload {
                 red.join("; ")
             ))),
         }
+    }
+}
+
+/// Waits until no handover of the matchmakers is under way, until `end`,
+/// in a seed whose operator hands the matchmakers over: a handover that
+/// started ends with nobody watching. The last answer shows the set that
+/// the handovers of the seed left in force.
+async fn handed_over(
+    ctx: &SimContext,
+    registry: &Registry,
+    journal: &dyn JournalClient,
+    end: u64,
+) -> SimulationResult<()> {
+    if !swarm_op_enabled(HAND_OVER) {
+        return Ok(());
+    }
+    let mut last = None;
+    loop {
+        if now_ms(ctx) > end {
+            return Err(SimulationError::InvalidState(format!(
+                "liveness: a handover of the matchmakers did not end within {QUIET_FOR:?}; \
+                 it last answered {last:?}"
+            )));
+        }
+        let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
+        registry.record(
+            now_ms(ctx),
+            Event::Change {
+                change: Change::Members,
+                answer: answer.clone(),
+            },
+        );
+        if let ChangeAnswer::Members {
+            handing_over: false,
+            ..
+        } = answer
+        {
+            return Ok(());
+        }
+        last = Some(answer);
+        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
     }
 }
 
