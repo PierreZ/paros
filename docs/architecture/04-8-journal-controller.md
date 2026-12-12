@@ -197,8 +197,15 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   stay above the leader, so it may retire only at a GC floor above that ballot, and only a
   leadership at a higher round makes one effective. The members follow the leader, so none
   opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
-  ballot above the leader's, does not lead, is outside the leader's configuration, and its own
-  belief leaves it outside. When each fresh node and proxy above the leader is stranded, rule 2
+  ballot above the leader's, does not lead, and its own belief leaves it outside. The leader's
+  configuration may still name it (2026-12-12, #1711, found by a journal-sim seed of
+  PR #1741 (steer the rare entries)). Its belief can be a reconfiguration that no matchmaker
+  quorum takes, because it names a node that the matchmakers hold retired, while the leader
+  leads on the configuration below. Or it promised the `Prepare` of a candidate whose
+  configuration leaves it outside, and that campaign ended. Its promise is above the leader, so
+  it refuses what the leader sends and never learns that configuration. `specs/tla/stranded/`
+  checks the rule, with the control `outside` that also asks the node to be outside the
+  leader's configuration. When each fresh node and proxy above the leader is stranded, rule 2
   orders `StepDown` of the leader in place of the hold `LeadershipMoves`. A later election opens
   a round above the stranded ballot (one election can open below it when the stranded campaign
   registered at no matchmaker, and rule 2 then orders again), its GC floor covers the stranded

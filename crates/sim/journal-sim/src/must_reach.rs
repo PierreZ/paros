@@ -479,11 +479,11 @@ pub const MUST_REACH: &[Must] = &[
     count("shard edge", "the attrition pushes a shard to its edge"),
     count("shard aimed", "the attrition strikes a moving shard"),
     mark(
-        "paros-journal: a matchmaker declares the registry of a bootstrap it holds",
+        "paros-journal: a matchmaker declares a bootstrap registry",
         "each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap",
     ),
     mark(
-        "paros-journal: a stopped matchmaker withdraws its view of the nodes",
+        "paros-journal: a stopped matchmaker withdraws its node view",
         "a matchmaker that a chosen successor set replaced withdraws its view of the nodes",
     ),
     count(

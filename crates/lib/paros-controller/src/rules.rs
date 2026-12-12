@@ -25,10 +25,15 @@
 //! | 15 | A fresh matchmaker is a member of `S`, the set of the latest generation (above 0) that a fresh, active member of `S` reports, and does not serve `S`: it reports an older set, or `S` and inactive with no stopped target; and rules 3 to 14 give no order | Order: [`Order::Republish`] of `S` to that matchmaker, to `L` |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
-//! ballot of `L`, does not lead, is outside `C`, and its own belief leaves
-//! it outside. Such a node opened a campaign before it heard that a
-//! reconfiguration removed it, and abandoned it. It never campaigns
-//! again, since its belief leaves it outside. Its ballot stays above `L`,
+//! ballot of `L`, does not lead, and its own belief leaves it outside.
+//! Such a node opened a campaign before it heard of a reconfiguration
+//! that leaves it outside, and abandoned it, or it promised the `Prepare`
+//! of a candidate whose configuration leaves it outside. It never
+//! campaigns again, since its belief leaves it outside. `C` may still name
+//! it: its belief can be a reconfiguration that no matchmaker quorum takes
+//! (it names a node that the matchmakers hold retired), while `L` leads on
+//! the configuration below. Its promise is above `L`, so it refuses what
+//! `L` sends and never learns `C`. Its ballot stays above `L`,
 //! and its `last_member_ballot` too, so it may retire only at a GC floor
 //! above that ballot, and only a leadership at a higher round makes one
 //! effective. The members follow `L` while it leads, so none opens that
@@ -157,14 +162,13 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
 /// Rule 2: what the fresh nodes and proxies that work for a ballot above
 /// the leader's say. `None` when none does. `Some(true)` when each of them
 /// is a node stranded above the leader (the table of this module), and
-/// `Some(false)` when one of them is a proxy, a member, a leader, or a node
-/// whose own belief names it, which may still campaign.
+/// `Some(false)` when one of them is a proxy, a leader, or a node whose own
+/// belief names it, which may still campaign.
 fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<bool> {
     assert!(
         leader.leading.is_some(),
         "the moves are judged against a leader"
     );
-    let config = &leader.acceptors;
     let nodes_above: Vec<&NodeFeedback> = view
         .nodes()
         .values()
@@ -178,9 +182,8 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     if nodes_above.is_empty() && !proxy_above {
         return None;
     }
-    let stranded = |node: &NodeFeedback| {
-        node.leading.is_none() && !config.contains(node.id) && !node.acceptors.contains(node.id)
-    };
+    let stranded =
+        |node: &NodeFeedback| node.leading.is_none() && !node.acceptors.contains(node.id);
     Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
 }
 
