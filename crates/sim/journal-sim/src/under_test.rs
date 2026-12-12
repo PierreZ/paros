@@ -934,9 +934,10 @@ impl ParosClient {
                     node: NodeId(since.1),
                 };
                 let members: Vec<NodeId> = members.iter().copied().map(node_id).collect();
+                let before = self.shards.events().len();
                 match handle.reconfigure(since, members.clone()).await {
                     Ok(ballot) => {
-                        self.assert_declared(&members);
+                        self.assert_declared(&members, before);
                         ChangeAnswer::Started(tag(ballot))
                     }
                     Err(error) => change_refusal(error),
@@ -961,21 +962,20 @@ impl ParosClient {
             }
         }
     }
-}
 
-impl ParosClient {
-    /// Checks that the journal declares `members`, the target of a move
-    /// that just started, as a configuration that the simulation must keep:
-    /// the registration of the target can make it effective before any node
-    /// leads with it, and a fault that the gate and the kill policy judge
-    /// without it can leave the journal with no majority of its effective
-    /// configuration.
+    /// Asserts that the journal declared the move to `members` that it
+    /// answered as started: some declaration made after the call left
+    /// (event `from` of the run on) names `members` as current or next. A
+    /// later declaration may replace it before the answer arrives (the
+    /// matchmakers refuse the move and the leader declares its old
+    /// configuration again), so the judge reads the history of the
+    /// declarations, not only the last one (Pierre, 2026-12-12).
     ///
     /// # Panics
     ///
     /// When no declaration names the target: a bug of the journal, which
     /// fails the seed.
-    fn assert_declared(&self, members: &[NodeId]) {
+    fn assert_declared(&self, members: &[NodeId], from: usize) {
         let mut target: Vec<&str> = members
             .iter()
             .filter_map(|id| self.hosts.get(id))
@@ -983,18 +983,23 @@ impl ParosClient {
             .collect();
         target.sort_unstable();
         target.dedup();
-        let state = self
-            .shards
-            .get(&paros_journal::shard::nodes(JOURNAL))
-            .expect("the journal declares its nodes before a move");
-        let declared = state.replications().iter().any(|replication| {
-            let mut hosts: Vec<&str> = replication.replicas.iter().map(Replica::address).collect();
-            hosts.sort_unstable();
-            hosts == target
-        });
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let events = self.shards.events();
+        let declared = events
+            .iter()
+            .skip(from)
+            .filter(|event| event.name == name)
+            .flat_map(|event| event.current.iter().chain(event.next.iter()))
+            .any(|replication| {
+                let mut hosts: Vec<&str> =
+                    replication.replicas.iter().map(Replica::address).collect();
+                hosts.sort_unstable();
+                hosts == target
+            });
         assert!(
             declared,
-            "a move to {members:?} started, and the journal does not declare it: {state:?}"
+            "a move to {members:?} started, and the journal declared it in no event since the call left: {:?}",
+            &events[from.min(events.len())..]
         );
     }
 }

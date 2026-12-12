@@ -1225,8 +1225,14 @@ fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
             ..
         } if named == ballot(1, 1)
     ));
+    assert!(mm.feedback().retired.is_empty(), "no node is retired yet");
     mm.step(probe().retiring(ballot(2, 1)));
     let (writes, replies) = drain(&mut mm);
+    assert_eq!(
+        mm.feedback().retired,
+        vec![NodeId(5)],
+        "the feedback reports the node it holds retired"
+    );
     assert!(matches!(
         replies[0].outcome,
         MatchOutcome::Probed { named: None, .. }
