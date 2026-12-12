@@ -298,6 +298,16 @@ impl Registry {
             })
     }
 
+    /// Did the quiet tail start ([`Event::Quiet`])? The system under test
+    /// reads it to stop the faults that it draws itself.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.lock()
+            .iter()
+            .rev()
+            .any(|stamped| stamped.event == Event::Quiet)
+    }
+
     /// How many events the registry holds.
     #[must_use]
     pub fn len(&self) -> usize {

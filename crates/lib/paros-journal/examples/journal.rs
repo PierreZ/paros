@@ -495,7 +495,8 @@ fn spawn_controller(
     executor.spawn(async move {
         start.await;
         let me = network.me.clone();
-        let stopped = run_controller(&config, me, network, clock, policy).await;
+        let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d));
+        let stopped = run_controller(&config, me, network, clock, random, policy).await;
         panic!("the controller stopped: {stopped:?}");
     });
 }

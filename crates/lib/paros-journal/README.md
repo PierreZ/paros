@@ -42,4 +42,18 @@ mark, and `run_node` refuses it.
 7. `src/shard.rs`: what the journal declares to a simulation with `shard!`:
    the nodes that hold its data now, and both sets during a move.
 
+## A controller that restarts
+
+A journal controller persists nothing, so a restart costs only time. It
+forgets its view and holds until feedback arrives: it replaces a member
+only once that member was silent for `silent_windows` windows of fresh
+feedback, so a restart delays a heal by that much at most. The nodes report
+whether a configuration named them, and the matchmakers report the nodes
+they hold retired, so a restarted controller offers no node that left. It
+may send once more a move that the leader refused as retired: one lost
+order for each restart. Each run draws the id of its first call, so an
+answer to an order of an earlier run at the same address matches no order
+of the new run. Two controllers at one time are safe: the leader takes a
+move only as a compare-and-set on the configuration in force.
+
 The simulation that judges this crate is `crates/sim/journal-sim`.

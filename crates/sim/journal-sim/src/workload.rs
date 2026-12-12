@@ -764,9 +764,12 @@ impl Client<'_> {
 }
 
 /// The swarm ids of the two changes of the operator, after the kinds of
-/// call ([`Kind::ALL`]). Id 5 is free.
+/// call ([`Kind::ALL`]).
 const RECONFIGURE: u8 = 4;
 const HAND_OVER: u8 = 6;
+
+/// The swarm id of the restarts of a controller task.
+const CONTROLLER_RESTART: u8 = 5;
 
 /// The swarm id of the wipes of a disk.
 const WIPE: u8 = 7;
@@ -777,6 +780,15 @@ const WIPE: u8 = 7;
 #[must_use]
 pub fn wipes_on(level: Level) -> bool {
     level >= Level::Wipe && swarm_op_enabled(WIPE)
+}
+
+/// Does this seed restart its controller tasks at `level`, apart from the
+/// restarts of their processes? From [`Level::Reboot`] on, the swarm of
+/// each seed decides. A controller task keeps its memory only while it
+/// runs, so a restart is the loss of everything that it learned.
+#[must_use]
+pub fn controller_restarts_on(level: Level) -> bool {
+    level >= Level::Reboot && swarm_op_enabled(CONTROLLER_RESTART)
 }
 
 /// The operator: it changes the members of the journal while the clients
@@ -1476,6 +1488,24 @@ async fn healed(
             });
             if whole {
                 assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
+                // The move that healed the journal came from a run of a
+                // controller that started after the last wipe: a restart
+                // that remembered nothing of the journal before it.
+                let last_wipe = events
+                    .iter()
+                    .filter(|event| matches!(event.event, Event::Wiped { .. }))
+                    .map(|event| event.seq)
+                    .max()
+                    .unwrap_or_default();
+                if system
+                    .controllers(ctx)
+                    .moved_by_a_run_after(members, last_wipe)
+                {
+                    assert_sometimes!(
+                        true,
+                        "journal-sim: controllers restarted, then a heal ended"
+                    );
+                }
                 return Ok(());
             }
             if !fresh {

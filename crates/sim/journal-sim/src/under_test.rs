@@ -21,11 +21,19 @@
 //! **Controllers.** Every seed draws one or two journal controllers
 //! (`run_controller`), as a journal runs: they replace a silent member,
 //! retire each node that left, and depose a leader that a stranded node
-//! keeps from retiring.
+//! keeps from retiring. A controller is a task of its own, placed freely: it
+//! may share a process with a node, so a crash or a wipe of that process
+//! restarts it with no memory. A seed that restarts its controllers
+//! ([`controller_restarts_on`]) also restarts each controller task alone,
+//! until the quiet tail. The system logs each start and each order of a
+//! controller ([`System::controllers`]) for two must-reach marks: the move
+//! that healed the journal came from a controller that restarted after the
+//! last wipe, and
+//! two controllers ordered a move in the same beat.
 //!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
 //! also draws at least one spare node, and keeps the matchmakers in a process of their
-//! own ([`Shape::kept`]), with the controllers; the wipe levels draw four
+//! own ([`Shape::kept`]); the wipe levels draw four
 //! to eight processes, and the drawn degree of collocation places the
 //! nodes on the other processes (piled up on one of them, spread evenly,
 //! or between). It tells moonpool which wipes the
@@ -73,7 +81,7 @@ use moonpool_sim::shard::{Need, Replica, Replication};
 use moonpool_sim::{
     AttritionVictims, KillPolicy, KillVerdict, RandomProvider, ShardState, Shards, SimContext,
     SimProviders, SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult,
-    TimeProvider, WipeLedger,
+    TimeProvider, WipeLedger, assert_sometimes,
 };
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
@@ -81,7 +89,7 @@ use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
-use paros_journal::wire::{ChangeRefusal, RetireWait};
+use paros_journal::wire::{ChangeRefusal, ClientCall, Packet, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
 use crate::event::{Event, Registry};
@@ -90,9 +98,9 @@ use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
 use crate::runner::{self, Recorder, Stop, Tasks};
-use crate::system::{Connection, JournalClient, System, Wipes};
+use crate::system::{Connection, Controllers, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
-use crate::workload::wipes_on;
+use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
 use recorded::{Framed, RecordedNetwork, RecordedStorage};
@@ -457,6 +465,165 @@ impl Retired {
     }
 }
 
+/// The key of the log of the controllers, in the state of the iteration.
+const CONTROLLERS: &str = "journal-sim controllers";
+
+/// The longest life of a controller task in a seed that restarts it, apart
+/// from the restarts of its process: a third of the faulty phase. The
+/// shortest is two beats of the controller ([`controller`]).
+const CONTROLLER_LIFETIME_MAX: Duration = Duration::from_secs(10);
+
+/// What the controllers did, in the state of the iteration: each start,
+/// and the time of the last move that each controller ordered. It survives reboots.
+#[derive(Clone, Default)]
+struct ControllerLog(Arc<Mutex<ControllerRecords>>);
+
+#[derive(Default)]
+struct ControllerRecords {
+    /// Each start of a controller task, with the length of the event
+    /// stream when it started ([`Controllers::starts`]).
+    starts: Vec<(TaskId, usize)>,
+    /// The time of the last move that each controller task ordered.
+    orders: std::collections::BTreeMap<TaskId, u64>,
+    /// Each move ordered, with the start of its run ([`Controllers::moves`]).
+    moves: Vec<(Vec<TaskId>, usize)>,
+}
+
+impl ControllerLog {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(log) = state.get::<ControllerLog>(CONTROLLERS) {
+            return log;
+        }
+        let log = Self::default();
+        state.publish(CONTROLLERS, log.clone());
+        log
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ControllerRecords> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Controller `task`, in its run that started at place `started` of
+    /// the stream, ordered a move onto `members` at `now`. Another
+    /// controller that ordered one less than a beat before ordered it in
+    /// the same beat.
+    fn order(&self, task: TaskId, started: usize, members: Vec<TaskId>, now: u64, beat: u64) {
+        let mut records = self.lock();
+        records.moves.push((members, started));
+        let together = records
+            .orders
+            .iter()
+            .any(|(other, at)| *other != task && now.saturating_sub(*at) < beat);
+        if together {
+            assert_sometimes!(
+                true,
+                "journal-sim: two controllers ordered a move in the same beat"
+            );
+        }
+        records.orders.insert(task, now);
+    }
+}
+
+/// The network of a controller: it logs each move that the controller
+/// orders (a reconfiguration call to the leader), and forwards everything.
+/// Two moves in one beat are the case that the compare-and-set of the
+/// leader settles. The time is the clock of the controller's process, which
+/// drifts from the cut level on: a mark, never a judge, reads it.
+struct Watched<'a, N> {
+    inner: &'a N,
+    task: TaskId,
+    /// The place in the stream where this run started.
+    started: usize,
+    log: ControllerLog,
+    time: SimTimeProvider,
+    beat: u64,
+}
+
+impl<N: paros_journal::ports::Network> paros_journal::ports::Network for Watched<'_, N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::Call {
+            call: ClientCall::Reconfigure { members, .. },
+            ..
+        } = &packet
+        {
+            let now = u64::try_from(self.time.now().as_millis()).unwrap_or(u64::MAX);
+            let members = members.iter().map(|id| node_task(*id)).collect();
+            self.log
+                .order(self.task, self.started, members, now, self.beat);
+        }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.inner.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}
+
+/// Runs the controller `task` until its network fails. The task logs each
+/// start. In a seed that restarts its controllers
+/// ([`controller_restarts_on`]), the task also starts again with no memory
+/// after a drawn time, from two beats to [`CONTROLLER_LIFETIME_MAX`], apart
+/// from the restarts of its process, until the quiet tail: there the faults
+/// stop, and the run keeps its memory so that the journal can settle.
+async fn controller<N: paros_journal::ports::Network>(
+    ctx: &SimContext,
+    config: &JournalConfig,
+    task: &Task,
+    network: &N,
+    clock: MoonpoolClock<SimTimeProvider>,
+    level: Level,
+) -> Result<(), paros_journal::task::TaskError> {
+    let log = ControllerLog::of(ctx.state());
+    let registry = Registry::of(ctx.state());
+    let restarts = controller_restarts_on(level);
+    let tick = config.tunables.controller_tick;
+    let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
+    let lifetimes = u64::try_from((2 * tick).as_millis()).unwrap_or(u64::MAX)
+        ..u64::try_from(CONTROLLER_LIFETIME_MAX.as_millis()).unwrap_or(u64::MAX);
+    loop {
+        let started = registry.len();
+        log.lock().starts.push((task.id, started));
+        let watched = Watched {
+            inner: network,
+            task: task.id,
+            started,
+            log: log.clone(),
+            time: ctx.time().clone(),
+            beat,
+        };
+        let run = run_controller(
+            config,
+            task_address(task),
+            watched,
+            clock.clone(),
+            MoonpoolRandom(ctx.random().clone()),
+            CONTROLLER_POLICY,
+        );
+        if !restarts || registry.quiet() {
+            return run.await;
+        }
+        let lifetime = Duration::from_millis(ctx.random().random_range(lifetimes.clone()));
+        match future::select(
+            std::pin::pin!(run),
+            std::pin::pin!(ctx.time().sleep(lifetime)),
+        )
+        .await
+        {
+            Either::Left((ran, _)) => return ran,
+            // A life that ends in the quiet tail does not restart: the run
+            // goes on with its memory.
+            Either::Right((_, run)) if registry.quiet() => return run.await,
+            Either::Right(_) => {
+                assert_sometimes!(true, "journal-sim: a controller task restarted");
+            }
+        }
+    }
+}
+
 /// The matchmaker id of task `task`.
 fn matchmaker_id(task: TaskId) -> MatchmakerId {
     MatchmakerId(u64::from(task.0))
@@ -610,10 +777,12 @@ impl Tasks for ParosJournal {
             // nodes hold the data after each change of members.
             holders: Vec::new(),
             tolerates: f.min(m),
-            // The controllers hold no disk: they run beside the
-            // matchmakers, and leave the other processes to the nodes.
+            // The matchmakers stay apart from the nodes that may lose their
+            // disk. A controller holds no disk, and its placement is free:
+            // it may share a process with a node, the leader too, as a task
+            // of its own, so a crash or a wipe of that process restarts it.
             kept: if wipes {
-                vec![MATCHMAKER, SPARE_MATCHMAKER, CONTROLLER]
+                vec![MATCHMAKER, SPARE_MATCHMAKER]
             } else {
                 Vec::new()
             }, // The nodes and the spares hold the data: each process gets
@@ -668,12 +837,8 @@ impl Tasks for ParosJournal {
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
-            let me = task_address(task);
-            beside(
-                driver,
-                run_controller(&config, me, network, clock, CONTROLLER_POLICY),
-            )
-            .await
+            let controller = controller(ctx, &config, task, &network, clock, self.level);
+            beside(driver, controller).await
         } else if matchmaker {
             let storage = disks
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
@@ -803,6 +968,15 @@ impl System for ParosJournal {
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
         Retired::of(ctx.state()).lock().clone()
+    }
+
+    fn controllers(&self, ctx: &SimContext) -> Controllers {
+        let log = ControllerLog::of(ctx.state());
+        let records = log.lock();
+        Controllers {
+            starts: records.starts.clone(),
+            moves: records.moves.clone(),
+        }
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
