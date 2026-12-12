@@ -22,20 +22,26 @@
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write | a rotted record is seen at boot |
 //! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
 //!
-//! **Near the limit** (Pierre, 2026-12-12): the faults are as bad as they
-//! can be without leaving the journal unable to heal or to go on. No level
-//! keeps a fault budget below that edge. The edge is computed from the live
-//! state of each seed, never from a fixed count:
+//! **Near the limit**: the faults are as bad as they can be without
+//! leaving the journal unable to heal or to go on. No level keeps a fault
+//! budget below that edge. The edge is computed from the live state of each
+//! seed, never from a fixed count:
 //!
 //! - a kill, a hold-down and a cut are judged by the shard gate of moonpool
 //!   on what the journal declares (`shard!`): a fault that would leave a
-//!   configuration in force with no majority becomes a clean restart, or
-//!   is not made. So `max_dead` is the count of processes of the system
+//!   configuration in force with fewer live processes than its majority
+//!   becomes a clean restart, or is not made. The gate counts a live
+//!   process as up even when its node does not run (a wiped node), so a
+//!   kill can still stop the journal until the killed process restarts;
+//!   it never loses data, and the journal goes on after the restart. So
+//!   `max_dead` is the count of processes of the system
 //!   ([`System::victims`]): the gate alone bounds it;
 //! - the attrition pushes a shard to its minimum on half of its rounds
 //!   ([`EDGE`]: every replica outside one minimal set that keeps `progress`
-//!   goes down at once), and strikes the replicas of a moving shard
-//!   [`AIM`] times as often, while the move is in flight;
+//!   goes down at once). On each declaring site that starts a move, which
+//!   moonpool turns on with probability one half per seed, it strikes the
+//!   replicas of the moving shard [`AIM`] times as often while the move is
+//!   in flight;
 //! - a wipe is judged by the system's kill policy (`moonpool_sim::KillPolicy`)
 //!   on the live state, and then by the gate: any other wipe runs as a
 //!   crash. No wipe budget counts wipes.

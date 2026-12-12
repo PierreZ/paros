@@ -117,11 +117,11 @@ fn the_journal_is_green_when_a_process_stays_down() {
 ///
 /// No budget counts the wipes: the kill policy allows every wipe that
 /// leaves each configuration in force a majority and a fresh spare for
-/// each lost member, so a seed loses more than one node.
+/// each lost member, so a seed loses more than one process.
 #[test]
 fn the_journal_heals_a_wiped_node() {
     let report = green_at(Level::Wipe);
-    for kind in ["wiped", "seed with many wiped nodes"] {
+    for kind in ["wiped", "seed with many wiped processes"] {
         assert!(
             report.recorded(kind) > 0,
             "no {kind:?} at the wipe level: {:?}",
@@ -131,19 +131,29 @@ fn the_journal_heals_a_wiped_node() {
 }
 
 /// The planted break one step past the edge: the kill policy lets a
-/// configuration lose one node more than a majority allows, and the shard
-/// gate is off for the nodes. A seed turns red: the edge of the policy is
-/// the edge of the journal.
+/// configuration lose one node more than a majority allows and asks for no
+/// spare, and the shard gate is off for the nodes. A seed turns red, in the
+/// judge of the chain (acknowledged blocks lost) or in liveness (the
+/// journal stops for good): one node past the majority edge loses the
+/// journal. The gate off and the spares ignored without the extra node
+/// keep every seed green, so the reds come from the extra node.
 #[test]
 fn a_wipe_past_the_edge_turns_red() {
     let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
         .seeds(WIPE_SEEDS)
         .run();
     assert!(
-        !report.red.is_empty() || !report.stalled.is_empty(),
+        !report.red.is_empty(),
         "no seed turned red: {:?}",
         report.answers
     );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge chain:") || red.cause.contains("liveness:"),
+            "red for another reason: {}",
+            red.cause
+        );
+    }
 }
 
 /// The planted break: a node whose disk was wiped runs again under its old

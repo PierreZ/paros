@@ -279,6 +279,28 @@ where
         self.declared = Some(view);
     }
 
+    /// Declares to a simulation the move from `from` to `target` that this
+    /// node just started ([`crate::shard`]). The registration of `target`
+    /// has not left yet: once it reaches a matchmaker quorum, `target` is
+    /// the effective configuration, and every later leader needs a majority
+    /// of it, so the simulation must hold on `target` from now on, while
+    /// this node is a candidate and declares nothing. It forgets what it
+    /// declared as the leader, so that it declares again when it leads.
+    fn declare_reconfiguration(&mut self, from: &[NodeId], target: &[NodeId]) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let host = |address: &Address| self.network.host(address);
+        let from = shard::hosts(self.config, from, &host);
+        let target = shard::hosts(self.config, target, &host);
+        moonpool_buggify::shard!(
+            shard::nodes(self.config.journal),
+            current = shard::replication(&[from]),
+            next = shard::replication(&[target])
+        );
+        self.declared = None;
+    }
+
     /// The operator asks this node to retire. It retires when
     /// `may_retire` holds on the garbage-collection floor that a leader's
     /// beat carried: no configuration in force names it, and every
@@ -345,8 +367,12 @@ where
         let Ok(config) = AcceptorConfig::try_new(members, QuorumSystem::Majority) else {
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
+        let from = now.members;
         match self.core.reconfigure(&config) {
-            ReconfigureResult::Started(ballot) => ClientAnswer::Reconfiguring(ballot),
+            ReconfigureResult::Started(ballot) => {
+                self.declare_reconfiguration(&from, config.members());
+                ClientAnswer::Reconfiguring(ballot)
+            }
             ReconfigureResult::NotLeader(hint) => ClientAnswer::NotLeader(hint),
             ReconfigureResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
                 ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,

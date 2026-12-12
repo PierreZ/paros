@@ -198,12 +198,17 @@ impl Tally {
                 *counts.entry(kind).or_default() += 1;
             }
         }
-        let wiped = events
-            .iter()
-            .filter(|event| matches!(event.event, Event::Wiped { .. }))
-            .count();
+    }
+
+    /// Counts a seed in which moonpool wiped more than one process.
+    fn add_wipes(&self, wiped: usize) {
         if wiped > 1 {
-            *counts.entry("seed with many wiped nodes").or_default() += 1;
+            *self
+                .0
+                .lock()
+                .expect("the tally lock: a prior task panicked")
+                .entry("seed with many wiped processes")
+                .or_default() += 1;
         }
     }
 }
@@ -760,6 +765,8 @@ impl Workload for JournalWorkload {
         let events = registry.since(0);
         self.tally.add(&events);
         self.tally.add_shards(&ctx.shards().counts());
+        self.tally
+            .add_wipes(moonpool_sim::WipeLedger::unhealed(ctx.state()).len());
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,

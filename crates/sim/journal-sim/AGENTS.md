@@ -76,7 +76,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   that starts and ends; at the calm level every kind of
   recorded event; at the wipe level a wiped node, and the quiet tail waits
   until the configuration in force names no wiped node (the heal), and a
-  seed loses more than one node. The planted break of a wiped node that
+  seed loses more than one process. The planted break of a wiped node that
   comes back under its id turns red in the judge of votes, and the planted
   break one node past the edge turns a seed red.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
