@@ -39,7 +39,8 @@ pub struct Shape {
     /// declares its own shards: one whose holders change during a run.
     pub holders: Vec<TaskId>,
     /// How many holders the journal may lose at one time and still serve
-    /// and keep its data.
+    /// and keep its data. The runner reads it only with `holders`: a
+    /// system that declares its own shards gives its tolerance in them.
     pub tolerates: usize,
 }
 

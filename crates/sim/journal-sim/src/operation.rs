@@ -281,8 +281,8 @@ pub enum ChangeAnswer {
         /// A configuration before it is still in force.
         moving: bool,
     },
-    /// The move started.
-    Started,
+    /// The move started, at this tag.
+    Started(ConfigTag),
     /// The move was refused, for this reason.
     Refused(&'static str),
     /// The node retired.
@@ -300,7 +300,7 @@ impl ChangeAnswer {
         match self {
             ChangeAnswer::Members { moving: false, .. } => "members",
             ChangeAnswer::Members { moving: true, .. } => "members moving",
-            ChangeAnswer::Started => "move started",
+            ChangeAnswer::Started(_) => "move started",
             ChangeAnswer::Refused(_) => "move refused",
             ChangeAnswer::Retired => "retired",
             ChangeAnswer::Waits("member") => "retire waits: member",

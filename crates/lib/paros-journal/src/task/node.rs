@@ -82,8 +82,9 @@ enum Flow {
 ///
 /// It returns `Ok(())` when it retired ([`ClientCall::Retire`]): no
 /// configuration needs it any more, and the matchmakers refuse every later
-/// one that names it. A program does not run a retired node again; one
-/// that does gets a node that serves nothing.
+/// one that names it. A program does not run a retired node again. One
+/// that does gets a node that boots from the retired storage: it can still
+/// send messages, but no configuration takes it as a member again.
 ///
 /// # Errors
 ///
@@ -149,7 +150,7 @@ where
         match first(node.network.receive(), clock.sleep(wait)).await {
             First::Left(packet) => {
                 let packet = packet.map_err(TaskError::Network)?;
-                if node.take(packet).await == Flow::Retired {
+                if node.take(packet).await? == Flow::Retired {
                     return Ok(());
                 }
             }
@@ -167,7 +168,7 @@ where
     N: Network,
 {
     /// Steps one packet into the node.
-    async fn take(&mut self, packet: Packet) -> Flow {
+    async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
             Packet::FromMatchmaker(reply) => {
@@ -177,21 +178,27 @@ where
                 reply_to,
                 id,
                 call: ClientCall::Retire,
-            } => return self.retire(&reply_to, id).await,
-            Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await,
+            } => return Ok(self.retire(&reply_to, id).await),
+            Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await?,
             // A matchmaker request or an answer to a handle has no business
             // at a node: a correct peer does not send it here.
             Packet::ToMatchmaker(_) | Packet::Answer { .. } => {}
         }
-        Flow::Go
+        Ok(Flow::Go)
     }
 
     /// Declares to a simulation the configurations in force, when this
     /// node leads and they changed since its last declaration
     /// ([`crate::shard`]). A node that does not lead declares nothing: its
-    /// last declaration stays, and only makes the simulation stricter.
+    /// last declaration stays, and only makes the simulation stricter. It
+    /// forgets what it declared, so that it declares again when it leads
+    /// again: another node of the same process may have declared between.
     fn declare(&mut self) {
-        if !moonpool_buggify::shard::is_active() || !self.core.is_leader() {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        if !self.core.is_leader() {
+            self.declared = None;
             return;
         }
         let Some(leading) = self.core.feedback().leading else {
@@ -309,7 +316,12 @@ where
     }
 
     /// One call of a handle.
-    async fn call(&mut self, reply_to: Address, id: u64, call: ClientCall) {
+    async fn call(
+        &mut self,
+        reply_to: Address,
+        id: u64,
+        call: ClientCall,
+    ) -> Result<(), TaskError> {
         let command = match call {
             ClientCall::Read { from, max } => {
                 let token = self.next_read;
@@ -323,7 +335,7 @@ where
                         self.answer(&reply_to, id, ClientAnswer::NotServed).await;
                     }
                 }
-                return;
+                return Ok(());
             }
             ClientCall::Write {
                 leader,
@@ -343,18 +355,21 @@ where
                     .members()
                     .map_or_else(|refused| refused, ClientAnswer::Members);
                 self.answer(&reply_to, id, answer).await;
-                return;
+                return Ok(());
             }
             ClientCall::Reconfigure { since, members } => {
                 let answer = self.reconfigure(since, members);
                 if matches!(answer, ClientAnswer::Reconfiguring(_)) {
+                    // The round of the move is durable before the operator
+                    // hears that it started.
+                    self.drain().await?;
                     hint!("paros-journal: a reconfiguration starts").await;
                 }
                 self.answer(&reply_to, id, answer).await;
-                return;
+                return Ok(());
             }
             // `take` answers a retirement.
-            ClientCall::Retire => return,
+            ClientCall::Retire => return Ok(()),
         };
         let proposed = match &command {
             Command::Write(entry) => self.core.propose(entry.clone()),
@@ -370,6 +385,7 @@ where
                     .await;
             }
         }
+        Ok(())
     }
 
     fn waiting(&self, reply_to: Address, id: u64) -> Waiting {
@@ -411,6 +427,9 @@ where
                 hint!("paros-journal: a node batch is durable, not sent").await;
             }
             self.core.durable(flight);
+            // A move that this batch started or ended is declared before
+            // any message of the batch leaves.
+            self.declare();
             // 2. Send.
             for (audience, message) in messages {
                 for to in audience.resolve(&pool, self.id) {

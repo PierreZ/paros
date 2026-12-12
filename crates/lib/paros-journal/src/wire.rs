@@ -99,9 +99,11 @@ pub enum ClientCall {
     /// configuration in force is still the one bound to `since`.
     Reconfigure {
         /// The ballot of the configuration that the caller replaces: a
-        /// compare-and-set, so a late or repeated call changes nothing.
+        /// compare-and-set on the configuration that the node that answers
+        /// knows, so a repeated call is refused.
         since: Ballot,
-        /// The nodes of the new configuration, a majority.
+        /// The nodes of the new configuration, which runs on a majority of
+        /// them.
         members: Vec<NodeId>,
     },
     /// An operator call to the node that receives it: stop for good, if no

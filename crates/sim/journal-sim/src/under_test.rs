@@ -450,7 +450,7 @@ impl ParosClient {
                 };
                 let members = members.iter().copied().map(node_id).collect();
                 match handle.reconfigure(since, members).await {
-                    Ok(_) => ChangeAnswer::Started,
+                    Ok(ballot) => ChangeAnswer::Started(tag(ballot)),
                     Err(error) => change_refusal(error),
                 }
             }

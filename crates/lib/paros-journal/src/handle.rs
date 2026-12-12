@@ -18,7 +18,10 @@
 //! [`Handle::reconfigure`] moves the journal onto other nodes of the pool,
 //! and [`Handle::retire`] stops a node that no configuration needs any more.
 //! A change is a compare-and-set on the configuration that the operator
-//! read, so a late or repeated call changes nothing.
+//! read, as the node that answers knows it. A repeated call is refused. A
+//! deposed leader that does not know it yet can still take a late call,
+//! and its move runs as a new campaign that may win: so an operator never
+//! names again a node that it asked to retire.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -244,8 +247,8 @@ impl<N: Network, C: Clock> Handle<N, C> {
         }
     }
 
-    /// Moves the journal onto `members`, a majority of nodes of the pool,
-    /// if the configuration in force is still the one bound to `since`
+    /// Moves the journal onto `members`, a configuration of nodes of the
+    /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
     /// ([`Members::since`]). Returns the ballot at which the move started:
     /// it is done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a
@@ -291,6 +294,10 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// [`CallError::RetireWaits`] with the reason, or
     /// [`CallError::Unknown`] when no answer came in time: the node may have
     /// retired.
+    ///
+    /// # Panics
+    ///
+    /// When `node` is not a node of the pool of the journal.
     pub async fn retire(&self, node: NodeId) -> Result<(), CallError> {
         match self.inner.ask_at(node, ClientCall::Retire).await? {
             ClientAnswer::Retired => Ok(()),
@@ -470,9 +477,11 @@ impl<N: Network, C: Clock> Inner<N, C> {
     /// Sends `call` to `node` alone, and waits for its answer until the
     /// call timeout.
     async fn ask_at(&self, node: NodeId, call: ClientCall) -> Result<ClientAnswer, CallError> {
-        let Some(address) = self.config.nodes.get(&node) else {
-            return Err(CallError::Unknown);
-        };
+        let address = self
+            .config
+            .nodes
+            .get(&node)
+            .unwrap_or_else(|| panic!("node {node:?} is not a node of the journal"));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mailbox = Mailbox::new();
         // The guard takes the mailbox out of the handle however the call

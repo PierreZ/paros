@@ -430,12 +430,14 @@ const RETIRE: u8 = 5;
 /// Matchmaker Paxos:
 ///
 /// - a move names the configuration that it replaces (a compare-and-set),
-///   so a late or repeated move changes nothing;
+///   so a repeated move is refused; a deposed leader that does not know it
+///   yet can still start a late one;
 /// - it never names a node that it asked to retire, whatever the answer:
 ///   a matchmaker that agreed to the check refuses every configuration
 ///   that names it;
-/// - it asks no node to retire that a move it sent from the configuration
-///   in force names: that move can still start.
+/// - it asks no node to retire that a move it sent can still name: a move
+///   with no answer, and a move that started at a tag above the
+///   configuration in force, or at it while a move is under way.
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
@@ -446,8 +448,9 @@ struct Operator<'a> {
     asked: BTreeSet<TaskId>,
     /// The nodes that it asked to retire and that did not retire yet.
     retiring: BTreeSet<TaskId>,
-    /// The nodes that the moves sent from each configuration name.
-    named: BTreeMap<ConfigTag, BTreeSet<TaskId>>,
+    /// The moves that can still start or run, with the tag that they
+    /// started at (`None`: no answer came), and the nodes they name.
+    open: Vec<(Option<ConfigTag>, BTreeSet<TaskId>)>,
 }
 
 impl Operator<'_> {
@@ -469,7 +472,7 @@ impl Operator<'_> {
             retire,
             asked: BTreeSet::new(),
             retiring: BTreeSet::new(),
-            named: BTreeMap::new(),
+            open: Vec::new(),
         })
     }
 
@@ -501,13 +504,17 @@ impl Operator<'_> {
             else {
                 continue;
             };
+            // A move that started at or below the configuration in force,
+            // with no move under way, ran or was overtaken.
+            self.open
+                .retain(|(started, _)| started.is_none_or(|tag| moving || tag > since));
             // A retirement waits for the matchmakers' check at the floor
             // that the node heard: the operator asks again soon, before a
             // new move raises the floor.
             let again = !self.retiring.is_empty() && self.ctx.random().random_bool(0.8);
             let retire = self.retire && (again || self.ctx.random().random_bool(0.5));
             if retire {
-                self.retire_one(since, &members, &pool).await;
+                self.retire_one(&members, &pool).await;
             } else if !moving {
                 self.move_to_new(since, &members, &pool).await;
             }
@@ -534,27 +541,30 @@ impl Operator<'_> {
         if chosen == members {
             return;
         }
-        self.named
-            .entry(since)
-            .or_default()
-            .extend(chosen.iter().copied());
         assert_sometimes!(true, "journal-sim: the operator moves the journal");
-        let _ = self
+        let named: BTreeSet<TaskId> = chosen.iter().copied().collect();
+        let started = match self
             .send(Change::Reconfigure {
                 since,
                 members: chosen,
             })
-            .await;
+            .await
+        {
+            ChangeAnswer::Started(tag) => Some(tag),
+            ChangeAnswer::Unknown => None,
+            // A refused move never starts.
+            _ => return,
+        };
+        self.open.push((started, named));
     }
 
     /// Asks a node outside the configuration in force to retire: one that
     /// it asked before and that did not retire yet, or else a new one.
-    async fn retire_one(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
-        let named = self.named.get(&since);
+    async fn retire_one(&mut self, members: &[TaskId], pool: &[TaskId]) {
         let new = pool.iter().copied().filter(|id| {
             !members.contains(id)
                 && !self.asked.contains(id)
-                && named.is_none_or(|named| !named.contains(id))
+                && self.open.iter().all(|(_, named)| !named.contains(id))
         });
         let candidates: Vec<TaskId> = if self.retiring.is_empty() {
             new.collect()

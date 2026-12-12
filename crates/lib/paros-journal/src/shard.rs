@@ -15,7 +15,8 @@
 //! - its matchmakers ([`matchmakers`]): a majority of the set.
 //!
 //! The program declares the first configuration once with [`declare_first`],
-//! before any leader exists. Outside a simulation, every declaration is
+//! early in the run: until it does, the simulation bounds no fault by the
+//! journal. Outside a simulation, every declaration is
 //! inert: nothing is evaluated and nothing is recorded.
 
 use moonpool_buggify::shard;
@@ -85,8 +86,9 @@ pub(crate) fn hosts(
 
 /// Declares the first configuration of the journal of `config` and its
 /// matchmakers. `host` names the process of an address, as
-/// [`crate::ports::Network::host`] does. A program calls it once, before
-/// it starts the tasks: until a leader declares, it keeps the first
+/// [`crate::ports::Network::host`] does. A program calls it once, as early
+/// as it can: before the call, the simulation bounds no fault by the
+/// journal; after it, and until a leader declares, it keeps the first
 /// configuration whole.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     let members = hosts(config, &config.members, &host);
