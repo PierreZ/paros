@@ -26,6 +26,9 @@ use super::wire::{Mailboxes, Wire};
 /// The address of the journal controller.
 const CONTROLLER: &str = "controller";
 
+/// The gate that the journal controller waits at before it starts.
+const CONTROLLER_GATE: &str = "start-controller";
+
 /// Every wait of the example ends within this much simulated time, or the
 /// example fails: a wait that never ends would only stop at the timeout of
 /// CI.
@@ -34,7 +37,7 @@ const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// The machines of one process: a network, a clock and a disk for each
 /// node.
 pub struct Machines {
-    pub config: JournalConfig,
+    config: JournalConfig,
     pub clock: VirtualClock,
     mailboxes: Rc<RefCell<Mailboxes>>,
     disks: RefCell<BTreeMap<NodeId, NodeDisk>>,
@@ -60,7 +63,7 @@ impl Machines {
     }
 
     /// The network of the task at `me`.
-    pub fn wire(&self, me: &Address) -> Wire {
+    fn wire(&self, me: &Address) -> Wire {
         Wire {
             me: me.clone(),
             mailboxes: Rc::clone(&self.mailboxes),
@@ -81,7 +84,7 @@ impl Machines {
         }
         let (config, clock) = (self.config.clone(), self.clock.clone());
         let network = self.wire(&Address::from(CONTROLLER));
-        let start = self.gate(CONTROLLER);
+        let start = self.gate(CONTROLLER_GATE);
         executor.spawn(async move {
             start.await;
             let me = network.me.clone();
@@ -140,7 +143,7 @@ impl Machines {
 
     /// The journal controller starts.
     pub async fn start_controller(&self) {
-        self.open(CONTROLLER).await;
+        self.open(CONTROLLER_GATE).await;
     }
 
     /// How many packets went through the network.

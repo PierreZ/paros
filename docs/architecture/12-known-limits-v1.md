@@ -171,6 +171,19 @@ when its part is built again.
   copy must come after `pending_ticks`. A call that takes effect at most once, whatever the
   delay (a table of the applied calls in the replicated state), is a change of the core: it
   needs Pierre's go.
+- **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
+  judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). A handover publishes the
+  chosen set to a quorum of the old set and a quorum of the new one (quorum everywhere), so a
+  member of the old set that is not in the new one can stay frozen with no known successor.
+  It serves nothing: a node that meets it learns the set in force from the others, and finishes
+  nothing, since a finish needs the set that the node believes. The judge of the quiet tail
+  does not judge such a matchmaker; it judges each member of the set in force, and rule 15 of
+  `paros-controller` tells a member of the set in force that missed the publication. A
+  member of the set in force that lost its store cannot activate on that order (it holds no
+  bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
+  its feedback is fresh, a cost of one `Chosen` per beat of the controller, until rule 3b of
+  `paros-controller` hands the set over off it (#1736; L28 says why such a store must stay
+  down).
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
   - A node remembers each client call that it took, and each call that waits, for
@@ -188,19 +201,6 @@ when its part is built again.
   - `rpc_config` gives the frame of one journal. Every runtime that carries a task of the
     journal must use it: a runtime with a smaller frame drops a large packet with no error at
     the sender.
-- **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
-  judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). A handover publishes the
-  chosen set to a quorum of the old set and a quorum of the new one (quorum everywhere), so a
-  member of the old set that is not in the new one can stay frozen with no known successor.
-  It serves nothing: a node that meets it learns the set in force from the others, and finishes
-  nothing, since a finish needs the set that the node believes. The judge of the quiet tail
-  does not judge such a matchmaker; it judges each member of the set in force, and rule 15 of
-  `paros-controller` tells a member of the set in force that missed the publication. A
-  member of the set in force that lost its store cannot activate on that order (it holds no
-  bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
-  its feedback is fresh, a cost of one `Chosen` per beat of the controller, until rule 3b of
-  `paros-controller` hands the set over off it (#1736; L28 says why such a store must stay
-  down).
 - **L28. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
   bootstrap member of generation 0 is guarded: a store with no format mark boots inactive
   (#1670 (wiped matchmaker guard)). A member of a later set whose store is lost would boot
@@ -213,13 +213,15 @@ when its part is built again.
   never loses a matchmaker store (a wipe of a matchmaker process is out of its contract). An
   identity mark for a matchmaker store would close it.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
-  by Pierre on 2026-12-12). These limits are choices, not faults. Each one waits for a user
-  that needs it, so no work on it starts before that user exists.
+  by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
+  user that needs it: stage 2 lifts the first one for the election library, and parosd is the
+  user of the others.
   - **One writer.** A journal of `paros-journal` is single-writer: a `Write` and a `Truncate`
     carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core has
-    `WriterMode::Multi`, but it has no TLA+ model and no walk in consensus-sim yet. Stage 2
-    verifies it in the core first, then adds many writers to the journal (they serve the
-    election library).
+    `WriterMode::Multi`, but no walk of consensus-sim runs its fold, and the TLA+ model of its
+    rules is not in the tree (the batcher models and walks cover the batches of a journal of
+    many writers, not the switch of modes). Stage 2 verifies it in the core first, then adds
+    many writers to the journal.
   - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
     quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
     controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
@@ -239,7 +241,8 @@ when its part is built again.
     paros-journal-moonpool keep the layout of today. Nothing reads an older format: a change
     of a type of the core changes the bytes on the wire and on the disk. The formats freeze
     with parosd.
-  - **The simulation only.** paros-journal and paros-journal-moonpool run under moonpool-sim
-    (and in the browser). moonpool comes from one git commit until it publishes, so neither
+  - **The simulation only.** paros-journal-moonpool runs only under moonpool-sim, and
+    journal-sim judges the two crates there; the example of paros-journal runs in one process
+    on its own executor. moonpool comes from one git commit until it publishes, so neither
     crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
     the network are public: there is no tenant and no token.

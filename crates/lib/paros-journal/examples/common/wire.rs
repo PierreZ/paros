@@ -11,6 +11,7 @@ use std::task::{Poll, Waker};
 use paros_journal::config::Address;
 use paros_journal::ports::Network;
 use paros_journal::wire::Packet;
+
 /// A queue of packets for each address, and the waker of its receiver.
 #[derive(Default)]
 pub struct Mailboxes {
