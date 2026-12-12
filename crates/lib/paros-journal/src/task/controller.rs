@@ -32,7 +32,7 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs a journal controller of the journal of `config` at `me`, with the
 /// thresholds of `policy`, until its network fails. `random` draws the id
-/// of its first call ([`first_call`]).
+/// of its first call (`first_call` in this module).
 ///
 /// The controller offers as spares the spare nodes of the journal
 /// ([`JournalConfig::spares`]) that no configuration it saw named, that no
