@@ -262,7 +262,9 @@ impl VirtualClock {
     }
 }
 
-/// A small random source (xorshift): it only draws election timeouts.
+/// A small random source (xorshift): it draws election timeouts and the first
+/// call id of the handle. A fixed seed keeps the example the same at each run;
+/// a program draws from a source that differs at each start.
 struct Draws(Cell<u64>);
 
 impl Random for Draws {
@@ -428,7 +430,8 @@ fn main() {
     // 3. Open a handle at its own address, and run its receiver beside the
     //    calls.
     let me = Address::from("client");
-    let (handle, receiver) = Handle::new(config.clone(), me.clone(), wire(&me), clock.clone());
+    let (ids, net) = (Draws(Cell::new(0x6a09_e667_f3bc_c908)), wire(&me));
+    let (handle, receiver) = Handle::new(config.clone(), me.clone(), net, clock.clone(), &ids);
     executor.spawn(async move {
         let _ = receiver.run().await;
     });

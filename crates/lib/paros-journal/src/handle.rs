@@ -37,7 +37,7 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
-use crate::ports::{Clock, Network};
+use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
@@ -58,8 +58,12 @@ pub struct Written {
 pub struct Page {
     /// The position of the first record.
     pub from: Seq,
-    /// The records, in order: every record from `from` to the end of the
-    /// journal at the point of the read, or `max` of them.
+    /// The records, in order, from `from`: every record up to the end of the
+    /// journal at the point of the read, or fewer when the page is full. A
+    /// page holds at most `max` records, and at most one write's worth
+    /// (`Tunables::write_records` and `Tunables::write_bytes`), so a short
+    /// page is not the end: the caller reads on from
+    /// `from + records.len()` until it reaches `view.next_seq`.
     pub records: Vec<Value>,
     /// The journal at the point of the read.
     pub view: JournalView,
@@ -117,6 +121,13 @@ pub struct Receiver<N, C> {
     inner: Arc<Inner<N, C>>,
 }
 
+/// The ids that a handle draws its first call id from. Its calls count up
+/// from it, and the upper half of the ids stays free for them. Two runs of a
+/// handle at one address draw the same id with odds of one in [`FIRST_IDS`]
+/// for each late answer: such an answer is taken only if it fits the call,
+/// and a write answer at another position never does.
+const FIRST_IDS: u64 = u64::MAX / 2;
+
 struct Inner<N, C> {
     config: JournalConfig,
     me: Address,
@@ -132,14 +143,24 @@ struct Inner<N, C> {
 
 impl<N: Network, C: Clock> Handle<N, C> {
     /// A handle of the journal of `config`, that receives its answers at
-    /// `me` through `network`.
+    /// `me` through `network`. The ids of its calls count up from a value
+    /// drawn from `random`: a handle that restarts at the same address keeps
+    /// nothing, and a node drops a call whose address and id it already
+    /// holds, so ids that count from zero again would let the answer to a
+    /// call of the earlier run reach a new call with the same id.
     ///
     /// # Panics
     ///
     /// When the journal has no node, or a tunable is below its floor
     /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)):
     /// a programmer error.
-    pub fn new(config: JournalConfig, me: Address, network: N, clock: C) -> (Self, Receiver<N, C>) {
+    pub fn new(
+        config: JournalConfig,
+        me: Address,
+        network: N,
+        clock: C,
+        random: &impl Random,
+    ) -> (Self, Receiver<N, C>) {
         assert!(!config.nodes.is_empty(), "a journal has a node");
         config.tunables.assert_valid();
         let inner = Arc::new(Inner {
@@ -147,7 +168,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             me,
             network,
             clock,
-            next_id: AtomicU64::new(0),
+            next_id: AtomicU64::new(random.between(0, FIRST_IDS)),
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
         });
@@ -180,6 +201,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
             records,
         };
         match self.ask(call).await? {
+            // An answer at another position is not the answer to this call:
+            // the call stays unknown.
+            ClientAnswer::Applied(
+                Outcome::Accepted { seq: at, .. } | Outcome::Duplicate { seq: at, .. },
+            ) if at != seq => Err(CallError::Unknown),
             ClientAnswer::Applied(Outcome::Accepted { seq, count }) => Ok(Written {
                 seq,
                 count,
@@ -195,7 +221,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// Reads at most `max` records from `from`, at a linearizable point: the
-    /// page holds every write that the journal took before the call.
+    /// view, and the records up to the end of the page, hold every write
+    /// that the journal took before the call. A page also stops at one
+    /// write's worth of records ([`Page::records`]).
     ///
     /// # Errors
     ///
@@ -703,6 +731,15 @@ mod tests {
         }
     }
 
+    /// Draws the lowest value: the ids of the tests count from zero.
+    struct Zero;
+
+    impl Random for Zero {
+        fn between(&self, low: u64, _high: u64) -> u64 {
+            low
+        }
+    }
+
     fn handle(sleeps_end: bool) -> (Handle<Silent, Still>, Receiver<Silent, Still>) {
         let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
         let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
@@ -712,6 +749,7 @@ mod tests {
             Address::from("client"),
             Silent::default(),
             Still { sleeps_end },
+            &Zero,
         )
     }
 
@@ -813,6 +851,7 @@ mod tests {
             Address::from("client"),
             network,
             Still { sleeps_end: true },
+            &Zero,
         );
         *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
         *handle.inner.first_mut() = Some(NodeId(1));
@@ -832,6 +871,64 @@ mod tests {
         // Node 1 refuses, node 2 is silent: the next call asks node 3.
         assert_eq!(sent, ["node-1", "node-2", "node-3"]);
         *handle.inner.network.answers.lock().unwrap() = None;
+    }
+
+    /// A network whose node 1 answers every call with `answer`.
+    struct Answering {
+        answer: ClientAnswer,
+        answers: Mutex<Option<Arc<Inner<Answering, Still>>>>,
+    }
+
+    impl Network for Answering {
+        fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+            if let (Packet::Call { id, .. }, "node-1") = (&packet, to.0.as_str())
+                && let Some(inner) = self.answers.lock().unwrap().as_ref()
+                && let Some(mailbox) = inner.waiting().get(id)
+            {
+                mailbox.put(self.answer.clone());
+            }
+            std::future::ready(Ok(()))
+        }
+
+        fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+            std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
+    }
+
+    #[test]
+    fn a_write_answer_at_another_position_is_not_this_calls_answer() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [(MatchmakerId(0), Address::from("matchmaker-0"))];
+        let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+        for (at, expected) in [(5, None), (9, Some(CallError::Unknown))] {
+            let network = Answering {
+                answer: ClientAnswer::Applied(Outcome::Accepted {
+                    seq: Seq(at),
+                    count: 1,
+                }),
+                answers: Mutex::new(None),
+            };
+            let (handle, _receiver) = Handle::new(
+                config.clone(),
+                Address::from("client"),
+                network,
+                Still { sleeps_end: true },
+                &Zero,
+            );
+            *handle.inner.network.answers.lock().unwrap() = Some(Arc::clone(&handle.inner));
+            *handle.inner.first_mut() = Some(NodeId(1));
+            let answer = poll_once(handle.write(LeaderUuid(1), Seq(5), vec![Value::new(vec![1])]));
+            *handle.inner.network.answers.lock().unwrap() = None;
+            match (answer, expected) {
+                (Poll::Ready(Ok(written)), None) => assert_eq!(written.seq, Seq(5)),
+                (Poll::Ready(Err(error)), Some(expected)) => assert_eq!(error, expected),
+                (answer, _) => panic!("answer at {at}: {answer:?}"),
+            }
+        }
     }
 
     #[test]
