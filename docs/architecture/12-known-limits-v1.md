@@ -10,7 +10,7 @@ An entry does not change a recorded decision. L19 and L20 were not points
 marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
 the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
 
-Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21, L25, L26 and L27 about the journal library. Entries
+Entries L1, L2, L16, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21 and L24 to L29 about the journal library (§12.6). L22 and L23 were closed and their numbers are not used again. Entries
 L3 to L14 and L18 are about the service above
 the core (parosd, the coordinators, the coordination store, the simulation of the whole
 service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
@@ -199,9 +199,9 @@ when its part is built again.
   member of the set in force that lost its store cannot activate on that order (it holds no
   bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
   its feedback is fresh, a cost of one `Chosen` per beat of the controller, until rule 3b of
-  `paros-controller` hands the set over off it (#1736; L27 says why such a store must stay
+  `paros-controller` hands the set over off it (#1736; L28 says why such a store must stay
   down).
-- **L27. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
+- **L28. A lost matchmaker store must not boot again empty under its id** (#1736). Only a
   bootstrap member of generation 0 is guarded: a store with no format mark boots inactive
   (#1670 (wiped matchmaker guard)). A member of a later set whose store is lost would boot
   `Fresh` and inactive, hold a duplicate `Bootstrap` of the set in force that the network
@@ -212,3 +212,34 @@ when its part is built again.
   member). paros-journal has an identity mark for a node, none for a matchmaker; journal-sim
   never loses a matchmaker store (a wipe of a matchmaker process is out of its contract). An
   identity mark for a matchmaker store would close it.
+- **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
+  by Pierre on 2026-12-12). These limits are choices, not faults. Each one waits for a user
+  that needs it, so no work on it starts before that user exists.
+  - **One writer.** A journal of `paros-journal` is single-writer: a `Write` and a `Truncate`
+    carry the leader uuid, and a call with the unset uuid gets `WrongMode`. The core has
+    `WriterMode::Multi`, but it has no TLA+ model and no walk in consensus-sim yet. Stage 2
+    verifies it in the core first, then adds many writers to the journal (they serve the
+    election library).
+  - **A majority only.** Each configuration of nodes and each matchmaker set uses majority
+    quorums (`QuorumSystem::Majority`). The core builds grids, but the journal and its
+    controller do not use them. So the holds of rules 11 and 13 of `paros-controller` (a
+    spare outside a pool, and a new configuration that loses a column) never fire in this
+    journal: it has one pool for every node, and only majorities.
+  - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
+    under its id, and the controller moves the journal onto a spare. A matchmaker has no
+    identity mark, so the deployment keeps a matchmaker with a lost store down, and rule 3b
+    of `paros-controller` replaces it (L28). journal-sim never wipes the disk of a
+    matchmaker process.
+  - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
+    task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
+    paros-journal-moonpool can carry the tasks of many journals, each at its own address. A
+    service that holds many journals on one machine (parosd) adds its own key above this.
+  - **Formats of version 0.** The packets carry the types of `paros-consensus` in `postcard`
+    over their `serde` derives, inside one protobuf envelope, and the stores of
+    paros-journal-moonpool keep the layout of today. Nothing reads an older format: a change
+    of a type of the core changes the bytes on the wire and on the disk. The formats freeze
+    with parosd.
+  - **The simulation only.** paros-journal and paros-journal-moonpool run under moonpool-sim
+    (and in the browser). moonpool comes from one git commit until it publishes, so neither
+    crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
+    the network are public: there is no tenant and no token.

@@ -1,0 +1,153 @@
+[← 02-1-journal-register.md](02-1-journal-register.md) · [Index](README.md) · [03-1-cell-tenant-and-bootstrap.md →](03-1-cell-tenant-and-bootstrap.md)
+
+### 2.17 The calls of the journal library
+
+This section describes `paros-journal` as it is today (stage 1 of the journal plan), not the
+target of the service. It says what each call of `paros_journal::handle::Handle` promises,
+each refusal, and what "no answer" means for the caller. The rustdoc of `handle.rs` and
+`wire.rs` holds the same facts at each type; the example `crates/lib/paros-journal/examples/journal.rs`
+makes every call and asserts its answer. The limits of this version are in §12.6.
+
+#### How a call travels
+
+A handle sends a call to one node and waits for the answer, up to `Tunables::call_timeout`
+(3 s by default) for the whole call. It first asks the node that applied its last call, the
+node that a hint named, or the node after one that did not answer.
+
+- A node that does not lead answers `NotLeader`, with the node that it believes leads, if it
+  knows one. It proposed nothing. The handle waits one beat and asks the hinted node, or the
+  next node of the pool when there is no hint.
+- A node that cannot serve a read now answers `NotServed` (it knows of no won leadership, or
+  it does not hold the records). Nothing happened. The handle waits one beat and asks the next
+  node.
+- Any other answer ends the call.
+
+Only `retire` goes to one named node: the node that retires. It follows no hint.
+
+A call that left for a node and got no answer in time ends as `CallError::Unknown`. The handle
+**never sends that call again**, to that node or to another one: the call may be applied
+later, or never, and only the program knows if a second copy is safe. The handle also answers
+`Unknown` in three other cases, where the call may have been applied too:
+
+- The node answers `Lost`: the slot that it proposed the call at holds another command, and
+  it lost its leadership there. The network may still deliver a copy of the call to another
+  node (next part), so the handle cannot prove that the call never applies.
+- The answer to a write names another position than the call asked for. It is not the
+  answer to this call.
+- The network refuses to send the packet (in paros-journal-moonpool, `PacketTooLarge`, §2.7).
+
+`CallError::Unexpected` is an answer that does not fit the call. A correct journal never sends
+one.
+
+#### A packet that comes two times
+
+The network may deliver one packet two times. A node takes only the first copy of a call (by
+the address of the sender and the id of the call), and remembers it for `Tunables::pending_ticks`
+beats (200 beats, 10 s by default). A restart forgets it. A copy that comes later still changes
+no record: a write names its position, a set leader is a compare-and-set, and a truncate never
+trims past the end its caller saw (§2.6). But the copy can apply after the node refused the
+first one, so a caller can see a refusal of a call that took effect (§12.6, L25). A handle draws
+the id of its first call at random, so a handle that restarts at the same address does not reuse
+the ids of its earlier run.
+
+#### The four calls
+
+All four carry the view of the journal (`JournalView`: the writer, `first_seq`, `next_seq`) in
+each answer and each refusal, as the journal judged the call.
+
+**`write(leader, seq, records)`** appends `records` at `seq` under the writer `leader`. The
+journal takes the whole write or none of it. A node answers once the slot of the write is
+chosen and applied.
+
+| Answer | What it means |
+|---|---|
+| `Ok(Written { duplicate: false })` | The records are at `[seq, seq + count)`. |
+| `Ok(Written { duplicate: true })` | The journal took the same records at `seq` before. Nothing moved. This is the answer to a write sent again after `Unknown`. |
+| `Refused(view)` | `leader` is not the writer, `seq` is not `next_seq`, the records differ from the ones taken at `seq`, or the write is empty. Nothing moved. |
+| `Truncated(view)` | `seq` is below `first_seq`. Those records are gone, so the journal cannot tell if it took this write. Read the tail to decide. |
+| `WrongMode(view)` | `leader` is the unset uuid, the shape of a call of many writers. The journal has one writer (§12.6, L29). |
+| `TooLarge` | The write has more records than `Tunables::write_records` or more bytes than `Tunables::write_bytes` (§2.7). The handle refuses it before it sends, and every node refuses it too. Split the write. |
+| `Unknown` | See above. To find out, send the same write again at the same `seq`: a `duplicate` answer says that the first one was taken, and `Refused` with a `next_seq` above `seq` says that another write took the position. |
+
+**`read(from, max)`** reads at most `max` records from `from`, at a linearizable point: the
+view and the records hold every write that the journal took before the call. Any node may
+serve it (a leaderless read of Compartmentalized Paxos). A page holds at most one write's worth
+of records and bytes, so a short page is not the end of the journal: read on from
+`from + records.len()` until `view.next_seq`.
+
+| Answer | What it means |
+|---|---|
+| `Ok(Page)` | The records from `from`, and the view at the point of the read. |
+| `Truncated(view)` | `from` is below `first_seq`. |
+| `Unknown` | No node served the read in time. A read changes nothing: ask again. |
+
+**`set_leader(new, old)`** makes `new` the writer if `old` is the writer now (`None` for a
+journal with no writer yet). It is a compare-and-set.
+
+| Answer | What it means |
+|---|---|
+| `Ok(view)` | `new` is the writer; `view.next_seq` is where it continues. |
+| `LeaderRefused(view)` | `old` is not the writer, or `new` already is. `view.leader` names the writer. |
+| `WrongMode(view)` | A set leader on a journal of many writers. It cannot happen in this version. |
+| `Unknown` | Send the same call again. `LeaderRefused` with `view.leader == Some(new)` says that the first one won. |
+
+**`truncate(leader, up_to, seen)`** lets every record below `up_to` go, under the writer
+`leader`, but none at or above `seen`, the `next_seq` of the latest view that the caller saw.
+At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls (§2.6).
+
+| Answer | What it means |
+|---|---|
+| `Ok(view)` | The truncate applied. `view.first_seq` can be higher than asked, when an earlier truncate went further. |
+| `TruncateRefused(view)` | `leader` is not the writer. Nothing moved. |
+| `WrongMode(view)` | `leader` is the unset uuid. |
+| `Unknown` | Read the view: `first_seq` tells how far the journal is trimmed. A copy that applies later trims nothing written after `seen`. |
+
+#### The calls of an operator
+
+An operator uses the same handle. Each change is a compare-and-set on what the operator read,
+as the node that answers knows it, so a call that is repeated is refused.
+
+**`members()`** returns the configuration in force as the leader reports it (`Members`: its
+ballot `since`, its nodes, the pool, the matchmaker set in force, and whether a move or a
+handover is not done). `Unknown` means that no leader answered in time.
+
+**`reconfigure(since, members)`** moves the journal onto `members`, nodes of the pool, if the
+configuration in force is still the one bound to `since`. It returns the ballot of the move.
+The move is done when `members()` reports `members` bound to that ballot or a later one, and
+`moving` is false. The journal serves no write until it leads again on the new configuration.
+`hand_over_matchmakers(generation, matchmakers)` replaces the matchmaker set of `generation`
+with a set from the matchmaker pool, and returns the generation that it replaces. It is done
+when `members()` reports a later generation and `handing_over` is false. The journal serves
+writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing changed:
+
+| Refusal | What it means |
+|---|---|
+| `Stale` | The configuration in force is not bound to `since`, or the set believed in force is not of `generation`. Read `members()` again. |
+| `Moving` | The last move is not done. One move runs at a time. |
+| `HandingOver` | A handover runs at this node. One runs at a time. |
+| `Unchanged` | The new configuration, or the new set, is the one in force. |
+| `UnknownMember` | The list is empty, names a member outside its pool, or is longer than the pool. The handle refuses it before it sends. |
+| `Retired` | The matchmakers hold a node of the new configuration retired. |
+| `Unproven` | Nothing proves that the configuration in force still answers the leader. Ask again after a beat. |
+| `RoundExhausted` | The round counter ran out. No run of this journal reaches it. |
+
+`Unknown` means that the move or the handover may start later, or never: read `members()`.
+
+**`retire(node)`** asks `node` itself to stop for good. It retires once no configuration in
+force names it, it heard a garbage-collection floor above every configuration that named it,
+and every matchmaker of the set in force agreed that no later registration names it. A
+matchmaker that agrees refuses every later configuration that names the node.
+
+| Answer | What it means |
+|---|---|
+| `Ok(())` | The node retired and its task stopped. |
+| `RetireWaits(Member)` | The node is a member of the configuration that it believes in force. |
+| `RetireWaits(Leader)` | The node leads. |
+| `RetireWaits(NoFloor)` | The node heard no floor at which it may retire yet. |
+| `RetireWaits(Checking)` | The node asked the matchmakers. Call again later. A matchmaker that is down delays the retirement and never blocks it. |
+| `Unknown` | The node may have retired. A retired node runs no more, so it answers nothing, and each later call is `Unknown` too. |
+
+The journal controller (`task::run_controller`) sends the same changes, and three calls that
+the handle does not offer: `StepDown` to a leader, `FinishHandover` and `Republish` to a node
+(§4.8; rules 3a, 3b and 15 of `paros-controller`). A controller persists nothing, so a restart
+costs only time.

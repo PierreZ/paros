@@ -255,7 +255,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
   every such set once the faults stop, with two controls: no rule (the set stays short), and a
   rule that does not wait (handovers spent on members that would have served). A lost store
-  must not boot again empty under its id (§12, L27): a duplicate `Bootstrap` of the set in force
+  must not boot again empty under its id (§12, L28): a duplicate `Bootstrap` of the set in force
   could reach it, and a `Chosen` would then activate a stale registry. A handover whose target
   loses a member waits for a new target (§12, L16). While rule 3b waits, rule 15 (below) sends a
   member that only missed its `Chosen` the set again; rule 3b orders a handover, so rule 15
