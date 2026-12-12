@@ -63,6 +63,9 @@ struct Node<'a, S, D, N> {
     handover_resend_in: u64,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
+    /// The client calls that this node took, by sender and call id, with
+    /// the tick when each came ([`Node::take_once`]).
+    taken: BTreeMap<(Address, u64), u64>,
     /// The reads open in the core, by their token.
     reading: BTreeMap<u64, Reading>,
     /// The token of the next read.
@@ -177,6 +180,7 @@ where
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
         proposed: BTreeMap::new(),
+        taken: BTreeMap::new(),
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
@@ -237,12 +241,15 @@ where
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
             Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply).await?,
-            Packet::Call {
-                reply_to,
-                id,
-                call: ClientCall::Retire,
-            } => return Ok(self.retire(&reply_to, id).await),
-            Packet::Call { reply_to, id, call } => self.call(reply_to, id, call).await?,
+            Packet::Call { reply_to, id, call } => {
+                if !self.take_once(&reply_to, id) {
+                    return Ok(Flow::Go);
+                }
+                if matches!(call, ClientCall::Retire) {
+                    return Ok(self.retire(&reply_to, id).await);
+                }
+                self.call(reply_to, id, call).await?;
+            }
             Packet::AskFeedback { reply_to } => {
                 let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
                 let _ = self.network.send(&reply_to, feedback).await;
@@ -470,6 +477,27 @@ where
         let fresh = |call: &Waiting| now.saturating_sub(call.since) <= keep;
         self.proposed.retain(|_, proposed| fresh(&proposed.call));
         self.reading.retain(|_, reading| fresh(&reading.call));
+        self.taken
+            .retain(|_, since| now.saturating_sub(*since) <= keep);
+    }
+
+    /// Does the node take the call `id` of `reply_to`? Only its first copy:
+    /// the network may deliver a packet two times (the contract of
+    /// [`Network`]), and a handle never sends a call again under the same
+    /// id. A copy of a `Truncate` that came after more writes would else
+    /// trim records that were acknowledged after the call's answer: the
+    /// core clamps a truncation to the end of the log at each apply, so a
+    /// second apply can reach further than the first. The node remembers a
+    /// call as long as it keeps a call that waits (`pending_ticks`). A copy
+    /// that comes later (a cut held it back) or after a restart of the node
+    /// is taken again: known limit L25.
+    fn take_once(&mut self, reply_to: &Address, id: u64) -> bool {
+        let key = (reply_to.clone(), id);
+        if self.taken.contains_key(&key) {
+            return false;
+        }
+        self.taken.insert(key, self.core.ticks());
+        true
     }
 
     /// One call of a handle.
@@ -893,6 +921,59 @@ mod tests {
             answer_of(&config, write(vec![record(2), record(2)])),
             Some(ClientAnswer::NotLeader(None))
         );
+    }
+
+    #[test]
+    fn a_call_that_comes_two_times_is_taken_once() {
+        let config = journal(1);
+        let script = Script::default();
+        let handle = Address::from("handle");
+        let truncate = Packet::Call {
+            reply_to: handle.clone(),
+            id: 7,
+            call: ClientCall::Truncate {
+                leader: LeaderUuid(1),
+                up_to: Seq(3),
+            },
+        };
+        // The network delivers the call two times, then one more call.
+        let next = Packet::Call {
+            reply_to: handle.clone(),
+            id: 8,
+            call: ClientCall::Members,
+        };
+        script
+            .inbox
+            .lock()
+            .unwrap()
+            .extend([truncate.clone(), truncate, next]);
+        let image = MemStorage::new(config.node_config(NodeId(1)));
+        let run = run_node(
+            &config,
+            NodeId(1),
+            Sink(Some(image)),
+            Rounds,
+            &script,
+            Unused,
+            Unused,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..6 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        let sent = script.sent.lock().unwrap();
+        let answers = |of| {
+            sent.iter()
+                .filter(|(to, packet)| {
+                    *to == handle && matches!(packet, Packet::Answer { id, .. } if *id == of)
+                })
+                .count()
+        };
+        // This node does not lead: it answers the truncate once, and the
+        // next call still gets its answer.
+        assert_eq!(answers(7), 1, "one answer to the call: {sent:?}");
+        assert_eq!(answers(8), 1, "the next call is taken: {sent:?}");
     }
 
     #[test]
