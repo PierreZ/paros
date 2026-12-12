@@ -163,7 +163,9 @@ impl Tally {
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
-    /// declarations, and the moves that started, ended and were aborted.
+    /// declarations, and the moves that started, ended and were aborted;
+    /// and how often the attrition pushed a shard to its edge and aimed at
+    /// a move.
     fn add_shards(&self, shards: &moonpool_sim::ShardCounts) {
         let mut counts = self
             .0
@@ -174,6 +176,8 @@ impl Tally {
             ("shard move started", shards.moves_started),
             ("shard move done", shards.moves_done),
             ("shard move aborted", shards.moves_aborted),
+            ("shard edge", shards.edge),
+            ("shard aimed", shards.aimed),
         ] {
             *counts.entry(kind).or_default() += count;
         }
@@ -193,6 +197,13 @@ impl Tally {
             if let Some(kind) = kind {
                 *counts.entry(kind).or_default() += 1;
             }
+        }
+        let wiped = events
+            .iter()
+            .filter(|event| matches!(event.event, Event::Wiped { .. }))
+            .count();
+        if wiped > 1 {
+            *counts.entry("seed with many wiped nodes").or_default() += 1;
         }
     }
 }
@@ -767,9 +778,10 @@ impl Workload for JournalWorkload {
 /// is a spare node that is not a member, was not wiped, and never sent a
 /// vote (a vote leaves only to a leader whose configuration names the
 /// node; a spare also writes the records that it catches up, so a durable
-/// record proves nothing). The controller offers only fresh spares, so a
-/// journal whose spares all went to other silent members cannot heal, and
-/// that is its contract.
+/// record proves nothing), and did not retire. The controller offers only
+/// fresh spares, and may retire a spare that a lost campaign named, so a
+/// journal whose spares all went to other silent members or retired cannot
+/// heal, and that is its contract.
 /// Nothing to wait for when no disk was wiped. The wipes are read again at
 /// each poll: a process wiped late boots again during the tail.
 async fn healed(

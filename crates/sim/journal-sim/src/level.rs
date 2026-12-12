@@ -22,28 +22,53 @@
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write | a rotted record is seen at boot |
 //! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
 //!
+//! **Near the limit** (Pierre, 2026-12-12): the faults are as bad as they
+//! can be without leaving the journal unable to heal or to go on. No level
+//! keeps a fault budget below that edge. The edge is computed from the live
+//! state of each seed, never from a fixed count:
+//!
+//! - a kill, a hold-down and a cut are judged by the shard gate of moonpool
+//!   on what the journal declares (`shard!`): a fault that would leave a
+//!   configuration in force with no majority becomes a clean restart, or
+//!   is not made. So `max_dead` is the count of processes of the system
+//!   ([`System::victims`]): the gate alone bounds it;
+//! - the attrition pushes a shard to its minimum on half of its rounds
+//!   ([`EDGE`]: every replica outside one minimal set that keeps `progress`
+//!   goes down at once), and strikes the replicas of a moving shard
+//!   [`AIM`] times as often, while the move is in flight;
+//! - a wipe is judged by the system's kill policy (`moonpool_sim::KillPolicy`)
+//!   on the live state, and then by the gate: any other wipe runs as a
+//!   crash. No wipe budget counts wipes.
+//!
 //! No process is lost for good at any level (Pierre, 2026-12-11): a process
 //! always restarts. Below [`Level::Wipe`] it restarts with its data. From
 //! [`Level::Wipe`] on (step 5 of the plan: wipe the storage of a Paxos
 //! node, never of a matchmaker), a process may restart with an empty disk:
-//! a regime of its own draws only wipes, at most one process at a time, and
-//! at most one wiped process that is not healed in each run (a
-//! [`WipeBudget`] that heals only on a signal, which no system gives yet).
-//! The system says which wipes it survives with a kill policy
-//! (`moonpool_sim::KillPolicy`): any other wipe runs as a crash. So a seed
-//! at this level always has reboots, whatever its swarm draws. Each surface runs
-//! in swarm mode: each seed turns on a subset of the families that its
-//! level allows, so a seed with only one family happens as often as a seed
-//! with all of them (swarm testing).
+//! a regime of its own draws only wipes, as many processes at a time as the
+//! crashes. So a seed at this level always has reboots, whatever its swarm
+//! draws. Each surface runs in swarm mode: each seed turns on a subset of
+//! the families that its level allows, so a seed with only one family
+//! happens as often as a seed with all of them (swarm testing).
 
 use std::ops::Range;
 
 use moonpool_sim::{
-    Attrition, AttritionScope, AttritionVictims, Chaos, ChaosMode, GrayFailure, NetworkFault,
-    NetworkFaultMask, SimulationBuilder, StorageFault, StorageFaultMask, WipeBudget, WipeHeal,
+    Aim, Attrition, AttritionScope, AttritionVictims, Chaos, ChaosMode, GrayFailure, NetworkFault,
+    NetworkFaultMask, ShardFaults, SimulationBuilder, StorageFault, StorageFaultMask,
 };
 
 use crate::system::System;
+
+/// The share of the attrition rounds that push a shard to its edge: every
+/// live replica outside one minimal set that keeps `progress` goes down at
+/// once (`moonpool_sim::ShardFaults::edge`). Half: the other half keeps the
+/// single kills, which reach the states between the edge and no fault.
+pub const EDGE: f64 = 0.5;
+
+/// How much more often the attrition strikes the replicas of a shard while
+/// it moves (`moonpool_sim::Aim::moves`): a move is where the journal holds
+/// on two configurations at once, so it is closest to its edge there.
+pub const AIM: f64 = 8.0;
 
 /// One fault level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -168,9 +193,22 @@ impl Level {
         self.apply_to(victims, max_dead, system.survives_rot(), builder)
     }
 
+    /// The shard fault shapes of this level: from [`Level::Reboot`] on, the
+    /// attrition pushes the shards to their edge ([`EDGE`]) and aims at
+    /// moves ([`AIM`]). The gate is on at every level.
+    #[must_use]
+    pub fn shard_faults(self) -> ShardFaults {
+        if self >= Self::Reboot {
+            ShardFaults::default().edge(EDGE).aim(Aim::moves(AIM))
+        } else {
+            ShardFaults::default()
+        }
+    }
+
     /// Turns on the faults of this level in `builder`: the levels with
-    /// reboots stop `victims`, at most `max_dead` at one time. A system that
-    /// does not survive a rotted record never gets one.
+    /// reboots stop `victims`, at most `max_dead` at one time (and the
+    /// shard gate bounds each stop by what the system declared). A system
+    /// that does not survive a rotted record never gets one.
     #[must_use]
     pub fn apply_to(
         self,
@@ -199,7 +237,7 @@ impl Level {
         if self >= Self::Wipe {
             chaos.push(Chaos::Attrition {
                 config: Attrition {
-                    max_dead: 1,
+                    max_dead,
                     prob_graceful: 0.0,
                     prob_crash: 0.0,
                     prob_wipe: 1.0,
@@ -207,10 +245,9 @@ impl Level {
                     grace_period_ms: None,
                     scope: AttritionScope::PerProcess,
                     victims,
-                    wipe_budget: Some(WipeBudget {
-                        max_unhealed: 1,
-                        heal: WipeHeal::Signal,
-                    }),
+                    // The kill policy of the system and the shard gate judge
+                    // each wipe on the live state: no budget counts them.
+                    wipe_budget: None,
                 },
                 mode: ChaosMode::Random,
             });
@@ -233,6 +270,7 @@ impl Level {
             chaos.push(Chaos::BuggifyKnobs);
         }
         builder
+            .shard_faults(self.shard_faults())
             .network_fault_mask(self.network())
             .storage_fault_mask(self.storage(survives_rot))
             .enable_chaos(chaos)

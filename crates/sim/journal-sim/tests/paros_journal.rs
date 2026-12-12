@@ -73,10 +73,19 @@ fn the_journal_is_green_with_no_fault() {
     }
 }
 
-/// Clean reboots and crashes of the processes.
+/// Clean reboots and crashes of the processes, near the limit: the
+/// attrition pushes the shards of the journal to their edge (every node
+/// outside one majority down at once) and aims at its moves.
 #[test]
 fn the_journal_is_green_across_reboots() {
-    green_at(Level::Reboot);
+    let report = green_at(Level::Reboot);
+    for kind in ["shard edge", "shard aimed"] {
+        assert!(
+            report.answered(kind) > 0,
+            "the attrition never did {kind:?}: {:?}",
+            report.answers
+        );
+    }
 }
 
 /// Slow, lost and delayed messages, failed connects, flipped bits, and the
@@ -105,12 +114,34 @@ fn the_journal_is_green_when_a_process_stays_down() {
 /// wiped. Its nodes never run again under their ids, and the journal
 /// controller moves the journal onto a spare: the quiet tail waits until
 /// the configuration in force names no wiped node.
+///
+/// No budget counts the wipes: the kill policy allows every wipe that
+/// leaves each configuration in force a majority and a fresh spare for
+/// each lost member, so a seed loses more than one node.
 #[test]
 fn the_journal_heals_a_wiped_node() {
     let report = green_at(Level::Wipe);
+    for kind in ["wiped", "seed with many wiped nodes"] {
+        assert!(
+            report.recorded(kind) > 0,
+            "no {kind:?} at the wipe level: {:?}",
+            report.answers
+        );
+    }
+}
+
+/// The planted break one step past the edge: the kill policy lets a
+/// configuration lose one node more than a majority allows, and the shard
+/// gate is off for the nodes. A seed turns red: the edge of the policy is
+/// the edge of the journal.
+#[test]
+fn a_wipe_past_the_edge_turns_red() {
+    let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
+        .seeds(WIPE_SEEDS)
+        .run();
     assert!(
-        report.recorded("wiped") > 0,
-        "no seed wiped a node: {:?}",
+        !report.red.is_empty() || !report.stalled.is_empty(),
+        "no seed turned red: {:?}",
         report.answers
     );
 }
