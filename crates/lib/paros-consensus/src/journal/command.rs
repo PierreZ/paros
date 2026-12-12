@@ -45,11 +45,15 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Control {
-    /// Truncate the journal (#228, `Truncate(leader_uuid, up_to_seq)`): drop
+    /// Truncate the journal (#228, `Truncate(leader_uuid, up_to_seq, seen)`): drop
     /// every record below `up_to`. Fenced like a `Write`: it applies iff
     /// `leader` is the journal's current leader uuid, judged at apply
     /// in slot order, and is otherwise refused in place. Monotone, clamped to
-    /// the journal's next position. Every node applies an accepted one when
+    /// the end the caller saw (`seen`) and to the journal's next position.
+    /// The clamp to `seen` makes a copy harmless: a transport can deliver
+    /// one call two times, and a copy decided after more writes trims no
+    /// more than the first one did (#1731 (repeated client call)). Every
+    /// node applies an accepted one when
     /// its contiguous walk reaches this slot, and drops the log slots whose
     /// records all lie below the new first position — forwarded by normal
     /// replication + catch-up.
@@ -59,6 +63,9 @@ pub enum Control {
         /// The first position the client still needs (every record below it
         /// may go).
         up_to: Seq,
+        /// The `next_seq` of the latest view the caller saw: no record at
+        /// or above it goes, whatever `up_to` says.
+        seen: Seq,
     },
     /// Change the journal's leader (#241, `SetLeader(new_uuid, old_uuid)`):
     /// a pure compare-and-set, judged at apply — it succeeds iff `old` is the
@@ -157,10 +164,15 @@ pub fn command_fingerprint(command: &Command) -> u64 {
             }
             hash
         }
-        Command::Control(Control::Truncate { leader, up_to }) => {
+        Command::Control(Control::Truncate {
+            leader,
+            up_to,
+            seen,
+        }) => {
             let hash = fnv1a(FNV_OFFSET, &[1]);
             let hash = fnv1a(hash, &leader.0.to_le_bytes());
-            fnv1a(hash, &up_to.0.to_le_bytes())
+            let hash = fnv1a(hash, &up_to.0.to_le_bytes());
+            fnv1a(hash, &seen.0.to_le_bytes())
         }
         Command::Control(Control::Noop) => fnv1a(FNV_OFFSET, &[2]),
         Command::Control(Control::SetLeader { new, old }) => {

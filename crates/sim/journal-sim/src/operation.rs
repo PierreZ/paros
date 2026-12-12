@@ -171,12 +171,17 @@ pub enum Operation {
         /// The most records to return. Zero asks for an empty page.
         max: u32,
     },
-    /// Let every record below `up_to` go, under `leader`.
+    /// Let every record below `up_to` go, under `leader`, but none at or
+    /// above `seen`.
     Truncate {
         /// The leader the client truncates under.
         leader: LeaderUuid,
         /// The first position the client still needs.
         up_to: Seq,
+        /// The end the client saw: the `next_seq` of its last view. A copy
+        /// of the call that the network delivers later trims no record at
+        /// or above it.
+        seen: Seq,
     },
     /// Make `new` the leader, if `old` is the current one.
     SetLeader {

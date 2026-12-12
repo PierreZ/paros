@@ -454,6 +454,7 @@ impl Client<'_> {
             Kind::Truncate => Operation::Truncate {
                 leader: leader?,
                 up_to: Seq(random.random_range(first..next)),
+                seen: Seq(next),
             },
         })
     }
@@ -528,6 +529,7 @@ impl Client<'_> {
             (Edge::UnsetLeader, Kind::Truncate) => Operation::Truncate {
                 leader: LeaderUuid(0),
                 up_to: Seq(random.random_range(first..next + 1)),
+                seen: Seq(next),
             },
             (Edge::UnsetLeader, _) => Operation::Write {
                 leader: LeaderUuid(0),
@@ -541,6 +543,7 @@ impl Client<'_> {
             (Edge::ForeignLeader, Kind::Truncate) => Operation::Truncate {
                 leader: self.foreign_leader(),
                 up_to: Seq(random.random_range(first..next + 1)),
+                seen: Seq(next),
             },
             (Edge::ForeignLeader, _) => Operation::Write {
                 leader: self.foreign_leader(),
@@ -593,9 +596,18 @@ impl Client<'_> {
                     choices.push(first - 1);
                 }
                 let up_to = choices[self.turn(edge, choices.len())];
+                // The end the client says it saw: its own view, an older
+                // one, or past the end (a client that lies; a copy of its
+                // call may then trim up to what it named).
+                let mut seen = vec![next, next + 1, u64::MAX];
+                if first < next {
+                    seen.push(first);
+                }
+                let seen = seen[random.random_range(0..seen.len())];
                 Operation::Truncate {
                     leader: leader?,
                     up_to: Seq(up_to),
+                    seen: Seq(seen),
                 }
             }
             (Edge::OddSetLeader, _) => self.odd_set_leader()?,

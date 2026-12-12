@@ -23,10 +23,11 @@
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
 //!   block at or above the `first_seq` they saw;
 //! - a view shows a `first_seq` above what the truncates allow, so a
-//!   block left by another way: a truncate not answered yet allows its
-//!   `up_to`, a `Trimmed` one `min(up_to, next_seq)`, an `Unknown` one its
-//!   `up_to`, and a refused one nothing (a refused truncate to `u64::MAX`
-//!   must not turn this check off for the rest of the run);
+//!   block left by another way: a truncate not answered yet, a `Trimmed`
+//!   one and an `Unknown` one allow `min(up_to, seen)` (the journal never
+//!   trims past the end its caller saw, and a copy of the call can apply
+//!   after the answer), and a refused one nothing (a refused truncate to
+//!   `u64::MAX` must not turn this check off for the rest of the run);
 //! - an answer does not have the shape of its call: a `Written` or
 //!   `Duplicate` answer at another position or with another count than its
 //!   write, or a read that does not return exactly `min(max, next_seq -
@@ -56,10 +57,11 @@ pub struct Chain {
     /// The `N` of each [`Event::AppendBlock`], as a running maximum.
     acked_end: Floor,
     /// The highest position that an answered truncate may have raised
-    /// `first_seq` to: `min(up_to, next_seq)` of a `Trimmed` answer, and
-    /// `up_to` of an `Unknown` one. A refused truncate allows nothing.
+    /// `first_seq` to: `min(up_to, seen)` of a `Trimmed` or an `Unknown`
+    /// answer. A refused truncate allows nothing.
     truncated: u64,
-    /// The `up_to` of each truncate sent and not answered yet, by call.
+    /// The `min(up_to, seen)` of each truncate sent and not answered yet,
+    /// by call.
     open_truncates: BTreeMap<CallId, u64>,
     /// Did the run reach [`Event::Quiet`]?
     quiet: bool,
@@ -290,10 +292,10 @@ impl Chain {
             }
             Event::Call {
                 call,
-                op: Operation::Truncate { up_to, .. },
+                op: Operation::Truncate { up_to, seen, .. },
                 ..
             } => {
-                self.open_truncates.insert(*call, up_to.0);
+                self.open_truncates.insert(*call, up_to.0.min(seen.0));
                 return None;
             }
             Event::AppendBlock { n, h, .. } => return self.append(at, *n, *h),
@@ -303,12 +305,15 @@ impl Chain {
         let (op, sent) = self.calls.get(call)?;
         let op = op.clone();
         let verdict = self.view(at, &op, sent, answer);
-        if let Operation::Truncate { up_to, .. } = op
+        if let Operation::Truncate { up_to, seen, .. } = op
             && self.open_truncates.remove(&call).is_some()
         {
+            // The journal never trims past the end the caller saw, and a
+            // copy of the call (the network may repeat a packet) can apply
+            // after the answer, on a longer log: so an applied truncate
+            // permits first_seq up to `min(up_to, seen)`, never more.
             let raised = match answer {
-                Answer::Trimmed(view) => up_to.0.min(view.next_seq.0),
-                Answer::Unknown => up_to.0,
+                Answer::Trimmed(_) | Answer::Unknown => up_to.0.min(seen.0),
                 _ => 0,
             };
             self.truncated = self.truncated.max(raised);

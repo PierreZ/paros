@@ -112,12 +112,17 @@ pub enum ClientCall {
         /// The writer the caller believes current.
         old: Option<LeaderUuid>,
     },
-    /// Let every record below `up_to` go, under the writer `leader`.
+    /// Let every record below `up_to` go, under the writer `leader`, but
+    /// none at or above `seen`.
     Truncate {
         /// The writer fence.
         leader: LeaderUuid,
         /// The first position the caller still needs.
         up_to: Seq,
+        /// The `next_seq` of the latest view the caller saw. A copy of the
+        /// call that the network delivers after more writes trims no record
+        /// written after that view.
+        seen: Seq,
     },
     /// An operator call: the configuration in force, as the leader knows
     /// it.
