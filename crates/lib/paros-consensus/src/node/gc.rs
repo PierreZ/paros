@@ -428,7 +428,10 @@ impl ColocatedNode {
     /// raises the registration fence to the highest registration that names
     /// this node; once every matchmaker of the set in force agreed with the
     /// node still outside, the check is done. An open probe is asked again on the node's own clock
-    /// (`tick`). Returns whether a probe is open after the call. A plain
+    /// (`tick`). A check whose probe ended with nothing kept (a refusal), or
+    /// that a later matchmaker set ended, is gone, so the next call asks
+    /// again on a fresh probe. Returns whether a probe or a check is open after
+    /// the call. A plain
     /// deployment never opens one: nothing is sent and nothing is written.
     ///
     /// The driver calls it when it refuses an operator's `Retire` as

@@ -8,7 +8,8 @@
 //! | # | Guard | Decision |
 //! |---|---|---|
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
-//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Hold: [`HoldReason::LeadershipMoves`] |
+//! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
+//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation toward that target, to `L` |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
@@ -21,6 +22,31 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
+//!
+//! A node is **stranded** above `L` when it reports a ballot above the
+//! ballot of `L`, does not lead, is outside `C`, and its own belief leaves
+//! it outside. Such a node opened a campaign before it heard that a
+//! reconfiguration removed it, and abandoned it. It never campaigns
+//! again, since its belief leaves it outside. Its ballot stays above `L`,
+//! and its `last_member_ballot` too, so it may retire only at a GC floor
+//! above that ballot, and only a leadership at a higher round makes one
+//! effective. The members follow `L` while it leads, so none opens that
+//! round. Rule 2 orders `L` to step down: a later election opens above
+//! the stranded round (one election can open below it when the stranded
+//! campaign registered at no matchmaker; rule 2 then orders again) (#1711 (a retire stuck after a
+//! matchmaker handover)). A step-down changes no promise and no
+//! record, so it is safe at any time; it costs one election.
+//!
+//! Rule 3a finishes a matchmaker handover that its node left: the node
+//! that stopped the set is gone, and a steady leader sends no matchmaking
+//! request, so no node meets the `Stopped` answer that would make it finish
+//! the handover. Rule 3a fires on one fresh member that reports its set
+//! stopped, so it comes before rules 3 to 14 even while a majority still
+//! serves (#1711). It can also fire while a node still runs that handover:
+//! the two finishers then run one decree. A finish proposes the target that the stopped
+//! matchmakers keep, so two finishers, or a finisher beside the node that
+//! started the handover, choose one successor (the decree of
+//! `specs/tla/handover/`).
 //!
 //! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
 //! never ends hides a silent member)): a `Retire` takes the place of a
@@ -56,7 +82,7 @@
 use std::collections::BTreeSet;
 
 use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
-use paros_consensus::membership::{AcceptorConfig, MatchmakerId};
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Slot};
 
 use super::{Decision, HoldReason, Order, Policy, View};
@@ -111,21 +137,52 @@ fn fresh_nodes(view: &View, policy: &Policy) -> BTreeSet<NodeId> {
     fresh
 }
 
-/// Rule 2: a fresh node or proxy works for a ballot above the leader's.
-fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> bool {
+/// Rule 2: what the fresh nodes and proxies that work for a ballot above
+/// the leader's say. `None` when none does. `Some(true)` when each of them
+/// is a node stranded above the leader (the table of this module), and
+/// `Some(false)` when one of them is a proxy, a member, a leader, or a node
+/// whose own belief names it, which may still campaign.
+fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Option<bool> {
     assert!(
         leader.leading.is_some(),
         "the moves are judged against a leader"
     );
-    let node_above = view
+    let config = &leader.acceptors;
+    let nodes_above: Vec<&NodeFeedback> = view
         .nodes()
         .values()
-        .any(|aged| aged.age <= policy.max_age && aged.feedback.ballot > leader.ballot);
+        .filter(|aged| aged.age <= policy.max_age && aged.feedback.ballot > leader.ballot)
+        .map(|aged| &aged.feedback)
+        .collect();
     let proxy_above = view
         .proxies()
         .values()
         .any(|aged| aged.age <= policy.max_age && aged.feedback.ballot > leader.ballot);
-    node_above || proxy_above
+    if nodes_above.is_empty() && !proxy_above {
+        return None;
+    }
+    let stranded = |node: &NodeFeedback| {
+        node.leading.is_none() && !config.contains(node.id) && !node.acceptors.contains(node.id)
+    };
+    Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
+}
+
+/// Rule 3a: the generation and the kept target of a set that a handover
+/// stopped and did not finish, as a fresh member of the latest generation
+/// that the fresh matchmakers report says it.
+fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
+    let fresh: Vec<_> = view
+        .matchmakers()
+        .values()
+        .filter(|aged| aged.age <= policy.max_age && aged.feedback.set.contains(aged.feedback.id))
+        .map(|aged| &aged.feedback)
+        .collect();
+    let latest = fresh.iter().map(|feedback| feedback.set.generation).max()?;
+    fresh
+        .iter()
+        .filter(|feedback| feedback.set.generation == latest)
+        .find_map(|feedback| feedback.stopped_toward.clone())
+        .map(|target| (latest, target))
 }
 
 /// Rule 3: no set of the latest generation that the fresh, active
@@ -274,8 +331,23 @@ pub fn evaluate(view: &View, spares: &[NodeId], policy: &Policy) -> Decision {
     };
     let config = &leader.acceptors;
     // Rule 2.
-    if leadership_moves(view, policy, leader) {
-        return Decision::Hold(HoldReason::LeadershipMoves);
+    match leadership_moves(view, policy, leader) {
+        None => {}
+        Some(true) => {
+            return Decision::Order(Order::StepDown {
+                leader: leader.id,
+                ballot: leader.ballot,
+            });
+        }
+        Some(false) => return Decision::Hold(HoldReason::LeadershipMoves),
+    }
+    // Rule 3a.
+    if let Some((generation, target)) = stopped_set(view, policy) {
+        return Decision::Order(Order::FinishHandover {
+            leader: leader.id,
+            generation,
+            target,
+        });
     }
     // Rule 3.
     if matchmakers_hold(view, policy, leader) {

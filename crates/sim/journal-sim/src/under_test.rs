@@ -18,9 +18,13 @@
 //! runs. A node that retired stops; the
 //! runner does not start it again at the next boot of its process.
 //!
+//! **Controllers.** Every seed draws one or two journal controllers
+//! (`run_controller`), as a journal runs: they replace a silent member,
+//! retire each node that left, and depose a leader that a stranded node
+//! keeps from retiring.
+//!
 //! **Wipes** (step 5 of the plan). A seed that wipes disks ([`wipes_on`])
-//! also draws one or two journal controllers (`run_controller`) and at
-//! least one spare node, and keeps the matchmakers in a process of their
+//! also draws at least one spare node, and keeps the matchmakers in a process of their
 //! own ([`Shape::kept`]), with the controllers; the wipe levels draw four
 //! to eight processes, and the drawn degree of collocation places the
 //! nodes on the other processes (piled up on one of them, spread evenly,
@@ -548,11 +552,8 @@ impl Tasks for ParosJournal {
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
         let spare_matchmakers = ctx.random().random_range(0..3usize);
-        let controllers = if wipes {
-            ctx.random().random_range(1..3usize)
-        } else {
-            0
-        };
+        // Every seed runs its controllers, as a journal does.
+        let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
         let matchmakers = 2 * m + 1;
         let mut roles = vec![NODE; nodes];
@@ -632,7 +633,8 @@ impl Tasks for ParosJournal {
             let rounds = disks.rounds(task.id);
             let network = RecordedNetwork {
                 inner: network,
-                recorder,
+                recorder: recorder.clone(),
+                named: std::sync::Mutex::new(None),
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
@@ -642,6 +644,7 @@ impl Tasks for ParosJournal {
                     // iteration. Its runtime stays up, so that the answer
                     // to the retirement leaves.
                     retired.lock().insert(task.id);
+                    recorder.retired();
                     ctx.shutdown().cancelled().await;
                 }
                 ran
@@ -713,6 +716,10 @@ impl System for ParosJournal {
                 .map(|task| task.id)
                 .collect(),
         }
+    }
+
+    fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
+        Retired::of(ctx.state()).lock().clone()
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
@@ -927,9 +934,10 @@ impl ParosClient {
                     node: NodeId(since.1),
                 };
                 let members: Vec<NodeId> = members.iter().copied().map(node_id).collect();
+                let before = self.shards.events().len();
                 match handle.reconfigure(since, members.clone()).await {
                     Ok(ballot) => {
-                        self.assert_declared(&members);
+                        self.assert_declared(&members, before);
                         ChangeAnswer::Started(tag(ballot))
                     }
                     Err(error) => change_refusal(error),
@@ -954,21 +962,20 @@ impl ParosClient {
             }
         }
     }
-}
 
-impl ParosClient {
-    /// Checks that the journal declares `members`, the target of a move
-    /// that just started, as a configuration that the simulation must keep:
-    /// the registration of the target can make it effective before any node
-    /// leads with it, and a fault that the gate and the kill policy judge
-    /// without it can leave the journal with no majority of its effective
-    /// configuration.
+    /// Asserts that the journal declared the move to `members` that it
+    /// answered as started: some declaration made after the call left
+    /// (event `from` of the run on) names `members` as current or next. A
+    /// later declaration may replace it before the answer arrives (the
+    /// matchmakers refuse the move and the leader declares its old
+    /// configuration again), so the judge reads the history of the
+    /// declarations, not only the last one (Pierre, 2026-12-12).
     ///
     /// # Panics
     ///
     /// When no declaration names the target: a bug of the journal, which
     /// fails the seed.
-    fn assert_declared(&self, members: &[NodeId]) {
+    fn assert_declared(&self, members: &[NodeId], from: usize) {
         let mut target: Vec<&str> = members
             .iter()
             .filter_map(|id| self.hosts.get(id))
@@ -976,18 +983,23 @@ impl ParosClient {
             .collect();
         target.sort_unstable();
         target.dedup();
-        let state = self
-            .shards
-            .get(&paros_journal::shard::nodes(JOURNAL))
-            .expect("the journal declares its nodes before a move");
-        let declared = state.replications().iter().any(|replication| {
-            let mut hosts: Vec<&str> = replication.replicas.iter().map(Replica::address).collect();
-            hosts.sort_unstable();
-            hosts == target
-        });
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let events = self.shards.events();
+        let declared = events
+            .iter()
+            .skip(from)
+            .filter(|event| event.name == name)
+            .flat_map(|event| event.current.iter().chain(event.next.iter()))
+            .any(|replication| {
+                let mut hosts: Vec<&str> =
+                    replication.replicas.iter().map(Replica::address).collect();
+                hosts.sort_unstable();
+                hosts == target
+            });
         assert!(
             declared,
-            "a move to {members:?} started, and the journal does not declare it: {state:?}"
+            "a move to {members:?} started, and the journal declared it in no event since the call left: {:?}",
+            &events[from.min(events.len())..]
         );
     }
 }

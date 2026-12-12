@@ -38,6 +38,14 @@ pub struct NodeFeedback {
     pub pool: Vec<NodeId>,
     /// Its durable retire mark.
     pub retire_mark: RetireMark,
+    /// The highest ballot of a configuration or of a matchmaker
+    /// registration that the node knows names it: the larger of its
+    /// membership fence (`last_member_ballot`, volatile) and its durable
+    /// registration fence, which a restart reads back and a membership
+    /// probe raises. `Ballot::zero()` when the node knows of none: no
+    /// configuration it heard of named it, so a caller may offer it as a
+    /// spare.
+    pub named: Ballot,
     /// The floor that the node heard in a leader's beat, when it may retire
     /// at that floor on its local conditions and the matchmakers have not
     /// checked its registrations there yet (`check_retirement`). `None`
@@ -89,9 +97,17 @@ pub struct MatchmakerFeedback {
     pub set: MatchmakerSet,
     /// Whether it serves matchmaking for its generation now.
     pub active: bool,
+    /// The target that the `Stop` which froze its generation named, while
+    /// it is frozen and knows no successor: a handover stopped this set and
+    /// did not finish yet (MMP §5). `None` otherwise.
+    pub stopped_toward: Option<Vec<MatchmakerId>>,
     /// The highest-ballot reconfiguration this matchmaker holds for the
     /// journal, and its ballot. One answer can be stale: the effective
     /// configuration is the maximum over a matchmaker quorum, so a reader
     /// takes the maximum over the answers it holds.
     pub effective: Option<(Ballot, AcceptorConfig)>,
+    /// The nodes this matchmaker holds retired: it refuses every
+    /// registration that names one. A node that one matchmaker holds
+    /// retired is no spare, whatever the node itself remembers.
+    pub retired: Vec<NodeId>,
 }

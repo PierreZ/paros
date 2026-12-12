@@ -18,7 +18,7 @@ use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Message, Slot, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
-use paros_journal::wire::Packet;
+use paros_journal::wire::{Feedback, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 
 use crate::event::{Ballot, VoteRecord};
@@ -104,6 +104,9 @@ pub struct RecordedNetwork<N> {
     pub inner: N,
     /// Where the events go.
     pub recorder: Recorder,
+    /// Whether the last feedback of the node said that it knows a
+    /// configuration that names it: an event is recorded only on a change.
+    pub named: std::sync::Mutex<Option<bool>>,
 }
 
 impl<N: Network> Network for RecordedNetwork<N> {
@@ -120,6 +123,17 @@ impl<N: Network> Network for RecordedNetwork<N> {
                     ..
                 } => self.recorder.sends_vote(slot.0, ballot(*at), *vhash),
                 _ => {}
+            }
+        }
+        if let Packet::Feedback(Feedback::Node(feedback)) = &packet {
+            let named = feedback.named > paros_consensus::Ballot::zero();
+            let last = self
+                .named
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .replace(named);
+            if last != Some(named) {
+                self.recorder.reports_named(named);
             }
         }
         self.inner.send(to, packet).await

@@ -27,14 +27,17 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   taken above them, and when a read is not exactly
   `min(max, next_seq - from, page)` blocks. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
-  pool, retires nodes that left, and hands the matchmaker set over to 3 or 5
-  matchmakers of the matchmaker pool, when the swarm turns it on (swarm ids
-  4, 5 and 6; a seed that retires also moves). Swarm id 7 turns wipes on
-  from the wipe level; such a seed runs controllers, so its operator only
-  hands the matchmakers over, and its quiet tail waits for the heal. It never names a node that it
-  asked to retire, and never retires a node that a move it sent from the
-  configuration in force names. A handover is a compare-and-set on the
-  generation that it read.
+  pool and hands the matchmaker set over to 3 or 5 matchmakers of the
+  matchmaker pool, when the swarm turns it on (swarm ids 4 and 6; id 5 is
+  free). It books no node that it saw as a member or that voted. It never
+  retires a node: every seed runs one or two journal controllers, and they
+  retire the nodes that left (Pierre, 2026-12-12). Swarm id 7 turns wipes on
+  from the wipe level; such a seed only hands the matchmakers over. A
+  handover is a compare-and-set on the generation that it read. The quiet
+  tail waits until the last reads answer, the journal healed from each
+  wipe, no move and no handover runs, and each node that left is settled:
+  it retired, or it forgot that it was named and is a spare again, and then
+  the tail books it and the move must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):

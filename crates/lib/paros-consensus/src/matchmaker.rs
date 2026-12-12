@@ -484,7 +484,14 @@ impl Matchmaker {
             id: self.id(),
             set: self.set().clone(),
             active: self.phase() == MatchmakerPhase::Active,
+            stopped_toward: match self.phase() {
+                MatchmakerPhase::Stopped if self.hard_state.successor.is_none() => {
+                    self.hard_state.target.clone()
+                }
+                _ => None,
+            },
             effective: self.effective().cloned(),
+            retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {
             assert!(

@@ -1071,6 +1071,9 @@ impl ColocatedNode {
                 reachable,
                 "matchmaking: a membership probe meets a configuration outside the pool"
             );
+            // The probe ended with nothing kept: a retirement check that
+            // rode on it ends too, and the next call asks again.
+            self.query.drop_retire();
             return MatchStep::UnknownMember;
         }
         // A belief heard since the probe opened would have closed it
@@ -1243,7 +1246,15 @@ impl ColocatedNode {
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 self.fold_late_probe_answer(effective)
             }
-            Answer::Refused(_) | Answer::Page(_) => MatchStep::Ignored,
+            // A matchmaker that a handover stopped names the later set: the
+            // node learns it, and a retirement check asks that set.
+            Answer::Refused(refusal) => match refusal.successor() {
+                Some(set) if self.learn_matchmakers(set) => {
+                    MatchStep::Superseded { set: set.clone() }
+                }
+                _ => MatchStep::Ignored,
+            },
+            Answer::Page(_) => MatchStep::Ignored,
         }
     }
 
@@ -1266,8 +1277,12 @@ impl ColocatedNode {
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
+            // A refusal ends the probe with nothing kept: no later answer at
+            // its tag counts, so a retirement check that rides on it ends
+            // too, and the next `check_retirement` asks on a fresh probe.
             Answer::Refused(refusal) => {
                 self.query.end_open();
+                self.query.drop_retire();
                 self.fold_refusal(refusal)
             }
             // A registration's page at a probe's tag: not an answer to
@@ -1736,9 +1751,10 @@ impl ColocatedNode {
     /// successor, a reconfiguration this node's driver completed, or a reply
     /// from a later generation. An open matchmaking against the superseded
     /// set is abandoned (the next election timeout re-campaigns against the
-    /// new one), a pending GC tally starts over, and a plain deployment never
-    /// moves (it has no generation to move). Returns whether the belief
-    /// moved.
+    /// new one), a pending GC tally starts over, an open retirement check
+    /// ends (the next [`ColocatedNode::check_retirement`] asks the new set),
+    /// and a plain deployment never moves (it has no generation to move).
+    /// Returns whether the belief moved.
     ///
     /// # Panics
     ///
@@ -1751,8 +1767,11 @@ impl ColocatedNode {
         }
         self.matchmakers = Some(set.clone());
         // A membership probe tallies one generation's answers: the next
-        // election timeout asks the new set afresh.
+        // election timeout asks the new set afresh. A retirement check
+        // needs every matchmaker of one set to agree, so it ends too, and
+        // the next call asks the new set.
         self.query.end_open();
+        self.query.drop_retire();
         if self.matchmaking.is_some() {
             // The registrations collected so far were for a replaced
             // generation; a stopped quorum will never complete them.

@@ -106,7 +106,9 @@ impl Kind {
                 ClientCall::Members
                 | ClientCall::Reconfigure { .. }
                 | ClientCall::Retire
-                | ClientCall::HandOver { .. } => Self::Operate,
+                | ClientCall::HandOver { .. }
+                | ClientCall::StepDown { .. }
+                | ClientCall::FinishHandover { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
@@ -370,6 +372,8 @@ mod tests {
                 vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
             ),
             active: true,
+            stopped_toward: None,
+            retired: Vec::new(),
             effective: None,
         }
     }
@@ -393,6 +397,7 @@ mod tests {
             since: ballot,
             pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
             retire_mark: RetireMark { checked: false },
+            named: ballot,
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
             leading: Some(LeaderFeedback {
                 settled: true,

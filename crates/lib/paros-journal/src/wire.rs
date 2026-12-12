@@ -148,6 +148,23 @@ pub enum ClientCall {
         /// them.
         matchmakers: Vec<MatchmakerId>,
     },
+    /// An operator call to the node that receives it: stop leading, if it
+    /// leads at `ballot`. The next election opens a higher round.
+    StepDown {
+        /// The ballot that the caller saw the node lead at: a
+        /// compare-and-set, so a call for an earlier leadership changes
+        /// nothing.
+        ballot: Ballot,
+    },
+    /// An operator call to the node that receives it: finish the handover
+    /// that stopped the matchmaker set of `generation` toward `target`, as
+    /// the node does when a matchmaker answers it that the set is stopped.
+    FinishHandover {
+        /// The generation of the stopped set.
+        generation: MatchmakerGeneration,
+        /// The target that the stop named.
+        target: Vec<MatchmakerId>,
+    },
 }
 
 /// The configuration in force, as a leader reports it.
@@ -266,6 +283,8 @@ pub enum ClientAnswer {
     Retired,
     /// The node does not retire yet.
     RetireWaits(RetireWait),
+    /// The node stopped leading at the ballot of the call.
+    SteppedDown,
     /// The write carries more records or more bytes than the write limits
     /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
     /// nothing happened. The same write is refused each time; split it.

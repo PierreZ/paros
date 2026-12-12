@@ -148,6 +148,22 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A node reports, in its feedback, whether it knows a configuration
+    /// that names it. A node that left and then restarted may know none:
+    /// all the configurations that named it were collected. It is then a
+    /// spare again, as a fresh machine is (Pierre, 2026-12-12).
+    Named {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+        /// Whether it knows one.
+        named: bool,
+    },
+    /// A node retired: it stopped for good, and never runs again under its
+    /// id.
+    Retired {
+        /// The acceptor of the node.
+        acceptor: AcceptorId,
+    },
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
@@ -178,6 +194,8 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::Retired { .. } => Some("retired"),
+            Event::Named { .. } => Some("named"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }

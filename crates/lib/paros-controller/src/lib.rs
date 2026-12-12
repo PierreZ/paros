@@ -14,7 +14,11 @@
 //! The controller adds nothing to the protocol: no term, no fence, no
 //! message. Each order is a call that a driver already makes:
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
-//! `may_retire`, and [`Order::Reconfigure`] is `ColocatedNode::reconfigure`.
+//! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
+//! [`Order::StepDown`] is `ColocatedNode::step_down`, and
+//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
+//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`).
+//!
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
 //! controller sends nothing and persists nothing: a controller that
@@ -46,7 +50,7 @@ pub mod view;
 pub use self::rules::evaluate;
 pub use self::view::View;
 
-use paros_consensus::membership::AcceptorConfig;
+use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
 /// The thresholds of the rules. Both are counts of the controller's
@@ -103,6 +107,32 @@ pub enum Order {
         /// The effective GC floor.
         watermark: Ballot,
     },
+    /// The leader `leader` at `ballot` steps down
+    /// (`ColocatedNode::step_down`), so that the next election opens a
+    /// round above every ballot that a node outside the configuration
+    /// holds (rule 2). The driver first compares the leader and the ballot
+    /// with the node: an order for another leadership is dropped.
+    StepDown {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// Its ballot.
+        ballot: Ballot,
+    },
+    /// The leader `leader` finishes the handover that stopped the matchmaker
+    /// set of `generation` toward `target` (rule 3). A driver does the same
+    /// when a matchmaker answers it `Stopped` with no successor; a steady
+    /// leader sends no matchmaking request, so the controller asks. The
+    /// driver drops the order when the node believes another generation or
+    /// runs a handover already.
+    FinishHandover {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// The generation of the stopped set.
+        generation: MatchmakerGeneration,
+        /// The target that the stop named, as the stopped matchmakers keep
+        /// it.
+        target: Vec<MatchmakerId>,
+    },
 }
 
 /// Why [`evaluate`] holds.
@@ -111,7 +141,8 @@ pub enum Order {
 pub enum HoldReason {
     /// Rule 1: no fresh feedback of a leader.
     NoLeader,
-    /// Rule 2: a fresh node or proxy reports a ballot above the leader's.
+    /// Rule 2: a fresh proxy, a fresh member or a fresh node that could
+    /// still campaign reports a ballot above the leader's.
     LeadershipMoves,
     /// Rule 3: the fresh, active matchmakers are not a majority of their
     /// set, or one reports a configuration in force above the leader's. A

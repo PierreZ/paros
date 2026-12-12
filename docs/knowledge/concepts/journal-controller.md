@@ -74,7 +74,18 @@ sequenceDiagram
 The rules are one ordered table (`rules.rs` of `paros-controller`, rules 1 to 14); the first rule that
 applies gives the decision. Rules 1 to 4 hold when the view cannot judge: no fresh leader, a
 higher ballot, no majority of matchmakers (or a matchmaker reports a configuration in force
-above the leader's), no Phase-1 quorum of fresh members. Rule 6 retires a
+above the leader's), no Phase-1 quorum of fresh members. Two holds become orders, because
+nothing else ends them (#1711 (a retire stuck after a matchmaker handover)). Rule 2 orders the
+leader to step down (`StepDown`) when each fresh node and proxy above it is **stranded**: it does
+not lead, and both the leader's configuration and its own belief leave it outside, so it never
+campaigns again, and only a later round can make a GC floor above its ballot effective. Rule 3a
+orders the leader to finish a matchmaker handover (`FinishHandover`) when a fresh matchmaker
+reports its set stopped with no successor: the node that stopped it is gone, and a steady leader
+meets no `Stopped` answer. A step-down changes no promise and no record; a finish proposes the
+target that the stopped matchmakers keep, so any number of finishers choose one successor
+[MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+a recovery when a current tlog is excluded, and the recovery opens above every generation that a
+coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is
 read after rules 7 to 14: a `Retire` takes the place of their `Steady` or hold, never of the
 `Reconfigure` of rule 14, so a retirement check that waits for a matchmaker never hides a silent
@@ -213,6 +224,9 @@ judges:
   segments).
 - [PML] Paxos Made Live, `docs/references/papers/paxos-made-live/transcript.md` §6.3 (tests in
   safety mode, then liveness after the faults stop; fault tolerance masks a lowered tolerance).
+- [FDB] FoundationDB cluster controller and coordinated state,
+  `docs/references/foundationdb/cluster-controller-election.md` (`betterMasterExists`, the
+  generation register read before a write).
 - [AWS] Cell-based architecture, `docs/references/papers/aws-cell-based-architecture/transcript.md`
   §6.1 (control plane and data plane, static stability).
 - paros: `docs/architecture/04-8-journal-controller.md` §4.8, `specs/tla/retire-fence/`,
