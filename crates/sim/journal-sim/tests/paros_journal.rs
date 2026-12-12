@@ -248,3 +248,38 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
         );
     }
 }
+
+/// The seeds of the planted stale accept: about one seed in two takes a
+/// stale accept (90 of 200 seeds when measured, each red at the send), so
+/// 40 seeds miss it about one run in twenty billion.
+const STALE_SEEDS: usize = 40;
+
+/// The planted break of a stale accept that answers: a node takes an accept
+/// below its durable promise, writes the vote and answers it. The judge of
+/// votes turns red, and for no other reason. At least one seed is red at
+/// the send of the vote: the vote is most often one that a peer accepted at
+/// that ballot, so its write looks like a catch-up, and only the rule on
+/// what leaves the acceptor sees it.
+#[test]
+fn a_stale_accept_that_answers_turns_red() {
+    let report = Campaign::new(ParosJournal::stale_accepts(), Level::Messages)
+        .seeds(STALE_SEEDS)
+        .run();
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge votes:")
+                && (red.cause.contains("a stale accept")
+                    || red.cause.contains("below its promise")),
+            "red for another reason: {}",
+            red.cause
+        );
+    }
+    assert!(
+        report
+            .red
+            .iter()
+            .any(|red| red.cause.contains("a stale accept")),
+        "no seed turned red at the send of a stale accept: {:?}",
+        report.red
+    );
+}

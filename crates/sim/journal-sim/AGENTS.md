@@ -14,7 +14,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the iteration, outside the simulated processes, so it survives reboots.
 - `src/judge.rs` and `src/judge/`: the five judges (chain, fresh reads,
   fence, inputs, votes; votes also turns red on any event of a wiped
-  acceptor). Pure state machines over the stream. The judge of inputs
+  acceptor, on a record below the promise that is not a catch-up, a
+  rewrite of a held vote or the write-back of a damaged record, and on the
+  send of a vote written below the promise: a stale accept). Pure state machines over the stream. The judge of inputs
   holds each input that the journal must refuse (the unset leader uuid, an
   empty write, a write at `u64::MAX`, a set leader to zero or to its old
   leader or from a leader that never led, a change with no member, outside
@@ -114,9 +116,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   guard). The quiet tail waits until no wiped node is a member, or no fresh
   spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
   `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
-  break that formats it again under its old id, and `ParosJournal::past_the_edge` the
-  planted break that lets the kill policy go one node past a majority. `recorded.rs` holds the
-  wrappers that call the `Recorder`; `disks.rs` formats the stores of
+  break that formats it again under its old id, `ParosJournal::past_the_edge` the
+  planted break that lets the kill policy go one node past a majority, and
+  `ParosJournal::stale_accepts` the planted break of a node that takes an accept late,
+  below its durable promise, writes the vote and answers it (`stale.rs`: two wrappers
+  around the node, outside the core). `recorded.rs` holds the
+  wrappers that call the `Recorder` (at a boot, the votes and the records that the disk
+  reports damaged); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank. The network is paros-journal-moonpool on
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
@@ -134,8 +140,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   ask for; at the wipe level a wiped node, and the quiet tail waits until
   the configuration in force names no wiped node (the heal), and a seed
   loses more than one process. The planted break of a wiped node that
-  comes back under its id turns red in the judge of votes, and the planted
-  break one node past the edge turns a seed red. These campaigns run in the
+  comes back under its id turns red in the judge of votes, the planted
+  break one node past the edge turns a seed red, and at the message level
+  the planted stale accept that answers turns red in the judge of votes,
+  at the send. These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one

@@ -30,7 +30,7 @@ use moonpool_sim::{
     shard::{Replica, Replication},
 };
 
-use crate::event::{AcceptorId, Ballot, Event, Registry, VoteRecord};
+use crate::event::{AcceptorId, Ballot, DamagedRecord, Event, Registry, VoteRecord};
 use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
 
 /// What a system under test gives the runner: the tasks of a journal.
@@ -158,12 +158,14 @@ impl Recorder {
         self.registry.record((self.now)(), event);
     }
 
-    /// The task booted and read `promise` and `votes` from its storage.
-    pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>) {
+    /// The task booted and read `promise`, `votes` and the `damaged`
+    /// records from its storage.
+    pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
         self.record(Event::Boot {
             acceptor: self.acceptor,
             promise,
             votes,
+            damaged,
         });
     }
 

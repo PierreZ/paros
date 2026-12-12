@@ -372,7 +372,7 @@ struct RecordedStore<S> {
 impl<S: Store> Store for RecordedStore<S> {
     async fn load(&mut self) -> io::Result<(Ballot, Vec<VoteRecord>)> {
         let (promise, votes) = self.inner.load().await?;
-        self.recorder.booted(promise, votes.clone());
+        self.recorder.booted(promise, votes.clone(), Vec::new());
         Ok((promise, votes))
     }
 

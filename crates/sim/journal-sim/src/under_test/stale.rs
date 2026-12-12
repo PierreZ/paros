@@ -1,0 +1,243 @@
+//! The planted break of a stale accept that answers: a node takes an
+//! accept below its durable promise, writes the vote and answers it.
+//!
+//! The core refuses such an accept, so the break sits in two wrappers of
+//! the node, outside the core. [`SharedStorage`] lets the network wrapper
+//! write to the storage of the node, and follows the durable promise, the
+//! floor and the ballot of each record. [`StaleAccepts`] keeps the last
+//! accepts that reached the node (the core gets each one as it comes). At
+//! each send of the node, a kept accept whose ballot is now below the
+//! durable promise is taken late: the wrapper writes its vote through the
+//! storage (so the recorder sees a `Vote`), sends the answer through the
+//! network (so the recorder sees a `VoteSent`), and forgets it. The work
+//! waits for a send because a receive must be cancel safe: the loop of the
+//! node drops it when its clock fires, and a write cut there would poison
+//! the storage.
+//! The judge of votes must turn red at the send. The vote of such an accept
+//! is often one that a peer accepted at that ballot: it looks like a
+//! catch-up, and only the rule on what leaves the acceptor sees it.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::lock::Mutex as AsyncMutex;
+use paros_consensus::contract::{AcceptorWrite, Party};
+use paros_consensus::journal::command_fingerprint;
+use paros_consensus::{Ballot, Message, NodeId, Slot, WriteOp};
+use paros_journal::config::{Address, JournalConfig, Role};
+use paros_journal::ports::{Network, Storage};
+use paros_journal::wire::Packet;
+
+/// How many accepts [`StaleAccepts`] keeps: the oldest goes first.
+pub const KEPT: usize = 64;
+
+/// What the wrappers know of the disk of the node.
+#[derive(Debug, Default)]
+struct Durable {
+    /// The durable promise.
+    promise: Ballot,
+    /// The first slot that the node keeps.
+    first: Slot,
+    /// The ballot of each record.
+    records: BTreeMap<Slot, Ballot>,
+}
+
+impl Durable {
+    /// Follows one write that is durable now.
+    fn apply(&mut self, write: &WriteOp) {
+        match write {
+            WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot)) => {
+                self.promise = self.promise.max(*ballot);
+            }
+            WriteOp::Acceptor(AcceptorWrite::AppendAccepted { slot, ballot, .. })
+            | WriteOp::Learned { slot, ballot, .. } => {
+                self.records.insert(*slot, *ballot);
+            }
+            WriteOp::Truncate { first, .. } => self.first = self.first.max(*first),
+            WriteOp::TrimmedTo { point, .. } => self.first = self.first.max(*point),
+            _ => {}
+        }
+        self.records = self.records.split_off(&self.first);
+    }
+}
+
+/// The storage of a node, shared with [`StaleAccepts`].
+pub struct SharedStorage<S> {
+    store: Arc<AsyncMutex<S>>,
+    durable: Arc<Mutex<Durable>>,
+}
+
+impl<S> Clone for SharedStorage<S> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            durable: Arc::clone(&self.durable),
+        }
+    }
+}
+
+impl<S> SharedStorage<S> {
+    /// Shares `store`.
+    pub fn new(store: S) -> Self {
+        Self {
+            store: Arc::new(AsyncMutex::new(store)),
+            durable: Arc::default(),
+        }
+    }
+
+    fn durable(&self) -> std::sync::MutexGuard<'_, Durable> {
+        self.durable.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<S, I> Storage for SharedStorage<S>
+where
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
+{
+    type Image = Option<I>;
+    type Write = WriteOp;
+
+    async fn load(&mut self) -> io::Result<Option<I>> {
+        let image = self.store.lock().await.load().await?;
+        let mut durable = Durable::default();
+        if let Some(image) = &image {
+            durable.promise = image.initial_state().0.max_promised_ballot;
+            durable.first = image.first_slot();
+            if let Some(last) = image.last_slot() {
+                for slot in image.first_slot().0..=last.0 {
+                    if let Some((at, _)) = image.accepted(Slot(slot)) {
+                        durable.records.insert(Slot(slot), at);
+                    }
+                }
+            }
+            for (slot, at) in image.faulty_entries() {
+                durable.records.insert(slot, at);
+            }
+        }
+        *self.durable() = durable;
+        Ok(image)
+    }
+
+    async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
+        self.store.lock().await.persist(writes).await?;
+        let mut durable = self.durable();
+        for write in writes {
+            durable.apply(write);
+        }
+        Ok(())
+    }
+}
+
+/// The network of a node that takes each accept below its durable promise
+/// and answers it: the planted break.
+pub struct StaleAccepts<N, S> {
+    /// The network of the node.
+    pub inner: N,
+    /// The storage of the node.
+    pub storage: SharedStorage<S>,
+    /// The node.
+    pub me: NodeId,
+    /// The journal, for the address of the proposer.
+    pub config: JournalConfig,
+    /// The last accepts that reached the node, at most [`KEPT`].
+    pub kept: Mutex<Vec<Message>>,
+}
+
+impl<N, S, I> StaleAccepts<N, S>
+where
+    N: Network,
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
+{
+    /// Writes and answers `message` when it is an accept below the durable
+    /// promise, above the floor, at or above the record of its slot, from
+    /// a node of the journal. Returns whether the accept is spent: taken,
+    /// or never to be taken.
+    async fn take_stale(&self, message: &Message) -> io::Result<bool> {
+        let Message::Accept {
+            reply_to: Party::Node(proposer),
+            ballot,
+            slot,
+            command,
+            ..
+        } = message
+        else {
+            return Ok(true);
+        };
+        let Some(to) = self.config.address(Role::Node(*proposer)).cloned() else {
+            return Ok(true);
+        };
+        let (stale, spent) = {
+            let durable = self.storage.durable();
+            let spent = *slot < durable.first
+                || durable.records.get(slot).is_some_and(|held| held > ballot);
+            (*ballot < durable.promise, spent)
+        };
+        if spent || !stale {
+            return Ok(spent);
+        }
+        let write = WriteOp::Acceptor(AcceptorWrite::AppendAccepted {
+            slot: *slot,
+            ballot: *ballot,
+            value: command.clone(),
+        });
+        self.storage.clone().persist(&[write]).await?;
+        let answer = Packet::Peer {
+            from: self.me,
+            message: Message::Accepted {
+                from: self.me,
+                ballot: *ballot,
+                slot: *slot,
+                vhash: command_fingerprint(command),
+            },
+        };
+        // A lost answer is a lost packet: the core sees nothing of it.
+        let _ = self.inner.send(&to, answer).await;
+        Ok(true)
+    }
+}
+
+impl<N, S, I> Network for StaleAccepts<N, S>
+where
+    N: Network,
+    S: Storage<Image = Option<I>, Write = WriteOp>,
+    I: paros_consensus::Storage,
+{
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        let kept = std::mem::take(&mut *self.kept.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut left = Vec::with_capacity(kept.len());
+        for message in kept {
+            if !self.take_stale(&message).await? {
+                left.push(message);
+            }
+        }
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            left.append(&mut kept);
+            *kept = left;
+        }
+        self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        let packet = self.inner.receive().await?;
+        if let Packet::Peer {
+            message: message @ Message::Accept { .. },
+            ..
+        } = &packet
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            if kept.len() == KEPT {
+                kept.remove(0);
+            }
+            kept.push(message.clone());
+        }
+        Ok(packet)
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}

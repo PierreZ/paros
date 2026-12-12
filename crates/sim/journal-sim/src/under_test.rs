@@ -38,9 +38,11 @@
 //! boots after moonpool wiped it, each of its nodes finds a blank disk,
 //! records [`Recorder::wiped`] once, and never runs again under its id: a
 //! node with no identity mark does not run. The controller sees it silent,
-//! and moves the journal onto a spare. Two planted breaks:
+//! and moves the journal onto a spare. Three planted breaks:
 //! [`ParosJournal::rebooking_wiped`] formats the blank disk again under the
-//! old id, and the judge of votes turns red; [`ParosJournal::past_the_edge`]
+//! old id, and the judge of votes turns red; [`ParosJournal::stale_accepts`]
+//! takes and answers each accept below the durable promise of a node
+//! (`stale`), and the judge of votes turns red; [`ParosJournal::past_the_edge`]
 //! lets the policy go one node past a majority, and a judge turns red.
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
@@ -56,6 +58,7 @@
 
 pub mod disks;
 pub mod recorded;
+pub mod stale;
 
 use std::collections::BTreeSet;
 use std::io;
@@ -93,6 +96,7 @@ use crate::workload::wipes_on;
 use crate::writes::WriteLimits;
 use disks::Disks;
 use recorded::{Framed, RecordedNetwork, RecordedStorage};
+use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
 const NODE: &str = "node";
@@ -144,6 +148,10 @@ pub struct ParosJournal {
     /// configuration lose one node more than a majority allows and asks
     /// for no spare, and the shard gate is off for the nodes.
     past_the_edge: bool,
+    /// The planted break of a stale accept that answers: each node takes an
+    /// accept below its durable promise, writes the vote and answers it
+    /// (`stale`).
+    stale_accepts: bool,
 }
 
 impl ParosJournal {
@@ -166,6 +174,17 @@ impl ParosJournal {
     pub fn past_the_edge() -> Self {
         Self {
             past_the_edge: true,
+            ..Self::default()
+        }
+    }
+
+    /// The journal with the planted break of a stale accept that answers:
+    /// a node writes and answers an accept below its durable promise. The
+    /// judge of votes must turn red on it.
+    #[must_use]
+    pub fn stale_accepts() -> Self {
+        Self {
+            stale_accepts: true,
             ..Self::default()
         }
     }
@@ -666,7 +685,19 @@ impl Tasks for ParosJournal {
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
-                let ran = run_node(&config, id, storage, rounds, network, clock, random).await;
+                let ran = if self.stale_accepts {
+                    let storage = SharedStorage::new(storage);
+                    let network = StaleAccepts {
+                        inner: network,
+                        storage: storage.clone(),
+                        me: id,
+                        config: config.clone(),
+                        kept: Mutex::new(Vec::new()),
+                    };
+                    run_node(&config, id, storage, rounds, network, clock, random).await
+                } else {
+                    run_node(&config, id, storage, rounds, network, clock, random).await
+                };
                 if ran.is_ok() {
                     // The node retired: it never runs again in this
                     // iteration. Its runtime stays up, so that the answer
