@@ -856,18 +856,29 @@ async fn healed(
     }
 }
 
-/// Waits until every node that left the journal retired, with nobody
-/// watching, until `end`: the journal controller retires each one (rule 6
-/// of `paros-controller`, and rule 2 when a node is stranded above the
-/// leader). A node **left** when it sent a vote (a vote leaves only to a
-/// leader whose configuration names the node), it is not a member of the
-/// configuration in force, no move is under way, its disk was not
-/// wiped (a wiped node never runs under its id again, so it cannot
-/// retire), and its last feedback still names a configuration that names
-/// it. A node that left, restarted and knows of no such configuration
-/// any more is a spare again, as a fresh machine is (Pierre,
-/// 2026-12-12). A retired node answers no call, so the judge reads the
-/// retirements from the system ([`System::retired`]).
+/// Waits until every node that left the journal is settled, with nobody
+/// watching, until `end`. A node **left** when it sent a vote (a vote
+/// leaves only to a leader whose configuration names the node), it is not a
+/// member of the configuration in force, and its disk was not wiped (a
+/// wiped node never runs under its id again). The judge reads the nodes
+/// only once no move and no matchmaker handover is under way, so it also
+/// waits until both end: the journal settles in one configuration and one
+/// matchmaker set. A node that left is settled when:
+///
+/// - it retired: the journal controller retires each node that left and
+///   knows it (rule 6 of `paros-controller`, and rule 2 when a node is
+///   stranded above the leader). A retired node answers no call, so the
+///   judge reads the retirements from the system ([`System::retired`]); or
+/// - its last feedback names no configuration that names it (it restarted,
+///   and each such configuration was collected): it is a spare again, as a
+///   fresh machine is (Pierre, 2026-12-12). A spare is settled only if the
+///   journal can use it, so the judge books it: it moves the journal onto
+///   the configuration in force with its lowest member replaced by that
+///   node, and waits until that move ends. The replaced member then left,
+///   and must retire in turn. A matchmaker that holds the node retired
+///   refuses the move (`retired member`): the node is no spare, and it
+///   settles only by its retirement (the controller reads the retired
+///   nodes from the matchmakers and finishes it, rule 6).
 async fn left_nodes_retire(
     ctx: &SimContext,
     registry: &Registry,
@@ -875,6 +886,8 @@ async fn left_nodes_retire(
     journal: &dyn JournalClient,
     end: u64,
 ) -> SimulationResult<()> {
+    let mut booked: BTreeSet<TaskId> = BTreeSet::new();
+    let mut held_retired: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         let mut wiped = system.wipes(ctx).wiped;
         let mut voted = BTreeSet::new();
@@ -906,16 +919,19 @@ async fn left_nodes_retire(
         );
         let mut waiting = Vec::new();
         if let ChangeAnswer::Members {
-            members, moving, ..
+            since,
+            members,
+            moving,
+            handing_over,
+            ..
         } = &answer
             && !moving
+            && !handing_over
         {
             let retired = system.retired(ctx);
             let left: Vec<TaskId> = voted
                 .iter()
-                .filter(|node| {
-                    !members.contains(node) && !wiped.contains(node) && !unnamed.contains(node)
-                })
+                .filter(|node| !members.contains(node) && !wiped.contains(node))
                 .copied()
                 .collect();
             waiting = left
@@ -929,11 +945,41 @@ async fn left_nodes_retire(
                 }
                 return Ok(());
             }
+            // A spare again: book it once the members are steady. A node
+            // that a matchmaker holds retired is refused, and settles only
+            // by its retirement.
+            if let Some(&spare) = waiting
+                .iter()
+                .find(|node| unnamed.contains(node) && !held_retired.contains(node))
+                && let Some(&lowest) = members.first()
+            {
+                assert_sometimes!(
+                    true,
+                    "journal-sim: a node that forgot it left is booked again"
+                );
+                booked.insert(spare);
+                let mut chosen: Vec<TaskId> = members
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != lowest)
+                    .chain([spare])
+                    .collect();
+                chosen.sort();
+                let change = Change::Reconfigure {
+                    since: *since,
+                    members: chosen,
+                };
+                let answer = journal.change(&change, CALL_TIMEOUT).await;
+                if answer == ChangeAnswer::Refused("retired member") {
+                    held_retired.insert(spare);
+                }
+                registry.record(now_ms(ctx), Event::Change { change, answer });
+            }
         }
         if now_ms(ctx) > end {
             return Err(SimulationError::InvalidState(format!(
-                "liveness: nodes {waiting:?} left and did not retire within {QUIET_FOR:?}; \
-                 the journal last answered {answer:?}"
+                "liveness: nodes {waiting:?} left and did not settle within {QUIET_FOR:?} \
+                 (booked again: {booked:?}); the journal last answered {answer:?}"
             )));
         }
         let _ = ctx.time().sleep(Duration::from_millis(500)).await;

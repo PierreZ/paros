@@ -491,6 +491,7 @@ impl Matchmaker {
                 _ => None,
             },
             effective: self.effective().cloned(),
+            retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
         if feedback.active {
             assert!(

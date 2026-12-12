@@ -164,6 +164,9 @@ impl<N: Network> Controller<'_, N> {
                 if let Some((_, effective)) = &feedback.effective {
                     self.named.extend(effective.members().iter().copied());
                 }
+                // A node that a matchmaker holds retired is no spare: rule 6
+                // finishes its retirement.
+                self.named.extend(feedback.retired.iter().copied());
                 self.view.observe_matchmaker(feedback);
             }
             // A feedback of a task that the journal does not have, or a

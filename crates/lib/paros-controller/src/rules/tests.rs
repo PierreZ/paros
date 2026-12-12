@@ -84,6 +84,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         ),
         active: true,
         stopped_toward: None,
+        retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
     }
 }

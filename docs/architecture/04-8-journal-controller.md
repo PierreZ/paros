@@ -203,9 +203,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:
   its membership fence and its durable registration fence), so a controller that restarts still
-  learns it. A node that left, restarted and knows of no configuration that names it any more
+  learns it. Each matchmaker reports the nodes it holds retired (`MatchmakerFeedback::retired`):
+  such a node is no spare, whatever it remembers, because the matchmaker refuses each
+  registration that names it, so the controller never offers it and rule 6 finishes its
+  retirement. A node that left, restarted and knows of no configuration that names it any more
   (each one was collected, and it reports `named` zero) is a spare again, as a fresh machine is:
-  journal-sim does not ask it to retire. This narrows "a removed node id is never booked again"
+  journal-sim does not ask it to retire; its quiet tail books such a node again, and the move must end, so a spare that no configuration can take turns the run red. This narrows "a removed node id is never booked again"
   (§4.4, bundle M) to the nodes that some party knows were named: the journal-sim operator books
   no node that it saw as a member or that voted, and a controller offers no node that reported
   `named` above zero. Rule 6 may still retire such a node, since it hears the floor from the

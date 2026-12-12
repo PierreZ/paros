@@ -106,4 +106,8 @@ pub struct MatchmakerFeedback {
     /// configuration is the maximum over a matchmaker quorum, so a reader
     /// takes the maximum over the answers it holds.
     pub effective: Option<(Ballot, AcceptorConfig)>,
+    /// The nodes this matchmaker holds retired: it refuses every
+    /// registration that names one. A node that one matchmaker holds
+    /// retired is no spare, whatever the node itself remembers.
+    pub retired: Vec<NodeId>,
 }
