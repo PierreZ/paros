@@ -2608,7 +2608,7 @@ fn the_set_in_force_follows_a_chosen_successor() {
     // The decree chose {11}; matchmaker 10 wrote it.
     registry.record(
         3,
-        Event::SuccessorLearned {
+        Event::SetChosen {
             matchmaker: MatchmakerRef(10),
             generation: 1,
             members: matchmakers(&[11]),

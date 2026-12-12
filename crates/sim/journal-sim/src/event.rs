@@ -241,16 +241,17 @@ pub enum Event {
         /// What it reports.
         report: MatchmakerReport,
     },
-    /// A frozen matchmaker found durable the successor that the handover
-    /// of its generation chose (a persist that wrote it returned, or a
-    /// boot read it back), before it withdraws its view of the nodes.
-    /// Recorded once for each boot.
-    SuccessorLearned {
+    /// A matchmaker found a set chosen: as a frozen member, the successor
+    /// that the handover of its generation chose, durable (a persist that
+    /// wrote it returned, or a boot read it back), before it withdraws its
+    /// view of the nodes; as a member of that successor, the registry it
+    /// installed for it. Recorded once for each boot and set.
+    SetChosen {
         /// The matchmaker.
         matchmaker: MatchmakerRef,
-        /// The generation of the successor.
+        /// The generation of the chosen set.
         generation: u64,
-        /// The matchmakers of the successor.
+        /// The matchmakers of the chosen set.
         members: Vec<MatchmakerRef>,
     },
     /// A node retired: it stopped for good, and never runs again under its
@@ -297,7 +298,7 @@ impl Event {
             Event::Retired { .. } => Some("retired"),
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
-            Event::SuccessorLearned { .. } => Some("successor learned"),
+            Event::SetChosen { .. } => Some("set chosen"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -368,7 +369,7 @@ impl Registry {
             Event::MatchmakerReport { report, .. } if report.active => {
                 Some((report.generation, report.members.clone()))
             }
-            Event::SuccessorLearned {
+            Event::SetChosen {
                 generation,
                 members,
                 ..
@@ -438,7 +439,7 @@ impl Registry {
     /// generation that an active matchmaker reported
     /// ([`Event::MatchmakerReport`]), or that a matchmaker of the
     /// generation before it wrote as the chosen successor
-    /// ([`Event::SuccessorLearned`]); empty before either.
+    /// ([`Event::SetChosen`]); empty before either.
     #[must_use]
     pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {
         self.matchmaker_set()

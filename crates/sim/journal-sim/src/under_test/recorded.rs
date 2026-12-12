@@ -5,12 +5,12 @@
 //! - [`RecordedStorage`]: after a boot, the promise, the votes and the
 //!   damaged records that the node read back; after a persist returns, each promise and each vote of
 //!   the batch, now durable.
-//! - [`RecordedMatchmakerStorage`]: the successor of the set of a
-//!   matchmaker, once, when a persist that writes it returns or when a
-//!   boot reads it back (a persist can fail after its batch is durable).
-//!   The matchmaker withdraws its view of the nodes only after one of
-//!   those, so the set in force of the registry never lags behind a
-//!   withdraw.
+//! - [`RecordedMatchmakerStorage`]: a chosen set, once: the successor of
+//!   the set of a matchmaker, when a persist that writes it returns or
+//!   when a boot reads it back (a persist can fail after its batch is
+//!   durable), and the set whose registry a member installs. The
+//!   matchmaker withdraws its view of the nodes only after one of those,
+//!   so the set in force of the registry never lags behind a withdraw.
 //! - [`RecordedNetwork`]: before a packet leaves, each promise and each
 //!   vote that it carries, and the feedback of a node or a matchmaker
 //!   ([`Report`]), when it changed.
@@ -19,6 +19,7 @@
 //! that leaves before it is durable turns the run red. The judge of the
 //! quiet tail reads the reports: the state that the journal settled in.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
@@ -26,8 +27,8 @@ use moonpool_sim::assert_sometimes;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
 use paros_consensus::journal::command_fingerprint;
-use paros_consensus::matchmaker::{MatchmakerWriteOp, RegistryStorage};
-use paros_consensus::membership::{MatchmakerId, MatchmakerSet};
+use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
@@ -54,22 +55,34 @@ pub struct RecordedMatchmakerStorage<S> {
     pub inner: S,
     /// Where the events go.
     pub recorder: Recorder,
-    /// The generation of the last successor recorded since this boot.
+    /// The generation of the last chosen set recorded since this boot.
     pub learned: Option<u64>,
+    /// The sets that the matchmaker holds a bootstrap for, by generation:
+    /// a member installs only the registry of one of them, once chosen.
+    pub bootstraps: BTreeMap<u64, Vec<MatchmakerRef>>,
 }
 
 impl<S> RecordedMatchmakerStorage<S> {
-    /// Records `successor` once: at the first boot or persist that finds
-    /// it durable.
-    fn learn(&mut self, successor: Option<&MatchmakerSet>) {
-        if let Some(successor) = successor
-            && self
-                .learned
-                .is_none_or(|known| successor.generation.0 > known)
-        {
-            self.learned = Some(successor.generation.0);
-            self.recorder
-                .learned_successor(successor.generation.0, matchmakers(successor.members()));
+    /// Remembers the bootstraps of `scalars` and records their successor
+    /// once.
+    fn learn(&mut self, scalars: &MatchmakerHardState) {
+        for bootstrap in &scalars.pending {
+            self.bootstraps.insert(
+                bootstrap.set.generation.0,
+                matchmakers(bootstrap.set.members()),
+            );
+        }
+        if let Some(successor) = &scalars.successor {
+            self.chosen(successor.generation.0, matchmakers(successor.members()));
+        }
+    }
+
+    /// Records the set `members` of `generation` chosen, once for each
+    /// boot and higher generation.
+    fn chosen(&mut self, generation: u64, members: Vec<MatchmakerRef>) {
+        if self.learned.is_none_or(|known| generation > known) {
+            self.learned = Some(generation);
+            self.recorder.chose_set(generation, members);
         }
     }
 }
@@ -86,15 +99,23 @@ where
         let image = self.inner.load().await?;
         // A batch can be durable and its persist still fail: the boot
         // finds the successor first, and the task withdraws after it.
-        self.learn(image.initial_state().successor.as_ref());
+        self.learn(&image.initial_state());
         Ok(image)
     }
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
         self.inner.persist(writes).await?;
         for write in writes {
-            if let MatchmakerWriteOp::SetScalars(scalars) = write {
-                self.learn(scalars.successor.as_ref());
+            match write {
+                MatchmakerWriteOp::SetScalars(scalars) => self.learn(scalars),
+                MatchmakerWriteOp::InstallRegistry { scalars, .. } => {
+                    let generation = scalars.generation.0;
+                    if let Some(members) = self.bootstraps.get(&generation).cloned() {
+                        self.chosen(generation, members);
+                    }
+                    self.learn(scalars);
+                }
+                _ => {}
             }
         }
         Ok(())

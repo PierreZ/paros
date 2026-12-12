@@ -1058,6 +1058,7 @@ impl Tasks for ParosJournal {
                     .map_err(disk)?,
                 recorder: recorder.clone(),
                 learned: None,
+                bootstraps: BTreeMap::new(),
             };
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
@@ -1553,7 +1554,7 @@ impl<N> Declared<N> {
         // views of a majority of the matchmaker set in force exclude it; else
         // it must still be declared. A chosen successor is in force from
         // the moment a matchmaker of the set it replaces finds it durable,
-        // at a persist or at a boot (`Event::SuccessorLearned`), before any
+        // at a persist or at a boot (`Event::SetChosen`), before any
         // of its members reports that it serves: the replaced set
         // withdraws its views only after that (`shard::withdraw_registry`). Each member of the
         // successor declared the registry of its bootstrap before the

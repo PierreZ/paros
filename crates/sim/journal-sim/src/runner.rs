@@ -272,10 +272,10 @@ impl Recorder {
         });
     }
 
-    /// The matchmaker of this task wrote durably the successor
-    /// `generation` of its set, `members`.
-    pub fn learned_successor(&self, generation: u64, members: Vec<MatchmakerRef>) {
-        self.record(Event::SuccessorLearned {
+    /// The matchmaker of this task found the set `members` of `generation`
+    /// chosen ([`Event::SetChosen`]).
+    pub fn chose_set(&self, generation: u64, members: Vec<MatchmakerRef>) {
+        self.record(Event::SetChosen {
             matchmaker: MatchmakerRef(self.acceptor.0),
             generation,
             members,
