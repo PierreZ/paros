@@ -40,10 +40,22 @@
 //!
 //! **Damage.** A record of a node whose bytes are damaged while its ballot
 //! survived is a faulty entry of the core (CTRL): the node reports it in its
-//! promises and repairs it from its peers. A damaged record of a
-//! matchmaker, and any evidence that moonpool refuses to open on, stop the
-//! task: the core replaces a matchmaker whose state is lost, and does not
-//! repair it in place.
+//! promises and repairs it from its peers. Every other damage loses the
+//! state of the task: a damaged record of a matchmaker, and any evidence
+//! that moonpool refuses to open on (both copies of a header or of the
+//! metainfo, a lost batch, a hint and its entry both damaged). The store
+//! then refuses with an error that [`is_damage`]: the task does not run
+//! again under its id, as on a wiped disk. A node is replaced by a spare
+//! (the journal controller), and a matchmaker by a handover, never repaired
+//! in place: its promises, votes and registrations are gone, and no peer
+//! holds what it promised.
+//!
+//! **Shards.** After each open, a store publishes its layout as a whole
+//! copy in the shard that it holds a copy of (`paros_journal::shard`): the
+//! node store and the round store in the shard of the nodes, the matchmaker
+//! store in the shard of the matchmakers. A simulation then places damage
+//! only where the shard can lose that copy, so rot stays inside what the
+//! journal survives. Every provider but a simulator ignores it.
 //!
 //! **Space.** A store calls [`Journal::merge`] after a commit once it holds
 //! more than [`MERGE_ABOVE`] file pairs, so the dead entries of the oldest
@@ -55,7 +67,7 @@ mod matchmaker;
 mod node;
 mod round;
 
-pub use files::{StoreKind, journal_id, refuses};
+pub use files::{StoreKind, is_damage, journal_id, refuses};
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeStore};
 pub use round::RoundStore;

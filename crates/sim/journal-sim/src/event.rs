@@ -219,6 +219,20 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A store of an acceptor refused on evidence of damage (rot, a
+    /// misdirected or phantom write, a latent sector error): it lost every
+    /// promise and every vote, as a wiped disk does. The acceptor must
+    /// never run again under its id.
+    Damaged {
+        /// The acceptor.
+        acceptor: AcceptorId,
+    },
+    /// The store of a matchmaker refused on evidence of damage: it lost its
+    /// registry. The matchmaker never runs again under its id.
+    MatchmakerDamaged {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+    },
     /// A task of a process met a failure of its disk, and the process
     /// crashed itself: it restarts and reads back only what its disk
     /// holds.
@@ -294,6 +308,8 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::Damaged { .. } => Some("damaged"),
+            Event::MatchmakerDamaged { .. } => Some("matchmaker damaged"),
             Event::DiskFailed => Some("disk failed"),
             Event::Retired { .. } => Some("retired"),
             Event::NodeReport { .. } => Some("node report"),

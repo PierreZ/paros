@@ -54,12 +54,39 @@ pub(super) fn refused(what: &str, error: impl Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what}: {error}"))
 }
 
-/// The error of an open: a failure of the provider, or a refusal for every
-/// other cause (evidence of damage, another journal, another version, a
-/// bad configuration).
+/// The payload of a refusal on evidence of damage ([`damaged`]): the bytes
+/// of the store are not what it wrote, and nothing on this disk gives them
+/// back.
+#[derive(Debug)]
+struct Damage(String);
+
+impl Display for Damage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Damage {}
+
+/// A refusal on evidence of damage: a header, the metainfo, a batch or a
+/// record of the store is damaged (rot, a misdirected or phantom write, a
+/// latent sector error), and the store does not guess what it held. It
+/// [`refuses`], and it is [`is_damage`]: the state of the task is lost, as
+/// on a wiped disk.
+pub(super) fn damaged(what: &str, error: impl Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        Damage(format!("{what}: {error}")),
+    )
+}
+
+/// The error of an open: a failure of the provider, a refusal on evidence
+/// of damage ([`OpenError::is_evidence`]), or a refusal for every other
+/// cause (another journal, another version, a bad configuration).
 pub(super) fn open_failed(what: &str, error: OpenError) -> io::Error {
     match error {
         OpenError::Io(_) => failed(what, error),
+        _ if error.is_evidence() => damaged(what, error),
         _ => refused(what, error),
     }
 }
@@ -78,12 +105,13 @@ pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
     }
 }
 
-/// The error of a read: a failure when the provider failed, a refusal when
-/// the record is damaged or gone.
+/// The error of a read: a failure when the provider failed, a refusal on
+/// evidence of damage when the record is damaged or gone (the keydir names
+/// it, so the store wrote it).
 pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
     match error {
         ReadError::Io(_) => failed(what, error),
-        ReadError::Damaged { .. } | ReadError::Empty { .. } => refused(what, error),
+        ReadError::Damaged { .. } | ReadError::Empty { .. } => damaged(what, error),
     }
 }
 
@@ -96,6 +124,47 @@ pub(super) fn read_failed(what: &str, error: ReadError) -> io::Error {
 #[must_use]
 pub fn refuses(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::InvalidData
+}
+
+/// Is `error` of a store of this crate a refusal on evidence of damage? The
+/// store then lost what it held, as a wiped disk does: the task does not
+/// run again under its id, and the journal heals onto a spare. Every other
+/// refusal ([`refuses`]) is a broken rule of the store: a bug.
+#[must_use]
+pub fn is_damage(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Damage>)
+}
+
+/// The name of the shard of the simulation whose copy the store of `id`
+/// holds (`moonpool_buggify::shard`): the store of a node and the store of
+/// its handover round hold the node's copy of the shard of the nodes; the
+/// store of a matchmaker holds its copy of the shard of the matchmakers.
+/// The id is the one [`journal_id`] gives. An id that names no kind (only a
+/// test makes one) names no shard: the store publishes nothing.
+pub(super) fn shard_of(id: JournalId) -> Option<String> {
+    let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
+    match u8::try_from((id.0 >> 56) & 0xff).ok()? {
+        k if k == StoreKind::Node as u8 || k == StoreKind::Round as u8 => {
+            Some(paros_journal::shard::nodes(journal))
+        }
+        k if k == StoreKind::Matchmaker as u8 => Some(paros_journal::shard::matchmakers(journal)),
+        _ => None,
+    }
+}
+
+/// Publishes the layout of `journal`, the store of `id`, in its shard
+/// ([`shard_of`]), as a whole copy: damage anywhere in the store costs the
+/// task its whole copy, because the store refuses on damage to any of its
+/// metainfo, headers or batches. A simulation then places damage only where
+/// the shard can lose this copy (the shard gate of moonpool-sim), and a
+/// crash with unsynced bytes keeps the page cache when it cannot. Every
+/// provider but a simulator ignores it.
+pub(super) fn publish<P: LocalStorageProvider>(journal: &mut Journal<P>, id: JournalId) {
+    if let Some(shard) = shard_of(id) {
+        journal.publish_layout_whole(Some(shard));
+    }
 }
 
 /// Deletes every file of `dir`, so that a format starts from nothing: a
@@ -152,6 +221,49 @@ mod tests {
         assert!(!refuses(&commit_failed("commit", CommitError::Poisoned)));
         assert!(!refuses(&read_failed("read", ReadError::Io(eio()))));
         assert!(!refuses(&failed("replay", eio())));
+    }
+
+    #[test]
+    fn evidence_of_damage_refuses_as_damage() {
+        for error in [
+            open_failed("open", OpenError::MetaLost),
+            open_failed("open", OpenError::LostBatch { batch: 3 }),
+            open_failed("open", OpenError::DoubleFault { batch: 3, index: 0 }),
+            read_failed("read", ReadError::Empty { position: 7 }),
+        ] {
+            assert!(is_damage(&error), "{error}");
+        }
+        assert!(!is_damage(&open_failed("open", OpenError::Io(eio()))));
+        assert!(!is_damage(&read_failed("read", ReadError::Io(eio()))));
+    }
+
+    #[test]
+    fn a_broken_rule_is_no_damage() {
+        assert!(!is_damage(&commit_failed(
+            "commit",
+            CommitError::BatchTooLarge
+        )));
+        assert!(!is_damage(&refused("a store", "it persists before a load")));
+        assert!(!is_damage(&failed("replay", eio())));
+    }
+
+    #[test]
+    fn each_store_names_its_shard() {
+        let journal = ParosJournal(7);
+        let nodes = paros_journal::shard::nodes(journal);
+        assert_eq!(
+            shard_of(journal_id(journal, StoreKind::Node, 3)),
+            Some(nodes.clone())
+        );
+        assert_eq!(
+            shard_of(journal_id(journal, StoreKind::Round, 3)),
+            Some(nodes)
+        );
+        assert_eq!(
+            shard_of(journal_id(journal, StoreKind::Matchmaker, 3)),
+            Some(paros_journal::shard::matchmakers(journal))
+        );
+        assert_eq!(shard_of(JournalId(1)), None);
     }
 
     #[test]

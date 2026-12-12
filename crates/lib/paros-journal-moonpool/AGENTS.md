@@ -37,7 +37,13 @@ moonpool line of the workspace, until moonpool publishes it.
   to load the same store again gives the same refusal. moonpool-journal
   reads a medium error (EIO on a read) as damage; in moonpool-sim such an
   error is a latent sector error that stays until the sector is written,
-  so the refusal comes back at every load, as on a real disk.
+  so the refusal comes back at every load, as on a real disk. Evidence of
+  damage is a refusal of its own (`storage::is_damage`): the task lost
+  what it held, so a program never runs it again under its id and heals
+  around it, as for a wiped disk. A broken rule is not damage. Each store
+  publishes its layout to the shard of its role (`publish_layout_whole`),
+  so the shard gate of moonpool-sim places rot only where the shard can
+  lose a copy.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.

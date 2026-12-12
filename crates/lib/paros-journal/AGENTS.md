@@ -38,7 +38,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   and for the operator `Members` (with the matchmaker set in force),
   `ChangeRefusal`, `RetireWait`.
 - `src/shard.rs` → the two shards of a journal (its nodes, its
-  matchmakers), `replication`, `declare_first`. The leader declares the
+  matchmakers), `replication`, `declare_first`, and `nodes_intact` /
+  `matchmakers_intact`: a task whose store loaded tells moonpool that its
+  copy of the shard is whole again. The leader declares the
   configurations in force after each batch when they changed: `next` while
   a configuration before them is in force (a move), none once the garbage
   collection is effective. The leader, or a node that runs a handover,

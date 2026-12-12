@@ -7,7 +7,7 @@ use moonpool_journal::{Batch, Journal, JournalConfig, JournalId};
 use paros_journal::ports::Storage;
 use paros_journal::task::HandoverRound;
 
-use super::files::{clear, commit_failed, open_failed, refused};
+use super::files::{clear, commit_failed, open_failed, publish, refused};
 
 /// The round of the decree of a node's handover, in the metainfo of a
 /// moonpool journal of its own in directory `dir`: eight bytes,
@@ -65,12 +65,13 @@ impl<P: LocalStorageProvider> Storage for RoundStore<P> {
         let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the round store of a node does not open", e))?;
-        let Some((journal, _recovery)) = opened else {
+        let Some((mut journal, _recovery)) = opened else {
             return Err(refused(
                 "the round store of a node",
                 "it was never formatted",
             ));
         };
+        publish(&mut journal, self.id);
         let bytes: [u8; 8] = journal
             .meta()
             .try_into()

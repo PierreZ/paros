@@ -192,6 +192,7 @@ where
     let core = ColocatedNode::new(&image, config.core_limits());
     drop(image);
     let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
+    crate::shard::nodes_intact(config);
     let mut node = Node {
         id,
         config,

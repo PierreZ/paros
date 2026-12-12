@@ -44,8 +44,9 @@
 //!   above its ballot, and a `VoteSent` after the durable `Vote` of the same
 //!   slot, ballot and value. A promise or a vote that leaves before it is
 //!   durable can be taken back by a crash;
-//! - a wiped acceptor never runs again under its id: after `Wiped`, any
-//!   event of that acceptor is red. Its disk lost its promises and votes,
+//! - a wiped acceptor never runs again under its id: after `Wiped` (or
+//!   `Damaged`: a store that refused on damage), any event of that
+//!   acceptor is red. Its disk lost its promises and votes,
 //!   so under its old id it could vote against what it promised. It may
 //!   come back only as a new node.
 //!
@@ -97,7 +98,8 @@ pub struct Votes {
     written_below: BTreeSet<Key>,
     /// The acceptors that hold a durable vote, by slot, ballot and value.
     holders: BTreeMap<(u64, Ballot, u64), BTreeSet<AcceptorId>>,
-    /// The acceptors whose disk was wiped.
+    /// The acceptors whose disk was wiped, or whose store refused on
+    /// damage.
     wiped: BTreeSet<AcceptorId>,
     verdict: Option<Verdict>,
 }
@@ -301,7 +303,7 @@ impl Votes {
             ));
         }
         match &event.event {
-            Event::Wiped { acceptor } => {
+            Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
                 None
             }

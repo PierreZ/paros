@@ -11,7 +11,9 @@ use paros_consensus::matchmaker::{
 };
 use paros_journal::ports::Storage;
 
-use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
+use super::files::{
+    clear, commit_failed, failed, merge, open_failed, publish, read_failed, refused,
+};
 use super::node::{ballot_id, id_ballot};
 
 /// The position of the scalars of a matchmaker. Each registration takes
@@ -123,12 +125,13 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
-        let Some((journal, _recovery)) = opened else {
+        let Some((mut journal, _recovery)) = opened else {
             return Err(refused(
                 "the store of a matchmaker",
                 "it was never formatted",
             ));
         };
+        publish(&mut journal, self.id);
         if journal.meta() != MARK {
             return Err(refused(
                 "the store of a matchmaker",
@@ -144,8 +147,9 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             .await
             .map_err(|e| failed("the store of a matchmaker does not read", e))?;
         for (position, read) in replayed {
-            // A damaged record of a matchmaker stops it: the core replaces
-            // a matchmaker whose state is lost.
+            // A damaged record of a matchmaker loses its state: the core
+            // replaces a matchmaker whose state is lost (a handover), and
+            // never repairs it in place.
             let entry =
                 read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
             if position == SCALARS {

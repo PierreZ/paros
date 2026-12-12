@@ -1,8 +1,6 @@
 # journal-sim every night, on many more seeds than a pull request runs, at
-# each level that the `journal-sim` job of rust.yml judges: calm to wipe,
-# torn writes and top. Rot is not in the matrix while the journal does not
-# survive rot (`System::survives_rot`): the campaigns do not run it either,
-# and it joins both in the pull request that makes the journal survive it.
+# each level that the `journal-sim` job of rust.yml judges: every level,
+# from calm to top, rot included.
 #
 # A path that needs several rare faults in one seed shows up once in
 # thousands of seeds: the 20 to 150 seeds of each campaign in the
@@ -40,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         # The judge job below names the same levels: change both together.
-        level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, top]
+        level: [calm, reboot, messages, cuts, longdown, wipe, tornwrite, rot, top]
     name: level (${{ matrix.level }})
     steps:
       - uses: actions/checkout@v7
@@ -97,7 +95,7 @@ jobs:
       - name: Judge the must-reach list over every level
         run: |
           status=0
-          for level in calm reboot messages cuts longdown wipe tornwrite top; do
+          for level in calm reboot messages cuts longdown wipe tornwrite rot top; do
             for run in 1 2 3 4; do
               if [ ! -f "target/nightly/$level-$run.hits" ]; then
                 echo "MISSING hits of $level run $run: the run did not finish"

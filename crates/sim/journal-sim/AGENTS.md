@@ -165,16 +165,21 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   successor that a matchmaker writes: the matchmaker set in force moves on it,
   before the replaced set withdraws its views); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
-  task, and knows which disks a wipe made blank. A store error that
-  `paros_journal_moonpool::storage::refuses` (evidence of damage, a broken
-  rule of the store) fails the seed: the system does not survive rot, so
-  no level damages what a sync covered. Any other store error is
-  `Stop::Disk`. The network is paros-journal-moonpool on
+  task, and knows which disks a wipe made blank and which tasks lost their
+  state to damage. A store error that
+  `paros_journal_moonpool::storage::is_damage` (evidence of damage: rot, a
+  misdirected or phantom write, a latent sector error) loses the state of
+  the task: it never runs again under its id (`Event::Damaged` for a node,
+  `Event::MatchmakerDamaged`), as a wiped node. The stores publish their
+  layout as whole copies in the shards of the journal, so the shard gate
+  of moonpool places damage only where the journal can lose that copy. Any
+  other refusal (a broken rule of the store) fails the seed, and any other
+  store error is `Stop::Disk`. The network is paros-journal-moonpool on
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
   for each connection of the workload. The only module that knows a paros
   crate.
 - `tests/paros_journal.rs`: the journal at each level (calm, reboot,
-  messages, cuts, long down, wipe, torn write, top), green on drawn
+  messages, cuts, long down, wipe, torn write, rot, top), green on drawn
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
@@ -187,9 +192,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   loses more than one process, a controller task restarts, the move that
   heals the journal comes from a controller that restarted after the last
   wipe, and two controllers order a move in the same beat; at the
-  torn-write and top levels a failed disk (`Event::DiskFailed`) and a
-  wipe. The rot level has no test: the system does not survive rot, so
-  the level adds no fault to the torn-write level. The planted
+  torn-write, rot and top levels a failed disk (`Event::DiskFailed`) and a
+  wipe; at the rot level a node and a matchmaker whose store refused on
+  damage, a faulty record reported at a boot, and the journal heals. The planted
   break of a wiped node that comes back under its id turns red in the
   judge of votes, the planted break one node past the edge turns a seed
   red, and at the reboot level the planted stale accept that answers turns
