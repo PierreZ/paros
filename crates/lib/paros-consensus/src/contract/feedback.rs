@@ -101,11 +101,6 @@ pub struct MatchmakerFeedback {
     /// it is frozen and knows no successor: a handover stopped this set and
     /// did not finish yet (MMP §5). `None` otherwise.
     pub stopped_toward: Option<Vec<MatchmakerId>>,
-    /// The successor set that the handover of its generation chose, once
-    /// this frozen matchmaker learned it (MMP §5): its generation is no
-    /// longer in force. `None` while it serves, and while it knows no
-    /// successor.
-    pub successor: Option<MatchmakerSet>,
     /// The highest-ballot reconfiguration this matchmaker holds for the
     /// journal, and its ballot. One answer can be stale: the effective
     /// configuration is the maximum over a matchmaker quorum, so a reader

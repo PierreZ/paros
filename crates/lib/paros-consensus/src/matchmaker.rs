@@ -490,7 +490,6 @@ impl Matchmaker {
                 }
                 _ => None,
             },
-            successor: self.successor().cloned(),
             effective: self.effective().cloned(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };

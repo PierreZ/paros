@@ -93,7 +93,6 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         ),
         active: true,
         stopped_toward: None,
-        successor: None,
         retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
     }
@@ -841,7 +840,6 @@ fn rule_3a_orders_the_finish_of_a_stopped_set() {
         view.observe_matchmaker(MatchmakerFeedback {
             active: false,
             stopped_toward: Some(target.clone()),
-            successor: None,
             ..matchmaker(id, &config)
         });
     }
@@ -864,7 +862,6 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         stopped_toward: Some(target.clone()),
-        successor: None,
         ..matchmaker(0, &config)
     });
     for id in 4..7 {
@@ -884,7 +881,6 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         stopped_toward: Some(target),
-        successor: None,
         ..matchmaker(0, &config)
     });
     for _ in 0..=POLICY.max_age {
@@ -1512,7 +1508,6 @@ fn rule_15_tells_a_member_that_missed_the_publication() {
         MatchmakerFeedback {
             active: false,
             stopped_toward: Some(second_set().members().to_vec()),
-            successor: None,
             ..matchmaker(2, &config)
         },
     );

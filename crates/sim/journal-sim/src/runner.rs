@@ -272,6 +272,16 @@ impl Recorder {
         });
     }
 
+    /// The matchmaker of this task wrote durably the successor
+    /// `generation` of its set, `members`.
+    pub fn learned_successor(&self, generation: u64, members: Vec<MatchmakerRef>) {
+        self.record(Event::SuccessorLearned {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            generation,
+            members,
+        });
+    }
+
     /// Did the faults stop ([`Event::Quiet`])?
     #[must_use]
     pub fn quiet(&self) -> bool {
