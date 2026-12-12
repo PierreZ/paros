@@ -181,7 +181,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree round across a restart of the reconfigurer | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/`, which extends `handover-gc/`; `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree round across a restart of the reconfigurer; `handover-heal/` for the controller's heal of a set off a member that never serves it | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
@@ -640,6 +640,45 @@ majority serves with fewer members than its size, and one more loss stops it
 Not in the model: the decree (`decree/`; a restart of its reconfigurer is `decree-restart/`),
 a client step that reaches a minority, the clients of generation 1 and a second handover
 (`handover-chain/`).
+
+### `handover-heal/`: the heal of a set off a member that never serves it, for #1736 (no component replaces a matchmaker that stays Inactive in the set in force)
+
+A handover needs every member of its target to hold the bootstrap before the decree chooses
+the set, but a machine of a chosen set can still stop for good, before or after it activates
+the set (a lost store never boots again empty under its id, since a duplicate `Bootstrap` could
+then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L27). The set in
+force runs one member short: quorum steps work, but a retirement check needs every member, so
+no node retires. `handover-heal/HandoverHeal.tla` models the caller that heals it with nobody
+watching: rule 3b of `paros-controller`. When a member of the set in force is stuck (it does
+not serve the set and holds no bootstrap of it), a majority serves, and no handover runs, the
+controller starts a handover to the set with a matchmaker outside it in place of the stuck
+member. The code reads a member as stuck when it reports that it does not serve the set, or
+when it sent no feedback for more than `Policy::install_ticks` ticks. It cannot see a bootstrap
+that a member holds, so it waits `Policy::install_ticks` ticks after the set first serves,
+while rule 15 sends the member the `Chosen` again. The model takes that wait to its limit
+(`heal`); the code's wait sits between `heal` and `eager`.
+
+- The fault `Crash` stops a machine for good, and it leaves a majority of the set in force
+  that serves, will serve, or froze it for the running handover (`MajorityKept`). It never
+  stops a member of the target of a running handover, and the operator names no stopped
+  machine: such a handover waits for a new target (L16 of `12-known-limits-v1.md`), which
+  this model does not build.
+- An operator hands the set over too, to any set of the same size, and one registration
+  completes at a serving majority.
+
+The properties: `Heals` (after the faults and the operator stop, every member of the set in
+force serves it, for good), `RegistrationCarried` and `MajorityKept`.
+
+| Constant | Values |
+|---|---|
+| `Rule` | `heal`: the rule. `none`: a control, no controller. `eager`: a control, the controller does not wait, and also replaces a member that holds the bootstrap and only waits for its `Chosen`. |
+| `Pool`, `First` | every matchmaker of the journal, and the set of generation 0. |
+| `MaxGen`, `MaxLost`, `MaxOps` | the last generation, the faults, the handovers of the operator. |
+
+`handover-heal/checks.txt` lists the checks. The trace of `eager`: the operator hands over,
+the controller replaces each member that has not activated yet, and a fault in the last
+generation is then left with no handover. The trace of `none`: a member of the set in force
+stops for good, and nothing moves the set on.
 
 ### `handover-chain/`: a chain of handovers with clients that reach one member at a time, for #1230 (rules no check tests)
 

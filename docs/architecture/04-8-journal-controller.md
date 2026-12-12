@@ -14,12 +14,13 @@
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
-- **Four orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
+- **Five orders, all calls of today.** `Reconfigure` replaces a silent acceptor with a spare
   (`ColocatedNode::reconfigure`). `Retire` retires a node outside each configuration in force,
   once the GC floor is effective (`check_retirement`, `may_retire`). `StepDown` deposes a leader
   that a stranded node keeps from retiring (`ColocatedNode::step_down`; §4.8.4, "A stranded
   node"). `FinishHandover` makes the leader finish a matchmaker handover that its node left
-  (§4.8.4, "A handover that its node left").
+  (§4.8.4, "A handover that its node left"). `HandOver` makes the leader hand the matchmaker
+  set over off a member that never serves it (§4.8.4, "A matchmaker that never serves the set").
 - **One controller at a time is the duty of who starts it** (the cell, #1421 (the cell runs the
   controller of each journal)). The Paxos leader never runs the controller.
 
@@ -162,7 +163,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   reconfiguration it holds. A replica reports nothing, since no rule reads it. No role reports a
   fact about another role that it did not see itself.
 - **The rules (steps 3 and 4, PRs #1573 (controller view and rules 1 to 7) and #1574 (replace a
-  silent acceptor)).** One ordered table of rules (14 at first, 15 since 2026-12-12), in the doc of `rules.rs` of `paros-controller`. The
+  silent acceptor)).** One ordered table of rules (14 at first, 15 since 2026-12-12, with 3a and 3b), in the doc of `rules.rs` of `paros-controller`. The
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
@@ -239,6 +240,26 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   message to the protocol. It is read last: it
   takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
   activate (its store was lost) never starves a heal or a retirement (the lesson of #1589).
+- **A matchmaker that never serves the set (decided by Pierre on 2026-12-12, #1736 (no
+  component replaces a matchmaker that stays Inactive in the set in force)).** A member of a
+  chosen set serves it only once it activates the bootstrap of the handover. A member that lost
+  that bootstrap stays `Inactive`, and a member whose store is lost for good stays silent. The
+  set then serves one member short: quorum steps work, but a retirement check needs every
+  member, so no node retires under it (#1734 (retire check stalls on an inactive matchmaker)).
+  Rule 3b of `paros-controller` hands the set over to the same set with a spare matchmaker in
+  place of the lowest such member (`Order::HandOver`, the call of an operator). A member is
+  stuck when its fresh feedback says that it does not serve the set in force, or when it sent
+  no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
+  for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
+  is the first matchmaker of the caller's list outside the set that sends fresh feedback; with
+  none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
+  every such set once the faults stop, with two controls: no rule (the set stays short), and a
+  rule that does not wait (handovers spent on members that would have served). A lost store
+  must not boot again empty under its id (§12, L27): a duplicate `Bootstrap` of the set in force
+  could reach it, and a `Chosen` would then activate a stale registry. A handover whose target
+  loses a member waits for a new target (§12, L16). While rule 3b waits, rule 15 (below) sends a
+  member that only missed its `Chosen` the set again; rule 3b orders a handover, so rule 15
+  never takes its place.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:

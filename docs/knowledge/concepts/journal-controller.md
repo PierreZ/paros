@@ -83,7 +83,11 @@ orders the leader to finish a matchmaker handover (`FinishHandover`) when a fres
 reports its set stopped with no successor: the node that stopped it is gone, and a steady leader
 meets no `Stopped` answer. A step-down changes no promise and no record; a finish proposes the
 target that the stopped matchmakers keep, so any number of finishers choose one successor
-[MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+[MMP §5]. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
+that never serves the set in force (it reports `Inactive`, or it is silent past
+`Policy::install_ticks`), to a spare matchmaker: the set serves one member short, and a retirement
+check needs every member (#1736 (no component replaces a matchmaker that stays Inactive in the
+set in force)); the handover gives the spare the state of the set whole [MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is
