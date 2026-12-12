@@ -50,6 +50,7 @@ pub struct HandoverRound(pub u64);
 use std::io;
 
 use paros_consensus::NodeId;
+use paros_consensus::journal::JournalId;
 
 use crate::config::Role;
 
@@ -67,13 +68,18 @@ pub enum TaskError {
     /// forgot what it promised and voted. The program gives the machine a
     /// new id.
     Blank(NodeId),
-    /// The storage of node `id` holds the identity mark of node `holds`:
-    /// the program gave a node the storage of another.
+    /// The storage of node `id` of journal `journal` holds the identity
+    /// mark of node `holds` of journal `of`: the program gave a node the
+    /// storage of another.
     NotItsStorage {
         /// The node that the program runs.
         id: NodeId,
+        /// The journal of the node that the program runs.
+        journal: JournalId,
         /// The node whose mark the storage holds.
         holds: NodeId,
+        /// The journal of that mark.
+        of: JournalId,
     },
 }
 
@@ -87,9 +93,15 @@ impl std::fmt::Display for TaskError {
                 f,
                 "the storage of node {id} holds no identity mark: it was wiped or never formatted"
             ),
-            TaskError::NotItsStorage { id, holds } => {
-                write!(f, "node {id} was given the storage of node {holds}")
-            }
+            TaskError::NotItsStorage {
+                id,
+                journal,
+                holds,
+                of,
+            } => write!(
+                f,
+                "node {id} of journal {journal:?} was given the storage of node {holds} of journal {of:?}"
+            ),
         }
     }
 }

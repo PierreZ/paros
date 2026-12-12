@@ -64,6 +64,21 @@ impl NodeDisk {
         }
     }
 
+    /// A disk that no node was given yet: it holds no identity mark.
+    fn blank() -> Self {
+        Self {
+            store: Rc::default(),
+            lost: Rc::default(),
+        }
+    }
+
+    /// The program formats the disk for the node of `config`.
+    fn format(&self, config: paros_consensus::Config) {
+        let mut store = self.store.borrow_mut();
+        assert!(store.is_none(), "the program formats only a blank disk");
+        *store = Some(MemStorage::new(config));
+    }
+
     /// The machine stops and its disk is lost: it comes back with an empty
     /// one.
     fn wipe(&self) {
@@ -356,12 +371,17 @@ fn main() {
         let network = wire(&address);
         match role {
             Role::Node(id) => {
-                let disk = NodeDisk::formatted(config.node_config(id));
+                // Node 5 is the machine of node 2 after its disk is lost:
+                // the program formats its disk when the machine comes back.
+                let disk = if id == NodeId(5) {
+                    NodeDisk::blank()
+                } else {
+                    NodeDisk::formatted(config.node_config(id))
+                };
                 disks.borrow_mut().insert(id, disk.clone());
                 let rounds = RoundDisk(Rc::new(Cell::new(0)));
                 let clock = clock.clone();
                 let random = Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0));
-                // Node 5 is the machine of node 2 after its disk is lost.
                 let start = gate(if id == NodeId(5) { "start-node-5" } else { "" });
                 let now = id != NodeId(5);
                 executor.spawn(async move {
@@ -586,8 +606,10 @@ async fn change_members(handle: &Handle<Wire, VirtualClock>, clock: &VirtualCloc
     // more: a compare-and-set, so nothing moves twice.
     let again = handle.reconfigure(before.since, new.clone()).await;
     assert!(matches!(again, Err(CallError::ChangeRefused(_))));
+    let start = clock.now();
     let after = loop {
         clock.sleep(Duration::from_millis(50)).await;
+        give_up_after(clock, start, "the move of the journal");
         // Node 3 led and left: once the move ran, it resigned, and a node
         // of the new configuration leads at a higher ballot.
         if let Ok(members) = handle.members().await
@@ -646,8 +668,10 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
         ),
         ChangeRefusal::HandingOver
     );
+    let start = clock.now();
     let after = loop {
         clock.sleep(Duration::from_millis(50)).await;
+        give_up_after(clock, start, "the handover of the matchmakers");
         if let Ok(members) = handle.members().await
             && members.matchmakers.generation > generation
             && !members.handing_over
@@ -688,7 +712,9 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, clock: &Virt
 /// matchmaker agrees first. The records stay.
 async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     println!("== retire: node 3 left; it stops once the matchmakers agree");
+    let start = clock.now();
     loop {
+        give_up_after(clock, start, "the retirement of node 3");
         match handle.retire(NodeId(3)).await {
             Ok(()) => break,
             Err(CallError::RetireWaits(wait)) => {
@@ -705,6 +731,21 @@ async fn retire(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
     let page = handle.read(Seq(2), 10).await.expect("a read is served");
     assert_eq!(page.records, [Value::from(b"charlie".to_vec())]);
     println!("   the journal still holds \"charlie\" at position 2");
+}
+
+/// Every wait of the example ends within this much simulated time, or the
+/// example fails: a wait that never ends would only stop at the timeout of
+/// CI.
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+/// Panics when `what` began at `start` and is still not done after
+/// [`WAIT_LIMIT`].
+fn give_up_after(clock: &VirtualClock, start: Duration, what: &str) {
+    let waited = clock.now().saturating_sub(start);
+    assert!(
+        waited < WAIT_LIMIT,
+        "{what} did not end within {WAIT_LIMIT:?} of simulated time"
+    );
 }
 
 /// What the program needs to lose a disk and heal the journal.
@@ -754,14 +795,19 @@ impl LostDisk<'_> {
         );
 
         println!("== the machine comes back as node 5, and the controller starts");
+        // The program gives the machine a new id, and formats its empty
+        // disk with the identity of that id.
+        self.disks.borrow()[&NodeId(5)].format(self.config.node_config(NodeId(5)));
         for gate in ["start-node-5", "start-controller"] {
             let start = Packet::AskFeedback {
                 reply_to: Address::from("program"),
             };
             let _ = self.program.send(&Address::from(gate), start).await;
         }
+        let start = self.clock.now();
         let healed = loop {
             self.clock.sleep(Duration::from_millis(250)).await;
+            give_up_after(self.clock, start, "the heal onto node 5");
             if let Ok(members) = handle.members().await
                 && !members.moving
                 && members.members == [NodeId(1), NodeId(4), NodeId(5)]

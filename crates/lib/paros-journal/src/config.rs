@@ -4,9 +4,10 @@
 //! The whole configuration of a journal is its id, the list of its tasks
 //! with their addresses, the nodes of its first configuration, and the
 //! tunables (plan of stage 1, "What a program does with the library").
-//! Nothing places, elects or heals on top of it in this version: the
-//! program chooses the addresses, and gives the same [`JournalConfig`] to
-//! every task and every handle.
+//! The program chooses the addresses, and gives the same [`JournalConfig`]
+//! to every task and every handle. A journal controller
+//! ([`crate::task::run_controller`]) heals the journal inside this pool: it
+//! moves the journal onto spare nodes, and never adds a node.
 //!
 //! The nodes of the journal are its **pool**: every node that a
 //! configuration may name. The first configuration names

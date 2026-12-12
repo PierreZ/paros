@@ -72,7 +72,10 @@ pub enum Packet {
 
 /// What a task reports to a journal controller: the feedback of its role,
 /// as paros-consensus gives it. It is not durable and has no order with the
-/// other packets: a controller keeps the last one of each sender.
+/// other packets: a controller keeps the last one it received of each
+/// sender, which reordering can make an older one. The node fences each
+/// order on the configuration in force, so an order from old feedback is
+/// refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Feedback {

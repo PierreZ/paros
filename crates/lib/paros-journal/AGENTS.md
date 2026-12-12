@@ -32,16 +32,20 @@ data; both do nothing outside a simulation.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)
-  and a mark of another node are `TaskError::Blank` and
+  and a mark of another node or journal are `TaskError::Blank` and
   `TaskError::NotItsStorage`, so a wiped node never runs under its old id.
   Nodes and matchmakers answer `Packet::AskFeedback` with their feedback.
-  `task/controller.rs` → the journal controller: each beat it asks every
-  task, evaluates `paros_controller::evaluate` once, and carries an order
-  as a `Reconfigure` to the leader or a `Retire` to the node. Its spares
-  are `JournalConfig::spares` minus every node that a feedback showed in
-  a configuration (a never-member spare hears the floor like a node that
-  left, so only that memory keeps rule 6 from retiring it). Take one input, step, persist the batch, `hint!`, send, answer,
-  advance. Inputs wait while a batch is in flight. `task/node/handover.rs`
+  The node and matchmaker loops: take one input, step, persist the batch,
+  `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
+  `task/controller.rs` → the journal controller (it persists nothing):
+  each beat it asks every task, evaluates `paros_controller::evaluate`
+  once, and carries an order as a `Reconfigure` to the leader or a
+  `Retire` to the node. Its spares are `JournalConfig::spares` minus every
+  node that a feedback showed in a configuration (a never-member spare
+  hears the floor like a node that left, so only that memory keeps rule 6
+  from retiring it), minus checked retirements, minus the spares of a
+  reconfiguration refused as `Retired` (else it sends that order at every
+  beat). `task/node/handover.rs`
   → the handover of the matchmaker set at a node: the
   `MatchmakerReconfigurer`, its decree round on a storage of its own
   (`HandoverRound`, written before a request of the round leaves), the

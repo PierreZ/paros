@@ -30,8 +30,11 @@ mark, and `run_node` refuses it.
 3. `src/handle.rs`: the four calls, their answers and their refusals, and
    the three calls of an operator: members, reconfigure, retire.
 4. `src/task.rs` and `src/task/`: the tasks, one plain loop for each kind of
-   role (a node, a matchmaker, a journal controller). Each loop takes one input, steps its role, writes the batch, and
-   only then sends. A role holds its inputs while a batch is in flight.
+   role (a node, a matchmaker, a journal controller). The node and the
+   matchmaker loops take one input, step their role, write the batch, and
+   only then send. A role holds its inputs while a batch is in flight. The
+   controller persists nothing: each beat it asks for feedback and carries
+   the order of the rules.
 5. `src/wire.rs`: the ten calls of the protocol, which carry the types of
    `paros-consensus` as they are.
 6. `src/config.rs`: the configuration of one journal: the pool of nodes,

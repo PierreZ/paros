@@ -1,13 +1,13 @@
 //! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
 //! one one-way method for each kind of packet.
 //!
-//! The calls of [`paros_journal::wire`] are ten methods: a message
+//! The packets of [`paros_journal::wire`] are thirteen methods: a message
 //! between nodes, the three requests to a matchmaker (match, clean up,
-//! reconfigure), the four calls of a handle, and one for the calls of an
+//! reconfigure), the four calls of a handle, one for the calls of an
 //! operator that changes the members (read the members, reconfigure,
-//! retire). The two kinds of answers (of a matchmaker, of a node to a
-//! handle) are two more methods, and the feedback of a task to a journal
-//! controller is the last two (the question and the feedback). Each
+//! retire), the two kinds of answers (of a matchmaker, of a node to a
+//! handle), and the two packets between a task and a journal controller
+//! (the question and the feedback). Each
 //! method is one-way: the journal answers with a packet of its own, sent
 //! when the batch that decides it is durable, never as the reply of the
 //! RPC.
@@ -346,16 +346,9 @@ mod tests {
             Packet::AskFeedback {
                 reply_to: Address::from("10.0.0.1:6000/controller"),
             },
+            Packet::Feedback(paros_journal::wire::Feedback::Node(node_feedback())),
             Packet::Feedback(paros_journal::wire::Feedback::Matchmaker(
-                paros_consensus::contract::feedback::MatchmakerFeedback {
-                    id: MatchmakerId(2),
-                    set: MatchmakerSet::new(
-                        MatchmakerGeneration(0),
-                        vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
-                    ),
-                    active: true,
-                    effective: None,
-                },
+                matchmaker_feedback(),
             )),
             Packet::Answer {
                 id: 11,
@@ -366,6 +359,48 @@ mod tests {
                 },
             },
         ]
+    }
+
+    /// The feedback of an active matchmaker.
+    fn matchmaker_feedback() -> paros_consensus::contract::feedback::MatchmakerFeedback {
+        paros_consensus::contract::feedback::MatchmakerFeedback {
+            id: MatchmakerId(2),
+            set: MatchmakerSet::new(
+                MatchmakerGeneration(0),
+                vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
+            ),
+            active: true,
+            effective: None,
+        }
+    }
+
+    /// The feedback of a leader: every field of a node feedback set.
+    fn node_feedback() -> paros_consensus::contract::feedback::NodeFeedback {
+        use paros_consensus::contract::RetireMark;
+        use paros_consensus::contract::feedback::{LeaderFeedback, NodeFeedback};
+        use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+        let ballot = paros_consensus::Ballot {
+            round: 7,
+            node: NodeId(1),
+        };
+        let config = |members: [u64; 3]| {
+            AcceptorConfig::new(members.map(NodeId).to_vec(), QuorumSystem::Majority)
+        };
+        NodeFeedback {
+            id: NodeId(1),
+            ballot,
+            acceptors: config([1, 4, 5]),
+            since: ballot,
+            pool: [1, 2, 3, 4, 5].map(NodeId).to_vec(),
+            retire_mark: RetireMark { checked: false },
+            retirement_unchecked: Some(paros_consensus::Ballot::zero()),
+            leading: Some(LeaderFeedback {
+                settled: true,
+                prior: vec![config([1, 2, 4])],
+                gc_effective: Some(paros_consensus::Ballot::zero()),
+                missed: vec![(NodeId(4), 3)],
+            }),
+        }
     }
 
     #[test]
