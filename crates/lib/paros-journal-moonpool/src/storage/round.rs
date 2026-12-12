@@ -7,7 +7,7 @@ use moonpool_journal::{Batch, Journal, JournalConfig, JournalId};
 use paros_journal::ports::Storage;
 use paros_journal::task::HandoverRound;
 
-use super::files::{clear, error};
+use super::files::{clear, commit_failed, open_failed, refused};
 
 /// The round of the decree of a node's handover, in the metainfo of a
 /// moonpool journal of its own in directory `dir`: eight bytes,
@@ -51,7 +51,7 @@ impl<P: LocalStorageProvider> RoundStore<P> {
         clear(&provider, dir).await?;
         Journal::create(provider, dir, id, config, &0_u64.to_le_bytes())
             .await
-            .map_err(|e| error("the round store of a node cannot be formatted", e))?;
+            .map_err(|e| open_failed("the round store of a node cannot be formatted", e))?;
         Ok(())
     }
 }
@@ -64,21 +64,24 @@ impl<P: LocalStorageProvider> Storage for RoundStore<P> {
         self.open = None;
         let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
-            .map_err(|e| error("the round store of a node does not open", e))?;
+            .map_err(|e| open_failed("the round store of a node does not open", e))?;
         let Some((journal, _recovery)) = opened else {
-            return Err(error("the round store of a node", "it was never formatted"));
+            return Err(refused(
+                "the round store of a node",
+                "it was never formatted",
+            ));
         };
         let bytes: [u8; 8] = journal
             .meta()
             .try_into()
-            .map_err(|e| error("the round store of a node", e))?;
+            .map_err(|e| refused("the round store of a node", e))?;
         self.open = Some(journal);
         Ok(HandoverRound(u64::from_le_bytes(bytes)))
     }
 
     async fn persist(&mut self, writes: &[HandoverRound]) -> io::Result<()> {
         let Some(journal) = &mut self.open else {
-            return Err(error("a round store", "it persists before a load"));
+            return Err(refused("a round store", "it persists before a load"));
         };
         let Some(HandoverRound(round)) = writes.last() else {
             return Ok(());
@@ -89,7 +92,7 @@ impl<P: LocalStorageProvider> Storage for RoundStore<P> {
         if let Err(failed) = committed {
             // The journal is poisoned: the next load opens it again.
             self.open = None;
-            return Err(error("the round of a node did not commit", failed));
+            return Err(commit_failed("the round of a node did not commit", failed));
         }
         Ok(())
     }

@@ -31,7 +31,7 @@ use moonpool_sim::{
 use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
 use journal_sim::judge;
 use journal_sim::level::Level;
-use journal_sim::runner::{self, Recorder, Tasks};
+use journal_sim::runner::{self, Recorder, Stop, Tasks};
 use journal_sim::topology::{GROUP, Placement, Shape, Task, TaskId, Topology};
 
 /// How long the proposer drives the acceptors while the faults run.
@@ -450,7 +450,7 @@ impl Tasks for StandIn {
         _topology: &Topology,
         ctx: &SimContext,
         recorder: Recorder,
-    ) -> SimulationResult<()> {
+    ) -> Result<(), Stop> {
         let io = |error: io::Error| SimulationError::IoError(error.to_string());
         // The file of the acceptor, and its directory entry, are durable
         // before the first entry is written.
@@ -468,7 +468,7 @@ impl Tasks for StandIn {
         };
         let mut acceptor = Acceptor::boot(store, self.order).await.map_err(io)?;
         if self.stops {
-            return Err(SimulationError::InvalidState("the planted stop".into()));
+            return Err(SimulationError::InvalidState("the planted stop".into()).into());
         }
         let listener = ctx.network().bind(&task.address).await.map_err(io)?;
         loop {
@@ -491,7 +491,7 @@ impl Tasks for StandIn {
                 && error.kind() != io::ErrorKind::BrokenPipe
                 && error.kind() != io::ErrorKind::ConnectionReset
             {
-                return Err(io(error));
+                return Err(io(error).into());
             }
         }
     }

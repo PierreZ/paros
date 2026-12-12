@@ -13,7 +13,7 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
-use super::files::{clear, error, merge};
+use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +47,13 @@ impl NodeMeta {
     }
 
     fn encode(&self) -> io::Result<Vec<u8>> {
-        postcard::to_allocvec(self).map_err(|e| error("the metainfo of a node does not encode", e))
+        postcard::to_allocvec(self)
+            .map_err(|e| refused("the metainfo of a node does not encode", e))
     }
 
     fn decode(bytes: &[u8]) -> io::Result<Self> {
-        postcard::from_bytes(bytes).map_err(|e| error("the metainfo of a node does not decode", e))
+        postcard::from_bytes(bytes)
+            .map_err(|e| refused("the metainfo of a node does not decode", e))
     }
 }
 
@@ -72,7 +74,7 @@ pub(super) fn id_ballot(id: &Id) -> io::Result<Ballot> {
         u64::from_le_bytes(bytes)
     };
     if id[16..].iter().any(|byte| *byte != 0) {
-        return Err(error("an entry id", "it is not a ballot"));
+        return Err(refused("an entry id", "it is not a ballot"));
     }
     Ok(Ballot {
         round: word(0),
@@ -185,7 +187,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
         let meta = NodeMeta::formatted(node).encode()?;
         Journal::create(provider, dir, id, config, &meta)
             .await
-            .map_err(|e| error("the store of a node cannot be formatted", e))?;
+            .map_err(|e| open_failed("the store of a node cannot be formatted", e))?;
         Ok(())
     }
 }
@@ -198,7 +200,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         self.open = None;
         let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
-            .map_err(|e| error("the store of a node does not open", e))?;
+            .map_err(|e| open_failed("the store of a node does not open", e))?;
         // No journal: the store holds no identity mark.
         let Some((journal, _recovery)) = opened else {
             return Ok(None);
@@ -209,19 +211,19 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         let replayed = journal
             .replay(meta.first.0..)
             .await
-            .map_err(|e| error("the log of a node does not read", e))?;
+            .map_err(|e| failed("the log of a node does not read", e))?;
         for (position, read) in replayed {
             match read {
                 Ok(entry) => {
                     let command: Command = postcard::from_bytes(&entry.payload)
-                        .map_err(|e| error("a record of a node does not decode", e))?;
+                        .map_err(|e| refused("a record of a node does not decode", e))?;
                     log.insert(Slot(position), (id_ballot(&entry.id)?, command));
                 }
                 // The value is lost and the ballot is not: a faulty entry.
                 Err(ReadError::Damaged { id, .. }) => {
                     faulty.push((Slot(position), id_ballot(&id)?));
                 }
-                Err(failed) => return Err(error("a record of a node does not read", failed)),
+                Err(failed) => return Err(read_failed("a record of a node does not read", failed)),
             }
         }
         let mut image = NodeImage {
@@ -236,7 +238,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
 
     async fn persist(&mut self, writes: &[WriteOp]) -> io::Result<()> {
         let Some((journal, meta)) = &mut self.open else {
-            return Err(error("a node store", "it persists before a load"));
+            return Err(refused("a node store", "it persists before a load"));
         };
         let before = meta.clone();
         let mut next = meta.clone();
@@ -283,7 +285,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         // A record that a later floor of the batch drops is already gone.
         for (slot, (ballot, command)) in &puts {
             let payload = postcard::to_allocvec(command)
-                .map_err(|e| error("a record of a node does not encode", e))?;
+                .map_err(|e| refused("a record of a node does not encode", e))?;
             batch.put(slot.0, ballot_id(*ballot), payload);
         }
         if next.first > before.first {
@@ -297,7 +299,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         }
         let committed = match journal.commit(batch).await {
             Ok(()) => merge(journal).await,
-            Err(failed) => Err(error("a batch of a node did not commit", failed)),
+            Err(failed) => Err(commit_failed("a batch of a node did not commit", failed)),
         };
         match committed {
             Ok(()) => {
