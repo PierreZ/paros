@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-12
+
+### 🚀 Features
+
+- A retirement check asks the whole pool again and learns a later set ([#1734](https://github.com/PierreZ/paros/pull/1734)) ([#1737](https://github.com/PierreZ/paros/pull/1737))
+- The beat ack carries the vote watermark, so the leader fills an orphan vote ([#1722](https://github.com/PierreZ/paros/pull/1722))
+
+### 📦 Other
+
+- Truncate names the end its caller saw (#1731 (repeated client call)) ([#1739](https://github.com/PierreZ/paros/pull/1739))
+- Heal a stuck retire after a handover: core fix and controller rules ([#1715](https://github.com/PierreZ/paros/pull/1715))
+- Limit the size of a journal write and size the frame from it ([#1717](https://github.com/PierreZ/paros/pull/1717))
+- Judge that every change of the journal ends (C1) ([#1735](https://github.com/PierreZ/paros/pull/1735))
+
+
 ## [0.2.0] - 2026-12-11
 
 ### 🚀 Features

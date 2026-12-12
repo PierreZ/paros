@@ -8,8 +8,8 @@ resolver = "3"
 # release-plz moves it with each release. The code removed on 2026-11-19 is at
 # the tag `v0.2.0-alpha.1` (docs/archive/v0.2.0-alpha.1/).
 [workspace.dependencies]
-paros-consensus = { path = "crates/lib/paros-consensus", version = "0.2.0", default-features = false }
-paros-controller = { path = "crates/lib/paros-controller", version = "0.2.0", default-features = false }
+paros-consensus = { path = "crates/lib/paros-consensus", version = "0.2.1", default-features = false }
+paros-controller = { path = "crates/lib/paros-controller", version = "0.2.1", default-features = false }
 
 
 # moonpool is pinned to a commit of its main branch (Pierre, 2026-12-11): the
@@ -33,7 +33,7 @@ moonpool-tla = { git = "https://github.com/PierreZ/moonpool", rev = "703024a8f23
 moonpool-walk = { git = "https://github.com/PierreZ/moonpool", rev = "703024a8f23a748b43018cd2185926a3feffe092" }
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"

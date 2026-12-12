@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "consensus-sim"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "moonpool-assertions",
  "moonpool-explorer",
@@ -550,7 +550,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "journal-sim"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "paros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "paros-consensus",
  "paros-controller",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "paros-authz-biscuit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "biscuit-auth",
  "rand_chacha",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "paros-consensus"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "moonpool-assertions",
  "serde",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "paros-controller"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "paros-consensus",
  "serde",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "paros-journal"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "paros-journal-moonpool"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "futures",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "paros-wasm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "console_error_panic_hook",
  "paros-consensus",
@@ -1237,9 +1237,9 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "socket2"
-version = "0.6.6"
+version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72eb374a00caee87801f0a1743c2bd95da0118975f115310ed9a40e5c269f589"
+checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys",
@@ -1344,9 +1344,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",
@@ -1395,22 +1395,21 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "tracing-core"
-version = "0.1.36"
+version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 dependencies = [
- "once_cell",
  "valuable",
 ]
 
