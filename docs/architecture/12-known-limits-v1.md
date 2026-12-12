@@ -150,3 +150,14 @@ when its part is built again.
   looks like a catch-up and stays green. It adds no vote to a majority, so it cannot make a
   second value chosen: a later leader meets the majority that chose, and its higher vote. The
   judge reads only what the acceptor writes and sends; it does not ask the node why it wrote.
+- **L25. A node takes each client call once only while it remembers it** (#1731 (a repeated
+  Truncate trims an acknowledged block)). The network may repeat a packet, so a node takes only
+  the first copy of a call (by sender and call id) and drops the others. It remembers a call for
+  `pending_ticks`, as long as it keeps a call that waits, and a restart forgets it. A `Write`
+  and a `SetLeader` stay safe after that time (the position and the compare-and-set fence a
+  second apply), but a copy of a `Truncate` that comes later can apply again: the core clamps a
+  truncation to the end of the log at each apply, so the copy can trim records written after the
+  first answer. The network of paros-journal-moonpool sends a repeated packet at once after the
+  first copy, so the copy comes within that time. A truncate that names the end that its caller
+  saw, so that a stale copy cannot reach further, is a change of the journal call: it needs
+  Pierre's go.
