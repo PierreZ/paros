@@ -120,7 +120,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-recorded event; at the reboot level a leader that fills the orphan vote
+  recorded event; at the reboot level a leader that fills the orphan vote
   that a member reports on its beat ack (#1709 (orphan vote blocks reads));
   at the message level every input class (`src/inputs.rs`) and each
   refusal that the odd inputs ask for; at the wipe level a wiped node, and

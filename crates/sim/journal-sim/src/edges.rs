@@ -46,9 +46,9 @@ pub enum Edge {
     /// A truncate below `first_seq`, at or past `next_seq`, or at
     /// `u64::MAX`: the last one lets every record go.
     OddTruncate,
-    /// A `SetLeader` whose `new` is the current leader, or a leader that
-    /// led before, or whose `old` is none while a leader is current, or a
-    /// leader that was replaced.
+    /// A `SetLeader` whose `new` is the current leader, or whose `old` is
+    /// none while a leader is current, or a leader that was replaced. (A
+    /// `new` that led before is outside the contract and never drawn.)
     OddSetLeader,
 }
 

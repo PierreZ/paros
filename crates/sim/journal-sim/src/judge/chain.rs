@@ -22,8 +22,11 @@
 //!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
 //!   block at or above the `first_seq` they saw;
-//! - a view shows a `first_seq` above every truncate sent before it, so a
-//!   block left by another way;
+//! - a view shows a `first_seq` above what the truncates allow, so a
+//!   block left by another way: a truncate not answered yet allows its
+//!   `up_to`, a `Trimmed` one `min(up_to, next_seq)`, an `Unknown` one its
+//!   `up_to`, and a refused one nothing (a refused truncate to `u64::MAX`
+//!   must not turn this check off for the rest of the run);
 //! - an answer does not have the shape of its call: a `Written` or
 //!   `Duplicate` answer at another position or with another count than its
 //!   write, or a read that does not return exactly `min(max, next_seq -
@@ -52,9 +55,12 @@ pub struct Chain {
     acked: BTreeMap<u64, (Digest, u64)>,
     /// The `N` of each [`Event::AppendBlock`], as a running maximum.
     acked_end: Floor,
-    /// The highest `up_to` of the truncates sent, as a running maximum over
-    /// the sends.
-    truncated: Floor,
+    /// The highest position that an answered truncate may have raised
+    /// `first_seq` to: `min(up_to, next_seq)` of a `Trimmed` answer, and
+    /// `up_to` of an `Unknown` one. A refused truncate allows nothing.
+    truncated: u64,
+    /// The `up_to` of each truncate sent and not answered yet, by call.
+    open_truncates: BTreeMap<CallId, u64>,
     /// Did the run reach [`Event::Quiet`]?
     quiet: bool,
     /// The positions that the reads after [`Event::Quiet`] returned.
@@ -250,7 +256,11 @@ impl Chain {
                 ),
             ));
         }
-        let allowed = self.truncated.before(at).map_or(0, |(_, up_to)| up_to);
+        let allowed = self
+            .open_truncates
+            .values()
+            .copied()
+            .fold(self.truncated, u64::max);
         if view.first_seq.0 > allowed {
             return Some(red(
                 at,
@@ -279,10 +289,11 @@ impl Chain {
                 return None;
             }
             Event::Call {
+                call,
                 op: Operation::Truncate { up_to, .. },
                 ..
             } => {
-                self.truncated.raise(at, up_to.0);
+                self.open_truncates.insert(*call, up_to.0);
                 return None;
             }
             Event::AppendBlock { n, h, .. } => return self.append(at, *n, *h),
@@ -291,7 +302,18 @@ impl Chain {
         };
         let (op, sent) = self.calls.get(call)?;
         let op = op.clone();
-        if let Some(verdict) = self.view(at, &op, sent, answer) {
+        let verdict = self.view(at, &op, sent, answer);
+        if let Operation::Truncate { up_to, .. } = op
+            && self.open_truncates.remove(&call).is_some()
+        {
+            let raised = match answer {
+                Answer::Trimmed(view) => up_to.0.min(view.next_seq.0),
+                Answer::Unknown => up_to.0,
+                _ => 0,
+            };
+            self.truncated = self.truncated.max(raised);
+        }
+        if let Some(verdict) = verdict {
             return Some(verdict);
         }
         if let Some(verdict) = self.too_large(at, call, &op, answer) {

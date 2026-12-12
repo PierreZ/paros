@@ -498,6 +498,23 @@ impl Client<'_> {
     fn odd(&mut self, edge: Edge, kind: Kind) -> Option<Operation> {
         let random = self.ctx.random();
         let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+        // A write on these edges links to H at `next`: when this client
+        // does not know it, the journal may take the write rightly (its
+        // leader may lead after all) and the chain would break by the
+        // workload's fault. Read the last block first, as a write does.
+        let links = match edge {
+            Edge::UnsetLeader | Edge::ForeignLeader => {
+                !matches!(kind, Kind::SetLeader | Kind::Truncate)
+            }
+            Edge::HugeRecord => true,
+            _ => false,
+        };
+        if links && self.tail.0.0 != next {
+            return Some(Operation::Read {
+                from: Seq(next.saturating_sub(1).max(first)),
+                max: 1,
+            });
+        }
         let leader = self.mine.or(self.view.leader);
         let pad = self.limits.pad();
         Some(match (edge, kind) {
@@ -1142,10 +1159,14 @@ impl Operator<'_> {
                 }
             }
             ChangeEdge::RetireMember => {
+                // The rule of an operator holds here too: no node that a
+                // move it asked for names (the read may be older than an
+                // open move).
                 let members: Vec<TaskId> = read
                     .members
                     .iter()
                     .filter(|id| !self.asked.contains(id))
+                    .filter(|id| self.open.iter().all(|(_, named)| !named.contains(id)))
                     .copied()
                     .collect();
                 if members.is_empty() {

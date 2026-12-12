@@ -16,14 +16,22 @@
 //!   `WrongMode` to any other call is red.
 //! - A `SetLeader` to the unset uuid, or whose `new` is its `old`, or
 //!   whose `old` no `SetLeader` sent before it named as `new`, is refused.
+//! - A `SetLeader` with no `old`, sent after an answer showed a leader, is
+//!   refused: a journal never goes back to no leader.
+//! - A `SetLeader` whose `old` a `Leader` answer replaced before it was
+//!   sent is refused: the workload never names a uuid as `new` twice, so a
+//!   replaced leader never leads again.
 //! - A write with no block is refused, or truncated.
 //! - A write at position `u64::MAX` is refused: no journal reaches it.
 //! - No view names a `first_seq` above its `next_seq`.
 //! - A move with no member, or bound to the tag `u64::MAX`, never starts;
 //!   a move that names a node outside the pool is refused "unknown member".
-//! - A handover to no matchmaker, or of the generation `u64::MAX`, never
-//!   starts; one that names a matchmaker outside the matchmaker pool is
-//!   refused "unknown member".
+//! - A handover to no matchmaker, or of the generation `u64::MAX`, or of
+//!   a generation below one that a `Members` answer named before, never
+//!   starts (a generation goes up only when a handover is chosen); one that
+//!   names a matchmaker outside the matchmaker pool is refused "unknown
+//!   member". (A move from a tag below one read before is not judged: a
+//!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
 
@@ -47,6 +55,13 @@ pub struct Inputs {
     /// Every leader uuid that a `SetLeader` named as `new`, with the place
     /// of its first send.
     named: BTreeMap<LeaderUuid, u64>,
+    /// The place of the first answer whose view showed a leader.
+    led: Option<u64>,
+    /// Each leader uuid that a `Leader` answer replaced, with the place of
+    /// that answer.
+    replaced: BTreeMap<LeaderUuid, u64>,
+    /// The highest matchmaker generation that a `Members` answer named.
+    generation: Option<u64>,
     verdict: Option<Verdict>,
 }
 
@@ -71,7 +86,22 @@ impl Inputs {
                         format!("the view {view:?} names a first_seq above its next_seq"),
                     ));
                 }
+                if answer.view().is_some_and(|view| view.leader.is_some()) {
+                    self.led.get_or_insert(at);
+                }
                 let (op, sent) = self.calls.get(*call)?;
+                let op = op.clone();
+                if let Some(rule) = self.set_leader_rule(&op, sent, answer, at) {
+                    return Some(red(
+                        at,
+                        format!(
+                            "call {} ({op:?}) was answered {}: {rule}",
+                            call.0,
+                            answer.kind()
+                        ),
+                    ));
+                }
+                let op = &op;
                 if let Operation::SetLeader { old: Some(old), .. } = op
                     && self.named.get(old).is_none_or(|first| *first >= sent)
                     && !matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown)
@@ -111,14 +141,46 @@ impl Inputs {
         }
     }
 
+    /// The rule that `answer` to the `SetLeader` `op`, sent at `sent` and
+    /// answered at `at`, breaks, if any. Notes the leader it replaced.
+    fn set_leader_rule(
+        &mut self,
+        op: &Operation,
+        sent: u64,
+        answer: &Answer,
+        at: u64,
+    ) -> Option<&'static str> {
+        let Operation::SetLeader { new, old } = op else {
+            return None;
+        };
+        let refused = matches!(answer, Answer::LeaderRefused(_) | Answer::Unknown);
+        let rule = match old {
+            None if self.led.is_some_and(|led| led < sent) && !refused => {
+                Some("a set leader with no old leader, after a leader was shown, is refused")
+            }
+            Some(old) if self.replaced.get(old).is_some_and(|by| *by < sent) && !refused => {
+                Some("a set leader whose old leader was replaced before it was sent is refused")
+            }
+            _ => None,
+        };
+        if let (Answer::Leader(_), Some(old)) = (answer, old)
+            && old != new
+        {
+            self.replaced.entry(*old).or_insert(at);
+        }
+        rule
+    }
+
     /// The rule that the answer to `change` breaks, if any.
     fn change_rule(&mut self, change: &Change, answer: &ChangeAnswer) -> Option<&'static str> {
         if let ChangeAnswer::Members {
             pool,
             matchmaker_pool,
+            generation,
             ..
         } = answer
         {
+            self.generation = self.generation.max(Some(*generation));
             self.pools.get_or_insert_with(|| {
                 (
                     pool.iter().copied().collect(),
@@ -169,6 +231,9 @@ impl Inputs {
                 }
                 if started && *generation == u64::MAX {
                     return Some("a handover of a generation that no set has never starts");
+                }
+                if started && self.generation.is_some_and(|read| *generation < read) {
+                    return Some("a handover of a generation below one read before never starts");
                 }
                 None
             }

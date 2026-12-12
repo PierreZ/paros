@@ -1555,3 +1555,96 @@ fn a_retired_node_that_answers_again_as_running_is_red() {
     });
     h.assert_red("inputs", at, "never runs again");
 }
+
+#[test]
+fn a_set_leader_with_no_old_leader_that_wins_after_a_leader_is_red() {
+    let (mut h, _) = start();
+    let at = h.call(
+        OTHER,
+        Operation::SetLeader { new: L2, old: None },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.assert_red("inputs", at, "with no old leader");
+}
+
+#[test]
+fn a_set_leader_from_a_replaced_leader_that_wins_is_red() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    let third = LeaderUuid(33);
+    let at = h.call(
+        WRITER,
+        Operation::SetLeader {
+            new: third,
+            old: Some(L1),
+        },
+        Answer::Leader(view(third, 3, 0)),
+    );
+    h.assert_red("inputs", at, "was replaced before it was sent");
+}
+
+#[test]
+fn a_handover_of_a_generation_below_one_read_that_starts_is_red() {
+    let (mut h, _) = start();
+    let ChangeAnswer::Members {
+        since,
+        members,
+        pool,
+        matchmakers,
+        matchmaker_pool,
+        ..
+    } = members()
+    else {
+        unreachable!("members() is a Members answer");
+    };
+    h.push(Event::Change {
+        change: Change::Members,
+        answer: ChangeAnswer::Members {
+            since,
+            members,
+            pool,
+            moving: false,
+            generation: 2,
+            matchmakers,
+            matchmaker_pool,
+            handing_over: false,
+        },
+    });
+    let at = h.push(Event::Change {
+        change: Change::HandOver {
+            generation: 1,
+            matchmakers: vec![TaskId(4), TaskId(5)],
+        },
+        answer: ChangeAnswer::HandingOver(2),
+    });
+    h.assert_red("inputs", at, "below one read before");
+}
+
+#[test]
+fn a_refused_truncate_to_the_end_allows_no_first_seq() {
+    let (mut h, _) = start();
+    h.call(
+        OTHER,
+        Operation::Truncate {
+            leader: L2,
+            up_to: Seq(u64::MAX),
+        },
+        Answer::TruncateRefused(view(L1, 3, 0)),
+    );
+    let at = h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(2),
+            max: 4,
+        },
+        Answer::Truncated(view(L1, 3, 2)),
+    );
+    h.assert_red("chain", at, "no truncate up to it");
+}

@@ -12,13 +12,14 @@
 //! before it is durable turns the run red.
 
 use std::io;
+use std::sync::Arc;
 
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::journal::command_fingerprint;
 use paros_consensus::{Message, Slot, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
-use paros_journal::wire::Packet;
+use paros_journal::wire::{ClientAnswer, Packet};
 use paros_journal_moonpool::PacketTooLarge;
 
 use crate::event::{Ballot, VoteRecord};
@@ -104,10 +105,20 @@ pub struct RecordedNetwork<N> {
     pub inner: N,
     /// Where the events go.
     pub recorder: Recorder,
+    /// Called before the node sends that it retired: from then on it never
+    /// runs again, even when its process crashes before the task ends.
+    pub retiring: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl<N: Network> Network for RecordedNetwork<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        if let Packet::Answer {
+            answer: ClientAnswer::Retired,
+            ..
+        } = &packet
+        {
+            (self.retiring)();
+        }
         if let Packet::Peer { message, .. } = &packet {
             match message {
                 Message::Promise {

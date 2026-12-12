@@ -12,7 +12,7 @@
 //! spare with nobody watching.
 
 use journal_sim::campaign::{Campaign, Report};
-use journal_sim::inputs::CLASSES;
+use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::under_test::ParosJournal;
 
@@ -132,6 +132,18 @@ fn the_journal_is_green_when_messages_fail() {
     assert!(
         missing.is_empty(),
         "no seed drew the input classes {missing:?}: {:?}",
+        report.answers
+    );
+    // The inputs outside the contract are never sent: the list names
+    // them, it never excuses them.
+    let drawn: Vec<&str> = OUTSIDE_THE_CONTRACT
+        .iter()
+        .copied()
+        .filter(|class| report.answered(class) > 0)
+        .collect();
+    assert!(
+        drawn.is_empty(),
+        "seeds drew inputs outside the contract {drawn:?}: {:?}",
         report.answers
     );
     for kind in [

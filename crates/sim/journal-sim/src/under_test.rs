@@ -630,9 +630,16 @@ impl Tasks for ParosJournal {
                 recorder: recorder.clone(),
             };
             let rounds = disks.rounds(task.id);
+            let retiring = {
+                let (retired, id) = (retired.clone(), task.id);
+                Arc::new(move || {
+                    retired.lock().insert(id);
+                })
+            };
             let network = RecordedNetwork {
                 inner: network,
                 recorder,
+                retiring,
             };
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
