@@ -235,7 +235,8 @@ fn a_wipe_past_the_edge_turns_red() {
     for red in &report.red {
         assert!(
             red.cause.contains("judge chain:") || red.cause.contains("liveness:"),
-            "red for another reason: {}",
+            "red for another reason, seed {} (replay it with Campaign::replay): {}",
+            red.seed,
             red.cause
         );
     }
@@ -260,7 +261,8 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
                 && red
                     .cause
                     .contains("came back under its id after its disk was wiped"),
-            "red for another reason: {}",
+            "red for another reason, seed {} (replay it with Campaign::replay): {}",
+            red.seed,
             red.cause
         );
     }
@@ -323,7 +325,8 @@ fn a_stale_accept_that_answers_turns_red() {
             red.cause.contains("judge votes:")
                 && (red.cause.contains("a stale accept")
                     || red.cause.contains("below its promise")),
-            "red for another reason: {}",
+            "red for another reason, seed {} (replay it with Campaign::replay): {}",
+            red.seed,
             red.cause
         );
     }

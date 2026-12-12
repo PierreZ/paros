@@ -36,8 +36,8 @@ use moonpool_buggify::hint;
 use paros_consensus::WriteOp;
 use paros_consensus::collector::GcStep;
 use paros_consensus::matchmaker::{
-    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, ReconfigurePurpose, ReconfigureRequest,
-    ReconfigurerPhase, ReconfigurerStep, ToMatchmaker,
+    FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, ReconfigureOutcome, ReconfigurePurpose,
+    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::node::MatchmakerStep;
@@ -56,6 +56,25 @@ use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 /// beat.
 const RESEND_TICKS: (u64, u64) = (1, 4);
 
+/// The most times a node doubles its patience with a handover after it
+/// gives one up: `handover_stall_ticks` times 2 to this power.
+const PATIENCE_DOUBLINGS: u32 = 6;
+
+/// The patience of a node with its next handover, in beats with no
+/// progress, after it gave one up at `patience`: twice as much, up to
+/// `stall` (the `handover_stall_ticks` of the journal) times
+/// 2^[`PATIENCE_DOUBLINGS`]. A node that gives up a handover finishes it
+/// again (the set stays stopped), so a patience shorter than one step of
+/// the handover (a round trip and the durable writes of the node and of
+/// the matchmakers) would give up every try for ever. The doubling makes
+/// the patience pass any step time that the cap allows, so the handover
+/// ends once the faults stop. A handover that ends sets it back to
+/// `stall`.
+fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
+    let cap = stall.saturating_mul(1 << PATIENCE_DOUBLINGS);
+    patience.saturating_mul(2).min(cap).max(stall)
+}
+
 impl<S, D, N> Node<'_, S, D, N>
 where
     S: Storage<Write = WriteOp>,
@@ -68,8 +87,10 @@ where
         &mut self,
         reply: FromMatchmaker,
     ) -> Result<(), TaskError> {
-        if let FromMatchmaker::Match(reply) = &reply {
-            self.discover(reply).await?;
+        match &reply {
+            FromMatchmaker::Match(reply) => self.discover(reply).await?,
+            FromMatchmaker::Reconfigure(reply) => self.teach_stale(reply).await,
+            FromMatchmaker::Gc(_) => {}
         }
         match self.core.step_matchmaker(reply) {
             MatchmakerStep::Handover(reply) => {
@@ -82,6 +103,7 @@ where
                     self.core.learn_matchmakers(successor);
                 }
                 if let ReconfigurerStep::Done { .. } = &step {
+                    self.handover_patience = self.config.tunables.handover_stall_ticks;
                     hint!("paros-journal: a handover is done").await;
                 }
                 self.flush_handover().await
@@ -168,6 +190,29 @@ where
 
     /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
     /// another set. A matchmaker records it only when it fits what it holds.
+    /// The rule of a node on a handover answer, before the core folds it:
+    /// a matchmaker that refuses a step of the handover for a set older
+    /// than the one this node knows was chosen missed its publication
+    /// (a handover given up after its decree chose and before every
+    /// member heard), so the node tells it the set. Without it, that
+    /// matchmaker never answers a step of the newer set, and a handover
+    /// of the newer set never closes its stop.
+    async fn teach_stale(&self, reply: &ReconfigureReply) {
+        let ReconfigureOutcome::Refused { current, .. } = &reply.outcome else {
+            return;
+        };
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return;
+        };
+        if current.generation < believed.generation {
+            probe!(
+                reachable,
+                "paros-journal: handover: a stale matchmaker of a handover learns the set"
+            );
+            self.republish(reply.matchmaker, &believed).await;
+        }
+    }
+
     async fn republish(&self, to: MatchmakerId, set: &MatchmakerSet) {
         let Some(generation) = set.generation.0.checked_sub(1) else {
             return;
@@ -241,12 +286,16 @@ where
             return Ok(());
         }
         self.handover.tick();
-        if self.handover.stalled_for() >= self.config.tunables.handover_stall_ticks {
+        if self.handover.stalled_for() >= self.handover_patience {
             probe!(
                 reachable,
                 "paros-journal: handover: a stalled handover is given up"
             );
             let _ = self.handover.abandon();
+            self.handover_patience = patience_after_give_up(
+                self.handover_patience,
+                self.config.tunables.handover_stall_ticks,
+            );
             return Ok(());
         }
         if self.handover_resend_in > 0 {
@@ -451,5 +500,33 @@ fn mark_step(step: &ReconfigurerStep) {
                 "paros-journal: handover: a matchmaker learns the successor"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PATIENCE_DOUBLINGS, patience_after_give_up};
+
+    #[test]
+    fn each_give_up_doubles_the_patience_up_to_its_cap() {
+        let stall = 2;
+        let mut patience = stall;
+        let mut seen = vec![patience];
+        for _ in 0..10 {
+            patience = patience_after_give_up(patience, stall);
+            seen.push(patience);
+        }
+        assert_eq!(seen[..8], [2, 4, 8, 16, 32, 64, 128, 128]);
+        assert_eq!(patience, stall << PATIENCE_DOUBLINGS, "the cap holds");
+    }
+
+    #[test]
+    fn the_patience_never_falls_below_the_stall_and_never_overflows() {
+        assert_eq!(patience_after_give_up(0, 5), 5);
+        assert_eq!(patience_after_give_up(u64::MAX, u64::MAX), u64::MAX);
+        assert_eq!(
+            patience_after_give_up(u64::MAX / 2, u64::MAX / 4),
+            u64::MAX - 1
+        );
     }
 }
