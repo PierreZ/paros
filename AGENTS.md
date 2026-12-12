@@ -795,8 +795,9 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   input to its exact refusal), and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
   `paros-journal` (`src/under_test.rs`), on the network and the storage of
-  `paros-journal-moonpool`, on the simulated disk; it is judged at every level without
-  storage faults (calm to wipe). The judges and the
+  `paros-journal-moonpool`, on the simulated disk; it is judged at every level, the
+  torn writes and failed disk calls of the storage faults and every family at once (top)
+  included: a task whose disk fails stops, and its process crashes and restarts. The judges and the
   operations share no code with it. A pull request that changes only journal crates runs
   no job of the consensus core (`JOURNAL` in `scripts/ci-plan.py`).
 - `crates/support/paros-wasm` — the site's wasm tools (#540): feature `paxos`, the engine of the

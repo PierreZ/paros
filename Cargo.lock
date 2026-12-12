@@ -634,17 +634,17 @@ dependencies = [
 [[package]]
 name = "moonpool-assertions"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 
 [[package]]
 name = "moonpool-buggify"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 
 [[package]]
 name = "moonpool-core"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "futures",
  "libc",
@@ -658,7 +658,7 @@ dependencies = [
 [[package]]
 name = "moonpool-explorer"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "libc",
  "moonpool-assertions",
@@ -667,7 +667,7 @@ dependencies = [
 [[package]]
 name = "moonpool-journal"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "crc32c",
  "moonpool-buggify",
@@ -678,7 +678,7 @@ dependencies = [
 [[package]]
 name = "moonpool-rpc"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "futures",
  "moonpool-buggify",
@@ -692,7 +692,7 @@ dependencies = [
 [[package]]
 name = "moonpool-sim"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "async-task",
  "async-trait",
@@ -719,12 +719,12 @@ dependencies = [
 [[package]]
 name = "moonpool-tla"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 
 [[package]]
 name = "moonpool-walk"
 version = "0.9.0"
-source = "git+https://github.com/PierreZ/moonpool?rev=d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141#d5a3a1647aa3f2e7ceeae48d5b48fc4501d06141"
+source = "git+https://github.com/PierreZ/moonpool?rev=8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1#8d23ba6f7aab78ed757c366a2c526c47e3b7d6c1"
 dependencies = [
  "moonpool-assertions",
  "moonpool-buggify",

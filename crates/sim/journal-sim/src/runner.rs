@@ -13,6 +13,12 @@
 //!   hold it, and how many of them it may lose. So the faults of moonpool
 //!   stay inside what the journal tolerates, also when several tasks share
 //!   one process. A system whose holders change declares its own shards;
+//! - when a task stops because its disk failed ([`Stop::Disk`]), the
+//!   process crashes itself and restarts, as a supervisor restarts a
+//!   process that exits on an I/O error. A task never goes on after a
+//!   failed write (fsyncgate: the page cache may hold pages that the
+//!   device lost), and the crash makes the restart read only what the
+//!   disk holds. Any other stop of a task fails the seed;
 //! - it gives each task a [`Recorder`]. The system under test puts thin
 //!   wrappers around its storage and its network, and the wrappers call the
 //!   recorder. The code of the task does not know that it is observed.
@@ -23,15 +29,47 @@
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    Process, SimContext, SimulationBuilder, SimulationResult, TimeProvider, shard,
+    Process, RandomProvider, RebootKind, SimContext, SimulationBuilder, SimulationError,
+    SimulationResult, TimeProvider, shard,
     shard::{Replica, Replication},
 };
 
 use crate::event::{AcceptorId, Ballot, Event, Registry, VoteRecord};
 use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
+
+/// How long a process that crashed itself on a failed disk stays down, in
+/// milliseconds: the time a supervisor takes to start it again.
+const RESTART_MS: std::ops::Range<u64> = 50..1_000;
+
+/// Why a task stopped before the process shut down.
+#[derive(Debug)]
+pub enum Stop {
+    /// The disk of the task failed: a call to the device did not complete,
+    /// and what the disk holds is still true. The process crashes itself
+    /// and restarts; the task loads its storage again.
+    Disk(String),
+    /// The task broke its contract: the seed is red.
+    Broken(SimulationError),
+}
+
+impl From<SimulationError> for Stop {
+    fn from(error: SimulationError) -> Self {
+        Stop::Broken(error)
+    }
+}
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Stop::Disk(error) => write!(f, "the disk failed: {error}"),
+            Stop::Broken(error) => write!(f, "{error}"),
+        }
+    }
+}
 
 /// What a system under test gives the runner: the tasks of a journal.
 #[async_trait]
@@ -51,15 +89,16 @@ pub trait Tasks: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The task stopped on an error that its contract does not permit. The
-    /// runner then fails the seed.
+    /// [`Stop::Disk`]: the disk of the task failed, and the runner crashes
+    /// the process. [`Stop::Broken`]: the task stopped on an error that its
+    /// contract does not permit, and the runner fails the seed.
     async fn run(
         &self,
         task: &Task,
         topology: &Topology,
         ctx: &SimContext,
         recorder: Recorder,
-    ) -> SimulationResult<()>;
+    ) -> Result<(), Stop>;
 }
 
 /// Registers the processes of the runner in `builder`: one group of
@@ -78,6 +117,11 @@ pub fn processes<T: Tasks>(builder: SimulationBuilder, tasks: Arc<T>) -> Simulat
 #[must_use]
 pub fn topology<T: Tasks>(ctx: &SimContext, tasks: &T) -> Topology {
     Topology::of(ctx, |ctx| tasks.draw(ctx))
+}
+
+/// The time of the simulation, in milliseconds.
+fn now_ms(ctx: &SimContext) -> u64 {
+    u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// One process of the runner. moonpool creates a fresh one at each boot.
@@ -115,19 +159,31 @@ impl<T: Tasks> Process for Runner<T> {
             let recorder = Recorder::new(registry.clone(), task.id, ctx);
             self.tasks.run(task, &topology, ctx, recorder)
         });
-        // A task that stops on an error breaks its contract: the seed is red.
-        // moonpool fails a seed on a panic of a process, not on its error.
         let stopped = moonpool_sim::select! {
             () = ctx.shutdown().cancelled() => Ok(()),
             result = futures::future::try_join_all(tasks) => result.map(drop),
         };
-        if let Err(error) = stopped {
-            panic!(
+        match stopped {
+            Ok(()) => Ok(()),
+            Err(Stop::Disk(_)) => {
+                // The process exits on the failure and its supervisor starts
+                // it again: a crash, so that the restart reads what the
+                // device holds and not what the page cache kept.
+                registry.record(now_ms(ctx), Event::DiskFailed);
+                let down = ctx.random().random_range(RESTART_MS);
+                ctx.crash_self(RebootKind::Crash, Some(Duration::from_millis(down)))?;
+                // The kill lands at the next tick of the scheduler.
+                ctx.shutdown().cancelled().await;
+                Ok(())
+            }
+            // A task that stops on any other error breaks its contract: the
+            // seed is red. moonpool fails a seed on a panic of a process,
+            // not on its error.
+            Err(Stop::Broken(error)) => panic!(
                 "a task of process {} stopped on an error: {error}",
                 ctx.my_ip()
-            );
+            ),
         }
-        Ok(())
     }
 }
 

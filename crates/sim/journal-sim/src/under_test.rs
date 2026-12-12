@@ -77,16 +77,16 @@ use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
-use paros_journal::task::{Policy, run_controller, run_matchmaker, run_node};
+use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run_node};
 use paros_journal::wire::{ChangeRefusal, RetireWait};
-use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork};
+use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork, storage};
 
 use crate::event::{Event, Registry};
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
 };
-use crate::runner::{self, Recorder, Tasks};
+use crate::runner::{self, Recorder, Stop, Tasks};
 use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::wipes_on;
@@ -527,6 +527,28 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
     SimulationError::InvalidState(error.to_string())
 }
 
+/// The stop of a task whose store failed with `error`: an operating
+/// failure of the disk restarts the process, and a refusal of the store
+/// (evidence of damage, a broken rule of the store) fails the seed. No
+/// level of a system that does not survive rot damages what a sync
+/// covered, so a refusal is a finding.
+fn disk(error: io::Error) -> Stop {
+    if storage::refuses(&error) {
+        Stop::Broken(stopped(error))
+    } else {
+        Stop::Disk(error.to_string())
+    }
+}
+
+/// The stop of a task of paros-journal: a failure of its storage is a
+/// failure of the disk ([`disk`]); every other stop breaks the contract.
+fn task_stopped(error: TaskError) -> Stop {
+    match error {
+        TaskError::Storage(error) => disk(error),
+        other => Stop::Broken(stopped(other)),
+    }
+}
+
 #[async_trait]
 impl Tasks for ParosJournal {
     fn process_count(&self) -> std::ops::RangeInclusive<usize> {
@@ -586,7 +608,7 @@ impl Tasks for ParosJournal {
         topology: &Topology,
         ctx: &SimContext,
         recorder: Recorder,
-    ) -> SimulationResult<()> {
+    ) -> Result<(), Stop> {
         let config = journal_config(topology, WriteLimits::of(ctx));
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
@@ -601,10 +623,10 @@ impl Tasks for ParosJournal {
             // matchmaker that loses its state is not the crash-recovery
             // machine of Matchmaker Paxos (MMP §2.1), so such a wipe breaks
             // the contract of the journal and tests nothing.
-            return Err(SimulationError::InvalidState(format!(
+            return Err(Stop::Broken(SimulationError::InvalidState(format!(
                 "moonpool wiped the disk of matchmaker task {}",
                 task.id.0
-            )));
+            ))));
         }
         if node && wiped_here(ctx) && disks.wipe(task.id) {
             recorder.wiped();
@@ -614,7 +636,7 @@ impl Tasks for ParosJournal {
                 disks
                     .format_again(ctx, task.id, config.node_config(node_id(task.id)))
                     .await
-                    .map_err(stopped)?;
+                    .map_err(disk)?;
             } else {
                 // A node with no identity mark never runs under its id
                 // (`run_node` refuses it): its machine is a new node now,
@@ -636,7 +658,7 @@ impl Tasks for ParosJournal {
             let storage = disks
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
                 .await
-                .map_err(stopped)?;
+                .map_err(disk)?;
             beside(
                 driver,
                 run_matchmaker(&config, matchmaker_id(task.id), storage, network),
@@ -647,7 +669,7 @@ impl Tasks for ParosJournal {
             let (inner, rounds) = disks
                 .node(ctx, task.id, config.node_config(id))
                 .await
-                .map_err(stopped)?;
+                .map_err(disk)?;
             let storage = RecordedStorage {
                 inner,
                 recorder: recorder.clone(),
@@ -681,7 +703,7 @@ impl Tasks for ParosJournal {
             // kept on the heap.
             Box::pin(beside(driver, node)).await
         };
-        ran.map_err(stopped)?.map_err(stopped)
+        ran.map_err(stopped)?.map_err(task_stopped)
     }
 }
 

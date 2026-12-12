@@ -55,7 +55,7 @@ mod matchmaker;
 mod node;
 mod round;
 
-pub use files::{StoreKind, journal_id};
+pub use files::{StoreKind, journal_id, refuses};
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeStore};
 pub use round::RoundStore;

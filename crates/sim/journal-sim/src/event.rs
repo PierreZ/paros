@@ -148,6 +148,10 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A task of a process met a failure of its disk, and the process
+    /// crashed itself: it restarts and reads back only what its disk
+    /// holds.
+    DiskFailed,
     /// A node reports, in its feedback, whether it knows a configuration
     /// that names it. A node that left and then restarted may know none:
     /// all the configurations that named it were collected. It is then a
@@ -198,6 +202,7 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::DiskFailed => Some("disk failed"),
             Event::Retired { .. } => Some("retired"),
             Event::Named { .. } => Some("named"),
             Event::Call { .. }

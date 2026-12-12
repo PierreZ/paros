@@ -95,7 +95,11 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   gives each
   task a `Recorder`. Thin wrappers around the storage and the network of a
   task call the recorder; the code of the task does not know that it is
-  observed. The registry keeps only what a judge reads.
+  observed. The registry keeps only what a judge reads. A task that stops
+  with `Stop::Disk` (its disk failed a call) makes its process crash
+  itself and restart (`Event::DiskFailed`): a task never goes on after a
+  failed write (fsyncgate), and the restart reads only what the disk
+  holds. Any other stop (`Stop::Broken`) fails the seed.
 - `src/system.rs`, `src/campaign.rs`: what a system under test gives, and
   the run of many seeds at one level.
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
@@ -118,12 +122,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   planted break that lets the kill policy go one node past a majority. `recorded.rs` holds the
   wrappers that call the `Recorder`; `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
-  task, and knows which disks a wipe made blank. The network is paros-journal-moonpool on
+  task, and knows which disks a wipe made blank. A store error that
+  `paros_journal_moonpool::storage::refuses` (evidence of damage, a broken
+  rule of the store) fails the seed: the system does not survive rot, so
+  no level damages what a sync covered. Any other store error is
+  `Stop::Disk`. The network is paros-journal-moonpool on
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
   for each connection of the workload. The only module that knows a paros
   crate.
-- `tests/paros_journal.rs`: the journal at each level without storage
-  faults (calm, reboot, messages, cuts, long down, wipe), green on drawn
+- `tests/paros_journal.rs`: the journal at each level (calm, reboot,
+  messages, cuts, long down, wipe, torn write, top), green on drawn
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
@@ -133,7 +141,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   every input class (`src/inputs.rs`) and each refusal that the odd inputs
   ask for; at the wipe level a wiped node, and the quiet tail waits until
   the configuration in force names no wiped node (the heal), and a seed
-  loses more than one process. The planted break of a wiped node that
+  loses more than one process; at the torn-write and top levels a failed
+  disk (`Event::DiskFailed`) and a wipe. The rot level has no test: the
+  system does not survive rot, so the level adds no fault to the torn-write
+  level. The planted break of a wiped node that
   comes back under its id turns red in the judge of votes, and the planted
   break one node past the edge turns a seed red. These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug

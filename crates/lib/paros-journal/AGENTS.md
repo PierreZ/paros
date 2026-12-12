@@ -31,6 +31,11 @@ data; both do nothing outside a simulation.
   a configuration before them is in force (a move), none once the garbage
   collection is effective. The leader, or a node that runs a handover,
   declares the matchmaker set: `next` = the target while a handover runs.
+  Each active matchmaker declares the nodes too, in its own name: a
+  majority of each configuration of its registry (at or above its GC
+  watermark), before the answers of a batch leave. A stale campaign
+  registers its belief there, and no leader knows it; a stopped matchmaker
+  keeps its last view.
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)

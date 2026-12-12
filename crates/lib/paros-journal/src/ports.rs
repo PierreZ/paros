@@ -50,7 +50,12 @@ pub trait Storage {
     ///
     /// # Errors
     ///
-    /// The storage cannot be read. The task stops.
+    /// The storage cannot be read. The task stops. An error of kind
+    /// [`io::ErrorKind::InvalidData`] is a refusal: the storage holds
+    /// evidence of damage, or a rule of the storage was broken, and to
+    /// load again gives the same error. Any other error is a failure of
+    /// the device: the program restarts the task (in a simulation, its
+    /// process crashes), and the next load reads what the device holds.
     async fn load(&mut self) -> io::Result<Self::Image>;
 
     /// Writes one batch, in order, and returns when the whole batch is
@@ -59,7 +64,10 @@ pub trait Storage {
     /// # Errors
     ///
     /// The batch may be durable or not. The task stops: the journal does
-    /// not know what its storage holds.
+    /// not know what its storage holds, and it never writes again before
+    /// a new load (a failed write may leave pages that the device lost
+    /// in the cache, fsyncgate). The kinds of the errors are those of
+    /// [`Storage::load`].
     async fn persist(&mut self, writes: &[Self::Write]) -> io::Result<()>;
 }
 

@@ -11,7 +11,7 @@ use paros_consensus::matchmaker::{
 };
 use paros_journal::ports::Storage;
 
-use super::files::{clear, error, merge};
+use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 use super::node::{ballot_id, id_ballot};
 
 /// The position of the scalars of a matchmaker. Each registration takes
@@ -89,7 +89,7 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
         clear(&provider, dir).await?;
         let mut journal = Journal::create(provider, dir, id, config, MARK)
             .await
-            .map_err(|e| error("the store of a matchmaker cannot be formatted", e))?;
+            .map_err(|e| open_failed("the store of a matchmaker cannot be formatted", e))?;
         if member {
             let mut batch = Batch::new();
             batch.put(
@@ -100,18 +100,18 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
             journal
                 .commit(batch)
                 .await
-                .map_err(|e| error("the store of a matchmaker cannot be formatted", e))?;
+                .map_err(|e| commit_failed("the store of a matchmaker cannot be formatted", e))?;
         }
         Ok(())
     }
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> io::Result<Vec<u8>> {
-    postcard::to_allocvec(value).map_err(|e| error("a matchmaker record does not encode", e))
+    postcard::to_allocvec(value).map_err(|e| refused("a matchmaker record does not encode", e))
 }
 
 fn decode<T: for<'a> serde::Deserialize<'a>>(bytes: &[u8]) -> io::Result<T> {
-    postcard::from_bytes(bytes).map_err(|e| error("a matchmaker record does not decode", e))
+    postcard::from_bytes(bytes).map_err(|e| refused("a matchmaker record does not decode", e))
 }
 
 impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
@@ -122,12 +122,18 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         self.open = None;
         let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
-            .map_err(|e| error("the store of a matchmaker does not open", e))?;
+            .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
         let Some((journal, _recovery)) = opened else {
-            return Err(error("the store of a matchmaker", "it was never formatted"));
+            return Err(refused(
+                "the store of a matchmaker",
+                "it was never formatted",
+            ));
         };
         if journal.meta() != MARK {
-            return Err(error("the store of a matchmaker", "it holds another store"));
+            return Err(refused(
+                "the store of a matchmaker",
+                "it holds another store",
+            ));
         }
         let mut scalars = MatchmakerHardState::default();
         let mut registrations = BTreeMap::new();
@@ -136,11 +142,12 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let replayed = journal
             .replay(..)
             .await
-            .map_err(|e| error("the store of a matchmaker does not read", e))?;
+            .map_err(|e| failed("the store of a matchmaker does not read", e))?;
         for (position, read) in replayed {
             // A damaged record of a matchmaker stops it: the core replaces
             // a matchmaker whose state is lost.
-            let entry = read.map_err(|e| error("a record of a matchmaker does not read", e))?;
+            let entry =
+                read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
             if position == SCALARS {
                 scalars = decode(&entry.payload)?;
             } else {
@@ -163,7 +170,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
 
     async fn persist(&mut self, writes: &[MatchmakerWriteOp]) -> io::Result<()> {
         let Some(open) = &mut self.open else {
-            return Err(error("a matchmaker store", "it persists before a load"));
+            return Err(refused("a matchmaker store", "it persists before a load"));
         };
         let mut registry = open.registry.clone();
         for write in writes {
@@ -189,7 +196,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
                 .collect();
             for ballot in dropped {
                 if let Some(position) = positions.remove(&ballot) {
-                    batch.clear(position..position + 1);
+                    batch.clear(position..=position);
                 }
             }
         }
@@ -220,7 +227,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         }
         let committed = match open.journal.commit(batch).await {
             Ok(()) => merge(&mut open.journal).await,
-            Err(failed) => Err(error("a batch of a matchmaker did not commit", failed)),
+            Err(failed) => Err(commit_failed(
+                "a batch of a matchmaker did not commit",
+                failed,
+            )),
         };
         match committed {
             Ok(()) => {
