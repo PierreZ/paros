@@ -238,6 +238,29 @@ impl Cluster {
             && !self.matchmaker(id).holds_a_bootstrap()
     }
 
+    /// The driver of node `id` carries the controller's `Republish` (rule
+    /// 15): it tells matchmaker `to` the set of `generation`, when the node
+    /// runs and believes that set.
+    pub(super) fn republish_believed(
+        &mut self,
+        id: NodeId,
+        generation: MatchmakerGeneration,
+        to: MatchmakerId,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(believed) = self
+            .node(id)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set().cloned())
+        else {
+            return;
+        };
+        if believed.generation == generation && generation.0 > 0 {
+            Self::republish(id, to, &believed, cx);
+        }
+    }
+
     /// Tell matchmaker `to` the set `set` that node `from` knows was chosen.
     fn republish(from: NodeId, to: MatchmakerId, set: &MatchmakerSet, cx: &mut Cx<'_, Self>) {
         cx.send(Envelope {

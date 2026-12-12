@@ -278,6 +278,11 @@ impl Cluster {
                     self.finish(leader, generation, target, cx);
                 }
             }
+            Order::Republish {
+                leader,
+                generation,
+                matchmaker,
+            } => self.republish_believed(leader, generation, matchmaker, cx),
         }
     }
 

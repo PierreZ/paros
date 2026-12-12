@@ -167,6 +167,7 @@ majorities).
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: order to finish a handover` | rule 3a: a handover that its node left is finished (#1715) |
+| mark | `paros-journal: controller: order to republish the set` | rule 15: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
 | mark | `paros-journal: controller: hold, the leadership moves` | rule 2: a higher ballot, no order |
 | mark | `paros-journal: controller: hold, the matchmakers` | rule 3: the matchmakers are not a majority, no order |
@@ -208,4 +209,5 @@ majorities).
 | count | `vote` | a node makes a vote durable |
 | count | `promise sent` | a node sends a promise |
 | count | `vote sent` | a node sends a vote |
-| count | `named` | a node reports whether a configuration names it |
+| count | `node report` | a node reports its state to the judge of the quiet tail |
+| count | `matchmaker report` | a matchmaker reports its state to the judge of the quiet tail |

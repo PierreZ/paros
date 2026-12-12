@@ -23,6 +23,9 @@
 //! matchmaker that missed the publication answers a later request as
 //! inactive, or as a member of an older set: the node tells it the set that
 //! it knows was chosen (the `Chosen` request, relayed as the core allows).
+//! A steady leader sends no matchmaking request, so the journal controller
+//! asks the leader to tell a member of the set in force that its feedback
+//! shows behind ([`ClientCall::Republish`]).
 //!
 //! The reconfigurer keeps one value on disk: the round of its decree. The
 //! node writes each new round to its round storage before a request of that
@@ -31,6 +34,7 @@
 //!
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
 //! [`ClientCall::FinishHandover`]: crate::wire::ClientCall::FinishHandover
+//! [`ClientCall::Republish`]: crate::wire::ClientCall::Republish
 
 use moonpool_buggify::hint;
 use paros_consensus::WriteOp;
@@ -164,6 +168,28 @@ where
         hint!("paros-journal: a node finishes a stopped handover").await;
         self.flush_handover().await?;
         Ok(true)
+    }
+
+    /// Tells matchmaker `to` that the set of `generation` was chosen, when
+    /// this node believes that set: the journal controller asks it for a
+    /// member of the set in force that missed the publication (rule 15 of
+    /// `paros_controller::rules`), since a steady leader sends no
+    /// matchmaking request and so never meets the member's refusal.
+    /// Whether it sent the `Chosen`.
+    pub(super) async fn republish_believed(
+        &self,
+        generation: MatchmakerGeneration,
+        to: MatchmakerId,
+    ) -> bool {
+        let Some(believed) = self.core.matchmaker_set().cloned() else {
+            return false;
+        };
+        if believed.generation != generation || generation.0 == 0 {
+            return false;
+        }
+        hint!("paros-journal: a node tells a matchmaker the set in force").await;
+        self.republish(to, &believed).await;
+        true
     }
 
     /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds

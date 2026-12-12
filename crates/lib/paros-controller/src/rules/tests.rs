@@ -1059,3 +1059,152 @@ fn rules_10_to_13_replace_a_higher_silent_member_when_the_lowest_has_no_spare() 
         reconfigure_to(majority(&[1, 2, 4, 5, 6]))
     );
 }
+
+// ---- rule 15 --------------------------------------------------------------
+
+/// The set of generation 1 with the members `{0, 1, 2}`.
+fn second_set() -> MatchmakerSet {
+    MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    )
+}
+
+/// A view where node 1 leads `config`, matchmakers 0 and 1 serve the set
+/// of generation 1, and matchmaker 2 reports `lagging`.
+fn lagging_view(config: &AcceptorConfig, lagging: MatchmakerFeedback) -> View {
+    let mut view = view_of(config, &[], &[1, 2, 3]);
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            set: second_set(),
+            ..matchmaker(id, config)
+        });
+    }
+    view.observe_matchmaker(lagging);
+    view
+}
+
+fn republish_to(matchmaker: u64) -> Decision {
+    Decision::Order(Order::Republish {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(1),
+        matchmaker: MatchmakerId(matchmaker),
+    })
+}
+
+#[test]
+fn rule_15_tells_a_member_that_missed_the_publication() {
+    let config = majority(&[1, 2, 3]);
+    // Matchmaker 2 froze generation 0 and never heard the successor.
+    let view = lagging_view(
+        &config,
+        MatchmakerFeedback {
+            active: false,
+            stopped_toward: Some(second_set().members().to_vec()),
+            ..matchmaker(2, &config)
+        },
+    );
+    assert_eq!(decide(&view), republish_to(2));
+    // It holds the bootstrap of generation 1, and was never told.
+    let view = lagging_view(
+        &config,
+        MatchmakerFeedback {
+            set: second_set(),
+            active: false,
+            ..matchmaker(2, &config)
+        },
+    );
+    assert_eq!(decide(&view), republish_to(2));
+}
+
+#[test]
+fn rule_15_tells_nothing_to_a_member_that_serves_or_to_a_set_never_published() {
+    let config = majority(&[1, 2, 3]);
+    let view = lagging_view(
+        &config,
+        MatchmakerFeedback {
+            set: second_set(),
+            ..matchmaker(2, &config)
+        },
+    );
+    assert_eq!(decide(&view), Decision::Steady);
+    // An inactive member of generation 0 that keeps no stopped target: its
+    // store was lost, and generation 0 was never published.
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(2, &config)
+    });
+    assert_eq!(decide(&view), Decision::Steady);
+    // A stale feedback of a lagging member.
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(2, &config)
+    });
+    for _ in 0..=POLICY.max_age {
+        view.tick();
+    }
+    view.observe_node(leader(&config, &[]));
+    view.observe_node(follower(2, &config));
+    view.observe_node(follower(3, &config));
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            set: second_set(),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Steady);
+}
+
+#[test]
+fn rule_15_takes_the_place_of_a_hold_never_of_an_order() {
+    let lagging = |config: &AcceptorConfig| MatchmakerFeedback {
+        set: second_set(),
+        active: false,
+        ..matchmaker(2, config)
+    };
+    // Rule 14 replaces the silent member: the replacement goes first.
+    let (config, mut view) = silent_three(&[4]);
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            set: second_set(),
+            ..matchmaker(id, &config)
+        });
+    }
+    view.observe_matchmaker(lagging(&config));
+    assert_eq!(
+        evaluate(&view, &[spare(4)], &POLICY),
+        reconfigure_to(majority(&[1, 2, 4]))
+    );
+    // Rule 10 holds: no spare can replace it, so the member is told.
+    assert_eq!(evaluate(&view, &[], &POLICY), republish_to(2));
+}
+
+#[test]
+fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
+    let config = majority(&[1, 2, 3]);
+    let third = MatchmakerSet::new(
+        MatchmakerGeneration(2),
+        vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+    );
+    let mut view = view_of(&config, &[], &[1, 2, 3]);
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            set: third.clone(),
+            ..matchmaker(id, &config)
+        });
+    }
+    // Matchmaker 2 still serves generation 0: it missed two publications.
+    view.observe_matchmaker(matchmaker(2, &config));
+    let told = Decision::Order(Order::Republish {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(2),
+        matchmaker: MatchmakerId(2),
+    });
+    assert_eq!(decide(&view), told);
+    // A member that cannot activate (it lost its store) is told again at
+    // each evaluation, while its feedback is fresh (L26).
+    view.tick();
+    assert_eq!(decide(&view), told);
+}

@@ -147,11 +147,13 @@ impl Disks {
 
     /// Records that moonpool wiped the disk of node `task`: the node is
     /// blank now. A disk that the node did not format yet is blank too: the
-    /// machine lost it. Returns whether the disk held stores: `false` when
-    /// it was blank already, or never formatted.
+    /// machine lost it, and the node never runs under its id. Returns
+    /// whether the node lost its disk now (`false` when it was blank
+    /// already), so that the loss is recorded once, also for a node that
+    /// never ran: the judges must know every node that is gone for good.
     #[must_use]
     pub fn wipe(&self, task: TaskId) -> bool {
-        self.lock().insert(task, Disk::Blank) == Some(Disk::Formatted)
+        self.lock().insert(task, Disk::Blank) != Some(Disk::Blank)
     }
 
     /// Is the disk of node `task` blank: wiped?
@@ -211,5 +213,26 @@ impl Disks {
             id,
             store_config(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Disk, Disks};
+    use crate::topology::TaskId;
+
+    #[test]
+    fn a_wipe_counts_once_also_before_the_first_format() {
+        let disks = Disks::default();
+        // A node that never formatted its disk loses it all the same.
+        assert!(
+            disks.wipe(TaskId(1)),
+            "a wipe before the first format is a loss"
+        );
+        assert!(disks.blank(TaskId(1)));
+        assert!(!disks.wipe(TaskId(1)), "a blank disk is lost once");
+        disks.lock().insert(TaskId(2), Disk::Formatted);
+        assert!(disks.wipe(TaskId(2)));
+        assert!(!disks.wipe(TaskId(2)));
     }
 }
