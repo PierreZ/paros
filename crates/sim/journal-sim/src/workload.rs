@@ -27,6 +27,16 @@
 //! while the faults run, and the clients keep writing across it: the chain
 //! must stay unbroken across every change.
 //!
+//! **Wipes.** From [`Level::Wipe`] on, a seed whose swarm turns wipes on
+//! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
+//! nodes, and the system runs a journal controller that replaces a wiped
+//! node with a spare. The operator then makes no move and asks no
+//! retirement: the controller does that work, and two actors that each
+//! think they own the members would break the rules of an operator. It may
+//! still hand the matchmakers over. In the quiet tail, the workload waits
+//! until the configuration in force names no wiped node, or no fresh spare
+//! is left ([`System::wipes`]): the journal must heal with nobody watching.
+//!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
 //! `H` = [`Digest::EMPTY`], `N` = 0. A block `b` at position `N` links to
@@ -422,6 +432,17 @@ const RECONFIGURE: u8 = 4;
 const RETIRE: u8 = 5;
 const HAND_OVER: u8 = 6;
 
+/// The swarm id of the wipes of a disk.
+const WIPE: u8 = 7;
+
+/// Does this seed wipe disks at `level`? From [`Level::Wipe`] on, the swarm
+/// of each seed decides. A system reads it to run its controller, and to
+/// tell moonpool which wipes it survives.
+#[must_use]
+pub fn wipes_on(level: Level) -> bool {
+    level >= Level::Wipe && swarm_op_enabled(WIPE)
+}
+
 /// The operator: it changes the members of the journal while the clients
 /// write.
 ///
@@ -471,11 +492,15 @@ impl Operator<'_> {
         ctx: &'a SimContext,
         registry: &'a Registry,
         journal: &'a dyn JournalClient,
+        level: Level,
     ) -> Option<Operator<'a>> {
-        let retire = swarm_op_enabled(RETIRE);
+        // A seed that wipes disks runs a controller, which owns the
+        // members: the operator then only hands the matchmakers over.
+        let members = !wipes_on(level);
+        let retire = members && swarm_op_enabled(RETIRE);
         // A node retires only after a move took it out: a seed that retires
         // nodes also moves the journal.
-        let moves = swarm_op_enabled(RECONFIGURE) || retire;
+        let moves = members && (swarm_op_enabled(RECONFIGURE) || retire);
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then(|| Operator {
             ctx,
@@ -667,7 +692,7 @@ impl Workload for JournalWorkload {
         });
         let operator = async {
             if let Some(mut operator) =
-                Operator::enabled(ctx, &registry, connection.client.as_ref())
+                Operator::enabled(ctx, &registry, connection.client.as_ref(), self.level)
             {
                 operator.run(end).await;
             }
@@ -701,11 +726,23 @@ impl Workload for JournalWorkload {
             written: 0,
             tail: (Seq(0), Digest::EMPTY),
         };
+        let system = Arc::clone(&self.system);
+        let quiet = async {
+            reader.read_all(end).await?;
+            healed(
+                ctx,
+                &registry,
+                system.as_ref(),
+                connection.client.as_ref(),
+                end,
+            )
+            .await
+        };
         let liveness = moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
                 "the network runtime of the client stopped".into(),
             )),
-            result = reader.read_all(end) => result,
+            result = quiet => result,
         };
         // The judges run also when the last reads fail: a liveness error
         // must not hide a safety red.
@@ -721,6 +758,83 @@ impl Workload for JournalWorkload {
                 red.join("; ")
             ))),
         }
+    }
+}
+
+/// Waits until the journal healed from every wipe, with nobody watching,
+/// until `end`: no move is under way, and the configuration in force names
+/// no wiped node, or no fresh spare is left to replace one. A fresh spare
+/// is a spare node that is not a member, was not wiped, and never sent a
+/// vote (a vote leaves only to a leader whose configuration names the
+/// node; a spare also writes the records that it catches up, so a durable
+/// record proves nothing). The controller offers only fresh spares, so a
+/// journal whose spares all went to other silent members cannot heal, and
+/// that is its contract.
+/// Nothing to wait for when no disk was wiped. The wipes are read again at
+/// each poll: a process wiped late boots again during the tail.
+async fn healed(
+    ctx: &SimContext,
+    registry: &Registry,
+    system: &dyn System,
+    journal: &dyn JournalClient,
+    end: u64,
+) -> SimulationResult<()> {
+    let mut last = None;
+    loop {
+        let events = registry.since(0);
+        let mut wipes = system.wipes(ctx);
+        let mut acted = BTreeSet::new();
+        for event in &events {
+            match event.event {
+                Event::Wiped { acceptor } => {
+                    wipes
+                        .wiped
+                        .extend(u16::try_from(acceptor.0).ok().map(TaskId));
+                }
+                Event::VoteSent { acceptor, .. } => {
+                    acted.extend(u16::try_from(acceptor.0).ok().map(TaskId));
+                }
+                _ => {}
+            }
+        }
+        if wipes.wiped.is_empty() {
+            return Ok(());
+        }
+        if now_ms(ctx) > end {
+            return Err(SimulationError::InvalidState(format!(
+                "liveness: the journal did not heal from the wipe of nodes {:?} within \
+                 {QUIET_FOR:?}; it last answered {last:?}",
+                wipes.wiped
+            )));
+        }
+        let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
+        registry.record(
+            now_ms(ctx),
+            Event::Change {
+                change: Change::Members,
+                answer: answer.clone(),
+            },
+        );
+        if let ChangeAnswer::Members {
+            members, moving, ..
+        } = &answer
+            && !moving
+        {
+            let whole = members.iter().all(|member| !wipes.wiped.contains(member));
+            let fresh = wipes.spares.iter().any(|spare| {
+                !members.contains(spare) && !wipes.wiped.contains(spare) && !acted.contains(spare)
+            });
+            if whole {
+                assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
+                return Ok(());
+            }
+            if !fresh {
+                assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
+                return Ok(());
+            }
+        }
+        last = Some(answer);
+        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
     }
 }
 

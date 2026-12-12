@@ -4,11 +4,14 @@
 //! [`Disks`]: the storage of each task, in memory, in the state of the
 //! iteration. A persist is durable when it returns, and a disk survives
 //! every reboot of its process. It never tears, rots or loses a write: it
-//! is honest for the levels with no storage fault (up to [`Level::LongDown`]),
+//! is honest for the levels with no storage fault (up to [`Level::Wipe`]),
 //! and for no level above them. It lives outside the simulated processes,
-//! like the registry: a process that reboots finds its disk again.
+//! like the registry: a process that reboots finds its disk again. When
+//! moonpool wipes the disk of a process, the system under test wipes the
+//! disks of its nodes here ([`Disks::wipe`]): a wiped node disk is blank,
+//! with no identity mark, and stays blank.
 //!
-//! [`Level::LongDown`]: crate::level::Level::LongDown
+//! [`Level::Wipe`]: crate::level::Level::Wipe
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -31,6 +34,8 @@ const DISKS: &str = "journal-sim stand-in disks";
 #[derive(Clone, Debug)]
 enum Disk {
     Node(MemStorage),
+    /// The disk of a node after a wipe: no identity mark, nothing else.
+    Blank,
     Matchmaker(MemRegistry),
 }
 
@@ -72,6 +77,52 @@ impl Disks {
         NodeDisk {
             disks: self.clone(),
             task,
+        }
+    }
+
+    /// Wipes the disk of node `task`, and the round of its handover. A
+    /// disk that the node did not create yet is blank too: the machine
+    /// lost it. Returns whether it held anything: `false` when it was
+    /// blank already, or never created.
+    ///
+    /// # Panics
+    ///
+    /// When `task` is a matchmaker: no level wipes the disk of one.
+    #[must_use]
+    pub fn wipe(&self, task: TaskId) -> bool {
+        let mut stores = self.lock();
+        stores.rounds.remove(&task);
+        let disk = stores.tasks.entry(task).or_insert(Disk::Blank);
+        assert!(
+            !matches!(disk, Disk::Matchmaker(_)),
+            "the disk of a matchmaker is never wiped"
+        );
+        let held = matches!(disk, Disk::Node(_));
+        *disk = Disk::Blank;
+        held
+    }
+
+    /// Is the disk of node `task` blank: wiped?
+    #[must_use]
+    pub fn blank(&self, task: TaskId) -> bool {
+        matches!(self.lock().tasks.get(&task), Some(Disk::Blank))
+    }
+
+    /// Formats the blank disk of node `task` again with `config`. Only a
+    /// planted break does it: it gives the wiped node its old id back.
+    ///
+    /// # Panics
+    ///
+    /// When the disk is not blank.
+    pub fn format_again(&self, task: TaskId, config: Config) {
+        let mut stores = self.lock();
+        let disk = stores.tasks.get_mut(&task);
+        assert!(
+            matches!(disk, Some(Disk::Blank)),
+            "only a blank disk is formatted again"
+        );
+        if let Some(disk) = disk {
+            *disk = Disk::Node(MemStorage::new(config));
         }
     }
 
@@ -147,6 +198,7 @@ impl Storage for NodeDisk {
     fn load(&mut self) -> impl Future<Output = io::Result<Option<MemStorage>>> {
         std::future::ready(match self.disks.lock().tasks.get(&self.task) {
             Some(Disk::Node(disk)) => Ok(Some(disk.clone())),
+            Some(Disk::Blank) => Ok(None),
             _ => Err(io::Error::other("the disk of a node is not a node's")),
         })
     }
@@ -157,6 +209,7 @@ impl Storage for NodeDisk {
                 disk.apply(writes);
                 Ok(())
             }
+            Some(Disk::Blank) => Err(io::Error::other("the disk of the node was wiped")),
             _ => Err(io::Error::other("the disk of a node is not a node's")),
         })
     }

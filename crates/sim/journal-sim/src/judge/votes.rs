@@ -2,8 +2,8 @@
 //! voted.
 //!
 //! It reads only the events of the system under test (`Boot`, `Promise`,
-//! `Vote`, `PromiseSent`, `VoteSent`) and holds each acceptor to four
-//! rules:
+//! `Vote`, `PromiseSent`, `VoteSent`, `Wiped`) and holds each acceptor to
+//! five rules:
 //!
 //! - its promise never goes down: each `Promise`, and the promise of each
 //!   `Boot`, is at or above the highest promise it reported before;
@@ -23,7 +23,11 @@
 //! - write before send: a `PromiseSent` comes after a durable promise at or
 //!   above its ballot, and a `VoteSent` after the durable `Vote` of the same
 //!   slot, ballot and value. A promise or a vote that leaves before it is
-//!   durable can be taken back by a crash.
+//!   durable can be taken back by a crash;
+//! - a wiped acceptor never runs again under its id: after `Wiped`, any
+//!   event of that acceptor is red. Its disk lost its promises and votes,
+//!   so under its old id it could vote against what it promised. It may
+//!   come back only as a new node.
 //!
 //! The judges of the answers can miss a broken flight rule: a crash takes
 //! back a promise, and no read sees it until another fault meets it. This
@@ -43,6 +47,8 @@ pub struct Votes {
     voted: BTreeMap<(AcceptorId, u64, Ballot), u64>,
     /// The acceptors that hold a durable vote, by slot, ballot and value.
     holders: BTreeMap<(u64, Ballot, u64), BTreeSet<AcceptorId>>,
+    /// The acceptors whose disk was wiped.
+    wiped: BTreeSet<AcceptorId>,
     verdict: Option<Verdict>,
 }
 
@@ -109,7 +115,28 @@ impl Votes {
 
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         let at = event.seq;
+        let acting = match &event.event {
+            Event::Boot { acceptor, .. }
+            | Event::Promise { acceptor, .. }
+            | Event::Vote { acceptor, .. }
+            | Event::PromiseSent { acceptor, .. }
+            | Event::VoteSent { acceptor, .. } => Some(*acceptor),
+            _ => None,
+        };
+        if let Some(acceptor) = acting.filter(|acceptor| self.wiped.contains(acceptor)) {
+            return Some(red(
+                at,
+                format!(
+                    "acceptor {} came back under its id after its disk was wiped",
+                    acceptor.0
+                ),
+            ));
+        }
         match &event.event {
+            Event::Wiped { acceptor } => {
+                self.wiped.insert(*acceptor);
+                None
+            }
             Event::Boot {
                 acceptor,
                 promise,

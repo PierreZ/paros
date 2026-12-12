@@ -17,12 +17,21 @@
 //! | [`Level::Messages`] | slow, lost, cut and delayed connections, flipped bits, the retry of a call | no acknowledged write is lost, and the order holds |
 //! | [`Level::Cuts`] | cuts of the network, clocks that drift | the same, and the journal serves again when the cut ends |
 //! | [`Level::LongDown`] | a process down for a long time, then back with its data | the journal serves while a minority is down, and a process that returns catches up |
+//! | [`Level::Wipe`] | the disk of a process is wiped; the system decides which processes may lose their disk | the journal heals with nobody watching, and a wiped node never comes back under its id |
 //! | [`Level::TornWrite`] | a torn write at a crash, disk errors, a slow disk | a torn batch keeps all or nothing |
 //! | [`Level::Rot`] | a rotted, misdirected or phantom write | a rotted record is seen at boot |
 //! | [`Level::Top`] | every family above, a subset drawn for each seed, plus a busy CPU, a machine that is alive but slow and moonpool's buggify knobs (`Chaos::BuggifyKnobs`, new at this level) | stage 1 is done |
 //!
-//! No disk is wiped and no process is lost for good at any level (Pierre,
-//! 2026-12-11): a process always restarts with its data. Each surface runs
+//! No process is lost for good at any level (Pierre, 2026-12-11): a process
+//! always restarts. Below [`Level::Wipe`] it restarts with its data. From
+//! [`Level::Wipe`] on (step 5 of the plan: wipe the storage of a Paxos
+//! node, never of a matchmaker), a process may restart with an empty disk:
+//! a regime of its own draws only wipes, at most one process at a time, and
+//! at most one wiped process that is not healed in each run (a
+//! [`WipeBudget`] that heals only on a signal, which no system gives yet).
+//! The system says which wipes it survives with a kill policy
+//! (`moonpool_sim::KillPolicy`): any other wipe runs as a crash. So a seed
+//! at this level always has reboots, whatever its swarm draws. Each surface runs
 //! in swarm mode: each seed turns on a subset of the families that its
 //! level allows, so a seed with only one family happens as often as a seed
 //! with all of them (swarm testing).
@@ -31,16 +40,17 @@ use std::ops::Range;
 
 use moonpool_sim::{
     Attrition, AttritionScope, AttritionVictims, Chaos, ChaosMode, GrayFailure, NetworkFault,
-    NetworkFaultMask, SimulationBuilder, StorageFault, StorageFaultMask,
+    NetworkFaultMask, SimulationBuilder, StorageFault, StorageFaultMask, WipeBudget, WipeHeal,
 };
 
 use crate::system::System;
 
 /// One fault level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     /// No fault family of the simulation. The `buggify!` points of the
     /// system under test still fire.
+    #[default]
     Calm,
     /// A clean reboot or a crash of a process. A crash loses the writes
     /// that no sync covered, and nothing else.
@@ -53,6 +63,8 @@ pub enum Level {
     /// A process that stays down for a long time, then restarts with its
     /// data.
     LongDown,
+    /// The disk of a process is wiped, when the system survives it.
+    Wipe,
     /// A torn write at a crash, disk errors and a slow disk.
     TornWrite,
     /// A rotted, misdirected or phantom write.
@@ -65,12 +77,13 @@ pub enum Level {
 
 impl Level {
     /// Every level, from the lowest.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Calm,
         Self::Reboot,
         Self::Messages,
         Self::Cuts,
         Self::LongDown,
+        Self::Wipe,
         Self::TornWrite,
         Self::Rot,
         Self::Top,
@@ -177,10 +190,29 @@ impl Level {
                     recovery_delay_ms: Some(self.recovery()),
                     grace_period_ms: None,
                     scope: AttritionScope::PerProcess,
-                    victims,
+                    victims: victims.clone(),
                     wipe_budget: None,
                 },
                 mode: ChaosMode::Swarm,
+            });
+        }
+        if self >= Self::Wipe {
+            chaos.push(Chaos::Attrition {
+                config: Attrition {
+                    max_dead: 1,
+                    prob_graceful: 0.0,
+                    prob_crash: 0.0,
+                    prob_wipe: 1.0,
+                    recovery_delay_ms: Some(self.recovery()),
+                    grace_period_ms: None,
+                    scope: AttritionScope::PerProcess,
+                    victims,
+                    wipe_budget: Some(WipeBudget {
+                        max_unhealed: 1,
+                        heal: WipeHeal::Signal,
+                    }),
+                },
+                mode: ChaosMode::Random,
             });
         }
         if self >= Self::Messages {

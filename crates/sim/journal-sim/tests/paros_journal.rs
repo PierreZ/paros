@@ -6,8 +6,10 @@
 //! The network is paros-journal-moonpool on moonpool-rpc, so the faults of
 //! the moonpool network reach the journal. The storage is the stand-in in
 //! memory (`journal_sim::under_test::stand_in`), which is honest up to the
-//! long-down level: the levels with storage faults come with the storage of
-//! paros-journal-moonpool.
+//! wipe level: the levels with storage faults come with the storage of
+//! paros-journal-moonpool. From the wipe level on, moonpool wipes the disk
+//! of a process that runs Paxos nodes, and the journal must heal onto a
+//! spare with nobody watching.
 
 use journal_sim::campaign::{Campaign, Report};
 use journal_sim::level::Level;
@@ -16,13 +18,25 @@ use journal_sim::under_test::ParosJournal;
 /// The seeds of each level.
 const SEEDS: usize = 20;
 
+/// The seeds of the wipe level: only a seed whose swarm turns wipes on
+/// wipes a disk (about half), and the operator of such a seed neither moves
+/// nor retires, so the level runs more seeds to see every kind of answer.
+const WIPE_SEEDS: usize = 60;
+
 /// Runs [`SEEDS`] seeds at `level`, and checks that every seed is green and
 /// that the seeds did each kind of call and each change of the operator:
 /// the judges read runs that did something. A move or a handover must also
 /// reach the simulation as a `shard!` move that starts and ends, and a
 /// handover must end with the leader on a later matchmaker set.
 fn green_at(level: Level) -> Report {
-    let report = Campaign::new(ParosJournal, level).seeds(SEEDS).run();
+    let seeds = if level >= Level::Wipe {
+        WIPE_SEEDS
+    } else {
+        SEEDS
+    };
+    let report = Campaign::new(ParosJournal::default(), level)
+        .seeds(seeds)
+        .run();
     assert!(report.is_green(), "{report:#?}");
     for kind in [
         "written",
@@ -85,4 +99,43 @@ fn the_journal_is_green_across_cuts() {
 #[test]
 fn the_journal_is_green_when_a_process_stays_down() {
     green_at(Level::LongDown);
+}
+
+/// The disk of a process that runs Paxos nodes (never matchmakers) is
+/// wiped. Its nodes never run again under their ids, and the journal
+/// controller moves the journal onto a spare: the quiet tail waits until
+/// the configuration in force names no wiped node.
+#[test]
+fn the_journal_heals_a_wiped_node() {
+    let report = green_at(Level::Wipe);
+    assert!(
+        report.recorded("wiped") > 0,
+        "no seed wiped a node: {:?}",
+        report.answers
+    );
+}
+
+/// The planted break: a node whose disk was wiped runs again under its old
+/// id, on a disk formatted again. The judge of votes turns red, and for no
+/// other reason.
+#[test]
+fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
+    let report = Campaign::new(ParosJournal::rebooking_wiped(), Level::Wipe)
+        .seeds(WIPE_SEEDS)
+        .run();
+    assert!(
+        !report.red.is_empty(),
+        "no seed turned red: {:?}",
+        report.answers
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge votes:")
+                && red
+                    .cause
+                    .contains("came back under its id after its disk was wiped"),
+            "red for another reason: {}",
+            red.cause
+        );
+    }
 }

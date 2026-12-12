@@ -13,14 +13,17 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
 - `src/judge.rs` and `src/judge/`: the four judges (chain, fresh reads,
-  fence, votes). Pure state machines over the stream.
+  fence, votes; votes also turns red on any event of a wiped acceptor).
+  Pure state machines over the stream.
 - `src/workload.rs`: the workload. The writers write one hash chain
   (Pierre, 2026-12-11): `H = hash(H, b)`, `N + 1`, and an `AppendBlock`
   event with `N` and `H` for each acknowledged block. Swarm testing of the
   kinds of call. The `Operator` moves the journal onto a new majority of the
   pool, retires nodes that left, and hands the matchmaker set over to 3 or 5
   matchmakers of the matchmaker pool, when the swarm turns it on (swarm ids
-  4, 5 and 6; a seed that retires also moves). It never names a node that it
+  4, 5 and 6; a seed that retires also moves). Swarm id 7 turns wipes on
+  from the wipe level; such a seed runs controllers, so its operator only
+  hands the matchmakers over, and its quiet tail waits for the heal. It never names a node that it
   asked to retire, and never retires a node that a move it sent from the
   configuration in force names. A handover is a compare-and-set on the
   generation that it read.
@@ -42,7 +45,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/under_test.rs` and `src/under_test/`: the system under test, one
   journal of `paros-journal` (2F + 1 nodes, 0 to 3 spare nodes, 2M + 1
   matchmakers and 0 to 2 spare matchmakers, drawn), run by the runner, with a handle as the client. A
-  node that retired is never started again in its iteration (`Retired`). `recorded.rs` holds the
+  node that retired is never started again in its iteration (`Retired`). A seed that wipes
+  disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
+  controllers, has a spare node at least, keeps the matchmakers in the first process
+  (`Shape::kept`, `Placement::Split`), and publishes a `KillPolicy`: moonpool wipes only a
+  process with no matchmaker, and with no more nodes that may hold data than `F` and than
+  the fresh spares elsewhere (the shard gate is the second guard); the wipe levels draw
+  4 to 8 processes. The quiet tail waits until no wiped node is a member, or no fresh
+  spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
+  `Event::Wiped` once and never runs again; `ParosJournal::rebooking_wiped` is the planted
+  break that formats it again under its old id. `recorded.rs` holds the
   wrappers that call the `Recorder`; `stand_in.rs` holds the storage in
   memory, honest at the levels without storage faults, until the storage of
   paros-journal-moonpool exists. The network is paros-journal-moonpool on
@@ -50,11 +62,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   for each connection of the workload. The only module that knows a paros
   crate.
 - `tests/paros_journal.rs`: the journal at each level without storage
-  faults (calm, reboot, messages, cuts, long down), green on drawn
+  faults (calm, reboot, messages, cuts, long down, wipe), green on drawn
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-  recorded event.
+  recorded event; at the wipe level a wiped node, and the quiet tail waits
+  until the configuration in force names no wiped node (the heal). The
+  planted break of a wiped node that comes back under its id turns red in
+  the judge of votes.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk
