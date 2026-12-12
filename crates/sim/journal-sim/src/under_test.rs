@@ -179,9 +179,10 @@ const STALL: &str = "journal-sim handover stall";
 /// How many beats with no progress a node of this seed lets a handover
 /// of the matchmakers run before it gives it up, drawn on the first call:
 /// half of the seeds keep the default, the others give up after 2 to 20
-/// beats. A handover given up in its decree leaves the set stopped, rule
-/// 3a of the controller has it finished on a new decree round, and that
-/// round adopts the vote of the round before it (P2c).
+/// beats. A handover given up in its decree leaves the set stopped; a
+/// node finishes it on a new decree round (on the order of rule 3a of the
+/// controller, or when it meets a `Stopped` answer), and that round adopts
+/// the vote of the round before it (P2c).
 fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     if let Some(stall) = ctx.state().get::<u64>(STALL) {
         return stall;

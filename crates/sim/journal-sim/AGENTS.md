@@ -129,7 +129,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (`handover_stall`), so a handover given up in its decree is finished on
   a new round that adopts the earlier vote; half of the seeds run small
   pages of the core (`core_pages`: recovery, promise, re-send and apply
-  pages of 1 to 8 entries), so each walks its continuation. A seed that wipes
+  pages of 1 to 8 entries), so a long one walks its continuation. A seed that wipes
   disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
   controllers (placed freely: a task of their own that may share a process
   with a node), has a spare node at least, keeps the matchmakers in the first process
