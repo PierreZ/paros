@@ -299,8 +299,15 @@ impl<N: Network> Controller<'_, N> {
                 node,
                 generation,
                 target,
-                ..
-            } => (node, ClientCall::FinishHandover { generation, target }),
+                replaced,
+            } => (
+                node,
+                ClientCall::FinishHandover {
+                    generation,
+                    target,
+                    replaced,
+                },
+            ),
             Order::HandOver {
                 leader,
                 generation,

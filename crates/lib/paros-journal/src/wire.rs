@@ -170,8 +170,12 @@ pub enum ClientCall {
     FinishHandover {
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
-        /// The target that the stop named.
+        /// The target that the stop named, or that target with its silent
+        /// members replaced.
         target: Vec<MatchmakerId>,
+        /// The silent members of the kept target that `target` replaces;
+        /// empty when `target` is the kept target.
+        replaced: Vec<MatchmakerId>,
     },
     /// An operator call to the node that receives it: tell `matchmaker`
     /// that the set of `generation` was chosen, if the node believes that

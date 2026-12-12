@@ -50,6 +50,13 @@
 //! in place: its promises, votes and registrations are gone, and no peer
 //! holds what it promised.
 //!
+//! **Witness.** Every batch that writes also sets the metainfo (the node
+//! scalars, the matchmaker mark), so the high-water mark of moonpool-journal
+//! names it. moonpool-journal drops an unwitnessed last batch whose hints
+//! are all damaged as a torn write; a witnessed one refuses as damage. So
+//! no store loses a batch that `persist` returned for. The cost is the two
+//! synced metainfo copies of each commit.
+//!
 //! **Shards.** After each open, a store publishes its layout as a whole
 //! copy in the shard that it holds a copy of (`paros_journal::shard`): the
 //! node store and the round store in the shard of the nodes, the matchmaker

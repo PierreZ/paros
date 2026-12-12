@@ -229,8 +229,9 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   finishers then run one decree. Each
   matchmaker now reports the target that it keeps while it is stopped with no successor
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
-  finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
-  target, so any number of finishers choose one successor (`specs/tla/handover/`).
+  finish the handover toward that target (`Order::FinishHandover`). The decree over the stopped
+  set keeps one successor whatever each finisher proposes (`specs/tla/handover/`); a finish
+  proposes the kept target unless a member of it is silent (next item).
 - **A handover whose target lost a member (2026-12-12, the rot level of journal-sim, under
   Pierre's go for #1736).** A reconfigurer waits for the bootstrap of every member of its target
   before its decree, so a member of the kept target that lost its store, or that stays down,
@@ -239,7 +240,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   `Policy::install_ticks` ticks (`View::stopped_for`), rule 3a replaces each member of the kept
   target that sent no feedback for that long by a spare matchmaker that answers, and orders the
   finish toward that new target (`Order::FinishHandover::replaced`). With no fresh leader it
-  orders the fresh node with the highest ballot, the last to campaign, and only to replace. The
+  orders the fresh node with the highest ballot (the lowest on a tie), and only to replace; a node
+  that runs its own finish toward a target with a replaced member gives way to the order. The
   caller that names a new target of live members when a member of the last one is down is the
   `Retarget` of `specs/tla/handover/`, which its liveness checks need. The decree keeps the
   choice safe: a prior vote for the kept target is adopted (P2c), and a chosen set with a lost

@@ -578,8 +578,12 @@ where
             {
                 ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)
             }
-            ClientCall::FinishHandover { generation, target } => {
-                if self.finish(generation, target).await? {
+            ClientCall::FinishHandover {
+                generation,
+                target,
+                replaced,
+            } => {
+                if self.finish(generation, target, &replaced).await? {
                     probe!(
                         reachable,
                         "paros-journal: handover: a controller order finishes it"

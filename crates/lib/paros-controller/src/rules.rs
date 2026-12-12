@@ -311,9 +311,14 @@ fn finish(
     })
 }
 
-/// Rule 3a with no fresh leader: the fresh node with the highest ballot
-/// (the last to campaign, which met the stopped set) finishes the handover
-/// when a member of the kept target is silent. A campaign that meets the
+/// Rule 3a with no fresh leader: the fresh node with the highest ballot,
+/// the lowest of them on a tie, finishes the handover when a member of the
+/// kept target is silent. That ballot is its own when it campaigns, else
+/// the highest it follows, so the node holds the latest belief that the
+/// view shows; any node may run the finish (the decree keeps one
+/// successor), and a node that believes another generation drops the
+/// order. A node that runs its own finish toward a target with a replaced
+/// member gives way to the order. A campaign that meets the
 /// stopped set finishes it toward the kept target by itself, and with a
 /// silent member that finish never ends, so no campaign wins: no leader
 /// can take the order of rule 3a.

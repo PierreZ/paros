@@ -86,7 +86,7 @@ use moonpool_sim::{
 };
 
 use crate::edges::{Edge, Edges};
-use crate::event::{CallId, ClientId, Event, Registry};
+use crate::event::{CallId, ClientId, Event, Registry, Stamped};
 use crate::inputs;
 use crate::judge;
 use crate::judge::settle::Settle;
@@ -1559,6 +1559,47 @@ impl Workload for JournalWorkload {
     }
 }
 
+/// The coverage marks of a journal that settled: what it healed from.
+fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
+    let last_wipe = events
+        .iter()
+        .filter(|event| matches!(event.event, Event::Wiped { .. }))
+        .map(|event| event.seq)
+        .max();
+    if events
+        .iter()
+        .any(|event| matches!(event.event, Event::Damaged { .. }))
+    {
+        assert_sometimes!(true, "journal-sim: the journal healed after a damage");
+    }
+    if judge.retired_any() {
+        assert_sometimes!(true, "journal-sim: every node that left retired");
+    }
+    if let Some(last_wipe) = last_wipe {
+        assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
+        if judge.no_spare_left() {
+            assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
+        }
+        // The configuration in force came from a run of a
+        // controller that started after the last wipe: a restart
+        // that remembered nothing of the journal before it.
+        let members: Vec<TaskId> = judge
+            .members()
+            .into_iter()
+            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
+            .collect();
+        if system
+            .controllers(ctx)
+            .moved_by_a_run_after(&members, last_wipe)
+        {
+            assert_sometimes!(
+                true,
+                "journal-sim: controllers restarted, then a heal ended"
+            );
+        }
+    }
+}
+
 /// Waits until the journal settled, with nobody watching, until `end`: the
 /// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
 /// and says what is still open. The tail only waits; the judge decides.
@@ -1587,37 +1628,7 @@ async fn settle(
         let judge = Settle::of(&events);
         let open = judge.unsettled();
         if open.is_empty() {
-            let last_wipe = events
-                .iter()
-                .filter(|event| matches!(event.event, Event::Wiped { .. } | Event::Damaged { .. }))
-                .map(|event| event.seq)
-                .max();
-            if judge.retired_any() {
-                assert_sometimes!(true, "journal-sim: every node that left retired");
-            }
-            if let Some(last_wipe) = last_wipe {
-                assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
-                if judge.no_spare_left() {
-                    assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
-                }
-                // The configuration in force came from a run of a
-                // controller that started after the last wipe: a restart
-                // that remembered nothing of the journal before it.
-                let members: Vec<TaskId> = judge
-                    .members()
-                    .into_iter()
-                    .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-                    .collect();
-                if system
-                    .controllers(ctx)
-                    .moved_by_a_run_after(&members, last_wipe)
-                {
-                    assert_sometimes!(
-                        true,
-                        "journal-sim: controllers restarted, then a heal ended"
-                    );
-                }
-            }
+            settled_marks(ctx, system, &events, &judge);
             return Ok(());
         }
         if now_ms(ctx) > end {

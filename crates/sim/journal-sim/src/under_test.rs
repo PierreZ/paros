@@ -1160,12 +1160,13 @@ impl Tasks for ParosJournal {
     }
 }
 
-/// Records that a store of `task` refused on evidence of damage: the task lost its state (the promises and votes of a node, the
-/// registry of a matchmaker), and it never runs again under its id. The
+/// Records that a store of `task` refused on evidence of damage: the task
+/// lost its state (the promises and votes of a node, the registry of a
+/// matchmaker), and it never runs again under its id. The
 /// shard gate of moonpool placed the damage only where the shard of the
 /// task can lose its copy (the stores publish their layout), so the journal
 /// heals: the controller replaces the node with a spare, and the matchmaker
-/// set goes on with a majority. A damaged store that the gate did not allow
+/// with a handover (rules 3a and 3b). A damaged store that the gate did not allow
 /// would be a red of the judges or of liveness.
 fn damaged(disks: &Disks, task: &Task, matchmaker: bool, recorder: &Recorder) {
     if disks.damage(task.id) {

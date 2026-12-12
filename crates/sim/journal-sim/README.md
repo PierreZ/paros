@@ -239,6 +239,8 @@ majorities).
 | mark | `journal-sim: a node store refused on damage` | rot that the shard gate allowed loses a node's state, and the journal heals onto a spare |
 | mark | `journal-sim: a node boots with a faulty record` | rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL) |
 | mark | `journal-sim: a matchmaker store refused on damage` | rot that the shard gate allowed loses a matchmaker's state, and the set goes on without it |
+| mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
+| mark | `paros-journal: handover: a finish gives way to a new target` | a node gives up its finish toward a target with a silent member for the retarget of rule 3a |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 
 ### The recording wrappers: the judge of votes reads them

@@ -292,7 +292,7 @@ fn damage_everywhere(dir: &Dir, marker: &[u8]) -> usize {
 /// The last batch of votes under an unchanged promise is witnessed by the
 /// metainfo: when its hint and its entry both rot, the store refuses on
 /// damage at the load, and it never returns an image without a vote that
-/// `persist` returned for (#1745).
+/// `persist` returned for.
 #[test]
 fn a_double_fault_of_the_last_batch_refuses_as_damage() {
     let dir = Dir::new("node-double-fault");

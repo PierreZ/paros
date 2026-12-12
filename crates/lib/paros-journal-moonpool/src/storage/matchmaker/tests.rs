@@ -180,7 +180,7 @@ fn every_write_reads_back_as_the_reference_holds_it() {
 /// The last batch of a matchmaker is witnessed by the metainfo: when its
 /// hint and its entry both rot, the store refuses on damage at the load,
 /// and it never returns a registry without a registration that `persist`
-/// returned for (#1745).
+/// returned for.
 #[test]
 fn a_double_fault_of_the_last_batch_refuses_as_damage() {
     let dir = Dir::new("mm-double-fault");

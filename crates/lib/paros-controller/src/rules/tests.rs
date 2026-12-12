@@ -940,6 +940,133 @@ fn rule_3a_keeps_the_target_until_the_stop_stood_long_enough_or_with_no_spare() 
 }
 
 #[test]
+fn rule_3a_replaces_no_member_heard_within_the_install_wait() {
+    // Matchmaker 4 reported once, `install_ticks` ticks ago: not silent yet.
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(4, &config)
+    });
+    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)];
+    for _ in 0..=POLICY.install_ticks {
+        view.observe_node(leader(&config, &[]));
+        view.observe_node(follower(2, &config));
+        view.observe_node(follower(3, &config));
+        for id in 0..2 {
+            view.observe_matchmaker(MatchmakerFeedback {
+                active: false,
+                stopped_toward: Some(target.clone()),
+                ..matchmaker(id, &config)
+            });
+        }
+        view.observe_matchmaker(matchmaker(2, &config));
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            ..matchmaker(5, &config)
+        });
+        view.tick();
+    }
+    assert_eq!(
+        view.matchmakers()[&MatchmakerId(4)].age,
+        POLICY.install_ticks + 1
+    );
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(5)],
+            replaced: vec![MatchmakerId(4)],
+        })
+    );
+    // One tick less: heard within the wait, so kept.
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(4, &config)
+    });
+    for _ in 0..POLICY.install_ticks {
+        view.observe_node(leader(&config, &[]));
+        view.observe_node(follower(2, &config));
+        view.observe_node(follower(3, &config));
+        for id in 0..2 {
+            view.observe_matchmaker(MatchmakerFeedback {
+                active: false,
+                stopped_toward: Some(target.clone()),
+                ..matchmaker(id, &config)
+            });
+        }
+        view.observe_matchmaker(matchmaker(2, &config));
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            ..matchmaker(5, &config)
+        });
+        view.tick();
+    }
+    view.observe_node(leader(&config, &[]));
+    for id in 0..2 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped_toward: Some(target.clone()),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        view.matchmakers()[&MatchmakerId(4)].age,
+        POLICY.install_ticks
+    );
+    assert_eq!(
+        view.stopped_for(MatchmakerGeneration(0)),
+        Some(POLICY.install_ticks)
+    );
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target,
+            replaced: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn the_stop_wait_starts_again_at_a_later_generation_and_names_no_older_one() {
+    let config = majority(&[1, 2, 3]);
+    let mut view = View::new();
+    assert_eq!(view.stopped_for(MatchmakerGeneration(0)), None);
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped_toward: Some(vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)]),
+        ..matchmaker(0, &config)
+    });
+    view.tick();
+    view.tick();
+    assert_eq!(view.stopped_for(MatchmakerGeneration(0)), Some(2));
+    let later = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(3),
+        set: later,
+        active: false,
+        stopped_toward: Some(vec![MatchmakerId(6), MatchmakerId(7), MatchmakerId(8)]),
+        ..matchmaker(3, &config)
+    });
+    assert_eq!(view.stopped_for(MatchmakerGeneration(1)), Some(0));
+    assert_eq!(view.stopped_for(MatchmakerGeneration(0)), None);
+    // A late report of the older stop does not move the wait back.
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped_toward: Some(vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)]),
+        ..matchmaker(1, &config)
+    });
+    assert_eq!(view.stopped_for(MatchmakerGeneration(1)), Some(0));
+}
+
+#[test]
 fn rule_3a_with_no_leader_orders_the_node_of_the_highest_ballot_only_to_replace() {
     let view = stopped_toward_a_silent_member(false, POLICY.install_ticks);
     assert_eq!(
