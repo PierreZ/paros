@@ -93,10 +93,12 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
-    /// How many beats a handover of the matchmaker set may run with no
-    /// progress before its node gives it up. A node that meets the stopped
-    /// set finishes it later, and the operator can ask again. Floor: above
-    /// zero.
+    /// How many beats a handover of the matchmaker set may first run with
+    /// no progress before its node gives it up. Each give-up doubles that
+    /// patience, up to 64 times this value, so a short stall cannot give up
+    /// every attempt in a loop; it starts again here once the node believes
+    /// a newer set. A node that meets the stopped set finishes it later, and
+    /// the operator can ask again. Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.

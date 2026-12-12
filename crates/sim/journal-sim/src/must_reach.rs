@@ -365,7 +365,7 @@ pub const MUST_REACH: &[Must] = &[
         "a matchmaker that missed a publication learns the set",
     ),
     mark(
-        "paros-journal: handover: a stale matchmaker of a handover learns the set",
+        "paros-journal: handover: a stale member learns the set",
         "a member that missed a publication learns the set from the next handover, so its stop can close",
     ),
     mark(

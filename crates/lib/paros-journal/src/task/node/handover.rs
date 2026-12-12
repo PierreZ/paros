@@ -103,7 +103,6 @@ where
                     self.core.learn_matchmakers(successor);
                 }
                 if let ReconfigurerStep::Done { .. } = &step {
-                    self.handover_patience = self.config.tunables.handover_stall_ticks;
                     hint!("paros-journal: a handover is done").await;
                 }
                 self.flush_handover().await
@@ -188,31 +187,42 @@ where
         Ok(true)
     }
 
-    /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
-    /// another set. A matchmaker records it only when it fits what it holds.
     /// The rule of a node on a handover answer, before the core folds it:
-    /// a matchmaker that refuses a step of the handover for a set older
-    /// than the one this node knows was chosen missed its publication
-    /// (a handover given up after its decree chose and before every
-    /// member heard), so the node tells it the set. Without it, that
-    /// matchmaker never answers a step of the newer set, and a handover
-    /// of the newer set never closes its stop.
-    async fn teach_stale(&self, reply: &ReconfigureReply) {
+    /// a member of the set this node knows was chosen that refuses a step
+    /// of the handover for an older set missed its publication (a handover
+    /// given up after its decree chose and before every member heard), so
+    /// the node tells it the set. Without it, that matchmaker never answers
+    /// a step of the newer set, and a handover of the newer set never
+    /// closes its stop.
+    ///
+    /// Only a member learns: the decree chose the set only once every
+    /// member held its bootstrap, so a member activates on the lesson and
+    /// answers `Learned`. A matchmaker outside the set (a spare, or one that
+    /// two handovers left behind) cannot apply it and refuses again with its
+    /// old set; teaching it would answer each refusal with a lesson for
+    /// ever. A member that still refuses (a lost store) gets at most one
+    /// lesson for each beat ([`Self::beat_handover`] clears the record).
+    async fn teach_stale(&mut self, reply: &ReconfigureReply) {
         let ReconfigureOutcome::Refused { current, .. } = &reply.outcome else {
             return;
         };
         let Some(believed) = self.core.matchmaker_set().cloned() else {
             return;
         };
-        if current.generation < believed.generation {
+        if current.generation < believed.generation
+            && believed.contains(reply.matchmaker)
+            && self.taught.insert(reply.matchmaker)
+        {
             probe!(
                 reachable,
-                "paros-journal: handover: a stale matchmaker of a handover learns the set"
+                "paros-journal: handover: a stale member learns the set"
             );
             self.republish(reply.matchmaker, &believed).await;
         }
     }
 
+    /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
+    /// another set. A matchmaker records it only when it fits what it holds.
     async fn republish(&self, to: MatchmakerId, set: &MatchmakerSet) {
         let Some(generation) = set.generation.0.checked_sub(1) else {
             return;
@@ -282,6 +292,15 @@ where
     /// The beat of the handover: give up one that made no progress for
     /// too long, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) -> Result<(), TaskError> {
+        self.taught.clear();
+        // The patience raised by give-ups belongs to one set: once this
+        // node believes a newer set (its own handover is done, another
+        // node finished one, or a matchmaker named it), it starts again.
+        let believed = self.core.matchmaker_set().map(|set| set.generation);
+        if believed != self.patience_generation {
+            self.patience_generation = believed;
+            self.handover_patience = self.config.tunables.handover_stall_ticks;
+        }
         if !self.handover.is_busy() {
             return Ok(());
         }

@@ -153,3 +153,24 @@ fn the_readme_holds_the_list() {
         assert!(readme.contains(&row), "the README lacks the row {row}");
     }
 }
+
+/// The longest message that moonpool keeps whole: a slot of moonpool-assertions
+/// holds 64 bytes with a NUL at the end, and cuts a longer message. A cut
+/// mark never matches its entry of the list, so a night reports it unreached
+/// whatever the seeds reach.
+const MOONPOOL_MESSAGE_BYTES: usize = 63;
+
+#[test]
+fn every_mark_fits_in_a_moonpool_slot() {
+    let long: Vec<&str> = MUST_REACH
+        .iter()
+        .filter_map(|must| match must.seen {
+            Seen::Mark(message) if message.len() > MOONPOOL_MESSAGE_BYTES => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        long.is_empty(),
+        "moonpool cuts these marks at {MOONPOOL_MESSAGE_BYTES} bytes: {long:#?}"
+    );
+}

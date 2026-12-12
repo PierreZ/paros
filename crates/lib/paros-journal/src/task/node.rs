@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use moonpool_buggify::hint;
 use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry, Outcome};
-use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, QuorumSystem,
+};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
@@ -68,6 +70,12 @@ struct Node<'a, S, D, N> {
     /// The beats with no progress after which this node gives up its
     /// handover ([`handover::patience_after_give_up`]).
     handover_patience: u64,
+    /// The generation of the believed matchmaker set when the patience was
+    /// last set: a newer set starts again at the configured stall.
+    patience_generation: Option<MatchmakerGeneration>,
+    /// The matchmakers that this node taught the believed set since the
+    /// last beat: at most one lesson per matchmaker and beat.
+    taught: BTreeSet<MatchmakerId>,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -188,6 +196,8 @@ where
         handover: MatchmakerReconfigurer::new(id, round),
         handover_resend_in: 0,
         handover_patience: config.tunables.handover_stall_ticks,
+        patience_generation: None,
+        taught: BTreeSet::new(),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
@@ -921,7 +931,11 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-    use paros_consensus::membership::MatchmakerId;
+    use paros_consensus::matchmaker::{
+        FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase,
+        ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
+    };
+    use paros_consensus::membership::MatchmakerSet;
 
     use super::*;
 
@@ -1206,5 +1220,95 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The `Chosen` lessons that node 1 sends after it learned the set
+    /// {0, 1, 2} of generation 1 (the journal starts on {0, 1, 2, 3}) and
+    /// then met each refusal of `refusers`, all for generation 0.
+    fn lessons_after(refusers: &[u64]) -> Vec<Address> {
+        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let set_of = |generation, members: &[u64]| {
+            MatchmakerSet::new(
+                MatchmakerGeneration(generation),
+                members.iter().copied().map(MatchmakerId).collect(),
+            )
+        };
+        let newer = set_of(1, &[0, 1, 2]);
+        let script = Script::default();
+        script
+            .inbox
+            .lock()
+            .unwrap()
+            .push_back(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                matchmaker: MatchmakerId(0),
+                to: NodeId(1),
+                ballot: Ballot::default(),
+                generation: MatchmakerGeneration(0),
+                outcome: MatchOutcome::Refused(MatchRefusal::Generation {
+                    current: newer.clone(),
+                }),
+            })));
+        for &from in refusers {
+            script
+                .inbox
+                .lock()
+                .unwrap()
+                .push_back(Packet::FromMatchmaker(FromMatchmaker::Reconfigure(
+                    ReconfigureReply {
+                        matchmaker: MatchmakerId(from),
+                        outcome: ReconfigureOutcome::Refused {
+                            current: set_of(0, &[0, 1, 2, 3]),
+                            phase: MatchmakerPhase::Stopped,
+                            successor: None,
+                        },
+                    },
+                )));
+        }
+        let image = MemStorage::new(config.node_config(NodeId(1)));
+        let run = run_node(
+            &config,
+            NodeId(1),
+            Sink(Some(image)),
+            Rounds,
+            &script,
+            Unused,
+            Unused,
+        );
+        let mut run = pin!(run);
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..refusers.len() + 4 {
+            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
+        }
+        assert!(script.inbox.lock().unwrap().is_empty(), "every packet read");
+        let sent = script.sent.lock().unwrap();
+        sent.iter()
+            .filter_map(|(to, packet)| match packet {
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { successor, .. },
+                    ..
+                })) if *successor == newer => Some(to.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_node_teaches_a_stale_member_of_its_set_once_a_beat() {
+        assert_eq!(
+            lessons_after(&[1, 1, 1]),
+            vec![Address::from("mm-1")],
+            "one lesson, however often the member refuses in one beat"
+        );
+    }
+
+    #[test]
+    fn a_node_never_teaches_a_matchmaker_outside_its_set() {
+        assert_eq!(
+            lessons_after(&[3, 3]),
+            Vec::<Address>::new(),
+            "a matchmaker that the set left out cannot apply the lesson"
+        );
     }
 }

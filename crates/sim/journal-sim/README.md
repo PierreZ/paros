@@ -154,7 +154,7 @@ majorities).
 | mark | `paros-journal: handover: a frozen gc answer finishes it` | a leader whose gc meets a frozen set finishes the handover |
 | mark | `paros-journal: handover: a controller order finishes it` | a leader finishes a handover on the order of rule 3a (#1715) |
 | mark | `paros-journal: handover: a stale matchmaker learns the set` | a matchmaker that missed a publication learns the set |
-| mark | `paros-journal: handover: a stale matchmaker of a handover learns the set` | a member that missed a publication learns the set from the next handover, so its stop can close |
+| mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set from the next handover, so its stop can close |
 | mark | `paros-journal: handover: an inactive matchmaker learns the set` | an inactive matchmaker learns the set |
 | mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
 | mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |
