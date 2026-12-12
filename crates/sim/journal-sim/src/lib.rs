@@ -17,6 +17,10 @@
 //! - [`topology`] and [`runner`]: the tasks that a seed draws, where they
 //!   run, and the [`runner::Recorder`] that the wrappers of a task call.
 //! - [`writes`]: the write limits of a seed and the size of its blocks.
+//! - [`edges`]: the calls that a careful client never makes, and the
+//!   weights of the calls of a seed.
+//! - [`inputs`]: the input classes of the calls and the changes, which a
+//!   campaign counts to show what a run tried.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
@@ -27,7 +31,9 @@
 //! (`tests/judges.rs`).
 
 pub mod campaign;
+pub mod edges;
 pub mod event;
+pub mod inputs;
 pub mod judge;
 pub mod level;
 pub mod operation;

@@ -12,6 +12,7 @@
 //! spare with nobody watching.
 
 use journal_sim::campaign::{Campaign, Report};
+use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
 use journal_sim::level::Level;
 use journal_sim::under_test::ParosJournal;
 
@@ -30,8 +31,15 @@ const WIPE_SEEDS: usize = 60;
 /// thirty thousand.
 const REBOOT_SEEDS: usize = 100;
 
-/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`] and [`REBOOT_SEEDS`] at
-/// their levels), and checks that every seed is green and that the seeds
+/// The seeds of the level with message faults, where a call is also sent
+/// again: the level that asks for every input class
+/// ([`journal_sim::inputs::CLASSES`]). The rarest class shows up in about
+/// one seed in eight (measured on two runs of 150 seeds: at least 18 seeds
+/// each), so 150 seeds miss a class about one run in two hundred million.
+const MESSAGES_SEEDS: usize = 150;
+
+/// Runs [`SEEDS`] seeds at `level` ([`WIPE_SEEDS`], [`REBOOT_SEEDS`] and
+/// [`MESSAGES_SEEDS`] at their levels), and checks that every seed is green and that the seeds
 /// did each kind of call (a write refused as too large too) and each change
 /// of the operator:
 /// the judges read runs that did something. A move or a handover must also
@@ -40,6 +48,7 @@ const REBOOT_SEEDS: usize = 100;
 fn green_at(level: Level) -> Report {
     let seeds = match level {
         Level::Reboot => REBOOT_SEEDS,
+        Level::Messages => MESSAGES_SEEDS,
         _ if level >= Level::Wipe => WIPE_SEEDS,
         _ => SEEDS,
     };
@@ -108,9 +117,52 @@ fn the_journal_is_green_across_reboots() {
 /// workload sends a call again. The repeated and reordered packets of the
 /// fault points of paros-journal-moonpool fire at every level, this one
 /// included: moonpool-sim turns `buggify!` on for each iteration.
+///
+/// Every input class is drawn, the edges and the inputs that a careful
+/// client never sends among them, and the journal gives each refusal that
+/// those inputs ask for (the judge of inputs holds each one to its exact
+/// refusal).
 #[test]
 fn the_journal_is_green_when_messages_fail() {
-    green_at(Level::Messages);
+    let report = green_at(Level::Messages);
+    let missing: Vec<&str> = CLASSES
+        .iter()
+        .copied()
+        .filter(|class| report.answered(class) == 0)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no seed drew the input classes {missing:?}: {:?}",
+        report.answers
+    );
+    // The inputs outside the contract are never sent: the list names
+    // them, it never excuses them.
+    let drawn: Vec<&str> = OUTSIDE_THE_CONTRACT
+        .iter()
+        .copied()
+        .filter(|class| report.answered(class) > 0)
+        .collect();
+    assert!(
+        drawn.is_empty(),
+        "seeds drew inputs outside the contract {drawn:?}: {:?}",
+        report.answers
+    );
+    for kind in [
+        "wrong mode",
+        "truncated",
+        "leader refused",
+        "change refused: stale",
+        "change refused: unchanged",
+        "change refused: unknown member",
+        "change refused: handing over",
+        "retire waits: member",
+    ] {
+        assert!(
+            report.answered(kind) > 0,
+            "no seed got a {kind:?} answer: {:?}",
+            report.answers
+        );
+    }
 }
 
 /// Cuts of the network and clocks that drift.

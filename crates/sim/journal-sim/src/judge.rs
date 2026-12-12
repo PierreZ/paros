@@ -11,6 +11,7 @@
 //! | [`chain::Chain`] | the blocks of the hash chain have a hole, a swap or two versions at one position, or an acknowledged block is lost |
 //! | [`fresh_reads::FreshReads`] | a read sent after an answer was received sees a journal older than that answer |
 //! | [`fence::Fence`] | a write or a truncate is accepted under a leader after a `SetLeader` that replaced that leader was acknowledged |
+//! | [`inputs::Inputs`] | an input that the journal must refuse (the unset leader uuid, an empty write, a change with no member or outside the pool, and more) gets another answer than its refusal |
 //! | [`votes::Votes`] | an acceptor takes back a promise across a boot, votes below its promise, votes two values at one slot and ballot, or sends a promise or a vote before it is durable |
 //!
 //! Each judge has tests on hand-written histories (`tests/judges.rs`): a
@@ -32,6 +33,7 @@
 pub mod chain;
 pub mod fence;
 pub mod fresh_reads;
+pub mod inputs;
 pub mod votes;
 
 use std::collections::BTreeMap;
@@ -74,13 +76,14 @@ pub trait Judge: Send {
     fn finish(&mut self) -> Verdict;
 }
 
-/// The four judges, fresh, in the order of the table above.
+/// The five judges, fresh, in the order of the table above.
 #[must_use]
 pub fn all() -> Vec<Box<dyn Judge>> {
     vec![
         Box::new(chain::Chain::default()),
         Box::new(fresh_reads::FreshReads::default()),
         Box::new(fence::Fence::default()),
+        Box::new(inputs::Inputs::default()),
         Box::new(votes::Votes::default()),
     ]
 }

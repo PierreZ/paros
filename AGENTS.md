@@ -791,7 +791,8 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   matchmakers over to spare matchmakers, the fault levels (from the wipe level, moonpool
   wipes the disk of a process of Paxos nodes, never of a matchmaker, and one or two
   journal controllers heal the journal onto a spare),
-  four judges tested on hand-written histories, and the runner that starts the tasks of a
+  five judges tested on hand-written histories (one of them holds each bad
+  input to its exact refusal), and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
   `paros-journal` (`src/under_test.rs`), on the network and the storage of
   `paros-journal-moonpool`, on the simulated disk; it is judged at every level without

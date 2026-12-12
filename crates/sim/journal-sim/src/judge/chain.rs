@@ -22,8 +22,11 @@
 //!   [`Event::AppendBlock`] at `N` shows a journal that ends before `N`, or
 //!   the last reads after [`Event::Quiet`] do not return every acknowledged
 //!   block at or above the `first_seq` they saw;
-//! - a view shows a `first_seq` above every truncate sent before it, so a
-//!   block left by another way;
+//! - a view shows a `first_seq` above what the truncates allow, so a
+//!   block left by another way: a truncate not answered yet allows its
+//!   `up_to`, a `Trimmed` one `min(up_to, next_seq)`, an `Unknown` one its
+//!   `up_to`, and a refused one nothing (a refused truncate to `u64::MAX`
+//!   must not turn this check off for the rest of the run);
 //! - an answer does not have the shape of its call: a `Written` or
 //!   `Duplicate` answer at another position or with another count than its
 //!   write, or a read that does not return exactly `min(max, next_seq -
@@ -52,9 +55,12 @@ pub struct Chain {
     acked: BTreeMap<u64, (Digest, u64)>,
     /// The `N` of each [`Event::AppendBlock`], as a running maximum.
     acked_end: Floor,
-    /// The highest `up_to` of the truncates sent, as a running maximum over
-    /// the sends.
-    truncated: Floor,
+    /// The highest position that an answered truncate may have raised
+    /// `first_seq` to: `min(up_to, next_seq)` of a `Trimmed` answer, and
+    /// `up_to` of an `Unknown` one. A refused truncate allows nothing.
+    truncated: u64,
+    /// The `up_to` of each truncate sent and not answered yet, by call.
+    open_truncates: BTreeMap<CallId, u64>,
     /// Did the run reach [`Event::Quiet`]?
     quiet: bool,
     /// The positions that the reads after [`Event::Quiet`] returned.
@@ -83,7 +89,8 @@ impl Chain {
             // Judged when it was first named.
             return None;
         }
-        if block.n != position + 1 {
+        // No block sits at `u64::MAX`: its N would pass the largest value.
+        if position.checked_add(1) != Some(block.n) {
             return Some(red(
                 at,
                 format!(
@@ -109,7 +116,9 @@ impl Chain {
                 ),
             ));
         }
-        if let Some((next, _)) = self.blocks.get(&(position + 1))
+        if let Some((next, _)) = position
+            .checked_add(1)
+            .and_then(|after| self.blocks.get(&after))
             && next.prev != block.digest()
         {
             return Some(red(
@@ -117,7 +126,7 @@ impl Chain {
                 format!(
                     "the block at {} links to {:?}, and the chain up to {position} ends at \
                      {:?}: a hole, a swap or a block of another chain",
-                    position + 1,
+                    position.saturating_add(1),
                     next.prev,
                     block.digest()
                 ),
@@ -137,7 +146,7 @@ impl Chain {
                 format!(
                     "block {} was acknowledged with H = {digest:?} (event {by}), and the \
                      journal holds {block:?} there, with H = {:?}",
-                    position + 1,
+                    position.saturating_add(1),
                     block.digest()
                 ),
             )
@@ -228,11 +237,9 @@ impl Chain {
         }
         if self.quiet {
             self.read_after_quiet
-                .extend(from.0..from.0 + blocks.len() as u64);
+                .extend(from.0..from.0.saturating_add(blocks.len() as u64));
         }
-        (from.0..)
-            .zip(blocks.iter().copied())
-            .find_map(|(position, block)| self.claim(at, position, block))
+        positions(from.0, blocks).find_map(|(position, block)| self.claim(at, position, block))
     }
 
     fn view(&mut self, at: u64, op: &Operation, sent: u64, answer: &Answer) -> Option<Verdict> {
@@ -249,7 +256,11 @@ impl Chain {
                 ),
             ));
         }
-        let allowed = self.truncated.before(at).map_or(0, |(_, up_to)| up_to);
+        let allowed = self
+            .open_truncates
+            .values()
+            .copied()
+            .fold(self.truncated, u64::max);
         if view.first_seq.0 > allowed {
             return Some(red(
                 at,
@@ -278,10 +289,11 @@ impl Chain {
                 return None;
             }
             Event::Call {
+                call,
                 op: Operation::Truncate { up_to, .. },
                 ..
             } => {
-                self.truncated.raise(at, up_to.0);
+                self.open_truncates.insert(*call, up_to.0);
                 return None;
             }
             Event::AppendBlock { n, h, .. } => return self.append(at, *n, *h),
@@ -290,7 +302,18 @@ impl Chain {
         };
         let (op, sent) = self.calls.get(call)?;
         let op = op.clone();
-        if let Some(verdict) = self.view(at, &op, sent, answer) {
+        let verdict = self.view(at, &op, sent, answer);
+        if let Operation::Truncate { up_to, .. } = op
+            && self.open_truncates.remove(&call).is_some()
+        {
+            let raised = match answer {
+                Answer::Trimmed(view) => up_to.0.min(view.next_seq.0),
+                Answer::Unknown => up_to.0,
+                _ => 0,
+            };
+            self.truncated = self.truncated.max(raised);
+        }
+        if let Some(verdict) = verdict {
             return Some(verdict);
         }
         if let Some(verdict) = self.too_large(at, call, &op, answer) {
@@ -314,8 +337,7 @@ impl Chain {
                         ),
                     ));
                 }
-                (seq.0..)
-                    .zip(blocks)
+                positions(seq.0, &blocks)
                     .find_map(|(position, block)| self.claim(at, position, block))
             }
             (
@@ -354,6 +376,16 @@ impl Chain {
     }
 }
 
+/// Each block of `blocks` with its position, from `start`. A position
+/// past `u64::MAX` stays there: a journal that takes a write at the last
+/// position breaks the chain at its second block, and the judge must say
+/// so rather than overflow.
+fn positions(start: u64, blocks: &[Block]) -> impl Iterator<Item = (u64, Block)> + '_ {
+    (0u64..)
+        .zip(blocks.iter().copied())
+        .map(move |(offset, block)| (start.saturating_add(offset), block))
+}
+
 /// Can `answer` answer `op`? A system that answers a read with a write's
 /// answer broke its own protocol.
 fn fits(op: &Operation, answer: &Answer) -> bool {
@@ -364,6 +396,7 @@ fn fits(op: &Operation, answer: &Answer) -> bool {
                 | Answer::Duplicate { .. }
                 | Answer::Refused(_)
                 | Answer::Truncated(_)
+                | Answer::WrongMode(_)
                 | Answer::Unknown
         ),
         Operation::Read { .. } => matches!(
@@ -372,7 +405,10 @@ fn fits(op: &Operation, answer: &Answer) -> bool {
         ),
         Operation::Truncate { .. } => matches!(
             answer,
-            Answer::Trimmed(_) | Answer::TruncateRefused(_) | Answer::Unknown
+            Answer::Trimmed(_)
+                | Answer::TruncateRefused(_)
+                | Answer::WrongMode(_)
+                | Answer::Unknown
         ),
         Operation::SetLeader { .. } => matches!(
             answer,
@@ -408,7 +444,7 @@ impl Judge for Chain {
                     u64::MAX,
                     format!(
                         "acknowledged block {} (first_seq {}) is missing from the last reads",
-                        position + 1,
+                        position.saturating_add(1),
                         self.first_after_quiet
                     ),
                 ));
