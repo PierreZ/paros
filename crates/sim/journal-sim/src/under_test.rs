@@ -83,6 +83,7 @@ use moonpool_sim::{
     SimProviders, SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult,
     TimeProvider, WipeLedger, assert_sometimes,
 };
+use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
@@ -133,6 +134,67 @@ const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
 };
+
+/// The key of the pages of the core of a seed in its state.
+const PAGES: &str = "journal-sim core pages";
+
+/// The pages of the core of this seed, drawn on the first call: half of
+/// the seeds run the default pages (each at its ceiling), the others draw
+/// small pages of the recovery, the promises, the re-sends and the apply
+/// walk, one to eight entries, so that each walks its continuation: a
+/// recovery over many batches, a `Promise` and a re-send over many pages,
+/// and an apply walk that yields.
+fn core_pages(ctx: &SimContext) -> Limits {
+    let (recovery_page, promise_page, resend_page, apply_page) =
+        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
+            pages
+        } else {
+            let random = ctx.random();
+            let pages = if random.random_bool(0.5) {
+                let d = Limits::DEFAULT;
+                (d.recovery_page, d.promise_page, d.resend_page, d.apply_page)
+            } else {
+                (
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                )
+            };
+            ctx.state().publish(PAGES, pages);
+            pages
+        };
+    Limits {
+        recovery_page,
+        promise_page,
+        resend_page,
+        apply_page,
+        ..Limits::DEFAULT
+    }
+}
+
+/// The key of the handover stall of a seed in its state.
+const STALL: &str = "journal-sim handover stall";
+
+/// How many beats with no progress a node of this seed lets a handover
+/// of the matchmakers run before it gives it up, drawn on the first call:
+/// half of the seeds keep the default, the others give up after 2 to 20
+/// beats. A handover given up in its decree leaves the set stopped, rule
+/// 3a of the controller has it finished on a new decree round, and that
+/// round adopts the vote of the round before it (P2c).
+fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
+    if let Some(stall) = ctx.state().get::<u64>(STALL) {
+        return stall;
+    }
+    let random = ctx.random();
+    let stall = if random.random_bool(0.5) {
+        default
+    } else {
+        random.random_range(2..21u64)
+    };
+    ctx.state().publish(STALL, stall);
+    stall
+}
 
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
@@ -689,7 +751,8 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
+fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
+    let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
             .tasks
@@ -706,6 +769,9 @@ fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
     .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)));
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
+    config.tunables.handover_stall_ticks =
+        handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.limits = core_pages(ctx);
     config
 }
 
@@ -839,7 +905,7 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
-        let config = journal_config(topology, WriteLimits::of(ctx));
+        let config = journal_config(ctx, topology);
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         if retired.lock().contains(&task.id) {
@@ -897,18 +963,7 @@ impl Tasks for ParosJournal {
                 inner,
                 recorder: recorder.clone(),
             };
-            let retiring = {
-                let (retired, id) = (retired.clone(), task.id);
-                Arc::new(move || {
-                    retired.lock().insert(id);
-                })
-            };
-            let network = RecordedNetwork {
-                inner: network,
-                recorder: recorder.clone(),
-                named: std::sync::Mutex::new(None),
-                retiring,
-            };
+            let network = node_network(network, &recorder, &retired, task);
             let random = MoonpoolRandom(ctx.random().clone());
             let node = async {
                 let ran = if self.stale_accepts {
@@ -951,6 +1006,27 @@ impl Tasks for ParosJournal {
             return Ok(());
         }
         ran.map_err(task_stopped)
+    }
+}
+
+/// The network of the node `task`, recorded.
+fn node_network<N: paros_journal::ports::Network>(
+    network: N,
+    recorder: &Recorder,
+    retired: &Retired,
+    task: &Task,
+) -> RecordedNetwork<N> {
+    let retiring = {
+        let (retired, id) = (retired.clone(), task.id);
+        Arc::new(move || {
+            retired.lock().insert(id);
+        })
+    };
+    RecordedNetwork {
+        inner: network,
+        recorder: recorder.clone(),
+        named: std::sync::Mutex::new(None),
+        retiring,
     }
 }
 
@@ -1073,7 +1149,7 @@ impl System for ParosJournal {
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),
         );
-        let config = journal_config(&topology, WriteLimits::of(ctx));
+        let config = journal_config(ctx, &topology);
         let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         if number == 0 {
