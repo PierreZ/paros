@@ -7,6 +7,7 @@ mod handover;
 use std::collections::BTreeMap;
 
 use moonpool_buggify::hint;
+use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
@@ -269,12 +270,11 @@ where
         if self.declared.as_ref() == Some(&view) {
             return;
         }
-        let name = shard::nodes(self.config.journal);
-        let current = shard::replication(std::slice::from_ref(&view.1));
+        let now = shard::replication(std::slice::from_ref(&view.1));
         if view.0.is_empty() {
-            moonpool_buggify::shard!(name, current = current);
+            self.declare_nodes(now, None);
         } else {
-            moonpool_buggify::shard!(name, current = shard::replication(&view.0), next = current);
+            self.declare_nodes(shard::replication(&view.0), Some(now));
         }
         self.declared = Some(view);
     }
@@ -293,12 +293,25 @@ where
         let host = |address: &Address| self.network.host(address);
         let from = shard::hosts(self.config, from, &host);
         let target = shard::hosts(self.config, target, &host);
-        moonpool_buggify::shard!(
-            shard::nodes(self.config.journal),
-            current = shard::replication(&[from]),
-            next = shard::replication(&[target])
+        self.declare_nodes(
+            shard::replication(&[from]),
+            Some(shard::replication(&[target])),
         );
         self.declared = None;
+    }
+
+    /// The one place that declares the nodes of the journal: `current`, and
+    /// `next` during a move. A simulation knows a move by the site of the
+    /// `shard!` that starts it and aims its faults at the move until a
+    /// declaration of the same site resolves it, so the move that
+    /// [`Self::declare_reconfiguration`] starts and the declarations of the
+    /// leader that ends it share this site.
+    fn declare_nodes(&self, current: Replication, next: Option<Replication>) {
+        let name = shard::nodes(self.config.journal);
+        match next {
+            None => moonpool_buggify::shard!(name, current = current),
+            Some(next) => moonpool_buggify::shard!(name, current = current, next = next),
+        }
     }
 
     /// The operator asks this node to retire. It retires when
