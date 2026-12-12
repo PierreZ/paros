@@ -73,8 +73,11 @@ pub const EDGE: f64 = 0.5;
 
 /// How much more often the attrition strikes the replicas of a shard while
 /// it moves (`moonpool_sim::Aim::moves`): a move is where the journal holds
-/// on two configurations at once, so it is closest to its edge there.
-pub const AIM: f64 = 8.0;
+/// on two configurations at once, so it is closest to its edge there. The
+/// shard gate still bounds each strike, so a high factor stays inside what
+/// the journal heals: a move lasts a few hundred milliseconds, and a factor
+/// of 8 struck a moving shard in 7 of 200 reboot seeds, 64 in 18 of 200.
+pub const AIM: f64 = 64.0;
 
 /// One fault level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

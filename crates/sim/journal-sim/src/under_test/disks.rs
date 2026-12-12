@@ -147,18 +147,8 @@ impl Disks {
     /// machine lost it. Returns whether the disk held stores: `false` when
     /// it was blank already, or never formatted.
     #[must_use]
-    ///
-    /// # Panics
-    ///
-    /// When `task` is a matchmaker: the disk of a matchmaker is never wiped.
     pub fn wipe(&self, task: TaskId) -> bool {
-        let before = self.lock().insert(task, Disk::Blank);
-        assert_ne!(
-            before,
-            Some(Disk::Matchmaker),
-            "the disk of a matchmaker is never wiped"
-        );
-        before == Some(Disk::Formatted)
+        self.lock().insert(task, Disk::Blank) == Some(Disk::Formatted)
     }
 
     /// Is the disk of node `task` blank: wiped?

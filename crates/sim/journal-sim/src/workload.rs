@@ -53,10 +53,8 @@
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`]
 //! and reads the whole journal from its `first_seq`, sending each read
-//! again until it has an answer. A seed whose operator hands the
-//! matchmakers over then waits until no handover is under way. A system
-//! that never answers there fails the seed: the quiet tail is where
-//! liveness is judged. Last, the four
+//! again until it has an answer. A system that never answers there fails
+//! the seed: the quiet tail is where liveness is judged. Last, the four
 //! judges read the stream, and a red verdict fails the seed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -534,8 +532,13 @@ impl Operator<'_> {
     ) -> Option<Operator<'a>> {
         // In a seed that wipes disks, the controller alone moves the
         // journal off a wiped node: the operator only hands the
-        // matchmakers over.
-        let moves = !wipes_on(level) && swarm_op_enabled(RECONFIGURE);
+        // matchmakers over. At the reboot level every other seed moves, so
+        // that the attrition, which strikes the replicas of a moving shard
+        // more often (`level::AIM`), finds a move in flight in as many seeds
+        // as it can. The levels above keep the swarm's choice, and with it
+        // the seeds that reboot and never move.
+        let moves =
+            !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,
@@ -742,7 +745,6 @@ impl Workload for JournalWorkload {
         let system = Arc::clone(&self.system);
         let quiet = async {
             reader.read_all(end).await?;
-            handed_over(ctx, &registry, connection.client.as_ref(), end).await?;
             healed(
                 ctx,
                 &registry,
@@ -781,47 +783,6 @@ impl Workload for JournalWorkload {
                 red.join("; ")
             ))),
         }
-    }
-}
-
-/// Waits until no handover of the matchmakers is under way, until `end`,
-/// in a seed whose operator hands the matchmakers over: a handover that
-/// started ends with nobody watching. The last answer shows the set that
-/// the handovers of the seed left in force.
-async fn handed_over(
-    ctx: &SimContext,
-    registry: &Registry,
-    journal: &dyn JournalClient,
-    end: u64,
-) -> SimulationResult<()> {
-    if !swarm_op_enabled(HAND_OVER) {
-        return Ok(());
-    }
-    let mut last = None;
-    loop {
-        if now_ms(ctx) > end {
-            return Err(SimulationError::InvalidState(format!(
-                "liveness: a handover of the matchmakers did not end within {QUIET_FOR:?}; \
-                 it last answered {last:?}"
-            )));
-        }
-        let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
-        registry.record(
-            now_ms(ctx),
-            Event::Change {
-                change: Change::Members,
-                answer: answer.clone(),
-            },
-        );
-        if let ChangeAnswer::Members {
-            handing_over: false,
-            ..
-        } = answer
-        {
-            return Ok(());
-        }
-        last = Some(answer);
-        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
     }
 }
 
@@ -944,7 +905,11 @@ fn names(
 /// wiped node never runs under its id again). The judge reads the nodes
 /// only once no move and no matchmaker handover is under way, so it also
 /// waits until both end: the journal settles in one configuration and one
-/// matchmaker set. A node that left is settled when:
+/// matchmaker set. The handover half reads the leader only: a node that
+/// gives up a stalled handover can leave the old set stopped with no
+/// successor, which the next node that meets it finishes; in a quiet
+/// journal no node may meet it (#1727 (a stopped matchmaker set stays
+/// stopped in a quiet journal)). A node that left is settled when:
 ///
 /// - it retired: the journal controller retires each node that left and
 ///   knows it (rule 6 of `paros-controller`, and rule 2 when a node is

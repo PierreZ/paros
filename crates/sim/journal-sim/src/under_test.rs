@@ -595,6 +595,17 @@ impl Tasks for ParosJournal {
             return Ok(());
         }
         let node = task.role == NODE || task.role == SPARE;
+        let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
+        if matchmaker && wiped_here(ctx) {
+            // The kill policy wipes only a process with no matchmaker: a
+            // matchmaker that loses its state is not the crash-recovery
+            // machine of Matchmaker Paxos (MMP §2.1), so such a wipe breaks
+            // the contract of the journal and tests nothing.
+            return Err(SimulationError::InvalidState(format!(
+                "moonpool wiped the disk of matchmaker task {}",
+                task.id.0
+            )));
+        }
         if node && wiped_here(ctx) && disks.wipe(task.id) {
             recorder.wiped();
         }
@@ -621,7 +632,7 @@ impl Tasks for ParosJournal {
                 run_controller(&config, me, network, clock, CONTROLLER_POLICY),
             )
             .await
-        } else if task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER {
+        } else if matchmaker {
             let storage = disks
                 .matchmaker(ctx, task.id, task.role == MATCHMAKER)
                 .await

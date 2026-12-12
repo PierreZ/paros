@@ -55,3 +55,12 @@ disallowed_types = "deny"
 inherits = "release"
 incremental = true
 codegen-units = 256
+
+# The build of the campaigns of journal-sim (the `journal-sim` job of
+# `rust.yml`): release code, so many seeds fit in the 30 minutes of the job,
+# with the checks of a debug build kept on (`debug_assert!` of moonpool and an
+# integer overflow are a red seed, as in the `test` job).
+[profile.campaigns]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

@@ -32,7 +32,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   free). It books no node that it saw as a member or that voted. It never
   retires a node: every seed runs one or two journal controllers, and they
   retire the nodes that left (Pierre, 2026-12-12). Swarm id 7 turns wipes on
-  from the wipe level; such a seed only hands the matchmakers over. A
+  from the wipe level; such a seed only hands the matchmakers over. Steer:
+  every seed of the reboot level moves (the attrition
+  aims at moves), and a seed that truncates also writes. A
   handover is a compare-and-set on the generation that it read. The quiet
   tail waits until the last reads answer, the journal healed from each
   wipe, no move and no handover runs, and each node that left is settled:
@@ -93,20 +95,16 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-<<<<<<< HEAD
-  recorded event; at the reboot level a leader that fills the orphan vote
-  that a member reports on its beat ack (#1709 (orphan vote blocks reads));
-  at the wipe level a wiped node, and the quiet tail waits
-  until the configuration in force names no wiped node (the heal). The
-  planted break of a wiped node that comes back under its id turns red in
-  the judge of votes.
-=======
-  recorded event; at the wipe level a wiped node, and the quiet tail waits
-  until the configuration in force names no wiped node (the heal), and a
-  seed loses more than one process. The planted break of a wiped node that
-  comes back under its id turns red in the judge of votes, and the planted
-  break one node past the edge turns a seed red.
->>>>>>> origin/main
+  recorded event; at the reboot level an attrition strike on a moving
+  shard, and a leader that fills the orphan vote that a member reports on
+  its beat ack (#1709 (orphan vote blocks reads)); at the wipe level a
+  wiped node, and the quiet tail waits until the configuration in force
+  names no wiped node (the heal), and a seed loses more than one process.
+  The planted break of a wiped node that comes back under its id turns red
+  in the judge of votes, and the planted break one node past the edge
+  turns a seed red. These campaigns run in the `journal-sim` job of CI,
+  in the `campaigns` profile (release, with debug assertions and overflow
+  checks on); the `test` job leaves them out.
 - `tests/judges.rs`: each judge on hand-written histories: the correct one
   is green, and each planted break is red at its event.
 - `tests/runner.rs`: the runner on its own small stand-in: acceptors of single-decree Paxos on the simulated disk

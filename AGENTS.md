@@ -262,8 +262,9 @@ These are the commands CI runs (`.github/workflows/rust.yml`), always through Ni
   sets are nextest filters in the `env` of `rust.yml` (`COVERAGE`, `TRACES`, `EDITS`,
   `REFUSALS`, `CAMPAIGNS`), and every test of the workspace runs in exactly one job.
 - the campaigns of journal-sim (`tests/paros_journal.rs`, many seeds of the whole journal
-  at each fault level), in release in the `journal-sim` job of `rust.yml`; the `test`
-  job leaves them out.
+  at each fault level), in the `journal-sim` job of `rust.yml`, built in the `campaigns`
+  profile of `Cargo.toml` (release, with debug assertions and overflow checks on); the
+  `test` job leaves them out.
 - on a pull request that changes `crates/lib/paros-consensus/src`, the `mutants` job of
   `rust.yml` runs cargo-mutants on the lines the pull request changes
   (`scripts/mutants.sh --in-diff crate.diff`). This is the only mutation testing (Pierre,
