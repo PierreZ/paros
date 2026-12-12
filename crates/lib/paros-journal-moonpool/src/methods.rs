@@ -1,10 +1,12 @@
 //! The protocol of the journal on moonpool-rpc: one protobuf envelope, and
 //! one one-way method for each kind of packet.
 //!
-//! The eight calls of [`paros_journal::wire`] are eight methods: a message
+//! The calls of [`paros_journal::wire`] are nine methods: a message
 //! between nodes, the three requests to a matchmaker (match, clean up,
-//! reconfigure) and the four calls of a handle. The two kinds of answers
-//! (of a matchmaker, of a node to a handle) are two more methods. Each
+//! reconfigure), the four calls of a handle, and one for the calls of an
+//! operator that changes the members (read the members, reconfigure,
+//! retire). The two kinds of answers (of a matchmaker, of a node to a
+//! handle) are two more methods. Each
 //! method is one-way: the journal answers with a packet of its own, sent
 //! when the batch that decides it is durable, never as the reply of the
 //! RPC.
@@ -58,11 +60,13 @@ pub enum Kind {
     MatchmakerAnswer,
     /// The answer of a node to a handle.
     CallAnswer,
+    /// A call of an operator: read the members, reconfigure, retire.
+    Operate,
 }
 
 impl Kind {
     /// Every kind, in the order of the method ids.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Peer,
         Self::Match,
         Self::CleanUp,
@@ -73,6 +77,7 @@ impl Kind {
         Self::Truncate,
         Self::MatchmakerAnswer,
         Self::CallAnswer,
+        Self::Operate,
     ];
 
     /// The kind of `packet`.
@@ -91,6 +96,9 @@ impl Kind {
                 ClientCall::Read { .. } => Self::Read,
                 ClientCall::SetLeader { .. } => Self::SetLeader,
                 ClientCall::Truncate { .. } => Self::Truncate,
+                ClientCall::Members | ClientCall::Reconfigure { .. } | ClientCall::Retire => {
+                    Self::Operate
+                }
             },
             Packet::Answer { .. } => Self::CallAnswer,
         }
@@ -190,6 +198,12 @@ method!(
     Kind::CallAnswer,
     "journal.call_answer"
 );
+method!(
+    /// Call 9: a call of an operator to a node.
+    OperateMethod,
+    Kind::Operate,
+    "journal.operate"
+);
 
 /// The bytes of `packet` in the encoding of the core.
 ///
@@ -260,6 +274,18 @@ mod tests {
             Packet::Answer {
                 id: 10,
                 answer: ClientAnswer::Applied(Outcome::Refused(view)),
+            },
+            Packet::Call {
+                reply_to: Address::from("10.0.0.1:6000/operator"),
+                id: 12,
+                call: ClientCall::Reconfigure {
+                    since: paros_consensus::Ballot::zero(),
+                    members: vec![NodeId(1), NodeId(4), NodeId(5)],
+                },
+            },
+            Packet::Answer {
+                id: 12,
+                answer: ClientAnswer::RetireWaits(paros_journal::wire::RetireWait::Checking),
             },
             Packet::Answer {
                 id: 11,

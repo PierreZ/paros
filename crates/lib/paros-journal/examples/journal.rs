@@ -1,9 +1,12 @@
-//! One journal in one process: three nodes, three matchmakers and a handle.
+//! One journal in one process: three nodes, a spare node, three
+//! matchmakers and a handle.
 //!
 //! A program that is not paros uses the journal like this. It implements
 //! the four traits of `paros_journal::ports` (here: disks and a network in
 //! memory, a clock that the program moves, a small random source), runs
 //! each task of the journal, and makes the four calls through a handle.
+//! Then an operator moves the journal onto the spare node, and retires the
+//! node that left.
 //!
 //! The library starts no runtime, so this example has a small executor of
 //! its own (`Executor`): it polls the tasks that are awake, and when none
@@ -32,7 +35,7 @@ use paros_journal::config::{Address, JournalConfig, Role};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::ports::{Clock, Network, Random, Storage};
 use paros_journal::task::{run_matchmaker, run_node};
-use paros_journal::wire::Packet;
+use paros_journal::wire::{Packet, RetireWait};
 
 // ---- the four traits, in memory ---------------------------------------------
 
@@ -118,6 +121,11 @@ impl Network for Wire {
             Poll::Pending
         })
         .await
+    }
+
+    /// Every task of this program runs in one process.
+    fn host(&self, address: &Address) -> String {
+        address.0.clone()
     }
 }
 
@@ -227,16 +235,17 @@ impl Executor {
                     return value;
                 }
             }
-            for (task, awake) in &mut self.tasks {
-                if awake.0.swap(false, Ordering::Relaxed) {
-                    polled = true;
-                    let waker = Waker::from(Arc::clone(awake));
-                    // A task of the journal runs until its storage or its
-                    // network fails, which never happens here.
-                    let poll = task.as_mut().poll(&mut Context::from_waker(&waker));
-                    assert!(poll.is_pending(), "a task of the journal stopped");
+            // A task that is done leaves the executor: a node that retired.
+            self.tasks.retain_mut(|(task, awake)| {
+                if !awake.0.swap(false, Ordering::Relaxed) {
+                    return true;
                 }
-            }
+                polled = true;
+                let waker = Waker::from(Arc::clone(awake));
+                task.as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            });
             assert!(polled || clock.advance(), "every task waits on nothing");
         }
     }
@@ -245,9 +254,16 @@ impl Executor {
 // ---- the program --------------------------------------------------------------
 
 fn main() {
-    let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    // Four nodes in the pool: nodes 1, 2 and 3 are the first
+    // configuration, and node 4 is a spare.
+    let nodes = [1, 2, 3, 4].map(|n| (NodeId(n), Address(format!("node-{n}"))));
     let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
-    let config = JournalConfig::new(JournalId(7), nodes, matchmakers);
+    let config = JournalConfig::new(JournalId(7), nodes, matchmakers).with_members([
+        NodeId(1),
+        NodeId(2),
+        NodeId(3),
+    ]);
+    assert_eq!(config.spares(), [NodeId(4)]);
     let mailboxes = Rc::new(RefCell::new(Mailboxes::default()));
     let wire = |me: &Address| Wire {
         me: me.clone(),
@@ -270,8 +286,12 @@ fn main() {
                 let clock = clock.clone();
                 let random = Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0));
                 executor.spawn(async move {
-                    let stopped = run_node(&config, id, disk, network, clock, random).await;
-                    panic!("node {id} stopped: {stopped:?}");
+                    // A node runs until it retires, or until its storage or
+                    // its network fails, which never happens here.
+                    match run_node(&config, id, disk, network, clock, random).await {
+                        Ok(()) => println!("   node {id} stopped: it retired"),
+                        Err(error) => panic!("node {id} stopped: {error}"),
+                    }
                 });
             }
             Role::Matchmaker(id) => {
@@ -292,8 +312,11 @@ fn main() {
         let _ = receiver.run().await;
     });
 
-    // 3. The four calls.
-    executor.run(&clock, four_calls(&handle));
+    // 3. The four calls, then a change of members.
+    executor.run(&clock, async {
+        four_calls(&handle).await;
+        change_members(&handle, &clock).await;
+    });
     println!(
         "== done at {} ms of the program's clock, {} packets sent",
         clock.now().as_millis(),
@@ -369,4 +392,73 @@ async fn four_calls(handle: &Handle<Wire, VirtualClock>) {
         .await;
     assert!(matches!(stale, Err(CallError::Refused(view)) if view.leader == Some(next)));
     println!("   a write of the old writer is refused");
+}
+
+/// The operator moves the journal from nodes 1, 2 and 3 onto nodes 1, 2
+/// and 4, then retires node 3. The writer of the journal does not change,
+/// and the records stay.
+async fn change_members(handle: &Handle<Wire, VirtualClock>, clock: &VirtualClock) {
+    println!("== members: the leader reports the configuration in force");
+    let before = handle.members().await.expect("a leader answers");
+    assert_eq!(before.members, [NodeId(1), NodeId(2), NodeId(3)]);
+    assert_eq!(before.pool, [NodeId(1), NodeId(2), NodeId(3), NodeId(4)]);
+    assert!(!before.moving);
+    println!(
+        "   nodes {:?}, bound to ballot {}",
+        ids(&before.members),
+        before.since
+    );
+
+    println!("== reconfigure: move the journal onto nodes 1, 2 and 4");
+    let new = vec![NodeId(1), NodeId(2), NodeId(4)];
+    let ballot = handle
+        .reconfigure(before.since, new.clone())
+        .await
+        .expect("the leader starts the move");
+    println!("   the move runs at ballot {ballot}: Phase 1 over the old and the new nodes");
+    // The same call again names a configuration that is not in force any
+    // more: a compare-and-set, so nothing moves twice.
+    let again = handle.reconfigure(before.since, new.clone()).await;
+    assert!(matches!(again, Err(CallError::ChangeRefused(_))));
+    let after = loop {
+        clock.sleep(Duration::from_millis(50)).await;
+        // Node 3 led and left: once the move ran, it resigned, and a node
+        // of the new configuration leads at a higher ballot.
+        if let Ok(members) = handle.members().await
+            && members.since >= ballot
+            && members.members == new
+            && !members.moving
+        {
+            break members;
+        }
+    };
+    assert_eq!(after.members, new);
+    println!(
+        "   done: nodes {:?}, and the leader forgot the old configuration",
+        ids(&after.members)
+    );
+
+    println!("== retire: node 3 left; it stops once the matchmakers agree");
+    loop {
+        match handle.retire(NodeId(3)).await {
+            Ok(()) => break,
+            Err(CallError::RetireWaits(wait)) => {
+                println!("   node 3 waits: {wait:?}");
+                assert_ne!(wait, RetireWait::Member, "node 3 is not a member any more");
+            }
+            Err(error) => panic!("a retirement fails: {error:?}"),
+        }
+        clock.sleep(Duration::from_millis(50)).await;
+    }
+    println!("   node 3 retired");
+
+    println!("== the records stay");
+    let page = handle.read(Seq(2), 10).await.expect("a read is served");
+    assert_eq!(page.records, [Value::from(b"charlie".to_vec())]);
+    println!("   the journal still holds \"charlie\" at position 2");
+}
+
+/// The numbers of `ids`, as the trace prints them.
+fn ids(ids: &[NodeId]) -> Vec<u64> {
+    ids.iter().map(|id| id.0).collect()
 }

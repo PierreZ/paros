@@ -18,6 +18,14 @@
 //! - at the levels with message faults, sends a call again under the same
 //!   call id when its answer was [`Answer::Unknown`].
 //!
+//! **The operator.** Beside the clients, an operator changes the members
+//! of the journal, when the swarm of the seed turns it on
+//! ([`Operator`]). It reads the configuration in force, then moves the
+//! journal onto other nodes of the pool (the spares that the seed drew
+//! among them), or asks a node that left to retire. Every change runs
+//! while the faults run, and the clients keep writing across it: the chain
+//! must stay unbroken across every change.
+//!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
 //! `H` = [`Digest::EMPTY`], `N` = 0. A block `b` at position `N` links to
@@ -39,7 +47,7 @@
 //! the seed: the quiet tail is where liveness is judged. Last, the four
 //! judges read the stream, and a red verdict fails the seed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -53,8 +61,11 @@ use moonpool_sim::{
 use crate::event::{CallId, ClientId, Event, Registry};
 use crate::judge;
 use crate::level::Level;
-use crate::operation::{Answer, Block, Digest, LeaderUuid, Operation, Seq, View};
+use crate::operation::{
+    Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
+};
 use crate::system::{JournalClient, System};
+use crate::topology::TaskId;
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
@@ -140,6 +151,23 @@ impl Tally {
             .clone()
     }
 
+    /// Counts what the system declared with `shard!` in one seed: the
+    /// declarations, and the moves that started, ended and were aborted.
+    fn add_shards(&self, shards: &moonpool_sim::ShardCounts) {
+        let mut counts = self
+            .0
+            .lock()
+            .expect("the tally lock: a prior task panicked");
+        for (kind, count) in [
+            ("shard declared", shards.declarations),
+            ("shard move started", shards.moves_started),
+            ("shard move done", shards.moves_done),
+            ("shard move aborted", shards.moves_aborted),
+        ] {
+            *counts.entry(kind).or_default() += count;
+        }
+    }
+
     fn add(&self, events: &[crate::event::Stamped]) {
         let mut counts = self
             .0
@@ -148,6 +176,7 @@ impl Tally {
         for event in events {
             let kind = match &event.event {
                 Event::Answer { answer, .. } => Some(answer.kind()),
+                Event::Change { answer, .. } => Some(answer.kind()),
                 event => event.system_kind(),
             };
             if let Some(kind) = kind {
@@ -386,6 +415,175 @@ impl Client<'_> {
     }
 }
 
+/// The swarm ids of the two changes of the operator, after the kinds of
+/// call ([`Kind::ALL`]).
+const RECONFIGURE: u8 = 4;
+const RETIRE: u8 = 5;
+
+/// The operator: it changes the members of the journal while the clients
+/// write.
+///
+/// Each round, it reads the configuration in force from the leader. Then,
+/// when no move is under way, it moves the journal onto a new majority of
+/// 3 or 5 nodes drawn from the pool; or it asks a node outside the
+/// configuration to retire. It follows the rules of an operator of
+/// Matchmaker Paxos:
+///
+/// - a move names the configuration that it replaces (a compare-and-set),
+///   so a repeated move is refused; a deposed leader that does not know it
+///   yet can still start a late one;
+/// - it never names a node that it asked to retire, whatever the answer:
+///   a matchmaker that agreed to the check refuses every configuration
+///   that names it;
+/// - it asks no node to retire that a move it sent can still name: a move
+///   with no answer, and a move that started at a tag above the
+///   configuration in force, or at it while a move is under way.
+struct Operator<'a> {
+    ctx: &'a SimContext,
+    registry: &'a Registry,
+    journal: &'a dyn JournalClient,
+    /// The seed retires nodes.
+    retire: bool,
+    /// The nodes that it asked to retire, with any answer.
+    asked: BTreeSet<TaskId>,
+    /// The nodes that it asked to retire and that did not retire yet.
+    retiring: BTreeSet<TaskId>,
+    /// The moves that can still start or run, with the tag that they
+    /// started at (`None`: no answer came), and the nodes they name.
+    open: Vec<(Option<ConfigTag>, BTreeSet<TaskId>)>,
+}
+
+impl Operator<'_> {
+    /// The operator of this seed, if its swarm turns moves or retirements
+    /// on.
+    fn enabled<'a>(
+        ctx: &'a SimContext,
+        registry: &'a Registry,
+        journal: &'a dyn JournalClient,
+    ) -> Option<Operator<'a>> {
+        let retire = swarm_op_enabled(RETIRE);
+        // A node retires only after a move took it out: a seed that retires
+        // nodes also moves the journal.
+        let moves = swarm_op_enabled(RECONFIGURE) || retire;
+        moves.then(|| Operator {
+            ctx,
+            registry,
+            journal,
+            retire,
+            asked: BTreeSet::new(),
+            retiring: BTreeSet::new(),
+            open: Vec::new(),
+        })
+    }
+
+    async fn send(&self, change: Change) -> ChangeAnswer {
+        let answer = self.journal.change(&change, CALL_TIMEOUT).await;
+        self.registry.record(
+            now_ms(self.ctx),
+            Event::Change {
+                change,
+                answer: answer.clone(),
+            },
+        );
+        answer
+    }
+
+    /// The changes of the faulty phase, until `end` of simulated time.
+    async fn run(&mut self, end: u64) {
+        while now_ms(self.ctx) < end {
+            let pause = Duration::from_millis(self.ctx.random().random_range(0..1000));
+            if self.ctx.time().sleep(pause).await.is_err() {
+                return;
+            }
+            let ChangeAnswer::Members {
+                since,
+                members,
+                pool,
+                moving,
+            } = self.send(Change::Members).await
+            else {
+                continue;
+            };
+            // A move that started at or below the configuration in force,
+            // with no move under way, ran or was overtaken.
+            self.open
+                .retain(|(started, _)| started.is_none_or(|tag| moving || tag > since));
+            // A retirement waits for the matchmakers' check at the floor
+            // that the node heard: the operator asks again soon, before a
+            // new move raises the floor.
+            let again = !self.retiring.is_empty() && self.ctx.random().random_bool(0.8);
+            let retire = self.retire && (again || self.ctx.random().random_bool(0.5));
+            if retire {
+                self.retire_one(&members, &pool).await;
+            } else if !moving {
+                self.move_to_new(since, &members, &pool).await;
+            }
+        }
+    }
+
+    /// Moves the journal onto a new majority drawn from the pool, with no
+    /// node that it asked to retire.
+    async fn move_to_new(&mut self, since: ConfigTag, members: &[TaskId], pool: &[TaskId]) {
+        let mut free: Vec<TaskId> = pool
+            .iter()
+            .filter(|id| !self.asked.contains(id))
+            .copied()
+            .collect();
+        let sizes: Vec<usize> = [3, 5].into_iter().filter(|n| *n <= free.len()).collect();
+        let Some(&size) = sizes.get(self.ctx.random().random_range(0..sizes.len().max(1))) else {
+            return;
+        };
+        let mut chosen = Vec::with_capacity(size);
+        while chosen.len() < size {
+            chosen.push(free.swap_remove(self.ctx.random().random_range(0..free.len())));
+        }
+        chosen.sort();
+        if chosen == members {
+            return;
+        }
+        assert_sometimes!(true, "journal-sim: the operator moves the journal");
+        let named: BTreeSet<TaskId> = chosen.iter().copied().collect();
+        let started = match self
+            .send(Change::Reconfigure {
+                since,
+                members: chosen,
+            })
+            .await
+        {
+            ChangeAnswer::Started(tag) => Some(tag),
+            ChangeAnswer::Unknown => None,
+            // A refused move never starts.
+            _ => return,
+        };
+        self.open.push((started, named));
+    }
+
+    /// Asks a node outside the configuration in force to retire: one that
+    /// it asked before and that did not retire yet, or else a new one.
+    async fn retire_one(&mut self, members: &[TaskId], pool: &[TaskId]) {
+        let new = pool.iter().copied().filter(|id| {
+            !members.contains(id)
+                && !self.asked.contains(id)
+                && self.open.iter().all(|(_, named)| !named.contains(id))
+        });
+        let candidates: Vec<TaskId> = if self.retiring.is_empty() {
+            new.collect()
+        } else {
+            self.retiring.iter().copied().collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let node = candidates[self.ctx.random().random_range(0..candidates.len())];
+        self.asked.insert(node);
+        self.retiring.insert(node);
+        if self.send(Change::Retire(node)).await == ChangeAnswer::Retired {
+            assert_sometimes!(true, "journal-sim: a node retires");
+            self.retiring.remove(&node);
+        }
+    }
+}
+
 #[async_trait]
 impl Workload for JournalWorkload {
     fn name(&self) -> &'static str {
@@ -415,7 +613,14 @@ impl Workload for JournalWorkload {
             };
             async move { client.run(end, &kinds, retries).await }
         });
-        let clients = futures::future::join_all(clients);
+        let operator = async {
+            if let Some(mut operator) =
+                Operator::enabled(ctx, &registry, connection.client.as_ref())
+            {
+                operator.run(end).await;
+            }
+        };
+        let clients = futures::future::join(futures::future::join_all(clients), operator);
         moonpool_sim::select! {
             () = connection.driver => Err(SimulationError::IoError(
                 "the network runtime of the client stopped".into(),
@@ -454,6 +659,7 @@ impl Workload for JournalWorkload {
         // must not hide a safety red.
         let events = registry.since(0);
         self.tally.add(&events);
+        self.tally.add_shards(&ctx.shards().counts());
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,

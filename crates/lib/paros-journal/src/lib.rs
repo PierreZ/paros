@@ -14,21 +14,28 @@
 //! - [`ports`]: the four traits through which the journal reaches the
 //!   outside: [`ports::Storage`], [`ports::Network`], [`ports::Clock`] and
 //!   [`ports::Random`]. The library does no I/O and starts no runtime.
-//! - [`wire`]: the eight calls of the protocol between the tasks and the
+//! - [`wire`]: the calls of the protocol between the tasks and the
 //!   handles.
+//! - [`shard`]: what the journal declares to a simulation with `shard!`:
+//!   which nodes hold its data now, and during a move.
 //!
 //! The example `examples/journal.rs` runs three nodes, three matchmakers
 //! and one handle in one process, on a storage and a network in memory and
 //! a small executor of its own.
 //!
 //! This version is for the simulation only: one journal, a single writer,
-//! a majority, no change of members. The only crate outside the workspace is
-//! `moonpool-buggify`: its `hint!` marks name the moments where a
-//! simulation may crash a task, and do nothing outside a simulation.
+//! a majority, and a fixed set of matchmakers. The nodes change: an
+//! operator moves the journal onto spare nodes and retires the nodes that
+//! left ([`handle::Handle::reconfigure`], [`handle::Handle::retire`]). The
+//! only crate outside the workspace is `moonpool-buggify`: its `hint!`
+//! marks name the moments where a simulation may crash a task, and its
+//! `shard!` declarations tell a simulation which tasks hold the data. Both
+//! do nothing outside a simulation.
 
 pub mod config;
 pub mod handle;
 pub mod ports;
 mod race;
+pub mod shard;
 pub mod task;
 pub mod wire;

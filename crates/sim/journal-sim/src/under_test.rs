@@ -1,11 +1,19 @@
 //! The system under test: one journal of `paros-journal`, run by the
 //! runner, and its client.
 //!
-//! Each seed draws the tasks of the journal: `2F + 1` nodes and `2M + 1`
-//! matchmakers, with `F` and `M` in `1..=2`. The runner places them in the
-//! processes of the seed and starts each one at each boot, with the
-//! recording wrappers around its storage and its network
-//! ([`recorded`]). The client of the workload is a `paros-journal` handle.
+//! Each seed draws the tasks of the journal: `2F + 1` nodes of the first
+//! configuration, zero to three spare nodes, and `2M + 1` matchmakers, with
+//! `F` and `M` in `1..=2`. The runner places them in the processes of the
+//! seed and starts each one at each boot, with the recording wrappers
+//! around its storage and its network ([`recorded`]). The client of the
+//! workload is a `paros-journal` handle: the four calls, and the changes of
+//! members of the operator.
+//!
+//! The journal declares its own shards (`paros_journal::shard`): the
+//! first connection declares the first configuration and the matchmakers,
+//! and then each leader declares the configurations in force, with a move
+//! while a change of members is not done. A node that retired stops; the
+//! runner does not start it again at the next boot of its process.
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
 //! runtime, listening at its address, and the client of the workload owns
@@ -20,9 +28,10 @@
 pub mod recorded;
 pub mod stand_in;
 
+use std::collections::BTreeSet;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -38,17 +47,27 @@ use paros_consensus::{NodeId, Value};
 use paros_journal::config::{Address, JournalConfig};
 use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{run_matchmaker, run_node};
+use paros_journal::wire::{ChangeRefusal, RetireWait};
 use paros_journal_moonpool::{JournalRpc, MoonpoolClock, MoonpoolRandom, RpcNetwork};
 
-use crate::operation::{Answer, Block, LeaderUuid as SimLeader, Operation, Seq, View};
+use crate::operation::{
+    Answer, Block, Change, ChangeAnswer, ConfigTag, LeaderUuid as SimLeader, Operation, Seq, View,
+};
 use crate::runner::{self, Recorder, Tasks};
 use crate::system::{Connection, JournalClient, System};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use recorded::{RecordedNetwork, RecordedStorage};
 use stand_in::Disks;
 
-/// The role of a node task.
+/// The role of a node task of the first configuration.
 const NODE: &str = "node";
+
+/// The role of a spare node task: a node of the pool outside the first
+/// configuration.
+const SPARE: &str = "spare";
+
+/// The key of the nodes that retired, in the state of the iteration.
+const RETIRED: &str = "journal-sim retired nodes";
 
 /// The role of a matchmaker task.
 const MATCHMAKER: &str = "matchmaker";
@@ -73,6 +92,31 @@ fn node_id(task: TaskId) -> NodeId {
     NodeId(u64::from(task.0) + 1)
 }
 
+/// The task of node `id`.
+fn node_task(id: NodeId) -> TaskId {
+    TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
+}
+
+/// The nodes that retired in this iteration. A retired node never runs
+/// again: the runner does not start it at the next boot of its process.
+#[derive(Clone, Default)]
+struct Retired(Arc<Mutex<BTreeSet<TaskId>>>);
+
+impl Retired {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(retired) = state.get::<Retired>(RETIRED) {
+            return retired;
+        }
+        let retired = Self::default();
+        state.publish(RETIRED, retired.clone());
+        retired
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The matchmaker id of task `task`.
 fn matchmaker_id(task: TaskId) -> MatchmakerId {
     MatchmakerId(u64::from(task.0))
@@ -88,20 +132,22 @@ fn task_address(task: &Task) -> Address {
     paros_journal_moonpool::address(socket, &format!("{}-{}", task.role, task.id.0))
 }
 
-/// The configuration of the journal that `topology` runs.
+/// The configuration of the journal that `topology` runs: the nodes and
+/// the spares are the pool, the nodes the first configuration.
 fn journal_config(topology: &Topology) -> JournalConfig {
-    let tasks = |role: &'static str| {
+    let tasks = |roles: &'static [&'static str]| {
         topology
             .tasks
             .iter()
-            .filter(move |task| task.role == role)
+            .filter(move |task| roles.contains(&task.role))
             .map(|task| (task.id, task_address(task)))
     };
     JournalConfig::new(
         JOURNAL,
-        tasks(NODE).map(|(id, address)| (node_id(id), address)),
-        tasks(MATCHMAKER).map(|(id, address)| (matchmaker_id(id), address)),
+        tasks(&[NODE, SPARE]).map(|(id, address)| (node_id(id), address)),
+        tasks(&[MATCHMAKER]).map(|(id, address)| (matchmaker_id(id), address)),
     )
+    .with_members(tasks(&[NODE]).map(|(id, _)| node_id(id)))
 }
 
 /// The network of a task or a client in the simulation.
@@ -148,17 +194,17 @@ impl Tasks for ParosJournal {
     fn draw(&self, ctx: &SimContext) -> Shape {
         let f = ctx.random().random_range(1..3usize);
         let m = ctx.random().random_range(1..3usize);
+        let spares = ctx.random().random_range(0..4usize);
         let nodes = 2 * f + 1;
         let matchmakers = 2 * m + 1;
         let mut roles = vec![NODE; nodes];
+        roles.extend(vec![SPARE; spares]);
         roles.extend(vec![MATCHMAKER; matchmakers]);
-        let count = u16::try_from(roles.len()).expect("a few tasks");
         Shape {
             roles,
-            // The nodes hold the records and the matchmakers the
-            // configurations: losing any `min(F, M)` of them together keeps
-            // a majority of each.
-            holders: (0..count).map(TaskId).collect(),
+            // The journal declares its own shards: its leader knows which
+            // nodes hold the data after each change of members.
+            holders: Vec::new(),
             tolerates: f.min(m),
         }
     }
@@ -172,9 +218,21 @@ impl Tasks for ParosJournal {
     ) -> SimulationResult<()> {
         let config = journal_config(topology);
         let disks = Disks::of(ctx.state());
+        let retired = Retired::of(ctx.state());
+        if retired.lock().contains(&task.id) {
+            ctx.shutdown().cancelled().await;
+            return Ok(());
+        }
         let (driver, network) = runtime(ctx, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let ran = if task.role == NODE {
+        let ran = if task.role == MATCHMAKER {
+            let storage = disks.matchmaker(task.id);
+            beside(
+                driver,
+                run_matchmaker(&config, matchmaker_id(task.id), storage, network),
+            )
+            .await
+        } else {
             let id = node_id(task.id);
             let storage = RecordedStorage {
                 inner: disks.node(task.id, config.node_config(id)),
@@ -185,18 +243,18 @@ impl Tasks for ParosJournal {
                 recorder,
             };
             let random = MoonpoolRandom(ctx.random().clone());
-            beside(
-                driver,
-                run_node(&config, id, storage, network, clock, random),
-            )
-            .await
-        } else {
-            let storage = disks.matchmaker(task.id);
-            beside(
-                driver,
-                run_matchmaker(&config, matchmaker_id(task.id), storage, network),
-            )
-            .await
+            let node = async {
+                let ran = run_node(&config, id, storage, network, clock, random).await;
+                if ran.is_ok() {
+                    // The node retired: it never runs again in this
+                    // iteration. Its runtime stays up, so that the answer
+                    // to the retirement leaves.
+                    retired.lock().insert(task.id);
+                    ctx.shutdown().cancelled().await;
+                }
+                ran
+            };
+            beside(driver, node).await
         };
         ran.map_err(stopped)?.map_err(stopped)
     }
@@ -242,7 +300,13 @@ impl System for ParosJournal {
         );
         let (driver, network) = runtime(ctx, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let (handle, receiver) = Handle::new(journal_config(&topology), address, network, clock);
+        let config = journal_config(&topology);
+        if number == 0 {
+            // Until a leader declares the configurations in force, the
+            // simulation keeps the first one whole.
+            paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
+        }
+        let (handle, receiver) = Handle::new(config, address, network, clock);
         let client = ParosClient {
             handle,
             time: ctx.time().clone(),
@@ -290,7 +354,11 @@ fn refusal(error: CallError) -> Answer {
         CallError::WrongMode(at) => {
             panic!("a single-writer call refused as the other mode: {at:?}")
         }
-        CallError::Unexpected(answer) => panic!("an answer that does not fit its call: {answer:?}"),
+        error @ (CallError::Unexpected(_)
+        | CallError::ChangeRefused(_)
+        | CallError::RetireWaits(_)) => {
+            panic!("an answer that does not fit its call: {error:?}")
+        }
     }
 }
 
@@ -360,6 +428,68 @@ impl ParosClient {
     }
 }
 
+impl ParosClient {
+    async fn change_answer(&self, change: &Change) -> ChangeAnswer {
+        let handle = &self.handle;
+        let tag = |ballot: paros_consensus::Ballot| ConfigTag(ballot.round, ballot.node.0);
+        let tasks = |ids: &[NodeId]| ids.iter().copied().map(node_task).collect();
+        match change {
+            Change::Members => match handle.members().await {
+                Ok(members) => ChangeAnswer::Members {
+                    since: tag(members.since),
+                    members: tasks(&members.members),
+                    pool: tasks(&members.pool),
+                    moving: members.moving,
+                },
+                Err(error) => change_refusal(error),
+            },
+            Change::Reconfigure { since, members } => {
+                let since = paros_consensus::Ballot {
+                    round: since.0,
+                    node: NodeId(since.1),
+                };
+                let members = members.iter().copied().map(node_id).collect();
+                match handle.reconfigure(since, members).await {
+                    Ok(ballot) => ChangeAnswer::Started(tag(ballot)),
+                    Err(error) => change_refusal(error),
+                }
+            }
+            Change::Retire(task) => match handle.retire(node_id(*task)).await {
+                Ok(()) => ChangeAnswer::Retired,
+                Err(error) => change_refusal(error),
+            },
+        }
+    }
+}
+
+/// The answer of the simulation for a refused change.
+///
+/// # Panics
+///
+/// On an answer that does not fit its call: a bug of the journal, which
+/// fails the seed.
+fn change_refusal(error: CallError) -> ChangeAnswer {
+    match error {
+        CallError::Unknown => ChangeAnswer::Unknown,
+        CallError::ChangeRefused(refusal) => ChangeAnswer::Refused(match refusal {
+            ChangeRefusal::Stale => "stale",
+            ChangeRefusal::Moving => "moving",
+            ChangeRefusal::Unchanged => "unchanged",
+            ChangeRefusal::UnknownMember => "unknown member",
+            ChangeRefusal::Retired => "retired member",
+            ChangeRefusal::Unproven => "unproven",
+            ChangeRefusal::RoundExhausted => "round exhausted",
+        }),
+        CallError::RetireWaits(wait) => ChangeAnswer::Waits(match wait {
+            RetireWait::Member => "member",
+            RetireWait::Leader => "leader",
+            RetireWait::NoFloor => "no floor",
+            RetireWait::Checking => "checking",
+        }),
+        error => panic!("a change answered with a refusal that does not fit it: {error:?}"),
+    }
+}
+
 #[async_trait]
 impl JournalClient for ParosClient {
     async fn call(&self, op: &Operation, timeout: Duration) -> Answer {
@@ -367,5 +497,12 @@ impl JournalClient for ParosClient {
             .timeout(timeout, self.answer(op))
             .await
             .unwrap_or(Answer::Unknown)
+    }
+
+    async fn change(&self, change: &Change, timeout: Duration) -> ChangeAnswer {
+        self.time
+            .timeout(timeout, self.change_answer(change))
+            .await
+            .unwrap_or(ChangeAnswer::Unknown)
     }
 }

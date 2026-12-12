@@ -125,4 +125,8 @@ impl<N: Network> Network for RecordedNetwork<N> {
     async fn receive(&self) -> io::Result<Packet> {
         self.inner.receive().await
     }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
 }

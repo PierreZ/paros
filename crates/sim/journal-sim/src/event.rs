@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use moonpool_sim::StateHandle;
 
-use crate::operation::{Answer, Digest, Operation};
+use crate::operation::{Answer, Change, ChangeAnswer, Digest, Operation};
 
 /// Which client of the workload made a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -144,6 +144,15 @@ pub enum Event {
     /// The faults stopped and the workload makes its last reads. From here
     /// on, the judges also decide what was left open.
     Quiet,
+    /// The operator made a change of members, and got this answer. No
+    /// judge reads it: the chain and the votes judge the journal across
+    /// every change. A campaign counts the answers.
+    Change {
+        /// The change.
+        change: Change,
+        /// Its answer.
+        answer: ChangeAnswer,
+    },
 }
 
 impl Event {
@@ -160,7 +169,8 @@ impl Event {
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
-            | Event::Quiet => None,
+            | Event::Quiet
+            | Event::Change { .. } => None,
         }
     }
 }

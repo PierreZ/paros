@@ -6,7 +6,7 @@
 //! - [`network`]: the network on moonpool-rpc. The program owns its
 //!   runtime and gives its handle to [`JournalRpc::register`]; each task
 //!   gets an [`RpcNetwork`]. Each kind of packet of the journal has its
-//!   one-way method ([`methods`], ten of them) on a well-known endpoint, so
+//!   one-way method ([`methods`], eleven of them) on a well-known endpoint, so
 //!   a task keeps its address across a restart. A request is one protobuf
 //!   `Envelope` (journal, task, body); the body is the packet in postcard.
 //! - [`time`]: the clock and the random values on the moonpool providers.

@@ -12,6 +12,16 @@
 //!
 //! A handle has its own address. Its answers come through a [`Receiver`],
 //! which the program runs beside its calls.
+//!
+//! An operator changes the members through a handle too:
+//! [`Handle::members`] reads the configuration in force,
+//! [`Handle::reconfigure`] moves the journal onto other nodes of the pool,
+//! and [`Handle::retire`] stops a node that no configuration needs any more.
+//! A change is a compare-and-set on the configuration that the operator
+//! read, as the node that answers knows it. A repeated call is refused. A
+//! deposed leader that does not know it yet can still take a late call,
+//! and its move runs as a new campaign that may win: so an operator never
+//! names again a node that it asked to retire.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -19,14 +29,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use paros_consensus::NodeId;
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Outcome, Seq};
+use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network};
 use crate::race::{First, Mailbox, first};
-use crate::wire::{ClientAnswer, ClientCall, Packet};
+use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 /// A write that the journal took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +78,10 @@ pub enum CallError {
     TruncateRefused(JournalView),
     /// The call is shaped for the other writer mode of the journal.
     WrongMode(JournalView),
+    /// A reconfiguration was refused: nothing changed.
+    ChangeRefused(ChangeRefusal),
+    /// The node does not retire yet.
+    RetireWaits(RetireWait),
     /// No answer came in time. The call may be applied later, or never.
     Unknown,
     /// A node answered with an answer that does not fit the call. A
@@ -218,6 +232,77 @@ impl<N: Network, C: Clock> Handle<N, C> {
         match self.ask(ClientCall::Truncate { leader, up_to }).await? {
             ClientAnswer::Applied(Outcome::Trimmed(view)) => Ok(view),
             answer => Err(refusal(answer)),
+        }
+    }
+
+    /// The configuration in force, as the leader reports it.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::Unknown`] when no leader answered in time.
+    pub async fn members(&self) -> Result<Members, CallError> {
+        match self.ask(ClientCall::Members).await? {
+            ClientAnswer::Members(members) => Ok(members),
+            answer => Err(CallError::Unexpected(answer)),
+        }
+    }
+
+    /// Moves the journal onto `members`, a configuration of nodes of the
+    /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
+    /// ([`Members::since`]). Returns the ballot at which the move started:
+    /// it is done when [`Handle::members`] reports `members` bound to this
+    /// ballot or a later one, and no move. The ballot can be later: a
+    /// leader that the move removes resigns once the move ran, and a node
+    /// of the new configuration leads at a new ballot.
+    ///
+    /// The leader moves to a new ballot, registered at the matchmakers with
+    /// the new configuration, and runs Phase 1 over the configurations in
+    /// force (Matchmaker Paxos §4). The journal serves no write until it
+    /// leads again. A new member needs no warm-up: it catches up as it
+    /// votes.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
+    /// answer came in time: the move may start later, or never.
+    pub async fn reconfigure(
+        &self,
+        since: Ballot,
+        members: Vec<NodeId>,
+    ) -> Result<Ballot, CallError> {
+        match self.ask(ClientCall::Reconfigure { since, members }).await? {
+            ClientAnswer::Reconfiguring(ballot) => Ok(ballot),
+            ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
+            answer => Err(CallError::Unexpected(answer)),
+        }
+    }
+
+    /// Asks `node` to retire: to stop for good. It does once no
+    /// configuration in force names it, it heard the garbage-collection
+    /// floor above every configuration that named it, and every matchmaker
+    /// agreed that no later registration names it (the retirement check of
+    /// Matchmaker Paxos §4.4). A matchmaker that agrees refuses every later
+    /// configuration that names the node, so the caller never names a node
+    /// it asked to retire again.
+    ///
+    /// The first call asks the matchmakers and answers
+    /// [`RetireWait::Checking`]: call again later. A matchmaker that is
+    /// down delays the retirement; it never blocks it.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError::RetireWaits`] with the reason, or
+    /// [`CallError::Unknown`] when no answer came in time: the node may have
+    /// retired.
+    ///
+    /// # Panics
+    ///
+    /// When `node` is not a node of the pool of the journal.
+    pub async fn retire(&self, node: NodeId) -> Result<(), CallError> {
+        match self.inner.ask_at(node, ClientCall::Retire).await? {
+            ClientAnswer::Retired => Ok(()),
+            ClientAnswer::RetireWaits(wait) => Err(CallError::RetireWaits(wait)),
+            answer => Err(CallError::Unexpected(answer)),
         }
     }
 
@@ -388,6 +473,37 @@ impl<N: Network, C: Clock> Receiver<N, C> {
     }
 }
 
+impl<N: Network, C: Clock> Inner<N, C> {
+    /// Sends `call` to `node` alone, and waits for its answer until the
+    /// call timeout.
+    async fn ask_at(&self, node: NodeId, call: ClientCall) -> Result<ClientAnswer, CallError> {
+        let address = self
+            .config
+            .nodes
+            .get(&node)
+            .unwrap_or_else(|| panic!("node {node:?} is not a node of the journal"));
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mailbox = Mailbox::new();
+        // The guard takes the mailbox out of the handle however the call
+        // ends. Unlike a call to the leader, a call to one node moves
+        // nothing: the next call asks the node that it would have asked.
+        let mut pending = Pending::new(self, id, node, mailbox.clone());
+        pending.answered();
+        let packet = Packet::Call {
+            reply_to: self.me.clone(),
+            id,
+            call,
+        };
+        let _ = self.network.send(address, packet).await;
+        let timeout = self.config.tunables.call_timeout;
+        let answer = first(mailbox.take(), self.clock.sleep(timeout)).await;
+        match answer {
+            First::Left(answer) => Ok(answer),
+            First::Right(()) => Err(CallError::Unknown),
+        }
+    }
+}
+
 impl<N, C> Inner<N, C> {
     fn waiting(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Mailbox<ClientAnswer>>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
@@ -450,6 +566,10 @@ mod tests {
         fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
             std::future::pending()
         }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
+        }
     }
 
     /// A network where node 1 answers `NotServed` at once to each call and
@@ -473,6 +593,10 @@ mod tests {
 
         fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
             std::future::pending()
+        }
+
+        fn host(&self, address: &Address) -> String {
+            address.0.clone()
         }
     }
 

@@ -34,10 +34,13 @@ pub struct TaskId(pub u16);
 pub struct Shape {
     /// The role of each task, by task id: the name of the consensus role.
     pub roles: Vec<&'static str>,
-    /// The tasks that hold the data of the journal: its acceptors.
+    /// The tasks that hold the data of the journal, when the runner
+    /// declares them for the system with `shard!`. Empty for a system that
+    /// declares its own shards: one whose holders change during a run.
     pub holders: Vec<TaskId>,
     /// How many holders the journal may lose at one time and still serve
-    /// and keep its data. The runner declares it with `shard!`.
+    /// and keep its data. The runner reads it only with `holders`: a
+    /// system that declares its own shards gives its tolerance in them.
     pub tolerates: usize,
 }
 

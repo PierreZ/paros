@@ -752,10 +752,13 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   `paros-consensus` only.
 - `crates/lib/paros-journal` — the journal as a library (stage 1 of the journal plan),
   layer 2: the tasks of one journal (one plain loop for each role: a node, a matchmaker),
-  the handle with the four calls, and the four traits a program implements (storage,
+  the handle with the four calls and the calls of an operator that changes the nodes
+  (members, reconfigure, retire), the `shard!` declarations of the holders of its
+  data, and the four traits a program implements (storage,
   network, clock, random). Pure: its one crate outside the workspace is `moonpool-buggify`,
   for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`). Its example `journal` runs
-  three nodes, three matchmakers and a handle in memory, with a small executor of its own.
+  three nodes, a spare node, three matchmakers and a handle in memory, with a small executor
+  of its own, and moves the journal onto the spare.
 - `crates/lib/paros-journal-moonpool` — the moonpool side of the journal, layer 6 (an
   adapter): the network of paros-journal on moonpool-rpc (one protobuf envelope, one
   one-way method for each kind of packet, well-known endpoints, fault points for a repeated
@@ -764,7 +767,8 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   after the socket of their address (`ip:port/task`). The storage on moonpool-journal comes
   next. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
-  (stage 1 of the journal plan): the four calls, a hash-chain workload, the fault levels,
+  (stage 1 of the journal plan): the four calls, a hash-chain workload, an operator that
+  moves the journal onto spare nodes and retires the nodes that left, the fault levels,
   four judges tested on hand-written histories, and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
   `paros-journal` (`src/under_test.rs`), on the network of `paros-journal-moonpool` and a

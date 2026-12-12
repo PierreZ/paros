@@ -2,12 +2,19 @@
 //! the tunables of the loops.
 //!
 //! The whole configuration of a journal is its id, the list of its tasks
-//! with their addresses, and the tunables (plan of stage 1, "What a program
-//! does with the library"). Nothing places, elects or heals on top of it in
-//! this version: the program chooses the addresses, and gives the same
-//! [`JournalConfig`] to every task and every handle.
+//! with their addresses, the nodes of its first configuration, and the
+//! tunables (plan of stage 1, "What a program does with the library").
+//! Nothing places, elects or heals on top of it in this version: the
+//! program chooses the addresses, and gives the same [`JournalConfig`] to
+//! every task and every handle.
+//!
+//! The nodes of the journal are its **pool**: every node that a
+//! configuration may name. The first configuration names
+//! [`JournalConfig::members`]; the other nodes are **spares**. A spare runs
+//! like every node, holds no data and votes on nothing until a change of
+//! members names it ([`crate::handle::Handle::reconfigure`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -130,13 +137,17 @@ impl Default for Tunables {
 ///
 /// Every journal of this version has matchmakers (Matchmaker Paxos), runs
 /// on a majority, writes with a single writer, and has no proxy leader and
-/// no replica. The nodes are its acceptors.
+/// no replica. The nodes of a configuration are its acceptors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalConfig {
     /// The id of the journal.
     pub journal: JournalId,
-    /// The address of each node.
+    /// The address of each node of the pool: the members of the first
+    /// configuration and the spares.
     pub nodes: BTreeMap<NodeId, Address>,
+    /// The nodes of the first configuration, sorted. Every other node of
+    /// [`JournalConfig::nodes`] is a spare.
+    pub members: Vec<NodeId>,
     /// The address of each matchmaker.
     pub matchmakers: BTreeMap<MatchmakerId, Address>,
     /// The limits of the core.
@@ -147,7 +158,8 @@ pub struct JournalConfig {
 
 impl JournalConfig {
     /// A journal with these nodes and matchmakers, the default limits and
-    /// the default tunables.
+    /// the default tunables. Every node is a member of the first
+    /// configuration: [`JournalConfig::with_members`] keeps some as spares.
     ///
     /// # Panics
     ///
@@ -158,9 +170,11 @@ impl JournalConfig {
         nodes: impl IntoIterator<Item = (NodeId, Address)>,
         matchmakers: impl IntoIterator<Item = (MatchmakerId, Address)>,
     ) -> Self {
+        let nodes: BTreeMap<NodeId, Address> = nodes.into_iter().collect();
         let config = Self {
             journal,
-            nodes: nodes.into_iter().collect(),
+            members: nodes.keys().copied().collect(),
+            nodes,
             matchmakers: matchmakers.into_iter().collect(),
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
@@ -168,6 +182,35 @@ impl JournalConfig {
         assert!(!config.nodes.is_empty(), "a journal has a node");
         assert!(!config.matchmakers.is_empty(), "a journal has a matchmaker");
         config
+    }
+
+    /// The same journal, with `members` as its first configuration. The
+    /// other nodes are spares.
+    ///
+    /// # Panics
+    ///
+    /// When `members` is empty or names a node that the journal does not
+    /// have: a programmer error.
+    #[must_use]
+    pub fn with_members(mut self, members: impl IntoIterator<Item = NodeId>) -> Self {
+        let members: BTreeSet<NodeId> = members.into_iter().collect();
+        assert!(!members.is_empty(), "a configuration has a member");
+        assert!(
+            members.iter().all(|id| self.nodes.contains_key(id)),
+            "a member is a node of the journal"
+        );
+        self.members = members.into_iter().collect();
+        self
+    }
+
+    /// The nodes that are not in the first configuration.
+    #[must_use]
+    pub fn spares(&self) -> Vec<NodeId> {
+        self.nodes
+            .keys()
+            .filter(|id| !self.members.contains(id))
+            .copied()
+            .collect()
     }
 
     /// Every task of the journal, with its address: the nodes, then the
@@ -194,14 +237,15 @@ impl JournalConfig {
         }
     }
 
-    /// The configuration of the core for node `id`: every node is a member
-    /// from the start, every matchmaker is in the bootstrap set. A storage
-    /// of a node holds it from its creation, and gives it back at each boot
+    /// The configuration of the core for node `id`: the members of the
+    /// first configuration are its peers, every node of the journal is in
+    /// its pool, and every matchmaker is in the bootstrap set. A storage of
+    /// a node holds it from its creation, and gives it back at each boot
     /// (`paros_consensus::Storage::initial_state`).
     #[must_use]
     pub fn node_config(&self, id: NodeId) -> Config {
-        let mut config = Config::new(id, self.journal).with_peers(self.nodes.keys().copied());
-        config.nodes = config.peers.clone();
+        let mut config = Config::new(id, self.journal).with_peers(self.members.iter().copied());
+        config.nodes = self.nodes.keys().copied().collect();
         config.matchmakers = self.matchmakers.keys().copied().collect();
         config.matchmaker_pool = config.matchmakers.clone();
         config.assert_valid();
