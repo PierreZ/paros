@@ -176,7 +176,7 @@ Activate(m) ==
 \* The fault: machine m stops for good, whatever it held (crash-stop, MMP
 \* §2.1). Its store never boots again empty under its id (a duplicate
 \* `Bootstrap` could then activate a stale registry; `12-known-limits-v1.md`,
-\* L26). It leaves a
+\* L27). It leaves a
 \* majority of the set in force that can serve it, and it is no member of
 \* the target of a running handover (that is the retarget, as above).
 Crash(m) ==

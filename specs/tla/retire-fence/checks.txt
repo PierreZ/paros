@@ -38,6 +38,20 @@ two_controllers_live      pass       long
 rebook_refused            violation  ci
 no_rebook_small           pass       ci
 no_rebook_live            pass       ci
+# The one exception (Pierre, 2026-12-12, #1711, "spare again"): a removed
+# node that runs, knows no configuration that names it (fence 0, belief
+# leaves it out: `NodeFeedback::named` is zero) and that no matchmaker holds
+# retired may be named again (`Spare = "rule"`). `spare_again_reach` shows
+# that a reconfiguration names such a node again, `spare_again` that each
+# campaign stays electable and no opened reconfiguration names a node that a
+# matchmaker holds retired, and `spare_again_no_tomb` is the control (the
+# exception without the matchmaker leg names a retired node).
+spare_again_reach         violation  ci
+# The control of the reach check: with no exception, no removed node is
+# booked again.
+spare_none_reach          pass       ci
+spare_again               pass       ci
+spare_again_no_tomb       violation  ci
 # `no_rebook` with three ballots: 8.6 million distinct states, 16 min on 4 workers.
 no_rebook                 pass       long
 # The checks of #1692 (no leader after a check of a named node) are in

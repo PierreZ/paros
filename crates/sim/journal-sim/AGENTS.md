@@ -12,8 +12,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shares its code.
 - `src/event.rs`: the one event stream and its `Registry`, in the state of
   the iteration, outside the simulated processes, so it survives reboots.
-- `src/judge.rs` and `src/judge/`: the five judges (chain, fresh reads,
-  fence, inputs, votes; votes also turns red on any event of a wiped
+- `src/judge.rs` and `src/judge/`: the six judges (chain, fresh reads,
+  fence, inputs, votes, settle; votes also turns red on any event of a wiped
   acceptor, on a record below the promise that is not a catch-up, a
   rewrite of a held vote or the write-back of a damaged record, and on the
   send of a vote written below the promise: a stale accept). Pure state
@@ -22,7 +22,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   leader or from a leader that never led, a change with no member, outside
   the pool or from a forged tag or generation, a retire of a node that
   retired) to its exact refusal: never an acceptance, never another
-  answer.
+  answer. `settle` is the judge of
+  the quiet tail (Pierre, 2026-12-12: no excuses, the system always
+  converges to a stable state): after the faults stop, every change of
+  members that started ends (a move, a retirement, a handover of the
+  matchmakers, the heal of a wiped node), one live node leads, each member
+  follows its configuration, each matchmaker of the set in force serves
+  it, and a last write is acknowledged. It reads the reports that the tasks
+  give in their feedback (`Event::NodeReport`, `Event::MatchmakerReport`).
 - `src/inputs.rs`: the input classes of each call and each change (the
   leader, the position, the size of a write, the `max` of a read, the set
   of a move...), judged from what the caller knew when it sent the call.
@@ -73,10 +80,13 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (`controller_restarts_on`); the controller tasks are placed freely, so a
   crash or a wipe of their process restarts them too. A
   handover is a compare-and-set on the generation that it read. The quiet
-  tail waits until the last reads answer, the journal healed from each
-  wipe, no move and no handover runs, and each node that left is settled:
-  it retired, or it forgot that it was named and is a spare again, and then
-  the tail books it and the move must end.
+  tail waits until the judge of the quiet tail says the journal settled,
+  writes one more block, reads the whole journal, and waits until the
+  journal settled again (the last reports are the ones the judge reads).
+  A member is silent at two windows of beats in a row, as the journal
+  controller counts it; one missed window heals. A node that left and
+  forgot it was named is a spare again: the tail books it, and the move
+  must end.
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):
@@ -133,17 +143,20 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   matchmaker, whose loss leaves each configuration that the journal declares
   a majority of nodes that are not lost, and a fresh spare elsewhere for each
   lost member of the newest configuration (the shard gate is the second
-  guard). The quiet tail waits until no wiped node is a member, or no fresh
-  spare is left (`System::wipes`). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
+  guard). The judge of the quiet tail turns red while a wiped node is a
+  member and a fresh spare is free. A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
   `Event::Wiped` once, runs `run_node` on its blank disk, which must refuse
   it (`TaskError::Blank`, else the seed is red), and never runs again; `ParosJournal::rebooking_wiped` is the planted
   break that formats it again under its old id, `ParosJournal::past_the_edge` the
   planted break that lets the kill policy go one node past a majority, and
   `ParosJournal::stale_accepts` the planted break of a node that takes an
   accept late, below its durable promise, writes the vote and answers it
-  (`stale.rs`: two wrappers around the node, outside the core). `recorded.rs` holds the
+  (`stale.rs`: two wrappers around the node, outside the core);
+  `ParosJournal::planted` takes a planted break of a change (`planted.rs`). Each leader
+  feedback is checked: every configuration in force is declared (`shard!`) in some view,
+  so the kill policy protects it. `recorded.rs` holds the
   wrappers that call the `Recorder` (at a boot, the votes and the records that the disk
-  reports damaged); `disks.rs` formats the stores of
+  reports damaged, and the reports of the feedback of nodes and matchmakers); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank. A store error that
   `paros_journal_moonpool::storage::refuses` (evidence of damage, a broken
@@ -162,8 +175,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   shard, and a leader that fills the orphan vote that a member reports on
   its beat ack (#1709 (orphan vote blocks reads)); at the message level
   every input class (`src/inputs.rs`) and each refusal that the odd inputs
-  ask for; at the wipe level a wiped node, and the quiet tail waits until
-  the configuration in force names no wiped node (the heal), a seed
+  ask for; at the wipe level a wiped node, and the journal settles with no
+  wiped node in the configuration in force (the heal), a seed
   loses more than one process, a controller task restarts, the move that
   heals the journal comes from a controller that restarted after the last
   wipe, and two controllers order a move in the same beat; at the
@@ -173,7 +186,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   break of a wiped node that comes back under its id turns red in the
   judge of votes, the planted break one node past the edge turns a seed
   red, and at the reboot level the planted stale accept that answers turns
-  red in the judge of votes, at the send. These campaigns run in the
+  red in the judge of votes, at the send. The three planted breaks of a
+  change (`under_test::planted`: a move that never ends, a retirement that
+  waits for its check for ever, a handover left half done) each turn red
+  in the judge of the quiet tail. These campaigns run in the
   `journal-sim` job of CI, in the `campaigns` profile (release, with debug
   assertions and overflow checks on); the `test` job leaves them out.
 - `tests/must_reach.rs`: the list names real marks (each message is in a

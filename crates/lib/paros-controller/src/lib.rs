@@ -18,8 +18,10 @@
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
 //! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
 //! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`),
-//! and [`Order::HandOver`] is the start of a matchmaker set handover
-//! (`MatchmakerReconfigurer::start` at the leader).
+//! [`Order::HandOver`] is the start of a matchmaker set handover
+//! (`MatchmakerReconfigurer::start` at the leader), and [`Order::Republish`]
+//! is the `Chosen` request that a driver sends to a matchmaker that missed
+//! the publication of the set in force.
 //!
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
@@ -71,8 +73,8 @@ pub struct Policy {
     /// ([`View::serving_for`]) and the member still reports that it does
     /// not serve it, or sent no feedback for more than this many ticks
     /// (rule 3b). A new member serves only once a `Chosen` reaches it, so
-    /// this bound is longer than the pace at which a leader publishes its
-    /// set: a member stuck too early costs one handover, never safety
+    /// this bound leaves rule 15 a few beats to send it the `Chosen` again:
+    /// a member stuck too early costs one handover, never safety
     /// (`specs/tla/handover-heal/`, the control `eager`). Floor: at least
     /// [`Policy::max_age`], so a member is silent only once its feedback is
     /// not fresh.
@@ -161,6 +163,19 @@ pub enum Order {
         /// The target that the stop named, as the stopped matchmakers keep
         /// it.
         target: Vec<MatchmakerId>,
+    },
+    /// The leader `leader` tells the matchmaker `matchmaker` that the set
+    /// of `generation` it believes was chosen (rule 15): the `Chosen`
+    /// request that a driver sends to a matchmaker that answers it as
+    /// inactive or as a member of an older set. The driver drops the order
+    /// when the node believes another generation.
+    Republish {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// The generation of the set in force.
+        generation: MatchmakerGeneration,
+        /// The member of that set that does not serve it.
+        matchmaker: MatchmakerId,
     },
     /// The leader `leader` hands the matchmaker set of `generation` over to
     /// `target` (rule 3b): the set with a spare matchmaker in place of a

@@ -98,14 +98,13 @@ pub struct Tunables {
     /// set finishes it later, and the operator can ask again. Floor: above
     /// zero.
     pub handover_stall_ticks: u64,
-    /// How many beats a leader with no running handover waits between two
-    /// publications of its matchmaker set to each member (`Chosen`): a
-    /// member that holds the bootstrap of the set and missed its `Chosen`
-    /// activates in a quiet journal too. A journal controller waits
-    /// longer than [`Tunables::republish_every`] before it replaces a
-    /// member that does not serve (`run_controller` asserts it). Floor:
-    /// above zero.
-    pub republish_ticks: u64,
+    /// The most beats between two re-sends of the open rounds of a leader.
+    /// The wait doubles at each re-send and halves at each decision, so a
+    /// slow disk is not flooded with votes again (`task/node/resend.rs`).
+    /// Floor: above zero. A higher cap waits longer to re-send a lost
+    /// `Accept`; keep it well under `pending_ticks`, or a call waits for its
+    /// slot past its time (the default keeps 64 against 200).
+    pub resend_max_ticks: u64,
     /// The time between two beats of a journal controller: at each one it
     /// asks every task for its feedback and evaluates its rules once.
     /// Floor: above zero.
@@ -132,8 +131,8 @@ pub struct Tunables {
 impl Tunables {
     /// The default tunables: a beat every 50 ms, an election timeout of
     /// 10 to 20 beats, a call timeout of 3 s, a handover that may stall
-    /// for 100 beats (5 s), a leader that publishes its matchmaker set every 40
-    /// beats (2 s), a controller that beats every 250 ms, and a
+    /// for 100 beats (5 s), at most 64 beats (3.2 s) between two re-sends
+    /// of the open rounds, a controller that beats every 250 ms, and a
     /// write of at most 1,024 records and 10 MB (10,000,000 bytes, the
     /// size limit of a `FoundationDB` transaction).
     pub const DEFAULT: Self = Self {
@@ -142,7 +141,7 @@ impl Tunables {
         call_timeout: Duration::from_secs(3),
         pending_ticks: 200,
         handover_stall_ticks: 100,
-        republish_ticks: 40,
+        resend_max_ticks: 64,
         controller_tick: Duration::from_millis(250),
         write_records: 1024,
         write_bytes: 10_000_000,
@@ -157,14 +156,6 @@ impl Tunables {
             bytes = bytes.saturating_add(record.as_bytes().len());
         }
         records.len() <= self.write_records && bytes <= self.write_bytes
-    }
-
-    /// The time between two publications of its matchmaker set by a leader
-    /// ([`Tunables::republish_ticks`] beats).
-    #[must_use]
-    pub fn republish_every(&self) -> Duration {
-        self.tick
-            .saturating_mul(u32::try_from(self.republish_ticks).unwrap_or(u32::MAX))
     }
 }
 
@@ -191,8 +182,8 @@ impl Tunables {
             "a handover runs for a tick before its node gives it up"
         );
         assert!(
-            self.republish_ticks > 0,
-            "a leader publishes its set once in a beat at most"
+            self.resend_max_ticks > 0,
+            "a re-send waits at most a beat or more"
         );
         assert!(
             !self.controller_tick.is_zero(),
@@ -485,10 +476,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a leader publishes its set once in a beat")]
-    fn a_republish_pace_is_above_zero() {
+    #[should_panic(expected = "a re-send waits at most a beat")]
+    fn a_resend_cap_is_above_zero() {
         Tunables {
-            republish_ticks: 0,
+            resend_max_ticks: 0,
             ..Tunables::DEFAULT
         }
         .assert_valid();

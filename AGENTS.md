@@ -641,7 +641,8 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   that no matchmaker holds retired (`MatchmakerFeedback::retired`), is a spare again, as a
   fresh machine is; a party that knows the node was named never books it (the quiet tail of
   journal-sim books it to prove that it is a usable spare, as a party that does not know
-  would)
+  would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"`, with the control
+  `spare_again_no_tomb`)
   (`docs/architecture/04-8-journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back (it still probes its
   membership, and a campaign on a stale belief that names it is refused). `specs/tla/retire-fence/` with
@@ -801,8 +802,9 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   matchmakers over to spare matchmakers, the fault levels (from the wipe level, moonpool
   wipes the disk of a process of Paxos nodes, never of a matchmaker, and one or two
   journal controllers heal the journal onto a spare),
-  five judges tested on hand-written histories (one of them holds each bad
-  input to its exact refusal), and the runner that starts the tasks of a
+  six judges tested on hand-written histories (one of them holds each bad
+  input to its exact refusal; `settle` judges that every change of members
+  ends after the faults stop), and the runner that starts the tasks of a
   drawn topology and records what they promise, vote and send. The system under test is
   `paros-journal` (`src/under_test.rs`), on the network and the storage of
   `paros-journal-moonpool`, on the simulated disk; it is judged at every level, the

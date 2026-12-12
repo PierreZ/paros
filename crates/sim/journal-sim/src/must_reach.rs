@@ -402,6 +402,10 @@ pub const MUST_REACH: &[Must] = &[
         "rule 3b: a matchmaker that does not serve the set in force is replaced (#1736)",
     ),
     mark(
+        "paros-journal: controller: order to republish the set",
+        "rule 15: a matchmaker that missed the publication is told the set (#1727)",
+    ),
+    mark(
         "paros-journal: controller: hold, no leader",
         "rule 1: no fresh leader, no order",
     ),
@@ -500,7 +504,14 @@ pub const MUST_REACH: &[Must] = &[
     count("vote", "a node makes a vote durable"),
     count("promise sent", "a node sends a promise"),
     count("vote sent", "a node sends a vote"),
-    count("named", "a node reports whether a configuration names it"),
+    count(
+        "node report",
+        "a node reports its state to the judge of the quiet tail",
+    ),
+    count(
+        "matchmaker report",
+        "a matchmaker reports its state to the judge of the quiet tail",
+    ),
 ];
 
 /// What one run reached: the marks that held and the kinds that it

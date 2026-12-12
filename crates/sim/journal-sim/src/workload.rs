@@ -44,9 +44,10 @@
 //! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
 //! nodes, and the journal controller replaces a wiped node with a spare.
 //! The operator then makes no move, so that the controller alone moves
-//! the journal off a wiped node. It may still hand the matchmakers over. In the quiet tail, the workload waits
-//! until the configuration in force names no wiped node, or no fresh spare
-//! is left ([`System::wipes`]): the journal must heal with nobody watching.
+//! the journal off a wiped node. It may still hand the matchmakers over. The
+//! journal must heal with nobody watching: the judge of the quiet tail
+//! ([`Settle`]) turns red when a wiped node stays a member while a fresh
+//! spare is free.
 //!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
@@ -63,11 +64,15 @@
 //! chain.
 //!
 //! The clients run while the faults run ([`Workload::run`]). Then, in the
-//! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`]
-//! and reads the whole journal from its `first_seq`, sending each read
-//! again until it has an answer. A system that never answers there fails
-//! the seed: the quiet tail is where liveness is judged. Last, the four
-//! judges read the stream, and a red verdict fails the seed.
+//! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
+//! waits until the journal settled ([`Settle`]: every change of members
+//! that started ended, one leader, one configuration, one matchmaker set
+//! that serves), writes one more block, and reads the whole journal from
+//! its `first_seq`, sending each call again until it has an answer. Then
+//! it waits until the journal settled again, so the judge reads a state
+//! that stays. A system that never settles or never answers there fails the seed: the
+//! quiet tail is where liveness is judged. Last, the six judges read the
+//! stream, and a red verdict fails the seed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -81,14 +86,15 @@ use moonpool_sim::{
 };
 
 use crate::edges::{Edge, Edges};
-use crate::event::{AcceptorId, CallId, ClientId, Event, Registry};
+use crate::event::{CallId, ClientId, Event, Registry};
 use crate::inputs;
 use crate::judge;
+use crate::judge::settle::Settle;
 use crate::level::Level;
 use crate::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
 };
-use crate::system::{JournalClient, Served, System};
+use crate::system::{JournalClient, System};
 use crate::topology::{TaskId, Topology};
 use crate::writes::WriteLimits;
 
@@ -790,6 +796,62 @@ impl Client<'_> {
     }
 }
 
+impl Client<'_> {
+    /// The last write of the quiet tail: one write, under a leader that
+    /// this client sets if it knows none, sent again until it is
+    /// acknowledged. A settled journal still takes writes.
+    async fn write_once(&mut self, end: u64) -> SimulationResult<()> {
+        // An ordinary write: the tail takes no edge.
+        let plain = Edges {
+            on: Vec::new(),
+            rate: 0.0,
+            weights: vec![(Kind::Write, 1)],
+        };
+        let mut unknown: Option<(CallId, Operation)> = None;
+        loop {
+            if now_ms(self.ctx) > end {
+                return Err(SimulationError::InvalidState(format!(
+                    "liveness: no write was acknowledged within {QUIET_FOR:?} after the journal \
+                     settled"
+                )));
+            }
+            let (first, next) = (self.view.first_seq.0, self.view.next_seq.0);
+            if first == next
+                && next > 0
+                && self.tail.0.0 != next
+                && let Some(h) = self
+                    .registry
+                    .digest_at(next)
+                    .or_else(|| self.registry.sent_digest_at(next))
+            {
+                // A truncate let every record go, and no write of the last
+                // block was acknowledged: no read and no log of the run
+                // knows `H` at the end. The tail links to the last block
+                // sent there, so that one more write can still prove that
+                // the journal takes writes.
+                self.tail = (Seq(next), h);
+            }
+            let again = unknown.is_some();
+            let (call, op) = unknown.take().unwrap_or_else(|| {
+                let leader_first = Operation::SetLeader {
+                    new: LeaderUuid(self.ctx.random().random::<u128>().max(1)),
+                    old: self.view.leader,
+                };
+                let op = self.draw(&plain).unwrap_or(leader_first);
+                (self.new_call(), op)
+            });
+            match self.send(call, &op, again).await {
+                Answer::Unknown => {
+                    unknown = Some((call, op));
+                    let _ = self.ctx.time().sleep(Duration::from_millis(500)).await;
+                }
+                Answer::Written { .. } | Answer::Duplicate { .. } => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The swarm ids of the two changes of the operator, after the kinds of
 /// call ([`Kind::ALL`]).
 const RECONFIGURE: u8 = 4;
@@ -1405,21 +1467,31 @@ impl Workload for JournalWorkload {
             turns: BTreeMap::new(),
             taken: BTreeMap::new(),
         };
-        let system = Arc::clone(&self.system);
+        // The last reads run also when the journal did not settle, so that
+        // the judge of the chain still reads every acknowledged block. The
+        // tail settles once more at the end: the judge reads the last
+        // reports, and a report that came after the first settle (a member
+        // that misses a window after a cut heals) must settle again, so the
+        // run ends in a state that stays.
         let quiet = async {
-            reader.read_all(end).await?;
-            healed(
+            let settled = match settle(
                 ctx,
                 &registry,
-                system.as_ref(),
+                self.system.as_ref(),
                 connection.client.as_ref(),
                 end,
             )
-            .await?;
-            journal_settles(
+            .await
+            {
+                Ok(()) => reader.write_once(end).await,
+                Err(error) => Err(error),
+            };
+            let read = reader.read_all(end).await;
+            settled.and(read)?;
+            settle(
                 ctx,
                 &registry,
-                system.as_ref(),
+                self.system.as_ref(),
                 connection.client.as_ref(),
                 end,
             )
@@ -1449,200 +1521,21 @@ impl Workload for JournalWorkload {
     }
 }
 
-/// Waits until the journal healed from every wipe, with nobody watching,
-/// until `end`: no move is under way, and the configuration in force names
-/// no wiped node, or no fresh spare is left to replace one. A fresh spare
-/// is a spare node that is not a member, was not wiped, and never sent a
-/// vote (a vote leaves only to a leader whose configuration names the
-/// node; a spare also writes the records that it catches up, so a durable
-/// record proves nothing), and did not retire. The controller offers only
-/// fresh spares, and may retire a spare that a lost campaign named, so a
-/// journal whose spares all went to other silent members or retired cannot
-/// heal, and that is its contract.
-/// Nothing to wait for when no disk was wiped. The wipes are read again at
-/// each poll: a process wiped late boots again during the tail.
-async fn healed(
-    ctx: &SimContext,
-    registry: &Registry,
-    system: &dyn System,
-    journal: &dyn JournalClient,
-    end: u64,
-) -> SimulationResult<()> {
-    let mut last = None;
-    loop {
-        let events = registry.since(0);
-        let mut wipes = system.wipes(ctx);
-        let mut acted = BTreeSet::new();
-        for event in &events {
-            match event.event {
-                Event::Wiped { acceptor } => {
-                    wipes
-                        .wiped
-                        .extend(u16::try_from(acceptor.0).ok().map(TaskId));
-                }
-                Event::VoteSent { acceptor, .. } => {
-                    acted.extend(u16::try_from(acceptor.0).ok().map(TaskId));
-                }
-                _ => {}
-            }
-        }
-        if wipes.wiped.is_empty() {
-            return Ok(());
-        }
-        if now_ms(ctx) > end {
-            return Err(SimulationError::InvalidState(format!(
-                "liveness: the journal did not heal from the wipe of nodes {:?} within \
-                 {QUIET_FOR:?}; it last answered {last:?}",
-                wipes.wiped
-            )));
-        }
-        let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
-        registry.record(
-            now_ms(ctx),
-            Event::Change {
-                change: Change::Members,
-                answer: answer.clone(),
-            },
-        );
-        if let ChangeAnswer::Members {
-            members, moving, ..
-        } = &answer
-            && !moving
-        {
-            let whole = members.iter().all(|member| !wipes.wiped.contains(member));
-            let fresh = wipes.spares.iter().any(|spare| {
-                !members.contains(spare) && !wipes.wiped.contains(spare) && !acted.contains(spare)
-            });
-            if whole {
-                assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
-                // The move that healed the journal came from a run of a
-                // controller that started after the last wipe: a restart
-                // that remembered nothing of the journal before it.
-                let last_wipe = events
-                    .iter()
-                    .filter(|event| matches!(event.event, Event::Wiped { .. }))
-                    .map(|event| event.seq)
-                    .max()
-                    .unwrap_or_default();
-                if system
-                    .controllers(ctx)
-                    .moved_by_a_run_after(members, last_wipe)
-                {
-                    assert_sometimes!(
-                        true,
-                        "journal-sim: controllers restarted, then a heal ended"
-                    );
-                }
-                return Ok(());
-            }
-            if !fresh {
-                assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
-                return Ok(());
-            }
-        }
-        last = Some(answer);
-        let _ = ctx.time().sleep(Duration::from_millis(500)).await;
-    }
-}
-
-/// The nodes that a configuration named, from the events of the run: each
-/// node that sent a vote or reported that a configuration names it, and
-/// the nodes whose last report names none. Adds each wiped node to `wiped`.
-fn names(
-    registry: &Registry,
-    wiped: &mut BTreeSet<TaskId>,
-) -> (BTreeSet<TaskId>, BTreeSet<TaskId>) {
-    let mut named = BTreeSet::new();
-    let mut unnamed = BTreeSet::new();
-    for event in &registry.since(0) {
-        let task = |acceptor: AcceptorId| u16::try_from(acceptor.0).ok().map(TaskId);
-        match event.event {
-            Event::Wiped { acceptor } => wiped.extend(task(acceptor)),
-            Event::VoteSent { acceptor, .. } => named.extend(task(acceptor)),
-            Event::Named {
-                acceptor,
-                named: now,
-            } => {
-                if let Some(task) = task(acceptor) {
-                    if now {
-                        unnamed.remove(&task);
-                        named.insert(task);
-                    } else {
-                        unnamed.insert(task);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    (named, unnamed)
-}
-
-/// The members of the matchmaker set in force that do not serve it. The
-/// set in force is the latest set that a matchmaker serves (`serving`), or,
-/// when none serves a set later than the one the journal answered
-/// (`generation`, `matchmakers`), that one: a leader that took no
-/// matchmaking step since a handover that another node ran may still
-/// believe the set before it, and learns the later one at its next step.
-fn unserved_matchmakers(
-    serving: &BTreeMap<TaskId, Option<Served>>,
-    generation: u64,
-    matchmakers: &[TaskId],
-) -> Vec<TaskId> {
-    let (generation, members) = serving
-        .values()
-        .flatten()
-        .filter(|(served, _)| *served > generation)
-        .max_by_key(|(served, _)| *served)
-        .map_or((generation, matchmakers), |(served, members)| {
-            (*served, members.as_slice())
-        });
-    members
-        .iter()
-        .filter(|id| {
-            serving
-                .get(id)
-                .and_then(Option::as_ref)
-                .map(|(served, _)| *served)
-                != Some(generation)
-        })
-        .copied()
-        .collect()
-}
-
-/// Waits until every node that left the journal is settled, with nobody
-/// watching, until `end`. A node **left** when it sent a vote (a vote
-/// leaves only to a leader whose configuration names the node) or once
-/// reported that a configuration names it, it is not a
-/// member of the configuration in force, and its disk was not wiped (a
-/// wiped node never runs under its id again). The judge reads the nodes
-/// only once no move and no matchmaker handover is under way, so it also
-/// waits until both end: the journal settles in one configuration and one
-/// matchmaker set. The handover half reads the leader only: a node that
-/// gives up a stalled handover can leave the old set stopped with no
-/// successor, which the next node that meets it finishes; in a quiet
-/// journal no node may meet it (#1727 (a stopped matchmaker set stays
-/// stopped in a quiet journal)). The judge also waits until each member of
-/// the matchmaker set in force says that it serves it ([`System::serving`]):
-/// a member that never serves holds every retirement check, and the journal
-/// controller hands the set over off it (rule 3b of `paros-controller`). A
-/// node that left is settled when:
+/// Waits until the journal settled, with nobody watching, until `end`: the
+/// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
+/// and says what is still open. The tail only waits; the judge decides.
 ///
-/// - it retired: the journal controller retires each node that left and
-///   knows it (rule 6 of `paros-controller`, and rule 2 when a node is
-///   stranded above the leader). A retired node answers no call, so the
-///   judge reads the retirements from the system ([`System::retired`]); or
-/// - its last feedback names no configuration that names it (it restarted,
-///   and each such configuration was collected): it is a spare again, as a
-///   fresh machine is (Pierre, 2026-12-12). A spare is settled only if the
-///   journal can use it, so the judge books it: it moves the journal onto
-///   the configuration in force with its lowest member replaced by that
-///   node, and waits until that move ends. The replaced member then left,
-///   and must retire in turn. A matchmaker that holds the node retired
-///   refuses the move (`retired member`): the node is no spare, and it
-///   settles only by its retirement (the controller reads the retired
-///   nodes from the matchmakers and finishes it, rule 6).
-async fn journal_settles(
+/// One thing the tail does: a node that left and forgot it (it restarted,
+/// and each configuration that named it was collected) is a spare again, as
+/// a fresh machine is (#1711). A spare is settled only if the
+/// journal can use it, so the tail books it: once no move and no handover
+/// runs, it moves the journal onto the configuration in force with its
+/// lowest member replaced by that node. The replaced member then left, and
+/// must retire in turn. A matchmaker that holds the node retired refuses
+/// the move (`retired member`): the node is no spare, and it settles only
+/// by its retirement (the controller reads the retired nodes from the
+/// matchmakers and finishes it, rule 6).
+async fn settle(
     ctx: &SimContext,
     registry: &Registry,
     system: &dyn System,
@@ -1650,58 +1543,73 @@ async fn journal_settles(
     end: u64,
 ) -> SimulationResult<()> {
     let mut booked: BTreeSet<TaskId> = BTreeSet::new();
-    let mut held_retired: BTreeSet<TaskId> = BTreeSet::new();
+    let mut refused: BTreeSet<TaskId> = BTreeSet::new();
     loop {
-        let mut wiped = system.wipes(ctx).wiped;
-        let (named, unnamed) = names(registry, &mut wiped);
-        let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
-        registry.record(
-            now_ms(ctx),
-            Event::Change {
-                change: Change::Members,
-                answer: answer.clone(),
-            },
-        );
-        let mut waiting = Vec::new();
-        let mut unserved = Vec::new();
-        let mut serving = BTreeMap::new();
-        if let ChangeAnswer::Members {
-            since,
-            members,
-            moving,
-            handing_over,
-            generation,
-            matchmakers,
-            ..
-        } = &answer
-            && !moving
-            && !handing_over
-        {
-            serving = system.serving(ctx);
-            unserved = unserved_matchmakers(&serving, *generation, matchmakers);
-            let retired = system.retired(ctx);
-            let left: Vec<TaskId> = named
+        let events = registry.since(0);
+        let judge = Settle::of(&events);
+        let open = judge.unsettled();
+        if open.is_empty() {
+            let last_wipe = events
                 .iter()
-                .filter(|node| !members.contains(node) && !wiped.contains(node))
-                .copied()
-                .collect();
-            waiting = left
-                .iter()
-                .filter(|node| !retired.contains(node))
-                .copied()
-                .collect();
-            if waiting.is_empty() && unserved.is_empty() {
-                if !left.is_empty() {
-                    assert_sometimes!(true, "journal-sim: every node that left retired");
-                }
-                return Ok(());
+                .filter(|event| matches!(event.event, Event::Wiped { .. }))
+                .map(|event| event.seq)
+                .max();
+            if judge.retired_any() {
+                assert_sometimes!(true, "journal-sim: every node that left retired");
             }
-            // A spare again: book it once the members are steady. A node
-            // that a matchmaker holds retired is refused, and settles only
-            // by its retirement.
-            if let Some(&spare) = waiting
-                .iter()
-                .find(|node| unnamed.contains(node) && !held_retired.contains(node))
+            if let Some(last_wipe) = last_wipe {
+                assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
+                if judge.no_spare_left() {
+                    assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
+                }
+                // The configuration in force came from a run of a
+                // controller that started after the last wipe: a restart
+                // that remembered nothing of the journal before it.
+                let members: Vec<TaskId> = judge
+                    .members()
+                    .into_iter()
+                    .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
+                    .collect();
+                if system
+                    .controllers(ctx)
+                    .moved_by_a_run_after(&members, last_wipe)
+                {
+                    assert_sometimes!(
+                        true,
+                        "journal-sim: controllers restarted, then a heal ended"
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if now_ms(ctx) > end {
+            return Err(SimulationError::InvalidState(format!(
+                "liveness: the journal did not settle within {QUIET_FOR:?} (booked again: \
+                 {booked:?}): {}",
+                open.join("; ")
+            )));
+        }
+        let spare = judge
+            .spares_again()
+            .into_iter()
+            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
+            .find(|node| !refused.contains(node));
+        if let Some(spare) = spare {
+            let answer = journal.change(&Change::Members, CALL_TIMEOUT).await;
+            registry.record(
+                now_ms(ctx),
+                Event::Change {
+                    change: Change::Members,
+                    answer: answer.clone(),
+                },
+            );
+            if let ChangeAnswer::Members {
+                since,
+                members,
+                moving: false,
+                handing_over: false,
+                ..
+            } = answer
                 && let Some(&lowest) = members.first()
             {
                 booked.insert(spare);
@@ -1713,12 +1621,12 @@ async fn journal_settles(
                     .collect();
                 chosen.sort();
                 let change = Change::Reconfigure {
-                    since: *since,
+                    since,
                     members: chosen,
                 };
                 let answer = journal.change(&change, CALL_TIMEOUT).await;
                 if answer == ChangeAnswer::Refused("retired member") {
-                    held_retired.insert(spare);
+                    refused.insert(spare);
                 }
                 if matches!(answer, ChangeAnswer::Started(_)) {
                     assert_sometimes!(
@@ -1728,14 +1636,6 @@ async fn journal_settles(
                 }
                 registry.record(now_ms(ctx), Event::Change { change, answer });
             }
-        }
-        if now_ms(ctx) > end {
-            return Err(SimulationError::InvalidState(format!(
-                "liveness: nodes {waiting:?} left and did not settle, or matchmakers \
-                 {unserved:?} of the set in force do not serve it, within {QUIET_FOR:?} \
-                 (booked again: {booked:?}; the matchmakers serve, by their last feedback: \
-                 {serving:?}); the journal last answered {answer:?}"
-            )));
         }
         let _ = ctx.time().sleep(Duration::from_millis(500)).await;
     }

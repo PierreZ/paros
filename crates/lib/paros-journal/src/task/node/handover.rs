@@ -23,14 +23,9 @@
 //! matchmaker that missed the publication answers a later request as
 //! inactive, or as a member of an older set: the node tells it the set that
 //! it knows was chosen (the `Chosen` request, relayed as the core allows).
-//! A handover publishes its choice until a quorum of each set learned it,
-//! and a steady leader asks no matchmaker anything, so a member that missed
-//! the publication could stay inactive in a quiet journal. So a leader with
-//! no running handover tells each member of its set again, every
-//! [`Tunables::republish_ticks`](crate::config::Tunables::republish_ticks) beats: a member that serves answers that it learned
-//! the set, and a member that holds the bootstrap activates. The journal
-//! controller replaces a member that still does not serve (rule 3b of
-//! `paros-controller`): its store lost the bootstrap.
+//! A steady leader sends no matchmaking request, so the journal controller
+//! asks the leader to tell a member of the set in force that its feedback
+//! shows behind ([`ClientCall::Republish`]).
 //!
 //! The reconfigurer keeps one value on disk: the round of its decree. The
 //! node writes each new round to its round storage before a request of that
@@ -39,6 +34,7 @@
 //!
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
 //! [`ClientCall::FinishHandover`]: crate::wire::ClientCall::FinishHandover
+//! [`ClientCall::Republish`]: crate::wire::ClientCall::Republish
 
 use moonpool_buggify::hint;
 use paros_consensus::WriteOp;
@@ -174,26 +170,26 @@ where
         Ok(true)
     }
 
-    /// The beat of a leader with no running handover: every
-    /// [`Tunables::republish_ticks`](crate::config::Tunables::republish_ticks)
-    /// beats, tell each member of its set that the set
-    /// was chosen.
-    async fn beat_republish(&mut self) {
-        if !self.core.is_leader() {
-            self.republish_in = 0;
-            return;
-        }
-        if self.republish_in > 0 {
-            self.republish_in -= 1;
-            return;
-        }
-        self.republish_in = self.config.tunables.republish_ticks;
+    /// Tells matchmaker `to` that the set of `generation` was chosen, when
+    /// this node believes that set: the journal controller asks it for a
+    /// member of the set in force that missed the publication (rule 15 of
+    /// `paros_controller::rules`), since a steady leader sends no
+    /// matchmaking request and so never meets the member's refusal.
+    /// Whether it sent the `Chosen`.
+    pub(super) async fn republish_believed(
+        &self,
+        generation: MatchmakerGeneration,
+        to: MatchmakerId,
+    ) -> bool {
         let Some(believed) = self.core.matchmaker_set().cloned() else {
-            return;
+            return false;
         };
-        for &member in believed.members() {
-            self.republish(member, &believed).await;
+        if believed.generation != generation || generation.0 == 0 {
+            return false;
         }
+        hint!("paros-journal: a node tells a matchmaker the set in force").await;
+        self.republish(to, &believed).await;
+        true
     }
 
     /// Tells matchmaker `to` that `set` was chosen, when `set` succeeds
@@ -268,7 +264,6 @@ where
     /// too long, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) -> Result<(), TaskError> {
         if !self.handover.is_busy() {
-            self.beat_republish().await;
             return Ok(());
         }
         self.handover.tick();

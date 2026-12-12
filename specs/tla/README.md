@@ -646,7 +646,7 @@ a client step that reaches a minority, the clients of generation 1 and a second 
 A handover needs every member of its target to hold the bootstrap before the decree chooses
 the set, but a machine of a chosen set can still stop for good, before or after it activates
 the set (a lost store never boots again empty under its id, since a duplicate `Bootstrap` could
-then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L26). The set in
+then activate a stale registry: `docs/architecture/12-known-limits-v1.md`, L27). The set in
 force runs one member short: quorum steps work, but a retirement check needs every member, so
 no node retires. `handover-heal/HandoverHeal.tla` models the caller that heals it with nobody
 watching: rule 3b of `paros-controller`. When a member of the set in force is stuck (it does
@@ -655,9 +655,8 @@ controller starts a handover to the set with a matchmaker outside it in place of
 member. The code reads a member as stuck when it reports that it does not serve the set, or
 when it sent no feedback for more than `Policy::install_ticks` ticks. It cannot see a bootstrap
 that a member holds, so it waits `Policy::install_ticks` ticks after the set first serves,
-longer than the pace at which a leader publishes its set (`Tunables::republish_ticks`,
-asserted by `run_controller`). The model takes that wait to its limit (`heal`); the code's
-wait sits between `heal` and `eager`.
+while rule 15 sends the member the `Chosen` again. The model takes that wait to its limit
+(`heal`); the code's wait sits between `heal` and `eager`.
 
 - The fault `Crash` stops a machine for good, and it leaves a majority of the set in force
   that serves, will serve, or froze it for the running handover (`MajorityKept`). It never

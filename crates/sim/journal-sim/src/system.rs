@@ -10,7 +10,7 @@
 //! [`runner`](crate::runner) starts their tasks, and its wrappers report
 //! their promises and votes to the [`Registry`](crate::event::Registry).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,10 +22,6 @@ use moonpool_sim::{AttritionVictims, SimContext, SimulationBuilder, SimulationRe
 use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation};
 use crate::topology::TaskId;
-
-/// A matchmaker set that a matchmaker serves: its generation and its
-/// members.
-pub type Served = (u64, Vec<TaskId>);
 
 /// A journal that the simulation runs and judges.
 #[async_trait]
@@ -51,30 +47,12 @@ pub trait System: Send + Sync + 'static {
     /// one time.
     fn victims(&self) -> (AttritionVictims, usize);
 
-    /// The wipes of the run so far, for the quiet tail: the nodes that lost
-    /// their disk, and the spare nodes of the journal that did not retire.
-    /// A system with no wipes gives none.
-    fn wipes(&self, ctx: &SimContext) -> Wipes {
-        let _ = ctx;
-        Wipes::default()
-    }
-
     /// The nodes that stopped after a retirement in this run, for the
-    /// quiet tail: a retired node answers no call, so a retirement whose
-    /// answer was lost ends only here. A system that never retires a node
-    /// gives none.
+    /// operator: it never books a retired node. A system that never retires
+    /// a node gives none.
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
         let _ = ctx;
         BTreeSet::new()
-    }
-
-    /// The set that each matchmaker last said it serves (`None`: none), for
-    /// the quiet tail: the set in force, the latest that a matchmaker
-    /// serves, must end with each of its members serving it. A system with
-    /// no matchmaker gives none.
-    fn serving(&self, ctx: &SimContext) -> BTreeMap<TaskId, Option<Served>> {
-        let _ = ctx;
-        BTreeMap::new()
     }
 
     /// The journal controllers of the run, for the coverage marks of the
@@ -90,19 +68,6 @@ pub trait System: Send + Sync + 'static {
     ///
     /// The network runtime of the client does not start.
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection>;
-}
-
-/// What a system says about the wipes of a run ([`System::wipes`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Wipes {
-    /// The nodes whose disk was wiped, by task.
-    pub wiped: BTreeSet<TaskId>,
-    /// The spare nodes of the journal that can still replace a wiped node,
-    /// by task: the nodes outside its first configuration that did not
-    /// retire and that no configuration of the run named. A spare that
-    /// retired never runs again, and the controller never offers again a
-    /// spare that a configuration named.
-    pub spares: BTreeSet<TaskId>,
 }
 
 /// What a system says about its journal controllers

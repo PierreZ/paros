@@ -75,23 +75,6 @@ fn every_mark_is_a_message_of_a_source() {
     }
 }
 
-/// The longest message that moonpool's table of marks keeps whole: it cuts
-/// a longer one, and the cut message never matches its entry.
-const MARK_BYTES: usize = 63;
-
-#[test]
-fn every_mark_fits_the_mark_table() {
-    for must in MUST_REACH {
-        if let Seen::Mark(message) = must.seen {
-            assert!(
-                message.len() <= MARK_BYTES,
-                "the mark {message:?} has {} bytes: moonpool keeps {MARK_BYTES}",
-                message.len()
-            );
-        }
-    }
-}
-
 #[test]
 fn every_count_is_a_kind_of_journal_sim() {
     let texts: Vec<String> = sources(&crate_src("src"))

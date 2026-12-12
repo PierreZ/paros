@@ -170,6 +170,16 @@ pub enum ClientCall {
         /// The target that the stop named.
         target: Vec<MatchmakerId>,
     },
+    /// An operator call to the node that receives it: tell `matchmaker`
+    /// that the set of `generation` was chosen, if the node believes that
+    /// set, as the node does when a matchmaker answers it as inactive or as
+    /// a member of an older set.
+    Republish {
+        /// The generation of the set in force.
+        generation: MatchmakerGeneration,
+        /// The matchmaker that missed the publication.
+        matchmaker: MatchmakerId,
+    },
 }
 
 /// The configuration in force, as a leader reports it.
