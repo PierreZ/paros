@@ -282,6 +282,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         since: Ballot,
         members: Vec<NodeId>,
     ) -> Result<Ballot, CallError> {
+        if !inside(&members, &self.inner.config.nodes) {
+            return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
+        }
         match self.ask(ClientCall::Reconfigure { since, members }).await? {
             ClientAnswer::Reconfiguring(ballot) => Ok(ballot),
             ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
@@ -348,6 +351,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
         generation: MatchmakerGeneration,
         matchmakers: Vec<MatchmakerId>,
     ) -> Result<MatchmakerGeneration, CallError> {
+        if !inside(&matchmakers, &self.inner.config.matchmakers) {
+            return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
+        }
         let call = ClientCall::HandOver {
             generation,
             matchmakers,
@@ -596,6 +602,13 @@ fn refusal(answer: ClientAnswer) -> CallError {
     }
 }
 
+/// Whether `ids` names only members of `pool`, and no more of them than
+/// the pool holds: such a list fits the frame of a call. The handle
+/// refuses any other list before it sends, as a node would refuse it.
+fn inside<K: Ord, V>(ids: &[K], pool: &std::collections::BTreeMap<K, V>) -> bool {
+    ids.len() <= pool.len() && ids.iter().all(|id| pool.contains_key(id))
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::Future;
@@ -701,6 +714,26 @@ mod tests {
             .iter()
             .map(|a| a.0.clone())
             .collect()
+    }
+
+    #[test]
+    fn a_change_outside_the_pool_is_refused_before_it_leaves() {
+        let (handle, _receiver) = handle(true);
+        let refused = CallError::ChangeRefused(ChangeRefusal::UnknownMember);
+        for members in [vec![NodeId(4)], vec![NodeId(1); 4]] {
+            let answer = poll_once(handle.reconfigure(Ballot::zero(), members));
+            assert_eq!(answer, Poll::Ready(Err(refused.clone())));
+        }
+        for matchmakers in [vec![MatchmakerId(1)], vec![MatchmakerId(0); 2]] {
+            let generation = MatchmakerGeneration(0);
+            let answer = poll_once(handle.hand_over_matchmakers(generation, matchmakers));
+            assert_eq!(answer, Poll::Ready(Err(refused.clone())));
+        }
+        assert!(sent(&handle).is_empty(), "nothing left the handle");
+        // A list inside the pool leaves.
+        let answer = poll_once(handle.reconfigure(Ballot::zero(), vec![NodeId(1), NodeId(2)]));
+        assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
+        assert_eq!(sent(&handle), ["node-1"]);
     }
 
     #[test]

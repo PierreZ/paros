@@ -185,9 +185,10 @@ pub enum ChangeRefusal {
     /// The new configuration, or the new matchmaker set, is the one in
     /// force.
     Unchanged,
-    /// The new configuration names a node that is not in the pool, or no
-    /// node; or the new matchmaker set names a matchmaker that is not in
-    /// the matchmaker pool, or no matchmaker.
+    /// The new configuration names a node that is not in the pool, no
+    /// node, or more nodes than the pool holds; or the new matchmaker set
+    /// names a matchmaker that is not in the matchmaker pool, no
+    /// matchmaker, or more matchmakers than the matchmaker pool holds.
     UnknownMember,
     /// The matchmakers hold a node of the new configuration retired.
     Retired,
@@ -249,10 +250,6 @@ pub enum ClientAnswer {
     /// The slot of the call holds another command: the call was not
     /// applied there, and its leadership was lost.
     Lost,
-    /// The write carries more records or more bytes than the write limits
-    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
-    /// nothing happened. The same write is refused each time; split it.
-    TooLarge,
     /// The configuration in force.
     Members(Members),
     /// The reconfiguration started at this ballot. It is done when the
@@ -269,6 +266,10 @@ pub enum ClientAnswer {
     Retired,
     /// The node does not retire yet.
     RetireWaits(RetireWait),
+    /// The write carries more records or more bytes than the write limits
+    /// of the journal (`Tunables::write_records`, `Tunables::write_bytes`):
+    /// nothing happened. The same write is refused each time; split it.
+    TooLarge,
 }
 
 /// The `serde` form of [`Outcome`], which paros-consensus gives without

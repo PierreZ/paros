@@ -175,17 +175,18 @@ impl Chain {
         let Operation::Write { blocks, .. } = op else {
             return None;
         };
-        let fits = self.limits.fits(blocks.len());
+        // The real sizes of the records, not the block size of the run.
+        let bytes: u64 = blocks.iter().map(|block| block.record_len() as u64).sum();
+        let fits = blocks.len() as u64 <= self.limits.records && bytes <= self.limits.bytes;
         (fits == (*answer == Answer::TooLarge)).then(|| {
             red(
                 at,
                 format!(
-                    "call {} wrote {} blocks of {} bytes under the limits {:?} and \
-                     the answer is {}: a write is too large exactly when it passes \
-                     the limits",
+                    "call {} wrote {} blocks of {bytes} bytes in all under the limits \
+                     {:?} and the answer is {}: a write is too large exactly when it \
+                     passes the limits",
                     call.0,
                     blocks.len(),
-                    self.limits.block,
                     self.limits,
                     answer.kind()
                 ),

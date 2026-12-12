@@ -16,8 +16,9 @@ other moonpool line of the workspace; never a git dependency.
   hold back then send after the next one (or at the next receive, or at
   drop). A replaced network gets an error and never takes the waker of
   the new one. `network` refuses a journal whose largest packet does
-  not fit the frame of the runtime, and `send_once` asserts that each
-  packet fits it.
+  not fit the frame of the runtime, and `send` refuses a packet larger
+  than the frame with `PacketTooLarge` (only the two packets of L21 can
+  be; journal-sim fails the seed on it).
 - `src/frame.rs` → `frame_bytes` (an upper bound of the largest packet of
   a journal, from its write limits and its page sizes) and `rpc_config`
   (the frame and queue sizes of moonpool-rpc for a journal). The

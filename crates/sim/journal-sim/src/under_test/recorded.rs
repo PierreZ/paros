@@ -19,6 +19,7 @@ use paros_consensus::{Message, Slot, WriteOp};
 use paros_journal::config::Address;
 use paros_journal::ports::{Network, Storage};
 use paros_journal::wire::Packet;
+use paros_journal_moonpool::PacketTooLarge;
 
 use crate::event::{Ballot, VoteRecord};
 use crate::runner::Recorder;
@@ -122,6 +123,36 @@ impl<N: Network> Network for RecordedNetwork<N> {
             }
         }
         self.inner.send(to, packet).await
+    }
+
+    async fn receive(&self) -> io::Result<Packet> {
+        self.inner.receive().await
+    }
+
+    fn host(&self, address: &Address) -> String {
+        self.inner.host(address)
+    }
+}
+
+/// The network of a task or a client, checked: a packet larger than one
+/// frame of the runtime ([`PacketTooLarge`]) would be lost on every try,
+/// so it fails the seed. Every packet of a correct journal fits its frame.
+pub struct Framed<N> {
+    /// The network.
+    pub inner: N,
+}
+
+impl<N: Network> Network for Framed<N> {
+    async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
+        let sent = self.inner.send(to, packet).await;
+        if let Err(error) = &sent
+            && let Some(too_large) = error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<PacketTooLarge>())
+        {
+            panic!("a packet of the journal fits its frame: {too_large}");
+        }
+        sent
     }
 
     async fn receive(&self) -> io::Result<Packet> {

@@ -27,5 +27,5 @@ pub mod time;
 
 pub use address::address;
 pub use frame::{frame_bytes, rpc_config};
-pub use network::{JournalRpc, RpcNetwork};
+pub use network::{JournalRpc, PacketTooLarge, RpcNetwork};
 pub use time::{MoonpoolClock, MoonpoolRandom};

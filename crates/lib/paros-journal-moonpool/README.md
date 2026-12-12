@@ -50,6 +50,9 @@ journal limits each write (`Tunables::write_records`, `write_bytes`:
 `TooLarge`. `rpc_config` sizes the frame and the queues of the runtime
 from those limits, and `JournalRpc::network` refuses a journal whose
 largest packet does not fit the frame (§2.7 of `docs/architecture/`).
+Two control packets are bounded only by the garbage collection (L21 of
+`docs/architecture/12-known-limits-v1.md`): a packet above the frame is
+refused with `PacketTooLarge`, never sent to be lost.
 
 ## Reading order
 

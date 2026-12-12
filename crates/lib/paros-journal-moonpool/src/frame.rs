@@ -16,10 +16,19 @@
 //! - an address is at most [`ADDRESS_BYTES`] bytes.
 //!
 //! [`frame_bytes`] adds these up with the largest size that postcard and
-//! protobuf give each field, so it is an upper bound, never an estimate.
-//! [`crate::JournalRpc::network`] refuses a journal whose bound is above
-//! the frame of the runtime, and [`crate::RpcNetwork`] checks each packet
-//! against the bound before it sends it.
+//! protobuf give each field, so it bounds every packet that these limits
+//! bound. [`crate::JournalRpc::network`] refuses a journal whose bound is
+//! above the frame of the runtime.
+//!
+//! Two kinds of packet carry data that the core does not page yet: the
+//! registry that a handover of the matchmakers hands over
+//! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and
+//! the earlier configurations of the leader feedback
+//! (`LeaderFeedback::prior`). Both hold the registrations above the
+//! garbage-collection watermark, so only the garbage collection bounds
+//! them (L21 of `docs/architecture/12-known-limits-v1.md`). A packet
+//! larger than the frame of the runtime is refused with
+//! [`crate::PacketTooLarge`], never sent to be lost.
 
 use moonpool_rpc::RpcConfig;
 use moonpool_rpc::protocol::request_envelope_len;
@@ -149,10 +158,15 @@ mod tests {
 
     use paros_consensus::contract::Party;
     use paros_consensus::journal::{Command, Entry, JournalId, JournalView, LeaderUuid, Seq};
-    use paros_consensus::membership::{AcceptorConfig, MatchmakerId, QuorumSystem};
+    use paros_consensus::matchmaker::{
+        FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
+    };
+    use paros_consensus::membership::{
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    };
     use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
     use paros_journal::config::{Address, Tunables};
-    use paros_journal::wire::{ClientAnswer, ClientCall, Packet};
+    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet};
     use prost::Message as _;
 
     use super::*;
@@ -225,8 +239,8 @@ mod tests {
 
     /// The largest packets of the journal of `config` with the largest
     /// ids: a full promise page and a full catch-up page, a write at the
-    /// limits, a read page, and an accept with a configuration of the whole
-    /// pool.
+    /// limits, a read page, an accept with a configuration of the whole
+    /// pool, and the control packets ([`control`]).
     fn largest(config: &JournalConfig, parts: usize) -> Vec<Packet> {
         let write = records(&config.tunables, parts);
         // The largest page under the byte budget: one write at the limits,
@@ -241,6 +255,7 @@ mod tests {
                 .collect()
         };
         let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
         let reply_to = Address(format!(
             "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
             "t".repeat(TASK_NAME_BYTES)
@@ -274,7 +289,7 @@ mod tests {
                 ballot: ballot(),
                 slot: Slot(u64::MAX),
                 command: command(write.clone()),
-                config: Some(AcceptorConfig::new(pool, QuorumSystem::Majority)),
+                config: Some(whole.clone()),
             }),
             Packet::Call {
                 reply_to,
@@ -292,6 +307,59 @@ mod tests {
                     records: write,
                     view,
                 },
+            },
+        ]
+        .into_iter()
+        .chain(control(config))
+        .collect()
+    }
+
+    /// The largest control packets of the journal of `config`: a full
+    /// registry page of the matchmakers and the members of the journal.
+    fn control(config: &JournalConfig) -> Vec<Packet> {
+        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
+        let set = MatchmakerSet::new(
+            MatchmakerGeneration(u64::MAX),
+            config.matchmakers.keys().copied().collect(),
+        );
+        let registry = (0..config.core_limits().registry_page)
+            .map(|i| {
+                let at = Ballot {
+                    round: u64::MAX - i as u64,
+                    node: NodeId(u64::MAX),
+                };
+                let registration = Registration {
+                    config: whole.clone(),
+                    kind: RegistrationKind::Belief,
+                };
+                (at, registration)
+            })
+            .collect();
+        vec![
+            Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                matchmaker: MatchmakerId(u64::MAX),
+                to: NodeId(u64::MAX),
+                ballot: ballot(),
+                generation: MatchmakerGeneration(u64::MAX),
+                outcome: MatchOutcome::Registered {
+                    from_ballot: ballot(),
+                    history: registry,
+                    next_from_ballot: Some(ballot()),
+                    gc_watermark: ballot(),
+                    effective: Some((ballot(), whole.clone())),
+                },
+            })),
+            Packet::Answer {
+                id: u64::MAX,
+                answer: ClientAnswer::Members(Members {
+                    since: ballot(),
+                    members: pool.clone(),
+                    pool,
+                    moving: true,
+                    matchmakers: set,
+                    handing_over: true,
+                }),
             },
         ]
     }

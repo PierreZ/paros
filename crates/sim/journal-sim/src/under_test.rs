@@ -79,7 +79,7 @@ use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::wipes_on;
 use crate::writes::WriteLimits;
-use recorded::{RecordedNetwork, RecordedStorage};
+use recorded::{Framed, RecordedNetwork, RecordedStorage};
 use stand_in::Disks;
 
 /// The role of a node task of the first configuration.
@@ -293,15 +293,15 @@ fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
 }
 
 /// The network of a task or a client in the simulation.
-type SimNetwork = RpcNetwork<SimProviders>;
+type SimNetwork = Framed<RpcNetwork<SimProviders>>;
 
 /// Starts a moonpool-rpc runtime at `socket` with the endpoints of the
 /// journal, and gives the network of `me` on it. The caller polls the
 /// driver beside the work that uses the network.
 ///
 /// The runtime runs with the frame of the journal
-/// (`paros_journal_moonpool::rpc_config`). A packet above that bound fails
-/// the seed at the check of the network.
+/// (`paros_journal_moonpool::rpc_config`). A packet above the frame fails
+/// the seed ([`Framed`]).
 async fn runtime(
     ctx: &SimContext,
     config: &JournalConfig,
@@ -316,7 +316,7 @@ async fn runtime(
         .map_err(stopped)?
         .network(config, me)
         .map_err(stopped)?;
-    Ok((driver, network))
+    Ok((driver, Framed { inner: network }))
 }
 
 /// Runs `work` beside the runtime of `driver`, until `work` ends. A runtime

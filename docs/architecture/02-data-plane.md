@@ -73,9 +73,10 @@ of the lengths of the records of one write). A write above either limit gets the
 read page carries at most one write's worth of records and bytes, and the core cuts its Phase-1
 and catch-up pages at the same byte budget (`Limits::page_bytes`, no budget by default for a
 program that is not paros). The moonpool adapter sizes the frame and the queues of moonpool-rpc
-from these limits (`paros_journal_moonpool::rpc_config`), and refuses a network whose runtime has
-a smaller frame. Never lower a limit over the life of a journal: a write that it already holds
-must still fit a page. The rest of the design A section (`docs/journal/02-data-plane.md` §J2.7 at
+from these limits (`paros_journal_moonpool::rpc_config`), refuses a network whose runtime has
+a smaller frame, and refuses to send a packet larger than the frame (`PacketTooLarge`). Never
+lower a limit over the life of a journal: a write that it already holds must still fit a page.
+Two control packets are bounded only by the garbage collection (§12, L21). The rest of the design A section (`docs/journal/02-data-plane.md` §J2.7 at
 the tag `journal-design-a`) is to be designed again (D6, 2026-11-24).
 
 ### 2.8 Underneath
