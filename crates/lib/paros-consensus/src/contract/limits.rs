@@ -91,9 +91,10 @@ pub const REGISTRY_PAGE: usize = 64;
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 
-/// The page sizes and the proxy retention one deployment runs under (#330,
-/// #338), handed to its constructor and fixed for the incarnation.
-/// [`Limits::DEFAULT`] runs every page at its ceiling.
+/// The page sizes, the page byte budget and the proxy retention one
+/// deployment runs under (#330, #338), handed to its constructor and fixed
+/// for the incarnation. [`Limits::DEFAULT`] runs every page at its ceiling,
+/// with no byte budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most rounds one page of a leader's recovery visits (#330), in
@@ -117,6 +118,15 @@ pub struct Limits {
     /// take-back recover a round that is still needed. `u64::MAX` keeps
     /// every round until it closes.
     pub proxy_retention: u64,
+    /// The most bytes of commands one `Promise` page or one
+    /// `CatchUpResponse` carries, by the weight of each command
+    /// ([`crate::types::Weigh`]), at least one. A page stops before the entry that
+    /// would pass it, except that a page always holds its first entry, so
+    /// a command above the budget still crosses. A page cut by bytes
+    /// carries a continuation like a full page. A driver whose transport
+    /// has a frame limit sets it to its largest command; `u64::MAX` cuts
+    /// pages by count alone.
+    pub page_bytes: u64,
 }
 
 impl Limits {
@@ -129,6 +139,7 @@ impl Limits {
         apply_page: APPLY_BATCH,
         registry_page: REGISTRY_PAGE,
         proxy_retention: u64::MAX,
+        page_bytes: u64::MAX,
     };
 
     /// Checks every page against its range.
@@ -182,6 +193,7 @@ impl Limits {
             self.proxy_retention > 0,
             "a proxy keeps a round for at least one re-fan-out"
         );
+        assert!(self.page_bytes > 0, "a page budget holds at least one byte");
     }
 }
 
@@ -198,6 +210,7 @@ const _: () = assert!(Limits::DEFAULT.resend_page > 0);
 const _: () = assert!(Limits::DEFAULT.apply_page > 0);
 const _: () = assert!(Limits::DEFAULT.registry_page > 0);
 const _: () = assert!(Limits::DEFAULT.proxy_retention > 0);
+const _: () = assert!(Limits::DEFAULT.page_bytes > 0);
 
 #[cfg(test)]
 mod tests;

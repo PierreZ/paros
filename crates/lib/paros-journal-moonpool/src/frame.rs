@@ -1,0 +1,449 @@
+//! The size of a frame: every packet of a journal fits one frame of
+//! moonpool-rpc.
+//!
+//! moonpool-rpc refuses a request above its `max_frame_bytes`, and a
+//! refused packet is lost. The same packet is then lost on each try, so a
+//! promise page that never fits stops every election. The journal makes
+//! every packet fit:
+//!
+//! - a write carries at most `Tunables::write_records` records and
+//!   `Tunables::write_bytes` bytes (the node refuses a larger one), and a
+//!   read page carries at most as much;
+//! - a promise page and a catch-up page of the core carry at most
+//!   `Limits::promise_page` and [`CATCHUP_BATCH`] entries, and at most one
+//!   write's worth of bytes (`JournalConfig::core_limits`); a registry page
+//!   carries at most `Limits::registry_page` configurations of the pool;
+//! - an address is at most [`ADDRESS_BYTES`] bytes.
+//!
+//! [`frame_bytes`] adds these up with the largest size that postcard and
+//! protobuf give each field, so it bounds every packet that these limits
+//! bound. [`crate::JournalRpc::network`] refuses a journal whose bound is
+//! above the frame of the runtime.
+//!
+//! Two kinds of packet carry data that the core does not page yet: the
+//! registry that a handover of the matchmakers hands over
+//! (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and
+//! the earlier configurations of the leader feedback
+//! (`LeaderFeedback::prior`). Both hold the registrations above the
+//! garbage-collection watermark, so only the garbage collection bounds
+//! them (L21 of `docs/architecture/12-known-limits-v1.md`). A packet
+//! larger than the frame of the runtime is refused with
+//! [`crate::PacketTooLarge`], never sent to be lost.
+
+use moonpool_rpc::RpcConfig;
+use moonpool_rpc::protocol::request_envelope_len;
+use paros_consensus::contract::limits::CATCHUP_BATCH;
+use paros_journal::config::JournalConfig;
+
+/// The most bytes of the socket part of an address, `ip:port`. The
+/// longest text of a socket is an IPv6 address with a scope id and a port
+/// (58 bytes).
+pub const SOCKET_BYTES: usize = 64;
+
+/// The most bytes of the name of a task, the part of an address after the
+/// socket.
+pub const TASK_NAME_BYTES: usize = 64;
+
+/// The most bytes of an address, `ip:port/task`.
+pub const ADDRESS_BYTES: usize = SOCKET_BYTES + 1 + TASK_NAME_BYTES;
+
+/// The most bytes of an unsigned integer in postcard (a varint of a `u64`
+/// or a `usize`) and of a field tag with its length in protobuf.
+const VARINT: usize = 10;
+
+/// The most bytes of a `u128` in postcard (a leader uuid).
+const UUID: usize = 19;
+
+/// The most bytes of the fixed fields of one entry of a page: its slot and
+/// ballot, the tag of its command, and the leader, position and record
+/// count of a write.
+const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
+
+/// The most bytes of the fixed fields of a configuration (an acceptor
+/// configuration or a matchmaker set): its tags, its generation, its
+/// quorum system with the shape of a grid, its proxy and replica counts,
+/// and its member count.
+const CONFIG_FIXED: usize = 8 * VARINT;
+
+/// The most bytes of the fields of a packet that are neither a page nor a
+/// configuration nor an address: tags, ballots, slots, cursors, counts and
+/// the journal view of an answer.
+const PACKET_FIXED: usize = 64 * VARINT;
+
+/// The most bytes of one frame that carries a packet of the journal of
+/// `config`: the moonpool-rpc request around the protobuf envelope around
+/// the postcard packet.
+///
+/// Every runtime that carries a task or a handle of the journal must run
+/// with a `max_frame_bytes` at or above it.
+///
+/// # Panics
+///
+/// When the bound does not fit a `u32`: the limits of the journal are far
+/// above any frame of moonpool-rpc (1 GiB), a programmer error.
+#[must_use]
+pub fn frame_bytes(config: &JournalConfig) -> u32 {
+    let body = body_bytes(config);
+    // The envelope: the journal, the target task and the body, each with
+    // its protobuf tag and length.
+    let envelope = (VARINT + 1) + (VARINT + TASK_NAME_BYTES) + (VARINT + body);
+    let frame = request_envelope_len(envelope);
+    u32::try_from(frame).expect("the frame of a journal fits a u32")
+}
+
+/// `base`, made able to carry the journal of `config`: a frame of at least
+/// [`frame_bytes`], and queues of at least two such frames, so that one
+/// large packet in a queue never refuses the next one. Every other setting
+/// of `base` stays.
+#[must_use]
+pub fn rpc_config(config: &JournalConfig, base: RpcConfig) -> RpcConfig {
+    let frame = frame_bytes(config);
+    let two = 2 * u64::from(frame);
+    let mut rpc = base;
+    rpc.max_frame_bytes = rpc.max_frame_bytes.max(frame);
+    let limits = &mut rpc.limits;
+    limits.endpoint_queue_bytes = limits.endpoint_queue_bytes.max(two);
+    limits.max_queued_bytes_per_connection = limits.max_queued_bytes_per_connection.max(two);
+    limits.max_queued_bytes = limits
+        .max_queued_bytes
+        .max(limits.max_queued_bytes_per_connection);
+    limits.max_retained_bytes = limits.max_retained_bytes.max(two);
+    rpc
+}
+
+/// The most bytes of the postcard body of one packet of the journal of
+/// `config`.
+#[must_use]
+pub fn body_bytes(config: &JournalConfig) -> usize {
+    let tunables = &config.tunables;
+    let limits = config.core_limits();
+    let pool = config.nodes.len() + config.matchmakers.len();
+    // A configuration names at most the whole pool.
+    let configuration = CONFIG_FIXED + pool * VARINT;
+    // The fixed fields of one command and the length of each of its
+    // records; its record bytes are counted once for the whole page.
+    let command = tunables
+        .write_records
+        .saturating_mul(VARINT)
+        .saturating_add(ENTRY_FIXED);
+    // A page of commands: each entry with its fixed fields, and at most one
+    // write's worth of record bytes in all. The page byte budget is at most
+    // one write, and an entry alone above it is one write.
+    let entries = limits.promise_page.max(CATCHUP_BATCH);
+    let commands = entries
+        .saturating_mul(command)
+        .saturating_add(tunables.write_bytes);
+    // A page of registrations: each with its fixed fields and its
+    // configuration.
+    let registrations = limits
+        .registry_page
+        .saturating_mul(ENTRY_FIXED + configuration);
+    // Beside its pages, a packet carries at most a few configurations (an
+    // `Accept` with its configuration, a matchmaker answer with its set and
+    // the effective configuration, a feedback with the configuration in
+    // force), a list of the pool with a count each (a feedback), two
+    // addresses and its fixed fields.
+    let beside =
+        4 * configuration + pool * 2 * VARINT + 2 * (VARINT + ADDRESS_BYTES) + PACKET_FIXED;
+    commands
+        .saturating_add(registrations)
+        .saturating_add(beside)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+
+    use std::collections::BTreeMap;
+
+    use paros_consensus::contract::Party;
+    use paros_consensus::journal::{Command, Entry, JournalId, JournalView, LeaderUuid, Seq};
+    use paros_consensus::matchmaker::{
+        FromMatchmaker, MatchOutcome, MatchReply, Registration, RegistrationKind,
+    };
+    use paros_consensus::membership::{
+        AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, QuorumSystem,
+    };
+    use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
+    use paros_journal::config::{Address, Tunables};
+    use paros_journal::wire::{ClientAnswer, ClientCall, Members, Packet};
+    use prost::Message as _;
+
+    use super::*;
+    use crate::address;
+    use crate::methods::{Envelope, Kind, encode};
+
+    fn journal(nodes: u64, matchmakers: u64) -> JournalConfig {
+        let socket: SocketAddr = "10.0.0.1:6000".parse().expect("a socket");
+        JournalConfig::new(
+            JournalId(1),
+            (1..=nodes).map(|n| (NodeId(n), address(socket, &format!("node-{n}")))),
+            (1..=matchmakers).map(|m| (MatchmakerId(m), address(socket, &format!("mm-{m}")))),
+        )
+    }
+
+    #[test]
+    fn the_longest_socket_fits_its_bound() {
+        let socket = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            u16::MAX,
+            0,
+            u32::MAX,
+        ));
+        assert!(socket.to_string().len() <= SOCKET_BYTES, "{socket}");
+    }
+
+    #[test]
+    fn the_frame_of_a_default_journal_is_one_write_and_a_little_more() {
+        for (nodes, matchmakers) in [(3, 3), (100, 100)] {
+            let config = journal(nodes, matchmakers);
+            let frame = frame_bytes(&config) as usize;
+            assert!(frame > config.tunables.write_bytes);
+            // The fixed fields of a page cost less than a tenth of a write.
+            assert!(frame < config.tunables.write_bytes / 10 * 11, "{frame}");
+        }
+    }
+
+    /// The records of a write at both limits, split in `parts` records
+    /// that share the bytes.
+    fn records(tunables: &Tunables, parts: usize) -> Vec<Value> {
+        let parts = parts.clamp(1, tunables.write_records);
+        let mut records: Vec<Value> = (0..parts)
+            .map(|i| {
+                let share =
+                    tunables.write_bytes / parts + usize::from(i < tunables.write_bytes % parts);
+                Value::new(vec![0xff; share])
+            })
+            .collect();
+        records.resize(tunables.write_records, Value::new(Vec::new()));
+        assert!(tunables.fits(&records));
+        records
+    }
+
+    fn command(records: Vec<Value>) -> Command {
+        Command::Write(Entry {
+            leader: LeaderUuid(u128::MAX),
+            seq: Seq(u64::MAX),
+            records,
+        })
+    }
+
+    fn ballot() -> Ballot {
+        Ballot {
+            round: u64::MAX,
+            node: NodeId(u64::MAX),
+        }
+    }
+
+    /// The largest packets of the journal of `config` with the largest
+    /// ids: a full promise page and a full catch-up page, a write at the
+    /// limits, a read page, an accept with a configuration of the whole
+    /// pool, and the control packets ([`control`]).
+    fn largest(config: &JournalConfig, parts: usize) -> Vec<Packet> {
+        let write = records(&config.tunables, parts);
+        // The largest page under the byte budget: one write at the limits,
+        // and every other entry with the most records and no byte.
+        let empty = vec![Value::new(Vec::new()); config.tunables.write_records];
+        let page = |len: usize| -> BTreeMap<Slot, (Ballot, Command)> {
+            (0..len)
+                .map(|i| {
+                    let records = if i == 0 { write.clone() } else { empty.clone() };
+                    (Slot(u64::MAX - i as u64), (ballot(), command(records)))
+                })
+                .collect()
+        };
+        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
+        let reply_to = Address(format!(
+            "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535/{}",
+            "t".repeat(TASK_NAME_BYTES)
+        ));
+        let view = JournalView {
+            leader: Some(LeaderUuid(u128::MAX)),
+            next_seq: Seq(u64::MAX),
+            first_seq: Seq(u64::MAX),
+        };
+        let peer = |message| Packet::Peer {
+            from: NodeId(u64::MAX),
+            message,
+        };
+        vec![
+            peer(Message::Promise {
+                from: NodeId(u64::MAX),
+                ballot: ballot(),
+                from_slot: Slot(u64::MAX),
+                accepted: page(config.core_limits().promise_page),
+                faulty: BTreeMap::new(),
+                next_from_slot: Some(Slot(u64::MAX)),
+                prepared: Some(ballot()),
+            }),
+            peer(Message::CatchUpResponse {
+                from: NodeId(u64::MAX),
+                entries: page(CATCHUP_BATCH),
+            }),
+            peer(Message::Accept {
+                reply_to: Party::Node(NodeId(u64::MAX)),
+                leader: NodeId(u64::MAX),
+                ballot: ballot(),
+                slot: Slot(u64::MAX),
+                command: command(write.clone()),
+                config: Some(whole.clone()),
+            }),
+            Packet::Call {
+                reply_to,
+                id: u64::MAX,
+                call: ClientCall::Write {
+                    leader: LeaderUuid(u128::MAX),
+                    seq: Seq(u64::MAX),
+                    records: write.clone(),
+                },
+            },
+            Packet::Answer {
+                id: u64::MAX,
+                answer: ClientAnswer::Records {
+                    from: Seq(u64::MAX),
+                    records: write,
+                    view,
+                },
+            },
+        ]
+        .into_iter()
+        .chain(control(config))
+        .collect()
+    }
+
+    /// The largest control packets of the journal of `config`: a full
+    /// registry page of the matchmakers and the members of the journal.
+    fn control(config: &JournalConfig) -> Vec<Packet> {
+        let pool: Vec<NodeId> = config.nodes.keys().copied().collect();
+        let whole = AcceptorConfig::new(pool.clone(), QuorumSystem::Majority);
+        let set = MatchmakerSet::new(
+            MatchmakerGeneration(u64::MAX),
+            config.matchmakers.keys().copied().collect(),
+        );
+        let registry = (0..config.core_limits().registry_page)
+            .map(|i| {
+                let at = Ballot {
+                    round: u64::MAX - i as u64,
+                    node: NodeId(u64::MAX),
+                };
+                let registration = Registration {
+                    config: whole.clone(),
+                    kind: RegistrationKind::Belief,
+                };
+                (at, registration)
+            })
+            .collect();
+        vec![
+            Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
+                matchmaker: MatchmakerId(u64::MAX),
+                to: NodeId(u64::MAX),
+                ballot: ballot(),
+                generation: MatchmakerGeneration(u64::MAX),
+                outcome: MatchOutcome::Registered {
+                    from_ballot: ballot(),
+                    history: registry,
+                    next_from_ballot: Some(ballot()),
+                    gc_watermark: ballot(),
+                    effective: Some((ballot(), whole.clone())),
+                },
+            })),
+            Packet::Answer {
+                id: u64::MAX,
+                answer: ClientAnswer::Members(Members {
+                    since: ballot(),
+                    members: pool.clone(),
+                    pool,
+                    moving: true,
+                    matchmakers: set,
+                    handing_over: true,
+                }),
+            },
+        ]
+    }
+
+    /// Every largest packet fits the frame of its journal, sent to the
+    /// longest task name.
+    fn assert_fits(config: &JournalConfig) {
+        let frame = frame_bytes(config) as usize;
+        for parts in [1, 2, config.tunables.write_records] {
+            for packet in largest(config, parts) {
+                let envelope = Envelope {
+                    journal: u64::MAX,
+                    target: "t".repeat(TASK_NAME_BYTES),
+                    body: encode(&packet).expect("a packet encodes"),
+                };
+                let len = request_envelope_len(envelope.encoded_len());
+                assert!(len <= frame, "{len} > {frame}: {:?}", Kind::of(&packet));
+            }
+        }
+    }
+
+    #[test]
+    fn the_largest_packets_fit_their_frame() {
+        let mut small = journal(3, 3);
+        small.tunables.write_bytes = 64 * 1024;
+        assert_fits(&small);
+        let mut pool = journal(100, 100);
+        pool.tunables.write_bytes = 4096;
+        assert_fits(&pool);
+        let mut tiny = journal(5, 4);
+        tiny.tunables.write_records = 1;
+        tiny.tunables.write_bytes = 1;
+        assert_fits(&tiny);
+        let mut wide = journal(5, 4);
+        wide.tunables.write_records = 4096;
+        wide.tunables.write_bytes = 4096;
+        assert_fits(&wide);
+    }
+
+    #[test]
+    fn the_rpc_config_of_a_journal_carries_its_frame_and_two_in_each_queue() {
+        let config = journal(3, 3);
+        let frame = frame_bytes(&config);
+        let rpc = rpc_config(&config, RpcConfig::default());
+        assert_eq!(rpc.max_frame_bytes, frame);
+        assert!(rpc.limits.endpoint_queue_bytes >= 2 * u64::from(frame));
+        assert!(rpc.limits.max_queued_bytes_per_connection >= 2 * u64::from(frame));
+        assert!(rpc.limits.max_queued_bytes >= rpc.limits.max_queued_bytes_per_connection);
+        assert!(rpc.limits.max_retained_bytes >= 2 * u64::from(frame));
+        assert!(rpc.validate().is_ok());
+        // A small journal keeps the default frame.
+        let mut small = journal(3, 3);
+        small.tunables.write_bytes = 1024;
+        let base = RpcConfig::default();
+        assert_eq!(rpc_config(&small, base.clone()), base);
+    }
+
+    /// The default journal, with its 10 MB writes, end to end in the
+    /// encoding: once, since a page of it is large.
+    #[test]
+    fn the_largest_packets_of_the_default_journal_fit_their_frame() {
+        let config = journal(3, 3);
+        let frame = frame_bytes(&config) as usize;
+        for packet in largest(&config, 2) {
+            let envelope = Envelope {
+                journal: u64::MAX,
+                target: "t".repeat(TASK_NAME_BYTES),
+                body: encode(&packet).expect("a packet encodes"),
+            };
+            let len = request_envelope_len(envelope.encoded_len());
+            assert!(len <= frame, "{len} > {frame}: {:?}", Kind::of(&packet));
+        }
+    }
+
+    #[test]
+    fn a_larger_write_needs_a_larger_frame() {
+        let mut small = journal(3, 3);
+        small.tunables = Tunables {
+            write_bytes: 1024,
+            ..Tunables::DEFAULT
+        };
+        let large = journal(3, 3);
+        assert!(frame_bytes(&large) > frame_bytes(&small));
+        assert!(frame_bytes(&small) <= RpcConfig::default().max_frame_bytes);
+        assert!(frame_bytes(&large) > RpcConfig::default().max_frame_bytes);
+    }
+}

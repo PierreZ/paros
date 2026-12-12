@@ -77,6 +77,7 @@ use crate::operation::{
 };
 use crate::system::{JournalClient, System};
 use crate::topology::TaskId;
+use crate::writes::WriteLimits;
 
 /// How long the clients make calls while the faults run.
 pub const RUN_FOR: Duration = Duration::from_secs(30);
@@ -163,7 +164,9 @@ impl Tally {
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
-    /// declarations, and the moves that started, ended and were aborted.
+    /// declarations, and the moves that started, ended and were aborted;
+    /// and how often the attrition pushed a shard to its edge and aimed at
+    /// a move.
     fn add_shards(&self, shards: &moonpool_sim::ShardCounts) {
         let mut counts = self
             .0
@@ -174,6 +177,8 @@ impl Tally {
             ("shard move started", shards.moves_started),
             ("shard move done", shards.moves_done),
             ("shard move aborted", shards.moves_aborted),
+            ("shard edge", shards.edge),
+            ("shard aimed", shards.aimed),
         ] {
             *counts.entry(kind).or_default() += count;
         }
@@ -193,6 +198,18 @@ impl Tally {
             if let Some(kind) = kind {
                 *counts.entry(kind).or_default() += 1;
             }
+        }
+    }
+
+    /// Counts a seed in which moonpool wiped more than one process.
+    fn add_wipes(&self, wiped: usize) {
+        if wiped > 1 {
+            *self
+                .0
+                .lock()
+                .expect("the tally lock: a prior task panicked")
+                .entry("seed with many wiped processes")
+                .or_default() += 1;
         }
     }
 }
@@ -219,6 +236,8 @@ struct Client<'a> {
     /// The end of the chain as this client last knew it: the `next_seq`
     /// and `H` there.
     tail: (Seq, Digest),
+    /// The write limits of the run, and the size of its blocks.
+    limits: WriteLimits,
 }
 
 impl Client<'_> {
@@ -327,7 +346,16 @@ impl Client<'_> {
             }
             Kind::Write => {
                 let leader = leader?;
-                let count = random.random_range(1..5);
+                // Mostly a small write; sometimes a write at the limits, and
+                // sometimes one block above them, which the journal must
+                // refuse whole.
+                let page = self.limits.page();
+                let count = match random.random_range(0..8u8) {
+                    0 => page + 1,
+                    1 => page,
+                    _ => random.random_range(1..page.min(4) + 1),
+                };
+                let pad = self.limits.pad();
                 let mut h = self.tail.1;
                 let blocks = (0..count)
                     .map(|n| {
@@ -335,6 +363,7 @@ impl Client<'_> {
                             n: next + n + 1,
                             prev: h,
                             nonce: (u64::from(self.id.0) + 1) << 40 | (self.written + n),
+                            pad,
                         };
                         h = block.digest();
                         block
@@ -669,6 +698,8 @@ impl Workload for JournalWorkload {
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
+        let limits = WriteLimits::of(ctx);
+        registry.record(now_ms(ctx), Event::Limits(limits));
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let kinds = Kind::enabled();
@@ -687,6 +718,7 @@ impl Workload for JournalWorkload {
                 mine: None,
                 written: 0,
                 tail: (Seq(0), Digest::EMPTY),
+                limits,
             };
             async move { client.run(end, &kinds, retries).await }
         });
@@ -725,6 +757,7 @@ impl Workload for JournalWorkload {
             mine: None,
             written: 0,
             tail: (Seq(0), Digest::EMPTY),
+            limits: WriteLimits::of(ctx),
         };
         let system = Arc::clone(&self.system);
         let quiet = async {
@@ -749,6 +782,8 @@ impl Workload for JournalWorkload {
         let events = registry.since(0);
         self.tally.add(&events);
         self.tally.add_shards(&ctx.shards().counts());
+        self.tally
+            .add_wipes(moonpool_sim::WipeLedger::unhealed(ctx.state()).len());
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
             (true, result) => result,
@@ -767,9 +802,10 @@ impl Workload for JournalWorkload {
 /// is a spare node that is not a member, was not wiped, and never sent a
 /// vote (a vote leaves only to a leader whose configuration names the
 /// node; a spare also writes the records that it catches up, so a durable
-/// record proves nothing). The controller offers only fresh spares, so a
-/// journal whose spares all went to other silent members cannot heal, and
-/// that is its contract.
+/// record proves nothing), and did not retire. The controller offers only
+/// fresh spares, and may retire a spare that a lost campaign named, so a
+/// journal whose spares all went to other silent members or retired cannot
+/// heal, and that is its contract.
 /// Nothing to wait for when no disk was wiped. The wipes are read again at
 /// each poll: a process wiped late boots again during the tail.
 async fn healed(

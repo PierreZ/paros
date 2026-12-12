@@ -16,6 +16,7 @@
 //! - [`system`]: what a system under test gives the simulation.
 //! - [`topology`] and [`runner`]: the tasks that a seed draws, where they
 //!   run, and the [`runner::Recorder`] that the wrappers of a task call.
+//! - [`writes`]: the write limits of a seed and the size of its blocks.
 //! - [`workload`] and [`campaign`]: the one workload with swarm testing,
 //!   and the run of many seeds at one level.
 //! - [`under_test`]: the system under test, one journal of `paros-journal`,
@@ -35,3 +36,4 @@ pub mod system;
 pub mod topology;
 pub mod under_test;
 pub mod workload;
+pub mod writes;

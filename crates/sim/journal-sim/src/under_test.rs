@@ -23,15 +23,19 @@
 //! least one spare node, and keeps the matchmakers in a process of their
 //! own ([`Shape::kept`]); the wipe levels draw four to eight processes, so
 //! the nodes get processes of their own. It tells moonpool which wipes the
-//! journal survives with a kill policy: never a process that runs a
-//! matchmaker, and never more nodes that may hold data than `F` and than
-//! the fresh spares in the other processes; the shard gate of moonpool is
-//! the second guard. When a process boots after moonpool wiped it, each of
-//! its nodes finds a blank disk, records [`Recorder::wiped`] once, and
-//! never runs again under its id: a node with no identity mark does not
-//! run. The controller sees it silent, and moves the journal onto a spare.
-//! The planted break [`ParosJournal::rebooking_wiped`] formats the blank
-//! disk again under the old id, and the judge of votes turns red.
+//! journal survives with a kill policy, judged on the live state at each
+//! wipe with no budget (always near the limit): never a
+//! process that runs a matchmaker; each configuration that the journal
+//! declares in force keeps a majority of nodes that are not lost; and each
+//! lost member of the newest configuration has a fresh spare in another
+//! process. The shard gate of moonpool is the second guard. When a process
+//! boots after moonpool wiped it, each of its nodes finds a blank disk,
+//! records [`Recorder::wiped`] once, and never runs again under its id: a
+//! node with no identity mark does not run. The controller sees it silent,
+//! and moves the journal onto a spare. Two planted breaks:
+//! [`ParosJournal::rebooking_wiped`] formats the blank disk again under the
+//! old id, and the judge of votes turns red; [`ParosJournal::past_the_edge`]
+//! lets the policy go one node past a majority, and a judge turns red.
 //!
 //! The network is paros-journal-moonpool on moonpool-rpc: each task owns one
 //! runtime, listening at its address, and the client of the workload owns
@@ -55,10 +59,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::{self, Either};
 use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_sim::shard::{Need, Replica, Replication};
 use moonpool_sim::{
-    AttritionVictims, KillPolicy, KillVerdict, RandomProvider, SimContext, SimProviders,
-    SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult, TimeProvider,
-    WipeLedger,
+    AttritionVictims, KillPolicy, KillVerdict, RandomProvider, ShardState, Shards, SimContext,
+    SimProviders, SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult,
+    TimeProvider, WipeLedger,
 };
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
@@ -78,7 +83,8 @@ use crate::runner::{self, Recorder, Tasks};
 use crate::system::{Connection, JournalClient, System, Wipes};
 use crate::topology::{GROUP, Shape, Task, TaskId, Topology};
 use crate::workload::wipes_on;
-use recorded::{RecordedNetwork, RecordedStorage};
+use crate::writes::WriteLimits;
+use recorded::{Framed, RecordedNetwork, RecordedStorage};
 use stand_in::Disks;
 
 /// The role of a node task of the first configuration.
@@ -127,6 +133,10 @@ pub struct ParosJournal {
     /// The planted break: a node whose disk was wiped runs again under its
     /// id, on a disk formatted again.
     rebook_wiped: bool,
+    /// The planted break one step past the edge: the kill policy lets each
+    /// configuration lose one node more than a majority allows and asks
+    /// for no spare, and the shard gate is off for the nodes.
+    past_the_edge: bool,
 }
 
 impl ParosJournal {
@@ -139,20 +149,59 @@ impl ParosJournal {
             ..Self::default()
         }
     }
+
+    /// The journal with the planted break one step past the edge of the
+    /// wipes: the kill policy lets a configuration lose one node more than
+    /// a majority allows and asks for no spare, and the shard gate of
+    /// moonpool, the second guard, is off for the nodes. A judge must turn red on it: the edge of
+    /// [`kill_policy`] is the edge.
+    #[must_use]
+    pub fn past_the_edge() -> Self {
+        Self {
+            past_the_edge: true,
+            ..Self::default()
+        }
+    }
 }
 
-/// What moonpool may wipe in a seed that wipes disks (`wipes`): the disk
-/// of a process that runs no matchmaker, where the nodes that may hold data
-/// are at most `F` (what the first configuration tolerates) and at most
-/// the fresh spares in the other processes, so the controller has a fresh
-/// spare for each. A node may hold data when it is a node of the first
-/// configuration, or a spare that already sent a vote (the controller moved
-/// the journal onto it). A fresh spare never sent a vote, and its disk is
-/// not blank. The shard
-/// gate of moonpool is the second guard: it turns a wipe that would lose a
-/// majority of a configuration in force into a crash. Every other wipe
-/// runs as a crash. The policy draws nothing.
-fn kill_policy(wipes: bool) -> KillPolicy {
+/// The key of the shards of the run, in the state of the iteration: the
+/// kill policy reads what the journal declared from it.
+const SHARDS: &str = "journal-sim shards";
+
+/// What moonpool may wipe in a seed that wipes disks (`wipes`), judged on
+/// the live state at each wipe, with no budget: the most that the journal
+/// can lose and still heal and go on (always near the limit). A wipe of process `P` is allowed when, with the nodes of `P`
+/// lost too:
+///
+/// - `P` runs no matchmaker (the plan wipes Paxos nodes, never a
+///   matchmaker);
+/// - each configuration that the journal declares in force (`shard!`: the
+///   one its leader leads with, the ones before it while their garbage
+///   collection is not effective, and the target of a move) keeps a
+///   majority of nodes that are not lost: a future leader needs a promise
+///   quorum of each, and the data is there;
+/// - the lost members of the newest configuration of each declaration (the
+///   target of a move, else the configuration in force) are no more than
+///   the fresh spares outside `P`, so that the controller can replace each
+///   one. A lost member of an older configuration needs no spare: the move
+///   in flight already takes it out.
+///
+/// A node is lost when its process is wiped (moonpool's ledger: nothing
+/// heals a wipe here) or its disk is blank. A fresh spare is a spare node
+/// that no declaration of the run named, is not lost, never sent a vote and
+/// did not retire: the controller offers only a spare that no configuration
+/// it saw named, and it may retire a spare that a lost campaign named (its
+/// contract), so a spare that any declaration named counts as used up. The policy reads
+/// the configurations that the journal declared and what each needs. The
+/// shard gate of moonpool is the second guard. Every wipe that
+/// the policy refuses runs as a crash. The policy draws nothing.
+///
+/// `slack` is the planted break: the policy lets each configuration lose
+/// `slack` more nodes than a majority allows, and asks for no spare. The
+/// spares alone cannot turn a seed red (the quiet tail accepts a journal
+/// that ran out of fresh spares, the contract of the controller), so the
+/// red seeds of the break come from the majority.
+fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
     KillPolicy::new(move |state, ask| {
         if !ask.wipes() {
             return KillVerdict::Allow;
@@ -163,35 +212,163 @@ fn kill_policy(wipes: bool) -> KillPolicy {
         let Some(victim) = topology.process_of(&ask.victim.to_string()) else {
             return KillVerdict::KeepDisk;
         };
-        let used = acted(&Registry::of(state));
-        let disks = Disks::of(state);
-        let holds_data =
-            |task: &Task| task.role == NODE || (task.role == SPARE && used.contains(&task.id));
-        let fresh =
-            |task: &Task| task.role == SPARE && !used.contains(&task.id) && !disks.blank(task.id);
-        let here: Vec<&Task> = topology.tasks_in(victim).collect();
-        let matchmakers = here
-            .iter()
-            .filter(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER)
-            .count();
-        let lost = here.iter().filter(|task| holds_data(task)).count();
-        let spares = topology
-            .tasks
-            .iter()
-            .filter(|task| task.process != victim && fresh(task))
-            .count();
-        let first = topology
-            .tasks
-            .iter()
-            .filter(|task| task.role == NODE)
-            .count();
-        let tolerates = first.saturating_sub(1) / 2;
-        if matchmakers == 0 && lost <= tolerates && lost <= spares {
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let Some(shards) = state.get::<Shards>(SHARDS) else {
+            return KillVerdict::KeepDisk;
+        };
+        let Some(declared) = shards.get(&name) else {
+            return KillVerdict::KeepDisk;
+        };
+        let history: Vec<Replication> = shards
+            .events()
+            .into_iter()
+            .filter(|event| event.name == name)
+            .flat_map(|event| event.current.into_iter().chain(event.next))
+            .collect();
+        let edge = Edge {
+            topology: &topology,
+            declared: &declared,
+            history: &history,
+            wiped: ask
+                .wiped
+                .iter()
+                .filter_map(|ip| topology.process_of(&ip.to_string()))
+                .chain([victim])
+                .collect(),
+            disks: Disks::of(state),
+            voted: acted(&Registry::of(state)),
+            retired: Retired::of(state).lock().clone(),
+        };
+        let matchmakers = topology
+            .tasks_in(victim)
+            .any(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER);
+        if !matchmakers && edge.keeps_majorities(slack) && (slack > 0 || edge.can_heal(victim)) {
             KillVerdict::Allow
         } else {
             KillVerdict::KeepDisk
         }
     })
+}
+
+/// The live state that a wipe is judged on ([`kill_policy`]).
+struct Edge<'a> {
+    topology: &'a Topology,
+    /// What the journal declares for its nodes now.
+    declared: &'a ShardState,
+    /// Every replication that the journal declared for its nodes in the
+    /// run, moves included.
+    history: &'a [Replication],
+    /// The processes whose disk is lost: the ones wiped so far, and the
+    /// victim.
+    wiped: BTreeSet<usize>,
+    disks: Disks,
+    /// The nodes that sent a vote in the run so far.
+    voted: BTreeSet<TaskId>,
+    /// The nodes that retired.
+    retired: BTreeSet<TaskId>,
+}
+
+impl Edge<'_> {
+    /// The node task at the address of `replica`.
+    fn node(&self, replica: &Replica) -> Option<&Task> {
+        self.topology.tasks.iter().find(|task| {
+            (task.role == NODE || task.role == SPARE) && task.address == replica.address()
+        })
+    }
+
+    /// Is the node `task` lost: on a wiped process, or with a blank disk?
+    fn lost(&self, task: &Task) -> bool {
+        self.wiped.contains(&task.process) || self.disks.blank(task.id)
+    }
+
+    /// The node task at the address of each replica of `replicas`.
+    ///
+    /// # Panics
+    ///
+    /// When a replica is not a node of the topology: the journal declares
+    /// only its nodes.
+    fn nodes(&self, replicas: &[Replica]) -> Vec<&Task> {
+        replicas
+            .iter()
+            .map(|replica| {
+                self.node(replica)
+                    .unwrap_or_else(|| panic!("the journal declares a node: {replica:?}"))
+            })
+            .collect()
+    }
+
+    /// Each declared configuration: the count of its nodes that it needs,
+    /// and its nodes.
+    fn configurations(&self) -> Vec<(usize, Vec<&Task>)> {
+        let mut out = Vec::new();
+        for replication in self.declared.replications() {
+            configurations_of(&replication.durable, &mut |needs, replicas| {
+                out.push((needs, self.nodes(replicas)));
+            });
+        }
+        out
+    }
+
+    /// Does each declared configuration keep the nodes that it needs (its
+    /// majority) among the nodes that are not lost, give or take `slack`
+    /// (the planted break)?
+    fn keeps_majorities(&self, slack: usize) -> bool {
+        self.configurations().iter().all(|(needs, members)| {
+            let kept = members.iter().filter(|task| !self.lost(task)).count();
+            kept.saturating_add(slack) >= *needs
+        })
+    }
+
+    /// Are the lost members of the newest configurations no more than the
+    /// fresh spares outside process `victim`?
+    fn can_heal(&self, victim: usize) -> bool {
+        let mut newest = BTreeSet::new();
+        for view in &self.declared.views {
+            let replication = view.next.as_ref().unwrap_or(&view.current);
+            configurations_of(&replication.durable, &mut |_, replicas| {
+                newest.extend(self.nodes(replicas).iter().map(|task| task.id));
+            });
+        }
+        let mut named = BTreeSet::new();
+        for replication in self.history {
+            configurations_of(&replication.durable, &mut |_, replicas| {
+                named.extend(self.nodes(replicas).iter().map(|task| task.id));
+            });
+        }
+        let lost = newest
+            .iter()
+            .filter_map(|id| self.topology.task(*id))
+            .filter(|task| self.lost(task))
+            .count();
+        let fresh = self
+            .topology
+            .tasks
+            .iter()
+            .filter(|task| {
+                task.role == SPARE
+                    && task.process != victim
+                    && !self.lost(task)
+                    && !named.contains(&task.id)
+                    && !self.voted.contains(&task.id)
+                    && !self.retired.contains(&task.id)
+            })
+            .count();
+        lost <= fresh
+    }
+}
+
+/// Calls `each` with the count that each configuration that `need` names
+/// needs, and its replicas: the journal declares one `AtLeast` (its
+/// majority) for each configuration, under an `All` when there are many.
+fn configurations_of(need: &Need, each: &mut impl FnMut(usize, &[Replica])) {
+    match need {
+        Need::AtLeast(needs, replicas) => each(*needs, replicas),
+        Need::All(needs) | Need::Any(needs) => {
+            for need in needs {
+                configurations_of(need, each);
+            }
+        }
+    }
 }
 
 /// The tasks that sent a vote in the run so far: a vote leaves only to a
@@ -271,7 +448,7 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(topology: &Topology) -> JournalConfig {
+fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
     let tasks = |roles: &'static [&'static str]| {
         topology
             .tasks
@@ -279,34 +456,43 @@ fn journal_config(topology: &Topology) -> JournalConfig {
             .filter(move |task| roles.contains(&task.role))
             .map(|task| (task.id, task_address(task)))
     };
-    JournalConfig::new(
+    let mut config = JournalConfig::new(
         JOURNAL,
         tasks(&[NODE, SPARE]).map(|(id, address)| (node_id(id), address)),
         tasks(&[MATCHMAKER, SPARE_MATCHMAKER]).map(|(id, address)| (matchmaker_id(id), address)),
     )
     .with_members(tasks(&[NODE]).map(|(id, _)| node_id(id)))
-    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)))
+    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)));
+    config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
+    config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
+    config
 }
 
 /// The network of a task or a client in the simulation.
-type SimNetwork = RpcNetwork<SimProviders>;
+type SimNetwork = Framed<RpcNetwork<SimProviders>>;
 
 /// Starts a moonpool-rpc runtime at `socket` with the endpoints of the
 /// journal, and gives the network of `me` on it. The caller polls the
 /// driver beside the work that uses the network.
+///
+/// The runtime runs with the frame of the journal
+/// (`paros_journal_moonpool::rpc_config`). A packet above the frame fails
+/// the seed ([`Framed`]).
 async fn runtime(
     ctx: &SimContext,
+    config: &JournalConfig,
     socket: &str,
     me: &Address,
 ) -> SimulationResult<(RpcDriver<SimProviders>, SimNetwork)> {
-    let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, RpcConfig::default())
+    let rpc_config = paros_journal_moonpool::rpc_config(config, RpcConfig::default());
+    let (driver, rpc) = RpcDriver::listen(ctx.providers().clone(), socket, rpc_config.clone())
         .await
         .map_err(stopped)?;
-    let network = JournalRpc::register(&rpc)
+    let network = JournalRpc::register(&rpc, &rpc_config)
         .map_err(stopped)?
-        .network(JOURNAL, me)
+        .network(config, me)
         .map_err(stopped)?;
-    Ok((driver, network))
+    Ok((driver, Framed { inner: network }))
 }
 
 /// Runs `work` beside the runtime of `driver`, until `work` ends. A runtime
@@ -341,7 +527,12 @@ impl Tasks for ParosJournal {
 
     fn draw(&self, ctx: &SimContext) -> Shape {
         let wipes = wipes_on(self.level);
-        kill_policy(wipes).publish(ctx.state());
+        let shards = ctx.shards();
+        if self.past_the_edge {
+            shards.switch_off(&paros_journal::shard::nodes(JOURNAL));
+        }
+        ctx.state().publish(SHARDS, shards);
+        kill_policy(wipes, usize::from(self.past_the_edge)).publish(ctx.state());
         let f = ctx.random().random_range(1..3usize);
         let m = ctx.random().random_range(1..3usize);
         // A seed that wipes disks has a spare to heal onto.
@@ -382,7 +573,7 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> SimulationResult<()> {
-        let config = journal_config(topology);
+        let config = journal_config(topology, WriteLimits::of(ctx));
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         if retired.lock().contains(&task.id) {
@@ -404,7 +595,7 @@ impl Tasks for ParosJournal {
                 return Ok(());
             }
         }
-        let (driver, network) = runtime(ctx, &task.address, &task_address(task)).await?;
+        let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
             let me = task_address(task);
@@ -467,6 +658,7 @@ impl System for ParosJournal {
 
     fn wipes(&self, ctx: &SimContext) -> Wipes {
         let topology = runner::topology(ctx, self);
+        let retired = Retired::of(ctx.state()).lock().clone();
         let wiped: Vec<String> = WipeLedger::unhealed(ctx.state())
             .iter()
             .map(ToString::to_string)
@@ -482,8 +674,9 @@ impl System for ParosJournal {
                 .filter(|task| wiped.contains(&topology.processes[task.process]))
                 .map(|task| task.id)
                 .collect(),
+            // A spare that retired never runs again: it replaces no one.
             spares: nodes()
-                .filter(|task| task.role == SPARE)
+                .filter(|task| task.role == SPARE && !retired.contains(&task.id))
                 .map(|task| task.id)
                 .collect(),
         }
@@ -493,8 +686,10 @@ impl System for ParosJournal {
         runner::processes(builder, Arc::new(*self))
     }
 
+    /// Every process of the journal, as many at one time as it has: the
+    /// shard gate, not a count, keeps a majority of each configuration up.
     fn victims(&self) -> (AttritionVictims, usize) {
-        (AttritionVictims::group(GROUP), 5)
+        (AttritionVictims::group(GROUP), *self.process_count().end())
     }
 
     async fn connect(&self, ctx: &SimContext) -> SimulationResult<Connection> {
@@ -517,9 +712,9 @@ impl System for ParosJournal {
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),
         );
-        let (driver, network) = runtime(ctx, &socket, &address).await?;
+        let config = journal_config(&topology, WriteLimits::of(ctx));
+        let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
-        let config = journal_config(&topology);
         if number == 0 {
             // Until a leader declares the configurations in force, the
             // simulation keeps the first one whole.
@@ -531,11 +726,18 @@ impl System for ParosJournal {
             .copied()
             .map(matchmaker_task)
             .collect();
+        let hosts = config
+            .nodes
+            .iter()
+            .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
+            .collect();
         let (handle, receiver) = Handle::new(config, address, network, clock);
         let client = ParosClient {
             handle,
             matchmaker_pool,
             time: ctx.time().clone(),
+            shards: ctx.shards(),
+            hosts,
         };
         // The connection ends when its network stops: the handle has no
         // way to send or to hear an answer any more.
@@ -555,6 +757,10 @@ struct ParosClient {
     /// Every matchmaker of the journal, by task.
     matchmaker_pool: Vec<TaskId>,
     time: SimTimeProvider,
+    /// The shards of the run: a move that started is declared.
+    shards: Shards,
+    /// The host of each node, as the journal declares it.
+    hosts: std::collections::BTreeMap<NodeId, String>,
 }
 
 /// The view of the simulation for a view of the journal.
@@ -582,6 +788,7 @@ fn refusal(error: CallError) -> Answer {
         CallError::WrongMode(at) => {
             panic!("a single-writer call refused as the other mode: {at:?}")
         }
+        CallError::TooLarge => Answer::TooLarge,
         error @ (CallError::Unexpected(_)
         | CallError::ChangeRefused(_)
         | CallError::RetireWaits(_)) => {
@@ -601,7 +808,7 @@ impl ParosClient {
             } => {
                 let records = blocks
                     .iter()
-                    .map(|block| Value::from(block.to_bytes().to_vec()))
+                    .map(|block| Value::from(block.to_bytes()))
                     .collect();
                 match handle
                     .write(LeaderUuid(leader.0), CoreSeq(seq.0), records)
@@ -686,9 +893,12 @@ impl ParosClient {
                     round: since.0,
                     node: NodeId(since.1),
                 };
-                let members = members.iter().copied().map(node_id).collect();
-                match handle.reconfigure(since, members).await {
-                    Ok(ballot) => ChangeAnswer::Started(tag(ballot)),
+                let members: Vec<NodeId> = members.iter().copied().map(node_id).collect();
+                match handle.reconfigure(since, members.clone()).await {
+                    Ok(ballot) => {
+                        self.assert_declared(&members);
+                        ChangeAnswer::Started(tag(ballot))
+                    }
                     Err(error) => change_refusal(error),
                 }
             }
@@ -710,6 +920,42 @@ impl ParosClient {
                 }
             }
         }
+    }
+}
+
+impl ParosClient {
+    /// Checks that the journal declares `members`, the target of a move
+    /// that just started, as a configuration that the simulation must keep:
+    /// the registration of the target can make it effective before any node
+    /// leads with it, and a fault that the gate and the kill policy judge
+    /// without it can leave the journal with no majority of its effective
+    /// configuration.
+    ///
+    /// # Panics
+    ///
+    /// When no declaration names the target: a bug of the journal, which
+    /// fails the seed.
+    fn assert_declared(&self, members: &[NodeId]) {
+        let mut target: Vec<&str> = members
+            .iter()
+            .filter_map(|id| self.hosts.get(id))
+            .map(String::as_str)
+            .collect();
+        target.sort_unstable();
+        target.dedup();
+        let state = self
+            .shards
+            .get(&paros_journal::shard::nodes(JOURNAL))
+            .expect("the journal declares its nodes before a move");
+        let declared = state.replications().iter().any(|replication| {
+            let mut hosts: Vec<&str> = replication.replicas.iter().map(Replica::address).collect();
+            hosts.sort_unstable();
+            hosts == target
+        });
+        assert!(
+            declared,
+            "a move to {members:?} started, and the journal does not declare it: {state:?}"
+        );
     }
 }
 
@@ -758,3 +1004,6 @@ impl JournalClient for ParosClient {
             .unwrap_or(ChangeAnswer::Unknown)
     }
 }
+
+#[cfg(test)]
+mod tests;
