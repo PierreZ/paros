@@ -118,7 +118,9 @@ pub enum Steer {
     /// two members that run, a handover moves the set past the one that is
     /// down, and only the rest of the pool can name the new set to the
     /// check. A lost matchmaker that a handover replaces is the case the
-    /// check's contract names.
+    /// check's contract names. The operator comes back for the node it
+    /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
+    /// ends is followed by the retirement.
     HeldCheck,
 }
 

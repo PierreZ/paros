@@ -27,8 +27,12 @@ fn main() -> ExitCode {
     match args.as_slice() {
         ["run", level, seeds, hits] => run(level, seeds, hits),
         ["judge", files @ ..] if !files.is_empty() => judge(files),
+        ["replay", level, seed] => replay(level, seed),
         _ => {
-            eprintln!("usage: nightly run <level> <seeds> <hits> | nightly judge <hits>...");
+            eprintln!(
+                "usage: nightly run <level> <seeds> <hits> | nightly judge <hits>... \
+                 | nightly replay <level> <seed>"
+            );
             ExitCode::FAILURE
         }
     }
@@ -38,6 +42,30 @@ fn level_named(name: &str) -> Option<Level> {
     Level::ALL
         .into_iter()
         .find(|level| format!("{level:?}").to_lowercase() == name)
+}
+
+/// Runs one seed at one level, to debug a red seed that a report named.
+fn replay(level: &str, seed: &str) -> ExitCode {
+    let Some(level) = level_named(level) else {
+        eprintln!("no level {level:?}: one of {:?}", Level::ALL);
+        return ExitCode::FAILURE;
+    };
+    let Ok(seed) = seed.parse::<u64>() else {
+        eprintln!("seed {seed:?} is not a number");
+        return ExitCode::FAILURE;
+    };
+    let report = Campaign::new(ParosJournal::default(), level)
+        .replay(seed)
+        .run();
+    for red in &report.red {
+        println!("red seed {}: {}", red.seed, red.cause);
+    }
+    if report.red.is_empty() {
+        println!("seed {seed} is green at {level:?}");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn run(level: &str, seeds: &str, hits: &str) -> ExitCode {

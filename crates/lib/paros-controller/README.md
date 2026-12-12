@@ -12,7 +12,8 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 
 1. Read the `feedback()` of each `ColocatedNode`, `ProxyLeader` and `Matchmaker` of the journal,
    and give it to a `View` (`observe_node`, `observe_proxy`, `observe_matchmaker`).
-2. At each tick of the controller, call `View::tick`, then `evaluate(&view, &spares, &policy)`.
+2. At each tick of the controller, call `View::tick`, then `evaluate(&view, &spares, &policy)`;
+   `spares` names the spare nodes and the spare matchmakers, in the order of preference.
 3. Carry the `Decision`:
    - `Order::Reconfigure { leader, ballot, since, config }`: when the node `leader` still leads
      at `ballot` with its configuration bound to `since`, call `ColocatedNode::reconfigure`.
@@ -24,11 +25,15 @@ paros is a learning project. It is not for production. Releases go to crates.io 
    - `Order::FinishHandover { leader, generation, target }`: on the node `leader`, finish the
      handover of the stopped matchmaker set of `generation` toward `target`, as the driver does
      when a matchmaker answers `Stopped` with no successor (`MatchmakerReconfigurer::start`).
+   - `Order::HandOver { leader, generation, target }`: on the node `leader`, hand the matchmaker
+     set of `generation` over to `target`, as an operator does (`MatchmakerReconfigurer::start`).
+     `target` is the set in force with a spare matchmaker of `Spares::matchmakers` in place of a
+     member that never serves it.
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
 
 Each order is a call that the consensus core judges again, so a late or wrong view costs work,
 never safety. Two controllers at the same time are safe (`specs/tla/retire-fence/`).
 
-`examples/heal.rs` walks through four rules: `cargo run -p paros-controller --example heal`.
+`examples/heal.rs` walks through five rules: `cargo run -p paros-controller --example heal`.
 The rules are one ordered table, in the doc of `src/rules.rs`. The design is
 `docs/architecture/04-8-journal-controller.md` §4.8.

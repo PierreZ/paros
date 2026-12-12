@@ -757,7 +757,7 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
 - `crates/lib/paros-controller` — the journal controller of version 1 (§4.8 of
   `docs/architecture/`): a pure function over the feedback of the deployments of one journal
   (`evaluate`, `View`), layer 1 above `paros-consensus`, out of the core since 2026-12-02 so that
-  a change of a rule does not change the consensus core. Its example `heal` walks four rules.
+  a change of a rule does not change the consensus core. Its example `heal` walks five rules.
 - `crates/lib/paros` — the facade: each layer as a module (`paros::consensus`,
   `paros::controller`). A program depends on `paros` alone. Wasm-safe and provider-free
   with its default features; it is where moonpool's storage and network get bundled, behind a

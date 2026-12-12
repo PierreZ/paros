@@ -18,8 +18,10 @@
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
 //! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
 //! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`),
-//! and [`Order::Republish`] is the `Chosen` request that a driver sends to a
-//! matchmaker that missed the publication of the set in force.
+//! [`Order::HandOver`] is the start of a matchmaker set handover
+//! (`MatchmakerReconfigurer::start` at the leader), and [`Order::Republish`]
+//! is the `Chosen` request that a driver sends to a matchmaker that missed
+//! the publication of the set in force.
 //!
 //! Two controllers at the same time are safe; they only waste work
 //! (`specs/tla/retire-fence/`, the `two_controllers` checks). The
@@ -35,13 +37,13 @@
 //! machines.
 //!
 //! ```
-//! use paros_controller::{Decision, HoldReason, Policy, View, evaluate};
+//! use paros_controller::{Decision, HoldReason, Policy, Spares, View, evaluate};
 //!
-//! let policy = Policy { max_age: 4, silent_windows: 2 };
+//! let policy = Policy { max_age: 4, silent_windows: 2, install_ticks: 8 };
 //! // A controller that starts knows nothing, so it holds.
 //! let view = View::new();
 //! assert_eq!(
-//!     evaluate(&view, &[], &policy),
+//!     evaluate(&view, &Spares::default(), &policy),
 //!     Decision::Hold(HoldReason::NoLeader)
 //! );
 //! ```
@@ -66,6 +68,33 @@ pub struct Policy {
     /// A member is **silent for the leader** once it missed at least this
     /// many `CheckQuorum` windows in a row. At least one.
     pub silent_windows: u64,
+    /// A member of the matchmaker set in force is **stuck** once the set
+    /// served for at least this many ticks of the holder of the view
+    /// ([`View::serving_for`]) and the member still reports that it does
+    /// not serve it, or sent no feedback for more than this many ticks
+    /// (rule 3b). A new member serves only once a `Chosen` reaches it, so
+    /// this bound leaves rule 15 a few beats to send it the `Chosen` again:
+    /// a member stuck too early costs one handover, never safety
+    /// (`specs/tla/handover-heal/`, the control `eager`). Floor: at least
+    /// [`Policy::max_age`], so a member is silent only once its feedback is
+    /// not fresh.
+    pub install_ticks: u64,
+}
+
+/// What the caller offers to replace a member: the controller does not
+/// choose machines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Spares {
+    /// The nodes that may replace a silent member of the configuration
+    /// (rules 10 to 14), in the caller's order.
+    pub nodes: Vec<NodeId>,
+    /// The matchmakers that may replace a stuck member of the matchmaker
+    /// set in force (rule 3b), in the caller's order. The rule takes the
+    /// first one outside the set that answers. A matchmaker that left an
+    /// earlier set may come back: a handover gives it the state of the set
+    /// it joins whole, as it gives a fresh one.
+    pub matchmakers: Vec<MatchmakerId>,
 }
 
 /// What [`evaluate`] decides.
@@ -148,6 +177,18 @@ pub enum Order {
         /// The member of that set that does not serve it.
         matchmaker: MatchmakerId,
     },
+    /// The leader `leader` hands the matchmaker set of `generation` over to
+    /// `target` (rule 3b): the set with a spare matchmaker in place of a
+    /// member that stays stuck. The driver drops the order when the node
+    /// believes another generation or runs a handover already.
+    HandOver {
+        /// The leader that the view saw.
+        leader: NodeId,
+        /// The generation of the set in force.
+        generation: MatchmakerGeneration,
+        /// The new members, sorted.
+        target: Vec<MatchmakerId>,
+    },
 }
 
 /// Why [`evaluate`] holds.
@@ -198,6 +239,13 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
+    /// Rule 3b: no spare matchmaker outside the set in force answers, so
+    /// nothing can replace the stuck member `matchmaker`. Until one does, a
+    /// retirement check, which needs every member of the set, cannot end.
+    NoSpareMatchmaker {
+        /// The stuck member.
+        matchmaker: MatchmakerId,
+    },
 }
 
 impl HoldReason {
@@ -214,7 +262,8 @@ impl HoldReason {
             | HoldReason::Matchmakers
             | HoldReason::Phase1Lost
             | HoldReason::Unsettled
-            | HoldReason::GcNotEffective => None,
+            | HoldReason::GcNotEffective
+            | HoldReason::NoSpareMatchmaker { .. } => None,
         }
     }
 }

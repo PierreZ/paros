@@ -365,6 +365,10 @@ pub const MUST_REACH: &[Must] = &[
         "a matchmaker that missed a publication learns the set",
     ),
     mark(
+        "paros-journal: handover: a stale member learns the set",
+        "a member that missed a publication learns the set from the next handover, so its stop can close",
+    ),
+    mark(
         "paros-journal: handover: an inactive matchmaker learns the set",
         "an inactive matchmaker learns the set",
     ),
@@ -396,6 +400,10 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: controller: order to finish a handover",
         "rule 3a: a handover that its node left is finished (#1715)",
+    ),
+    mark(
+        "paros-journal: controller: hand over off a stuck matchmaker",
+        "rule 3b: a matchmaker that does not serve the set in force is replaced (#1736)",
     ),
     mark(
         "paros-journal: controller: order to republish the set",
@@ -479,11 +487,11 @@ pub const MUST_REACH: &[Must] = &[
     count("shard edge", "the attrition pushes a shard to its edge"),
     count("shard aimed", "the attrition strikes a moving shard"),
     mark(
-        "paros-journal: a matchmaker declares the registry of a bootstrap it holds",
+        "paros-journal: a matchmaker declares a bootstrap registry",
         "each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap",
     ),
     mark(
-        "paros-journal: a stopped matchmaker withdraws its view of the nodes",
+        "paros-journal: a stopped matchmaker withdraws its node view",
         "a matchmaker that a chosen successor set replaced withdraws its view of the nodes",
     ),
     count(

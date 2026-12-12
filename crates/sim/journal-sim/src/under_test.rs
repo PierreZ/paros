@@ -84,6 +84,7 @@ use moonpool_sim::{
     SimProviders, SimTimeProvider, SimulationBuilder, SimulationError, SimulationResult,
     TimeProvider, WipeLedger, assert_sometimes,
 };
+use paros_consensus::contract::Limits;
 use paros_consensus::journal::{JournalId, LeaderUuid, Seq as CoreSeq};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{NodeId, Value};
@@ -130,12 +131,75 @@ const SPARE_MATCHMAKER: &str = "spare matchmaker";
 const CONTROLLER: &str = "controller";
 
 /// The thresholds of the controllers on half of the seeds: a feedback is
-/// fresh for two seconds of beats, and a member is silent after two windows
-/// of the leader.
+/// fresh for two seconds of beats, a member is silent after two windows of
+/// the leader, and a matchmaker is stuck after five seconds of beats.
 const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
+    install_ticks: 20,
 };
+
+/// The key of the pages of the core of a seed in its state.
+const PAGES: &str = "journal-sim core pages";
+
+/// The pages of the core of this seed, drawn on the first call: half of
+/// the seeds run the default pages (each at its ceiling), the others draw
+/// small pages of the recovery, the promises, the re-sends and the apply
+/// walk, one to eight entries, so that each walks its continuation: a
+/// recovery over many batches, a `Promise` and a re-send over many pages,
+/// and an apply walk that yields.
+fn core_pages(ctx: &SimContext) -> Limits {
+    let (recovery_page, promise_page, resend_page, apply_page) =
+        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
+            pages
+        } else {
+            let random = ctx.random();
+            let pages = if random.random_bool(0.5) {
+                let d = Limits::DEFAULT;
+                (d.recovery_page, d.promise_page, d.resend_page, d.apply_page)
+            } else {
+                (
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                    random.random_range(1..9usize),
+                )
+            };
+            ctx.state().publish(PAGES, pages);
+            pages
+        };
+    Limits {
+        recovery_page,
+        promise_page,
+        resend_page,
+        apply_page,
+        ..Limits::DEFAULT
+    }
+}
+
+/// The key of the handover stall of a seed in its state.
+const STALL: &str = "journal-sim handover stall";
+
+/// How many beats with no progress a node of this seed lets a handover
+/// of the matchmakers run before it gives it up, drawn on the first call:
+/// half of the seeds keep the default, the others give up after 2 to 20
+/// beats. A handover given up in its decree leaves the set stopped; a
+/// node finishes it on a new decree round (on the order of rule 3a of the
+/// controller, or when it meets a `Stopped` answer), and that round adopts
+/// the vote of the round before it (P2c).
+fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
+    if let Some(stall) = ctx.state().get::<u64>(STALL) {
+        return stall;
+    }
+    let random = ctx.random();
+    let stall = if random.random_bool(0.5) {
+        default
+    } else {
+        random.random_range(2..21u64)
+    };
+    ctx.state().publish(STALL, stall);
+    stall
+}
 
 /// The key of the pace of the controllers of a seed in its state.
 const PACE: &str = "journal-sim controller pace";
@@ -146,15 +210,19 @@ const PACE: &str = "journal-sim controller pace";
 /// draw a feedback fresh for 1 to 8 beats, a member silent after 1 or 2
 /// windows of the leader (at most [`SILENT_WINDOWS`], where the judge of
 /// the quiet tail calls a member silent, so a member that it calls silent
-/// is silent for every controller), and a beat of 25 to 250 ms. A program picks
+/// is silent for every controller), a matchmaker stuck after 3 to 10
+/// seconds of beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
 /// force (rule 9): the journal must stay safe and heal at any pace.
 fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
-    if let Some((max_age, silent_windows, beat_ms)) = ctx.state().get::<(u64, u64, u64)>(PACE) {
+    if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
+        ctx.state().get::<(u64, u64, u64, u64)>(PACE)
+    {
         let policy = Policy {
             max_age,
             silent_windows,
+            install_ticks,
         };
         return (policy, Duration::from_millis(beat_ms));
     }
@@ -162,18 +230,27 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
     let (policy, beat) = if random.random_bool(0.5) {
         (CONTROLLER_POLICY, tunables_tick)
     } else {
+        let beat_ms = random.random_range(25..251u64);
+        // Rule 15 tells a member that missed its `Chosen` again at each
+        // beat; rule 3b waits a few seconds more before it replaces it.
+        let install_ms = random.random_range(3_000..10_001u64);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
+            install_ticks: install_ms.div_ceil(beat_ms),
         };
-        (
-            policy,
-            Duration::from_millis(random.random_range(25..251u64)),
-        )
+        (policy, Duration::from_millis(beat_ms))
     };
     let beat_ms = u64::try_from(beat.as_millis()).expect("a beat of a few milliseconds");
-    ctx.state()
-        .publish(PACE, (policy.max_age, policy.silent_windows, beat_ms));
+    ctx.state().publish(
+        PACE,
+        (
+            policy.max_age,
+            policy.silent_windows,
+            policy.install_ticks,
+            beat_ms,
+        ),
+    );
     (policy, beat)
 }
 
@@ -779,7 +856,8 @@ fn task_address(task: &Task) -> Address {
 /// the spares are the pool, the nodes the first configuration; the
 /// matchmakers and the spare matchmakers are the matchmaker pool, the
 /// matchmakers the first set.
-fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
+fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
+    let limits = WriteLimits::of(ctx);
     let tasks = |roles: &'static [&'static str]| {
         topology
             .tasks
@@ -796,6 +874,9 @@ fn journal_config(topology: &Topology, limits: WriteLimits) -> JournalConfig {
     .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)));
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
+    config.tunables.handover_stall_ticks =
+        handover_stall(ctx, config.tunables.handover_stall_ticks);
+    config.limits = core_pages(ctx);
     config
 }
 
@@ -930,7 +1011,7 @@ impl Tasks for ParosJournal {
         ctx: &SimContext,
         recorder: Recorder,
     ) -> Result<(), Stop> {
-        let config = journal_config(topology, WriteLimits::of(ctx));
+        let config = journal_config(ctx, topology);
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
         if retired.lock().contains(&task.id) {
@@ -1120,7 +1201,7 @@ impl System for ParosJournal {
             socket.parse().map_err(stopped)?,
             &format!("client-{number}"),
         );
-        let config = journal_config(&topology, WriteLimits::of(ctx));
+        let config = journal_config(ctx, &topology);
         let (driver, network) = runtime(ctx, &config, &socket, &address).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         if number == 0 {

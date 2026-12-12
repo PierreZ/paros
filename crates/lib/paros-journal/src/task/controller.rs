@@ -5,8 +5,8 @@
 //! matchmaker of the journal for its feedback ([`Packet::AskFeedback`]),
 //! and evaluates the rules once. Between two beats it keeps each feedback
 //! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
-//! call that an operator makes: a reconfiguration to the leader, a
-//! retirement to the node. The answer to an order shows only in the next
+//! call that an operator makes: a reconfiguration or a handover of the
+//! matchmakers to the leader, a retirement to the node. The answer to an order shows only in the next
 //! feedback, with one exception: a reconfiguration refused because the
 //! matchmakers hold a node of it retired ([`ChangeRefusal::Retired`]). The
 //! rules pick the first spare, so without that answer the controller would
@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, HoldReason, Order, Policy, View, evaluate};
+use paros_controller::{Decision, HoldReason, Order, Policy, Spares, View, evaluate};
 
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
@@ -220,12 +220,34 @@ impl<N: Network> Controller<'_, N> {
         }
     }
 
+    /// What the controller offers: the spare nodes of [`Self::spare_nodes`],
+    /// and every matchmaker of the journal, the spare matchmakers
+    /// ([`JournalConfig::spare_matchmakers`]) first. The rules take the
+    /// first one outside the set in force that answers (rule 3b of
+    /// `paros_controller::rules`). A matchmaker that left an earlier set, or
+    /// that a stuck store left inactive, is a spare as a fresh one is: a
+    /// handover gives it the state of the set that it joins, whole.
+    fn spares(&self) -> Spares {
+        let spare_matchmakers = self.config.spare_matchmakers();
+        let others = self
+            .config
+            .matchmakers
+            .keys()
+            .copied()
+            .filter(|id| !spare_matchmakers.contains(id));
+        let matchmakers = spare_matchmakers.iter().copied().chain(others).collect();
+        Spares {
+            nodes: self.spare_nodes(),
+            matchmakers,
+        }
+    }
+
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
     /// did not report it was named, that no matchmaker holds retired, whose
     /// retirement no check marked, and that no refused reconfiguration
     /// added.
-    fn spares(&self) -> Vec<NodeId> {
+    fn spare_nodes(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
                 .nodes()
@@ -278,6 +300,17 @@ impl<N: Network> Controller<'_, N> {
                 generation,
                 target,
             } => (leader, ClientCall::FinishHandover { generation, target }),
+            Order::HandOver {
+                leader,
+                generation,
+                target,
+            } => (
+                leader,
+                ClientCall::HandOver {
+                    generation,
+                    matchmakers: target,
+                },
+            ),
             Order::Republish {
                 leader,
                 generation,
@@ -326,6 +359,12 @@ fn mark_decision(decision: &Decision) {
                 "paros-journal: controller: order to finish a handover"
             );
         }
+        Decision::Order(Order::HandOver { .. }) => {
+            probe!(
+                reachable,
+                "paros-journal: controller: hand over off a stuck matchmaker"
+            );
+        }
         Decision::Order(Order::Republish { .. }) => {
             probe!(
                 reachable,
@@ -367,8 +406,18 @@ fn mark_decision(decision: &Decision) {
         // majority whose silent member a fresh spare replaces keeps the
         // fresh majority that rule 4 found. The tests of paros-controller
         // reach them with other pools and with grids.
+        //
+        // Rule 3b holds only when no matchmaker outside the set in force
+        // answers. The journal-sim seeds where a store can lose its
+        // bootstrap (the storage faults) keep a matchmaker outside the set,
+        // so they never hold there; a member that only waits for its
+        // `Chosen` can still meet the hold in a seed with no matchmaker
+        // outside, until a node tells it. The tests of paros-controller
+        // reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. } | HoldReason::NewConfigurationLost { .. },
+            HoldReason::SpareNotAdmitted { .. }
+            | HoldReason::NewConfigurationLost { .. }
+            | HoldReason::NoSpareMatchmaker { .. },
         ) => {}
     }
 }
@@ -458,7 +507,7 @@ mod tests {
         let mut spare = feedback(&config, 4);
         spare.retirement_unchecked = Some(Ballot::zero());
         controller.take(Packet::Feedback(Feedback::Node(spare)));
-        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
     #[test]
@@ -468,13 +517,13 @@ mod tests {
         let mut member = feedback(&config, 1);
         member.acceptors = majority([1, 2, 4]);
         controller.take(Packet::Feedback(Feedback::Node(member)));
-        assert_eq!(controller.spares(), [NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
         // Node 4 leaves the configuration again: it stays out of the
         // spares, so the rules may retire it.
         let mut member = feedback(&config, 1);
         member.acceptors = majority([1, 2, 3]);
         controller.take(Packet::Feedback(Feedback::Node(member)));
-        assert_eq!(controller.spares(), [NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
     #[test]
@@ -489,7 +538,7 @@ mod tests {
             node: NodeId(1),
         };
         controller.take(Packet::Feedback(Feedback::Node(left)));
-        assert_eq!(controller.spares(), [NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
     #[test]
@@ -512,7 +561,7 @@ mod tests {
                 retired: vec![NodeId(4)],
             },
         )));
-        assert_eq!(controller.spares(), [NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
     #[test]
@@ -522,7 +571,7 @@ mod tests {
         let mut spare = feedback(&config, 5);
         spare.retire_mark.checked = true;
         controller.take(Packet::Feedback(Feedback::Node(spare)));
-        assert_eq!(controller.spares(), [NodeId(4)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(4)]);
     }
 
     #[test]
@@ -533,7 +582,7 @@ mod tests {
         stranger.id = NodeId(9);
         stranger.acceptors = majority([1, 4, 5]);
         controller.take(Packet::Feedback(Feedback::Node(stranger)));
-        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
         assert!(controller.view.nodes().is_empty());
     }
 
@@ -569,10 +618,10 @@ mod tests {
         };
         controller.take(refusal(id, ChangeRefusal::Moving));
         controller.take(refusal(id + 1, ChangeRefusal::Retired));
-        assert_eq!(controller.spares(), [NodeId(4), NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
         // The matchmakers hold node 4 retired: the rules get node 5 next.
         controller.take(refusal(id, ChangeRefusal::Retired));
-        assert_eq!(controller.spares(), [NodeId(5)]);
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
     #[test]
@@ -614,7 +663,7 @@ mod tests {
             id: old,
             answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
         });
-        assert_eq!(second.spares(), [NodeId(4), NodeId(5)]);
+        assert_eq!(second.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
     #[test]
