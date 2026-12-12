@@ -1231,17 +1231,24 @@ fn a_retirement_check_whose_probe_meets_an_unknown_member_asks_again() {
     );
 }
 
-/// #1734 (retire check stalls on an inactive matchmaker): node 3 follows a
-/// leader and checks its retirement at generation 0, `{0,1,2}`, in a pool of
-/// six matchmakers. Matchmakers 0 and 1 agree; matchmaker 2 never installed
-/// and answers `Inactive` for good. A handover meanwhile put generation 1,
-/// `{1,3,4}`, in force. The check's re-ask must reach a matchmaker that can
-/// name generation 1: one of the pool outside the set (its `Generation`
-/// refusal) or a member that already agreed (its refusal of the old
-/// generation). Then the check ends with the old set, and the next call asks
-/// generation 1.
-#[test]
-fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
+/// A reply of matchmaker `mm` to node 3 at `tag`, at generation 0.
+fn refuse_at(n: &mut ColocatedNode, mm: u64, tag: Ballot, refusal: MatchRefusal) -> MatchStep {
+    let step = n.on_match_reply(MatchReply {
+        matchmaker: MatchmakerId(mm),
+        to: NodeId(3),
+        ballot: tag,
+        generation: MatchmakerGeneration(0),
+        outcome: MatchOutcome::Refused(refusal),
+    });
+    n.ready().advance();
+    step
+}
+
+/// Node 3 follows leader 1 and checks its retirement at generation 0,
+/// `{0,1,2}`, in a pool of six matchmakers. Matchmakers 0 and 1 agree and
+/// close the probe; matchmaker 2 answers `Inactive`. Returns the node, the
+/// check's tag, the floor and the leader's beat.
+fn stuck_check() -> (ColocatedNode, Ballot, Ballot, Message) {
     let mut storage = MemStorage::for_node(3, &[0, 1, 2]);
     storage.config.nodes = [0, 1, 2, 3].into_iter().map(NodeId).collect();
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
@@ -1263,18 +1270,25 @@ fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
     }
     assert!(n.membership_probe().is_none(), "a quorum closed the probe");
     assert!(n.retirement_unchecked(w), "matchmaker 2 did not agree");
-    let inactive = |n: &mut ColocatedNode| {
-        let step = n.on_match_reply(MatchReply {
-            matchmaker: MatchmakerId(2),
-            to: NodeId(3),
-            ballot: tag,
-            generation: MatchmakerGeneration(0),
-            outcome: MatchOutcome::Refused(MatchRefusal::Inactive),
-        });
-        n.ready().advance();
-        step
-    };
-    assert_eq!(inactive(&mut n), MatchStep::Ignored);
+    assert_eq!(
+        refuse_at(&mut n, 2, tag, MatchRefusal::Inactive),
+        MatchStep::Ignored
+    );
+    (n, tag, w, beat)
+}
+
+/// #1734 (retire check stalls on an inactive matchmaker): node 3 follows a
+/// leader and checks its retirement at generation 0, `{0,1,2}`, in a pool of
+/// six matchmakers. Matchmakers 0 and 1 agree; matchmaker 2 never installed
+/// and answers `Inactive` for good. A handover meanwhile put generation 1,
+/// `{1,3,4}`, in force. The check's re-ask must reach a matchmaker that can
+/// name generation 1: one of the pool outside the set (its `Generation`
+/// refusal) or a member that already agreed (its refusal of the old
+/// generation). Then the check ends with the old set, and the next call asks
+/// generation 1.
+#[test]
+fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
+    let (mut n, tag, w, beat) = stuck_check();
     // An election timeout under the followed leader asks the check again.
     n.set_election_timeout(3);
     for _ in 0..2 {
@@ -1301,7 +1315,26 @@ fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
         MatchmakerGeneration(1),
         vec![MatchmakerId(1), MatchmakerId(3), MatchmakerId(4)],
     );
-    assert_eq!(inactive(&mut n), MatchStep::Ignored);
+    assert_eq!(
+        refuse_at(&mut n, 2, tag, MatchRefusal::Inactive),
+        MatchStep::Ignored
+    );
+    // An outsider counts only by a `Generation` refusal, and only from the
+    // pool (wire input).
+    let stopped = MatchRefusal::Stopped {
+        successor: Some(later.clone()),
+        target: None,
+    };
+    assert_eq!(refuse_at(&mut n, 5, tag, stopped), MatchStep::Ignored);
+    let foreign = MatchRefusal::Generation {
+        current: later.clone(),
+    };
+    assert_eq!(refuse_at(&mut n, 9, tag, foreign), MatchStep::Ignored);
+    assert_eq!(
+        n.matchmaker_set().map(|s| s.generation),
+        Some(MatchmakerGeneration(0)),
+        "neither refusal moves the belief"
+    );
     // Matchmaker 3, outside the believed set, names generation 1.
     let step = n.on_match_reply(MatchReply {
         matchmaker: MatchmakerId(3),

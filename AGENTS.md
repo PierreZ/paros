@@ -587,9 +587,8 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   A retirement check's re-ask under a followed leader asks the members that did not agree and
   every other matchmaker of the pool: a member that never installs (`Inactive` for good) holds
   the check, and only a matchmaker that a handover moved on can name the set in force. A refusal
-  at the check's tag that names a later set moves the belief and ends the check; a member counts
-  at its generation, an outsider only by a `Generation` refusal (#1734 (retire check stalls on an
-  inactive matchmaker)).
+  at the check's tag that names a later set moves the belief and ends the check; an outsider
+  counts only by a `Generation` refusal (#1734 (retire check stalls on an inactive matchmaker)).
 - **A reconfiguration is a round change** (`ColocatedNode::reconfigure`): a configuration is bound
   to a ballot and never edited; the leader re-campaigns with `C_new`. **Removed is not shut
   down**: a removed node keeps answering Phase 1 for ballots it took part in (acceptor guards are
