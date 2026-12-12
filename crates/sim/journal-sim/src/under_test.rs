@@ -1057,6 +1057,7 @@ impl Tasks for ParosJournal {
                     .await
                     .map_err(disk)?,
                 recorder: recorder.clone(),
+                learned: None,
             };
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
@@ -1551,10 +1552,10 @@ impl<N> Declared<N> {
         // configuration may leave every view first. It is collected when the
         // views of a majority of the matchmaker set in force exclude it; else
         // it must still be declared. A chosen successor is in force from
-        // the moment a matchmaker of the set it replaces writes it
-        // (`Event::SuccessorLearned`), before any of its members reports
-        // that it serves: the replaced set withdraws its views only after
-        // that write (`shard::withdraw_registry`). Each member of the
+        // the moment a matchmaker of the set it replaces finds it durable,
+        // at a persist or at a boot (`Event::SuccessorLearned`), before any
+        // of its members reports that it serves: the replaced set
+        // withdraws its views only after that (`shard::withdraw_registry`). Each member of the
         // successor declared the registry of its bootstrap before the
         // decree, and the registry it activates on holds only
         // registrations of that bootstrap, so a configuration that the

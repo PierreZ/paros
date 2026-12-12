@@ -241,8 +241,10 @@ pub enum Event {
         /// What it reports.
         report: MatchmakerReport,
     },
-    /// A frozen matchmaker wrote durably the successor that the handover
-    /// of its generation chose, before it withdraws its view of the nodes.
+    /// A frozen matchmaker found durable the successor that the handover
+    /// of its generation chose (a persist that wrote it returned, or a
+    /// boot read it back), before it withdraws its view of the nodes.
+    /// Recorded once for each boot.
     SuccessorLearned {
         /// The matchmaker.
         matchmaker: MatchmakerRef,
