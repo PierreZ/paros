@@ -43,8 +43,13 @@ impl ColocatedNode {
             retire_mark: self.retire_mark(),
             named: self.last_member_ballot().max(self.registration_fence()),
             retirement_unchecked,
+            matchmakers: self.matchmakers.as_ref().map(|set| set.generation),
             leading: self.leader_feedback(),
         };
+        assert!(
+            feedback.matchmakers.is_some() == self.config.has_matchmakers(),
+            "only a deployment with matchmakers reports a matchmaker generation"
+        );
         assert!(
             feedback.leading.is_some() == (self.role == NodeRole::Leader),
             "only a leader reports a leadership"

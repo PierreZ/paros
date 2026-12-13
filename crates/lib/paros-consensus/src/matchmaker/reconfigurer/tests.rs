@@ -181,11 +181,20 @@ fn a_handover_replaces_one_matchmaker_by_a_spare() {
         "{steps:?}"
     );
     assert!(matches!(r.phase(), ReconfigurerPhase::Bootstrapping { .. }));
+    // The second bootstrap answer is a majority of the target: the decree
+    // opens, and the third answer is a late bootstrap.
     let steps = exchange(&mut r, &mut pool, &[]);
-    assert!(matches!(
-        steps.last(),
-        Some(ReconfigurerStep::Deciding { .. })
-    ));
+    assert!(
+        matches!(
+            steps.as_slice(),
+            [
+                ReconfigurerStep::Bootstrapped { remaining: 1 },
+                ReconfigurerStep::Deciding { .. },
+                ReconfigurerStep::Bootstrapped { remaining: 0 },
+            ]
+        ),
+        "{steps:?}"
+    );
     let steps = exchange(&mut r, &mut pool, &[]);
     assert!(
         steps
@@ -271,9 +280,17 @@ fn a_short_decree_quorum_reports_what_is_missing() {
         let steps = exchange(&mut r, &mut pool, &[]);
         assert!(!steps.is_empty(), "the handover stalled: {:?}", r.phase());
     }
-    // Phase 1 over five acceptors: the first two promises are short.
+    // Phase 1 over five acceptors: the first two promises are short. The
+    // decree opened at a majority of the target, so the same batch asks the
+    // last member for its bootstrap again: a duplicate, `Ignored`.
     let steps = exchange(&mut r, &mut pool, &[1, 2, 3, 4]);
-    assert_eq!(steps, vec![ReconfigurerStep::Promised { remaining: 2 }]);
+    assert_eq!(
+        steps,
+        vec![
+            ReconfigurerStep::Ignored,
+            ReconfigurerStep::Promised { remaining: 2 }
+        ]
+    );
     r.resend();
     let steps = exchange(&mut r, &mut pool, &[0, 2, 3, 4]);
     assert_eq!(steps, vec![ReconfigurerStep::Promised { remaining: 1 }]);
@@ -369,31 +386,23 @@ fn closed(steps: &[ReconfigurerStep]) -> Reconstruction {
         .unwrap_or_else(|| panic!("no step closed the freeze: {steps:?}"))
 }
 
-/// MMP §5: the `Stop` names the target, and a finish proposes it again. A
-/// reconfigurer freezes one member toward `{0, 1, 3}` and dies. A node that
-/// meets the frozen member reads the target from its refusal and finishes
-/// toward it: the successor is the target, with its size, never the members
-/// that answered the finisher's own freeze. A later `Stop` with another
-/// target does not change what the frozen member keeps.
+/// A `Stop` names no target (#1766 (matchmaker failure: one owner), rule
+/// 5): an owner freezes one member toward `{0, 1, 3}` and dies. Another
+/// owner meets the frozen set and finishes it toward a target of its own,
+/// `{0, 1, 2}`: the frozen member keeps nothing of the first target, and the
+/// successor is the finisher's target, with its size.
 #[test]
-fn a_finish_proposes_the_target_its_stop_named() {
+fn a_finish_proposes_the_target_of_its_own_owner() {
     use crate::matchmaker::{MatchOutcome, MatchRefusal};
     let mut pool = pool(4, &[0, 1, 2]);
     let old = set(0, &[0, 1, 2]);
-    let mut first = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut first = MatchmakerReconfigurer::new(NodeId(7), 1);
     first.start(&old, ids(&[0, 1, 3])).expect("start");
-    // Only matchmaker 0 hears the stop, then the reconfigurer dies.
+    // Only matchmaker 0 hears the stop, then the owner dies.
     let steps = deliver(&mut first, &mut pool, &[1, 2]);
     assert_eq!(steps, vec![ReconfigurerStep::Stopped { remaining: 1 }]);
     drop(first);
-    // A later stop toward {0, 1, 2} reaches matchmaker 0 too: it keeps the
-    // first target.
-    let mut other = MatchmakerReconfigurer::new(NodeId(8), 0);
-    other.start(&old, ids(&[0, 1, 2])).expect("start");
-    let _ = deliver(&mut other, &mut pool, &[1, 2]);
-    drop(other);
-    assert_eq!(pool[0].hard_state().target, Some(ids(&[0, 1, 3])));
-    // A campaign meets the frozen member: the refusal names the target.
+    // A campaign meets the frozen member: the refusal names no target.
     pool[0].step(MatchRequest::new(
         NodeId(9),
         Ballot {
@@ -406,31 +415,63 @@ fn a_finish_proposes_the_target_its_stop_named() {
     let ready = pool[0].ready();
     let replies = ready.match_replies().to_vec();
     ready.advance();
-    let MatchOutcome::Refused(MatchRefusal::Stopped {
-        successor: None,
-        target: Some(target),
-    }) = &replies[0].outcome
-    else {
-        panic!("a frozen member names its target: {:?}", replies[0]);
-    };
-    // The finisher hears only matchmakers 0 and 1, and still proposes the
-    // whole target.
-    let mut finisher = MatchmakerReconfigurer::new(NodeId(9), 0);
-    finisher.start(&old, target.clone()).expect("finish");
+    assert_eq!(
+        replies[0].outcome,
+        MatchOutcome::Refused(MatchRefusal::Stopped { successor: None }),
+        "a frozen member names no target"
+    );
+    assert!(pool[0].feedback().stopped, "the frozen member reports it");
+    // The finisher hears only matchmakers 0 and 1, and proposes its own
+    // target.
+    let mut finisher = MatchmakerReconfigurer::new(NodeId(9), 2);
+    finisher.start(&old, ids(&[0, 1, 2])).expect("finish");
     let reconstruction = closed(&deliver(&mut finisher, &mut pool, &[2]));
-    assert_eq!(reconstruction.bootstrap.set, set(1, &[0, 1, 3]));
+    assert_eq!(reconstruction.bootstrap.set, set(1, &[0, 1, 2]));
     for _ in 0..4 {
-        exchange(&mut finisher, &mut pool, &[2]);
+        exchange(&mut finisher, &mut pool, &[3]);
     }
     assert!(!finisher.is_busy(), "the finish completed");
-    for i in [0, 1, 3] {
-        assert_eq!(*pool[i].set(), set(1, &[0, 1, 3]));
-        assert_eq!(
-            pool[i].hard_state().target,
-            None,
-            "an activation forgets the target"
-        );
+    for i in [0, 1, 2] {
+        assert_eq!(*pool[i].set(), set(1, &[0, 1, 2]));
     }
+}
+
+/// The first write to the target closes at a majority (#1766 (matchmaker
+/// failure: one owner), rule 6): member 3 of the target `{0, 1, 3}` does
+/// not answer, and the decree still opens and chooses the set. When member
+/// 3 answers again, the publication brings it the bootstrap before its
+/// `Chosen`, and it activates after the set was chosen.
+#[test]
+fn the_first_write_closes_at_a_majority_and_a_late_member_activates() {
+    let mut pool = pool(4, &[0, 1, 2]);
+    let old = set(0, &[0, 1, 2]);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 1);
+    r.start(&old, ids(&[0, 1, 3])).expect("start");
+    let _ = closed(&deliver(&mut r, &mut pool, &[3]));
+    // The bootstrap reaches 0 and 1 only: a majority, so the decree opens.
+    let steps = deliver(&mut r, &mut pool, &[2, 3]);
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Deciding { .. })),
+        "the decree opens at a majority of the target: {steps:?}"
+    );
+    // The decree, without member 3: the set is chosen.
+    let mut chosen = false;
+    for _ in 0..3 {
+        if !chosen {
+            for step in deliver(&mut r, &mut pool, &[3]) {
+                chosen |= matches!(step, ReconfigurerStep::Chosen { .. });
+            }
+        }
+    }
+    assert!(chosen, "the set is chosen without member 3");
+    assert_eq!(pool[3].phase(), MatchmakerPhase::Inactive);
+    // Member 3 answers again: the publication brings it the bootstrap,
+    // then its `Chosen`, in one batch.
+    exchange(&mut r, &mut pool, &[]);
+    assert_eq!(pool[3].phase(), MatchmakerPhase::Active);
+    assert_eq!(*pool[3].set(), set(1, &[0, 1, 3]));
 }
 
 /// Review finding P7b: a member of the *successor* that only recorded
@@ -641,7 +682,7 @@ fn a_nacked_decree_reopens_above_the_refusing_promise() {
 #[test]
 fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(1), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(1), 1);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     exchange(&mut r, &mut pool, &[]);
@@ -661,9 +702,11 @@ fn a_second_refusal_of_a_preempted_decree_is_ignored_and_raises_the_floor() {
     exchange(&mut r, &mut pool, &[]);
     // Only matchmaker 0 answers the decree's Phase 1: one Nack, one
     // preemption.
+    // The first step is the duplicate bootstrap of the last member of the
+    // target, which the decree did not wait for.
     let steps = exchange(&mut r, &mut pool, &[1, 2]);
     assert!(
-        matches!(steps.as_slice(), [ReconfigurerStep::Preempted { promised, .. }] if promised.round == 5),
+        matches!(steps.as_slice(), [ReconfigurerStep::Ignored, ReconfigurerStep::Preempted { promised, .. }] if promised.round == 5),
         "{steps:?}"
     );
     r.tick();
@@ -847,20 +890,10 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
 }
 
 /// Deliver the queued requests of `r` to the matchmakers in `only`, and
-/// return the raw replies without folding them. `disk` is the node's decree
-/// round on disk: the round of the batch is written before it leaves.
-fn raw(
-    r: &mut MatchmakerReconfigurer,
-    disk: &mut u64,
-    pool: &mut [Matchmaker],
-    only: &[u64],
-) -> Vec<ReconfigureReply> {
+/// return the raw replies without folding them.
+fn raw(r: &mut MatchmakerReconfigurer, pool: &mut [Matchmaker], only: &[u64]) -> Vec<ReconfigureReply> {
     let mut out = Vec::new();
     let ready = r.ready();
-    if let Some(round) = ready.round() {
-        assert!(round > *disk, "the round on disk only rises");
-        *disk = round;
-    }
     let requests = ready.requests().to_vec();
     ready.advance();
     for (to, request) in requests {
@@ -876,23 +909,23 @@ fn raw(
     out
 }
 
-/// A `Stopped` reply sent to an earlier incarnation of a node can complete
-/// the stop quorum of a later one, with a floor below the round the earlier
-/// one used. The later incarnation starts from the round on disk, so it
-/// opens its decree above that round and never sends a second value at it.
-/// The schedule is the one of #1229 (a stale `Stopped` reply reuses a decree
-/// ballot) and of the control `stale` of `specs/tla/decree-restart/`: with no
-/// round on disk, the code sent `{0,2,4}` at `(1,7)`, which matchmaker 1
-/// had voted `{0,1,3}` at.
+/// A `Stopped` reply sent to an earlier run of an owner can complete the
+/// stop quorum of a later one, with a floor below the round the earlier one
+/// used. The later run carries a new run id in its decree ballots, so it
+/// never sends a second value at a ballot of the earlier run, with nothing
+/// on disk (#1766 (matchmaker failure: one owner), rule 4). The schedule is
+/// the one of #1229 (a stale `Stopped` reply reuses a decree ballot) and of
+/// the control `stale` of `specs/tla/decree-restart/`: with one id for
+/// every run and no round on disk, the code sent `{0,2,4}` at `(1,7)`,
+/// which matchmaker 1 had voted `{0,1,3}` at.
 #[test]
 fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     let mut pool = pool(5, &[0, 1, 2]);
     let old = set(0, &[0, 1, 2]);
-    let mut disk = 0;
-    // Incarnation 1 of node 7: target {0,1,3}.
-    let mut r1 = MatchmakerReconfigurer::new(NodeId(7), disk);
+    // Run 1 of owner 7: target {0,1,3}.
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(7), 1);
     r1.start(&old, ids(&[0, 1, 3])).expect("start");
-    let stops = raw(&mut r1, &mut disk, &mut pool, &[0, 1, 2]);
+    let stops = raw(&mut r1, &mut pool, &[0, 1, 2]);
     // The network duplicates the Stopped reply of matchmaker 1.
     let stale = stops
         .iter()
@@ -901,27 +934,27 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
         .expect("mm1 answered");
     let replies: Vec<ReconfigurerStep> = stops.into_iter().map(|s| r1.on_reply(s)).collect();
     let _ = closed(&replies);
-    for s in raw(&mut r1, &mut disk, &mut pool, &[0, 1, 3]) {
+    for s in raw(&mut r1, &mut pool, &[0, 1, 3]) {
         r1.on_reply(s);
     }
     // Phase 1 at (1,7) reaches matchmakers 1 and 2.
-    for s in raw(&mut r1, &mut disk, &mut pool, &[1, 2]) {
+    for s in raw(&mut r1, &mut pool, &[1, 2]) {
         r1.on_reply(s);
     }
-    assert_eq!(disk, 1, "the round of the first decree is on disk");
-    // Phase 2 at (1,7) with {0,1,3} reaches matchmaker 1 only. Node 7 dies.
-    let _ = raw(&mut r1, &mut disk, &mut pool, &[1]);
+    // Phase 2 at (1, run 1) with {0,1,3} reaches matchmaker 1 only. The
+    // owner dies.
+    let _ = raw(&mut r1, &mut pool, &[1]);
     drop(r1);
 
-    // Incarnation 2 of node 7, from the round on disk: target {0,2,4}.
-    let mut r2 = MatchmakerReconfigurer::new(NodeId(7), disk);
+    // Run 2 of owner 7, with nothing on disk: target {0,2,4}.
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(7), 2);
     r2.start(&old, ids(&[0, 2, 4])).expect("start");
     // Its Stop reaches matchmaker 0; the duplicate of mm1's old reply arrives.
-    for s in raw(&mut r2, &mut disk, &mut pool, &[0]) {
+    for s in raw(&mut r2, &mut pool, &[0]) {
         r2.on_reply(s);
     }
     let _ = closed(&[r2.on_reply(stale)]);
-    for s in raw(&mut r2, &mut disk, &mut pool, &[0, 2, 4]) {
+    for s in raw(&mut r2, &mut pool, &[0, 2, 4]) {
         r2.on_reply(s);
     }
     let ReconfigurerPhase::Deciding { decree, .. } = r2.phase() else {
@@ -930,32 +963,31 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
     assert_eq!(
         decree.ballot(),
         Ballot {
-            round: 2,
-            node: NodeId(7)
+            round: 1,
+            node: NodeId(2)
         },
-        "the decree opens above the round on disk, not at the stale floor"
+        "the decree opens at a ballot of the new run, never at one of the earlier run"
     );
-    // Phase 1, then Phase 2, at matchmakers 0 and 2: {0,2,4} is chosen at (2,7).
+    // Phase 1, then Phase 2, at matchmakers 0 and 2: {0,2,4} is chosen at
+    // (1, run 2).
     for _ in 0..2 {
-        for s in raw(&mut r2, &mut disk, &mut pool, &[0, 2]) {
+        for s in raw(&mut r2, &mut pool, &[0, 2]) {
             r2.on_reply(s);
         }
     }
-    assert_eq!(disk, 2, "the round of the second decree is on disk");
     // A third reconfigurer (node 8): its Phase 1 hears matchmakers 0 and 1,
     // which voted at two rounds, so it adopts the vote of the higher one.
-    let mut disk8 = 0;
-    let mut r3 = MatchmakerReconfigurer::new(NodeId(8), disk8);
+    let mut r3 = MatchmakerReconfigurer::new(NodeId(8), 8);
     r3.start(&old, ids(&[1, 2, 3])).expect("start");
-    let replies: Vec<ReconfigurerStep> = raw(&mut r3, &mut disk8, &mut pool, &[0, 1])
+    let replies: Vec<ReconfigurerStep> = raw(&mut r3, &mut pool, &[0, 1])
         .into_iter()
         .map(|s| r3.on_reply(s))
         .collect();
     let _ = closed(&replies);
-    for s in raw(&mut r3, &mut disk8, &mut pool, &[1, 2, 3]) {
+    for s in raw(&mut r3, &mut pool, &[1, 2, 3]) {
         r3.on_reply(s);
     }
-    for s in raw(&mut r3, &mut disk8, &mut pool, &[1, 0]) {
+    for s in raw(&mut r3, &mut pool, &[1, 0]) {
         r3.on_reply(s);
     }
     let ReconfigurerPhase::Deciding { decree, .. } = r3.phase() else {
@@ -976,22 +1008,6 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
 fn an_idle_reconfigurer_with_a_running_clock_breaks_its_invariants() {
     let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
     r.elapsed = 1;
-    r.assert_invariants();
-}
-
-#[test]
-#[should_panic(expected = "the minted round is on disk or waits to be written")]
-fn a_minted_round_neither_on_disk_nor_waiting_breaks_the_round_invariant() {
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 3);
-    r.round = 4;
-    r.assert_invariants();
-}
-
-#[test]
-#[should_panic(expected = "a round waiting to be written is above the round on disk")]
-fn a_waiting_round_at_the_round_on_disk_breaks_the_round_invariant() {
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 3);
-    r.unpersisted = Some(3);
     r.assert_invariants();
 }
 

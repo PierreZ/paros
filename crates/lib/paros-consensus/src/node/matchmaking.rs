@@ -141,8 +141,10 @@ pub enum MatchmakerStep {
     Match(MatchStep),
     /// What a garbage-collection ack did to the leader's floor.
     Gc(GcStep),
-    /// A handover answer: the node does not fold it. The driver hands it
-    /// to the node's [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer).
+    /// A handover answer: the node does not fold it, and runs no handover
+    /// (#1766 (matchmaker failure: one owner), rule 3). The driver hands it
+    /// to the [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer) of
+    /// the owner that sent the request, if it hosts one.
     Handover(ReconfigureReply),
 }
 
@@ -673,7 +675,7 @@ impl ColocatedNode {
     /// [`crate::Matchmaker`]s send back to the requests of
     /// [`Ready::to_matchmakers`](crate::Ready::to_matchmakers). A handover
     /// answer ([`FromMatchmaker::Reconfigure`]) comes back unchanged in
-    /// [`MatchmakerStep::Handover`], for the node's
+    /// [`MatchmakerStep::Handover`], for the owner's
     /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer). A node without matchmakers ignores every answer.
     ///
     /// ```
@@ -694,7 +696,7 @@ impl ColocatedNode {
     ///     applied: true,
     ///     watermark: Ballot::zero(),
     ///     newer: None,
-    ///     stopped: None,
+    ///     stopped: false,
     /// };
     /// let step = node.step_matchmaker(FromMatchmaker::Gc(ack));
     /// assert_eq!(step, MatchmakerStep::Gc(paros_consensus::collector::GcStep::Ignored));

@@ -289,16 +289,12 @@ pub enum MatchRefusal {
     },
     /// The addressed generation is frozen at this matchmaker: a successor is
     /// being chosen, or was chosen (`successor`), and nothing registers for
-    /// it again. The proposer adopts the successor if named; else its
-    /// driver finishes the handover toward `target`.
+    /// it again. The proposer adopts the successor if named; else it asks
+    /// again later. A node never finishes the handover: the owner of the
+    /// matchmaker set does (#1766 (matchmaker failure: one owner), rule 3).
     Stopped {
         /// The chosen successor, if this matchmaker has learned it.
         successor: Option<MatchmakerSet>,
-        /// The target that the `Stop` which froze the generation named
-        /// ([`super::MatchmakerHardState::target`]): what a finish proposes
-        /// again. `None` only when the generation froze because its
-        /// successor was learned, and then `successor` names it.
-        target: Option<Vec<MatchmakerId>>,
     },
     /// This matchmaker is active for a generation other than the addressed
     /// one: the proposer is stale (adopt `current` if it is higher) or ahead
@@ -462,12 +458,11 @@ pub struct GcAck {
     /// handover only from here: it re-campaigns for none (#475 (re-place
     /// after the Down bound)).
     pub newer: Option<MatchmakerSet>,
-    /// On a refusal, the target of the frozen generation when the matchmaker
-    /// froze exactly the request's generation and knows no successor
-    /// (`MatchRefusal::Stopped { successor: None, .. }`). A stable leader
-    /// meets an abandoned handover only here: it finishes it toward this
-    /// target, as a refused campaign does.
-    pub stopped: Option<Vec<MatchmakerId>>,
+    /// On a refusal, whether the matchmaker froze exactly the request's
+    /// generation and knows no successor (`MatchRefusal::Stopped { successor:
+    /// None }`). The leader keeps asking; the owner of the matchmaker set
+    /// finishes the handover (#1766 (matchmaker failure: one owner)).
+    pub stopped: bool,
 }
 
 /// A reconfigurer's message to a matchmaker (#125): one step of the
@@ -487,13 +482,10 @@ pub struct ReconfigureRequest {
 pub enum ReconfigurePurpose {
     /// Freeze `generation` and report its registry (`StopA`).
     Stop {
-        /// The generation to freeze.
+        /// The generation to freeze. A `Stop` names no target (#1766
+        /// (matchmaker failure: one owner), rule 5): each owner brings its
+        /// own target to the decree, and the decree picks one (MMP §5).
         generation: MatchmakerGeneration,
-        /// The successor membership the reconfiguration proposes (MMP §5:
-        /// the proposer chooses `M_new` first). The member that this `Stop`
-        /// freezes keeps it ([`super::MatchmakerHardState::target`]), so a
-        /// node that meets the frozen generation proposes it again.
-        target: Vec<MatchmakerId>,
     },
     /// Hand a proposed successor's initial state to one of its members.
     Bootstrap {

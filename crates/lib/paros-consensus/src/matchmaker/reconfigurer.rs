@@ -1,35 +1,40 @@
 //! The **matchmaker reconfigurer** (#125): the sans-IO state machine that
 //! replaces generation `g`'s matchmaker set by a chosen successor, driven by
-//! the node's driver over the matchmaker contract
+//! the owner of the matchmaker set over the matchmaker contract
 //! ([`ToMatchmaker::Reconfigure`](super::ToMatchmaker::Reconfigure) out,
 //! [`FromMatchmaker::Reconfigure`](super::FromMatchmaker::Reconfigure) back).
+//! The owner is one party, the journal controller of `paros-controller`; a
+//! node never runs a handover (#1766 (matchmaker failure: one owner),
+//! rule 3, the `Reconfigurer` role of frankenpaxos).
 //!
 //! ```text
 //! Idle
 //!   | start(current = M_g, target)
 //!   v
-//! Stopping        Stop{target} -> every member of M_g; close at the f+1-th
+//! Stopping        Stop{g} -> every member of M_g; close at the f+1-th
 //!   |             StopB (a StopB naming a successor means someone already
 //!   |             won: adopt)
 //!   v
 //! Bootstrapping   reconstruct (w = max watermark, H = union of histories >= w),
 //!   |             Bootstrap{g+1, target, w, H} -> every member of the target;
-//!   |             wait for ALL of them (a set is chosen only once fully initialized)
+//!   |             wait for a MAJORITY of them (#1766, rule 6)
 //!   v
 //! Deciding        single-decree Paxos over M_g as acceptors (`Decree`: the shared
 //!   |             `Proposer` + `Acceptor` roles over a one-slot log, a majority of M_g
 //!   |             for both phases — the only quorum model paros
-//!   |             supports for matchmakers): Phase 1 at a fresh ballot strictly above
-//!   |             the round on disk (a rebooted node must never reuse a ballot of its
-//!   |             earlier incarnation) and the stop quorum's decree promises, P2c adopts a competing proposal
-//!   |             already voted, Phase 2 with the selected value; a Nack reopens
-//!   |             higher on the driver's next re-send
+//!   |             supports for matchmakers): Phase 1 at a ballot of this run
+//!   |             (`<<round, run>>`) strictly above the stop quorum's decree
+//!   |             promises, P2c adopts a competing proposal already voted,
+//!   |             Phase 2 with the selected value; a Nack reopens higher on the
+//!   |             driver's next re-send. The bootstrap still goes to the members
+//!   |             that do not hold it.
 //!   v
-//! Publishing      Chosen{g, successor} -> M_g ∪ successor; done once a quorum of
-//!   |             each has learned it (re-sent to whoever has not answered; a member
-//!   |             that already activated answers `Learned` again, so a lost ack is
-//!   v             recovered; the driver tells a straggler again when a node meets
-//! Idle            one, paros-roles' `node/shared.rs` `republish`)
+//! Publishing      Chosen{g, successor} -> M_g ∪ successor, and the bootstrap
+//!   |             again to a member of the successor that does not hold it; done
+//!   |             once a quorum of each has learned it (re-sent to whoever has
+//!   |             not answered; a member that already activated answers
+//!   v             `Learned` again, so a lost ack is recovered)
+//! Idle
 //! ```
 //!
 //! Why this is safe: the frozen quorum's registries are immutable when
@@ -41,30 +46,36 @@
 //! a proposal: `Chosen` is sent only from the `Publishing` phase, which is
 //! entered only on a Phase-2 quorum.
 //!
-//! The `Stop` names the target (MMP §5: the proposer chooses `M_new`, then
-//! stops `M_old`), and the member it freezes keeps that target. A node that
-//! meets a generation frozen with no successor (a reconfigurer that died
-//! after the freeze) finishes the handover: it starts it again toward the
-//! target that the frozen member reports (`MatchRefusal::Stopped`,
-//! `GcAck::stopped`), so the successor has the members and the size that the
-//! reconfiguration chose (`specs/tla/handover/`, `TargetKept`).
+//! The `Stop` names no target (#1766, rule 5): each owner brings its own
+//! target to `start`, the decree picks one, and an owner that meets a
+//! generation frozen with no successor (an owner that died after the
+//! freeze) starts the handover again toward a target of its own
+//! (`specs/tla/handover/`).
 //!
-//! The reconfigurer's only durable state is its decree round. A crash loses
-//! the proposal, and the next attempt (this node's or another's) re-runs the
-//! same steps: the stop is idempotent, the bootstrap is keyed by the proposed
+//! The first write to the target needs a majority of it, not every member
+//! (#1766, rule 6; MMP §5 and frankenpaxos wait for every member). A target
+//! can hold a member that never answers: with a write to every member, a
+//! stopped set could never finish, and a lost store of the target would
+//! freeze the matchmakers for good (`specs/tla/handover/`, the control
+//! `live_every`). A member with no bootstrap stays inactive; the owner keeps
+//! the bootstrap in memory and sends it again, also after the set is chosen
+//! (`specs/tla/handover-heal/`, the control `nopub`).
+//!
+//! The reconfigurer keeps nothing on disk (#1766, rule 4). A crash loses the
+//! proposal, and the next run (this owner's or another's) re-runs the same
+//! steps: the stop is idempotent, the bootstrap is keyed by the proposed
 //! set, and the decree's votes are durable at the matchmakers, so the retry
 //! either adopts what was already chosen or completes what was started. The
-//! one thing a fresh incarnation must not do is reuse a decree ballot its
-//! predecessor may have had a value accepted at. So the driver writes each
-//! new round before the batch that carries it leaves
-//! ([`ReconfigurerReady::round`]), and a new incarnation starts from the round
-//! on disk ([`MatchmakerReconfigurer::new`]). The floor of the stop quorum
-//! (each `Stopped` carries the member's decree promise) does not give this
-//! alone: a `Stopped` carries no incarnation, so a reply sent to an earlier
-//! incarnation can complete the stop quorum of a later one with a floor below
-//! a round the earlier one used (#1229 (a stale `Stopped` reply reuses a
-//! decree ballot), `specs/tla/decree-restart/`). The decree still
-//! opens above the floor, which skips rounds the matchmakers would refuse.
+//! one thing a new run must not do is reuse a decree ballot that an earlier
+//! run may have had a value accepted at. Each run draws a new id, and its
+//! decree ballots carry it (`Ballot::node` names the run): two runs never
+//! share a ballot, so no round on disk is needed. The floor of the stop
+//! quorum alone does not give this: a `Stopped` carries no run, so a reply
+//! sent to an earlier run can complete the stop quorum of a later one with a
+//! floor below a round the earlier one used (#1229 (a stale `Stopped` reply
+//! reuses a decree ballot), `specs/tla/decree-restart/`, `Bind = "run"`).
+//! The decree still opens above the floor, which skips rounds the
+//! matchmakers would refuse.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,7 +106,8 @@ pub enum ReconfigurerPhase {
     Stopping {
         /// The generation being replaced.
         old: MatchmakerSet,
-        /// The proposed successor membership, named in every `Stop`.
+        /// The proposed successor membership: the owner's own target,
+        /// which no `Stop` names.
         target: Vec<MatchmakerId>,
         /// The frozen registries collected so far, one per member.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
@@ -121,6 +133,9 @@ pub enum ReconfigurerPhase {
         old: MatchmakerSet,
         /// The proposal this reconfigurer bootstrapped.
         bootstrap: PendingBootstrap,
+        /// Members of the proposed set that durably hold the bootstrap: a
+        /// majority at least. The others are asked again.
+        boot_acks: BTreeSet<MatchmakerId>,
         /// The single-decree proposal. Boxed: a decree carries the shared
         /// proposer role's whole tally surface, several times the size of
         /// any other phase's state.
@@ -132,6 +147,13 @@ pub enum ReconfigurerPhase {
         old: MatchmakerSet,
         /// The chosen successor.
         successor: MatchmakerSet,
+        /// The bootstrap of the successor, when it is the set this
+        /// reconfigurer proposed: a member that does not hold it gets it
+        /// again before its `Chosen`. `None` when the decree adopted the
+        /// proposal of another owner, whose bootstrap this one never held.
+        bootstrap: Option<PendingBootstrap>,
+        /// Members of the successor that hold the bootstrap.
+        boot_acks: BTreeSet<MatchmakerId>,
         /// Old members that learned it.
         old_acks: BTreeSet<MatchmakerId>,
         /// New members that learned it.
@@ -156,12 +178,14 @@ pub enum ReconfigurerStep {
         /// The reconstruction handed to every proposed member.
         reconstruction: Reconstruction,
     },
-    /// One more member holds the bootstrap; `remaining` more before all do.
+    /// One more member holds the bootstrap; `remaining` more before a
+    /// majority of the proposed set does.
     Bootstrapped {
-        /// Members still missing.
+        /// Members still missing before the majority.
         remaining: usize,
     },
-    /// Every member holds the bootstrap: the decree opened at `ballot`.
+    /// A majority of the proposed set holds the bootstrap: the decree
+    /// opened at `ballot`.
     Deciding {
         /// The decree ballot.
         ballot: Ballot,
@@ -228,62 +252,21 @@ pub enum ReconfigurerStep {
 /// The guard holds the reconfigurer's unique borrow, so a second
 /// [`MatchmakerReconfigurer::ready`] before [`ReconfigurerReady::advance`]
 /// is a *compile* error, and a batch that is never advanced is a `#[must_use]`
-/// warning rather than a handover that silently stalls. Before this the
-/// queue was drained by a bare `mem::take`, which every other outbound
-/// bucket in the crate had already stopped doing.
+/// warning rather than a handover that silently stalls.
 ///
 /// # Order
 ///
-/// 1. Write [`ReconfigurerReady::round`] to disk when it is `Some`, durably,
-///    before anything of the batch leaves. The decree round is the
-///    reconfigurer's only durable state; the rest of a handover is lost in a
-///    crash, and the next attempt runs the idempotent steps again.
-/// 2. Send [`ReconfigurerReady::requests`].
-/// 3. Call [`ReconfigurerReady::advance`] to release the gate.
+/// 1. Send [`ReconfigurerReady::requests`]. The reconfigurer keeps nothing
+///    on disk (#1766 (matchmaker failure: one owner), rule 4): a crash loses
+///    the handover, and the next run takes the idempotent steps again under
+///    a new run id.
+/// 2. Call [`ReconfigurerReady::advance`] to release the gate.
 #[must_use = "a ReconfigurerReady must be processed and then advanced; a dropped one keeps its batch, which the next ready() returns again"]
 pub struct ReconfigurerReady<'a> {
     reconfigurer: &'a mut MatchmakerReconfigurer,
 }
 
 impl ReconfigurerReady<'_> {
-    /// The decree round the driver writes to disk before it sends the batch,
-    /// or `None` when the batch opens no new round. At the next boot the
-    /// driver gives the round on disk to [`MatchmakerReconfigurer::new`].
-    ///
-    /// A decree ballot has one value only if no two incarnations of a node
-    /// open the decree at one round. The floor of the stop quorum does not
-    /// give that: a `Stopped` reply carries no incarnation, so a reply sent to
-    /// an earlier incarnation can complete the stop quorum of a later one with
-    /// a floor below a round the earlier one used (#1229 (a stale `Stopped`
-    /// reply reuses a decree ballot), `specs/tla/decree-restart/`).
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn round(&self) -> Option<u64> {
-        let r = &*self.reconfigurer;
-        // A round to write is the round the next decree request carries,
-        // and it is above the round already on disk.
-        if let Some(round) = r.unpersisted {
-            assert!(
-                round == r.round,
-                "the round to write is the last round minted"
-            );
-            assert!(
-                round > r.durable,
-                "the round to write is above the round on disk"
-            );
-        } else {
-            assert!(
-                r.round == r.durable,
-                "a batch with no round to write sends a round on disk"
-            );
-        }
-        r.unpersisted
-    }
-
     /// The requests the running phase wants on the wire, in order.
     ///
     /// # Panics
@@ -304,19 +287,15 @@ impl ReconfigurerReady<'_> {
         if !self.reconfigurer.is_busy() {
             assert!(requests.is_empty(), "an idle reconfigurer sends nothing");
         }
-        // Persist before send: no decree request carries a round above the
-        // round that this batch writes or that is already on disk.
-        let written = self
-            .reconfigurer
-            .unpersisted
-            .unwrap_or(self.reconfigurer.durable);
+        // Every decree request carries a ballot of this run.
+        let run = self.reconfigurer.run_ballot_node();
         assert!(
             requests.iter().all(|(_, r)| match &r.purpose {
                 ReconfigurePurpose::DecreePrepare { ballot, .. }
-                | ReconfigurePurpose::DecreeAccept { ballot, .. } => ballot.round <= written,
+                | ReconfigurePurpose::DecreeAccept { ballot, .. } => ballot.node == run,
                 _ => true,
             }),
-            "a decree request carries a round that is on disk before it leaves"
+            "a decree request carries a ballot of this run"
         );
         requests
     }
@@ -331,29 +310,18 @@ impl ReconfigurerReady<'_> {
     pub fn advance(self) {
         let r = self.reconfigurer;
         r.pending.clear();
-        // The driver wrote the round of this batch: it is on disk now.
-        if let Some(round) = r.unpersisted.take() {
-            assert!(round > r.durable, "the round on disk only rises");
-            r.durable = round;
-        }
         assert!(
             r.pending.is_empty(),
             "an advanced batch has no request left"
         );
-        assert!(
-            r.round == r.durable,
-            "an advanced batch leaves its round on disk"
-        );
     }
 }
 
-/// Mint the next decree round: strictly above `round` (the last round minted,
-/// at or above the round on disk) and above `floor`, and mark it to be
-/// written before the batch that carries it leaves.
-fn mint(round: &mut u64, unpersisted: &mut Option<u64>, floor: u64) -> u64 {
+/// Mint the next decree round of this run: strictly above `round` (the last
+/// round this run minted) and above `floor`.
+fn mint(round: &mut u64, floor: u64) -> u64 {
     let before = *round;
     *round = (*round).max(floor).saturating_add(1);
-    *unpersisted = Some(*round);
     assert!(
         *round > before,
         "a minted round is above every round minted before"
@@ -383,17 +351,16 @@ pub struct Reconstruction {
 /// requests drained by the driver through [`Self::ready`].
 #[derive(Debug)]
 pub struct MatchmakerReconfigurer {
+    /// The party that runs the handover: every request names it, and the
+    /// matchmakers answer it.
     node: NodeId,
-    /// The last decree round this node minted: the round on disk, or the
-    /// round of the batch not yet advanced. It only rises, across
-    /// incarnations too: [`MatchmakerReconfigurer::new`] starts from the
-    /// round on disk.
+    /// The id of this run: every decree ballot carries it
+    /// (`Ballot::node`), so two runs never share a ballot (#1766
+    /// (matchmaker failure: one owner), rule 4). A caller draws a new one
+    /// for each run, at random over 64 bits.
+    run: u64,
+    /// The last decree round this run minted, in memory only.
     round: u64,
-    /// The decree round on disk, as the driver last acknowledged it.
-    durable: u64,
-    /// A round minted since the last [`ReconfigurerReady::advance`], that the
-    /// driver writes before it sends the batch ([`ReconfigurerReady::round`]).
-    unpersisted: Option<u64>,
     phase: ReconfigurerPhase,
     pending: Vec<(MatchmakerId, ReconfigureRequest)>,
     /// Driver ticks since the running phase last made progress (see
@@ -402,9 +369,11 @@ pub struct MatchmakerReconfigurer {
 }
 
 impl MatchmakerReconfigurer {
-    /// An idle reconfigurer for `node`, that opens its next decree above
-    /// `round`, the
-    /// decree round on disk (0 when the node never wrote one).
+    /// An idle reconfigurer for the owner `node`, whose decree ballots
+    /// carry the run id `run`. Nothing is read from disk: a caller draws a
+    /// new `run` for each run (a restart included), at random over 64 bits,
+    /// so no two runs share a decree ballot (#1766 (matchmaker failure: one
+    /// owner), rule 4).
     ///
     /// # Panics
     ///
@@ -412,23 +381,23 @@ impl MatchmakerReconfigurer {
     /// postconditions fails: a programmer error, never an operating
     /// condition.
     #[must_use]
-    pub fn new(node: NodeId, round: u64) -> Self {
+    pub fn new(node: NodeId, run: u64) -> Self {
         let reconfigurer = Self {
             node,
-            round,
-            durable: round,
-            unpersisted: None,
+            run,
+            round: 0,
             phase: ReconfigurerPhase::Idle,
             pending: Vec::new(),
             elapsed: 0,
         };
         assert!(!reconfigurer.is_busy(), "a fresh reconfigurer is idle");
-        assert!(
-            reconfigurer.round == round,
-            "a fresh reconfigurer starts from the round on disk"
-        );
         reconfigurer.assert_invariants();
         reconfigurer
+    }
+
+    /// The node field of every decree ballot of this run: the run id.
+    fn run_ballot_node(&self) -> NodeId {
+        NodeId(self.run)
     }
 
     /// The handover's per-phase invariants: who may have answered, which
@@ -440,7 +409,6 @@ impl MatchmakerReconfigurer {
     /// successor is not the next generation, or an idle reconfigurer keeps
     /// work or a clock.
     pub(crate) fn assert_invariants(&self) {
-        self.assert_round();
         match &self.phase {
             ReconfigurerPhase::Idle => {
                 assert!(
@@ -491,30 +459,51 @@ impl MatchmakerReconfigurer {
             ReconfigurerPhase::Deciding {
                 old,
                 bootstrap,
+                boot_acks,
                 decree,
             } => {
                 assert!(
                     bootstrap.set.generation == old.generation.next(),
                     "a decree decides the next generation"
                 );
+                // The first write closed at a majority of the target
+                // (#1766, rule 6).
                 assert!(
-                    decree.ballot().node == self.node,
-                    "a decree runs at this node's ballot"
+                    bootstrap.set.has_quorum(boot_acks),
+                    "a decree opens once a majority holds the bootstrap"
+                );
+                assert!(
+                    boot_acks.iter().all(|m| bootstrap.set.contains(*m)),
+                    "only members of the proposed set hold its bootstrap"
+                );
+                assert!(
+                    decree.ballot().node == self.run_ballot_node(),
+                    "a decree runs at a ballot of this run"
                 );
                 assert!(
                     decree.ballot().round <= self.round,
-                    "a decree's round was minted here"
+                    "a decree's round was minted by this run"
                 );
             }
             ReconfigurerPhase::Publishing {
                 old,
                 successor,
+                bootstrap,
+                boot_acks,
                 old_acks,
                 new_acks,
             } => {
                 assert!(
                     successor.generation == old.generation.next(),
                     "a published successor is the next generation"
+                );
+                assert!(
+                    bootstrap.as_ref().is_none_or(|b| b.set == *successor),
+                    "a published bootstrap is the successor's"
+                );
+                assert!(
+                    boot_acks.iter().all(|m| successor.contains(*m)),
+                    "only members of the successor hold its bootstrap"
                 );
                 assert!(
                     old_acks.iter().all(|m| old.contains(*m)),
@@ -526,18 +515,6 @@ impl MatchmakerReconfigurer {
                 );
             }
         }
-    }
-
-    /// The minted round is on disk, or is the round the next batch writes.
-    fn assert_round(&self) {
-        assert!(
-            self.round == self.unpersisted.unwrap_or(self.durable),
-            "the minted round is on disk or waits to be written"
-        );
-        assert!(
-            self.unpersisted.is_none_or(|round| round > self.durable),
-            "a round waiting to be written is above the round on disk"
-        );
     }
 
     /// Where the reconfigurer stands.
@@ -581,14 +558,16 @@ impl MatchmakerReconfigurer {
         ReconfigurerReady { reconfigurer: self }
     }
 
-    /// Replace `current` (the set this node believes authoritative) by
-    /// `target`: freeze `current` first, naming `target` in every `Stop`.
+    /// Replace `current` (the set the owner believes authoritative) by
+    /// `target`: freeze `current` first. The `Stop` names no target (#1766
+    /// (matchmaker failure: one owner), rule 5).
     ///
-    /// A node that meets a generation frozen with no successor finishes the
-    /// handover with this call too: it passes the target that the frozen
-    /// member reports (`MatchRefusal::Stopped`, `GcAck::stopped`), so the
-    /// finish proposes what the reconfiguration chose. The decree then adopts
-    /// whatever an earlier reconfigurer got voted, or chooses the target.
+    /// An owner that meets a generation frozen with no successor finishes
+    /// the handover with this call too, toward a target of its own: the
+    /// decree then adopts whatever an earlier reconfigurer got voted, or
+    /// chooses this target. A target may be `current`'s own members: a
+    /// handover of a set to itself brings a live member that holds no
+    /// bootstrap back (`specs/tla/handover-heal/`, the control `noself`).
     ///
     /// # Errors
     ///
@@ -816,6 +795,7 @@ impl MatchmakerReconfigurer {
     /// fails: a programmer error, never an operating condition.
     pub fn resend(&mut self) {
         let me = self.node;
+        let run = self.run_ballot_node();
         let queued = self.pending.len();
         let mut queue = self.freeze_and_bootstrap_requests();
         match &mut self.phase {
@@ -826,12 +806,13 @@ impl MatchmakerReconfigurer {
                 old,
                 bootstrap,
                 decree,
+                ..
             } => {
                 if let Some(promised) = decree.preempted() {
                     // Reopen strictly above the promise that refused us.
-                    let round = mint(&mut self.round, &mut self.unpersisted, promised.round);
+                    let round = mint(&mut self.round, promised.round);
                     **decree = successor_decree(
-                        Ballot { round, node: me },
+                        Ballot { round, node: run },
                         old,
                         bootstrap.set.members().to_vec(),
                     );
@@ -864,6 +845,7 @@ impl MatchmakerReconfigurer {
                 successor,
                 old_acks,
                 new_acks,
+                ..
             } => {
                 let mut targets: Vec<MatchmakerId> = old
                     .members()
@@ -893,14 +875,29 @@ impl MatchmakerReconfigurer {
     }
 
     /// The re-sends of the freeze and the bootstrap: each member not
-    /// counted yet is asked again.
+    /// counted yet is asked again. The bootstrap goes on after the decree
+    /// opened, and after the set is chosen, to each member of the proposed
+    /// set that does not hold it: the first write closed at a majority
+    /// (#1766 (matchmaker failure: one owner), rule 6), and a member with
+    /// no bootstrap stays inactive until it holds one.
     fn freeze_and_bootstrap_requests(&self) -> Vec<(MatchmakerId, ReconfigureRequest)> {
         let me = self.node;
         let mut queue = Vec::new();
+        let bootstrap_to = |queue: &mut Vec<_>, bootstrap: &PendingBootstrap, held: &dyn Fn(&MatchmakerId) -> bool| {
+            for m in bootstrap.set.members().iter().filter(|m| !held(m)) {
+                queue.push((
+                    *m,
+                    ReconfigureRequest {
+                        from: me,
+                        purpose: ReconfigurePurpose::Bootstrap {
+                            bootstrap: bootstrap.clone(),
+                        },
+                    },
+                ));
+            }
+        };
         match &self.phase {
-            ReconfigurerPhase::Stopping {
-                old, target, acks, ..
-            } => {
+            ReconfigurerPhase::Stopping { old, acks, .. } => {
                 for m in old.members().iter().filter(|m| !acks.contains_key(m)) {
                     queue.push((
                         *m,
@@ -908,7 +905,6 @@ impl MatchmakerReconfigurer {
                             from: me,
                             purpose: ReconfigurePurpose::Stop {
                                 generation: old.generation,
-                                target: target.clone(),
                             },
                         },
                     ));
@@ -916,29 +912,30 @@ impl MatchmakerReconfigurer {
             }
             ReconfigurerPhase::Bootstrapping {
                 bootstrap, acks, ..
-            } => {
-                for m in bootstrap.set.members().iter().filter(|m| !acks.contains(m)) {
-                    queue.push((
-                        *m,
-                        ReconfigureRequest {
-                            from: me,
-                            purpose: ReconfigurePurpose::Bootstrap {
-                                bootstrap: bootstrap.clone(),
-                            },
-                        },
-                    ));
-                }
-            }
-            ReconfigurerPhase::Idle
-            | ReconfigurerPhase::Deciding { .. }
-            | ReconfigurerPhase::Publishing { .. } => {}
+            } => bootstrap_to(&mut queue, bootstrap, &|m| acks.contains(m)),
+            ReconfigurerPhase::Deciding {
+                bootstrap,
+                boot_acks,
+                ..
+            } => bootstrap_to(&mut queue, bootstrap, &|m| boot_acks.contains(m)),
+            ReconfigurerPhase::Publishing {
+                bootstrap: Some(bootstrap),
+                boot_acks,
+                new_acks,
+                ..
+            } => bootstrap_to(&mut queue, bootstrap, &|m| {
+                boot_acks.contains(m) || new_acks.contains(m)
+            }),
+            ReconfigurerPhase::Idle | ReconfigurerPhase::Publishing { bootstrap: None, .. } => {}
         }
         // Only a member that has not answered is asked again.
         assert!(
             queue.iter().all(|(m, _)| match &self.phase {
                 ReconfigurerPhase::Stopping { acks, .. } => !acks.contains_key(m),
                 ReconfigurerPhase::Bootstrapping { acks, .. } => !acks.contains(m),
-                _ => false,
+                ReconfigurerPhase::Deciding { boot_acks, .. }
+                | ReconfigurerPhase::Publishing { boot_acks, .. } => !boot_acks.contains(m),
+                ReconfigurerPhase::Idle => false,
             }),
             "a re-send asks only a member not counted yet"
         );
@@ -1020,6 +1017,11 @@ impl MatchmakerReconfigurer {
             ReconfigurerPhase::Idle => ReconfigurerStep::Ignored,
             ReconfigurerPhase::Stopping { .. } => self.fold_stopping(from, reply),
             ReconfigurerPhase::Bootstrapping { .. } => self.fold_bootstrapping(from, reply),
+            ReconfigurerPhase::Deciding { .. } | ReconfigurerPhase::Publishing { .. }
+                if matches!(reply, ReconfigureOutcome::Bootstrapped { .. }) =>
+            {
+                self.fold_late_bootstrap(from, &reply)
+            }
             ReconfigurerPhase::Deciding { .. } => self.fold_deciding(from, reply),
             ReconfigurerPhase::Publishing { .. } => self.fold_publishing(from, &reply),
         }
@@ -1114,31 +1116,32 @@ impl MatchmakerReconfigurer {
             acks.len() <= bootstrap.set.members().len(),
             "only members of the proposed set acknowledge its bootstrap"
         );
-        let remaining = bootstrap.set.members().len() - acks.len();
+        let remaining = bootstrap.set.remaining(acks);
         if remaining > 0 {
             return ReconfigurerStep::Bootstrapped { remaining };
         }
-        // Every member holds the reconstruction: the set may now be
-        // chosen. The decree opens at a fresh ballot of this node:
-        // above every round on disk, so no incarnation of this node
-        // reuses a ballot an earlier one may have had a value accepted
-        // at (one ballot, one value), and above the stop quorum's
-        // decree floor, so the matchmakers do not refuse it.
-        let round = mint(&mut self.round, &mut self.unpersisted, decree_floor.round);
-        let ballot = Ballot {
-            round,
-            node: self.node,
-        };
+        // A majority of the proposed set holds the reconstruction (#1766
+        // (matchmaker failure: one owner), rule 6): the set may now be
+        // chosen, and the others get the bootstrap again. The decree opens
+        // at a ballot of this run, so no other run shares it (one ballot,
+        // one value), and above the stop quorum's decree floor, so the
+        // matchmakers do not refuse it.
+        if acks.len() < bootstrap.set.members().len() {
+            probe!(
+                reachable,
+                "reconfigurer: the first write closes at a majority of the target"
+            );
+        }
+        let round = mint(&mut self.round, decree_floor.round);
+        let run = NodeId(self.run);
+        let ballot = Ballot { round, node: run };
         // The decree opens strictly above every decree promise the stop
         // quorum reported, at this reconfigurer's own ballot.
         assert!(
             ballot.round > decree_floor.round,
             "a decree opens above the stop quorum's promises"
         );
-        assert!(
-            ballot.node == self.node,
-            "a decree runs at this node's ballot"
-        );
+        assert!(ballot.node == run, "a decree runs at a ballot of this run");
         let decree = Box::new(successor_decree(
             ballot,
             old,
@@ -1147,6 +1150,7 @@ impl MatchmakerReconfigurer {
         self.phase = ReconfigurerPhase::Deciding {
             old: old.clone(),
             bootstrap: bootstrap.clone(),
+            boot_acks: acks.clone(),
             decree,
         };
         self.resend();
@@ -1155,7 +1159,13 @@ impl MatchmakerReconfigurer {
 
     /// A member of the old generation answers the successor decree.
     fn fold_deciding(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
-        let ReconfigurerPhase::Deciding { old, decree, .. } = &mut self.phase else {
+        let ReconfigurerPhase::Deciding {
+            old,
+            decree,
+            bootstrap,
+            boot_acks,
+        } = &mut self.phase
+        else {
             unreachable!("fold_deciding runs in the Deciding phase");
         };
         if !old.contains(from) {
@@ -1213,9 +1223,18 @@ impl MatchmakerReconfigurer {
                     successor.generation == old.generation.next(),
                     "a chosen successor is the next generation"
                 );
+                // The bootstrap goes on to a member that does not hold it
+                // only when the chosen set is the one this run proposed.
+                let own = bootstrap.set == successor;
                 self.phase = ReconfigurerPhase::Publishing {
                     old: old.clone(),
                     successor: successor.clone(),
+                    bootstrap: own.then(|| bootstrap.clone()),
+                    boot_acks: if own {
+                        std::mem::take(boot_acks)
+                    } else {
+                        BTreeSet::new()
+                    },
                     old_acks: BTreeSet::new(),
                     new_acks: BTreeSet::new(),
                 };
@@ -1259,6 +1278,41 @@ impl MatchmakerReconfigurer {
         }
     }
 
+    /// A member of the proposed set holds the bootstrap after the first
+    /// write closed at a majority: the decree runs or the set is chosen,
+    /// and the member is no longer asked for it. `Bootstrapped { remaining:
+    /// 0 }`: the majority already holds it.
+    fn fold_late_bootstrap(
+        &mut self,
+        from: MatchmakerId,
+        reply: &ReconfigureOutcome,
+    ) -> ReconfigurerStep {
+        let ReconfigureOutcome::Bootstrapped { set, .. } = reply else {
+            unreachable!("fold_late_bootstrap folds a bootstrap answer");
+        };
+        let (proposed, boot_acks) = match &mut self.phase {
+            ReconfigurerPhase::Deciding {
+                bootstrap,
+                boot_acks,
+                ..
+            } => (&bootstrap.set, boot_acks),
+            ReconfigurerPhase::Publishing {
+                bootstrap: Some(bootstrap),
+                boot_acks,
+                ..
+            } => (&bootstrap.set, boot_acks),
+            _ => return ReconfigurerStep::Ignored,
+        };
+        if set != proposed || !set.contains(from) || !boot_acks.insert(from) {
+            return ReconfigurerStep::Ignored;
+        }
+        probe!(
+            reachable,
+            "reconfigurer: a member takes the bootstrap after the first write closed"
+        );
+        ReconfigurerStep::Bootstrapped { remaining: 0 }
+    }
+
     /// A member learned the chosen successor.
     fn fold_publishing(
         &mut self,
@@ -1270,6 +1324,7 @@ impl MatchmakerReconfigurer {
             successor,
             old_acks,
             new_acks,
+            ..
         } = &mut self.phase
         else {
             unreachable!("fold_publishing runs in the Publishing phase");

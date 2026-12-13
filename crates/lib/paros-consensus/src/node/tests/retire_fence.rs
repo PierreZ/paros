@@ -1220,7 +1220,6 @@ fn a_retirement_check_moves_to_the_set_that_a_handover_chose() {
         0,
         MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None,
         },
     );
     assert_eq!(step, MatchStep::Superseded { set: successor });
@@ -1299,7 +1298,6 @@ fn a_retirement_check_on_a_closed_probe_moves_to_a_later_set() {
         generation: MatchmakerGeneration(0),
         outcome: MatchOutcome::Refused(MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None,
         }),
     });
     n3.ready().advance();
@@ -1442,7 +1440,6 @@ fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
     // pool (wire input).
     let stopped = MatchRefusal::Stopped {
         successor: Some(later.clone()),
-        target: None,
     };
     assert_eq!(refuse_at(&mut n, 5, tag, stopped), MatchStep::Ignored);
     let foreign = MatchRefusal::Generation {

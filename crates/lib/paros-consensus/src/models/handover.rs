@@ -4,8 +4,8 @@
 //! scheduler in place of the network and the disks.
 //!
 //! Each seed draws a schedule over a pool of matchmakers and a few nodes:
-//! nodes start handovers with random targets, finish frozen generations they
-//! meet, register configurations, and raise watermarks; every request and
+//! owners start handovers with random targets, finish frozen generations
+//! they meet toward a random target of their own, register configurations, and raise watermarks; every request and
 //! reply may be dropped, duplicated or reordered; every matchmaker may crash
 //! at any of the three durability seams (before persist, after persist
 //! before reply, after reply) and restart from exactly what its disk holds;
@@ -41,9 +41,10 @@
 //!    nothing** — the reconfigurer's stall clock resets exactly when the
 //!    fold changed the running phase's tally;
 //! 7. **the freeze closes at the `f + 1`-th `Stopped`** (MMP §5), and the
-//!    close proposes the target that its `Stop` named; a finish proposes the
-//!    target that the frozen member keeps, so every activated generation
-//!    is a target that a node started a handover with;
+//!    close proposes the target that its owner started with; a `Stop` names
+//!    no target (#1766 (matchmaker failure: one owner), rule 5), and a
+//!    finish proposes a target of its own owner, so every activated
+//!    generation is a target that an owner started a handover with;
 //! 8. **a publication finishes only once a majority of the successor is
 //!    durably at its generation**, and a re-sent `Chosen` is answered
 //!    idempotently by a member that already activated it;
@@ -149,8 +150,6 @@ struct Campaign {
 /// its registration ballot counter, and its open campaign.
 struct Node {
     reconfigurer: MatchmakerReconfigurer,
-    /// The decree round on the node's disk: it survives a kill and a reboot.
-    decree_round: u64,
     believed: MatchmakerSet,
     next_round: u64,
     /// Pending ticks of a post-preemption backoff (the driver's jitter).
@@ -163,16 +162,12 @@ struct Node {
 }
 
 impl Node {
-    /// Drain the reconfigurer's batch, the way a driver does: the round of
-    /// the batch is on disk before its requests leave.
+    /// Drain the reconfigurer's batch, the way a driver does: the
+    /// reconfigurer keeps nothing on disk.
     fn drain(&mut self) -> Vec<(MatchmakerId, ReconfigureRequest)> {
         let ready = self.reconfigurer.ready();
-        let round = ready.round();
         let requests = ready.requests().to_vec();
         ready.advance();
-        if let Some(round) = round {
-            self.decree_round = round;
-        }
         requests
     }
 
@@ -208,8 +203,10 @@ enum PhaseShape {
         value: Option<Vec<MatchmakerId>>,
         unanswered: Vec<MatchmakerId>,
         preempted: bool,
+        boot_acks: Vec<MatchmakerId>,
     },
     Publishing {
+        boot_acks: Vec<MatchmakerId>,
         old_acks: Vec<MatchmakerId>,
         new_acks: Vec<MatchmakerId>,
     },
@@ -237,15 +234,22 @@ impl PhaseShape {
                 set: bootstrap.set.clone(),
                 acks: acks.iter().copied().collect(),
             },
-            ReconfigurerPhase::Deciding { decree, .. } => Self::Deciding {
+            ReconfigurerPhase::Deciding {
+                decree, boot_acks, ..
+            } => Self::Deciding {
                 ballot: decree.ballot(),
                 value: decree.value().cloned(),
                 unanswered: decree.unanswered(),
                 preempted: decree.preempted().is_some(),
+                boot_acks: boot_acks.iter().copied().collect(),
             },
             ReconfigurerPhase::Publishing {
-                old_acks, new_acks, ..
+                boot_acks,
+                old_acks,
+                new_acks,
+                ..
             } => Self::Publishing {
+                boot_acks: boot_acks.iter().copied().collect(),
                 old_acks: old_acks.iter().copied().collect(),
                 new_acks: new_acks.iter().copied().collect(),
             },
@@ -310,6 +314,9 @@ struct Reach {
     /// A matchmaker dropped a pending bootstrap the chosen successor
     /// settled, without activating anything (review finding P6).
     pruned_losing_bootstrap: u64,
+    /// An owner handed the top set over to itself, to bring a member that
+    /// held no bootstrap back (#1766 (matchmaker failure: one owner)).
+    healed: u64,
     /// A generation was activated carrying an effective configuration
     /// inherited from the one it replaced (review finding P1).
     inherited_effective: u64,
@@ -370,6 +377,7 @@ impl Reach {
             ("republished", self.republished),
             ("killed_deciding", self.killed_deciding),
             ("pruned_losing_bootstrap", self.pruned_losing_bootstrap),
+            ("healed", self.healed),
             ("inherited_effective", self.inherited_effective),
             ("crash_torn_prefix", self.crash_torn_prefix),
             (
@@ -584,10 +592,15 @@ struct World {
     reach: Reach,
     /// Whether faults are still being injected.
     chaos: bool,
-    /// Every target a node started a handover with. A finish proposes the
-    /// target that its frozen member keeps, so every activated generation
-    /// is one of them (claim 7).
+    /// Every target an owner started a handover with, a finish included,
+    /// so every activated generation is one of them (claim 7).
     started: BTreeSet<Vec<MatchmakerId>>,
+    /// The id of the next run of a reconfigurer: each run draws a new one,
+    /// and its decree ballots carry it (#1766, rule 4).
+    next_run: u64,
+    /// The target of the next finish, when a test fixes it; else a finish
+    /// draws one.
+    finish_target: Option<Vec<MatchmakerId>>,
 }
 
 impl World {
@@ -620,8 +633,7 @@ impl World {
         let believed = MatchmakerSet::new(MatchmakerGeneration(0), bootstrap.clone());
         let nodes = (0..NODES)
             .map(|i| Node {
-                reconfigurer: MatchmakerReconfigurer::new(NodeId(i), 0),
-                decree_round: 0,
+                reconfigurer: MatchmakerReconfigurer::new(NodeId(i), i + 1),
                 believed: believed.clone(),
                 next_round: 1,
                 backoff: 0,
@@ -639,7 +651,16 @@ impl World {
             reach: Reach::default(),
             chaos: true,
             started: BTreeSet::new(),
+            next_run: NODES + 1,
+            finish_target: None,
         }
+    }
+
+    /// A new reconfigurer for `node`, under a run id no other run used.
+    fn fresh_reconfigurer(&mut self, node: NodeId) -> MatchmakerReconfigurer {
+        let run = self.next_run;
+        self.next_run += 1;
+        MatchmakerReconfigurer::new(node, run)
     }
 
     fn site(&mut self, id: MatchmakerId) -> &mut Site {
@@ -1213,22 +1234,25 @@ impl World {
             return;
         };
         match refusal {
-            MatchRefusal::Stopped {
-                successor: None,
-                target,
-            } => {
-                let target =
-                    target.expect("a generation frozen with no successor keeps its target");
-                assert!(
-                    self.started.contains(&target),
-                    "a frozen member keeps a target that a node started"
-                );
-                if !self.node(to).reconfigurer.is_busy()
-                    && reply.generation == believed.generation
-                    && self.node(to).reconfigurer.start(&believed, target).is_ok()
+            MatchRefusal::Stopped { successor: None } => {
+                // The stop names no target: the owner finishes toward a
+                // target of its own (#1766, rule 5).
+                if !self.node(to).reconfigurer.is_busy() && reply.generation == believed.generation
                 {
-                    self.reach.finished += 1;
-                    self.queue_requests(to);
+                    let target = match self.finish_target.clone() {
+                        Some(target) => target,
+                        None => self.random_target(),
+                    };
+                    if self
+                        .node(to)
+                        .reconfigurer
+                        .start(&believed, target.clone())
+                        .is_ok()
+                    {
+                        self.started.insert(target);
+                        self.reach.finished += 1;
+                        self.queue_requests(to);
+                    }
                 }
             }
             MatchRefusal::Stopped {
@@ -1613,8 +1637,9 @@ impl World {
                 if matches!(n.reconfigurer.phase(), ReconfigurerPhase::Deciding { .. }) {
                     self.reach.killed_deciding += 1;
                 }
+                let fresh = self.fresh_reconfigurer(node);
                 let n = self.node(node);
-                n.reconfigurer = MatchmakerReconfigurer::new(node, n.decree_round);
+                n.reconfigurer = fresh;
                 n.backoff = 0;
             }
             86 => {
@@ -1623,8 +1648,9 @@ impl World {
                     MatchmakerGeneration(0),
                     (0..BOOTSTRAP).map(MatchmakerId).collect(),
                 );
+                let fresh = self.fresh_reconfigurer(node);
                 let n = self.node(node);
-                n.reconfigurer = MatchmakerReconfigurer::new(node, n.decree_round);
+                n.reconfigurer = fresh;
                 n.believed = bootstrap;
                 n.backoff = 0;
                 n.campaign = None;
@@ -1682,8 +1708,45 @@ impl World {
             let node = NodeId(self.rng.below(NODES));
             self.probe_pool(node);
         }
+        if step % 30 == 15 {
+            self.heal_top_generation();
+        }
         for _ in 0..8 {
             self.deliver_random();
+        }
+    }
+
+    /// The owner's rule for a member that does not serve the set in force
+    /// and has no spare to replace it (#1766 (matchmaker failure: one
+    /// owner), `specs/tla/handover-heal/`, the control `noself`): the first
+    /// write closed at a majority of the target, so a member of the top
+    /// generation can hold no bootstrap, and once its owner is gone nothing
+    /// sends it one. When no handover runs, an owner hands the top set over
+    /// to itself: the new bootstrap reaches the member, which activates.
+    fn heal_top_generation(&mut self) {
+        let Some(top) = self.ledger.authoritative.values().last().cloned() else {
+            return;
+        };
+        if self.nodes.iter().any(|n| n.reconfigurer.is_busy()) {
+            return;
+        }
+        let lagging = top.members().iter().any(|m| {
+            let site = &self.sites[usize::try_from(m.0).expect("index")];
+            site.disk_set() != top || site.disk_phase() != MatchmakerPhase::Active
+        });
+        if !lagging {
+            return;
+        }
+        let node = NodeId(self.rng.below(NODES));
+        self.node(node).adopt(&top);
+        if self.node(node).believed != top {
+            return;
+        }
+        let target = top.members().to_vec();
+        if self.node(node).reconfigurer.start(&top, target.clone()).is_ok() {
+            self.started.insert(target);
+            self.reach.healed += 1;
+            self.queue_requests(node);
         }
     }
 
@@ -1772,10 +1835,10 @@ impl World {
                 );
             }
         }
-        // Claim 7 at rest: the top generation is a target that a node
+        // Claim 7 at rest: the top generation is a target that an owner
         // started a handover with (MMP §5: the proposer chooses `M_new`). A
-        // finish proposes the target its frozen member keeps, never the
-        // members that answered its own freeze.
+        // finish proposes a target of its own owner, never the members that
+        // answered its own freeze.
         assert!(
             top.0 == 0 || self.started.contains(top_set.members()),
             "seed {seed}: the top generation {} is a started target; it has {:?}{}",
@@ -1822,8 +1885,10 @@ impl World {
             MatchmakerGeneration(0),
             (0..BOOTSTRAP).map(MatchmakerId).collect(),
         );
+        let first = self.next_run;
+        self.next_run += self.nodes.len() as u64;
         for (i, node) in self.nodes.iter_mut().enumerate() {
-            node.reconfigurer = MatchmakerReconfigurer::new(NodeId(i as u64), node.decree_round);
+            node.reconfigurer = MatchmakerReconfigurer::new(NodeId(i as u64), first + i as u64);
             node.believed = bootstrap.clone();
             node.backoff = 0;
             node.campaign = None;
@@ -1970,6 +2035,7 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.republished += reach.republished;
         total.killed_deciding += reach.killed_deciding;
         total.pruned_losing_bootstrap += reach.pruned_losing_bootstrap;
+        total.healed += reach.healed;
         total.inherited_effective += reach.inherited_effective;
         total.crash_torn_prefix += reach.crash_torn_prefix;
         total.activated_with_local_floor += reach.activated_with_local_floor;
@@ -2077,12 +2143,13 @@ fn two_reconfigurers_with_different_stop_quorums_choose_one_successor() {
     }
 }
 
-/// The directed finish: `M_0 = {A, B, C}`; a reconfigurer stops `{A, B}`
-/// toward the target `{D}` and dies, while `C` is unreachable and `A` and
-/// `B` hold different histories. Another node meets the frozen generation
-/// and finishes it: it proposes `{D}`, the target that the frozen members
-/// keep (MMP §5), never the members that answered its own freeze. `A` then
-/// disappears and `C`'s late stop reply arrives: nothing changes.
+/// The directed finish: `M_0 = {A, B, C}`; an owner stops `{A, B}` toward
+/// the target `{D}` and dies, while `C` is unreachable and `A` and `B` hold
+/// different histories. Another owner meets the frozen generation and
+/// finishes it toward its own target `{D}` (the stop names none, #1766
+/// (matchmaker failure: one owner), rule 5), never the members that
+/// answered its own freeze. `A` then disappears and `C`'s late stop reply
+/// arrives: nothing changes.
 #[test]
 fn finish_with_a_partial_quorum_and_a_late_straggler() {
     let mut world = World::new(0);
@@ -2122,10 +2189,10 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
         }
     }
     world.network.clear();
-    let round = world.node(node).decree_round;
-    world.node(node).reconfigurer = MatchmakerReconfigurer::new(node, round);
-    // Another node meets the frozen generation: finish toward the target the
-    // frozen members keep (C is still unreachable).
+    world.node(node).reconfigurer = world.fresh_reconfigurer(node);
+    world.finish_target = Some(vec![MatchmakerId(3)]);
+    // Another owner meets the frozen generation: finish toward its own
+    // target (C is still unreachable).
     let finisher = NodeId(1);
     world.probe_pool(finisher);
     let probes: Vec<Envelope> = world.network.take_all();
@@ -2163,7 +2230,7 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     assert_eq!(
         chosen.members(),
         vec![MatchmakerId(3)],
-        "a finish proposes the target the stop named"
+        "a finish proposes the target of its own owner"
     );
     let activated = world.sites[3].disk.registrations();
     assert!(
@@ -2238,8 +2305,7 @@ fn killing_the_reconfigurer_after_chosen_cannot_change_the_outcome() {
             world.deliver(envelope);
         }
         world.network.clear();
-        let round = world.node(node).decree_round;
-        world.node(node).reconfigurer = MatchmakerReconfigurer::new(node, round);
+        world.node(node).reconfigurer = world.fresh_reconfigurer(node);
         // A different node, believing the bootstrap set, meets the pool.
         for step in 0..QUIET_STEPS {
             world.quiet_step(step);
@@ -2373,7 +2439,6 @@ fn every_quorum_registration_survives_every_stop_quorum() {
                                 from: reconfigurer_node,
                                 purpose: ReconfigurePurpose::Stop {
                                     generation: MatchmakerGeneration(0),
-                                    target: vec![MatchmakerId(3)],
                                 },
                             };
                             world.deliver(Envelope::Reconfigure {

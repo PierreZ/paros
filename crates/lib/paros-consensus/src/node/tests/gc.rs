@@ -178,7 +178,6 @@ fn stop(mm: &mut Matchmaker, successor: Option<&crate::membership::MatchmakerSet
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(0),
-            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
         },
     });
     mm.ready().advance();
@@ -258,30 +257,26 @@ fn a_refusal_whose_successor_is_outside_the_pool_is_not_counted() {
     assert!(nodes[0].gc_pending(), "the floor still waits");
 }
 
-/// A generation frozen with no successor refuses for ever: the leader
-/// reports it so the driver can finish the handover.
+/// A generation frozen with no successor refuses until its owner finishes
+/// the handover: the leader reports it, and finishes nothing itself.
 #[test]
 fn a_frozen_generation_is_reported_to_the_driver() {
     let (mut nodes, mut mms) = shrunk_cluster();
     let requests = gc_requests(&mut nodes[0]);
     stop(&mut mms[0], None);
     let refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
-    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)];
-    assert_eq!(refusal.stopped, Some(target.clone()));
+    assert!(refusal.stopped);
     assert_eq!(
         nodes[0].on_gc_ack(&refusal),
         GcStep::Frozen {
             generation: MatchmakerGeneration(0),
-            target,
         }
     );
     assert!(nodes[0].gc_pending(), "the floor still waits");
 }
 
 /// A frozen refusal reports the handover only for the generation the leader
-/// holds: a late one that echoes another generation names a target the
-/// leader's set does not stand for, so it is ignored, and so is one whose
-/// frozen generation named no target.
+/// holds: a late one that echoes another generation is ignored.
 #[test]
 fn a_frozen_refusal_of_another_generation_is_ignored() {
     let (mut nodes, mut mms) = shrunk_cluster();
@@ -289,13 +284,10 @@ fn a_frozen_refusal_of_another_generation_is_ignored() {
     stop(&mut mms[0], None);
     let refusal = answer(&mut mms, &to_zero(&requests)).remove(0);
     assert!(!refusal.applied);
-    assert!(refusal.stopped.as_ref().is_some_and(|t| !t.is_empty()));
+    assert!(refusal.stopped);
     let mut other = refusal.clone();
     other.generation = MatchmakerGeneration(1);
     assert_eq!(nodes[0].on_gc_ack(&other), GcStep::Ignored);
-    let mut empty = refusal.clone();
-    empty.stopped = Some(Vec::new());
-    assert_eq!(nodes[0].on_gc_ack(&empty), GcStep::Ignored);
     assert!(nodes[0].gc_pending(), "the floor still waits");
     // The control: the same refusal at the leader's generation reports it.
     assert!(matches!(
@@ -445,7 +437,7 @@ fn the_successor_s_acks_make_the_floor_effective() {
         applied: true,
         watermark: ballot,
         newer: None,
-        stopped: None,
+        stopped: false,
     };
     assert_eq!(
         nodes[0].on_gc_ack(&ack(1)),

@@ -1538,7 +1538,6 @@ fn a_refusal_without_a_successor_keeps_the_set_and_the_round_floor() {
     for refusal in [
         MatchRefusal::Stopped {
             successor: None,
-            target: Some(vec![MatchmakerId(0)]),
         },
         MatchRefusal::Inactive,
         MatchRefusal::Generation { current: set_at(0) },
@@ -1569,7 +1568,6 @@ fn a_refusal_naming_a_later_set_supersedes_the_believed_set() {
     for refusal in [
         MatchRefusal::Stopped {
             successor: Some(set_at(1)),
-            target: None,
         },
         MatchRefusal::Generation { current: set_at(1) },
     ] {
@@ -1606,7 +1604,6 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         MatchRefusal::Generation { current: set_at(1) },
         MatchRefusal::Stopped {
             successor: Some(set_at(1)),
-            target: None,
         },
     ] {
         let (mut n, b) = campaigning();
@@ -1632,7 +1629,6 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
         MatchRefusal::Generation { current: set_at(0) },
         MatchRefusal::Stopped {
             successor: None,
-            target: Some(vec![MatchmakerId(0)]),
         },
         MatchRefusal::Inactive,
     ] {
@@ -1677,7 +1673,6 @@ fn a_successor_set_outside_the_pool_is_a_plain_refusal() {
     );
     let refusal = MatchRefusal::Stopped {
         successor: Some(outside),
-        target: None,
     };
     let _ = n.on_match_reply(refused(1, b, refusal.clone()));
     let step = n.on_match_reply(refused(0, b, refusal.clone()));

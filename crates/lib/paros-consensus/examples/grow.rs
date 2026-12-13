@@ -492,20 +492,16 @@ fn hand_over_the_matchmakers(cluster: &mut Cluster, leader: NodeId) {
         .matchmaker_set()
         .expect("a set")
         .clone();
-    // The reconfigurer runs on any machine. `0` is the decree round on its
-    // disk: none yet.
-    let mut reconfigurer = MatchmakerReconfigurer::new(leader, 0);
-    let mut round_on_disk = 0;
+    // One owner runs the handover; here the leader's machine hosts it.
+    // `7` is the id of this run: its decree ballots carry it, so the
+    // reconfigurer keeps nothing on disk. A real owner draws it at random.
+    let mut reconfigurer = MatchmakerReconfigurer::new(leader, 7);
     reconfigurer
         .start(&current, vec![M1, M2, M3])
         .expect("no handover runs");
     let mut successor: Option<MatchmakerSet> = None;
     while reconfigurer.is_busy() {
         let ready = reconfigurer.ready();
-        // Persist before send: the decree round is what a reconfigurer keeps.
-        if let Some(round) = ready.round() {
-            round_on_disk = round;
-        }
         let requests = ready.requests().to_vec();
         ready.advance();
         for (to, request) in requests {
@@ -517,7 +513,6 @@ fn hand_over_the_matchmakers(cluster: &mut Cluster, leader: NodeId) {
         }
     }
     let successor = successor.expect("the handover is done");
-    assert!(round_on_disk > 0);
     assert_eq!(successor.members(), [M1, M2, M3]);
     for id in [M1, M2, M3] {
         assert_eq!(cluster.matchmaker(id).phase(), MatchmakerPhase::Active);

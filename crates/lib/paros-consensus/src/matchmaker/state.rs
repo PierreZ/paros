@@ -194,27 +194,23 @@ pub struct MatchmakerHardState {
     pub(crate) members: Vec<MatchmakerId>,
     /// Where this matchmaker stands in `generation`.
     pub phase: MatchmakerPhase,
-    /// The format marker: the deployment's init wrote it on a new, empty
-    /// store. A store with no marker and nothing written lost its contents
-    /// (a wiped or replaced disk, MMP §2.1: a matchmaker that loses its
-    /// state is not the crash-recovery machine the protocol assumes), so it
-    /// boots [`MatchmakerPhase::Inactive`] and waits for a handover to
-    /// replace it. Only a marked fresh store of a bootstrap member boots
-    /// active at generation 0. Every write keeps the marker.
+    /// The identity mark: the deployment's init wrote it on a new, empty
+    /// store, when it gave the matchmaker its id. A store with no mark lost
+    /// its contents (a wiped or replaced disk, MMP §2.1: a matchmaker that
+    /// loses its state is not the crash-recovery machine the protocol
+    /// assumes). It never serves, votes or takes a bootstrap under its id,
+    /// at any generation (#1766 (matchmaker failure: one owner), rule 1):
+    /// it boots [`MatchmakerPhase::Inactive`] and refuses every
+    /// `Bootstrap`, so a late copy of an old handover cannot bring it back
+    /// with a stale registry. The process comes back as a new matchmaker,
+    /// with a new id and a new mark. Only a marked fresh store of a
+    /// bootstrap member boots active at generation 0. Every write keeps the
+    /// mark.
     #[cfg_attr(feature = "serde", serde(default))]
     pub formatted: bool,
     /// The chosen successor of `generation`, once learned: what a frozen
     /// matchmaker answers a late proposer with (the discovery chain).
     pub successor: Option<MatchmakerSet>,
-    /// The target that the `Stop` which froze `generation` named (MMP §5:
-    /// the proposer chooses `M_new` before it stops `M_old`). The first
-    /// `Stop` writes it with the freeze; a later `Stop` does not change it.
-    /// A node that meets the frozen generation with no successor proposes
-    /// this target again, so a finish keeps the size and the members that
-    /// the reconfiguration chose. `None` before a freeze, and after a freeze
-    /// that a learned successor made (the successor then answers).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub target: Option<Vec<MatchmakerId>>,
     /// This matchmaker's acceptor record in the decree that chooses
     /// `generation`'s successor. Reset at every activation.
     pub decree: DecreeRecord,
@@ -242,7 +238,6 @@ impl MatchmakerHardState {
             phase: MatchmakerPhase::default(),
             formatted: true,
             successor: None,
-            target: None,
             decree: DecreeRecord::default(),
             pending: Vec::new(),
             journal: JournalScalars::default(),
