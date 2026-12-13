@@ -20,7 +20,7 @@ on moonpool: the network on moonpool-rpc and the storage on moonpool-journal.
 
 The handle implements the trait of the four calls,
 `paros_journal_port::Journal`. The libraries above a journal
-(`paros-rsm`, and later `paros-election`) depend on that trait, not on the
+(`paros-replicated-state-machine`, and later `paros-election`) depend on that trait, not on the
 handle, so a client of parosd can take the place of the handle later.
 
 `docs/architecture/02-2-journal-calls.md` (§2.17) says what each call

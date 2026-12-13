@@ -1,5 +1,5 @@
 [package]
-name = "paros-rsm"
+name = "paros-replicated-state-machine"
 description = "A state kept on a paros journal: a member folds the records of the journal into the state of a pure state machine, proposes a record and learns its outcome from its own fold, writes a checkpoint and truncates below it"
 version.workspace = true
 publish = false

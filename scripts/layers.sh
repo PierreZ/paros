@@ -21,7 +21,7 @@ LAYER_TABLE='
 1 paros-controller
 1 paros-journal-port
 2 paros-journal
-2 paros-rsm
+2 paros-replicated-state-machine
 6 paros-authz-biscuit
 6 paros-journal-moonpool
 7 paros

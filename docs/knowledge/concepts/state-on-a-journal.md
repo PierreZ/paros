@@ -7,7 +7,7 @@ coordinator's view, a key-value table, the tree of a coordination store) runs a 
 state machine over the records, in order. Every copy that folds the same records holds the same
 state ([PMS §3]). Delos puts this generic logic in a base engine over its shared log: `propose`
 appends and then plays the log until that entry, and `sync` plays it to the tail ([LSP §3]).
-paros-rsm is that engine over the four calls of a paros journal.
+paros-replicated-state-machine is that engine over the four calls of a paros journal.
 
 ## 1. Problem
 
@@ -96,12 +96,12 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 ## 9. In paros
 
-- `crates/lib/paros-rsm`: `machine.rs` (`StateMachine`), `fold.rs` (`Fold`, the four rules of a
+- `crates/lib/paros-replicated-state-machine`: `machine.rs` (`StateMachine`), `fold.rs` (`Fold`, the four rules of a
   run), `member.rs` (`Member`: `sync`, `lead`, `propose`, `settle`, `checkpoint`, `truncate`),
   `record.rs` (`Record`, `MAGIC`, `crc32c`).
 - `crates/lib/paros-journal-port`: the trait `Journal` of the four calls, which the `Handle` of
   paros-journal implements, and `MemJournal`.
-- Judges: `tests/scenarios.rs` of paros-rsm on `MemJournal`. The simulation `rsm-sim` on the whole
+- Judges: `tests/scenarios.rs` of paros-replicated-state-machine on `MemJournal`. The simulation `replicated-state-machine-sim` on the whole
   journal comes in step S2 of the journal plan.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does

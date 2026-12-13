@@ -6,7 +6,7 @@ depends on this trait, never on the type of one client:
 
 - `paros-journal`'s `Handle` implements it now;
 - a client of parosd can implement it later, and the libraries above
-  (`paros-rsm`, later `paros-election`) and their simulations do not change.
+  (`paros-replicated-state-machine`, later `paros-election`) and their simulations do not change.
 
 The trait has no call that waits for records: a library that follows the
 journal reads again on the clock of its program. The rules of each call

@@ -1,4 +1,4 @@
-//! **paros-rsm**: a state kept on a paros journal.
+//! **paros-replicated-state-machine**: a state kept on a paros journal.
 //!
 //! The program gives a [`StateMachine`]: a pure function from the records
 //! of a journal, in order, to a state. The library gives a [`Member`], one

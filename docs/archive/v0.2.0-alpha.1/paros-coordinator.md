@@ -82,7 +82,7 @@ A new design should move these rules into a journal admin port ("move members fr
 
 - Shipped code reads a named fault switch: `paros_observe::scenario::quit_mid_move()` at `cell/campaign.rs` (leak 7).
 - The coordinator reads Paxos internals from `InspectReply` (`gc_watermark`, `config_ballot`, `matchmaker_generation`), see above (leak 3).
-- The state machine over a journal is wired again by hand here (`TenantDesk`, `universe.rs`, and `CellSession` in `paros-client/src/cell.rs`) (leak 14). Use one `paros-rsm`/`paros-term` recipe.
+- The state machine over a journal is wired again by hand here (`TenantDesk`, `universe.rs`, and `CellSession` in `paros-client/src/cell.rs`) (leak 14). Use one `paros-replicated-state-machine`/`paros-term` recipe.
 - One term does everything for every tenant. Steps share one watch round, so one slow call delays all steps.
 
 ## Bugs and scenarios to cover again

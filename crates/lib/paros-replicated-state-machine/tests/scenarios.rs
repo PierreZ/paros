@@ -1,5 +1,5 @@
-//! The scenarios of paros-rsm, each one a test on the journal in memory
-//! (`MemJournal`). The simulation of step S2 (`rsm-sim`) runs the same
+//! The scenarios of paros-replicated-state-machine, each one a test on the journal in memory
+//! (`MemJournal`). The simulation of step S2 (`replicated-state-machine-sim`) runs the same
 //! rules on the whole journal under faults; these tests show each rule
 //! alone.
 
@@ -10,10 +10,10 @@ use std::task::{Context, Poll, Waker};
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
-use paros_rsm::journal::mem::{Limits, MemJournal};
-use paros_rsm::journal::{CallError, Journal, Page, WriterMode, Written};
-use paros_rsm::record::Record;
-use paros_rsm::{Error, Member, Settled, StateMachine, Tunables};
+use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
+use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
+use paros_replicated_state_machine::record::Record;
+use paros_replicated_state_machine::{Error, Member, Settled, StateMachine, Tunables};
 
 /// Polls `future` once: every call on a `MemJournal` is ready at once.
 fn now<T>(future: impl Future<Output = T>) -> T {

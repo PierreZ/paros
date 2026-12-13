@@ -1,6 +1,6 @@
 //! **paros-journal-port**: the four calls of a paros journal as one trait.
 //!
-//! A library that runs on a journal (paros-rsm, and later paros-election)
+//! A library that runs on a journal (paros-replicated-state-machine, and later paros-election)
 //! depends on the trait [`Journal`], never on the type of one client. The
 //! handle of paros-journal implements it now; a client of parosd can
 //! implement it later, and the libraries above and their simulations do

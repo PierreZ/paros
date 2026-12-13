@@ -1,4 +1,4 @@
-# paros-rsm
+# paros-replicated-state-machine
 
 A state kept on a journal (step S1 of stage 2 of the journal plan:
 <https://claude.ai/artifact/QRgahNHBiDdKCCwMU9Y8U6>). Layer 2 of
@@ -24,6 +24,6 @@ paros-journal (Pierre, 2026-12-12).
   wrappers (`Lossy` loses write answers, `Busy` cuts a record in before a
   write).
 
-Step S2 adds the simulation `rsm-sim` (the runner, the levels and the
+Step S2 adds the simulation `replicated-state-machine-sim` (the runner, the levels and the
 topology of journal-sim, the whole journal below), with judges that share
 no code with this crate.

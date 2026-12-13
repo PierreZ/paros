@@ -1,4 +1,4 @@
-# paros-rsm
+# paros-replicated-state-machine
 
 A state kept on a paros journal. The program gives a state machine: a pure
 function from the records of a journal, in order, to a state

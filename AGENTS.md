@@ -801,7 +801,7 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   tests and examples of the libraries above. The libraries above a journal depend on this
   trait, never on the handle of `paros-journal` (Pierre, 2026-12-12); the handle implements
   it, and a client of parosd can implement it later.
-- `crates/lib/paros-rsm` — a state kept on a journal (stage 2 of the journal plan), layer 2:
+- `crates/lib/paros-replicated-state-machine` — a state kept on a journal (stage 2 of the journal plan), layer 2:
   a `StateMachine` that the program gives, and a `Member` that follows the journal with
   repeated reads (`sync`), proposes a command and learns its outcome from its own fold, writes
   a checkpoint run and truncates below a run that its fold took, in both writer modes. Its

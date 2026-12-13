@@ -16,5 +16,5 @@ Layer 1 of `scripts/layers.sh`: pure, `paros-consensus` only.
 - `examples/calls.rs` → the one example, run by the `checks` job.
 
 A change of the trait changes every implementation (the `Handle` of
-paros-journal) and every library above (paros-rsm) in the same pull
+paros-journal) and every library above (paros-replicated-state-machine) in the same pull
 request.

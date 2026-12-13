@@ -895,7 +895,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "paros-rsm"
+name = "paros-replicated-state-machine"
 version = "0.2.0"
 dependencies = [
  "paros-consensus",

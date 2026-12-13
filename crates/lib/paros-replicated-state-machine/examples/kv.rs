@@ -1,4 +1,4 @@
-//! A small key-value state, kept on a journal by paros-rsm.
+//! A small key-value state, kept on a journal by paros-replicated-state-machine.
 //!
 //! Two members share one journal with one writer. The first member wins
 //! the journal and puts keys; the second member follows it with reads and
@@ -9,7 +9,7 @@
 //!
 //! The journal is a `MemJournal`, in memory. A program gives the handle of
 //! paros-journal in its place, and the code below does not change. Run it
-//! with `cargo run -p paros-rsm --example kv`.
+//! with `cargo run -p paros-replicated-state-machine --example kv`.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -17,9 +17,9 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::journal::{LeaderUuid, Seq};
-use paros_rsm::journal::mem::MemJournal;
-use paros_rsm::journal::{Journal, WriterMode};
-use paros_rsm::{Error, Member, StateMachine, Tunables};
+use paros_replicated_state_machine::journal::mem::MemJournal;
+use paros_replicated_state_machine::journal::{Journal, WriterMode};
+use paros_replicated_state_machine::{Error, Member, StateMachine, Tunables};
 
 /// The state: keys and their values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
