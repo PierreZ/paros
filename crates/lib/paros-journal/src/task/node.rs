@@ -95,6 +95,13 @@ struct Node<'a, S, D, N> {
     /// the leader: the hosts of the configurations before the move, and of
     /// the configuration it leads with.
     declared: Option<(Vec<Vec<String>>, Vec<String>)>,
+    /// The `current` of the move that this node last declared to a
+    /// simulation in this incarnation, while its view still declares that
+    /// move, with the ballot of the campaign that started it when the
+    /// operator asked for it. The node aborts it once a later ballot
+    /// passed it by ([`Node::abort_passed_move`]), or when it retires
+    /// ([`Node::withdraw_nodes`]).
+    moving_from: Option<(Replication, Option<Ballot>)>,
     /// The matchmaker sets that this node last declared to a simulation:
     /// the hosts of the set it believes, and of the target of the handover
     /// it runs.
@@ -211,9 +218,13 @@ where
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
+        moving_from: None,
         declared_matchmakers: None,
         retiring: BTreeSet::new(),
     };
+    // A view that an earlier incarnation declared may hold a move that
+    // this one knows nothing of, and would hold it for good.
+    node.withdraw_nodes();
     let tick = config.tunables.tick;
     let mut next_beat = clock.now() + tick;
     loop {
@@ -310,6 +321,7 @@ where
         }
         if !self.core.is_leader() {
             self.declared = None;
+            self.abort_passed_move();
             return;
         }
         let Some(leading) = self.core.feedback().leading else {
@@ -342,18 +354,37 @@ where
     /// of it, so the simulation must hold on `target` from now on, while
     /// this node is a candidate and declares nothing. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
-    fn declare_reconfiguration(&mut self, from: &[NodeId], target: &[NodeId]) {
+    fn declare_reconfiguration(&mut self, from: &[NodeId], target: &[NodeId], ballot: Ballot) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
         let host = |address: &Address| self.network.host(address);
         let from = shard::hosts(self.config, from, &host);
         let target = shard::hosts(self.config, target, &host);
-        self.declare_nodes(
-            shard::replication(&[from]),
-            Some(shard::replication(&[target])),
-        );
+        let from = shard::replication(&[from]);
+        self.declare_nodes(from.clone(), Some(shard::replication(&[target])));
+        self.moving_from = Some((from, Some(ballot)));
         self.declared = None;
+    }
+
+    /// Aborts the move that this node declared for the operator once a
+    /// later ballot passed its campaign by, while the node does not lead:
+    /// the node no longer runs that move, and a node that does not lead
+    /// declares nothing more, so its view would declare the move for good.
+    /// The target stays held while it may still take effect: the
+    /// registration of the target can make it the effective configuration
+    /// only once a matchmaker holds it, and each active matchmaker
+    /// declares every configuration of its registry at or above its
+    /// watermark. A leader that ends the move declares its target in
+    /// force, which ends the move for every view first.
+    fn abort_passed_move(&mut self) {
+        let Some((from, Some(ballot))) = &self.moving_from else {
+            return;
+        };
+        if self.core.ballot() > *ballot {
+            let from = from.clone();
+            self.declare_nodes(from, None);
+        }
     }
 
     /// The one place that declares the nodes of the journal: `current`, and
@@ -362,15 +393,52 @@ where
     /// so every move of the nodes starts at this one site. Any leader that
     /// declares the target of a move as `current` ends it; only this node
     /// aborts a move that it declared.
-    fn declare_nodes(&self, current: Replication, next: Option<Replication>) {
+    fn declare_nodes(&mut self, current: Replication, next: Option<Replication>) {
         let name = shard::nodes(self.config.journal);
         let by = shard::declarer(self.id);
         match next {
-            None => moonpool_buggify::shard!(name, by = by, current = current),
+            None => {
+                self.moving_from = None;
+                moonpool_buggify::shard!(name, by = by, current = current);
+            }
             Some(next) => {
+                self.moving_from = Some((current.clone(), None));
                 moonpool_buggify::shard!(name, by = by, current = current, next = next);
             }
         }
+    }
+
+    /// Takes the view of this node out of what a simulation holds: at
+    /// boot, and as the node retires. An earlier incarnation may have left
+    /// a view that declares a move, which this incarnation knows nothing
+    /// of, and a retired node never declares again: either way the move
+    /// would stay in force for good. A withdraw keeps a move (its target
+    /// may still take effect without the declarer), so the node first
+    /// declares a stable view in its own name, which replaces its last
+    /// view: the `current` of the move it declared in this incarnation
+    /// (the abort), else the configuration it believes. Then it withdraws.
+    /// A node that leads declares again at once. The configurations that
+    /// the journal still needs stay held: the leader declares the ones in
+    /// force, and each active matchmaker declares every configuration of
+    /// its registry at or above its watermark, the target of a move that
+    /// may still take effect included.
+    fn withdraw_nodes(&mut self) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let current = self.moving_from.take().map_or_else(
+            || {
+                let host = |address: &Address| self.network.host(address);
+                let believed = shard::hosts(self.config, self.core.acceptors().members(), &host);
+                shard::replication(&[believed])
+            },
+            |(from, _)| from,
+        );
+        self.declare_nodes(current, None);
+        let name = shard::nodes(self.config.journal);
+        let by = shard::declarer(self.id);
+        moonpool_buggify::shard!(name, by = by, withdraw);
+        self.declared = None;
     }
 
     /// The operator asks this node to retire. It retires when
@@ -381,6 +449,7 @@ where
     async fn retire(&mut self, reply_to: &Address, id: u64) -> Flow {
         if self.core.may_retire_heard() || self.may_retire_checked() {
             hint!("paros-journal: a node retires").await;
+            self.withdraw_nodes();
             self.answer(reply_to, id, ClientAnswer::Retired).await;
             return Flow::Retired;
         }
@@ -420,6 +489,7 @@ where
             "a node retires only once the matchmakers checked it"
         );
         hint!("paros-journal: a node retires on its own").await;
+        self.withdraw_nodes();
         true
     }
 
@@ -467,7 +537,7 @@ where
         let from = now.members;
         match self.core.reconfigure(&config) {
             ReconfigureResult::Started(ballot) => {
-                self.declare_reconfiguration(&from, config.members());
+                self.declare_reconfiguration(&from, config.members(), ballot);
                 ClientAnswer::Reconfiguring(ballot)
             }
             ReconfigureResult::NotLeader(hint) => ClientAnswer::NotLeader(hint),

@@ -9,11 +9,17 @@
 //! before the read was sent. A read in flight while the answer comes may
 //! see either side.
 //!
+//! The same holds for the leader: a read sent after the stream proved that
+//! a leader was replaced ([`Leaders`]: a `Leader` answer, or a view that
+//! names the uuid that replaced it) never sees that leader in its view.
+//! The workload never names a uuid as `new` twice, so a replaced leader
+//! never leads again.
+//!
 //! This is the real-time order of a linearizable journal, judged on the
 //! reads.
 
 use crate::event::{Event, Stamped};
-use crate::judge::{Calls, Floor, Judge, Verdict, red};
+use crate::judge::{Calls, Floor, Judge, Leaders, Verdict, red};
 use crate::operation::{Answer, Operation};
 
 /// Turns red when a read sees a journal older than an earlier answer.
@@ -24,12 +30,19 @@ pub struct FreshReads {
     next: Floor,
     /// The highest `first_seq` that the answers reported.
     first: Floor,
+    leaders: Leaders,
     verdict: Option<Verdict>,
 }
 
 impl FreshReads {
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
+        let verdict = self.judge_answer(event);
+        self.leaders.observe(event, &self.calls);
+        verdict
+    }
+
+    fn judge_answer(&mut self, event: &Stamped) -> Option<Verdict> {
         let Event::Answer { call, answer, .. } = &event.event else {
             return None;
         };
@@ -57,6 +70,17 @@ impl FreshReads {
                     format!(
                         "read {} sees first_seq {} after event {by} showed it at {first}",
                         call.0, view.first_seq.0
+                    ),
+                ));
+            }
+            if let Some(leader) = view.leader
+                && let Some(by) = self.leaders.deposed(leader).filter(|by| *by < sent)
+            {
+                return Some(red(
+                    at,
+                    format!(
+                        "read {} sees leader {:#x}, which event {by} showed was replaced",
+                        call.0, leader.0
                     ),
                 ));
             }

@@ -1,28 +1,27 @@
 //! The judge of the writer fence: a replaced leader never writes again.
 //!
-//! A `SetLeader { new, old }` that is answered `Leader` replaced `old`.
-//! From that answer on, a `Write` or a `Truncate` under `old` that was sent
-//! after it is never accepted (`Written`, `Trimmed`). A call sent before
-//! the answer may still land under `old`: it may have been applied first.
+//! A `SetLeader { new, old }` replaced `old` once the stream proves that
+//! it applied: its answer is `Leader`, or a view names `new` as the leader
+//! ([`Leaders`]). With message faults many `SetLeader` calls are answered
+//! `Unknown`, and the view is then the only proof. From that event on, a
+//! `Write` or a `Truncate` under `old` that was sent after it is never
+//! accepted (`Written`, `Trimmed`). A call sent before that event may
+//! still land under `old`: it may have been applied first.
 //!
 //! The judge also turns red on a write or a truncate accepted under a
-//! leader that no `SetLeader` call ever named as `new`: nobody made it the
-//! leader.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! leader that nobody made the leader: no `SetLeader` that may have
+//! applied (answered `Leader`, or with no answer) named it as `new`, and
+//! no view showed it. A refused `SetLeader` makes nobody the leader.
 
 use crate::event::{Event, Stamped};
-use crate::judge::{Calls, Judge, Verdict, red};
-use crate::operation::{Answer, LeaderUuid, Operation};
+use crate::judge::{Calls, Judge, Leaders, Verdict, red};
+use crate::operation::{Answer, Operation};
 
 /// Turns red when a replaced leader writes.
 #[derive(Debug, Default)]
 pub struct Fence {
     calls: Calls,
-    /// Each replaced leader, and the answer that replaced it.
-    deposed: BTreeMap<LeaderUuid, u64>,
-    /// Every leader that a `SetLeader` call named as `new`.
-    named: BTreeSet<LeaderUuid>,
+    leaders: Leaders,
     verdict: Option<Verdict>,
 }
 
@@ -30,37 +29,41 @@ impl Fence {
     fn judge(&mut self, event: &Stamped) -> Option<Verdict> {
         self.calls.observe(event);
         let at = event.seq;
-        let (call, answer) = match &event.event {
-            Event::Call {
-                op: Operation::SetLeader { new, .. },
-                ..
-            } => {
-                self.named.insert(*new);
-                return None;
-            }
-            Event::Answer { call, answer, .. } => (*call, answer),
-            _ => return None,
+        let Event::Answer { call, answer, .. } = &event.event else {
+            self.leaders.observe(event, &self.calls);
+            return None;
         };
+        let call = *call;
+        // The answer is judged before it teaches anything: a write
+        // accepted under a leader proves nothing about that leader.
+        let verdict = self.judge_answer(call, answer, at);
+        self.leaders.observe(event, &self.calls);
+        verdict
+    }
+
+    fn judge_answer(
+        &self,
+        call: crate::event::CallId,
+        answer: &Answer,
+        at: u64,
+    ) -> Option<Verdict> {
         let (op, sent) = self.calls.get(call)?;
         match (op, answer) {
-            (Operation::SetLeader { old: Some(old), .. }, Answer::Leader(_)) => {
-                self.deposed.entry(*old).or_insert(at);
-                None
-            }
             (
                 Operation::Write { leader, .. } | Operation::Truncate { leader, .. },
                 Answer::Written { .. } | Answer::Trimmed(_),
             ) => {
-                if !self.named.contains(leader) {
+                if !self.leaders.named(*leader) {
                     return Some(red(
                         at,
                         format!(
-                            "call {} was accepted under leader {:#x}, which no SetLeader named",
+                            "call {} was accepted under leader {:#x}, which no SetLeader that may \
+                             have applied named and no view showed",
                             call.0, leader.0
                         ),
                     ));
                 }
-                let deposed = self.deposed.get(leader).copied();
+                let deposed = self.leaders.deposed(*leader);
                 deposed.filter(|by| sent > *by).map(|by| {
                     red(
                         at,

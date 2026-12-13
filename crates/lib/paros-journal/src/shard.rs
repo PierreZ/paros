@@ -23,7 +23,9 @@
 //! place: the target of the move can still become the effective
 //! configuration (#1719 (a move that another declarer aborts)). A move ends
 //! for every view when a leader declares its target as the configuration in
-//! force.
+//! force. A node that retires never declares again, so it aborts the move
+//! that its view still declares and withdraws its view: the matchmakers'
+//! views hold the target of that move while it may still take effect.
 //!
 //! Each active matchmaker also declares the nodes, in its own name
 //! ([`matchmaker_declarer`]): a majority of each configuration that its

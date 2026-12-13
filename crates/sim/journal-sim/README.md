@@ -15,9 +15,13 @@ rule.
 - **chain**: the writers write one hash chain. Every acknowledged block is
   in the chain at its position, with no hole, no swap and no lost block.
 - **fresh reads**: a read never sees a journal older than what a client
-  already learned from an earlier answer.
-- **fence**: once a set leader replaced a writer, no write or truncate of
-  that writer sent after the answer is accepted.
+  already learned from an earlier answer, and never sees a leader that an
+  earlier answer showed was replaced.
+- **fence**: once the stream proves that a set leader replaced a writer
+  (its answer is `Leader`, or a view names the new leader), no write or
+  truncate of that writer sent after that event is accepted. A write is
+  accepted only under a leader that a set leader that may have applied
+  named, or that a view showed.
 - **inputs**: each input that the journal must refuse (the unset leader
   uuid, an empty write, a change outside the pool, a forged tag, and more)
   gets exactly the refusal that the journal promises.
@@ -29,7 +33,16 @@ rule.
   journal converges to one stable state. Each move, retirement, handover of
   the matchmakers and heal of a wiped node that started ends; one live node
   leads; each member follows the leader's configuration; each matchmaker of
-  the set in force serves it; and one more write is acknowledged. A
+  the set in force serves it; no view of the nodes that the simulation
+  holds still declares a move; and one more write is acknowledged. The
+  journal must stay settled, with one leader, ballot and configuration,
+  for four windows of beats as the polls of the quiet tail see it: a
+  journal that keeps electing leaders is not a stable state. A wiped node
+  that is still a member at the end is red while a fresh spare is free.
+  The kill policy keeps a fresh spare for each lost node until its heal
+  ends, but the controller can give it to a member that only restarts, so
+  red on every wiped member waits for that fix (#1746 (stricter
+  journal-sim judges), item 4). A
   matchmaker of an old set that never learns its successor is not judged
   (L26); rule 15 of `paros-controller` tells a member of the set in force
   that missed the publication, and rule 3b replaces a member that lost its
@@ -73,7 +86,8 @@ workload or of the faults, never a place on a list of excused entries.
 Every probe of paros-journal is on the list. A few answers of a node have
 no mark, because no run of this journal can reach them; each says why
 beside its match arm: a write above the limits (the handle refuses it
-first), a move refused because the round counter ran out, and the
+first), a move refused because the round counter ran out (the judge of
+the inputs is red on it), and the
 controller holds of rules 11 and 13 (one pool for every node, and only
 majorities).
 

@@ -43,11 +43,13 @@
 //! **Wipes.** From [`Level::Wipe`] on, a seed whose swarm turns wipes on
 //! ([`wipes_on`]) lets moonpool wipe the disk of a process that runs Paxos
 //! nodes, and the journal controller replaces a wiped node with a spare.
-//! The operator then makes no move, so that the controller alone moves
-//! the journal off a wiped node. It may still hand the matchmakers over. The
-//! journal must heal with nobody watching: the judge of the quiet tail
-//! ([`Settle`]) turns red when a wiped node stays a member while a fresh
-//! spare is free.
+//! The operator still moves the journal on the seeds whose swarm turns
+//! moves on, so a wipe can land during a move that the operator started.
+//! It never names a wiped node, and it asks the system before each move
+//! ([`System::may_book`]): the kill policy keeps a fresh spare for each
+//! lost node until its heal ends, and the operator names no spare that a
+//! heal needs. The journal must heal with nobody watching: the judge of the
+//! quiet tail ([`Settle`]) turns red when a wiped node stays a member.
 //!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
@@ -67,7 +69,9 @@
 //! quiet tail ([`Workload::check`]), the workload records [`Event::Quiet`],
 //! waits until the journal settled ([`Settle`]: every change of members
 //! that started ended, one leader, one configuration, one matchmaker set
-//! that serves), writes one more block, and reads the whole journal from
+//! that serves) and stayed so, in one leadership, for
+//! [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) windows of
+//! beats, writes one more block, and reads the whole journal from
 //! its `first_seq`, sending each call again until it has an answer. Then
 //! it waits until the journal settled again, so the judge reads a state
 //! that stays. A system that never settles or never answers there fails the seed: the
@@ -260,6 +264,14 @@ fn wiped_with_tasks(ctx: &SimContext) -> usize {
         .filter_map(|ip| topology.process_of(&ip.to_string()))
         .filter(|process| topology.tasks_in(*process).next().is_some())
         .count()
+}
+
+/// Did the system record a wipe so far?
+fn wiped_here_or_before(registry: &Registry) -> bool {
+    registry
+        .since(0)
+        .iter()
+        .any(|event| matches!(event.event, Event::Wiped { .. }))
 }
 
 /// The time now, in milliseconds of simulated time.
@@ -1050,14 +1062,14 @@ impl Operator<'_> {
         system: &'a dyn System,
         level: Level,
     ) -> Option<Operator<'a>> {
-        // In a seed that wipes disks, the controller alone moves the
-        // journal off a wiped node: the operator only hands the
-        // matchmakers over. At the reboot level every other seed moves, so
-        // that the attrition, which strikes the replicas of a moving shard
-        // more often (`level::AIM`), finds a move in flight in as many seeds
-        // as it can. The levels above keep the swarm's choice, and with it
-        // the seeds that reboot and never move.
-        let moves = !wipes_on(level) && (level == Level::Reboot || swarm_op_enabled(RECONFIGURE));
+        // At the reboot level every other seed moves, so that the
+        // attrition, which strikes the replicas of a moving shard more
+        // often (`level::AIM`), finds a move in flight in as many seeds as
+        // it can. The levels above keep the swarm's choice, and with it the
+        // seeds that reboot and never move, and the seeds that wipe and
+        // never move (the controller alone moves the journal off a wiped
+        // node).
+        let moves = level == Level::Reboot || swarm_op_enabled(RECONFIGURE);
         let hand_over = swarm_op_enabled(HAND_OVER);
         (moves || hand_over).then_some(Operator {
             ctx,
@@ -1308,8 +1320,14 @@ impl Operator<'_> {
     }
 
     /// Sends a move onto `members` from the configuration bound to
-    /// `since`. Returns whether it started.
+    /// `since`, if the system lets the operator book them
+    /// ([`System::may_book`]: no spare that a heal needs). Returns whether
+    /// it started.
     async fn start_move(&mut self, since: ConfigTag, members: Vec<TaskId>) -> bool {
+        if !self.system.may_book(self.ctx, &members) {
+            assert_sometimes!(true, "journal-sim: the operator keeps a spare for a heal");
+            return false;
+        }
         matches!(
             self.send(Change::Reconfigure { since, members }).await,
             ChangeAnswer::Started(_)
@@ -1330,17 +1348,20 @@ impl Operator<'_> {
             return;
         }
         assert_sometimes!(true, "journal-sim: the operator moves the journal");
-        self.send(Change::Reconfigure {
-            since,
-            members: chosen,
-        })
-        .await;
+        if self.start_move(since, chosen).await && wiped_here_or_before(self.registry) {
+            assert_sometimes!(
+                true,
+                "journal-sim: the operator moves the journal after a wipe"
+            );
+        }
     }
 
     /// The nodes of `pool` that a move may name: the `members`, and every
     /// node that never left (named by a configuration that the operator
-    /// read, or sent a vote), that did not retire and whose store did not
-    /// refuse on damage.
+    /// read, or sent a vote), that did not retire, whose disk was not wiped
+    /// and whose store did not refuse on damage. A wiped node never runs
+    /// again under its id, and an operator knows that its machine lost its
+    /// disk.
     fn free(&self, members: &[TaskId], pool: &[TaskId]) -> Vec<TaskId> {
         let retired = self.system.retired(self.ctx);
         let voted: BTreeSet<TaskId> = self
@@ -1352,7 +1373,7 @@ impl Operator<'_> {
                 _ => None,
             })
             .collect();
-        let lost = self.damaged_nodes();
+        let lost = self.lost_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
             .filter(|id| members.contains(id) || !(voted.contains(id) || self.seen.contains(id)))
@@ -1375,13 +1396,16 @@ impl Operator<'_> {
         .await;
     }
 
-    /// The nodes whose store refused on damage in this run.
-    fn damaged_nodes(&self) -> BTreeSet<TaskId> {
+    /// The nodes whose store refused on damage or whose disk was wiped in
+    /// this run: neither runs again under its id.
+    fn lost_nodes(&self) -> BTreeSet<TaskId> {
         self.registry
             .since(0)
             .iter()
             .filter_map(|event| match event.event {
-                Event::Damaged { acceptor } => u16::try_from(acceptor.0).ok().map(TaskId),
+                Event::Damaged { acceptor } | Event::Wiped { acceptor } => {
+                    u16::try_from(acceptor.0).ok().map(TaskId)
+                }
                 _ => None,
             })
             .collect()
@@ -1414,6 +1438,9 @@ impl Workload for JournalWorkload {
         let registry = Registry::of(ctx.state());
         let limits = WriteLimits::of(ctx);
         registry.record(now_ms(ctx), Event::Limits(limits));
+        if let Some(pool) = self.system.pool(ctx) {
+            registry.record(now_ms(ctx), Event::Pool(pool));
+        }
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(0);
         let edges = Edges::draw(ctx.random(), &Kind::enabled());
@@ -1465,6 +1492,8 @@ impl Workload for JournalWorkload {
 
     async fn check(&mut self, ctx: &SimContext) -> SimulationResult<()> {
         let registry = Registry::of(ctx.state());
+        let window_ms = u64::try_from(self.system.window().as_millis()).unwrap_or(u64::MAX);
+        registry.record(now_ms(ctx), Event::Pace { window_ms });
         registry.record(now_ms(ctx), Event::Quiet);
         let connection = self.system.connect(ctx).await?;
         let calls = AtomicU64::new(ctx.state().get::<u64>(CALLS).unwrap_or(1 << 32));
@@ -1603,18 +1632,28 @@ async fn settle(
 ) -> SimulationResult<()> {
     let mut booked: BTreeSet<TaskId> = BTreeSet::new();
     let mut refused: BTreeSet<TaskId> = BTreeSet::new();
+    let mut moves: Option<Vec<String>> = None;
     loop {
+        let open_moves = system.open_moves(ctx);
+        if moves.as_ref() != Some(&open_moves) {
+            registry.record(now_ms(ctx), Event::OpenMoves(open_moves.clone()));
+            moves = Some(open_moves);
+        }
+        registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
         let judge = Settle::of(&events);
         let open = judge.unsettled();
-        if open.is_empty() {
+        if open.is_empty() && judge.steady() {
             settled_marks(ctx, system, &events, &judge);
             return Ok(());
         }
         if now_ms(ctx) > end {
+            let steady = judge
+                .steady_ms()
+                .map_or_else(|| "not settled".into(), |ms| format!("settled for {ms} ms"));
             return Err(SimulationError::InvalidState(format!(
-                "liveness: the journal did not settle within {QUIET_FOR:?} (booked again: \
-                 {booked:?}): {}",
+                "liveness: the journal did not settle and stay settled within {QUIET_FOR:?} \
+                 ({steady}; booked again: {booked:?}): {}",
                 open.join("; ")
             )));
         }

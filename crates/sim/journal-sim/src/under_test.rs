@@ -383,75 +383,127 @@ const SHARDS: &str = "journal-sim shards";
 ///   collection is not effective, and the target of a move) keeps a
 ///   majority of nodes that are not lost: a future leader needs a promise
 ///   quorum of each, and the data is there;
-/// - the lost members of the newest configuration of each declaration (the
-///   target of a move, else the configuration in force) are no more than
-///   the fresh spares outside `P`, so that the controller can replace each
-///   one. A lost member of an older configuration needs no spare: the move
-///   in flight already takes it out.
+/// - the lost nodes that any declared configuration names (the one in
+///   force, the ones before it, and the target of a move) are no more
+///   than the fresh spares outside `P`, so that the controller can replace
+///   each one. A lost member of an older configuration keeps its spare
+///   until the move that takes it out ends: a move may be abandoned, and
+///   the spare that it named is then used up. So the policy keeps a fresh
+///   spare for each lost node until its heal ends. The controller can still
+///   give that spare to a member that only restarts (it cannot tell the
+///   two), so rule 5 of the judge of the quiet tail is red on a wiped
+///   member only while a fresh spare is free.
+///
+/// While a node is lost, each declared member that is down counts as one
+/// more node that needs a spare: a controller replaces a silent member,
+/// and it cannot tell a crash that comes back from a wipe that does not,
+/// so it may give the crashed member the spare that the lost node needs.
+/// So a crash that keeps its disk is judged too: while a node is lost, a
+/// crash of a member that would leave fewer fresh spares than lost and
+/// down members runs as a restart in place (`KillVerdict::Restart`).
 ///
 /// A node is lost when its process is wiped (moonpool's ledger: nothing
 /// heals a wipe here) or its disk is blank. A fresh spare is a spare node
-/// that no declaration of the run named, is not lost, never sent a vote and
-/// did not retire: the controller offers only a spare that no configuration
-/// it saw named, and it may retire a spare that a lost campaign named (its
-/// contract), so a spare that any declaration named counts as used up. The policy reads
+/// that no declaration of the run named, is not lost, never sent a vote,
+/// did not retire, that the operator did not book for a move
+/// ([`System::may_book`]) and that no controller ordered a move onto: the controller offers only a spare that no
+/// configuration it saw named, and it may retire a spare that a lost
+/// campaign named (its contract), so a spare that any declaration named
+/// counts as used up. The policy reads
 /// the configurations that the journal declared and what each needs. The
 /// shard gate of moonpool is the second guard. Every wipe that
-/// the policy refuses runs as a crash. The policy draws nothing.
+/// the policy refuses runs as a crash, and every crash that it refuses
+/// runs as a restart. The policy draws nothing.
 ///
 /// `slack` is the planted break: the policy lets each configuration lose
-/// `slack` more nodes than a majority allows, and asks for no spare. The
-/// spares alone cannot turn a seed red (the quiet tail accepts a journal
-/// that ran out of fresh spares, the contract of the controller), so the
-/// red seeds of the break come from the majority.
+/// `slack` more nodes than a majority allows, and asks for no spare.
 fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
     KillPolicy::new(move |state, ask| {
-        if !ask.wipes() {
-            return KillVerdict::Allow;
-        }
+        // A wipe outside the policy runs as a crash, and a crash outside
+        // it runs as drawn.
+        let outside = if ask.wipes() {
+            KillVerdict::KeepDisk
+        } else {
+            KillVerdict::Allow
+        };
         let Some(topology) = Topology::drawn(state).filter(|_| wipes) else {
-            return KillVerdict::KeepDisk;
+            return outside;
         };
         let Some(victim) = topology.process_of(&ask.victim.to_string()) else {
-            return KillVerdict::KeepDisk;
+            return outside;
         };
         let name = paros_journal::shard::nodes(JOURNAL);
         let Some(shards) = state.get::<Shards>(SHARDS) else {
-            return KillVerdict::KeepDisk;
+            return outside;
         };
         let Some(declared) = shards.get(&name) else {
-            return KillVerdict::KeepDisk;
+            return outside;
         };
         let history = history(&shards);
+        let processes = |ips: &BTreeSet<std::net::IpAddr>| -> BTreeSet<usize> {
+            ips.iter()
+                .filter_map(|ip| topology.process_of(&ip.to_string()))
+                .collect()
+        };
+        let mut lost = processes(&ask.wiped);
+        let mut down = processes(&ask.dead);
+        if ask.wipes() {
+            lost.insert(victim);
+        } else {
+            down.insert(victim);
+        }
         let edge = Edge {
             topology: &topology,
             declared: &declared,
             history: &history,
-            wiped: ask
-                .wiped
-                .iter()
-                .filter_map(|ip| topology.process_of(&ip.to_string()))
-                .chain([victim])
-                .collect(),
+            wiped: lost,
+            down,
             disks: Disks::of(state),
             voted: acted(&Registry::of(state)),
             retired: Retired::of(state).lock().clone(),
+            booked: booked(state),
         };
+        if !ask.wipes() {
+            // A crash keeps the disk: it is refused only when the spares
+            // that the lost nodes keep could go to the crashed members.
+            return if slack > 0 || edge.can_heal(None, &[]) {
+                KillVerdict::Allow
+            } else {
+                KillVerdict::Restart
+            };
+        }
         let matchmakers = topology
             .tasks_in(victim)
             .any(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER);
-        if !matchmakers && edge.keeps_majorities(slack) && (slack > 0 || edge.can_heal(victim)) {
+        if !matchmakers
+            && edge.keeps_majorities(slack)
+            && (slack > 0 || edge.can_heal(Some(victim), &[]))
+        {
             // A view that a stopped matchmaker withdrew would have kept
             // this disk: the withdraw freed the process.
             assert_sometimes!(
                 !edge.keeps(&withdrawn(&shards), slack),
                 "journal-sim: a wipe that a withdrawn view would have kept"
             );
+            AllowedWipes::of(state).lock().insert(victim);
             KillVerdict::Allow
         } else {
             KillVerdict::KeepDisk
         }
     })
+}
+
+/// The nodes that a move may name before the journal declares it: each
+/// node that the operator booked ([`System::may_book`]), and each node of
+/// a move that a controller ordered ([`ControllerLog`]). The kill policy
+/// counts none of them as a fresh spare: a move ordered just before a wipe
+/// takes its spare whatever the wipe needs.
+fn booked(state: &moonpool_sim::StateHandle) -> BTreeSet<TaskId> {
+    let mut booked = Booked::of(state).lock().clone();
+    for (members, _) in &ControllerLog::of(state).lock().moves {
+        booked.extend(members.iter().copied());
+    }
+    booked
 }
 
 /// The replications of the views of the nodes that a declarer withdrew and
@@ -501,11 +553,17 @@ struct Edge<'a> {
     /// The processes whose disk is lost: the ones wiped so far, and the
     /// victim.
     wiped: BTreeSet<usize>,
+    /// The processes that are down now (crashed, not yet back), and the
+    /// victim of a crash that keeps its disk.
+    down: BTreeSet<usize>,
     disks: Disks,
     /// The nodes that sent a vote in the run so far.
     voted: BTreeSet<TaskId>,
     /// The nodes that retired.
     retired: BTreeSet<TaskId>,
+    /// The nodes that the operator booked or that a controller ordered a
+    /// move onto ([`booked`]).
+    booked: BTreeSet<TaskId>,
 }
 
 impl Edge<'_> {
@@ -570,15 +628,23 @@ impl Edge<'_> {
             })
     }
 
-    /// Are the lost members of the newest configurations no more than the
-    /// fresh spares outside process `victim`?
-    fn can_heal(&self, victim: usize) -> bool {
-        let mut newest = BTreeSet::new();
+    /// Are the lost nodes that the declared configurations name, and the
+    /// lost nodes of `booking`, no more than the fresh spares outside
+    /// process `victim`, once the operator booked `booking` too? A move
+    /// that names a lost node (its process was wiped and has not booted
+    /// it yet) needs a spare to heal it. While a node is lost, each
+    /// declared member that is down counts as one more: a controller
+    /// replaces a silent member, and it cannot tell a crash that comes
+    /// back from a wipe that does not, so it may spend on the crashed
+    /// member the spare that the lost node needs.
+    fn can_heal(&self, victim: Option<usize>, booking: &[TaskId]) -> bool {
+        let mut declared: BTreeSet<TaskId> = booking.iter().copied().collect();
         for view in &self.declared.views {
-            let replication = view.next.as_ref().unwrap_or(&view.current);
-            configurations_of(&replication.durable, &mut |_, replicas| {
-                newest.extend(self.nodes(replicas).iter().map(|task| task.id));
-            });
+            for replication in std::iter::once(&view.current).chain(&view.next) {
+                configurations_of(&replication.durable, &mut |_, replicas| {
+                    declared.extend(self.nodes(replicas).iter().map(|task| task.id));
+                });
+            }
         }
         let mut named = BTreeSet::new();
         for replication in self.history {
@@ -586,10 +652,17 @@ impl Edge<'_> {
                 named.extend(self.nodes(replicas).iter().map(|task| task.id));
             });
         }
-        let lost = newest
+        let tasks: Vec<&Task> = declared
             .iter()
             .filter_map(|id| self.topology.task(*id))
-            .filter(|task| self.lost(task))
+            .collect();
+        let lost = tasks.iter().filter(|task| self.lost(task)).count();
+        if lost == 0 {
+            return true;
+        }
+        let silent = tasks
+            .iter()
+            .filter(|task| !self.lost(task) && self.down.contains(&task.process))
             .count();
         let fresh = self
             .topology
@@ -597,14 +670,16 @@ impl Edge<'_> {
             .iter()
             .filter(|task| {
                 task.role == SPARE
-                    && task.process != victim
+                    && Some(task.process) != victim
                     && !self.lost(task)
                     && !named.contains(&task.id)
                     && !self.voted.contains(&task.id)
                     && !self.retired.contains(&task.id)
+                    && !self.booked.contains(&task.id)
+                    && !booking.contains(&task.id)
             })
             .count();
-        lost <= fresh
+        lost + silent <= fresh
     }
 }
 
@@ -653,6 +728,57 @@ fn node_id(task: TaskId) -> NodeId {
 /// The task of node `id`.
 fn node_task(id: NodeId) -> TaskId {
     TaskId(u16::try_from(id.0 - 1).expect("a node id of a task"))
+}
+
+/// The key of the spares that the operator booked, in the state of the
+/// iteration.
+const BOOKED: &str = "journal-sim booked spares";
+
+/// The spares that the operator booked for a move ([`System::may_book`]):
+/// the kill policy counts none of them as fresh from then on, also when
+/// the move never starts.
+#[derive(Clone, Debug, Default)]
+struct Booked(Arc<Mutex<BTreeSet<TaskId>>>);
+
+impl Booked {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(booked) = state.get::<Booked>(BOOKED) {
+            return booked;
+        }
+        let booked = Self::default();
+        state.publish(BOOKED, booked.clone());
+        booked
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<TaskId>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The key of the wipes that the kill policy allowed, in the state of the
+/// iteration.
+const ALLOWED_WIPES: &str = "journal-sim allowed wipes";
+
+/// The processes whose wipe the kill policy allowed. The disk is lost at
+/// the decision, but the wipe reaches moonpool's ledger only when it lands,
+/// so the operator reads this record too: a spare on such a process is
+/// lost already ([`System::may_book`]).
+#[derive(Clone, Debug, Default)]
+struct AllowedWipes(Arc<Mutex<BTreeSet<usize>>>);
+
+impl AllowedWipes {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(wipes) = state.get::<AllowedWipes>(ALLOWED_WIPES) {
+            return wipes;
+        }
+        let wipes = Self::default();
+        state.publish(ALLOWED_WIPES, wipes.clone());
+        wipes
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeSet<usize>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The nodes that retired in this iteration. A retired node never runs
@@ -1211,6 +1337,92 @@ impl System for ParosJournal {
 
     fn retired(&self, ctx: &SimContext) -> BTreeSet<TaskId> {
         Retired::of(ctx.state()).lock().clone()
+    }
+
+    /// The `CheckQuorum` window of a leader at the top of the range of
+    /// election timeouts: the election timeout, in beats of a node.
+    fn window(&self) -> Duration {
+        let tunables = paros_journal::config::Tunables::DEFAULT;
+        tunables.tick * u32::try_from(tunables.election_ticks.1).expect("a few beats")
+    }
+
+    fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let topology = Topology::drawn(ctx.state())?;
+        Some(
+            topology
+                .tasks
+                .iter()
+                .filter(|task| task.role == NODE || task.role == SPARE)
+                .map(|task| task.id)
+                .collect(),
+        )
+    }
+
+    fn open_moves(&self, ctx: &SimContext) -> Vec<String> {
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let Some(state) = ctx.shards().get(&name) else {
+            return Vec::new();
+        };
+        state
+            .views
+            .iter()
+            .filter_map(|view| {
+                let next = view.next.as_ref()?;
+                Some(format!(
+                    "{} declares a move onto {:?}",
+                    view.by.as_deref().unwrap_or("an unnamed declarer"),
+                    next.replicas
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                ))
+            })
+            .collect()
+    }
+
+    /// Yes when the seed wipes nothing, or when the fresh spares left
+    /// once `nodes` are booked still cover every lost node that a
+    /// declared configuration names ([`kill_policy`]).
+    fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let state = ctx.state();
+        let Some(topology) = Topology::drawn(state).filter(|_| wipes_on(self.level)) else {
+            return true;
+        };
+        let name = paros_journal::shard::nodes(JOURNAL);
+        let Some(shards) = state.get::<Shards>(SHARDS) else {
+            return true;
+        };
+        let Some(declared) = shards.get(&name) else {
+            return true;
+        };
+        let history = history(&shards);
+        let edge = Edge {
+            topology: &topology,
+            declared: &declared,
+            history: &history,
+            wiped: WipeLedger::unhealed(state)
+                .iter()
+                .filter_map(|ip| topology.process_of(&ip.to_string()))
+                .chain(AllowedWipes::of(state).lock().iter().copied())
+                .collect(),
+            down: BTreeSet::new(),
+            disks: Disks::of(state),
+            voted: acted(&Registry::of(state)),
+            retired: Retired::of(state).lock().clone(),
+            booked: booked(state),
+        };
+        // A target needs a majority of nodes that are not lost: a wipe
+        // decided before the move counts, though it has not landed yet.
+        let kept = nodes
+            .iter()
+            .filter_map(|id| topology.task(*id))
+            .filter(|task| !edge.lost(task))
+            .count();
+        if kept * 2 <= nodes.len() || !edge.can_heal(None, nodes) {
+            return false;
+        }
+        Booked::of(state).lock().extend(nodes.iter().copied());
+        true
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

@@ -26,8 +26,8 @@ use journal_sim::under_test::planted::Break;
 const SEEDS: usize = 20;
 
 /// The seeds of the wipe level: only a seed whose swarm turns wipes on
-/// wipes a disk (about half), and the operator of such a seed neither moves
-/// nor retires, so the level runs more seeds to see every kind of answer.
+/// wipes a disk (about half), so the level runs more seeds to see every
+/// kind of answer and a wipe during a move of the operator.
 const WIPE_SEEDS: usize = 60;
 
 /// The seeds of the reboot level: about one seed in ten leaves an orphan

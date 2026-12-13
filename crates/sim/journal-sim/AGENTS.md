@@ -22,13 +22,20 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   leader or from a leader that never led, a change with no member, outside
   the pool or from a forged tag or generation, a retire of a node that
   retired) to its exact refusal: never an acceptance, never another
-  answer. `settle` is the judge of
+  answer; no change is refused "round exhausted", and the pool of nodes is
+  the one that the topology drew (`Event::Pool`), never the system's own
+  answer. `fence` and `fresh reads` share `judge::Leaders`: a leader is
+  replaced once a `Leader` answer or a view that names its successor
+  proves it. `settle` is the judge of
   the quiet tail (Pierre, 2026-12-12: no excuses, the system always
   converges to a stable state): after the faults stop, every change of
   members that started ends (a move, a retirement, a handover of the
   matchmakers, the heal of a wiped node), one live node leads, each member
   follows its configuration, each matchmaker of the set in force serves
-  it, and a last write is acknowledged. It reads the reports that the tasks
+  it, no view of the nodes still declares a move (`Event::OpenMoves`), and
+  a last write is acknowledged. The journal must stay settled in one
+  leadership for `STEADY_WINDOWS` windows of beats (`Event::Pace`), as the
+  polls of the quiet tail see it (`Event::Poll`). It reads the reports that the tasks
   give in their feedback (`Event::NodeReport`, `Event::MatchmakerReport`).
 - `src/inputs.rs`: the input classes of each call and each change (the
   leader, the position, the size of a write, the `max` of a read, the set
@@ -82,7 +89,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   handover is a compare-and-set on the generation that it read. The quiet
   tail waits until the judge of the quiet tail says the journal settled,
   writes one more block, reads the whole journal, and waits until the
-  journal settled again (the last reports are the ones the judge reads).
+  journal settled again (the last reports are the ones the judge reads);
+  each wait ends only once the journal stayed settled in one leadership for
+  `STEADY_WINDOWS` windows of beats.
   A member is silent at two windows of beats in a row, as the journal
   controller counts it; one missed window heals. A node that left and
   forgot it was named is a spare again: the tail books it, and the move
@@ -147,9 +156,14 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the live state, with no budget: moonpool wipes only a process with no
   matchmaker, whose loss leaves each configuration that the journal declares
   a majority of nodes that are not lost, and a fresh spare elsewhere for each
-  lost member of the newest configuration (the shard gate is the second
-  guard). The judge of the quiet tail turns red while a wiped node is a
-  member and a fresh spare is free. A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
+  lost node that a declared configuration names, until its heal ends (the
+  shard gate is the second guard). The operator moves the journal on wipe
+  seeds too: it names no wiped node, and books its spares first
+  (`System::may_book`), so it never takes a spare that a heal needs. The
+  judge of the quiet tail turns red on a wiped member while a fresh spare
+  is free; red on any wiped member waits for the controller to heal a lost
+  node before one that only restarts (#1746 (stricter journal-sim judges),
+  item 4). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
   `Event::Wiped` once, runs `run_node` on its blank disk, which must refuse
   it (`TaskError::Blank`, else the seed is red), and never runs again; `ParosJournal::rebooking_wiped` is the planted
   break that formats it again under its old id, `ParosJournal::past_the_edge` the
