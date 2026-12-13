@@ -2,7 +2,9 @@
 (* The handover of a matchmaker set by its owner, the journal controller,   *)
 (* for #1766 (matchmaker failure: one owner) and #1767 (its TLA+ models).   *)
 (* It follows MMP §5 and the `Reconfigurer` of frankenpaxos, with two       *)
-(* changes that this model checks (rules 4 and 6 of #1766).                 *)
+(* changes: rule 6 (the first write at a majority) is checked here; rule 4 *)
+(* (no disk at the owner) is the reboot `Forget` here, and its decree      *)
+(* ballot is `decree-restart/`.                                            *)
 (*                                                                           *)
 (* The set M0 (generation 0) is replaced by one target (generation 1). The  *)
 (* steps are those of `matchmaker/reconfigurer.rs`:                         *)
@@ -29,7 +31,10 @@
 (*              bootstrap of that set. The decree chooses the member list  *)
 (*              only, so two members can activate with two states.         *)
 (*   Forget     every owner reboots. An owner keeps nothing on disk         *)
-(*              (rule 4): it forgets every start and every proposal.       *)
+(*              (rule 4): it forgets every start and every proposal. All   *)
+(*              owners reboot at once; a proposal is not tied to an owner, *)
+(*              so this covers the reboot of one owner while another runs, *)
+(*              as far as the matchmakers can see.                         *)
 (*   Lose       a member loses its store, at any generation, at any time.  *)
 (*                                                                           *)
 (* Beside the handover, the clients of the matchmakers act at generation 0  *)
@@ -304,10 +309,11 @@ RegistrationCarried ==
     \A d \in done : \A g \in Gens : g >= d[2] =>
         \A Q \in Serving(g) : d[1] \in UNION {regs[m] : m \in Q}
 
-\* The decree chooses one set, one time.
+\* The decree chooses one set, one time (a sanity check: `Decide` has the
+\* guard `chosen = None`).
 ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 
-\* The chosen set is a target that an owner proposed.
+\* The chosen set is a target that an owner proposed (a sanity check).
 ChosenOffered == chosen # None => chosen[1] \in offered
 
 \* The matchmakers serve again: in the end a majority of the set in force

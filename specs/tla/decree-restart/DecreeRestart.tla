@@ -32,7 +32,11 @@
 (*            <<round, id>>, ordered by round, then by id. A new run       *)
 (*            starts from round 0 and can draw a lower id than an earlier  *)
 (*            run: two runs never share a ballot all the same. Two         *)
-(*            controllers at one time are two runs with two ids.           *)
+(*            controllers at one time are two runs with two ids: this     *)
+(*            model has one live proposer, and an earlier run acts only   *)
+(*            through its messages in flight; many live proposers on      *)
+(*            distinct ballots are `decree/`. The ids must be unique, also *)
+(*            across controllers at one time (a random 64-bit draw).      *)
 (*          "durable": the node writes its decree round to disk before it  *)
 (*            sends the `Prepare` of that round, and a new incarnation     *)
 (*            starts from it (`ReconfigurerReady::round`, the rule of the  *)
@@ -313,4 +317,10 @@ DoneFromP2 == [][phase' = "done" /\ phase # "done" => phase = "p2"]_vars
 \* Reachability controls: each must be violated.
 NoLearn == learned = {}
 NoLearnAfterRestart == ~(inc > 0 /\ learned # {})
+\* Two runs with two ids vote two values at one round: the case of #1229
+\* that `run` must see, with ballots kept apart by the ids.
+NoTwoIds ==
+  ~ \E m, n \in msgs :
+      /\ m.type = "2b" /\ n.type = "2b"
+      /\ m.bal[1] = n.bal[1] /\ m.bal[2] # n.bal[2] /\ m.val # n.val
 =============================================================================

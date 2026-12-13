@@ -630,10 +630,11 @@ longest safety checks (the fault budget with two lost stores, and the handover o
 itself) run in `handover-budget/`, which links the same model, so that each folder fits its CI
 job.
 
-TLC decides the first write (Pierre, 2026-12-13: "tla will validate the right design"). Both
-`"majority"` and `"every"` are safe (`handover`, `every`). Only `"majority"` is live: the trace
-of `live_every` loses `Z` and then the spare `W`, so no target is whole, and `X` and `Y` stay
-frozen for ever. The paper and frankenpaxos wait for every member (its author marks that wait
+The checks decide the first write (Pierre, 2026-12-13: "tla will validate the right design").
+Both `"majority"` and `"every"` are safe (`handover`, `every`). Only `"majority"` is live. The
+trace of `live_every` has one spare: it loses `Z` and then the spare `W`. No target can then be
+whole, and `X` and `Y` stay frozen for ever. With the majority rule, the target `{X, Y, Z}` ends
+with `Z` lost. The paper and frankenpaxos wait for every member (its author marks that wait
 as a liveness bug, a TODO in `Reconfigurer.scala`). The trace of `live_one`: the decree chooses
 a set that only `W` holds, the members of the old set that hold no bootstrap of the chosen set
 are lost, and no majority serves. The trace of `lost_reboot`: a registration completes at
@@ -657,7 +658,9 @@ one when:
 - (b) a member of the set in force is stuck and a majority serves. The target is the set with a
   spare in its place. With no spare, a stuck member that is alive (it reports, but does not
   serve) gets a handover of the set to itself; a silent one makes the owner hold
-  (`NoSpareMatchmaker`).
+  (`NoSpareMatchmaker`). The simulations never reach this hold: the fault engine never takes
+  more matchmakers than the spares can replace (Pierre, 2026-12-13). The model checks it only
+  as a fallback outside that budget (`nospare`).
 - (c) a party is behind: the owner sends the bootstrap and the `Chosen` again. Here that is the
   fairness of `Bootstrap`, `Resend` and `Activate`.
 
@@ -681,17 +684,28 @@ spare), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
-| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. |
+| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. |
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots` | the last generation, the faults, the handovers of the operator, the reboots of the owners. |
 
 `handover-heal/checks.txt` lists the checks. The trace of `nostop`: the operator starts a
 handover, every member freezes, the owner reboots, and the set stays stopped (#1727 (a stopped
 set stays stopped in a quiet journal)). The trace of `none`: a member stops for good and
-nothing moves the set on. Three rules come from this model, each with a control in its history:
-the owner keeps the bootstrap in memory (without it, a slow member misses the bootstrap and the
-set before moves on, so nobody can build it again); the handover of the set to itself for a live
-member when no spare is left; and the give-up of a target that lost its majority.
+nothing moves the set on. Three rules come from this model, and each has its control: the owner
+keeps the bootstrap in memory (`nopub`: a slow member misses the bootstrap and the set before
+moves on, so nobody can build it again); the handover of the set to itself for a live member
+when no spare is left (`noself`); and the give-up of a target that lost its majority
+(`nogiveup`).
+
+Two controls, `eager` and `nopub`, end at `MaxGen`: each repeats a handover that strands a
+member again, and the bound turns that loop into a stop. The code's guard is a timer
+(`Policy::install_ticks`); the model's `Stuck` reads facts that the code cannot see (a bootstrap
+held, a frozen majority left). So the model shows that the rule heals with the wait taken to its
+limit, not that a given timer is long enough.
+
+`handover-named/` and `handover-heal-3b/` keep the models of today's code (the target that a
+`Stop` names, the finish by a node, the first write at every member, rule 3b) until #1768 and
+#1769 change the code; each of those pull requests deletes its folder.
 
 ### `handover-chain/`: a chain of handovers with clients that reach one member at a time, for #1230 (rules no check tests)
 

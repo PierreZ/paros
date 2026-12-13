@@ -55,12 +55,18 @@
 (*                        bootstrap or its `Chosen`;                        *)
 (*            "nostop"  = a control: rule (a) is left out, so a set that an *)
 (*                        owner stopped before it rebooted stays stopped.   *)
+(*            "nopub"   = a control: an owner keeps no bootstrap in memory  *)
+(*                        after the decree.                                 *)
+(*            "noself"  = a control: with no spare, a live member that does *)
+(*                        not serve gets no handover of the set to itself.  *)
+(*            "nogiveup" = a control: an owner never gives up a handover    *)
+(*                        whose target lost its majority.                   *)
 EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, Rule
 
 ASSUME First \subseteq Pool
-ASSUME Rule \in {"heal", "none", "eager", "nostop"}
+ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -173,7 +179,7 @@ Replace(B, s) == (Current \ B) \cup s
 \* runs. The target replaces the stuck members with spares, as many as
 \* there are, and else is the set itself.
 RuleStopped(o) ==
-    /\ Rule \in {"heal", "eager"}
+    /\ Rule # "none" /\ Rule # "nostop"
     /\ Stopped
     /\ \A T \in Running : ~ CanEnd(T)
     /\ LET B == {m \in Current : Stuck(m)} IN
@@ -200,12 +206,13 @@ RuleStuck(o) ==
           /\ Candidate(m)
           /\ IF Spares # {}
              THEN \E s \in Spares : Start(o, Replace({m}, {s}))
-             ELSE m \notin dead /\ Start(o, Current)
+             ELSE Rule # "noself" /\ m \notin dead /\ Start(o, Current)
 
 \* An owner gives its handover up when its target lost its majority: the
 \* reconfigurer refuses a target of which no majority answers. Rule (a)
 \* then starts another one.
 GiveUp(o) ==
+    /\ Rule # "nogiveup"
     /\ ho[o] # {}
     /\ ~ CanEnd(ho[o])
     /\ ho' = [ho EXCEPT ![o] = {}]
@@ -275,7 +282,8 @@ Decide ==
           /\ \A o \in Owners : ho[o] # {} =>
                 \E Q \in FrozenQ(InForce) : R[o] = \E n \in Q : reg[n]
           /\ pub' = [o \in Owners |->
-                      IF ho[o] # {} THEN << InForce + 1, R[o] >> ELSE pub[o]]
+                      IF ho[o] # {} /\ Rule # "nopub"
+                      THEN << InForce + 1, R[o] >> ELSE pub[o]]
     /\ ho' = [o \in Owners |-> {}]
     /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, boots, done, dead>>
 
@@ -362,12 +370,16 @@ MajorityKept ==
 Heals == <>[] Healed
 
 \* With no spare left, a majority of the set in force serves, for good: the
-\* hold `NoSpareMatchmaker` is a stable end, never a stopped set.
+\* hold `NoSpareMatchmaker` never leaves a stopped set. The simulations never
+\* reach this hold (the fault engine never takes more matchmakers than the
+\* spares can replace); the model checks it as a fallback outside that budget.
 Serving == <>[] (\E Q \in Majorities(Current) : \A m \in Q : Serves(m))
 
 \* Not a real invariant. TLC must find a trace: a member of the set in force
 \* is stuck (the case that rule (b) heals).
 NoStuck == \A m \in Current : ~ Stuck(m)
+\* Not a real invariant: an owner hands the set in force over to itself.
+NoSelfStart == \A o \in Owners : ho[o] # Current
 \* Not a real invariant: two owners run two targets at one time.
 NoTwoOwners == Cardinality({o \in Owners : ho[o] # {}}) < 2
 =============================================================================

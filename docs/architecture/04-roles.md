@@ -165,11 +165,12 @@ The model `specs/tla/handover/` checks the rules of the owner design that replac
 #1769): the journal controller owns the set and runs the handover, a `Stop` names no target, the
 first write needs a majority of the new set, the owner keeps nothing on disk, and a lost store
 never runs again under its id. `FloorCarried`, `RegistrationCarried` and `ChosenOnce` hold with
-two owners, an owner reboot and lost stores, and the controls fail: a lost store that boots again
-under its id (`lost_reboot`) and a frozen member that serves (`frozen_serves`). TLC chose the
-first write at a majority: the write to every member is safe too, but a set then stays stopped
-for ever once one member of each target is lost (`live_every`). The rules of the code before
-#1766 are checked by the model at commit `fcf1f70` of main.
+two owners, an owner reboot and lost stores. The controls fail: a lost store that boots again
+under its id (`lost_reboot`), and a frozen member that serves (`frozen_serves`). The checks show
+that the first write must be at a majority. The write to every member is safe too. But with no
+spare left, a set then stays stopped for ever once a member of the target is lost
+(`live_every`). Until #1768 changes the code, `specs/tla/handover-named/` checks the rules of
+the code above.
 
 The size of a set is a rule of the caller, above the core:
 

@@ -26,8 +26,9 @@ lost_reboot_every    violation  ci
 # A frozen member still serves its clients: `RegistrationCarried` breaks.
 frozen_serves        violation  ci
 # Controls of the first write (rule 6), liveness `Available`:
-# Every member must hold the bootstrap: X and W are lost, Y and Z stay
-# frozen, no target is whole, and the set stays stopped for ever.
+# Every member must hold the bootstrap: Z and then the spare W are lost, X
+# and Y stay frozen, no target of the two can be whole, and the set stays
+# stopped for ever (one spare only, `One`).
 live_every           violation  ci
 # One member is enough: the decree chooses a set that only W holds, then
 # the members of the old set that hold no bootstrap are lost (they are no

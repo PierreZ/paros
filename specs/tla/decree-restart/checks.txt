@@ -13,6 +13,9 @@
 run               pass       ci
 # `NoLearnAfterRestart`: an owner learns after a restart, with one round.
 run_reach         violation  ci
+# `NoTwoIds`: two runs with two ids vote two values at round 1, so `run`
+# sees the case of #1229.
+run_two_ids       violation  ci
 # The control of `run`, with one round: every run has one id and no disk,
 # and two votes of ballot 1 differ.
 stale_nr1         violation  ci
