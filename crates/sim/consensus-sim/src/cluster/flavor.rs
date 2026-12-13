@@ -123,9 +123,9 @@ pub enum Steer {
     /// ends is followed by the retirement.
     HeldCheck,
     /// Steered toward a proxy leader that closes the rounds of a superseded
-    /// leadership: in three in four seeds the network loses every
-    /// `Accepted` and `Nack` bound for a proxy during the chaos, and the
-    /// proxies keep a round for 90 re-sends more ([`Cluster`](super::Cluster)'s
+    /// leadership: the network loses the `Accepted`s and `Nack`s of half
+    /// the slots bound for a proxy during the chaos, and in half of the
+    /// seeds the proxies keep a round for 90 re-sends more ([`Cluster`](super::Cluster)'s
     /// `proxy_answers`). A proxy round otherwise closes within a few beats by
     /// its `Commit`, so a new leadership's delegation seldom meets one.
     SupersededRounds,

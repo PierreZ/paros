@@ -223,11 +223,15 @@ const CRASH_ODDS_DENSE_MAX: u64 = 40;
 enum ProxyAnswers {
     /// The network delivers them as it delivers any message.
     Delivered,
-    /// The network loses every one of them until `calm`, and the proxies
-    /// keep a round for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-sends more
-    /// ([`Steer::SupersededRounds`]). A lost message is a fault the contract
-    /// allows: a leader's take-back decides each round the proxy cannot,
-    /// and after `calm` the proxy's re-sends close every open round.
+    /// The network loses every one of them whose slot is `2` or `3` modulo
+    /// `4` until `calm`; in half of the seeds the proxies also keep a round
+    /// for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-sends more, and in the
+    /// other half they evict it on their drawn retention
+    /// ([`Steer::SupersededRounds`]). Each proxy gets slots of both halves
+    /// (`ProxyId::of` is the slot modulo two), so it still decides rounds
+    /// in the chaos. A lost message is a fault the contract allows: a
+    /// leader's take-back decides each round the proxy cannot, and after
+    /// `calm` the proxy's re-sends close every open round.
     Lost,
 }
 
@@ -542,7 +546,11 @@ impl Model for Cluster {
             (Party::Proxy(id), Wire::Paxos(msg)) => {
                 if self.proxy_answers == ProxyAnswers::Lost
                     && !self.calmed
-                    && matches!(msg, Message::Accepted { .. } | Message::Nack { .. })
+                    && matches!(
+                        msg,
+                        Message::Accepted { slot, .. } | Message::Nack { slot, .. }
+                            if slot.0 / 2 % 2 == 1
+                    )
                 {
                     return;
                 }
@@ -875,12 +883,12 @@ impl Cluster {
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
-        let proxy_answers = if flavor.steer == Steer::SupersededRounds && cx.rng().chance(3, 4) {
+        let proxy_answers = if flavor.steer == Steer::SupersededRounds {
             ProxyAnswers::Lost
         } else {
             ProxyAnswers::Delivered
         };
-        let expire_after = if proxy_answers == ProxyAnswers::Lost {
+        let expire_after = if proxy_answers == ProxyAnswers::Lost && cx.rng().chance(1, 2) {
             expire_after + 10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)
         } else {
             expire_after
