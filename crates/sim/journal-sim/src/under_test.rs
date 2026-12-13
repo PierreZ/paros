@@ -476,6 +476,27 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
     })
 }
 
+/// The processes whose disk is lost: wiped and not healed (moonpool's
+/// ledger), or with a wipe that the kill policy allowed and that has not
+/// landed yet ([`AllowedWipes`]).
+fn lost_processes(state: &moonpool_sim::StateHandle, topology: &Topology) -> BTreeSet<usize> {
+    WipeLedger::unhealed(state)
+        .iter()
+        .filter_map(|ip| topology.process_of(&ip.to_string()))
+        .chain(AllowedWipes::of(state).lock().iter().copied())
+        .collect()
+}
+
+/// Does a target of `nodes` keep a majority of nodes that are not lost?
+fn keeps_majority(edge: &Edge<'_>, nodes: &[TaskId]) -> bool {
+    let kept = nodes
+        .iter()
+        .filter_map(|id| edge.topology.task(*id))
+        .filter(|task| !edge.lost(task))
+        .count();
+    kept * 2 > nodes.len()
+}
+
 /// The nodes that a move may name before the journal declares it: each
 /// node that the operator booked ([`System::may_book`]), and each node of
 /// a move that a controller ordered ([`ControllerLog`]). The kill policy
@@ -1360,29 +1381,40 @@ impl System for ParosJournal {
             topology: &topology,
             declared: &declared,
             history: &history,
-            wiped: WipeLedger::unhealed(state)
-                .iter()
-                .filter_map(|ip| topology.process_of(&ip.to_string()))
-                .chain(AllowedWipes::of(state).lock().iter().copied())
-                .collect(),
+            wiped: lost_processes(state, &topology),
             down: BTreeSet::new(),
             disks: Disks::of(state),
             voted: acted(&Registry::of(state)),
             retired: Retired::of(state).lock().clone(),
             booked: booked(state),
         };
-        // A target needs a majority of nodes that are not lost: a wipe
-        // decided before the move counts, though it has not landed yet.
-        let kept = nodes
-            .iter()
-            .filter_map(|id| topology.task(*id))
-            .filter(|task| !edge.lost(task))
-            .count();
-        if kept * 2 <= nodes.len() || !edge.can_heal(None, nodes) {
+        if !keeps_majority(&edge, nodes) || !edge.can_heal(None, nodes) {
             return false;
         }
         Booked::of(state).lock().extend(nodes.iter().copied());
         true
+    }
+
+    fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let state = ctx.state();
+        let Some(topology) = Topology::drawn(state).filter(|_| wipes_on(self.level)) else {
+            return true;
+        };
+        let edge = Edge {
+            topology: &topology,
+            declared: &ShardState {
+                name: String::new(),
+                views: Vec::new(),
+            },
+            history: &[],
+            wiped: lost_processes(state, &topology),
+            down: BTreeSet::new(),
+            disks: Disks::of(state),
+            voted: BTreeSet::new(),
+            retired: BTreeSet::new(),
+            booked: BTreeSet::new(),
+        };
+        keeps_majority(&edge, nodes)
     }
 
     fn controllers(&self, ctx: &SimContext) -> Controllers {

@@ -95,6 +95,15 @@ pub trait System: Send + Sync + 'static {
         true
     }
 
+    /// Does a move onto `nodes` keep a majority of nodes that are not lost
+    /// (a wipe already decided counts)? The quiet tail asks only this: no
+    /// wipe comes after the faults stop, so it keeps no spare in reserve.
+    /// A system that wipes nothing says yes.
+    fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let _ = (ctx, nodes);
+        true
+    }
+
     /// A connection to the system, for the workload.
     ///
     /// # Errors

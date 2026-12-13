@@ -1627,6 +1627,7 @@ async fn settle(
 ) -> SimulationResult<()> {
     let mut booked: BTreeSet<TaskId> = BTreeSet::new();
     let mut refused: BTreeSet<TaskId> = BTreeSet::new();
+    let mut declined: BTreeSet<TaskId> = BTreeSet::new();
     loop {
         registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
@@ -1642,7 +1643,8 @@ async fn settle(
                 .map_or_else(|| "not settled".into(), |ms| format!("settled for {ms} ms"));
             return Err(SimulationError::InvalidState(format!(
                 "liveness: the journal did not settle and stay settled within {QUIET_FOR:?} \
-                 ({steady}; booked again: {booked:?}): {}",
+                 ({steady}; booked again: {booked:?}; not booked, a decided wipe leaves no \
+                 majority: {declined:?}): {}",
                 open.join("; ")
             )));
         }
@@ -1668,20 +1670,21 @@ async fn settle(
                 ..
             } = answer
                 && let Some(&lowest) = members.first()
-                && let chosen = {
-                    let mut chosen: Vec<TaskId> = members
-                        .iter()
-                        .copied()
-                        .filter(|id| *id != lowest)
-                        .chain([spare])
-                        .collect();
-                    chosen.sort();
-                    chosen
-                }
-                // As the operator does: no move onto a node whose wipe is
-                // decided, and no spare that a heal needs.
-                && system.may_book(ctx, &chosen)
             {
+                let mut chosen: Vec<TaskId> = members
+                    .iter()
+                    .copied()
+                    .filter(|id| *id != lowest)
+                    .chain([spare])
+                    .collect();
+                chosen.sort();
+                // No move onto a target that a decided wipe leaves with no
+                // majority. No spare is kept in reserve: no wipe comes now.
+                if !system.keeps_majority(ctx, &chosen) {
+                    declined.insert(spare);
+                    let _ = ctx.time().sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
                 booked.insert(spare);
                 let change = Change::Reconfigure {
                     since,
