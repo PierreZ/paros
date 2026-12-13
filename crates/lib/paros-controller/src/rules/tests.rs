@@ -67,6 +67,7 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         retire_mark: RetireMark::default(),
         named: SINCE,
         retirement_unchecked: None,
+        matchmakers: Some(MatchmakerGeneration(0)),
         leading: None,
     }
 }
@@ -92,7 +93,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
             vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         ),
         active: true,
-        stopped_toward: None,
+        stopped: false,
         retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
     }
@@ -835,23 +836,58 @@ fn the_view_counts_the_service_of_the_latest_generation_only() {
 // ---- two leaders ----------------------------------------------------------
 
 #[test]
-fn rule_3a_orders_the_finish_of_a_stopped_set() {
+fn rule_3a_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
     let config = majority(&[1, 2, 3]);
+    let stopped = |id| MatchmakerFeedback {
+        active: false,
+        stopped: true,
+        ..matchmaker(id, &config)
+    };
+    // Every member still holds the stopped set: the controller finishes it
+    // toward the set itself, since the stop names no target.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
-    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)];
-    for id in 0..2 {
-        view.observe_matchmaker(MatchmakerFeedback {
-            active: false,
-            stopped_toward: Some(target.clone()),
-            ..matchmaker(id, &config)
-        });
+    for id in 0..3 {
+        view.observe_matchmaker(stopped(id));
     }
     assert_eq!(
         decide(&view),
         Decision::Order(Order::FinishHandover {
             leader: NodeId(1),
             generation: MatchmakerGeneration(0),
-            target,
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
+    // Member 2 lost its store (it reports the set, inactive and not
+    // stopped): a fresh spare takes its place, and the size stays.
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(2, &config)
+    });
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(4),
+        active: false,
+        ..matchmaker(4, &config)
+    });
+    let spares = Spares {
+        nodes: Vec::new(),
+        matchmakers: vec![MatchmakerId(4)],
+    };
+    assert_eq!(
+        evaluate(&view, &spares, &POLICY),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)],
+        })
+    );
+    // With no spare, the member stays in the target: a handover of the set
+    // to itself gives it a new bootstrap.
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         })
     );
 }
@@ -859,12 +895,11 @@ fn rule_3a_orders_the_finish_of_a_stopped_set() {
 #[test]
 fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() {
     let config = majority(&[1, 2, 3]);
-    let target = vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)];
     // The set of generation 0 stopped, and generation 1 serves.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
-        stopped_toward: Some(target.clone()),
+        stopped: true,
         ..matchmaker(0, &config)
     });
     for id in 4..7 {
@@ -883,7 +918,7 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     let mut view = View::new();
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
-        stopped_toward: Some(target),
+        stopped: true,
         ..matchmaker(0, &config)
     });
     for _ in 0..=POLICY.max_age {
@@ -1510,7 +1545,7 @@ fn rule_15_tells_a_member_that_missed_the_publication() {
         &config,
         MatchmakerFeedback {
             active: false,
-            stopped_toward: Some(second_set().members().to_vec()),
+            stopped: true,
             ..matchmaker(2, &config)
         },
     );

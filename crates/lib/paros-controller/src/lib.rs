@@ -16,8 +16,8 @@
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
 //! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
-//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
-//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`),
+//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set
+//! toward a target the controller chooses (`MatchmakerReconfigurer::start`),
 //! [`Order::HandOver`] is the start of a matchmaker set handover
 //! (`MatchmakerReconfigurer::start` at the leader), and [`Order::Republish`]
 //! is the `Chosen` request that a driver sends to a matchmaker that missed
@@ -149,19 +149,19 @@ pub enum Order {
         /// Its ballot.
         ballot: Ballot,
     },
-    /// The leader `leader` finishes the handover that stopped the matchmaker
-    /// set of `generation` toward `target` (rule 3). A driver does the same
-    /// when a matchmaker answers it `Stopped` with no successor; a steady
-    /// leader sends no matchmaking request, so the controller asks. The
-    /// driver drops the order when the node believes another generation or
-    /// runs a handover already.
+    /// The handover that stopped the matchmaker set of `generation` is
+    /// finished toward `target` (rule 3a). The stop names no target (#1766
+    /// (matchmaker failure: one owner), rule 5): the controller chooses it,
+    /// the stopped set with a spare in place of each member that no longer
+    /// holds it. The driver drops the order when the owner believes another
+    /// generation or runs a handover already. `leader` is the host of the
+    /// handover until the controller runs it itself (#1769).
     FinishHandover {
         /// The leader that the view saw.
         leader: NodeId,
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
-        /// The target that the stop named, as the stopped matchmakers keep
-        /// it.
+        /// The target the controller chose.
         target: Vec<MatchmakerId>,
     },
     /// The leader `leader` tells the matchmaker `matchmaker` that the set

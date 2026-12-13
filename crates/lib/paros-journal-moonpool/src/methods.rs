@@ -373,7 +373,7 @@ mod tests {
                 vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
             ),
             active: true,
-            stopped_toward: None,
+            stopped: false,
             retired: Vec::new(),
             effective: None,
         }

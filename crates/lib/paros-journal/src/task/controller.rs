@@ -556,7 +556,7 @@ mod tests {
                 id: MatchmakerId(0),
                 set,
                 active: true,
-                stopped_toward: None,
+                stopped: false,
                 effective: None,
                 retired: vec![NodeId(4)],
             },

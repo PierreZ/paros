@@ -19,7 +19,7 @@ use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run
 use paros_journal::wire::Packet;
 
 use super::clock::{Draws, VirtualClock};
-use super::disks::{MatchmakerDisk, NodeDisk, RoundDisk};
+use super::disks::{MatchmakerDisk, NodeDisk};
 use super::executor::Executor;
 use super::wire::{Mailboxes, Wire};
 
@@ -124,7 +124,6 @@ impl Machines {
             &self.config,
             id,
             disk,
-            RoundDisk::default(),
             program,
             clock,
             random,
@@ -182,8 +181,7 @@ impl Machines {
             // A node runs until it retires, until its storage or its network
             // fails, which never happens here, or until its machine stops.
             let lost = Rc::clone(&disk.lost);
-            let rounds = RoundDisk::default();
-            let mut node = Box::pin(run_node(&config, id, disk, rounds, network, clock, random));
+            let mut node = Box::pin(run_node(&config, id, disk, network, clock, random));
             let stopped = std::future::poll_fn(|cx| {
                 if lost.get() {
                     Poll::Ready(None)

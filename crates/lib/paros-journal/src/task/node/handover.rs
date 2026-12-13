@@ -1,20 +1,20 @@
-//! The handover of the matchmaker set, as a node runs it (Matchmaker Paxos
-//! §5): the `MatchmakerReconfigurer` of paros-consensus, its decree round on
-//! a storage of its own, and the rules by which a node finishes a handover
-//! that another node left.
+//! The handover of the matchmaker set, as a node hosts it (Matchmaker
+//! Paxos §5): the `MatchmakerReconfigurer` of paros-consensus, which keeps
+//! nothing on disk.
 //!
-//! A node runs a handover in three cases, and in no other:
+//! A node never decides to run a handover (#1766 (matchmaker failure: one
+//! owner), rule 3). It runs one in two cases, and in no other:
 //!
 //! - the operator asks the leader for one ([`ClientCall::HandOver`]);
-//! - the journal controller asks the leader to finish a set that its
-//!   matchmakers report stopped ([`ClientCall::FinishHandover`]): a steady
-//!   leader sends no matchmaking request, so it never meets the refusal
-//!   below;
-//! - a matchmaker refuses a request because its set is stopped with no
-//!   successor ([`MatchRefusal::Stopped`] with no successor, or a
-//!   garbage-collection ack that reports the set frozen): the node that
-//!   stopped it is gone, and this node finishes the handover toward the
-//!   target that the stop named.
+//! - the journal controller orders it ([`ClientCall::HandOver`] for a stuck
+//!   member, [`ClientCall::FinishHandover`] for a set that its matchmakers
+//!   report stopped, toward a target that the controller chose: a `Stop`
+//!   names no target).
+//!
+//! A matchmaker that refuses a request because its set is stopped with no
+//! successor makes the node ask again later; the controller sees the
+//! stopped set in the feedback of the matchmakers. Until the controller
+//! runs the handover itself (#1769), the leader hosts it.
 //!
 //! A node runs one handover at a time.
 //!
@@ -27,10 +27,10 @@
 //! asks the leader to tell a member of the set in force that its feedback
 //! shows behind ([`ClientCall::Republish`]).
 //!
-//! The reconfigurer keeps one value on disk: the round of its decree. The
-//! node writes each new round to its round storage before a request of that
-//! round leaves. A crash loses the rest of a handover; the steps are
-//! idempotent, so the next node that meets the stopped set runs them again.
+//! The reconfigurer keeps nothing on disk: each run of the node task draws
+//! a new run id, which its decree ballots carry (#1766, rule 4). A crash
+//! loses the handover; the steps are idempotent, so the next order runs
+//! them again.
 //!
 //! [`ClientCall::HandOver`]: crate::wire::ClientCall::HandOver
 //! [`ClientCall::FinishHandover`]: crate::wire::ClientCall::FinishHandover
@@ -50,7 +50,7 @@ use super::Node;
 use crate::config::Address;
 use crate::ports::{Network, Random, Storage};
 use crate::shard;
-use crate::task::{HandoverRound, TaskError};
+use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, Packet};
 
 /// The beats to skip between two re-sends of a running handover: drawn in
@@ -79,10 +79,9 @@ fn patience_after_give_up(patience: u64, stall: u64) -> u64 {
     patience.saturating_mul(2).min(cap).max(stall)
 }
 
-impl<S, D, N> Node<'_, S, D, N>
+impl<S, N> Node<'_, S, N>
 where
     S: Storage<Write = WriteOp>,
-    D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
 {
     /// Steps one answer of a matchmaker: into the core, or into the
@@ -112,24 +111,21 @@ where
                 self.flush_handover().await
             }
             // A stable leader meets a set that a handover stopped and did
-            // not finish only here: it finishes the handover.
-            MatchmakerStep::Gc(GcStep::Frozen { generation, target }) => {
-                if self.finish(generation, target).await? {
-                    probe!(
-                        reachable,
-                        "paros-journal: handover: a frozen gc answer finishes it"
-                    );
-                }
+            // not finish: it finishes nothing; the controller orders it.
+            MatchmakerStep::Gc(GcStep::Frozen { .. }) => {
+                probe!(
+                    reachable,
+                    "paros-journal: handover: a frozen gc answer leaves the finish to the controller"
+                );
                 Ok(())
             }
             MatchmakerStep::Match(_) | MatchmakerStep::Gc(_) => Ok(()),
         }
     }
 
-    /// The rules of a node on a matchmaking answer, before the core folds
-    /// it: finish a set that a handover stopped with no successor, and tell
-    /// a matchmaker that missed a publication the set that this node knows
-    /// was chosen.
+    /// The rule of a node on a matchmaking answer, before the core folds
+    /// it: tell a matchmaker that missed a publication the set that this
+    /// node knows was chosen.
     async fn discover(&mut self, reply: &MatchReply) -> Result<(), TaskError> {
         let MatchOutcome::Refused(refusal) = &reply.outcome else {
             return Ok(());
@@ -138,17 +134,6 @@ where
             return Ok(());
         };
         match refusal {
-            MatchRefusal::Stopped {
-                successor: None,
-                target: Some(target),
-            } => {
-                if self.finish(reply.generation, target.clone()).await? {
-                    probe!(
-                        reachable,
-                        "paros-journal: handover: a stopped answer finishes it"
-                    );
-                }
-            }
             MatchRefusal::Generation { current } if current.generation < believed.generation => {
                 probe!(
                     reachable,
@@ -169,8 +154,9 @@ where
     }
 
     /// Finishes the handover that stopped the set of `generation` toward
-    /// `target`, the target that the stop named, when this node believes
-    /// that set and runs no handover. Whether it started the finish.
+    /// `target`, the target that the controller chose (a stop names none),
+    /// when this node believes that set and runs no handover. Whether it
+    /// started the finish.
     ///
     /// A target that names a matchmaker outside the pool of the journal is
     /// never finished: the bootstrap of such a set waits for a member that
@@ -368,17 +354,10 @@ where
         self.flush_handover().await
     }
 
-    /// Sends the batch of the handover: first the round of its decree,
-    /// durably, then the requests.
+    /// Sends the batch of the handover. The reconfigurer keeps nothing on
+    /// disk, so nothing is written first.
     async fn flush_handover(&mut self) -> Result<(), TaskError> {
         let ready = self.handover.ready();
-        if let Some(round) = ready.round() {
-            self.rounds
-                .persist(&[HandoverRound(round)])
-                .await
-                .map_err(TaskError::Storage)?;
-            hint!("paros-journal: a handover round is durable, not sent").await;
-        }
         let requests = ready.requests().to_vec();
         ready.advance();
         // A set chosen in this batch is declared before the requests that

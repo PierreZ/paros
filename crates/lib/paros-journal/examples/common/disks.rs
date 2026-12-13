@@ -10,7 +10,6 @@ use paros_consensus::WriteOp;
 use paros_consensus::contract::MemStorage;
 use paros_consensus::matchmaker::{MatchmakerWriteOp, MemRegistry};
 use paros_journal::ports::Storage;
-use paros_journal::task::HandoverRound;
 
 /// The disk of a node: the reference store of paros-consensus, formatted
 /// with the node's identity (its `Config`) when the program creates the
@@ -72,27 +71,6 @@ impl Storage for NodeDisk {
             None => Err(io::Error::other("the disk was wiped")),
         };
         std::future::ready(written)
-    }
-}
-
-/// The disk of a node's handover of the matchmakers: the round of its
-/// decree.
-#[derive(Default)]
-pub struct RoundDisk(Rc<Cell<u64>>);
-
-impl Storage for RoundDisk {
-    type Image = HandoverRound;
-    type Write = HandoverRound;
-
-    fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
-        std::future::ready(Ok(HandoverRound(self.0.get())))
-    }
-
-    fn persist(&mut self, writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
-        if let Some(HandoverRound(round)) = writes.last() {
-            self.0.set(*round);
-        }
-        std::future::ready(Ok(()))
     }
 }
 

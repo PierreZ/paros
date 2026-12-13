@@ -44,16 +44,16 @@
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
-//! Rule 3a finishes a matchmaker handover that its node left: the node
-//! that stopped the set is gone, and a steady leader sends no matchmaking
-//! request, so no node meets the `Stopped` answer that would make it finish
-//! the handover. Rule 3a fires on one fresh member that reports its set
-//! stopped, so it comes before rules 3 to 14 even while a majority still
-//! serves (#1711). It can also fire while a node still runs that handover:
-//! the two finishers then run one decree. A finish proposes the target that the stopped
-//! matchmakers keep, so two finishers, or a finisher beside the node that
-//! started the handover, choose one successor (the decree of
-//! `specs/tla/handover/`).
+//! Rule 3a finishes a matchmaker handover that its owner left: the owner
+//! that stopped the set is gone, and no node finishes a handover (#1766
+//! (matchmaker failure: one owner), rule 3). Rule 3a fires on one fresh
+//! member that reports its set stopped, so it comes before rules 3 to 14
+//! even while a majority still serves (#1711). It can also fire while
+//! another owner still runs that handover: the two finishers then run one
+//! decree and choose one successor (the decree of `specs/tla/handover/`).
+//! The stop names no target (rule 5), so the rule chooses one: the stopped
+//! set, with a fresh spare in place of each member that no longer holds it,
+//! and the member itself when no spare is left. The size never changes.
 //!
 //! Rule 3b replaces a matchmaker that stays **stuck** in the set in force
 //! (#1736 (no component replaces a matchmaker that stays Inactive in the
@@ -218,10 +218,21 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
 }
 
-/// Rule 3a: the generation and the kept target of a set that a handover
-/// stopped and did not finish, as a fresh member of the latest generation
-/// that the fresh matchmakers report says it.
-fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
+/// Rule 3a: the generation of a set that a handover stopped and did not
+/// finish, as a fresh member of the latest generation that the fresh
+/// matchmakers report says it, and the target this controller brings to
+/// the finish. A `Stop` names no target (#1766 (matchmaker failure: one
+/// owner), rule 5), so the controller chooses it: each member of the set
+/// that fresh feedback shows still holding it stays, and each other member
+/// is replaced by a fresh spare outside the set while one is left, else it
+/// stays too. The size never changes; a target equal to the set itself
+/// brings back a member that holds no bootstrap
+/// (`specs/tla/handover-heal/`, the control `noself`).
+fn stopped_set(
+    view: &View,
+    policy: &Policy,
+    spares: &[MatchmakerId],
+) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
     let fresh: Vec<_> = view
         .matchmakers()
         .values()
@@ -229,18 +240,52 @@ fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Ve
         .map(|aged| &aged.feedback)
         .collect();
     let latest = fresh.iter().map(|feedback| feedback.set.generation).max()?;
-    fresh
+    let set = fresh
         .iter()
-        .filter(|feedback| feedback.set.generation == latest)
-        .find_map(|feedback| feedback.stopped_toward.clone())
-        .map(|target| (latest, target))
+        .filter(|feedback| feedback.set.generation == latest && feedback.stopped)
+        .map(|feedback| feedback.set.clone())
+        .next()?;
+    let holds = |id: MatchmakerId| {
+        view.matchmakers()
+            .get(&id)
+            .is_some_and(|aged| {
+                aged.age <= policy.max_age
+                    && aged.feedback.set == set
+                    && (aged.feedback.active || aged.feedback.stopped)
+            })
+    };
+    let mut free = spares.iter().copied().filter(|id| {
+        !set.contains(*id)
+            && view
+                .matchmakers()
+                .get(id)
+                .is_some_and(|aged| aged.age <= policy.max_age)
+    });
+    let mut target: Vec<MatchmakerId> = set
+        .members()
+        .iter()
+        .map(|id| {
+            if holds(*id) {
+                *id
+            } else {
+                free.next().unwrap_or(*id)
+            }
+        })
+        .collect();
+    target.sort_unstable();
+    target.dedup();
+    assert!(
+        target.len() == set.members().len(),
+        "a finish keeps the size of the set"
+    );
+    Some((latest, target))
 }
 
 /// Rule 15: a fresh member of `S` that does not serve it, lowest first,
 /// and the generation of `S`. `S` is the set of the latest generation that
 /// a fresh, active member of it reports. A member does not serve `S` when
-/// it reports an older set, or `S` while it is inactive and keeps no
-/// stopped target (a stopped target is the handover of rule 3a). A set of
+/// it reports an older set, or `S` while it is inactive and not stopped (a
+/// stopped set is the handover of rule 3a). A set of
 /// generation 0 was never published: there is nothing to tell.
 fn lagging_matchmaker(
     view: &View,
@@ -267,7 +312,7 @@ fn lagging_matchmaker(
             feedback.set.generation < set.generation
                 || (feedback.set.generation == set.generation
                     && !feedback.active
-                    && feedback.stopped_toward.is_none())
+                    && !feedback.stopped)
         })
         .map(|feedback| (set.generation, feedback.id))
 }
@@ -531,7 +576,7 @@ fn rules_3_to_14(
 ) -> Decision {
     let config = &leader.acceptors;
     // Rule 3a.
-    if let Some((generation, target)) = stopped_set(view, policy) {
+    if let Some((generation, target)) = stopped_set(view, policy, &spares.matchmakers) {
         return Decision::Order(Order::FinishHandover {
             leader: leader.id,
             generation,
