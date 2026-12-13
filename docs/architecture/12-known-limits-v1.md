@@ -249,8 +249,9 @@ when its part is built again.
 - **L30. A shrunk matchmaker set is not grown back** (§4.8, the retarget with too few spares,
   Pierre 2026-12-12). When rot takes more matchmaker stores than there are spares, rule 3a of
   `paros-controller` finishes the handover toward the target without its silent members, while
-  a majority of the target stays. The set in force then has fewer members than the caller
+  a majority of the target stays, and rule 3b hands the set in force over without its stuck
+  members. The set in force then has fewer members than the caller
   named, and so survives fewer faults. Rule 3b replaces a member that does not serve the set,
-  one for one; it does not add a member. A rule that grows the set back to the named size once
+  one for one, or drops it; it does not add a member. A rule that grows the set back to the named size once
   a spare answers needs the named size in a record of the journal (the size rules of L17), and
   it is the step that decides this limit.

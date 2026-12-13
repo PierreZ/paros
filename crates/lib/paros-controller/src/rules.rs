@@ -11,7 +11,7 @@
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; when the spares do not cover them, without the silent members while the others are a majority of the target; else toward the kept target |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
-//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
+//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; with no spare, of `S` without every such member (the members that rule 3 counts stay, a majority) |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
@@ -69,7 +69,10 @@
 //! one. The rule cannot see whether a member holds a bootstrap and only
 //! waits for its `Chosen`, so it waits [`Policy::install_ticks`] ticks
 //! after the set first served; meanwhile rule 15 sends the member the
-//! `Chosen` again. A member that sent no feedback for more than
+//! `Chosen` again. With no spare that answers, the rule hands the set over
+//! without every stuck member; the majority that rule 3 counts stays
+//! (`Shrink` of `specs/tla/handover-heal/`; Pierre, 2026-12-13): rot can
+//! take more stores than there are spares. A member that sent no feedback for more than
 //! [`Policy::install_ticks`] ticks is stuck too; a restart is shorter than
 //! that wait. The controller's own view is the one witness: replacing a
 //! member that was only slow costs one handover, and a handover is safe.
@@ -451,15 +454,16 @@ fn matchmakers_hold(
 
 /// Rule 3b: the order that replaces the lowest member of the set in force
 /// that stays stuck (it reports that it does not serve the set, or it is
-/// silent), or the hold when no spare matchmaker answers; `None`
-/// when no member is stuck.
+/// silent); with no spare matchmaker that answers, the order that hands the
+/// set over without every stuck member (`Shrink` of
+/// `specs/tla/handover-heal/`); `None` when no member is stuck.
 fn stuck_matchmaker(
     view: &View,
     policy: &Policy,
     leader: &NodeFeedback,
     set: &MatchmakerSet,
     spares: &[MatchmakerId],
-) -> Option<Decision> {
+) -> Option<Order> {
     let served = view.serving_for(set.generation)?;
     if served < policy.install_ticks {
         return None;
@@ -475,18 +479,38 @@ fn stuck_matchmaker(
             .get(id)
             .is_none_or(|aged| aged.age > policy.install_ticks)
     };
-    let stuck = set.members().iter().copied().find(|id| {
+    let is_stuck = |id: &MatchmakerId| {
         silent(id) || fresh(id).is_some_and(|feedback| !feedback.active || feedback.set != *set)
-    })?;
+    };
+    let stuck = set.members().iter().copied().find(is_stuck)?;
     assert!(set.contains(stuck), "a stuck matchmaker is a member");
     let Some(spare) = spares
         .iter()
         .copied()
         .find(|id| !set.contains(*id) && fresh(id).is_some())
     else {
-        return Some(Decision::Hold(HoldReason::NoSpareMatchmaker {
-            matchmaker: stuck,
-        }));
+        // No spare answers: the set without every stuck member. Dropping one of two stuck members
+        // would name a target with a stuck member, and that handover never
+        // ends (`shrink_one` of `specs/tla/handover-heal/`).
+        let kept: Vec<MatchmakerId> = set
+            .members()
+            .iter()
+            .copied()
+            .filter(|id| !is_stuck(id))
+            .collect();
+        // Rule 3 found a majority of members that report the set, fresh
+        // and active, and a fresh member is not silent (`install_ticks` is
+        // at least `max_age`): that majority stays.
+        assert!(
+            2 * kept.len() > set.members().len(),
+            "the members that are not stuck are a majority of the set"
+        );
+        assert!(!kept.contains(&stuck), "the stuck member leaves");
+        return Some(Order::HandOver {
+            leader: leader.id,
+            generation: set.generation,
+            target: kept,
+        });
     };
     let mut target: Vec<MatchmakerId> = set
         .members()
@@ -504,11 +528,11 @@ fn stuck_matchmaker(
         !target.contains(&stuck) && target.contains(&spare),
         "the stuck member leaves and the spare joins"
     );
-    Some(Decision::Order(Order::HandOver {
+    Some(Order::HandOver {
         leader: leader.id,
         generation: set.generation,
         target,
-    }))
+    })
 }
 
 /// Rule 6: the fresh nodes outside `C` that may retire at the effective
@@ -676,16 +700,12 @@ fn rules_3_to_14(
     if matches!(healing, Decision::Order(Order::Reconfigure { .. })) {
         return healing;
     }
-    let stuck = stuck_matchmaker(view, policy, leader, set, &spares.matchmakers);
-    if let Some(order @ Decision::Order(_)) = stuck {
-        return order;
+    if let Some(order) = stuck_matchmaker(view, policy, leader, set, &spares.matchmakers) {
+        return Decision::Order(order);
     }
     match retirable(view, policy, config, leading, &spares.nodes) {
         Some(order) => Decision::Order(order),
-        // A hold of rules 7 to 13 names a node, and it stays first: the
-        // hold of rule 3b only names a matchmaker.
-        None if matches!(healing, Decision::Hold(_)) => healing,
-        None => stuck.unwrap_or(healing),
+        None => healing,
     }
 }
 

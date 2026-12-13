@@ -487,18 +487,13 @@ impl Cluster {
             Vec::new()
         };
         // The driver's own count of the matchmaker set in force: the members
-        // of the leader's set that do not serve it, and whether a matchmaker
-        // runs outside it.
+        // of the leader's set that do not serve it.
         let set = self.matchmaker_set_of(*leader);
         let unserved: Vec<MatchmakerId> = set
             .iter()
             .copied()
             .filter(|id| !self.serves(*id, &set))
             .collect();
-        let spare_matchmaker_runs = self
-            .matchmaker_ids()
-            .into_iter()
-            .any(|id| !set.contains(&id) && self.matchmaker(id).live.is_some());
         let decision = evaluate(&self.control.fresh, &self.spares(), &POLICY);
         judge(
             &decision,
@@ -508,7 +503,6 @@ impl Cluster {
                 spare_runs,
                 lingering: &lingering,
                 unserved: &unserved,
-                spare_matchmaker_runs,
             },
         )
     }

@@ -690,8 +690,8 @@ while rule 15 sends the member the `Chosen` again. The model takes that wait to 
   stops a member of the target of a running handover, and the operator names no stopped
   machine: such a handover waits for a new target (L16 of `12-known-limits-v1.md`), which
   this model does not build.
-- An operator hands the set over too, to any set of the same size, and one registration
-  completes at a serving majority.
+- An operator hands the set over too, to any set of the size of the first set, and one
+  registration completes at a serving majority.
 
 The properties: `Heals` (after the faults and the operator stop, every member of the set in
 force serves it, for good), `RegistrationCarried` and `MajorityKept`.
@@ -699,8 +699,14 @@ force serves it, for good), `RegistrationCarried` and `MajorityKept`.
 | Constant | Values |
 |---|---|
 | `Rule` | `heal`: the rule. `none`: a control, no controller. `eager`: a control, the controller does not wait, and also replaces a member that holds the bootstrap and only waits for its `Chosen`. |
+| `Shrink` | `majority`: with no matchmaker outside the set left, the controller hands the set over without every stuck member, while the others are a majority. `one`: a control, it drops only the member it acts on. `none`: a control, it never shrinks. |
 | `Pool`, `First` | every matchmaker of the journal, and the set of generation 0. |
 | `MaxGen`, `MaxLost`, `MaxOps` | the last generation, the faults, the handovers of the operator. |
+
+With every matchmaker of the journal in the set (`PoolThree`, `PoolFiveAll`), no spare is left.
+`shrink` and `shrink_five` heal by a shrink; `noshrink` never heals. The trace of `shrink_one`:
+two members of five stop, the controller drops one of them, and the target keeps the other, so
+its bootstrap waits for good.
 
 `handover-heal/checks.txt` lists the checks. The trace of `eager`: the operator hands over,
 the controller replaces each member that has not activated yet, and a fault in the last

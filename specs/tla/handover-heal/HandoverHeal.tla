@@ -38,12 +38,21 @@
 (*            "eager" = a control: the controller does not wait, it also    *)
 (*                      replaces a member that holds the bootstrap and only *)
 (*                      waits for its `Chosen`.                             *)
+(* Shrink   : "majority" = with no matchmaker outside the set left, the     *)
+(*                      controller hands the set over without the stuck     *)
+(*                      member, while the others are a majority of it (the  *)
+(*                      shrink of rule 3b, as rule 3a's of `handover/`);    *)
+(*            "one"   = a control: it drops only the stuck member it acts   *)
+(*                      on, so a target can keep a second stuck member.     *)
+(*            "none"  = a control: it never shrinks, and a fault with no    *)
+(*                      spare left is never healed.                         *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Pool, First, MaxGen, MaxLost, MaxOps, Rule
+CONSTANTS Pool, First, MaxGen, MaxLost, MaxOps, Rule, Shrink
 
 ASSUME First \subseteq Pool
 ASSUME Rule \in {"heal", "none", "eager"}
+ASSUME Shrink \in {"majority", "one", "none"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -105,7 +114,7 @@ Register ==
 Start(T) ==
     /\ ho = {}
     /\ InForce < MaxGen
-    /\ Cardinality(T) = Size
+    /\ T # {}
     /\ T # Current
     /\ ho' = T
     /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, done, dead>>
@@ -116,6 +125,7 @@ Start(T) ==
 \* this model's.
 Operator(T) ==
     /\ ops < MaxOps
+    /\ Cardinality(T) = Size
     /\ T \cap dead = {}
     /\ Start(T)
     /\ ops' = ops + 1
@@ -125,12 +135,24 @@ Operator(T) ==
 Candidate(m) ==
     IF Rule = "eager" THEN m \in Current /\ ~ Serves(m) ELSE Stuck(m)
 
+\* With no matchmaker outside the set left (`Shrink`), the controller hands
+\* the set over without every stuck member, while the others are a majority
+\* of the set. Dropping only one of two stuck members names a target with a
+\* stuck member, and that handover never ends (the control `shrink_one`).
+Spares == Pool \ (Current \cup dead)
+
 Controller ==
     /\ Rule # "none"
     /\ \E Q \in Majorities(Current) : \A n \in Q : Serves(n)
-    /\ \E m \in Current, s \in Pool \ (Current \cup dead) :
+    /\ \E m \in Current :
           /\ Candidate(m)
-          /\ Start((Current \ {m}) \cup {s})
+          /\ \/ \E s \in Spares : Start((Current \ {m}) \cup {s})
+             \/ /\ Shrink # "none"
+                /\ Spares = {}
+                /\ LET kept == IF Shrink = "one" THEN Current \ {m}
+                               ELSE {n \in Current : ~ Candidate(n)} IN
+                   /\ kept \in Majorities(Current)
+                   /\ Start(kept)
     /\ UNCHANGED <<ops, dead>>
 
 \* A member of the set in force freezes for the running handover.

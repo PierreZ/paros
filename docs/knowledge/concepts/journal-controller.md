@@ -92,7 +92,8 @@ still a correct handover, and only its size is a rule of paros. Rule 3b orders t
 that never serves the set in force (it reports `Inactive`, or it is silent past
 `Policy::install_ticks`), to a spare matchmaker: the set serves one member short, and a retirement
 check needs every member (#1736 (no component replaces a matchmaker that stays Inactive in the
-set in force)); the handover gives the spare the state of the set whole [MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+set in force)); the handover gives the spare the state of the set whole [MMP §5]. With no spare that answers, rule 3b hands the set over without
+every stuck member, which MMP allows for any `M_new` [MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is

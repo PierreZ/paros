@@ -6,4 +6,7 @@ EXTENDS HandoverHeal, TLC
 PoolFive == {"A", "B", "C", "D", "E"}
 PoolFour == {"A", "B", "C", "D"}
 FirstThree == {"A", "B", "C"}
+\* Every matchmaker of the journal in the set: no spare.
+PoolThree == FirstThree
+PoolFiveAll == PoolFive
 =============================================================================

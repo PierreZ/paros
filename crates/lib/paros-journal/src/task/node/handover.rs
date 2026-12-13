@@ -353,6 +353,14 @@ where
         if matchmakers == believed.members() {
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged));
         }
+        if matchmakers.len() < believed.members().len() {
+            // Rule 3b with no spare left drops the stuck members
+            // (`Shrink` of `specs/tla/handover-heal/`).
+            probe!(
+                reachable,
+                "paros-journal: handover: a handover shrinks the set"
+            );
+        }
         if self.handover.start(&believed, matchmakers).is_err() {
             // Neither busy nor empty: checked above.
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));

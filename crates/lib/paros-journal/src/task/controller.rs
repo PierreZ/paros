@@ -420,18 +420,8 @@ fn mark_decision(decision: &Decision) {
         // majority whose silent member a fresh spare replaces keeps the
         // fresh majority that rule 4 found. The tests of paros-controller
         // reach them with other pools and with grids.
-        //
-        // Rule 3b holds only when no matchmaker outside the set in force
-        // answers. The journal-sim seeds where a store can lose its
-        // bootstrap (the storage faults) keep a matchmaker outside the set,
-        // so they never hold there; a member that only waits for its
-        // `Chosen` can still meet the hold in a seed with no matchmaker
-        // outside, until a node tells it. The tests of paros-controller
-        // reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. }
-            | HoldReason::NewConfigurationLost { .. }
-            | HoldReason::NoSpareMatchmaker { .. },
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NewConfigurationLost { .. },
         ) => {}
     }
 }

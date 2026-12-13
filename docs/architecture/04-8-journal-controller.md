@@ -258,7 +258,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   shrink) never ends, and `shrink_any` is the control below a majority. The bound is a rule of
   the caller and not a safety rule: `shrink_any_safe` shows that the floor, the registrations
   and the stop still cross below it. A shrunk set has a smaller size than the one that the
-  caller named; no rule grows it back yet (L30 of §12).
+  caller named; no rule grows it back yet (L30 of §12). Rule 3b shrinks the set in force the
+  same way when no spare answers (below).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
   journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
   the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler
@@ -286,8 +287,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   stuck when its fresh feedback says that it does not serve the set in force, or when it sent
   no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
   for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
-  is the first matchmaker of the caller's list outside the set that sends fresh feedback; with
-  none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
+  is the first matchmaker of the caller's list outside the set that sends fresh feedback. With
+  none, the rule hands the set over without every stuck member (Pierre, 2026-12-13, the same
+  shrink as rule 3a: rot can take more stores than there are spares). The members that rule 3
+  counts (fresh, active, in the set) are a majority and are never stuck, so the smaller set
+  keeps a majority. Dropping only one of two stuck members would name a target with a stuck
+  member, and that handover never ends (`shrink_one` of `specs/tla/handover-heal/`). `specs/tla/handover-heal/` checks that the rule heals
   every such set once the faults stop, with two controls: no rule (the set stays short), and a
   rule that does not wait (handovers spent on members that would have served). A lost store
   must not boot again empty under its id (§12, L28): a duplicate `Bootstrap` of the set in force

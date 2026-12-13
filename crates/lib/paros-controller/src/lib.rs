@@ -245,13 +245,6 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 3b: no spare matchmaker outside the set in force answers, so
-    /// nothing can replace the stuck member `matchmaker`. Until one does, a
-    /// retirement check, which needs every member of the set, cannot end.
-    NoSpareMatchmaker {
-        /// The stuck member.
-        matchmaker: MatchmakerId,
-    },
 }
 
 impl HoldReason {
@@ -268,8 +261,7 @@ impl HoldReason {
             | HoldReason::Matchmakers
             | HoldReason::Phase1Lost
             | HoldReason::Unsettled
-            | HoldReason::GcNotEffective
-            | HoldReason::NoSpareMatchmaker { .. } => None,
+            | HoldReason::GcNotEffective => None,
         }
     }
 }

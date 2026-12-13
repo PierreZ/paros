@@ -530,6 +530,10 @@ pub const MUST_REACH: &[Must] = &[
         "paros-journal: handover: a finish shrinks the target",
         "rule 3a drops a silent member that no spare replaces, and a majority of the target stays",
     ),
+    mark(
+        "paros-journal: handover: a handover shrinks the set",
+        "rule 3b hands the set over without its stuck members when no spare matchmaker answers",
+    ),
     count(
         "damaged",
         "a node that lost its state to rot never runs again under its id",

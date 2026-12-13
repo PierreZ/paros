@@ -18,3 +18,14 @@ none    violation  ci
 eager   violation  ci
 # The rule with five matchmakers (two outside the set) and two faults.
 heal_two  pass     ci
+# Every matchmaker of the journal is in the set, so no spare is left: the
+# controller hands the set over without the stuck member, while the others
+# are a majority (`Shrink = "majority"`), and the set heals.
+shrink       pass       ci
+# Control: with no shrink, a fault with no spare left is never healed.
+noshrink     violation  ci
+# The shrink with five members, all in the set, and two faults.
+shrink_five  pass       ci
+# Control: the shrink drops only the stuck member it acts on. Two faults
+# leave a target with a stuck member, and that handover never ends.
+shrink_one   violation  ci
