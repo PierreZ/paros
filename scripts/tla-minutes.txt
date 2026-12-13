@@ -19,7 +19,7 @@ ctrl-grid 6.5
 ctrl-grid-majority 10.5
 ctrl-grid-restart 17.5
 decree 2
-decree-restart 13.5
+decree-restart 15
 generations 18
 grid 0.5
 grid-move 0.5
