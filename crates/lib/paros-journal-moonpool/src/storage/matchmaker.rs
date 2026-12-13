@@ -72,10 +72,12 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
     }
 
     /// Formats the store of a new matchmaker: it deletes what `dir` holds,
-    /// then creates the journal. The store of a member of the bootstrap set
-    /// holds the format marker (`member`, [`MatchmakerHardState::formatted`]);
-    /// the store of a spare holds nothing. The store is formatted when this
-    /// returns.
+    /// then creates the journal with the identity mark
+    /// ([`MatchmakerHardState::formatted`]), for a member of the bootstrap
+    /// set and for a spare alike. A store that holds no mark lost its
+    /// contents, and its matchmaker never serves under its id again (#1766
+    /// (matchmaker failure: one owner), rule 1). The store is formatted when
+    /// this returns.
     ///
     /// # Errors
     ///
@@ -85,25 +87,22 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
         dir: &str,
         id: JournalId,
         config: JournalConfig,
-        member: bool,
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
         let mut journal = files::create(provider, dir, id, config, MARK)
             .await
             .map_err(|e| open_failed("the store of a matchmaker cannot be formatted", e))?;
-        if member {
-            let mut batch = Batch::new();
-            batch.put(
-                SCALARS,
-                [0; ID_SIZE],
-                encode(&MatchmakerHardState::formatted())?,
-            );
-            batch.set_meta(MARK.to_vec());
-            journal
-                .commit(batch)
-                .await
-                .map_err(|e| commit_failed("the store of a matchmaker cannot be formatted", e))?;
-        }
+        let mut batch = Batch::new();
+        batch.put(
+            SCALARS,
+            [0; ID_SIZE],
+            encode(&MatchmakerHardState::formatted())?,
+        );
+        batch.set_meta(MARK.to_vec());
+        journal
+            .commit(batch)
+            .await
+            .map_err(|e| commit_failed("the store of a matchmaker cannot be formatted", e))?;
         Ok(())
     }
 }

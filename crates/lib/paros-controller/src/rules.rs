@@ -246,13 +246,11 @@ fn stopped_set(
         .map(|feedback| feedback.set.clone())
         .next()?;
     let holds = |id: MatchmakerId| {
-        view.matchmakers()
-            .get(&id)
-            .is_some_and(|aged| {
-                aged.age <= policy.max_age
-                    && aged.feedback.set == set
-                    && (aged.feedback.active || aged.feedback.stopped)
-            })
+        view.matchmakers().get(&id).is_some_and(|aged| {
+            aged.age <= policy.max_age
+                && aged.feedback.set == set
+                && (aged.feedback.active || aged.feedback.stopped)
+        })
     };
     let mut free = spares.iter().copied().filter(|id| {
         !set.contains(*id)

@@ -18,7 +18,9 @@
 //! `counters()` of its deployment.
 
 use crate::contract::write::RetireMark;
-use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId};
+use crate::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
+};
 use crate::types::{Ballot, NodeId};
 
 /// What a [`crate::node::ColocatedNode`] reports.

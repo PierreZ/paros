@@ -36,8 +36,7 @@ use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address,
-    rpc_config,
+    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address, rpc_config,
 };
 
 /// The id of the journal.
@@ -149,7 +148,6 @@ impl Process for Machine {
             &matchmaker_dir,
             matchmaker_id,
             store,
-            true,
         )
         .await
         .map_err(failed)?;

@@ -102,12 +102,7 @@ fn reconfigure(matchmaker: &mut Matchmaker, purpose: ReconfigurePurpose) -> Reco
 }
 
 fn stop(matchmaker: &mut Matchmaker) {
-    let outcome = reconfigure(
-        matchmaker,
-        ReconfigurePurpose::Stop {
-            generation: G0,
-        },
-    );
+    let outcome = reconfigure(matchmaker, ReconfigurePurpose::Stop { generation: G0 });
     assert!(
         matches!(outcome, ReconfigureOutcome::Stopped { .. }),
         "{outcome:?}"

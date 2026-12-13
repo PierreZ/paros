@@ -102,7 +102,7 @@ fn route(
 #[test]
 fn a_lost_learned_from_an_activated_member_is_recovered_by_the_re_sent_chosen() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     exchange(&mut r, &mut pool, &[]);
@@ -124,11 +124,11 @@ fn a_lost_learned_from_an_activated_member_is_recovered_by_the_re_sent_chosen() 
         vec![
             ReconfigurerStep::Published {
                 old_remaining: 1,
-                new_remaining: 1,
+                new_remaining: 2,
             },
             ReconfigurerStep::Published {
                 old_remaining: 0,
-                new_remaining: 1,
+                new_remaining: 2,
             },
         ]
     );
@@ -161,7 +161,7 @@ fn a_lost_learned_from_an_activated_member_is_recovered_by_the_re_sent_chosen() 
 #[test]
 fn a_handover_replaces_one_matchmaker_by_a_spare() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     assert!(r.is_busy());
@@ -230,7 +230,7 @@ fn a_handover_replaces_one_matchmaker_by_a_spare() {
 #[test]
 fn a_duplicate_ack_is_ignored_and_never_resets_the_stall_clock() {
     let mut pool = pool(5, &[0, 1, 2, 3, 4]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2, 3, 4]), ids(&[0, 1, 2]))
         .expect("start");
     // One freeze: counted, three short of the quorum of five.
@@ -272,7 +272,7 @@ fn a_duplicate_ack_is_ignored_and_never_resets_the_stall_clock() {
 #[test]
 fn a_short_decree_quorum_reports_what_is_missing() {
     let mut pool = pool(6, &[0, 1, 2, 3, 4]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2, 3, 4]), ids(&[0, 1, 5]))
         .expect("start");
     // Freeze a quorum, bootstrap every proposed member, open the decree.
@@ -318,7 +318,7 @@ fn a_short_decree_quorum_reports_what_is_missing() {
         steps,
         vec![ReconfigurerStep::Published {
             old_remaining: 2,
-            new_remaining: 1
+            new_remaining: 2
         }]
     );
 }
@@ -348,7 +348,7 @@ fn a_reconstruction_counts_same_ballot_disagreements() {
         ));
         disagreeing[i].ready().advance();
     }
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 2]))
         .expect("start");
     // The two disagreeing members close the stop.
@@ -366,7 +366,7 @@ fn a_reconstruction_counts_same_ballot_disagreements() {
         ));
         mm.ready().advance();
     }
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 2]))
         .expect("start");
     assert_eq!(
@@ -482,7 +482,7 @@ fn the_first_write_closes_at_a_majority_and_a_late_member_activates() {
 #[test]
 fn a_learner_that_only_recorded_does_not_count_for_the_successor() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     while !matches!(r.phase(), ReconfigurerPhase::Publishing { .. }) {
@@ -505,14 +505,14 @@ fn a_learner_that_only_recorded_does_not_count_for_the_successor() {
         r.on_reply(learned(0, 0)),
         ReconfigurerStep::Published {
             old_remaining: 1,
-            new_remaining: 2
+            new_remaining: 3
         }
     );
     assert_eq!(
         r.on_reply(learned(1, 1)),
         ReconfigurerStep::Published {
             old_remaining: 0,
-            new_remaining: 1
+            new_remaining: 2
         }
     );
     assert_eq!(
@@ -523,6 +523,15 @@ fn a_learner_that_only_recorded_does_not_count_for_the_successor() {
     // Matchmaker 0 activates and answers again: now it counts.
     assert_eq!(
         r.on_reply(learned(0, 1)),
+        ReconfigurerStep::Published {
+            old_remaining: 0,
+            new_remaining: 1
+        }
+    );
+    // The publication ends once every member of the successor serves it:
+    // this reconfigurer holds the bootstrap that a late member needs.
+    assert_eq!(
+        r.on_reply(learned(3, 1)),
         ReconfigurerStep::Done {
             successor: set(1, &[0, 1, 3])
         }
@@ -534,7 +543,7 @@ fn a_learner_that_only_recorded_does_not_count_for_the_successor() {
 #[test]
 fn a_dead_matchmaker_is_replaced_without_its_cooperation() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     for _ in 0..8 {
@@ -556,8 +565,8 @@ fn a_dead_matchmaker_is_replaced_without_its_cooperation() {
 #[test]
 fn concurrent_incompatible_proposals_are_serialized_by_the_decree() {
     let mut pool = pool(6, &[0, 1, 2]);
-    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 0);
-    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 0);
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 1);
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 2);
     r1.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3])).expect("r1");
     r2.start(&set(0, &[0, 1, 2]), ids(&[1, 2, 4])).expect("r2");
     // Both freeze and bootstrap.
@@ -605,14 +614,14 @@ fn concurrent_incompatible_proposals_are_serialized_by_the_decree() {
 #[test]
 fn a_late_reconfigurer_adopts_the_successor_it_finds() {
     let mut pool = pool(5, &[0, 1, 2]);
-    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 0);
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 1);
     r1.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3])).expect("r1");
     for _ in 0..8 {
         exchange(&mut r1, &mut pool, &[]);
         r1.resend();
     }
     assert!(!r1.is_busy());
-    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 0);
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 2);
     r2.start(&set(0, &[0, 1, 2]), ids(&[2, 4])).expect("r2");
     let steps = exchange(&mut r2, &mut pool, &[]);
     assert!(
@@ -627,7 +636,7 @@ fn a_late_reconfigurer_adopts_the_successor_it_finds() {
 #[test]
 fn a_nacked_decree_reopens_above_the_refusing_promise() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(1), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(1), 1);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     // The freeze completes with no decree promise anywhere...
@@ -773,7 +782,7 @@ fn a_decree_opens_above_the_stop_quorums_promises() {
         ready.advance();
     }
     // Its fresh incarnation starts from nothing.
-    let mut r = MatchmakerReconfigurer::new(NodeId(1), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(1), 1);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     exchange(&mut r, &mut pool, &[]);
@@ -839,7 +848,7 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
     // check that never finished. The union still carries both.
     assert!(ask_retire(&mut pool[0], 8, Ballot::zero(), 0));
     assert!(ask_retire(&mut pool[1], 9, Ballot::zero(), 0));
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     for _ in 0..5 {
@@ -891,7 +900,11 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
 
 /// Deliver the queued requests of `r` to the matchmakers in `only`, and
 /// return the raw replies without folding them.
-fn raw(r: &mut MatchmakerReconfigurer, pool: &mut [Matchmaker], only: &[u64]) -> Vec<ReconfigureReply> {
+fn raw(
+    r: &mut MatchmakerReconfigurer,
+    pool: &mut [Matchmaker],
+    only: &[u64],
+) -> Vec<ReconfigureReply> {
     let mut out = Vec::new();
     let ready = r.ready();
     let requests = ready.requests().to_vec();
@@ -1006,7 +1019,7 @@ fn a_stale_stopped_reply_does_not_reuse_a_decree_ballot() {
 #[test]
 #[should_panic(expected = "an idle reconfigurer's clock is stopped")]
 fn an_idle_reconfigurer_with_a_running_clock_breaks_its_invariants() {
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.elapsed = 1;
     r.assert_invariants();
 }
@@ -1038,7 +1051,7 @@ fn one_registration(round: u64) -> JournalRegistry {
 /// handover.
 #[test]
 fn an_idle_reconfigurer_abandons_nothing() {
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     assert!(!r.abandon(), "an idle reconfigurer has nothing to abandon");
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
@@ -1061,7 +1074,7 @@ fn a_refusal_supersedes_only_with_a_later_set() {
         },
     };
     let started = || {
-        let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+        let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
         r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
             .expect("start");
         r
@@ -1093,7 +1106,7 @@ fn a_refusal_supersedes_only_with_a_later_set() {
 /// is counted.
 #[test]
 fn a_frozen_report_below_its_watermark_is_ignored() {
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     let stopped = |registry: JournalRegistry| ReconfigureReply {
@@ -1119,7 +1132,7 @@ fn a_frozen_report_below_its_watermark_is_ignored() {
 #[test]
 fn a_decree_answer_of_another_ballot_is_ignored() {
     let mut pool = pool(4, &[0, 1, 2]);
-    let mut r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
         .expect("start");
     exchange(&mut r, &mut pool, &[]);
@@ -1171,6 +1184,6 @@ fn a_history_below_its_watermark_is_caught() {
 #[test]
 #[should_panic(expected = "a re-send never drops a queued request")]
 fn a_re_send_that_drops_a_request_breaks_its_postcondition() {
-    let r = MatchmakerReconfigurer::new(NodeId(7), 0);
+    let r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.assert_requests_since(1);
 }

@@ -120,15 +120,7 @@ impl Machines {
         let disk = self.disks.borrow()[&id].clone();
         let clock = self.clock.clone();
         let (program, random) = (self.program.clone(), Draws(Cell::new(1)));
-        run_node(
-            &self.config,
-            id,
-            disk,
-            program,
-            clock,
-            random,
-        )
-        .await
+        run_node(&self.config, id, disk, program, clock, random).await
     }
 
     /// A machine comes back with an empty disk under the new id `id`: the
@@ -198,14 +190,10 @@ impl Machines {
         });
     }
 
-    /// Matchmaker `id`, with a disk formatted for a member of the first set,
-    /// or fresh for a spare.
+    /// Matchmaker `id`, with a disk that holds the identity mark: a member
+    /// of the first set serves generation 0, a spare waits for a handover.
     fn spawn_matchmaker(&self, executor: &mut Executor, id: MatchmakerId) {
-        let store = if self.config.matchmaker_members.contains(&id) {
-            MemRegistry::formatted()
-        } else {
-            MemRegistry::default()
-        };
+        let store = MemRegistry::formatted();
         let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
         let config = self.config.clone();
         let network = self.wire(&config.matchmakers[&id]);

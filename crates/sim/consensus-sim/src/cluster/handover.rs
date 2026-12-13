@@ -25,8 +25,8 @@
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::matchmaker::{
-    MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase, ReconfigurePurpose,
-    ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
+    MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase, ReconfigurePurpose, ReconfigureReply,
+    ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{MatchmakerReconfigurer, NodeId};
@@ -244,13 +244,9 @@ impl Cluster {
         target: Vec<MatchmakerId>,
         cx: &mut Cx<'_, Self>,
     ) -> bool {
-        let busy_elsewhere = self
-            .owners
-            .iter()
-            .enumerate()
-            .any(|(i, site)| {
-                i != Self::index(index) && site.live.as_ref().is_some_and(|o| o.reconfigurer.is_busy())
-            });
+        let busy_elsewhere = self.owners.iter().enumerate().any(|(i, site)| {
+            i != Self::index(index) && site.live.as_ref().is_some_and(|o| o.reconfigurer.is_busy())
+        });
         let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
             return false;
         };
@@ -380,7 +376,10 @@ impl Cluster {
         owner.stuck_for = if out { owner.stuck_for + 1 } else { 0 };
         if owner.stuck_for >= HEAL_TICKS {
             let target = self.heal_target(&set);
-            sometimes!(target.as_slice() == set.members(), reach::OWNER_SELF_HANDOVER);
+            sometimes!(
+                target.as_slice() == set.members(),
+                reach::OWNER_SELF_HANDOVER
+            );
             let _ = self.start_owner(index, &set, target, cx);
         }
     }
@@ -584,7 +583,10 @@ impl Cluster {
                 ReconfigurerPhase::Idle => {}
                 ReconfigurerPhase::Stopping { old, target, .. } => {
                     sets.push(old.clone());
-                    sets.push(MatchmakerSet::new(MatchmakerGeneration(old.generation.0 + 1), target.clone()));
+                    sets.push(MatchmakerSet::new(
+                        MatchmakerGeneration(old.generation.0 + 1),
+                        target.clone(),
+                    ));
                 }
                 ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
                 | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {

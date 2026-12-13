@@ -63,15 +63,9 @@ fn registration(members: &[u64]) -> Registration {
     }
 }
 
-async fn formatted(dir: &Dir, member: bool) -> MatchmakerStore<TokioStorageProvider> {
+async fn formatted(dir: &Dir) -> MatchmakerStore<TokioStorageProvider> {
     let provider = TokioStorageProvider::new();
-    MatchmakerStore::format(
-        provider.clone(),
-        dir.path(),
-        ID,
-        JournalConfig::small(),
-        member,
-    )
+    MatchmakerStore::format(provider.clone(), dir.path(), ID, JournalConfig::small())
     .await
     .expect("format");
     MatchmakerStore::new(provider, dir.path(), ID, JournalConfig::small())
@@ -86,14 +80,11 @@ fn same_as(image: &MemRegistry, reference: &MemRegistry) {
 }
 
 #[test]
-fn a_member_boots_formatted_and_a_spare_does_not() {
-    let member = Dir::new("mm-member");
-    let spare = Dir::new("mm-spare");
+fn every_new_store_holds_the_identity_mark() {
+    let store = Dir::new("mm-new");
     run(async {
-        let image = formatted(&member, true).await.load().await.expect("load");
+        let image = formatted(&store).await.load().await.expect("load");
         same_as(&image, &MemRegistry::formatted());
-        let image = formatted(&spare, false).await.load().await.expect("load");
-        same_as(&image, &MemRegistry::default());
     });
 }
 
@@ -154,7 +145,7 @@ fn every_write_reads_back_as_the_reference_holds_it() {
         }],
     ];
     run(async {
-        let mut store = formatted(&dir, true).await;
+        let mut store = formatted(&dir).await;
         store.load().await.expect("load");
         let mut reference = MemRegistry::formatted();
         for batch in &batches {
@@ -168,7 +159,7 @@ fn every_write_reads_back_as_the_reference_holds_it() {
         // positions ride from batch to batch in the store, so no record
         // lands on a position another record holds.
         let carried = Dir::new("mm-writes-carried");
-        let mut store = formatted(&carried, true).await;
+        let mut store = formatted(&carried).await;
         store.load().await.expect("load");
         for batch in &batches {
             store.persist(batch).await.expect("persist");
@@ -185,7 +176,7 @@ fn every_write_reads_back_as_the_reference_holds_it() {
 fn a_double_fault_of_the_last_batch_refuses_as_damage() {
     let dir = Dir::new("mm-double-fault");
     run(async {
-        let mut store = formatted(&dir, true).await;
+        let mut store = formatted(&dir).await;
         store.load().await.expect("load");
         let last = ballot(0x0123_4567_89ab_cdef);
         store

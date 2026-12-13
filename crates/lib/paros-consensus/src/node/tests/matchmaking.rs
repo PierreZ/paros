@@ -1536,9 +1536,7 @@ fn a_below_watermark_refusal_lifts_the_next_campaign_above_the_watermark() {
 #[test]
 fn a_refusal_without_a_successor_keeps_the_set_and_the_round_floor() {
     for refusal in [
-        MatchRefusal::Stopped {
-            successor: None,
-        },
+        MatchRefusal::Stopped { successor: None },
         MatchRefusal::Inactive,
         MatchRefusal::Generation { current: set_at(0) },
     ] {
@@ -1627,9 +1625,7 @@ fn a_late_refusal_naming_a_later_set_supersedes_the_believed_set() {
     }
     for late in [
         MatchRefusal::Generation { current: set_at(0) },
-        MatchRefusal::Stopped {
-            successor: None,
-        },
+        MatchRefusal::Stopped { successor: None },
         MatchRefusal::Inactive,
     ] {
         let (mut n, b) = campaigning();

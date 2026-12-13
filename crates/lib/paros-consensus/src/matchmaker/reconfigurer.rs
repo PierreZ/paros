@@ -200,8 +200,10 @@ pub enum ReconfigurerStep {
         /// Accepts still missing.
         remaining: usize,
     },
-    /// One more member learned the chosen successor; `old_remaining` and
-    /// `new_remaining` more before each set's quorum has.
+    /// One more member learned the chosen successor; `old_remaining` more
+    /// before a quorum of the replaced set has, and `new_remaining` more
+    /// before every member of the successor serves it (a quorum, when this
+    /// reconfigurer holds no bootstrap of the successor).
     Published {
         /// Learners still missing in the replaced generation.
         old_remaining: usize,
@@ -232,7 +234,10 @@ pub enum ReconfigurerStep {
         /// The chosen successor.
         successor: MatchmakerSet,
     },
-    /// Publishing completed: back to idle.
+    /// Publishing completed: a quorum of the replaced set knows the
+    /// successor, and every member of the successor serves it (a quorum,
+    /// when this reconfigurer holds no bootstrap of the successor). Back
+    /// to idle.
     Done {
         /// The chosen successor.
         successor: MatchmakerSet,
@@ -492,29 +497,46 @@ impl MatchmakerReconfigurer {
                 boot_acks,
                 old_acks,
                 new_acks,
-            } => {
-                assert!(
-                    successor.generation == old.generation.next(),
-                    "a published successor is the next generation"
-                );
-                assert!(
-                    bootstrap.as_ref().is_none_or(|b| b.set == *successor),
-                    "a published bootstrap is the successor's"
-                );
-                assert!(
-                    boot_acks.iter().all(|m| successor.contains(*m)),
-                    "only members of the successor hold its bootstrap"
-                );
-                assert!(
-                    old_acks.iter().all(|m| old.contains(*m)),
-                    "only members of the replaced set count toward its quorum"
-                );
-                assert!(
-                    new_acks.iter().all(|m| successor.contains(*m)),
-                    "only members of the successor count toward its quorum"
-                );
-            }
+            } => Self::assert_publishing(
+                old,
+                successor,
+                bootstrap.as_ref(),
+                boot_acks,
+                old_acks,
+                new_acks,
+            ),
         }
+    }
+
+    /// The invariants of the `Publishing` phase.
+    fn assert_publishing(
+        old: &MatchmakerSet,
+        successor: &MatchmakerSet,
+        bootstrap: Option<&PendingBootstrap>,
+        boot_acks: &BTreeSet<MatchmakerId>,
+        old_acks: &BTreeSet<MatchmakerId>,
+        new_acks: &BTreeSet<MatchmakerId>,
+    ) {
+        assert!(
+            successor.generation == old.generation.next(),
+            "a published successor is the next generation"
+        );
+        assert!(
+            bootstrap.is_none_or(|b| b.set == *successor),
+            "a published bootstrap is the successor's"
+        );
+        assert!(
+            boot_acks.iter().all(|m| successor.contains(*m)),
+            "only members of the successor hold its bootstrap"
+        );
+        assert!(
+            old_acks.iter().all(|m| old.contains(*m)),
+            "only members of the replaced set count toward its quorum"
+        );
+        assert!(
+            new_acks.iter().all(|m| successor.contains(*m)),
+            "only members of the successor count toward its quorum"
+        );
     }
 
     /// Where the reconfigurer stands.
@@ -883,7 +905,9 @@ impl MatchmakerReconfigurer {
     fn freeze_and_bootstrap_requests(&self) -> Vec<(MatchmakerId, ReconfigureRequest)> {
         let me = self.node;
         let mut queue = Vec::new();
-        let bootstrap_to = |queue: &mut Vec<_>, bootstrap: &PendingBootstrap, held: &dyn Fn(&MatchmakerId) -> bool| {
+        let bootstrap_to = |queue: &mut Vec<_>,
+                            bootstrap: &PendingBootstrap,
+                            held: &dyn Fn(&MatchmakerId) -> bool| {
             for m in bootstrap.set.members().iter().filter(|m| !held(m)) {
                 queue.push((
                     *m,
@@ -926,7 +950,10 @@ impl MatchmakerReconfigurer {
             } => bootstrap_to(&mut queue, bootstrap, &|m| {
                 boot_acks.contains(m) || new_acks.contains(m)
             }),
-            ReconfigurerPhase::Idle | ReconfigurerPhase::Publishing { bootstrap: None, .. } => {}
+            ReconfigurerPhase::Idle
+            | ReconfigurerPhase::Publishing {
+                bootstrap: None, ..
+            } => {}
         }
         // Only a member that has not answered is asked again.
         assert!(
@@ -1295,8 +1322,8 @@ impl MatchmakerReconfigurer {
                 bootstrap,
                 boot_acks,
                 ..
-            } => (&bootstrap.set, boot_acks),
-            ReconfigurerPhase::Publishing {
+            }
+            | ReconfigurerPhase::Publishing {
                 bootstrap: Some(bootstrap),
                 boot_acks,
                 ..
@@ -1322,6 +1349,7 @@ impl MatchmakerReconfigurer {
         let ReconfigurerPhase::Publishing {
             old,
             successor,
+            bootstrap,
             old_acks,
             new_acks,
             ..
@@ -1356,7 +1384,28 @@ impl MatchmakerReconfigurer {
                 "a counted successor member is tallied"
             );
         }
-        if old.has_quorum(old_acks) && successor.has_quorum(new_acks) {
+        // An owner that holds the bootstrap of the successor publishes until
+        // every member serves it: the first write closed at a majority, and
+        // only this owner can hand a member that missed it the bootstrap
+        // (`specs/tla/handover-heal/`, the control `nopub`). An owner whose
+        // decree adopted another owner's set holds no bootstrap to give,
+        // and stops at a majority.
+        let new_remaining = if bootstrap.is_some() {
+            successor
+                .members()
+                .iter()
+                .filter(|m| !new_acks.contains(m))
+                .count()
+        } else {
+            successor.remaining(new_acks)
+        };
+        if old.has_quorum(old_acks) && new_remaining == 0 {
+            if bootstrap.is_some() {
+                probe!(
+                    reachable,
+                    "reconfigurer: every member of the successor serves it"
+                );
+            }
             let successor = successor.clone();
             self.phase = ReconfigurerPhase::Idle;
             self.pending.clear();
@@ -1364,7 +1413,7 @@ impl MatchmakerReconfigurer {
         }
         ReconfigurerStep::Published {
             old_remaining: old.remaining(old_acks),
-            new_remaining: successor.remaining(new_acks),
+            new_remaining,
         }
     }
 

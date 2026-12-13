@@ -1057,14 +1057,7 @@ mod tests {
 
     /// Boots node 1 of `config` on `image`; the boot must end at once.
     fn boot(config: &JournalConfig, image: Option<MemStorage>) -> Result<(), TaskError> {
-        let run = run_node(
-            config,
-            NodeId(1),
-            NodeDisk(image),
-            Unused,
-            Unused,
-            Unused,
-        );
+        let run = run_node(config, NodeId(1), NodeDisk(image), Unused, Unused, Unused);
         match pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))

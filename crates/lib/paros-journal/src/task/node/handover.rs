@@ -113,10 +113,7 @@ where
             // A stable leader meets a set that a handover stopped and did
             // not finish: it finishes nothing; the controller orders it.
             MatchmakerStep::Gc(GcStep::Frozen { .. }) => {
-                probe!(
-                    reachable,
-                    "paros-journal: handover: a frozen gc answer leaves the finish to the controller"
-                );
+                probe!(reachable, "paros-journal: handover: a frozen gc answer waits");
                 Ok(())
             }
             MatchmakerStep::Match(_) | MatchmakerStep::Gc(_) => Ok(()),

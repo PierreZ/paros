@@ -46,14 +46,11 @@ use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
-use paros_consensus::node::{
-    BeliefSource, Delegation, ProposeResult, ReconfigureResult,
-};
+use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
-    Ballot, ColocatedNode, Config, Message, NodeId, ProxyLeader,
-    ReplicaNode, Slot, Value, WriteOp,
+    Ballot, ColocatedNode, Config, Message, NodeId, ProxyLeader, ReplicaNode, Slot, Value, WriteOp,
 };
 
 use crate::cluster::sites::{MatchmakerSite, NodeSite, ProxySite, ReplicaSite};
@@ -194,15 +191,18 @@ pub mod reach {
     /// A matchmaker lost its disk, and booted inactive.
     pub const MATCHMAKER_WIPED: &str = "cluster: a wiped matchmaker booted inactive";
     /// A matchmaker that served a later generation lost its disk.
-    pub const MATCHMAKER_WIPED_LATER: &str = "cluster: a matchmaker of a later generation lost its disk";
+    pub const MATCHMAKER_WIPED_LATER: &str =
+        "cluster: a matchmaker of a later generation lost its disk";
     /// An owner started a handover while the other owner ran one.
     pub const OWNERS_AT_ONCE: &str = "cluster: two owners ran a handover at once";
     /// An owner's decree adopted the set of another owner.
     pub const OWNER_SUPERSEDED: &str = "cluster: an owner's decree chose another owner's set";
     /// An owner finished a stopped set with a spare in place of a member.
-    pub const OWNER_FINISH_WITH_SPARE: &str = "cluster: an owner finished a stopped set with a spare";
+    pub const OWNER_FINISH_WITH_SPARE: &str =
+        "cluster: an owner finished a stopped set with a spare";
     /// An owner told a matchmaker left behind the set in force.
-    pub const OWNER_PUBLISHED_BEHIND: &str = "cluster: an owner told a matchmaker left behind the set";
+    pub const OWNER_PUBLISHED_BEHIND: &str =
+        "cluster: an owner told a matchmaker left behind the set";
     /// An owner handed the set in force over to itself.
     pub const OWNER_SELF_HANDOVER: &str = "cluster: an owner handed the set in force to itself";
     /// An owner crashed while it froze a set.

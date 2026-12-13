@@ -1,8 +1,8 @@
 //! The parties of a cluster: each state machine with its disk.
 
-use paros_consensus::membership::MatchmakerSet;
 use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::write::AcceptorWrite;
+use paros_consensus::membership::MatchmakerSet;
 
 use paros_consensus::matchmaker::{
     FromMatchmaker, GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig, MemRegistry,

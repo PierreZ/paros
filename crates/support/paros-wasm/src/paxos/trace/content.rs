@@ -1221,9 +1221,7 @@ mod tests {
             "No. I refuse ballot 2.0: it is frozen, and its successor is generation 2 = {0, 3}."
         );
         assert_eq!(
-            refused(MatchRefusal::Stopped {
-                successor: None,
-            }),
+            refused(MatchRefusal::Stopped { successor: None }),
             "No. I refuse ballot 2.0: it is frozen, and no successor is chosen yet."
         );
         assert_eq!(

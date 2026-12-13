@@ -40,7 +40,6 @@ pub use matchmaker::run_matchmaker;
 pub use node::run_node;
 pub use paros_controller::Policy;
 
-
 use std::io;
 
 use paros_consensus::NodeId;

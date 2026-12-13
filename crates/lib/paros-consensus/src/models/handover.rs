@@ -1743,7 +1743,12 @@ impl World {
             return;
         }
         let target = top.members().to_vec();
-        if self.node(node).reconfigurer.start(&top, target.clone()).is_ok() {
+        if self
+            .node(node)
+            .reconfigurer
+            .start(&top, target.clone())
+            .is_ok()
+        {
             self.started.insert(target);
             self.reach.healed += 1;
             self.queue_requests(node);

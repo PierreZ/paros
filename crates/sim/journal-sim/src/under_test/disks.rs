@@ -222,7 +222,6 @@ impl Disks {
         &self,
         ctx: &SimContext,
         task: TaskId,
-        member: bool,
     ) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
@@ -232,7 +231,6 @@ impl Disks {
                 &matchmaker_dir(task),
                 id,
                 store_config(),
-                member,
             )
             .await?;
             self.lock().insert(task, Disk::Matchmaker);
