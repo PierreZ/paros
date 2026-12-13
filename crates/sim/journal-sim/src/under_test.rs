@@ -931,10 +931,11 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 
 /// The stop of a task whose store failed with `error`: an operating
 /// failure of the disk restarts the process, and a refusal of the store
-/// fails the seed. A refusal on evidence of damage never gets here: the
-/// task lost its state ([`damaged`]). A refusal while the store formats
-/// (the program's first boot of the task) or on a broken rule of the store
-/// is a finding of the system or of the store.
+/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// the node lost its state ([`damaged`]). A matchmaker store takes no
+/// storage fault, so its refusal here is a finding, as is a refusal while
+/// a store formats (the program's first boot of the task) or on a broken
+/// rule of the store.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -952,7 +953,7 @@ fn task_stopped(error: TaskError) -> Stop {
     }
 }
 
-/// Does `task` stay down in this iteration? A retired node and a task whose
+/// Does `task` stay down in this iteration? A retired node and a node whose
 /// store refused on damage never run again under their id; a node whose
 /// disk moonpool wiped is recorded once. A wiped matchmaker breaks the
 /// contract of the journal.

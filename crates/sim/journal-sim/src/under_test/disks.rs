@@ -86,12 +86,16 @@ const MATCHMAKER_PREFIX: &str = "matchmaker-";
 
 /// Is `path` a file of a matchmaker store, or its directory?
 ///
-/// Matchmaker stores take no storage fault (Pierre, 2026-12-13): the
-/// behaviour of a matchmaker whose store fails is not decided, so its
-/// files are exempt from every storage fault family, at every level. A
-/// matchmaker still reboots, and its unsynced writes still resolve to old
-/// or new on a crash. The test is on a whole component of the path, so a
-/// file that the store writes and renames in its directory is exempt too.
+/// Matchmaker stores take no storage fault: the behaviour of a matchmaker
+/// whose store fails is not decided (L28 of
+/// `docs/architecture/12-known-limits-v1.md`), so its files are exempt
+/// from every storage fault family, at every level. A matchmaker still
+/// reboots, and its unsynced writes still resolve to old or new on a
+/// crash. The test is on a whole component of the path, so a file that the
+/// store writes and renames in its directory is exempt too. moonpool also
+/// guards each directory that holds an exempt entry, so the `journal`
+/// directory of a process that runs a matchmaker never fails a directory
+/// sync, also for the nodes of that process.
 #[must_use]
 pub fn is_matchmaker_path(path: &str) -> bool {
     path.split('/').any(|part| {

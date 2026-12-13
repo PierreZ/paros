@@ -211,7 +211,11 @@ when its part is built again.
   matchmaker down for good (rule 3b of `paros-controller` then replaces it, as a silent
   member). paros-journal has an identity mark for a node, none for a matchmaker; journal-sim
   never loses a matchmaker store (a wipe of a matchmaker process is out of its contract). An
-  identity mark for a matchmaker store would close it.
+  identity mark for a matchmaker store would close it. What a matchmaker does when its store
+  fails is not decided (Pierre, 2026-12-13), and the coordination of the matchmakers and the
+  controller will be designed again. Until then the upper crates have no rule for a lost
+  matchmaker store, and journal-sim exempts the matchmaker stores from every storage fault
+  family (moonpool `storage_exempt`); a matchmaker still reboots.
 - **L29. The scope of the journal library, stage 1** (the plan of the stage 1 close-out, agreed
   by Pierre on 2026-12-12). These limits are choices, not faults. Each one is lifted only for a
   user that needs it: stage 2 lifts the first one for the election library, and parosd is the
@@ -231,7 +235,7 @@ when its part is built again.
     under its id, and the controller moves the journal onto a spare. A matchmaker has no
     identity mark, so the deployment keeps a matchmaker with a lost store down, and rule 3b
     of `paros-controller` replaces it (L28). journal-sim never wipes the disk of a
-    matchmaker process.
+    matchmaker process, and no matchmaker store takes a storage fault (L28).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each
     task (a node, a matchmaker, a controller) serves that journal alone. A runtime of
     paros-journal-moonpool can carry the tasks of many journals, each at its own address. A

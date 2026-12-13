@@ -1352,10 +1352,7 @@ impl Operator<'_> {
                 _ => None,
             })
             .collect();
-        let lost = self.damaged(|event| match event {
-            Event::Damaged { acceptor } => Some(acceptor.0),
-            _ => None,
-        });
+        let lost = self.damaged_nodes();
         pool.iter()
             .filter(|id| !retired.contains(id) && !lost.contains(id))
             .filter(|id| members.contains(id) || !(voted.contains(id) || self.seen.contains(id)))
@@ -1378,14 +1375,15 @@ impl Operator<'_> {
         .await;
     }
 
-    /// The tasks whose store refused on damage, as `pick` reads them from
-    /// the events of the run.
-    fn damaged(&self, pick: impl Fn(&Event) -> Option<u64>) -> BTreeSet<TaskId> {
+    /// The nodes whose store refused on damage in this run.
+    fn damaged_nodes(&self) -> BTreeSet<TaskId> {
         self.registry
             .since(0)
             .iter()
-            .filter_map(|event| pick(&event.event))
-            .filter_map(|id| u16::try_from(id).ok().map(TaskId))
+            .filter_map(|event| match event.event {
+                Event::Damaged { acceptor } => u16::try_from(acceptor.0).ok().map(TaskId),
+                _ => None,
+            })
             .collect()
     }
 
