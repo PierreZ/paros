@@ -138,9 +138,6 @@ const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
     install_ticks: 20,
-    // Never used as it is: `controller_pace` sets the size of the drawn
-    // set, and the operator's handovers change it (`ChosenMatchmakers`).
-    matchmakers: 1,
 };
 
 /// The key of the pages of the core of a seed in its state.
@@ -218,14 +215,8 @@ const PACE: &str = "journal-sim controller pace";
 /// seconds of beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
-/// force (rule 9): the journal must stay safe and heal at any pace. A
-/// shrunk matchmaker set grows back to `matchmakers`, the size of the
-/// first set.
-fn controller_pace(
-    ctx: &SimContext,
-    tunables_tick: Duration,
-    matchmakers: usize,
-) -> (Policy, Duration) {
+/// force (rule 9): the journal must stay safe and heal at any pace.
+fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
     if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
         ctx.state().get::<(u64, u64, u64, u64)>(PACE)
     {
@@ -233,19 +224,12 @@ fn controller_pace(
             max_age,
             silent_windows,
             install_ticks,
-            matchmakers,
         };
         return (policy, Duration::from_millis(beat_ms));
     }
     let random = ctx.random();
     let (policy, beat) = if random.random_bool(0.5) {
-        (
-            Policy {
-                matchmakers,
-                ..CONTROLLER_POLICY
-            },
-            tunables_tick,
-        )
+        (CONTROLLER_POLICY, tunables_tick)
     } else {
         let beat_ms = random.random_range(25..251u64);
         // Rule 15 tells a member that missed its `Chosen` again at each
@@ -255,7 +239,6 @@ fn controller_pace(
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
             install_ticks: install_ms.div_ceil(beat_ms),
-            matchmakers,
         };
         (policy, Duration::from_millis(beat_ms))
     };
@@ -695,40 +678,6 @@ impl Retired {
 /// The key of the log of the controllers, in the state of the iteration.
 const CONTROLLERS: &str = "journal-sim controllers";
 
-/// The key of [`ChosenMatchmakers`] in the state of the run.
-const CHOSEN_MATCHMAKERS: &str = "journal-sim chosen matchmakers";
-
-/// The size of the matchmaker set that the operator chose last, as the
-/// program tells it to its controllers ([`Policy::matchmakers`]): zero
-/// until the first handover that the journal starts, then the size of the
-/// set that the last such handover named.
-#[derive(Clone, Default)]
-struct ChosenMatchmakers(Arc<std::sync::atomic::AtomicUsize>);
-
-impl ChosenMatchmakers {
-    fn of(state: &moonpool_sim::StateHandle) -> Self {
-        if let Some(chosen) = state.get::<ChosenMatchmakers>(CHOSEN_MATCHMAKERS) {
-            return chosen;
-        }
-        let chosen = Self::default();
-        state.publish(CHOSEN_MATCHMAKERS, chosen.clone());
-        chosen
-    }
-
-    /// The size that the last handover named, or `first` before any.
-    fn size(&self, first: usize) -> usize {
-        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => first,
-            size => size,
-        }
-    }
-
-    fn chose(&self, size: usize) {
-        assert!(size > 0, "a matchmaker set has a member");
-        self.0.store(size, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
 /// The longest life of a controller task in a seed that restarts it, apart
 /// from the restarts of its process: a third of the faulty phase. The
 /// shortest is two beats of the controller ([`controller`]).
@@ -838,15 +787,10 @@ async fn controller<N: paros_journal::ports::Network>(
     clock: MoonpoolClock<SimTimeProvider>,
     level: Level,
 ) -> Result<(), paros_journal::task::TaskError> {
-    let (policy, tick) = controller_pace(
-        ctx,
-        config.tunables.controller_tick,
-        config.matchmaker_members.len(),
-    );
+    let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
     let log = ControllerLog::of(ctx.state());
-    let chosen = ChosenMatchmakers::of(ctx.state());
     let registry = Registry::of(ctx.state());
     let restarts = controller_restarts_on(level);
     let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
@@ -863,17 +807,13 @@ async fn controller<N: paros_journal::ports::Network>(
             time: ctx.time().clone(),
             beat,
         };
-        let chosen = chosen.clone();
         let run = run_controller(
             &config,
             task_address(task),
             watched,
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
-            move || Policy {
-                matchmakers: chosen.size(policy.matchmakers),
-                ..policy
-            },
+            policy,
         );
         if !restarts || registry.quiet() {
             return run.await;
@@ -991,10 +931,11 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 
 /// The stop of a task whose store failed with `error`: an operating
 /// failure of the disk restarts the process, and a refusal of the store
-/// fails the seed. A refusal on evidence of damage never gets here: the
-/// task lost its state ([`damaged`]). A refusal while the store formats
-/// (the program's first boot of the task) or on a broken rule of the store
-/// is a finding of the system or of the store.
+/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// the node lost its state ([`damaged`]). A matchmaker store takes no
+/// storage fault, so its refusal here is a finding, as is a refusal while
+/// a store formats (the program's first boot of the task) or on a broken
+/// rule of the store.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -1012,7 +953,7 @@ fn task_stopped(error: TaskError) -> Stop {
     }
 }
 
-/// Does `task` stay down in this iteration? A retired node and a task whose
+/// Does `task` stay down in this iteration? A retired node and a node whose
 /// store refused on damage never run again under their id; a node whose
 /// disk moonpool wiped is recorded once. A wiped matchmaker breaks the
 /// contract of the journal.
@@ -1071,10 +1012,7 @@ impl Tasks for ParosJournal {
         let m = ctx.random().random_range(1..3usize);
         // A seed that wipes disks has a spare to heal onto.
         let spares = ctx.random().random_range(usize::from(wipes)..4);
-        // A seed whose disks may rot can lose a matchmaker store: it has a
-        // spare matchmaker to heal onto (rule 3b of the controller).
-        let rots = self.level >= Level::Rot;
-        let spare_matchmakers = ctx.random().random_range(usize::from(rots)..3);
+        let spare_matchmakers = ctx.random().random_range(0..3usize);
         // Every seed runs its controllers, as a journal does.
         let controllers = ctx.random().random_range(1..3usize);
         let nodes = 2 * f + 1;
@@ -1217,8 +1155,10 @@ impl Tasks for ParosJournal {
             return Ok(());
         }
         match ran {
-            Err(TaskError::Storage(ref error)) if storage::is_damage(error) => {
-                damaged(&disks, task, matchmaker, &recorder);
+            // A matchmaker store takes no storage fault: its refusal is a
+            // finding (`task_stopped`).
+            Err(TaskError::Storage(ref error)) if node && storage::is_damage(error) => {
+                damaged(&disks, task, &recorder);
                 ctx.shutdown().cancelled().await;
                 Ok(())
             }
@@ -1227,23 +1167,17 @@ impl Tasks for ParosJournal {
     }
 }
 
-/// Records that a store of `task` refused on evidence of damage: the task
-/// lost its state (the promises and votes of a node, the registry of a
-/// matchmaker), and it never runs again under its id. The
-/// shard gate of moonpool placed the damage only where the shard of the
-/// task can lose its copy (the stores publish their layout), so the journal
-/// heals: the controller replaces the node with a spare, and the matchmaker
-/// with a handover (rules 3a and 3b). A damaged store that the gate did not allow
-/// would be a red of the judges or of liveness.
-fn damaged(disks: &Disks, task: &Task, matchmaker: bool, recorder: &Recorder) {
+/// Records that a store of node `task` refused on evidence of damage: the
+/// node lost its promises and votes, and it never runs again under its id.
+/// The shard gate of moonpool placed the damage only where the shard of the
+/// nodes can lose a copy (the stores publish their layout), so the journal
+/// heals: the controller replaces the node with a spare. A damaged store
+/// that the gate did not allow would be a red of the judges or of liveness.
+fn damaged(disks: &Disks, task: &Task, recorder: &Recorder) {
     if disks.damage(task.id) {
-        recorder.damaged(matchmaker);
+        recorder.damaged();
     }
-    if matchmaker {
-        assert_sometimes!(true, "journal-sim: a matchmaker store refused on damage");
-    } else {
-        assert_sometimes!(true, "journal-sim: a node store refused on damage");
-    }
+    assert_sometimes!(true, "journal-sim: a node store refused on damage");
 }
 
 /// Checks that the run of a node on a blank disk ended with the refusal of
@@ -1289,7 +1223,8 @@ impl System for ParosJournal {
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
-        let builder = runner::processes(builder, Arc::new(*self));
+        let builder =
+            runner::processes(builder, Arc::new(*self)).storage_exempt(disks::is_matchmaker_path);
         // The rot levels also aim rot at the newest vote of a node while
         // another node is down: the case that keeps a repair probe open.
         if self.level >= Level::Rot {
@@ -1357,7 +1292,6 @@ impl System for ParosJournal {
             time: ctx.time().clone(),
             shards: ctx.shards(),
             hosts,
-            chosen: ChosenMatchmakers::of(ctx.state()),
         };
         // The connection ends when its network stops: the handle has no
         // way to send or to hear an answer any more.
@@ -1381,8 +1315,6 @@ struct ParosClient {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
-    /// What the program tells its controllers of the operator's choice.
-    chosen: ChosenMatchmakers,
 }
 
 /// The view of the simulation for a view of the journal.
@@ -1535,16 +1467,12 @@ impl ParosClient {
                 generation,
                 matchmakers,
             } => {
-                let matchmakers: Vec<_> = matchmakers.iter().copied().map(matchmaker_id).collect();
-                let size = matchmakers.len();
+                let matchmakers = matchmakers.iter().copied().map(matchmaker_id).collect();
                 match handle
                     .hand_over_matchmakers(MatchmakerGeneration(*generation), matchmakers)
                     .await
                 {
-                    Ok(generation) => {
-                        self.chosen.chose(size);
-                        ChangeAnswer::HandingOver(generation.0)
-                    }
+                    Ok(generation) => ChangeAnswer::HandingOver(generation.0),
                     Err(error) => change_refusal(error),
                 }
             }

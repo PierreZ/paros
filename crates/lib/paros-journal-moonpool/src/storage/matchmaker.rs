@@ -146,9 +146,8 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             .await
             .map_err(|e| failed("the store of a matchmaker does not read", e))?;
         for (position, read) in replayed {
-            // A damaged record of a matchmaker loses its state: the core
-            // replaces a matchmaker whose state is lost (a handover), and
-            // never repairs it in place.
+            // A damaged record of a matchmaker loses its state: the store
+            // refuses, and never repairs the record in place.
             let entry =
                 read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
             if position == SCALARS {

@@ -221,18 +221,6 @@ impl MatchmakerSite {
         !self.disk.hard_state().pending.is_empty()
     }
 
-    /// Every set that the disk names as a possible next set: the learned
-    /// successor, the target of the first `Stop`, the decree vote and the
-    /// pending bootstraps. A handover can still choose any of them.
-    pub(super) fn named_sets(&self) -> Vec<Vec<MatchmakerId>> {
-        let state = self.disk.hard_state();
-        let successor = state.successor.iter().map(|set| set.members().to_vec());
-        let target = state.target.iter().cloned();
-        let vote = state.decree.vote.iter().map(|(_, set)| set.clone());
-        let pending = state.pending.iter().map(|p| p.set.members().to_vec());
-        successor.chain(target).chain(vote).chain(pending).collect()
-    }
-
     /// The generation on disk.
     pub(super) fn generation(&self) -> paros_consensus::membership::MatchmakerGeneration {
         self.disk.hard_state().generation

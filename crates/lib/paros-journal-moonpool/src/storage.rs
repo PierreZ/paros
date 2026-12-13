@@ -46,9 +46,10 @@
 //! metainfo, a lost batch, a hint and its entry both damaged). The store
 //! then refuses with an error that [`is_damage`]: the task does not run
 //! again under its id, as on a wiped disk. A node is replaced by a spare
-//! (the journal controller), and a matchmaker by a handover, never repaired
-//! in place: its promises, votes and registrations are gone, and no peer
-//! holds what it promised.
+//! (the journal controller), never repaired in place: its promises and
+//! votes are gone, and no peer holds what it promised. What a program does
+//! with a matchmaker whose store lost its state is not decided
+//! (`docs/architecture/12-known-limits-v1.md`, L28).
 //!
 //! **Witness.** Every batch that writes also sets the metainfo (the node
 //! scalars, the matchmaker mark), so the high-water mark of moonpool-journal

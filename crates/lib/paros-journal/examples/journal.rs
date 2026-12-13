@@ -61,7 +61,6 @@ fn main() {
         max_age: 4,
         silent_windows: 2,
         install_ticks: 16,
-        matchmakers: 3,
     };
     machines.spawn(&mut executor, &[NodeId(5)], policy);
 

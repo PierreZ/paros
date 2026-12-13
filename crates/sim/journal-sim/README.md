@@ -202,7 +202,6 @@ majorities).
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
 | mark | `paros-journal: controller: order to finish a handover` | rule 3a: a handover that its node left is finished (#1715) |
-| mark | `paros-journal: controller: finish toward a new target` | rule 3a: a silent member of the kept target is replaced by a spare matchmaker |
 | mark | `paros-journal: controller: hand over off a stuck matchmaker` | rule 3b: a matchmaker that does not serve the set in force is replaced (#1736) |
 | mark | `paros-journal: controller: order to republish the set` | rule 15: a matchmaker that missed the publication is told the set (#1727) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
@@ -238,11 +237,7 @@ majorities).
 | mark | `journal-sim: a wipe that a withdrawn view would have kept` | the kill policy frees a process that only the view of a replaced matchmaker held |
 | mark | `journal-sim: a node store refused on damage` | rot that the shard gate allowed loses a node's state, and the journal heals onto a spare |
 | mark | `journal-sim: a node boots with a faulty record` | rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL) |
-| mark | `journal-sim: a matchmaker store refused on damage` | rot that the shard gate allowed loses a matchmaker's state, and the set goes on without it |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
-| mark | `paros-journal: handover: a finish gives way to a new target` | a node gives up its finish toward a target with a silent member for the retarget of rule 3a |
-| mark | `paros-journal: controller: finish toward a smaller target` | rule 3a drops a silent member that no spare replaces, and a majority of the target stays |
-| mark | `paros-journal: handover: a handover shrinks the set` | rule 3b hands the set over without its stuck members when no spare matchmaker answers |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 
 ### The recording wrappers: the judge of votes reads them

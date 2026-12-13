@@ -18,28 +18,3 @@ none    violation  ci
 eager   violation  ci
 # The rule with five matchmakers (two outside the set) and two faults.
 heal_two  pass     ci
-# Every matchmaker of the journal is in the set, so no spare is left: the
-# controller hands the set over without the stuck member, while the others
-# are a majority (`Shrink = "majority"`), and the set heals.
-shrink       pass       ci
-# Control: with no shrink, a fault with no spare left is never healed.
-noshrink     violation  ci
-# The shrink with five members, all in the set, and two faults.
-shrink_five  pass       ci
-# Control: the shrink drops only the stuck member it acts on. Two faults
-# leave a target with a stuck member, and that handover never ends.
-shrink_one   violation  ci
-# A spare is down for a while when a member stops for good: the controller
-# shrinks the set, then grows it back by one matchmaker once the spare
-# answers (`Restored`), and the set heals.
-grow         pass       ci
-# Control: with no growth, the shrunk set stays smaller than the size that
-# the caller chose, with a spare that answers.
-nogrow       violation  ci
-# The operator may name a set of two or three: growth aims at the size of
-# the set that it named last, so it never undoes a smaller set that the
-# operator chose (`KeepsChoice`), and a shrunk set still comes back to it.
-grow_ops     pass       ci
-# Control: growth aims at the size of `First`, and grows a set of two that
-# the operator chose.
-overgrow     violation  ci

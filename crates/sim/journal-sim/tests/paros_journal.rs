@@ -322,7 +322,6 @@ fn the_journal_survives_rot() {
     );
     for mark in [
         "journal-sim: a node store refused on damage",
-        "journal-sim: a matchmaker store refused on damage",
         "journal-sim: a node boots with a faulty record",
     ] {
         assert!(report.reached(mark), "no seed reached {mark:?}");

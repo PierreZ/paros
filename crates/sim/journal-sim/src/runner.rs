@@ -260,17 +260,11 @@ impl Recorder {
         });
     }
 
-    /// A store of the task refused on evidence of damage: it lost what it
-    /// promised and voted, or the registry of a matchmaker.
-    pub fn damaged(&self, matchmaker: bool) {
-        self.record(if matchmaker {
-            Event::MatchmakerDamaged {
-                matchmaker: MatchmakerRef(self.acceptor.0),
-            }
-        } else {
-            Event::Damaged {
-                acceptor: self.acceptor,
-            }
+    /// A store of the node refused on evidence of damage: it lost what it
+    /// promised and voted.
+    pub fn damaged(&self) {
+        self.record(Event::Damaged {
+            acceptor: self.acceptor,
         });
     }
 
