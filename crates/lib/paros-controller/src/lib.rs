@@ -39,7 +39,7 @@
 //! ```
 //! use paros_controller::{Decision, HoldReason, Policy, Spares, View, evaluate};
 //!
-//! let policy = Policy { max_age: 4, silent_windows: 2, install_ticks: 8 };
+//! let policy = Policy { max_age: 4, silent_windows: 2, install_ticks: 8, matchmakers: 3 };
 //! // A controller that starts knows nothing, so it holds.
 //! let view = View::new();
 //! assert_eq!(
@@ -57,8 +57,8 @@ pub use self::view::View;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
-/// The thresholds of the rules. Both are counts of the controller's
-/// inputs, never of time.
+/// The thresholds of the rules: counts of the controller's inputs, never
+/// of time, and the size of the matchmaker set that the caller chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Policy {
@@ -79,6 +79,12 @@ pub struct Policy {
     /// [`Policy::max_age`], so a member is silent only once its feedback is
     /// not fresh.
     pub install_ticks: u64,
+    /// The size of the matchmaker set that the caller chose. A shrink
+    /// (rules 3a and 3b, with no spare that answers) leaves the set
+    /// smaller; rule 3b grows it back by one spare at a time, up to this
+    /// size, once a spare answers (`Grow` of `specs/tla/handover-heal/`).
+    /// A set at or above it never grows. At least one.
+    pub matchmakers: usize,
 }
 
 /// What the caller offers to replace a member: the controller does not

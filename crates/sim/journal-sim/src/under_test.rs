@@ -138,6 +138,7 @@ const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
     install_ticks: 20,
+    matchmakers: 1,
 };
 
 /// The key of the pages of the core of a seed in its state.
@@ -215,8 +216,14 @@ const PACE: &str = "journal-sim controller pace";
 /// seconds of beats, and a beat of 25 to 250 ms. A program picks
 /// these, and a fast, tight controller acts while the leader still
 /// recovers (rule 8) or while the configuration before a move is still in
-/// force (rule 9): the journal must stay safe and heal at any pace.
-fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Duration) {
+/// force (rule 9): the journal must stay safe and heal at any pace. A
+/// shrunk matchmaker set grows back to `matchmakers`, the size of the
+/// first set.
+fn controller_pace(
+    ctx: &SimContext,
+    tunables_tick: Duration,
+    matchmakers: usize,
+) -> (Policy, Duration) {
     if let Some((max_age, silent_windows, install_ticks, beat_ms)) =
         ctx.state().get::<(u64, u64, u64, u64)>(PACE)
     {
@@ -224,12 +231,19 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
             max_age,
             silent_windows,
             install_ticks,
+            matchmakers,
         };
         return (policy, Duration::from_millis(beat_ms));
     }
     let random = ctx.random();
     let (policy, beat) = if random.random_bool(0.5) {
-        (CONTROLLER_POLICY, tunables_tick)
+        (
+            Policy {
+                matchmakers,
+                ..CONTROLLER_POLICY
+            },
+            tunables_tick,
+        )
     } else {
         let beat_ms = random.random_range(25..251u64);
         // Rule 15 tells a member that missed its `Chosen` again at each
@@ -239,6 +253,7 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
             max_age: random.random_range(1..9u64),
             silent_windows: random.random_range(1..SILENT_WINDOWS + 1),
             install_ticks: install_ms.div_ceil(beat_ms),
+            matchmakers,
         };
         (policy, Duration::from_millis(beat_ms))
     };
@@ -787,7 +802,11 @@ async fn controller<N: paros_journal::ports::Network>(
     clock: MoonpoolClock<SimTimeProvider>,
     level: Level,
 ) -> Result<(), paros_journal::task::TaskError> {
-    let (policy, tick) = controller_pace(ctx, config.tunables.controller_tick);
+    let (policy, tick) = controller_pace(
+        ctx,
+        config.tunables.controller_tick,
+        config.matchmaker_members.len(),
+    );
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
     let log = ControllerLog::of(ctx.state());

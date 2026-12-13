@@ -246,12 +246,15 @@ when its part is built again.
     on its own executor. moonpool comes from one git commit until it publishes, so neither
     crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
     the network are public: there is no tenant and no token.
-- **L30. A shrunk matchmaker set is not grown back** (§4.8, the retarget with too few spares,
-  Pierre 2026-12-12). When rot takes more matchmaker stores than there are spares, rule 3a of
-  `paros-controller` finishes the handover toward the target without its silent members, while
-  a majority of the target stays, and rule 3b hands the set in force over without its stuck
-  members. The set in force then has fewer members than the caller
-  named, and so survives fewer faults. Rule 3b replaces a member that does not serve the set,
-  one for one, or drops it; it does not add a member. A rule that grows the set back to the named size once
-  a spare answers needs the named size in a record of the journal (the size rules of L17), and
-  it is the step that decides this limit.
+- **L30. A shrunk matchmaker set survives fewer faults until it grows back** (§4.8, the
+  retarget with too few spares, Pierre 2026-12-12). When rot takes more matchmaker stores than
+  there are spares, rule 3a of `paros-controller` finishes the handover toward the target
+  without its silent members, while a majority of the target stays, and rule 3b hands the set
+  in force over without its stuck members. The set in force then has fewer members than the
+  caller chose, and survives fewer faults: a set of two survives none. Rule 3b grows it back by
+  one spare at a time once a spare answers and no member is stuck, up to
+  `Policy::matchmakers`. That size is the caller's policy, not a record of the journal (the
+  size rules of L17): two controllers with different policies can grow the set to different
+  sizes. A fault that lands before the set grows back can still leave the set beyond repair;
+  journal-sim's shard gate and consensus-sim's walk keep their faults inside what the set in
+  force survives.

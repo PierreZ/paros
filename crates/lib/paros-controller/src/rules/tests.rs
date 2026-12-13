@@ -15,6 +15,7 @@ const POLICY: Policy = Policy {
     max_age: 3,
     silent_windows: 2,
     install_ticks: 6,
+    matchmakers: 3,
 };
 
 /// The caller offers the spare nodes `spares` and no spare matchmaker.
@@ -671,6 +672,104 @@ fn rule_3b_shrinks_the_set_when_no_spare_matchmaker_answers() {
         evaluate(&view, &offer(&[], &[]), &POLICY),
         shrunk,
         "the same view, no spare offered"
+    );
+}
+
+/// The set of generation 1 that a shrink left, `[0, 1]`, both serving it,
+/// and the spare matchmakers `spares` with fresh feedback (outside any set).
+fn shrunk_two(config: &AcceptorConfig, spares: &[u64]) -> Vec<MatchmakerFeedback> {
+    let shrunk = set(1, &[0, 1]);
+    let first = set(0, &[0, 1, 2]);
+    let mut feedback = vec![
+        in_set(0, &shrunk, true, config),
+        in_set(1, &shrunk, true, config),
+    ];
+    feedback.extend(spares.iter().map(|id| in_set(*id, &first, false, config)));
+    feedback
+}
+
+#[test]
+fn rule_3b_grows_a_shrunk_set_back_when_a_spare_answers() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &shrunk_two(&config, &[5]),
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[5]), &POLICY),
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(1),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(5)],
+        }),
+        "a spare answers"
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Steady,
+        "no spare offered"
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[7]), &POLICY),
+        Decision::Steady,
+        "an offered spare that never answered"
+    );
+    // At the size that the caller chose, the set does not grow.
+    let two = Policy {
+        matchmakers: 2,
+        ..POLICY
+    };
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[5]), &two),
+        Decision::Steady,
+        "the size of the caller"
+    );
+    // A set grows only once it served `install_ticks`: a new member may
+    // still wait for its `Chosen`.
+    let mut early = View::new();
+    beats(
+        &mut early,
+        POLICY.install_ticks - 1,
+        &config,
+        &followers,
+        &shrunk_two(&config, &[5]),
+    );
+    assert_eq!(
+        evaluate(&early, &offer(&[], &[5]), &POLICY),
+        Decision::Steady,
+        "too early"
+    );
+}
+
+#[test]
+fn rule_3b_grows_a_set_one_spare_at_a_time() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &shrunk_two(&config, &[5, 7]),
+    );
+    let five = Policy {
+        matchmakers: 5,
+        ..POLICY
+    };
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[7, 5]), &five),
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(1),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(7)],
+        }),
+        "the first spare of the caller that answers"
     );
 }
 
@@ -1815,6 +1914,7 @@ fn a_policy_with_no_silent_window_is_refused() {
             max_age: 1,
             silent_windows: 0,
             install_ticks: 1,
+            matchmakers: 3,
         },
     );
 }

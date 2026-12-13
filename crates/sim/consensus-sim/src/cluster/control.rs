@@ -49,11 +49,14 @@ pub(super) const LAG: usize = 8;
 ///
 /// A matchmaker of the set in force is stuck once the set served for 32
 /// control rounds and it still does not serve it (rule 3b): longer than a
-/// handover takes to publish its `Chosen` to every member here.
+/// handover takes to publish its `Chosen` to every member here. A shrunk
+/// set grows back to the size of the set of generation 0
+/// ([`Cluster::policy`]).
 pub const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
     install_ticks: 32,
+    matchmakers: 3,
 };
 
 /// One round of feedback: each party that runs, as the driver read it.
@@ -91,6 +94,15 @@ pub(super) struct Controllers {
 }
 
 impl Cluster {
+    /// The policy of the controllers: [`POLICY`], with the size of the set
+    /// of generation 0 as the size that a shrunk set grows back to.
+    pub(super) fn policy(&self) -> Policy {
+        Policy {
+            matchmakers: self.bootstrap_matchmakers().len().max(1),
+            ..POLICY
+        }
+    }
+
     /// One control round: the views age by a tick, the driver gathers the
     /// feedback, each controller decides, and the driver carries the order.
     pub(super) fn control(&mut self, cx: &mut Cx<'_, Self>) {
@@ -106,6 +118,7 @@ impl Cluster {
                 .map(|_| chaos && cx.rng().chance(1, 4))
                 .collect();
         let spares = self.spares();
+        let policy = self.policy();
         let control = &mut self.control;
         control.fresh.tick();
         control.stale.tick();
@@ -122,8 +135,8 @@ impl Cluster {
             }
         }
         assert!(control.behind.len() <= LAG, "the stale view lags by LAG");
-        let fresh = evaluate(&self.control.fresh, &spares, &POLICY);
-        let stale = evaluate(&self.control.stale, &spares, &POLICY);
+        let fresh = evaluate(&self.control.fresh, &spares, &policy);
+        let stale = evaluate(&self.control.stale, &spares, &policy);
         sometimes!(
             matches!(fresh, Decision::Order(Order::Reconfigure { .. })),
             reach::CONTROL_RECONFIGURE
@@ -376,13 +389,21 @@ impl Cluster {
             cx.crashed(&super::Party::Node(id));
         }
         // Half the seeds: a matchmaker that runs stops too, so that each
-        // retirement check waits for it.
+        // retirement check waits for it. Only one whose loss every set that
+        // may be in force survives: a set that a shrink left with two
+        // members survives no loss (L30 of `docs/architecture/`), as the
+        // shard gate of journal-sim judges.
         if cx.rng().chance(1, 2) {
+            let sets = self.matchmaker_sets();
             let running: Vec<MatchmakerId> = self
                 .matchmakers
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
+                .filter(|id| {
+                    sets.iter()
+                        .all(|set| !set.contains(id) || 2 * (set.len() - 1) > set.len())
+                })
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
                 self.control.held = Some(matchmaker);
@@ -391,6 +412,31 @@ impl Cluster {
                 cx.crashed(&party);
             }
         }
+    }
+
+    /// Every matchmaker set that may be in force or chosen: the set that
+    /// each running node believes, and the set and the stopped target that
+    /// each running matchmaker reports.
+    fn matchmaker_sets(&self) -> Vec<Vec<MatchmakerId>> {
+        let believed = self
+            .nodes
+            .iter()
+            .filter_map(|site| site.live.as_ref())
+            .filter_map(|node| node.matchmaker_set())
+            .map(|set| set.members().to_vec());
+        let reported = self
+            .matchmakers
+            .iter()
+            .filter_map(|site| site.live.as_ref())
+            .flat_map(|matchmaker| {
+                let feedback = matchmaker.feedback();
+                std::iter::once(feedback.set.members().to_vec()).chain(feedback.stopped_toward)
+            });
+        let named = self
+            .matchmakers
+            .iter()
+            .flat_map(super::sites::MatchmakerSite::named_sets);
+        believed.chain(reported).chain(named).collect()
     }
 
     /// Bring back the matchmaker held down since the calm, once the member
@@ -494,7 +540,7 @@ impl Cluster {
             .copied()
             .filter(|id| !self.serves(*id, &set))
             .collect();
-        let decision = evaluate(&self.control.fresh, &self.spares(), &POLICY);
+        let decision = evaluate(&self.control.fresh, &self.spares(), &self.policy());
         judge(
             &decision,
             &Facts {
