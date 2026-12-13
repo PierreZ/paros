@@ -13,9 +13,8 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
-use super::files::{
-    clear, commit_failed, failed, merge, open_failed, publish, read_failed, refused,
-};
+use super::files;
+use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +186,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
         let meta = NodeMeta::formatted(node).encode()?;
-        Journal::create(provider, dir, id, config, &meta)
+        files::create(provider, dir, id, config, &meta)
             .await
             .map_err(|e| open_failed("the store of a node cannot be formatted", e))?;
         Ok(())
@@ -200,14 +199,13 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
 
     async fn load(&mut self) -> io::Result<Option<NodeImage>> {
         self.open = None;
-        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the store of a node does not open", e))?;
         // No journal: the store holds no identity mark.
-        let Some((mut journal, _recovery)) = opened else {
+        let Some((journal, _recovery)) = opened else {
             return Ok(None);
         };
-        publish(&mut journal, self.id);
         let meta = NodeMeta::decode(journal.meta())?;
         let mut log = BTreeMap::new();
         let mut faulty = Vec::new();

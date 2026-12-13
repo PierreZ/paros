@@ -5,7 +5,9 @@ use std::fmt::Display;
 use std::io;
 
 use moonpool_core::LocalStorageProvider;
-use moonpool_journal::{CommitError, Journal, JournalId, OpenError, ReadError};
+use moonpool_journal::{
+    CommitError, Journal, JournalConfig, JournalId, LayoutShard, OpenError, ReadError, Recovery,
+};
 use paros_consensus::journal::JournalId as ParosJournal;
 
 use super::{MERGE_ABOVE, MERGE_BUDGET};
@@ -154,16 +156,42 @@ pub(super) fn shard_of(id: JournalId) -> Option<String> {
     }
 }
 
-/// Publishes the layout of `journal`, the store of `id`, in its shard
-/// ([`shard_of`]), as a whole copy: damage anywhere in the store costs the
+/// Opens the store of `id`, with its layout published in its shard
+/// ([`shard_of`]) as a whole copy: damage anywhere in the store costs the
 /// task its whole copy, because the store refuses on damage to any of its
-/// metainfo, headers or batches. A simulation then places damage only where
-/// the shard can lose this copy (the shard gate of moonpool-sim), and a
-/// crash with unsynced bytes keeps the page cache when it cannot. Every
-/// provider but a simulator ignores it.
-pub(super) fn publish<P: LocalStorageProvider>(journal: &mut Journal<P>, id: JournalId) {
-    if let Some(shard) = shard_of(id) {
-        journal.publish_layout_whole(Some(shard));
+/// metainfo, headers or batches. moonpool-journal publishes each new file
+/// before its first write, so a simulation places damage only where the
+/// shard can lose this copy (the shard gate of moonpool-sim), and a crash
+/// with unsynced bytes keeps the page cache when it cannot. Every provider
+/// but a simulator ignores the layout.
+pub(super) async fn open<P: LocalStorageProvider>(
+    provider: P,
+    dir: &str,
+    id: JournalId,
+    config: JournalConfig,
+) -> Result<Option<(Journal<P>, Recovery)>, OpenError> {
+    match shard_of(id) {
+        Some(shard) => {
+            Journal::open_published(provider, dir, id, config, LayoutShard::Whole(shard)).await
+        }
+        None => Journal::open(provider, dir, id, config).await,
+    }
+}
+
+/// Creates the store of `id` with `meta`, published as [`open`] does.
+pub(super) async fn create<P: LocalStorageProvider>(
+    provider: P,
+    dir: &str,
+    id: JournalId,
+    config: JournalConfig,
+    meta: &[u8],
+) -> Result<Journal<P>, OpenError> {
+    match shard_of(id) {
+        Some(shard) => {
+            Journal::create_published(provider, dir, id, config, meta, LayoutShard::Whole(shard))
+                .await
+        }
+        None => Journal::create(provider, dir, id, config, meta).await,
     }
 }
 

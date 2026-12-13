@@ -41,7 +41,9 @@ moonpool line of the workspace, until moonpool publishes it.
   damage is a refusal of its own (`storage::is_damage`): the task lost
   what it held, so a program never runs it again under its id and heals
   around it, as for a wiped disk. A broken rule is not damage. Each store
-  publishes its layout to the shard of its role (`publish_layout_whole`),
+  publishes its layout to the shard of its role (`Journal::open_published`
+  and `create_published` with `LayoutShard::Whole`: each new file before its
+  first write),
   so the shard gate of moonpool-sim places rot only where the shard can
   lose a copy.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.

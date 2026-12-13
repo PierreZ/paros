@@ -11,9 +11,8 @@ use paros_consensus::matchmaker::{
 };
 use paros_journal::ports::Storage;
 
-use super::files::{
-    clear, commit_failed, failed, merge, open_failed, publish, read_failed, refused,
-};
+use super::files;
+use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 use super::node::{ballot_id, id_ballot};
 
 /// The position of the scalars of a matchmaker. Each registration takes
@@ -89,7 +88,7 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
         member: bool,
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
-        let mut journal = Journal::create(provider, dir, id, config, MARK)
+        let mut journal = files::create(provider, dir, id, config, MARK)
             .await
             .map_err(|e| open_failed("the store of a matchmaker cannot be formatted", e))?;
         if member {
@@ -123,16 +122,15 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
 
     async fn load(&mut self) -> io::Result<MemRegistry> {
         self.open = None;
-        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
-        let Some((mut journal, _recovery)) = opened else {
+        let Some((journal, _recovery)) = opened else {
             return Err(refused(
                 "the store of a matchmaker",
                 "it was never formatted",
             ));
         };
-        publish(&mut journal, self.id);
         if journal.meta() != MARK {
             return Err(refused(
                 "the store of a matchmaker",

@@ -7,7 +7,8 @@ use moonpool_journal::{Batch, Journal, JournalConfig, JournalId};
 use paros_journal::ports::Storage;
 use paros_journal::task::HandoverRound;
 
-use super::files::{clear, commit_failed, open_failed, publish, refused};
+use super::files;
+use super::files::{clear, commit_failed, open_failed, refused};
 
 /// The round of the decree of a node's handover, in the metainfo of a
 /// moonpool journal of its own in directory `dir`: eight bytes,
@@ -49,7 +50,7 @@ impl<P: LocalStorageProvider> RoundStore<P> {
         config: JournalConfig,
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
-        Journal::create(provider, dir, id, config, &0_u64.to_le_bytes())
+        files::create(provider, dir, id, config, &0_u64.to_le_bytes())
             .await
             .map_err(|e| open_failed("the round store of a node cannot be formatted", e))?;
         Ok(())
@@ -62,16 +63,15 @@ impl<P: LocalStorageProvider> Storage for RoundStore<P> {
 
     async fn load(&mut self) -> io::Result<HandoverRound> {
         self.open = None;
-        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the round store of a node does not open", e))?;
-        let Some((mut journal, _recovery)) = opened else {
+        let Some((journal, _recovery)) = opened else {
             return Err(refused(
                 "the round store of a node",
                 "it was never formatted",
             ));
         };
-        publish(&mut journal, self.id);
         let bytes: [u8; 8] = journal
             .meta()
             .try_into()

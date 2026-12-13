@@ -159,14 +159,14 @@ impl Level {
     /// rotted record or not. A failed disk never answers again: it is a
     /// lost process, and no level loses one.
     ///
-    /// `EIO` is in the family of rot: a read that fails with `EIO` is a
-    /// latent sector error (the drive and the kernel retried first), so the
-    /// sector stays unreadable until a write lands on it, across restarts.
-    /// It destroys durable bytes, as a rotted record does, and the store
-    /// counts the block as damaged. moonpool's honest disk leaves it out for
-    /// the same reason. The family also holds the refused write; the failed
-    /// calls of the torn-write level (a failed sync, a short transfer, a
-    /// writeback error) still fail writes there.
+    /// A read that fails with `EIO` is in the family of rot: it is a latent
+    /// sector error (the drive and the kernel retried first), so the sector
+    /// stays unreadable until a write lands on it, across restarts. It
+    /// destroys durable bytes, as a rotted record does, and the store counts
+    /// the block as damaged. moonpool's honest disk leaves it out for the
+    /// same reason. A write that fails with `EIO` destroys nothing durable:
+    /// it is a failed call of the torn-write level, beside a failed sync, a
+    /// short transfer and a writeback error.
     #[must_use]
     pub fn storage(self, survives_rot: bool) -> StorageFaultMask {
         let mut mask = StorageFaultMask::none();
@@ -179,6 +179,7 @@ impl Level {
                 StorageFault::ShortTransfer,
                 StorageFault::WritebackError,
                 StorageFault::Degradation,
+                StorageFault::WriteEio,
             ] {
                 mask = mask.with(fault);
             }
@@ -186,7 +187,7 @@ impl Level {
         if self >= Self::Rot && survives_rot {
             for fault in [
                 StorageFault::Corruption,
-                StorageFault::Eio,
+                StorageFault::ReadEio,
                 StorageFault::Misdirect,
                 StorageFault::PhantomWrite,
             ] {
