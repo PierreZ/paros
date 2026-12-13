@@ -919,6 +919,47 @@ fn a_probe_from_outside_a_dead_belief_learns_it_is_dead() {
     assert!(prepared, "a matchmaker quorum takes the campaign");
 }
 
+/// A later answer of the same probe can show the highest configuration
+/// dead: node 0 heard that matchmaker 2 holds node 4 retired; matchmaker 0
+/// answers first with `{3,4,5}` (one holder is no proof yet), then
+/// matchmaker 1 names node 4 too and `{0,1,3}` as its effective
+/// configuration, and the quorum closes. The close skips `{3,4,5}` and
+/// adopts `{0,1,3}`, which a quorum takes, rather than nothing.
+#[test]
+fn a_probe_close_skips_a_configuration_a_later_answer_showed_dead() {
+    let mut n0 = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    n0.retired_heard.hear(MatchmakerId(2), NodeId(4));
+    fire_election(&mut n0);
+    let tag = n0
+        .membership_probe()
+        .map(crate::matchmaking::MembershipProbe::ballot)
+        .expect("the clock opens a probe");
+    let _ = drain_with(&mut n0, |ready| ready.match_requests().to_vec());
+    let dead = (ballot(4, 2), cfg(&[3, 4, 5]));
+    let below = (ballot(2, 2), cfg(&[0, 1, 3]));
+    let answer =
+        |effective: &(Ballot, AcceptorConfig), retired: Vec<NodeId>| MatchOutcome::Probed {
+            effective: Some(effective.clone()),
+            latest: Some(effective.clone()),
+            named: None,
+            retiring: None,
+            retired,
+        };
+    let _ = n0.on_match_reply(match_reply(0, 0, tag, answer(&dead, Vec::new())));
+    let step = n0.on_match_reply(match_reply(1, 0, tag, answer(&below, vec![NodeId(4)])));
+    assert!(
+        matches!(step, MatchStep::ProbeClosed { member: true, .. }),
+        "the probe closes with node 0 inside: {step:?}"
+    );
+    let (_, requests) = drain_with(&mut n0, |ready| ready.match_requests().to_vec());
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| !r.purpose.is_probe() && r.config == below.1),
+        "node 0 campaigns on {{0,1,3}}: {requests:?}"
+    );
+}
+
 /// The mirror of the case above (#1692): the reconfiguration to `{1,4,5}`
 /// reaches matchmakers 0 and 2, a quorum, and only matchmaker 1 answered
 /// the check of node 4 first and holds it retired. Matchmaker 1's refusal

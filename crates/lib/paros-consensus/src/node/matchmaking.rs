@@ -1161,16 +1161,17 @@ impl ColocatedNode {
         if !probe.quorum_held(&matchmakers) {
             return MatchStep::ProbeAnswered;
         }
-        let effective = probe.effective().cloned();
-        let latest = probe.latest().cloned();
+        let probe = probe.clone();
         let tag = probe.ballot();
         let answered_by = probe.answered_by();
         assert!(answered_by > 0, "a closed probe was answered by someone");
         self.query.end_open();
         // Each answer was screened at its arrival; a later answer of the
-        // same probe may have taught more (`screen_retired`).
-        let effective = effective.filter(|(_, config)| !self.quorum_refuses(config));
-        let latest = latest.filter(|(_, config)| !self.quorum_refuses(config));
+        // same probe may have taught more (`screen_retired`): the highest
+        // configuration still open stands in for a dead one.
+        let open = |config: &AcceptorConfig| !self.quorum_refuses(config);
+        let effective = probe.highest_open(true, open);
+        let latest = probe.highest_open(false, open);
         // The probe's twin of the campaign's guard (#189): an effective
         // configuration naming a node outside the pool is not adopted; the
         // belief stays the bootstrap default and the next election timeout

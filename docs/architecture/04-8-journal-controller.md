@@ -104,7 +104,7 @@ learn that it is dead, fall back to `{0,1,2}` and campaign. The answer is bounde
 configurations. `Fix = "report"` is this rule in `specs/tla/retire-fence/`: in
 `specs/tla/retire-takeover/`, `solo_skip` (configurations `{n0}` then `{n1}`) and `split0_skip`
 (`{n0,n1}` then `{n2}`) find the stall with the rule "skip" alone, and `solo_report` and
-`split0_report` (bounded) pass with the rule. The check `Takeover` gives a node the refusals of its belief only when
+`split0_report` (bounded) pass with the rule; `report_crash_small` and `report_no_rebook_small` run the older safety checks with it. The check `Takeover` gives a node the refusals of its belief only when
 it is a member of it, as a campaign does. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
 check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
 for the handover.

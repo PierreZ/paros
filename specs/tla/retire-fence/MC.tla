@@ -17,9 +17,9 @@ RefuseKinds == <<"reconf", "belief", "reconf">>
 \* The checks of #1692 (no leader after a check of a named node): a
 \* shrink, a reconfiguration that names the node again, then a campaign.
 TakeoverKinds == <<"reconf", "reconf", "belief">>
-\* The nightly red of 2026-12-12 (#1692 with disjoint configurations): a
-\* campaign that wins on the bootstrap, a reconfiguration onto a
-\* configuration that names none of its members.
+\* #1692 with disjoint configurations: a campaign that wins on the
+\* bootstrap, then a reconfiguration onto a configuration that names none
+\* of its members.
 Pair == {"n0", "n1"}
 Split == {{"n0", "n1"}, {"n2"}}
 SplitKinds == <<"belief", "reconf">>

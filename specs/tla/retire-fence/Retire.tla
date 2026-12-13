@@ -212,8 +212,9 @@ SpareAgain(x) ==
     /\ Spare = "rule" => \A m \in Matchmakers : \A t \in tomb[m] : t[1] # x
 SparesAgain == IF Spare = "none" THEN {} ELSE {x \in Nodes : SpareAgain(x)}
 
-\* The rule "skip" and its extension "report" (#1692 and the nightly red of
-\* 2026-12-12: a node outside a dead belief learned nothing).
+\* The rule "skip" and its extension "report" (#1692 (no leader after a
+\* check of a named node)): with "skip" alone, a node outside a dead belief
+\* learns nothing.
 Skip == Fix \in {"skip", "report"}
 
 \* Fix = "skip": a node that heard L (which matchmaker holds which node
@@ -438,15 +439,10 @@ Reported(n, m) ==
 \* Fix = "report": n hears the probe answers of the quorum Q, and learns
 \* which of them hold which node retired. The answer moves the belief in
 \* `Probe` or `ProbeFallBack`; learning first and adopting after is a
-\* larger set of behaviours than the one step of the code. Only a node
-\* outside its belief learns so: a member campaigns and hears the refusals
-\* (`RefuseRetired`). A member also probes at boot in the code, so the
-\* model teaches less than the code does, and `Takeover` holds all the
-\* same.
+\* larger set of behaviours than the one step of the code.
 ProbeLearn(n, Q) ==
     /\ Fix = "report"
     /\ n \notin retired \cup crashed
-    /\ n \notin belief[n][2]
     /\ LET L == learned[n] \cup UNION {Reported(n, m) : m \in Q}
        IN  /\ L # learned[n]
            /\ learned' = [learned EXCEPT ![n] = L]
