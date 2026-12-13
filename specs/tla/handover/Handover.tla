@@ -14,8 +14,9 @@
 (*   Shrink     when no named target is whole any more (no spare is left    *)
 (*              to replace a member that is down), the caller starts a      *)
 (*              reconfigurer on the named target without its members that   *)
-(*              are down, never below a majority of the named target: the   *)
-(*              part of the target that the simulation keeps durable.       *)
+(*              are down, with every live spare, never below a majority of  *)
+(*              the size of the named target: the part of the target that   *)
+(*              the handover declares durable.                              *)
 (*   Stop       a member of M0 freezes and keeps the target that the first  *)
 (*              `Stop` named, durably. A later `Stop` changes nothing.      *)
 (*   Close      a reconfigurer closes the stop at the `Stopped` that        *)
@@ -58,7 +59,6 @@
 (*                 drops the members that are down, down to a majority of   *)
 (*                 the named target (the rule).                             *)
 (*              "none" = a control: the caller never shrinks a target.      *)
-(*              "any"  = a control: the caller shrinks below a majority.    *)
 (* Clients    : TRUE = the candidates and the leader act (safety checks).   *)
 (* Faults     : the most machines that are down at one time, for good.      *)
 (* Wipes      : the most stores that are lost (in the whole run).           *)
@@ -73,7 +73,7 @@ CONSTANTS M0, Targets, Finish, FirstWrite, WipeBoots, Retarget, Shrink,
 ASSUME Finish \in {"target", "answerers"}
 ASSUME FirstWrite \in {"every", "majority"}
 ASSUME WipeBoots \in {"inactive", "active"}
-ASSUME Shrink \in {"majority", "none", "any"}
+ASSUME Shrink \in {"majority", "none"}
 
 Pool    == M0 \cup UNION {Targets[i] : i \in 1..Len(Targets)}
 TIdx    == 1..Len(Targets)
@@ -181,24 +181,29 @@ Whole == {i \in TIdx : \A m \in Targets[i] : up[m]}
 
 \* The caller started on a target with a member down, and no named target is
 \* whole: no spare is left to replace that member. It starts a reconfigurer
-\* on the named target without its members that are down. With the rule the
-\* shrunk target keeps a majority of the named target; the control "any"
-\* keeps one member.
+\* on the named target without its members that are down, with every live
+\* machine outside it (the spares that answer, as rule 3a takes them). With the
+\* rule the new target is a majority of the size of the named target, the
+\* majority that the handover declares durable.
 ShrinkTarget ==
     /\ Shrink # "none"
     /\ issued # {}
     /\ \E m \in issued : ~ up[m]
     /\ Whole = {}
-    /\ LET kept == named \ Down IN
+    /\ LET kept == (named \ Down) \cup (Pool \ (named \cup Down)) IN
        /\ kept # {}
-       /\ Shrink = "majority" => kept \in Majorities(named)
+       /\ kept # issued
+       /\ 2 * Cardinality(kept) > Cardinality(named)
        /\ issued' = kept
        /\ started' = started \cup {kept}
     /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, named, wiped, props, boot,
                    chosen, done, floors>>
 
+\* A machine stops for good. It leaves a majority of M0 up: the stop must
+\* close (with one fault and three members it never binds).
 Crash(m) ==
     /\ Cardinality(Down) < Faults
+    /\ M0 \ (Down \cup {m}) \in Majorities(M0)
     /\ up' = [up EXCEPT ![m] = FALSE]
     /\ UNCHANGED <<gen, phase, wm, regs, tgt, named, issued, started, wiped, props,
                    boot, chosen, done, floors>>
@@ -354,13 +359,9 @@ TypeOK ==
     /\ wiped \subseteq M0
 
 \* The chosen set is a target that a caller started a reconfigurer on: a
-\* finish proposes a target, never a set of its own. A shrunk target keeps
-\* a majority of a named target.
+\* finish proposes a target, never a set of its own.
 TargetKept ==
-    chosen # None =>
-        /\ chosen[1] \in started
-        /\ \E i \in TIdx : chosen[1] \subseteq Targets[i]
-                           /\ chosen[1] \in Majorities(Targets[i])
+    chosen # None => chosen[1] \in started
 
 \* A frozen member keeps a target that a caller started on.
 StopKept == \A m \in M0 : phase[m] = "frozen" => tgt[m] \in started

@@ -241,7 +241,7 @@ majorities).
 | mark | `journal-sim: a matchmaker store refused on damage` | rot that the shard gate allowed loses a matchmaker's state, and the set goes on without it |
 | mark | `journal-sim: the journal healed after a damage` | the journal settles after rot lost the state of a node |
 | mark | `paros-journal: handover: a finish gives way to a new target` | a node gives up its finish toward a target with a silent member for the retarget of rule 3a |
-| mark | `paros-journal: handover: a finish shrinks the target` | rule 3a drops a silent member that no spare replaces, and a majority of the target stays |
+| mark | `paros-journal: controller: finish toward a smaller target` | rule 3a drops a silent member that no spare replaces, and a majority of the target stays |
 | mark | `paros-journal: handover: a handover shrinks the set` | rule 3b hands the set over without its stuck members when no spare matchmaker answers |
 | count | `damaged` | a node that lost its state to rot never runs again under its id |
 

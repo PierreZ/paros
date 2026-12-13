@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | 1 | No fresh feedback of a leader | Rule 3a when it replaces a silent member of the kept target, to the fresh node with the highest ballot; else hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
-//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; when the spares do not cover them, without the silent members while the others are a majority of the target; else toward the kept target |
+//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; when the spares do not cover them and no offered spare may only restart, without the silent members and with the spares that answer, while that is a majority of the size of the target; else toward the kept target |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
 //! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; with no spare, of `S` without every such member (the members that rule 3 counts stay, a majority) |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
@@ -69,10 +69,11 @@
 //! one. The rule cannot see whether a member holds a bootstrap and only
 //! waits for its `Chosen`, so it waits [`Policy::install_ticks`] ticks
 //! after the set first served; meanwhile rule 15 sends the member the
-//! `Chosen` again. With no spare that answers, the rule hands the set over
-//! without every stuck member; the majority that rule 3 counts stays
-//! (`Shrink` of `specs/tla/handover-heal/`; Pierre, 2026-12-13): rot can
-//! take more stores than there are spares. A member that sent no feedback for more than
+//! `Chosen` again. With no spare that answers, and none that may only be
+//! restarting, the rule hands the set over without every stuck member; the
+//! majority that rule 3 counts stays (`Shrink` of
+//! `specs/tla/handover-heal/`): rot can take more stores than there are
+//! spares. A member that sent no feedback for more than
 //! [`Policy::install_ticks`] ticks is stuck too; a restart is shorter than
 //! that wait. The controller's own view is the one witness: replacing a
 //! member that was only slow costs one handover, and a handover is safe.
@@ -82,9 +83,8 @@
 //! The rule is read after rules 7 to 14, as rule 6 is, so a stuck
 //! matchmaker never keeps the controller from replacing a silent node, and
 //! before rule 6: a retirement check under a set with a stuck member
-//! cannot end. With no spare matchmaker, rule 6 still orders its
-//! retirement, and a hold of rules 7 to 13 comes before the hold of this
-//! rule.
+//! cannot end. While a spare matchmaker may only be restarting, the rule
+//! orders nothing, and rule 6 still orders its retirement.
 //!
 //! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
 //! never ends hides a silent member)): a `Retire` takes the place of a
@@ -249,9 +249,10 @@ fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Ve
 /// its target, so a finish toward the kept target cannot end; the caller
 /// names a new target of live members (`Retarget` of `specs/tla/handover/`).
 /// When the spares do not cover each silent member, the new target is the
-/// kept target without its silent members, as long as they leave a majority
-/// of it (`ShrinkTarget` of `specs/tla/handover/`); else the kept target
-/// stays.
+/// kept target without its silent members and with the spares that answer,
+/// as long as it is a majority of the size of the kept target and no offered
+/// spare may only be restarting (`ShrinkTarget` of `specs/tla/handover/`);
+/// else the kept target stays.
 fn finish(
     view: &View,
     policy: &Policy,
@@ -287,13 +288,29 @@ fn finish(
         .take(replaced.len())
         .collect();
     // With too few spares the new target is the kept target without its
-    // silent members, and only while they leave a majority of it: that
-    // majority is what the handover declares durable (`shard!`), so the
-    // target can still bootstrap whole (`ShrinkTarget`; the control
-    // `shrink_any` loses a chosen set below a majority).
+    // silent members, with the spares that answer, and only while it is a
+    // majority of the size of the kept target: that majority is what the
+    // handover declares durable (`shard!`), so the target can still
+    // bootstrap whole (`ShrinkTarget`). An offered spare that is neither
+    // fresh nor silent may only restart: the rule waits for it, since a
+    // shrunk set is never grown back (L30 of `docs/architecture/`).
     let covered = joining.len() == replaced.len();
-    let survivors = kept.len() - replaced.len();
-    if replaced.is_empty() || (!covered && 2 * survivors <= kept.len()) {
+    let restarting = spares.iter().any(|id| {
+        !kept.contains(id)
+            && !joining.contains(id)
+            && matchmakers
+                .get(id)
+                .is_some_and(|aged| aged.age > policy.max_age && aged.age <= policy.install_ticks)
+    });
+    let mut target: Vec<MatchmakerId> = kept
+        .iter()
+        .copied()
+        .filter(|id| !replaced.contains(id))
+        .chain(joining.iter().copied())
+        .collect();
+    target.sort_unstable();
+    let majority = 2 * target.len() > kept.len();
+    if replaced.is_empty() || (!covered && (restarting || !majority)) {
         return Decision::Order(Order::FinishHandover {
             node,
             generation,
@@ -301,23 +318,13 @@ fn finish(
             replaced: Vec::new(),
         });
     }
-    let mut target: Vec<MatchmakerId> = kept
-        .iter()
-        .copied()
-        .filter(|id| !replaced.contains(id))
-        .chain(joining.into_iter().filter(|_| covered))
-        .collect();
-    target.sort_unstable();
     if covered {
         assert!(
             target.len() == kept.len(),
             "a new target with a spare for each silent member keeps its size"
         );
     } else {
-        assert!(
-            2 * target.len() > kept.len(),
-            "a shrunk target keeps a majority of the kept target"
-        );
+        assert!(target.len() < kept.len(), "a shrunk target is smaller");
     }
     assert!(
         replaced.iter().all(|id| !target.contains(id)),
@@ -489,9 +496,18 @@ fn stuck_matchmaker(
         .copied()
         .find(|id| !set.contains(*id) && fresh(id).is_some())
     else {
-        // No spare answers: the set without every stuck member. Dropping one of two stuck members
-        // would name a target with a stuck member, and that handover never
-        // ends (`shrink_one` of `specs/tla/handover-heal/`).
+        // No spare answers: the set without every stuck member. Dropping
+        // one of two stuck members would name a target with a stuck member,
+        // and that handover never ends (`shrink_one` of
+        // `specs/tla/handover-heal/`). An offered spare that is neither
+        // fresh nor silent may only restart: the rule waits for it, since a
+        // shrunk set is never grown back.
+        if spares
+            .iter()
+            .any(|id| !set.contains(*id) && fresh(id).is_none() && !silent(id))
+        {
+            return None;
+        }
         let kept: Vec<MatchmakerId> = set
             .members()
             .iter()

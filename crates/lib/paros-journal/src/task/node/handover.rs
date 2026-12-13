@@ -201,11 +201,6 @@ where
         if generation != believed.generation {
             return Ok(false);
         }
-        let stopped_size = match self.handover.phase() {
-            ReconfigurerPhase::Stopping { target, .. } => target.len(),
-            ReconfigurerPhase::Bootstrapping { bootstrap, .. } => bootstrap.set.members().len(),
-            _ => 0,
-        };
         let waits_on_replaced = match self.handover.phase() {
             ReconfigurerPhase::Stopping { target, .. } => {
                 target.iter().any(|id| replaced.contains(id))
@@ -223,15 +218,6 @@ where
                 "paros-journal: handover: a finish gives way to a new target"
             );
             let _ = self.handover.abandon();
-        }
-        // Rule 3a names a new target smaller than the stopped one when no
-        // spare covers a silent member (`ShrinkTarget` of
-        // `specs/tla/handover/`).
-        if target.len() < stopped_size {
-            probe!(
-                reachable,
-                "paros-journal: handover: a finish shrinks the target"
-            );
         }
         if self.handover.is_busy() {
             return Ok(false);
@@ -353,17 +339,18 @@ where
         if matchmakers == believed.members() {
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged));
         }
-        if matchmakers.len() < believed.members().len() {
+        let shrinks = matchmakers.len() < believed.members().len();
+        if self.handover.start(&believed, matchmakers).is_err() {
+            // Neither busy nor empty: checked above.
+            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
+        }
+        if shrinks {
             // Rule 3b with no spare left drops the stuck members
             // (`Shrink` of `specs/tla/handover-heal/`).
             probe!(
                 reachable,
                 "paros-journal: handover: a handover shrinks the set"
             );
-        }
-        if self.handover.start(&believed, matchmakers).is_err() {
-            // Neither busy nor empty: checked above.
-            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
         }
         self.handover_resend_in = 0;
         // The handover is declared before its first request leaves.

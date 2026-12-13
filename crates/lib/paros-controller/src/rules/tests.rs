@@ -640,7 +640,38 @@ fn rule_3b_shrinks_the_set_when_no_spare_matchmaker_answers() {
         &followers,
         &stuck_two(&config)[..3],
     );
-    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), shrunk, "stale");
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        shrunk,
+        "silent"
+    );
+    // A spare heard `max_age + 1` ticks ago may only be restarting: no
+    // order of rule 3b until it answers or turns silent.
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks - POLICY.max_age,
+        &config,
+        &followers,
+        &stuck_two(&config),
+    );
+    beats(
+        &mut view,
+        POLICY.max_age + 1,
+        &config,
+        &followers,
+        &stuck_two(&config)[..3],
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[3]), &POLICY),
+        Decision::Steady,
+        "restarting"
+    );
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        shrunk,
+        "the same view, no spare offered"
+    );
 }
 
 #[test]
@@ -915,10 +946,16 @@ fn stopped_toward_a_silent_member(leading: bool, ticks: u64) -> View {
 /// The view of [`stopped_toward_a_silent_member`], stopped toward
 /// `target`: each member of `target` other than 0, 1 and 2 is never heard.
 fn stopped_toward(target: &[u64], leading: bool, ticks: u64) -> View {
+    stopped_toward_with(target, leading, ticks, ticks)
+}
+
+/// [`stopped_toward`], with spare 7 heard only in the first `heard_7`
+/// ticks.
+fn stopped_toward_with(target: &[u64], leading: bool, ticks: u64, heard_7: u64) -> View {
     let config = majority(&[1, 2, 3]);
     let mut view = View::new();
     let target: Vec<MatchmakerId> = target.iter().copied().map(MatchmakerId).collect();
-    let observe = |view: &mut View| {
+    let observe = |view: &mut View, tick: u64| {
         if leading {
             view.observe_node(leader(&config, &[]));
             view.observe_node(follower(2, &config));
@@ -941,16 +978,19 @@ fn stopped_toward(target: &[u64], leading: bool, ticks: u64) -> View {
         }
         view.observe_matchmaker(matchmaker(2, &config));
         for spare in [5, 7] {
+            if spare == 7 && tick >= heard_7 {
+                continue;
+            }
             view.observe_matchmaker(MatchmakerFeedback {
                 active: false,
                 ..matchmaker(spare, &config)
             });
         }
     };
-    observe(&mut view);
-    for _ in 0..ticks {
+    observe(&mut view, 0);
+    for tick in 1..=ticks {
         view.tick();
-        observe(&mut view);
+        observe(&mut view, tick);
     }
     view
 }
@@ -1016,53 +1056,98 @@ fn rule_3a_shrinks_the_target_when_no_spare_covers_a_silent_member() {
 }
 
 #[test]
-fn rule_3a_takes_no_spare_into_a_shrunk_target() {
+fn rule_3a_takes_the_spares_that_answer_into_a_shrunk_target() {
     // Two silent members, one spare: the new target drops both silent
-    // members and takes no spare, as `ShrinkTarget` of the model does.
+    // members and takes the spare.
     let view = stopped_toward(&[0, 1, 2, 4, 6], true, POLICY.install_ticks);
     assert_eq!(
         evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
         Decision::Order(Order::FinishHandover {
             node: NodeId(1),
             generation: MatchmakerGeneration(0),
-            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+            target: [0, 1, 2, 5].into_iter().map(MatchmakerId).collect(),
+            replaced: vec![MatchmakerId(4), MatchmakerId(6)],
+        })
+    );
+    // A retarget onto a spare, then a second loss: the finish measures
+    // against the kept target of the first `Stop`, so one survivor and the
+    // spare are a majority of its size.
+    let view = stopped_toward(&[0, 4, 6], true, POLICY.install_ticks);
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(5)],
             replaced: vec![MatchmakerId(4), MatchmakerId(6)],
         })
     );
 }
 
 #[test]
-fn rule_3a_never_shrinks_a_target_below_a_majority() {
-    // 4 and 6 silent: 0 and 1 are no majority of four members.
-    let view = stopped_toward(&[0, 1, 4, 6], true, POLICY.install_ticks);
+fn rule_3a_waits_for_a_spare_that_may_only_restart() {
+    // Spare 7 was heard `max_age + 1` ticks ago: not fresh, not silent.
+    let ticks = POLICY.install_ticks;
+    let view = stopped_toward_with(&[0, 1, 4], true, ticks, ticks - POLICY.max_age);
     let kept = Decision::Order(Order::FinishHandover {
         node: NodeId(1),
         generation: MatchmakerGeneration(0),
-        target: vec![
-            MatchmakerId(0),
-            MatchmakerId(1),
-            MatchmakerId(4),
-            MatchmakerId(6),
-        ],
+        target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)],
+        replaced: Vec::new(),
+    });
+    assert_eq!(evaluate(&view, &spare_matchmakers(&[7]), &POLICY), kept);
+    // A spare that answers still replaces, one for one.
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[7, 5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(5)],
+            replaced: vec![MatchmakerId(4)],
+        })
+    );
+    // Silent for longer than `install_ticks`: gone, so the shrink.
+    let view = stopped_toward_with(&[0, 1, 4], true, 3 * ticks, ticks);
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[7]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1)],
+            replaced: vec![MatchmakerId(4)],
+        })
+    );
+}
+
+#[test]
+fn rule_3a_never_shrinks_a_target_below_a_majority() {
+    // 4, 6 and 8 silent of five, no spare: 0 and 1 are no majority.
+    let view = stopped_toward(&[0, 1, 4, 6, 8], true, POLICY.install_ticks);
+    let kept = Decision::Order(Order::FinishHandover {
+        node: NodeId(1),
+        generation: MatchmakerGeneration(0),
+        target: [0, 1, 4, 6, 8].into_iter().map(MatchmakerId).collect(),
         replaced: Vec::new(),
     });
     assert_eq!(evaluate(&view, &spare_matchmakers(&[]), &POLICY), kept);
-    // One spare for two silent members: still no majority without them.
-    assert_eq!(evaluate(&view, &spare_matchmakers(&[5]), &POLICY), kept);
-    // Two spares cover both: the target keeps its size.
-    let view = stopped_toward(&[0, 1, 4, 6], true, POLICY.install_ticks);
+    // One spare for three silent members: three of five, a majority.
+    assert_eq!(
+        evaluate(&view, &spare_matchmakers(&[5]), &POLICY),
+        Decision::Order(Order::FinishHandover {
+            node: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: [0, 1, 5].into_iter().map(MatchmakerId).collect(),
+            replaced: [4, 6, 8].into_iter().map(MatchmakerId).collect(),
+        })
+    );
+    // Two spares cover two of three: still a shrink, to four.
     assert_eq!(
         evaluate(&view, &spare_matchmakers(&[5, 7]), &POLICY),
         Decision::Order(Order::FinishHandover {
             node: NodeId(1),
             generation: MatchmakerGeneration(0),
-            target: vec![
-                MatchmakerId(0),
-                MatchmakerId(1),
-                MatchmakerId(5),
-                MatchmakerId(7)
-            ],
-            replaced: vec![MatchmakerId(4), MatchmakerId(6)],
+            target: [0, 1, 5, 7].into_iter().map(MatchmakerId).collect(),
+            replaced: [4, 6, 8].into_iter().map(MatchmakerId).collect(),
         })
     );
 }

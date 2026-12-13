@@ -1120,9 +1120,15 @@ impl Tasks for ParosJournal {
                         kept: Mutex::new(Vec::new()),
                         accepts: AtomicU64::new(0),
                     };
-                    run_node(&config, id, storage, rounds, network, clock, random).await
+                    Box::pin(run_node(
+                        &config, id, storage, rounds, network, clock, random,
+                    ))
+                    .await
                 } else {
-                    run_node(&config, id, storage, rounds, network, clock, random).await
+                    Box::pin(run_node(
+                        &config, id, storage, rounds, network, clock, random,
+                    ))
+                    .await
                 };
                 if blank {
                     return ran;

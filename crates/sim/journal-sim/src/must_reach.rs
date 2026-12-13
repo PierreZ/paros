@@ -527,7 +527,7 @@ pub const MUST_REACH: &[Must] = &[
         "a node gives up its finish toward a target with a silent member for the retarget of rule 3a",
     ),
     mark(
-        "paros-journal: handover: a finish shrinks the target",
+        "paros-journal: controller: finish toward a smaller target",
         "rule 3a drops a silent member that no spare replaces, and a majority of the target stays",
     ),
     mark(

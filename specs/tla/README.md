@@ -610,14 +610,13 @@ Constants select the rule. The first value of each is the rule of the code.
 | `FirstWrite` | `"every"`: the decree chooses a proposal only when every member holds the bootstrap. `"majority"`: a majority of the proposed set is enough. |
 | `WipeBoots` | `"inactive"`: a member of `M0` that lost its store boots inactive. `"active"`: a control, it boots active and empty, as a bootstrap member with no format marker would. |
 | `Retarget` | `TRUE`: the caller names a new target when a member of the last one is down. |
-| `Shrink` | `"majority"`: when no named target has every member up, the caller starts on the last target without its members that are down, while they leave a majority of it (rule 3a with too few spares). `"none"`: a control, the caller never shrinks. `"any"`: a control, it shrinks to any non-empty set. |
+| `Shrink` | `"majority"`: when no named target has every member up, the caller starts on the last target without its members that are down, with any live spares, while that is a majority of the size of the last target (rule 3a with too few spares). `"none"`: a control, the caller never shrinks. |
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still serves its clients. |
 | `Faults`, `Wipes` | how many machines can go down for good, and how many stores can be lost. |
 
 The properties:
 
-- `TargetKept`: the chosen set is a target that a caller started a reconfigurer on, and a
-  majority of a target that a caller named (a shrunk target keeps a majority).
+- `TargetKept`: the chosen set is a target that a caller started a reconfigurer on.
 - `StopKept`: a frozen member keeps a target that a caller started on.
 - `FirstWriteFull`: the decree chooses a set only when every member holds the successor state.
 - `FloorCarried`: an effective floor is held by each serving quorum of generation 0 and 1.
@@ -650,12 +649,13 @@ serves nothing until a bootstrap reaches it.
 for good, because the first write needs every new member. Only a new target of the caller ends
 the handover: a frozen set never picks its own successor.
 
-`live_noshrink`: one named target `{Y, Z, W}`, and `W` goes down. No whole target is left, and
-with `Shrink = "none"` the handover never ends. With the rule (`live_shrink`) the caller starts
-on `{Y, Z}`, a majority of `{Y, Z, W}`, and the handover ends. `shrink_any` lets the caller
-shrink to one member after two crashes, and `TargetKept` breaks. That bound is a rule of the
-caller, not of safety: `shrink_any_safe` (a `long` check) runs the same shrink with the clients,
-and the floor, the registrations and the stop still cross.
+`live_noshrink`: one named target `{Y, Z, W}`, and up to two machines go down. No whole target
+is left once `W` is down, and with `Shrink = "none"` the handover never ends. With the rule
+(`live_shrink`) the caller starts on the members that are up with every live spare: `{X, Y, Z}`
+when only `W` is down, and `{Y, Z}`, a majority of the three, when `X` is down too. The shrink is deterministic: it takes every live spare, so the model
+checks one target for each set of crashes. `Crash` keeps a majority of the old set up, since
+the handover needs a quorum of it; `TargetKept` checks that the chosen target is one that a
+caller started.
 
 Finding: the rule "the first write needs every new member" is not a safety rule. With
 `FirstWrite = "majority"`, the floor and the registrations still cross
@@ -699,7 +699,7 @@ force serves it, for good), `RegistrationCarried` and `MajorityKept`.
 | Constant | Values |
 |---|---|
 | `Rule` | `heal`: the rule. `none`: a control, no controller. `eager`: a control, the controller does not wait, and also replaces a member that holds the bootstrap and only waits for its `Chosen`. |
-| `Shrink` | `majority`: with no matchmaker outside the set left, the controller hands the set over without every stuck member, while the others are a majority. `one`: a control, it drops only the member it acts on. `none`: a control, it never shrinks. |
+| `Shrink` | `majority`: with no matchmaker outside the set left, the controller hands the set over without every stuck member (the others are a majority, since a crash leaves one). `one`: a control, it drops only the member it acts on. `none`: a control, it never shrinks. |
 | `Pool`, `First` | every matchmaker of the journal, and the set of generation 0. |
 | `MaxGen`, `MaxLost`, `MaxOps` | the last generation, the faults, the handovers of the operator. |
 

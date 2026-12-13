@@ -251,13 +251,16 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   caller named).** Rot can take more matchmaker stores than there are spares, and a target that
   keeps its size then has no live members to fill it, so the journal stops for good. When the
   spares do not cover each silent member, rule 3a orders the finish toward the kept target
-  without its silent members, and takes no spare into it, as long as the members that stay are
-  a majority of the kept target; else it keeps the kept target. The majority is what the
+  without its silent members and with the spares that answer, as long as that is a majority of
+  the size of the kept target and no offered spare may only be restarting; else it keeps the
+  kept target. A finish measures against the kept target of the first `Stop`, not the target
+  of an earlier retarget, so the spares that answer must count: after a retarget onto a spare
+  and a second loss, the shrunk target is the survivors with that spare. The majority is what the
   handover declares durable (`shard!`), so a fault inside that declaration never leaves less.
-  This is `ShrinkTarget` of `specs/tla/handover/`: `live_shrink` ends, `live_noshrink` (no
-  shrink) never ends, and `shrink_any` is the control below a majority. The bound is a rule of
-  the caller and not a safety rule: `shrink_any_safe` shows that the floor, the registrations
-  and the stop still cross below it. A shrunk set has a smaller size than the one that the
+  This is `ShrinkTarget` of `specs/tla/handover/`: `live_shrink` ends and `live_noshrink` (no
+  shrink) never ends, with two crashes that leave no spare. The majority bound is a rule of
+  the caller; the model keeps the old set a majority up as well (its `Crash` guard), since the
+  handover needs a quorum of it. A shrunk set has a smaller size than the one that the
   caller named; no rule grows it back yet (L30 of §12). Rule 3b shrinks the set in force the
   same way when no spare answers (below).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
@@ -288,8 +291,10 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
   for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
   is the first matchmaker of the caller's list outside the set that sends fresh feedback. With
-  none, the rule hands the set over without every stuck member (Pierre, 2026-12-13, the same
-  shrink as rule 3a: rot can take more stores than there are spares). The members that rule 3
+  none, and none that may only be restarting (fresh feedback lost, not yet silent for
+  `Policy::install_ticks`), the rule hands the set over without every stuck member (the same
+  shrink as rule 3a, proposed in #1750: rot can take more stores than there are spares;
+  Pierre's answer is pending). The members that rule 3
   counts (fresh, active, in the set) are a majority and are never stuck, so the smaller set
   keeps a majority. Dropping only one of two stuck members would name a target with a stuck
   member, and that handover never ends (`shrink_one` of `specs/tla/handover-heal/`). `specs/tla/handover-heal/` checks that the rule heals

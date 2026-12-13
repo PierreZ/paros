@@ -23,18 +23,12 @@ wipe_active                violation  ci
 frozen_serves              violation  ci
 # The caller never names a new target: `Ends` breaks.
 live_noretarget            violation  ci
-# The caller shrinks a target below a majority of the named target (one
-# target, two crashes): `TargetKept` breaks.
-shrink_any                 violation  ci
-# The same shrink below a majority, with the clients: the floor, the
-# registrations and the stop still cross. The majority bound is a rule of
-# the caller (what the named size survives), not of the handover's safety.
-shrink_any_safe            pass       long
 # The caller never shrinks: with one named target and a member of it down
 # for good, no spare is left and the handover never ends.
 live_noshrink              violation  ci
-# `LiveSpec`, one named target, one crash: the caller shrinks the target
-# and the handover ends (`EndsOnceIssued`).
+# `LiveSpec`, one named target {Y, Z, W}, two crashes that keep a majority
+# of M0 up: with W down the caller starts on {X, Y, Z}, with X down too on
+# {Y, Z}, and the handover ends (`EndsOnceIssued`).
 live_shrink                pass       ci
 # The rules, one crash, one lost store: every safety property holds (a
 # crash of W leaves no whole target, so the caller shrinks).

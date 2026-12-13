@@ -214,7 +214,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, policy);
-        mark_decision(&decision);
+        mark_decision(&decision, &self.view);
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -346,7 +346,7 @@ impl<N: Network> Controller<'_, N> {
 
 /// Marks each decision of the rules of the controller (`paros-controller`):
 /// the simulation must reach every order and every hold.
-fn mark_decision(decision: &Decision) {
+fn mark_decision(decision: &Decision, view: &View) {
     match decision {
         Decision::Steady => probe!(reachable, "paros-journal: controller: steady"),
         Decision::Order(Order::Reconfigure { .. }) => {
@@ -361,7 +361,12 @@ fn mark_decision(decision: &Decision) {
         Decision::Order(Order::StepDown { .. }) => {
             probe!(reachable, "paros-journal: controller: order a step down");
         }
-        Decision::Order(Order::FinishHandover { replaced, .. }) => {
+        Decision::Order(Order::FinishHandover {
+            generation,
+            target,
+            replaced,
+            ..
+        }) => {
             probe!(
                 reachable,
                 "paros-journal: controller: order to finish a handover"
@@ -370,6 +375,19 @@ fn mark_decision(decision: &Decision) {
                 probe!(
                     reachable,
                     "paros-journal: controller: finish toward a new target"
+                );
+            }
+            // The kept target that the stopped set reports: a new target
+            // smaller than it is the shrink of rule 3a.
+            let kept = view.matchmakers().values().find_map(|aged| {
+                (aged.feedback.set.generation == *generation)
+                    .then_some(aged.feedback.stopped_toward.as_ref())
+                    .flatten()
+            });
+            if kept.is_some_and(|kept| target.len() < kept.len()) {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: finish toward a smaller target"
                 );
             }
         }
