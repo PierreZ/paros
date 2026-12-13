@@ -562,6 +562,11 @@ impl Flavor {
                 reach::HANDED_OVER,
                 reach::CHECK_HELD,
             ],
+            // A check that ends, then the retirement it allows, comes in
+            // about one seed in eighteen at the default length: the held
+            // matchmaker and the handover take most of the chaos. Eight
+            // times the chaos gives it about one seed in ten.
+            chaos_steps: 8 * CHAOS_STEPS,
             ..Self::retirement()
         }
     }
