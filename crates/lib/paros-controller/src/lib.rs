@@ -39,7 +39,7 @@
 //! ```
 //! use paros_controller::{Decision, HoldReason, Policy, Spares, View, evaluate};
 //!
-//! let policy = Policy { max_age: 4, silent_windows: 2, install_ticks: 8 };
+//! let policy = Policy { max_age: 4, silent_windows: 2, install_ticks: 8, matchmakers: 3 };
 //! // A controller that starts knows nothing, so it holds.
 //! let view = View::new();
 //! assert_eq!(
@@ -57,8 +57,8 @@ pub use self::view::View;
 use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use paros_consensus::{Ballot, NodeId};
 
-/// The thresholds of the rules. Both are counts of the controller's
-/// inputs, never of time.
+/// The thresholds of the rules: counts of the controller's inputs, never
+/// of time, and the size of the matchmaker set that the caller chose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Policy {
@@ -79,6 +79,16 @@ pub struct Policy {
     /// [`Policy::max_age`], so a member is silent only once its feedback is
     /// not fresh.
     pub install_ticks: u64,
+    /// The size of the matchmaker set that the operator chose last: the
+    /// size of the set that its last handover named, or of the first set.
+    /// A shrink (rules 3a and 3b, with no spare that answers) leaves the
+    /// set smaller; rule 3b grows it back by one spare at a time, up to
+    /// this size, once a spare answers (`Grow` of
+    /// `specs/tla/handover-heal/`). A set at or above it never grows, so a
+    /// smaller set that the operator chose stays as it is (`KeepsChoice`).
+    /// The caller updates it when the operator hands the set over. At least
+    /// one.
+    pub matchmakers: usize,
 }
 
 /// What the caller offers to replace a member: the controller does not
@@ -149,20 +159,26 @@ pub enum Order {
         /// Its ballot.
         ballot: Ballot,
     },
-    /// The leader `leader` finishes the handover that stopped the matchmaker
-    /// set of `generation` toward `target` (rule 3). A driver does the same
-    /// when a matchmaker answers it `Stopped` with no successor; a steady
-    /// leader sends no matchmaking request, so the controller asks. The
+    /// The node `node` finishes the handover that stopped the matchmaker
+    /// set of `generation` toward `target` (rule 3a). A driver does the
+    /// same, toward the kept target, when a matchmaker answers it `Stopped`
+    /// with no successor; a steady leader sends no matchmaking request, so
+    /// the controller asks, and a silent member of the kept target needs a
+    /// new target, which only the controller names. The
     /// driver drops the order when the node believes another generation or
     /// runs a handover already.
     FinishHandover {
-        /// The leader that the view saw.
-        leader: NodeId,
+        /// The node that runs the finish: the leader that the view saw, or,
+        /// with no leader, the fresh node with the highest ballot.
+        node: NodeId,
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
         /// The target that the stop named, as the stopped matchmakers keep
-        /// it.
+        /// it, or that target with its silent members replaced.
         target: Vec<MatchmakerId>,
+        /// The silent members of the kept target that `target` replaces;
+        /// empty when `target` is the kept target.
+        replaced: Vec<MatchmakerId>,
     },
     /// The leader `leader` tells the matchmaker `matchmaker` that the set
     /// of `generation` it believes was chosen (rule 15): the `Chosen`
@@ -239,13 +255,6 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 3b: no spare matchmaker outside the set in force answers, so
-    /// nothing can replace the stuck member `matchmaker`. Until one does, a
-    /// retirement check, which needs every member of the set, cannot end.
-    NoSpareMatchmaker {
-        /// The stuck member.
-        matchmaker: MatchmakerId,
-    },
 }
 
 impl HoldReason {
@@ -262,8 +271,7 @@ impl HoldReason {
             | HoldReason::Matchmakers
             | HoldReason::Phase1Lost
             | HoldReason::Unsettled
-            | HoldReason::GcNotEffective
-            | HoldReason::NoSpareMatchmaker { .. } => None,
+            | HoldReason::GcNotEffective => None,
         }
     }
 }

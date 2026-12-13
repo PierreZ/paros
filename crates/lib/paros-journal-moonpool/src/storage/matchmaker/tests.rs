@@ -176,3 +176,49 @@ fn every_write_reads_back_as_the_reference_holds_it() {
         same_as(&store.load().await.expect("load"), &reference);
     });
 }
+
+/// The last batch of a matchmaker is witnessed by the metainfo: when its
+/// hint and its entry both rot, the store refuses on damage at the load,
+/// and it never returns a registry without a registration that `persist`
+/// returned for.
+#[test]
+fn a_double_fault_of_the_last_batch_refuses_as_damage() {
+    let dir = Dir::new("mm-double-fault");
+    run(async {
+        let mut store = formatted(&dir, true).await;
+        store.load().await.expect("load");
+        let last = ballot(0x0123_4567_89ab_cdef);
+        store
+            .persist(&[MatchmakerWriteOp::Register {
+                ballot: last,
+                registration: registration(&[1, 2, 3]),
+            }])
+            .await
+            .expect("persist");
+        drop(store);
+        // The id of the registration is in its entry header and in its
+        // hint record, and nowhere else.
+        let id = crate::storage::node::ballot_id(last);
+        let mut flipped = 0;
+        for file in std::fs::read_dir(&dir.0).expect("a store dir") {
+            let path = file.expect("an entry").path();
+            let mut bytes = std::fs::read(&path).expect("a file");
+            let mut from = 0;
+            while let Some(at) = bytes[from..].windows(id.len()).position(|w| w == id) {
+                bytes[from + at] ^= 0xff;
+                from += at + id.len();
+                flipped += 1;
+            }
+            std::fs::write(&path, bytes).expect("write back");
+        }
+        assert_eq!(flipped, 2);
+        let mut store = MatchmakerStore::new(
+            TokioStorageProvider::new(),
+            dir.path(),
+            ID,
+            JournalConfig::small(),
+        );
+        let refused = store.load().await.expect_err("a double fault refuses");
+        assert!(crate::storage::is_damage(&refused), "{refused}");
+    });
+}

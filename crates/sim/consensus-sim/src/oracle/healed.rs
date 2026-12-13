@@ -42,8 +42,6 @@ pub struct Facts<'a> {
     /// The members of the matchmaker set in force that do not serve it: they
     /// do not run, or they run and are not active in that set.
     pub unserved: &'a [MatchmakerId],
-    /// Whether a matchmaker runs outside the matchmaker set in force.
-    pub spare_matchmaker_runs: bool,
 }
 
 /// Judge the controller's `decision` once the faults stopped.
@@ -61,13 +59,6 @@ pub fn judge(decision: &Decision, facts: &Facts<'_>) -> Result<(), String> {
     }
     match decision {
         Decision::Steady if facts.down.is_empty() && facts.unserved.is_empty() => Ok(()),
-        Decision::Hold(HoldReason::NoSpareMatchmaker { matchmaker })
-            if facts.down.is_empty()
-                && facts.unserved.contains(matchmaker)
-                && !facts.spare_matchmaker_runs =>
-        {
-            Ok(())
-        }
         Decision::Hold(HoldReason::NoSpare { node })
             if facts.down.contains(node) && !facts.spare_runs =>
         {
@@ -75,13 +66,8 @@ pub fn judge(decision: &Decision, facts: &Facts<'_>) -> Result<(), String> {
         }
         _ => Err(format!(
             "{HEALED}: members {:?} of {:?} are down, a spare runs: {}, matchmakers {:?} do not \
-             serve the set in force, a spare matchmaker runs: {}, and the controller decides \
-             {decision:?}",
-            facts.down,
-            facts.members,
-            facts.spare_runs,
-            facts.unserved,
-            facts.spare_matchmaker_runs
+             serve the set in force, and the controller decides {decision:?}",
+            facts.down, facts.members, facts.spare_runs, facts.unserved,
         )),
     }
 }

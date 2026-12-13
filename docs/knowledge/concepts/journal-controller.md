@@ -83,11 +83,18 @@ orders the leader to finish a matchmaker handover (`FinishHandover`) when a fres
 reports its set stopped with no successor: the node that stopped it is gone, and a steady leader
 meets no `Stopped` answer. A step-down changes no promise and no record; a finish proposes the
 target that the stopped matchmakers keep, so any number of finishers choose one successor
-[MMP §5]. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
+[MMP §5]. A member of the kept target that stays silent never takes its bootstrap, and a finish
+waits for every bootstrap, so rule 3a then names a new target with a spare in its place, also to a
+node that does not lead, since no campaign wins while the stop stands; the decree still chooses
+one successor [MMP §5]. With too few spares the new target drops the silent members while a majority
+of the kept target stays: MMP lets the proposer choose any `M_new` [MMP §5], so a smaller set is
+still a correct handover, and only its size is a rule of paros. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
 that never serves the set in force (it reports `Inactive`, or it is silent past
 `Policy::install_ticks`), to a spare matchmaker: the set serves one member short, and a retirement
 check needs every member (#1736 (no component replaces a matchmaker that stays Inactive in the
-set in force)); the handover gives the spare the state of the set whole [MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+set in force)); the handover gives the spare the state of the set whole [MMP §5]. With no spare that answers, rule 3b hands the set over without
+every stuck member, which MMP allows for any `M_new` [MMP §5]; once a spare answers and no member
+is stuck, it grows a set smaller than `Policy::matchmakers` (the size of the set that the operator named last) by that spare, the same handover. FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is

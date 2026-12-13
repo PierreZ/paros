@@ -11,8 +11,11 @@
 //! [`Event::Quiet`], so the last report of a task that runs is its state
 //! now, and a task whose last report comes before [`Event::Quiet`] did not
 //! report since the faults stopped. A node is **live** when its disk was
-//! not wiped and it did not retire: a wiped node never runs again under its
-//! id, and a retired node stops for good.
+//! not wiped, its store did not refuse on damage, and it did not retire: a
+//! wiped or damaged node never runs again under its id, and a retired node
+//! stops for good. A matchmaker whose store refused on damage reports
+//! nothing again, so a set in force that holds it is unsettled (rule 6)
+//! until a handover leaves it.
 //!
 //! The journal is **settled** when all of this holds:
 //!
@@ -83,7 +86,7 @@ pub struct Settle {
     nodes: BTreeMap<AcceptorId, (u64, NodeReport)>,
     /// The last report of each matchmaker, and its place.
     matchmakers: BTreeMap<MatchmakerRef, (u64, MatchmakerReport)>,
-    /// The nodes whose disk was wiped.
+    /// The nodes whose disk was wiped, or whose store refused on damage.
     wiped: BTreeSet<AcceptorId>,
     /// The nodes that retired.
     retired: BTreeSet<AcceptorId>,
@@ -375,7 +378,7 @@ impl Judge for Settle {
                 self.matchmakers
                     .insert(*matchmaker, (event.seq, report.clone()));
             }
-            Event::Wiped { acceptor } => {
+            Event::Wiped { acceptor } | Event::Damaged { acceptor } => {
                 self.wiped.insert(*acceptor);
             }
             Event::Retired { acceptor } => {

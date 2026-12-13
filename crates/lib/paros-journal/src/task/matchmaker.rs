@@ -39,6 +39,7 @@ where
         return Err(TaskError::NotInJournal(Role::Matchmaker(id)));
     }
     let image = storage.load().await.map_err(TaskError::Storage)?;
+    shard::matchmakers_intact(config);
     let mut matchmaker =
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);

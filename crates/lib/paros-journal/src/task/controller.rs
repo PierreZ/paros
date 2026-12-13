@@ -31,7 +31,10 @@ use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs a journal controller of the journal of `config` at `me`, with the
-/// thresholds of `policy`, until its network fails. `random` draws the id
+/// thresholds that `policy` gives at each beat, until its network fails.
+/// `policy` is read again at each beat, so that a program can tell the
+/// controller the size of the matchmaker set that the operator chose last
+/// ([`Policy::matchmakers`]). `random` draws the id
 /// of its first call (`first_call` in this module).
 ///
 /// The controller offers as spares the spare nodes of the journal
@@ -67,25 +70,22 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
-/// when `policy.silent_windows` is zero.
-pub async fn run_controller<N, C, R>(
+/// when a policy has `silent_windows` zero.
+pub async fn run_controller<N, C, R, P>(
     config: &JournalConfig,
     me: Address,
     network: N,
     clock: C,
     random: R,
-    policy: Policy,
+    policy: P,
 ) -> Result<(), TaskError>
 where
     N: Network,
     C: Clock,
     R: Random,
+    P: Fn() -> Policy,
 {
     config.tunables.assert_valid();
-    assert!(
-        policy.silent_windows > 0,
-        "a member is silent for one window at least"
-    );
     let beat = config.tunables.controller_tick;
     let mut controller = Controller {
         config,
@@ -103,14 +103,14 @@ where
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            controller.beat(&policy).await;
+            controller.beat(&policy()).await;
             next_beat += beat;
             continue;
         }
         match first(controller.network.receive(), clock.sleep(wait)).await {
             First::Left(packet) => controller.take(packet.map_err(TaskError::Network)?),
             First::Right(()) => {
-                controller.beat(&policy).await;
+                controller.beat(&policy()).await;
                 next_beat += beat;
             }
         }
@@ -200,6 +200,10 @@ impl<N: Network> Controller<'_, N> {
     /// One beat: age the view, ask every task again, and carry the order
     /// of the rules, if any.
     async fn beat(&mut self, policy: &Policy) {
+        assert!(
+            policy.silent_windows > 0,
+            "a member is silent for one window at least"
+        );
         self.view.tick();
         let ask = Packet::AskFeedback {
             reply_to: self.me.clone(),
@@ -214,7 +218,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, policy);
-        mark_decision(&decision);
+        mark_decision(&decision, &self.view);
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -296,10 +300,18 @@ impl<N: Network> Controller<'_, N> {
             Order::Retire { node, .. } => (node, ClientCall::Retire),
             Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
             Order::FinishHandover {
-                leader,
+                node,
                 generation,
                 target,
-            } => (leader, ClientCall::FinishHandover { generation, target }),
+                replaced,
+            } => (
+                node,
+                ClientCall::FinishHandover {
+                    generation,
+                    target,
+                    replaced,
+                },
+            ),
             Order::HandOver {
                 leader,
                 generation,
@@ -338,7 +350,7 @@ impl<N: Network> Controller<'_, N> {
 
 /// Marks each decision of the rules of the controller (`paros-controller`):
 /// the simulation must reach every order and every hold.
-fn mark_decision(decision: &Decision) {
+fn mark_decision(decision: &Decision, view: &View) {
     match decision {
         Decision::Steady => probe!(reachable, "paros-journal: controller: steady"),
         Decision::Order(Order::Reconfigure { .. }) => {
@@ -353,11 +365,35 @@ fn mark_decision(decision: &Decision) {
         Decision::Order(Order::StepDown { .. }) => {
             probe!(reachable, "paros-journal: controller: order a step down");
         }
-        Decision::Order(Order::FinishHandover { .. }) => {
+        Decision::Order(Order::FinishHandover {
+            generation,
+            target,
+            replaced,
+            ..
+        }) => {
             probe!(
                 reachable,
                 "paros-journal: controller: order to finish a handover"
             );
+            if !replaced.is_empty() {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: finish toward a new target"
+                );
+            }
+            // The kept target that the stopped set reports: a new target
+            // smaller than it is the shrink of rule 3a.
+            let kept = view.matchmakers().values().find_map(|aged| {
+                (aged.feedback.set.generation == *generation)
+                    .then_some(aged.feedback.stopped_toward.as_ref())
+                    .flatten()
+            });
+            if kept.is_some_and(|kept| target.len() < kept.len()) {
+                probe!(
+                    reachable,
+                    "paros-journal: controller: finish toward a smaller target"
+                );
+            }
         }
         Decision::Order(Order::HandOver { .. }) => {
             probe!(
@@ -406,18 +442,8 @@ fn mark_decision(decision: &Decision) {
         // majority whose silent member a fresh spare replaces keeps the
         // fresh majority that rule 4 found. The tests of paros-controller
         // reach them with other pools and with grids.
-        //
-        // Rule 3b holds only when no matchmaker outside the set in force
-        // answers. The journal-sim seeds where a store can lose its
-        // bootstrap (the storage faults) keep a matchmaker outside the set,
-        // so they never hold there; a member that only waits for its
-        // `Chosen` can still meet the hold in a seed with no matchmaker
-        // outside, until a node tells it. The tests of paros-controller
-        // reach the hold.
         Decision::Hold(
-            HoldReason::SpareNotAdmitted { .. }
-            | HoldReason::NewConfigurationLost { .. }
-            | HoldReason::NoSpareMatchmaker { .. },
+            HoldReason::SpareNotAdmitted { .. } | HoldReason::NewConfigurationLost { .. },
         ) => {}
     }
 }

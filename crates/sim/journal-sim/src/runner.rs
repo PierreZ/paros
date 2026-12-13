@@ -223,6 +223,10 @@ impl Recorder {
     /// The task booted and read `promise`, `votes` and the `damaged`
     /// records from its storage.
     pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
+        moonpool_sim::assert_sometimes!(
+            !damaged.is_empty(),
+            "journal-sim: a node boots with a faulty record"
+        );
         self.record(Event::Boot {
             acceptor: self.acceptor,
             promise,
@@ -253,6 +257,20 @@ impl Recorder {
     pub fn wiped(&self) {
         self.record(Event::Wiped {
             acceptor: self.acceptor,
+        });
+    }
+
+    /// A store of the task refused on evidence of damage: it lost what it
+    /// promised and voted, or the registry of a matchmaker.
+    pub fn damaged(&self, matchmaker: bool) {
+        self.record(if matchmaker {
+            Event::MatchmakerDamaged {
+                matchmaker: MatchmakerRef(self.acceptor.0),
+            }
+        } else {
+            Event::Damaged {
+                acceptor: self.acceptor,
+            }
         });
     }
 

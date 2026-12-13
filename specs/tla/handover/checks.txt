@@ -23,7 +23,15 @@ wipe_active                violation  ci
 frozen_serves              violation  ci
 # The caller never names a new target: `Ends` breaks.
 live_noretarget            violation  ci
-# The rules, one crash, one lost store: every safety property holds.
+# The caller never shrinks: with one named target and a member of it down
+# for good, no spare is left and the handover never ends.
+live_noshrink              violation  ci
+# `LiveSpec`, one named target {Y, Z, W}, two crashes that keep a majority
+# of M0 up: with W down the caller starts on {X, Y, Z}, with X down too on
+# {Y, Z}, and the handover ends (`EndsOnceIssued`).
+live_shrink                pass       ci
+# The rules, one crash, one lost store: every safety property holds (a
+# crash of W leaves no whole target, so the caller shrinks).
 handover                   pass       ci
 # `FirstWrite = "majority"`: every property but `FirstWriteFull` holds.
 first_write_majority_safe  pass       ci

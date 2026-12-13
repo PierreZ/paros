@@ -229,8 +229,40 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   finishers then run one decree. Each
   matchmaker now reports the target that it keeps while it is stopped with no successor
   (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
-  finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
-  target, so any number of finishers choose one successor (`specs/tla/handover/`).
+  finish the handover toward that target (`Order::FinishHandover`). The decree over the stopped
+  set keeps one successor whatever each finisher proposes (`specs/tla/handover/`); a finish
+  proposes the kept target unless a member of it is silent (next item).
+- **A handover whose target lost a member (2026-12-12, the rot level of journal-sim, under
+  Pierre's go for #1736).** A reconfigurer waits for the bootstrap of every member of its target
+  before its decree, so a member of the kept target that lost its store, or that stays down,
+  holds every finish for ever. A campaign that meets the stopped set finishes it by itself, so no
+  campaign wins and no leader can take an order. Once the stop stood for
+  `Policy::install_ticks` ticks (`View::stopped_for`), rule 3a replaces each member of the kept
+  target that sent no feedback for that long by a spare matchmaker that answers, and orders the
+  finish toward that new target (`Order::FinishHandover::replaced`). With no fresh leader it
+  orders the fresh node with the highest ballot (the lowest on a tie), and only to replace; a node
+  that runs its own finish toward a target with a replaced member gives way to the order. The
+  caller that names a new target of live members when a member of the last one is down is the
+  `Retarget` of `specs/tla/handover/`, which its liveness checks need. The decree keeps the
+  choice safe: a prior vote for the kept target is adopted (P2c), and a chosen set with a lost
+  member is then a case of rule 3b.
+- **A retarget with too few spares shrinks the target (Pierre, 2026-12-12, option 3 of the rot
+  thread; it amends #1668 (named target in Stop), where the successor kept the size that the
+  caller named).** Rot can take more matchmaker stores than there are spares, and a target that
+  keeps its size then has no live members to fill it, so the journal stops for good. When the
+  spares do not cover each silent member, rule 3a orders the finish toward the kept target
+  without its silent members and with the spares that answer, as long as that is a majority of
+  the size of the kept target and no offered spare may only be restarting; else it keeps the
+  kept target. A finish measures against the kept target of the first `Stop`, not the target
+  of an earlier retarget, so the spares that answer must count: after a retarget onto a spare
+  and a second loss, the shrunk target is the survivors with that spare. The majority is what the
+  handover declares durable (`shard!`), so a fault inside that declaration never leaves less.
+  This is `ShrinkTarget` of `specs/tla/handover/`: `live_shrink` ends and `live_noshrink` (no
+  shrink) never ends, with two crashes that leave no spare. The majority bound is a rule of
+  the caller; the model keeps the old set a majority up as well (its `Crash` guard), since the
+  handover needs a quorum of it. A shrunk set has a smaller size than the one that the
+  operator chose last and survives fewer faults; rule 3b grows it back once a spare answers (below,
+  L30 of §12). Rule 3b shrinks the set in force the same way when no spare answers (below).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
   journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
   the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler
@@ -258,8 +290,24 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   stuck when its fresh feedback says that it does not serve the set in force, or when it sent
   no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
   for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
-  is the first matchmaker of the caller's list outside the set that sends fresh feedback; with
-  none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
+  is the first matchmaker of the caller's list outside the set that sends fresh feedback. With
+  none, and none that may only be restarting (fresh feedback lost, not yet silent for
+  `Policy::install_ticks`), the rule hands the set over without every stuck member (the same
+  shrink as rule 3a, proposed in #1750: rot can take more stores than there are spares;
+  Pierre's answer is pending). The members that rule 3
+  counts (fresh, active, in the set) are a majority and are never stuck, so the smaller set
+  keeps a majority. Dropping only one of two stuck members would name a target with a stuck
+  member, and that handover never ends (`shrink_one` of `specs/tla/handover-heal/`). A shrunk
+  set survives fewer faults, so rule 3b also grows a set smaller than `Policy::matchmakers` by
+  the first spare that answers, one at a time, once no member is stuck (Pierre's option 3 of
+  2026-12-12: "rule 3b grows it back once a spare exists"; `grow` of
+  `specs/tla/handover-heal/`, with the control `nogrow`: a spare that was down for a while comes
+  back, and the set returns to its size). `Policy::matchmakers` is the size of the set that the
+  operator's last handover named (of the first set before any): the program tells it to its
+  controllers, so growth never undoes a smaller set that the operator chose (`KeepsChoice`,
+  `grow_ops` of `specs/tla/handover-heal/`, with the control `overgrow`, which grows toward the
+  size of the first set). This is the proposal of PR #1750 (Make the journal survive disk
+  rot); Pierre has not chosen it yet. `specs/tla/handover-heal/` checks that the rule heals
   every such set once the faults stop, with two controls: no rule (the set stays short), and a
   rule that does not wait (handovers spent on members that would have served). A lost store
   must not boot again empty under its id (§12, L28): a duplicate `Bootstrap` of the set in force

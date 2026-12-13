@@ -44,6 +44,7 @@ const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
     install_ticks: 8,
+    matchmakers: 3,
 };
 
 /// The ballot of node 1's leadership, and the ballot its configuration is

@@ -12,6 +12,9 @@
 //! spare with nobody watching. From the torn-write level on, the disk tears
 //! writes at a crash and fails calls: a task whose disk fails stops, its
 //! process crashes and restarts, and the task loads what its disk holds.
+//! From the rot level on, the disk rots what the journal can lose: a node or
+//! a matchmaker whose store refuses on damage never runs again under its
+//! id, and the journal heals without it.
 
 use journal_sim::campaign::{Campaign, Report};
 use journal_sim::inputs::{CLASSES, OUTSIDE_THE_CONTRACT};
@@ -296,6 +299,34 @@ fn a_wiped_node_that_comes_back_under_its_id_turns_red() {
 fn the_journal_is_green_when_the_disk_fails() {
     let report = green_at(Level::TornWrite);
     disks_failed(&report);
+}
+
+/// Rotted, misdirected and phantom writes, and reads that fail with a
+/// latent sector error, on top of the torn writes and the wipes. The
+/// stores publish their layout, so the shard gate of moonpool places damage
+/// only where the journal can lose that copy. A record whose bytes rotted
+/// and whose ballot survived is a faulty record of the core (CTRL): the
+/// node reports it at its boot, and a leader heals it from its peers. Any
+/// other damage loses the state of the task: a node never runs again under
+/// its id and the controller replaces it with a spare, a matchmaker never
+/// runs again and its set goes on with a majority. Every judge stays green,
+/// and the journal heals.
+#[test]
+fn the_journal_survives_rot() {
+    let report = green_at(Level::Rot);
+    disks_failed(&report);
+    assert!(
+        report.recorded("damaged") > 0,
+        "no node lost its state to rot: {:?}",
+        report.answers
+    );
+    for mark in [
+        "journal-sim: a node store refused on damage",
+        "journal-sim: a matchmaker store refused on damage",
+        "journal-sim: a node boots with a faulty record",
+    ] {
+        assert!(report.reached(mark), "no seed reached {mark:?}");
+    }
 }
 
 /// Every fault family, a subset drawn for each seed, with a busy CPU, a

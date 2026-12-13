@@ -14,7 +14,10 @@
 //! the disk of a process, each of its nodes is blank ([`Disks::wipe`]): its
 //! store holds no identity mark, and the node never runs again under its
 //! id. Only the planted break formats a blank node again
-//! ([`Disks::format_again`]).
+//! ([`Disks::format_again`]). When a store of a task refused on evidence of
+//! damage (`paros_journal_moonpool::storage::is_damage`), the task is
+//! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
+//! it never runs again under its id. Its stores are never formatted again.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,6 +45,9 @@ enum Disk {
     Matchmaker,
     /// The disk of a node after a wipe: its store holds no identity mark.
     Blank,
+    /// A store of the task refused on evidence of damage: the task lost
+    /// its state.
+    Damaged,
 }
 
 /// What the program knows of the disks of the tasks of one iteration.
@@ -63,7 +69,7 @@ fn store_config() -> JournalConfig {
     JournalConfig::small()
 }
 
-fn node_dir(task: TaskId) -> String {
+pub(super) fn node_dir(task: TaskId) -> String {
     format!("journal/node-{}", task.0)
 }
 
@@ -111,7 +117,7 @@ impl Disks {
         // A blank disk is never formatted again here: the node finds no
         // identity mark on it and refuses to run (only the planted break
         // formats it again, with [`Disks::format_again`]).
-        if !self.formatted(task) && !self.blank(task) {
+        if !self.formatted(task) && !self.blank(task) && !self.damaged(task) {
             self.format_node(ctx, task, config).await?;
         }
         let provider = ctx.storage().clone();
@@ -162,6 +168,20 @@ impl Disks {
         self.lock().get(&task) == Some(&Disk::Blank)
     }
 
+    /// Records that a store of `task` (a node or a matchmaker) refused on
+    /// evidence of damage: the task lost its state and never runs again
+    /// under its id. Returns whether it was not damaged before.
+    #[must_use]
+    pub fn damage(&self, task: TaskId) -> bool {
+        self.lock().insert(task, Disk::Damaged) != Some(Disk::Damaged)
+    }
+
+    /// Did a store of `task` refuse on evidence of damage?
+    #[must_use]
+    pub fn damaged(&self, task: TaskId) -> bool {
+        self.lock().get(&task) == Some(&Disk::Damaged)
+    }
+
     /// Formats the blank disk of node `task` again with `config`. Only a
     /// planted break does it: it gives the wiped node its old id back.
     ///
@@ -185,6 +205,10 @@ impl Disks {
     /// The store of matchmaker `task`: at its first boot, formatted for a
     /// member of the bootstrap set (`member`), fresh for a spare.
     ///
+    /// # Panics
+    ///
+    /// When the matchmaker is damaged: it never runs again.
+    ///
     /// # Errors
     ///
     /// The simulated disk failed.
@@ -196,6 +220,10 @@ impl Disks {
     ) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
+        assert!(
+            !self.damaged(task),
+            "a damaged matchmaker never runs again under its id"
+        );
         if self.lock().get(&task) != Some(&Disk::Matchmaker) {
             MatchmakerStore::format(
                 provider.clone(),

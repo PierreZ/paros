@@ -114,7 +114,7 @@ where
             // A stable leader meets a set that a handover stopped and did
             // not finish only here: it finishes the handover.
             MatchmakerStep::Gc(GcStep::Frozen { generation, target }) => {
-                if self.finish(generation, target).await? {
+                if self.finish(generation, target, &[]).await? {
                     probe!(
                         reachable,
                         "paros-journal: handover: a frozen gc answer finishes it"
@@ -142,7 +142,7 @@ where
                 successor: None,
                 target: Some(target),
             } => {
-                if self.finish(reply.generation, target.clone()).await? {
+                if self.finish(reply.generation, target.clone(), &[]).await? {
                     probe!(
                         reachable,
                         "paros-journal: handover: a stopped answer finishes it"
@@ -169,8 +169,13 @@ where
     }
 
     /// Finishes the handover that stopped the set of `generation` toward
-    /// `target`, the target that the stop named, when this node believes
-    /// that set and runs no handover. Whether it started the finish.
+    /// `target`, when this node believes that set and runs no handover.
+    /// `target` is the target that the stop named, or that target with the
+    /// silent members `replaced` swapped for spares. A running handover
+    /// that still waits to stop or to bootstrap a target that holds a
+    /// replaced member gives way: that member never takes its bootstrap, so
+    /// the handover cannot end, and an abandon is always safe (the decree
+    /// keeps one successor). Whether it started the finish.
     ///
     /// A target that names a matchmaker outside the pool of the journal is
     /// never finished: the bootstrap of such a set waits for a member that
@@ -181,6 +186,7 @@ where
         &mut self,
         generation: MatchmakerGeneration,
         target: Vec<MatchmakerId>,
+        replaced: &[MatchmakerId],
     ) -> Result<bool, TaskError> {
         if target.is_empty()
             || !target
@@ -192,7 +198,28 @@ where
         let Some(believed) = self.core.matchmaker_set().cloned() else {
             return Ok(false);
         };
-        if generation != believed.generation || self.handover.is_busy() {
+        if generation != believed.generation {
+            return Ok(false);
+        }
+        let waits_on_replaced = match self.handover.phase() {
+            ReconfigurerPhase::Stopping { target, .. } => {
+                target.iter().any(|id| replaced.contains(id))
+            }
+            ReconfigurerPhase::Bootstrapping { bootstrap, .. } => bootstrap
+                .set
+                .members()
+                .iter()
+                .any(|id| replaced.contains(id)),
+            _ => false,
+        };
+        if waits_on_replaced {
+            probe!(
+                reachable,
+                "paros-journal: handover: a finish gives way to a new target"
+            );
+            let _ = self.handover.abandon();
+        }
+        if self.handover.is_busy() {
             return Ok(false);
         }
         if self.handover.start(&believed, target).is_err() {
@@ -312,9 +339,18 @@ where
         if matchmakers == believed.members() {
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged));
         }
+        let shrinks = matchmakers.len() < believed.members().len();
         if self.handover.start(&believed, matchmakers).is_err() {
             // Neither busy nor empty: checked above.
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
+        }
+        if shrinks {
+            // Rule 3b with no spare left drops the stuck members
+            // (`Shrink` of `specs/tla/handover-heal/`).
+            probe!(
+                reachable,
+                "paros-journal: handover: a handover shrinks the set"
+            );
         }
         self.handover_resend_in = 0;
         // The handover is declared before its first request leaves.

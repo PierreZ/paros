@@ -192,6 +192,7 @@ where
     let core = ColocatedNode::new(&image, config.core_limits());
     drop(image);
     let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
+    crate::shard::nodes_intact(config);
     let mut node = Node {
         id,
         config,
@@ -577,8 +578,12 @@ where
             {
                 ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)
             }
-            ClientCall::FinishHandover { generation, target } => {
-                if self.finish(generation, target).await? {
+            ClientCall::FinishHandover {
+                generation,
+                target,
+                replaced,
+            } => {
+                if self.finish(generation, target, &replaced).await? {
                     probe!(
                         reachable,
                         "paros-journal: handover: a controller order finishes it"
@@ -1221,6 +1226,7 @@ mod tests {
             let finish = ClientCall::FinishHandover {
                 generation: MatchmakerGeneration(0),
                 target: target.clone(),
+                replaced: Vec::new(),
             };
             // A stop toward such a target would wait for ever for a member
             // with no address; the node sends none and says why.
