@@ -125,7 +125,7 @@ pub enum Steer {
     /// Steered toward a proxy leader that closes the rounds of a superseded
     /// leadership: the network loses the `Accepted`s and `Nack`s of half
     /// the slots bound for a proxy during the chaos, and in half of the
-    /// seeds the proxies keep a round for 90 re-sends more ([`Cluster`](super::Cluster)'s
+    /// seeds the proxies keep a round for 90 re-fan-outs more ([`Cluster`](super::Cluster)'s
     /// `proxy_answers`). A proxy round otherwise closes within a few beats by
     /// its `Commit`, so a new leadership's delegation seldom meets one.
     SupersededRounds,

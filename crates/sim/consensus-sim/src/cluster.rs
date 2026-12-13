@@ -225,13 +225,15 @@ enum ProxyAnswers {
     Delivered,
     /// The network loses every one of them whose slot is `2` or `3` modulo
     /// `4` until `calm`; in half of the seeds the proxies also keep a round
-    /// for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-sends more, and in the
-    /// other half they evict it on their drawn retention
-    /// ([`Steer::SupersededRounds`]). Each proxy gets slots of both halves
-    /// (`ProxyId::of` is the slot modulo two), so it still decides rounds
-    /// in the chaos. A lost message is a fault the contract allows: a
-    /// leader's take-back decides each round the proxy cannot, and after
-    /// `calm` the proxy's re-sends close every open round.
+    /// for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-fan-outs more (one
+    /// re-fan-out a proxy tick, so about ten of the longest election
+    /// timeouts: a new leadership has time to come), and in the other half
+    /// they evict it on their drawn retention ([`Steer::SupersededRounds`]).
+    /// Each proxy gets slots of both halves (`ProxyId::of` is the slot
+    /// modulo the proxy count, two here), so it still decides rounds in the
+    /// chaos. A lost message is a fault the contract allows: a leader's
+    /// take-back decides each round the proxy cannot, and after `calm` the
+    /// proxy's re-fan-outs close every open round.
     Lost,
 }
 
@@ -544,14 +546,7 @@ impl Model for Cluster {
                 self.drain_node(id, cx);
             }
             (Party::Proxy(id), Wire::Paxos(msg)) => {
-                if self.proxy_answers == ProxyAnswers::Lost
-                    && !self.calmed
-                    && matches!(
-                        msg,
-                        Message::Accepted { slot, .. } | Message::Nack { slot, .. }
-                            if slot.0 / 2 % 2 == 1
-                    )
-                {
+                if self.lost_to_a_proxy(&msg) {
                     return;
                 }
                 let Some(proxy) = self.proxy_mut(id).live.as_mut() else {
@@ -1724,6 +1719,18 @@ impl Cluster {
             reach::TRUNCATE_MOVED
         );
         sometimes!(matches!(outcome, Outcome::Leader(_)), reach::SET_LEADER);
+    }
+
+    /// Whether the chaos loses `msg` on its way to a proxy leader
+    /// ([`ProxyAnswers::Lost`]).
+    fn lost_to_a_proxy(&self, msg: &Message) -> bool {
+        self.proxy_answers == ProxyAnswers::Lost
+            && !self.calmed
+            && matches!(
+                msg,
+                Message::Accepted { slot, .. } | Message::Nack { slot, .. }
+                    if slot.0 / 2 % 2 == 1
+            )
     }
 
     fn drain_proxy(&mut self, id: ProxyId, cx: &mut Cx<'_, Self>) {
