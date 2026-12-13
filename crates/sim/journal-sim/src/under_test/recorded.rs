@@ -309,7 +309,7 @@ fn matchmaker_report(feedback: &MatchmakerFeedback) -> MatchmakerReport {
         generation: feedback.set.generation.0,
         members: matchmakers(feedback.set.members()),
         active: feedback.active,
-        stopped_toward: feedback.stopped_toward.as_deref().map(matchmakers),
+        stopped: feedback.stopped,
         retired: acceptors(&feedback.retired),
     }
 }

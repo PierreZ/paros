@@ -400,6 +400,7 @@ mod tests {
             retire_mark: RetireMark { checked: false },
             named: ballot,
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
+            matchmakers: Some(paros_consensus::membership::MatchmakerGeneration(2)),
             leading: Some(LeaderFeedback {
                 settled: true,
                 prior: vec![config([1, 2, 4])],

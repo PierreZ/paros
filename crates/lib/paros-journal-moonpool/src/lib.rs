@@ -10,8 +10,7 @@
 //!   a task keeps its address across a restart. A request is one protobuf
 //!   `Envelope` (journal, task, body); the body is the packet in postcard.
 //! - [`storage`]: the storage on moonpool-journal, one moonpool journal for
-//!   each store of a task: [`NodeStore`], [`MatchmakerStore`] and
-//!   [`RoundStore`].
+//!   each store of a task: [`NodeStore`] and [`MatchmakerStore`].
 //! - [`time`]: the clock and the random values on the moonpool providers.
 //! - [`address`](mod@address): the address of a task, `ip:port/task`.
 //! - [`frame`]: the largest frame of a packet of a journal
@@ -31,5 +30,5 @@ pub mod time;
 pub use address::address;
 pub use frame::{frame_bytes, rpc_config};
 pub use network::{JournalRpc, PacketTooLarge, RpcNetwork};
-pub use storage::{MatchmakerStore, NodeStore, RoundStore};
+pub use storage::{MatchmakerStore, NodeStore};
 pub use time::{MoonpoolClock, MoonpoolRandom};

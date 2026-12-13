@@ -380,15 +380,11 @@ impl Settle {
             return;
         };
         for (matchmaker, (_, report)) in &self.matchmakers {
-            if report.generation == set.generation
-                && let Some(target) = &report.stopped_toward
-            {
+            if report.generation == set.generation && report.stopped {
                 why.push(format!(
-                    "matchmaker {} froze generation {} toward {:?} and knows no successor: a \
-                     handover was left half done",
-                    matchmaker.0,
-                    report.generation,
-                    target.iter().map(|m| m.0).collect::<Vec<_>>()
+                    "matchmaker {} froze generation {} and knows no successor: a handover \
+                     was left half done",
+                    matchmaker.0, report.generation,
                 ));
             }
         }

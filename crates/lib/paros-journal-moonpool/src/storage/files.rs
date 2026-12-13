@@ -18,9 +18,10 @@ use super::{MERGE_ABOVE, MERGE_BUDGET};
 pub enum StoreKind {
     /// The store of a node.
     Node = 1,
-    /// The store of the round of a node's handover.
-    Round = 2,
-    /// The store of a matchmaker.
+    /// The store of a matchmaker. Value 2 named the store of the decree
+    /// round of a node's handover, which no task keeps: a handover runs at
+    /// the owner of the matchmaker set, with no disk (#1766 (matchmaker
+    /// failure: one owner), rule 4).
     Matchmaker = 3,
 }
 
@@ -140,17 +141,15 @@ pub fn is_damage(error: &io::Error) -> bool {
 }
 
 /// The name of the shard of the simulation whose copy the store of `id`
-/// holds (`moonpool_buggify::shard`): the store of a node and the store of
-/// its handover round hold the node's copy of the shard of the nodes; the
+/// holds (`moonpool_buggify::shard`): the store of a node holds the node's
+/// copy of the shard of the nodes; the
 /// store of a matchmaker holds its copy of the shard of the matchmakers.
 /// The id is the one [`journal_id`] gives. An id that names no kind (only a
 /// test makes one) names no shard: the store publishes nothing.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
     match u8::try_from((id.0 >> 56) & 0xff).ok()? {
-        k if k == StoreKind::Node as u8 || k == StoreKind::Round as u8 => {
-            Some(paros_journal::shard::nodes(journal))
-        }
+        k if k == StoreKind::Node as u8 => Some(paros_journal::shard::nodes(journal)),
         k if k == StoreKind::Matchmaker as u8 => Some(paros_journal::shard::matchmakers(journal)),
         _ => None,
     }
@@ -281,10 +280,6 @@ mod tests {
         let nodes = paros_journal::shard::nodes(journal);
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Node, 3)),
-            Some(nodes.clone())
-        );
-        assert_eq!(
-            shard_of(journal_id(journal, StoreKind::Round, 3)),
             Some(nodes)
         );
         assert_eq!(

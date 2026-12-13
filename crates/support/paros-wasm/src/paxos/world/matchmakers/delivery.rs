@@ -42,8 +42,8 @@ impl World {
                     format!(
                         "{} gives up the handover it was driving: it made no progress for \
                          {timeout} beats. Nothing is lost. The freeze and the votes are on the \
-                         matchmakers' own disks, and the next node that meets the frozen \
-                         generation finishes it.",
+                         matchmakers' own disks, and a new handover of the frozen generation, \
+                         toward any target, finishes it.",
                         who(id)
                     ),
                 );
@@ -272,12 +272,11 @@ impl World {
                  the floor is in force.",
                 who(id)
             ),
-            GcStep::Frozen { generation, target } => format!(
+            GcStep::Frozen { generation } => format!(
                 "{} meets a matchmaker set frozen at generation {} with no successor. The floor \
-                 waits until a node finishes the handover toward {}, the target its stop named.",
+                 waits until the owner of the set finishes the handover toward its own target.",
                 who(id),
-                generation.0,
-                show_set(target)
+                generation.0
             ),
             GcStep::Effective { watermark, retired } => format!(
                 "The floor {} is in force: a matchmaker quorum wrote it down. Every later \
@@ -552,7 +551,7 @@ fn reconfigurer_step_text(id: NodeId, step: &ReconfigurerStep) -> Option<String>
         ),
         ReconfigurerStep::Chosen { successor } => format!(
             "Generation {} = {} is chosen: a quorum of the old generation voted for it at one \
-             ballot. From here there is exactly one successor, whichever node finishes the \
+             ballot. From here there is exactly one successor, whichever owner finishes the \
              handover.",
             successor.generation.0,
             show_set(successor.members())

@@ -120,9 +120,10 @@ pub struct MatchmakerReport {
     pub members: Vec<MatchmakerRef>,
     /// It serves matchmaking for that generation now.
     pub active: bool,
-    /// The target that the `Stop` which froze its generation named, while
-    /// it knows no successor: a handover stopped the set and did not finish.
-    pub stopped_toward: Option<Vec<MatchmakerRef>>,
+    /// Whether a stop froze its generation and it knows no successor: a
+    /// handover stopped the set and did not finish. A stop names no target
+    /// (#1766 (matchmaker failure: one owner), rule 5).
+    pub stopped: bool,
     /// The nodes it holds retired: it refuses every registration that names
     /// one, so none of them is a spare.
     pub retired: Vec<AcceptorId>,

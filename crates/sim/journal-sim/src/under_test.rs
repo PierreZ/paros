@@ -1215,7 +1215,7 @@ impl Tasks for ParosJournal {
             .await
         } else {
             let id = node_id(task.id);
-            let (inner, rounds) = disks
+            let inner = disks
                 .node(ctx, task.id, config.node_config(id))
                 .await
                 .map_err(disk)?;
@@ -1248,12 +1248,12 @@ impl Tasks for ParosJournal {
                         accepts: AtomicU64::new(0),
                     };
                     Box::pin(run_node(
-                        &config, id, storage, rounds, network, clock, random,
+                        &config, id, storage, network, clock, random,
                     ))
                     .await
                 } else {
                     Box::pin(run_node(
-                        &config, id, storage, rounds, network, clock, random,
+                        &config, id, storage, network, clock, random,
                     ))
                     .await
                 };

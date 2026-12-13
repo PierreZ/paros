@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use moonpool_sim::{SimContext, SimStorageProvider, StateHandle};
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
-use paros_journal_moonpool::{MatchmakerStore, NodeStore, RoundStore};
+use paros_journal_moonpool::{MatchmakerStore, NodeStore};
 
 use crate::topology::TaskId;
 
@@ -57,9 +57,6 @@ pub struct Disks(Arc<Mutex<BTreeMap<TaskId, Disk>>>);
 /// The store of a node on the simulated disk.
 pub type NodeDisk = NodeStore<SimStorageProvider>;
 
-/// The store of the round of a node's handover on the simulated disk.
-pub type RoundDisk = RoundStore<SimStorageProvider>;
-
 /// The store of a matchmaker on the simulated disk.
 pub type MatchmakerDisk = MatchmakerStore<SimStorageProvider>;
 
@@ -71,10 +68,6 @@ fn store_config() -> JournalConfig {
 
 pub(super) fn node_dir(task: TaskId) -> String {
     format!("journal/node-{}", task.0)
-}
-
-fn round_dir(task: TaskId) -> String {
-    format!("journal/round-{}", task.0)
 }
 
 fn matchmaker_dir(task: TaskId) -> String {
@@ -136,7 +129,7 @@ impl Disks {
         ctx: &SimContext,
         task: TaskId,
         config: Config,
-    ) -> io::Result<(NodeDisk, RoundDisk)> {
+    ) -> io::Result<NodeDisk> {
         // A blank disk is never formatted again here: the node finds no
         // identity mark on it and refuses to run (only the planted break
         // formats it again, with [`Disks::format_again`]).
@@ -145,10 +138,11 @@ impl Disks {
         }
         let provider = ctx.storage().clone();
         let node = journal_id(JOURNAL, StoreKind::Node, u64::from(task.0));
-        let round = journal_id(JOURNAL, StoreKind::Round, u64::from(task.0));
-        Ok((
-            NodeStore::new(provider.clone(), &node_dir(task), node, store_config()),
-            RoundStore::new(provider, &round_dir(task), round, store_config()),
+        Ok(NodeStore::new(
+            provider,
+            &node_dir(task),
+            node,
+            store_config(),
         ))
     }
 
@@ -156,18 +150,11 @@ impl Disks {
         let provider = ctx.storage().clone();
         let at = u64::from(task.0);
         NodeStore::format(
-            provider.clone(),
+            provider,
             &node_dir(task),
             journal_id(JOURNAL, StoreKind::Node, at),
             store_config(),
             node,
-        )
-        .await?;
-        RoundStore::format(
-            provider,
-            &round_dir(task),
-            journal_id(JOURNAL, StoreKind::Round, at),
-            store_config(),
         )
         .await?;
         self.lock().insert(task, Disk::Formatted);
@@ -261,7 +248,7 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Disk, Disks, is_matchmaker_path, matchmaker_dir, node_dir, round_dir};
+    use super::{Disk, Disks, is_matchmaker_path, matchmaker_dir, node_dir};
     use crate::topology::TaskId;
 
     #[test]
@@ -277,7 +264,6 @@ mod tests {
             "{}/x.data",
             node_dir(TaskId(7))
         )));
-        assert!(!is_matchmaker_path(&round_dir(TaskId(7))));
         assert!(!is_matchmaker_path("journal"));
         assert!(!is_matchmaker_path("journal/matchmaker-"));
         assert!(!is_matchmaker_path("journal/matchmaker-7x/a.data"));
