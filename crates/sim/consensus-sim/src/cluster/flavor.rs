@@ -122,6 +122,13 @@ pub enum Steer {
     /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
     /// ends is followed by the retirement.
     HeldCheck,
+    /// Steered toward a proxy leader that closes the rounds of a superseded
+    /// leadership: the network loses the `Accepted`s and `Nack`s of half
+    /// the slots bound for a proxy during the chaos, and in half of the
+    /// seeds the proxies keep a round for 90 re-fan-outs more ([`Cluster`](super::Cluster)'s
+    /// `proxy_answers`). A proxy round otherwise closes within a few beats by
+    /// its `Commit`, so a new leadership's delegation seldom meets one.
+    SupersededRounds,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -221,6 +228,7 @@ impl Flavor {
         Self {
             name: "proxy-leaders",
             proxies: 2,
+            steer: Steer::SupersededRounds,
             options: &[Action::Resend],
             reach: &[
                 reach::PROXY_COMMIT,
