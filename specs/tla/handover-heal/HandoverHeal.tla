@@ -1,49 +1,66 @@
 ----------------------------- MODULE HandoverHeal -----------------------------
-(* The heal of a matchmaker set off a member that never serves it, for      *)
-(* #1736 (no component replaces a matchmaker that stays Inactive in the set *)
-(* in force). The handover protocol is `handover/` and `handover-chain/`;   *)
-(* this model adds the caller that starts it with nobody watching: the      *)
-(* journal controller (`paros-controller`, rule 3b).                        *)
+(* The one matchmaker rule of the journal controller, the owner of the      *)
+(* matchmaker set, for #1766 (rule 8: one rule in place of the rules 3a, 3b *)
+(* and 15) and #1767. The handover protocol is `handover/` and              *)
+(* `handover-chain/`; this model adds the owners that run it with nobody    *)
+(* watching, many generations, and the machines that stop for good.         *)
 (*                                                                           *)
-(* A handover needs every member of its target to hold the bootstrap before *)
-(* the decree chooses the set (`reconfigurer.rs`), and a member serves the  *)
-(* chosen set only once it activates that bootstrap. A member of a chosen   *)
-(* set can still never serve it: its machine stops for good (`Crash`, a     *)
-(* fault), before or after it activated the set. The set in force then runs *)
-(* with one member short. Quorum steps work, but a retirement check needs every member of   *)
-(* the set (`retire_check.rs`), so no node retires under it.                 *)
+(* The rule. An owner (a run of a journal controller) that runs no handover *)
+(* starts one when:                                                          *)
+(*   (a) the set in force is stopped (a member froze it) and no handover    *)
+(*       that can still end runs: an owner that ran it rebooted, or the     *)
+(*       target lost its majority. The target is the set in force with each *)
+(*       stuck member replaced by a spare, or the set itself when no spare  *)
+(*       is left.                                                           *)
+(*   (b) a member of the set in force is stuck and a majority of the set    *)
+(*       serves: the target is the set with a spare in its place. With no   *)
+(*       spare, a stuck member that is alive (it reports, but does not      *)
+(*       serve) gets a handover of the set to itself: the frozen majority   *)
+(*       sends it a new bootstrap. A silent member with no spare makes the  *)
+(*       owner hold (`NoSpareMatchmaker`).                                   *)
+(* A member is stuck when it can never serve the set in force: its machine *)
+(* stopped for good, or it holds no bootstrap of the set and no frozen      *)
+(* majority of the set before is left to build one. The code cannot see    *)
+(* the bootstrap that a member holds, so it waits `Policy::install_ticks`  *)
+(* ticks; the guard here is that wait taken to its limit, and the control   *)
+(* `eager` shows why the code waits.                                         *)
+(* The rule (c) of the code, "publish to a party behind", is the fairness   *)
+(* of `Activate` and of `Bootstrap` here: an owner sends the bootstrap and  *)
+(* the `Chosen` again until each member of the set serves.                  *)
 (*                                                                           *)
-(* The rule: when a member of the set in force is stuck (it does not serve  *)
-(* the set, and it holds no bootstrap of it, so no `Chosen` can activate    *)
-(* it), a majority of the set serves (rule 3 of the controller), and no     *)
-(* handover runs, the controller starts a handover to the set with a        *)
-(* matchmaker outside it in place of the stuck member. The code cannot see  *)
-(* the bootstrap that a member holds, so it waits: the member must stay     *)
-(* inactive for `Policy::install_ticks` ticks after the set first serves.   *)
-(* The guard here is that wait taken to its limit; the control `eager`      *)
-(* shows why the code waits.                                                *)
+(* The handover (`reconfigurer.rs`, rules 5 and 6 of #1766): the members of *)
+(* the set in force freeze; an owner builds the successor state on a frozen *)
+(* majority and sends it to its target; the decree chooses a target once a  *)
+(* majority of it holds the bootstrap; an owner keeps sending the bootstrap *)
+(* to the other members of the chosen set while a frozen majority of the    *)
+(* set before is left. Two owners can run at one time, each on its own      *)
+(* target, and an owner can reboot: it forgets its handover (rule 4).       *)
 (*                                                                           *)
 (* One client operation, a registration that completes at a serving         *)
-(* majority (MMP §3.2), checks that a handover off a stuck member still     *)
-(* carries what completed (MMP §5, Appendix B). An operator hands the set   *)
-(* over too, to any set of the same size (journal-sim's operator).          *)
+(* majority (MMP §3.2), checks that each handover carries what completed    *)
+(* (MMP §5, Appendix B). An operator hands the set over too, to any set of  *)
+(* the same size (journal-sim's operator): it asks an owner.                *)
 (*                                                                           *)
 (* Pool     : every matchmaker of the journal.                              *)
 (* First    : the set of generation 0.                                      *)
+(* Owners   : the owners (journal controllers) that run at one time.        *)
 (* MaxGen   : the last generation (keeps the state space finite).           *)
 (* MaxLost  : the faults: machines that stop for good (silent).            *)
 (* MaxOps   : the handovers of the operator.                                *)
-(* Rule     : "heal"  = the rule;                                           *)
-(*            "none"  = a control: no controller;                           *)
-(*            "eager" = a control: the controller does not wait, it also    *)
-(*                      replaces a member that holds the bootstrap and only *)
-(*                      waits for its `Chosen`.                             *)
+(* MaxBoots : the reboots of the owners.                                    *)
+(* Rule     : "heal"    = the rule;                                         *)
+(*            "none"    = a control: no owner acts by itself;               *)
+(*            "eager"   = a control: the owner does not wait, it also       *)
+(*                        replaces a member that only waits for its         *)
+(*                        bootstrap or its `Chosen`;                        *)
+(*            "nostop"  = a control: rule (a) is left out, so a set that an *)
+(*                        owner stopped before it rebooted stays stopped.   *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Pool, First, MaxGen, MaxLost, MaxOps, Rule
+CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, Rule
 
 ASSUME First \subseteq Pool
-ASSUME Rule \in {"heal", "none", "eager"}
+ASSUME Rule \in {"heal", "none", "eager", "nostop"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -56,35 +73,63 @@ VARIABLES sets,    \* the chosen sets, generation g at sets[g + 1]
           phase,   \* machine -> "none" | "active" | "frozen"
           reg,     \* machine -> TRUE once it holds the registration
           boot,    \* machine -> <<generation, registration>> or None
-          ho,      \* the target of the running handover, or {}
+          ho,      \* owner -> the target of its handover, or {}
+          pub,     \* owner -> the bootstrap of the set it saw chosen, or None
           lost,    \* the faults so far
           ops,     \* the handovers of the operator so far
+          boots,   \* the reboots of the owners so far
           done,    \* TRUE once the registration completed
           dead     \* the machines that stopped for good
 
-vars == <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead>>
+vars == <<sets, gen, phase, reg, boot, ho, pub, lost, ops, boots, done, dead>>
 
 InForce == Len(sets) - 1
 Set(g) == sets[g + 1]
 Current == Set(InForce)
+Running == {ho[o] : o \in Owners} \ {{}}
 
 Serves(m) == gen[m] = InForce /\ phase[m] = "active"
-\* m can still serve the set in force: it serves it, or it holds its
-\* bootstrap, so a `Chosen` activates it.
-CanServe(m) == Serves(m) \/ boot[m][1] = InForce
-Stuck(m) == m \in Current /\ ~ CanServe(m)
-\* m serves the set in force, will, or froze it for the running handover.
-Alive(m) == CanServe(m) \/ (gen[m] = InForce /\ phase[m] = "frozen")
+\* A majority of the set before the set in force is frozen and alive, so an
+\* owner can still build a bootstrap of the set in force.
+CanRebuild ==
+    InForce > 0 /\
+    \E Q \in Majorities(Set(InForce - 1)) :
+        \A n \in Q : gen[n] = InForce - 1 /\ phase[n] = "frozen"
+\* An owner still holds, in memory, a bootstrap of the set in force.
+Published == \E o \in Owners : pub[o][1] = InForce
+\* m can still serve the set in force: it serves it, it holds its bootstrap
+\* (a `Chosen` activates it), or an owner can still send it one.
+CanServe(m) ==
+    /\ m \notin dead
+    /\ Serves(m) \/ boot[m][1] = InForce \/ CanRebuild \/ Published
+\* m serves the set in force, will, or froze it.
+Alive(m) == CanServe(m) \/ (m \notin dead /\ gen[m] = InForce /\ phase[m] = "frozen")
+\* m is stuck: it can never serve the set in force, and it holds no frozen
+\* copy of it either.
+Stuck(m) == m \in Current /\ ~ Alive(m)
+\* m holds a whole copy of the set in force: it serves it, froze it, or holds
+\* its bootstrap. The matchmaker shard lists these copies (rule 2).
+Whole(m) ==
+    /\ m \notin dead
+    /\ \/ Serves(m)
+       \/ boot[m][1] = InForce
+       \/ gen[m] = InForce /\ phase[m] = "frozen"
 Healed == \A m \in Current : Serves(m)
+Stopped == \E m \in Current : gen[m] = InForce /\ phase[m] = "frozen"
+\* A running target can still end: a majority of it is alive.
+CanEnd(T) == {m \in T : m \notin dead} \in Majorities(T)
+Spares == Pool \ (Current \cup dead)
 
 Init == /\ sets = << First >>
         /\ gen = [m \in Pool |-> IF m \in First THEN 0 ELSE -1]
         /\ phase = [m \in Pool |-> IF m \in First THEN "active" ELSE "none"]
         /\ reg = [m \in Pool |-> FALSE]
         /\ boot = [m \in Pool |-> None]
-        /\ ho = {}
+        /\ ho = [o \in Owners |-> {}]
+        /\ pub = [o \in Owners |-> None]
         /\ lost = 0
         /\ ops = 0
+        /\ boots = 0
         /\ done = FALSE
         /\ dead = {}
 
@@ -97,69 +142,142 @@ Register ==
           /\ \A m \in Q : Serves(m)
           /\ reg' = [m \in Pool |-> reg[m] \/ m \in Q]
     /\ done' = TRUE
-    /\ UNCHANGED <<sets, gen, phase, boot, ho, lost, ops, dead>>
+    /\ UNCHANGED <<sets, gen, phase, boot, ho, pub, lost, ops, boots, dead>>
 
 -----------------------------------------------------------------------------
-(* The handover (`reconfigurer.rs`), one at a time.                         *)
+(* The owners. *)
 
-Start(T) ==
-    /\ ho = {}
+\* Owner o starts a handover toward T, of the size of the set.
+Start(o, T) ==
+    /\ ho[o] = {}
     /\ InForce < MaxGen
     /\ Cardinality(T) = Size
-    /\ T # Current
-    /\ ho' = T
-    /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, done, dead>>
+    /\ CanEnd(T)
+    /\ ho' = [ho EXCEPT ![o] = T]
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, pub, lost, boots, done, dead>>
 
-\* The operator hands over to any set of the same size.
-\* It names no machine that stopped for good: a handover whose target lost
-\* a machine is the retarget of the handover (`handover/`, `live.cfg`), not
-\* this model's.
-Operator(T) ==
+\* The operator asks an owner to hand over to any other set of the size.
+Operator(o, T) ==
     /\ ops < MaxOps
     /\ T \cap dead = {}
-    /\ Start(T)
+    /\ T # Current
+    /\ Start(o, T)
     /\ ops' = ops + 1
+    /\ UNCHANGED boots
 
-\* The controller's rule. `eager` drops the wait: a member that holds the
-\* bootstrap and only waits for its `Chosen` counts as stuck too.
+\* The target that replaces each member of B with a spare. With fewer spares
+\* than members to replace, the target keeps the rest.
+Replace(B, s) == (Current \ B) \cup s
+
+\* The rule (a): the set in force is stopped, and no handover that can end
+\* runs. The target replaces the stuck members with spares, as many as
+\* there are, and else is the set itself.
+RuleStopped(o) ==
+    /\ Rule \in {"heal", "eager"}
+    /\ Stopped
+    /\ \A T \in Running : ~ CanEnd(T)
+    /\ LET B == {m \in Current : Stuck(m)} IN
+       \E s \in SUBSET Spares :
+          /\ Cardinality(s) = IF Cardinality(Spares) >= Cardinality(B)
+                              THEN Cardinality(B) ELSE Cardinality(Spares)
+          /\ \E k \in SUBSET B :
+                /\ Cardinality(k) = Cardinality(s)
+                /\ Start(o, Replace(k, s))
+
+\* The rule (b): a member is stuck (with `eager`, a member that does not
+\* serve) and a majority serves. With no spare, a live member gets a
+\* handover of the set to itself, and a stopped machine makes the owner
+\* hold: no step. A member that froze no generation and holds no bootstrap
+\* is left behind when its set moves on (the first write needs a majority
+\* only), so this is the case that the hand over to itself heals.
 Candidate(m) ==
     IF Rule = "eager" THEN m \in Current /\ ~ Serves(m) ELSE Stuck(m)
 
-Controller ==
+RuleStuck(o) ==
     /\ Rule # "none"
     /\ \E Q \in Majorities(Current) : \A n \in Q : Serves(n)
-    /\ \E m \in Current, s \in Pool \ (Current \cup dead) :
+    /\ \E m \in Current :
           /\ Candidate(m)
-          /\ Start((Current \ {m}) \cup {s})
-    /\ UNCHANGED <<ops, dead>>
+          /\ IF Spares # {}
+             THEN \E s \in Spares : Start(o, Replace({m}, {s}))
+             ELSE m \notin dead /\ Start(o, Current)
 
-\* A member of the set in force freezes for the running handover.
+\* An owner gives its handover up when its target lost its majority: the
+\* reconfigurer refuses a target of which no majority answers. Rule (a)
+\* then starts another one.
+GiveUp(o) ==
+    /\ ho[o] # {}
+    /\ ~ CanEnd(ho[o])
+    /\ ho' = [ho EXCEPT ![o] = {}]
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, pub, lost, done, dead>>
+
+Owner(o) ==
+    /\ RuleStopped(o) \/ RuleStuck(o) \/ GiveUp(o)
+    /\ UNCHANGED <<ops, boots>>
+
+\* An owner reboots: it forgets its handover and what it publishes.
+Reboot(o) ==
+    /\ boots < MaxBoots
+    /\ ho[o] # {} \/ pub[o] # None
+    /\ ho' = [ho EXCEPT ![o] = {}]
+    /\ pub' = [pub EXCEPT ![o] = None]
+    /\ boots' = boots + 1
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, ops, done, dead>>
+
+\* A member of the set in force freezes for a running handover.
 Freeze(m) ==
-    /\ ho # {}
+    /\ Running # {}
     /\ m \notin dead
     /\ Serves(m)
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ UNCHANGED <<sets, gen, reg, boot, ho, lost, ops, done, dead>>
+    /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
 
-\* The reconfigurer sends the bootstrap that the frozen quorum Q gives to the
-\* member m of the target (MMP §5); a member keeps the first one.
+\* The successor state of a frozen majority Q of generation g.
+FrozenQ(g) == {Q \in Majorities(Set(g)) :
+                  \A n \in Q : n \notin dead /\ gen[n] = g /\ phase[n] = "frozen"}
+
+\* An owner sends the bootstrap that a frozen majority of the set in force
+\* gives to a member of its target (MMP §5). A member keeps the bootstrap of
+\* the highest generation that reached it: a later one replaces it, an
+\* earlier one does not.
 Bootstrap(m) ==
-    /\ ho # {}
     /\ m \notin dead
-    /\ m \in ho
-    /\ boot[m][1] # InForce + 1
-    /\ \E Q \in Majorities(Current) :
-          /\ \A n \in Q : gen[n] = InForce /\ phase[n] = "frozen"
-          /\ boot' = [boot EXCEPT ![m] = << InForce + 1, \E n \in Q : reg[n] >>]
-    /\ UNCHANGED <<sets, gen, phase, reg, ho, lost, ops, done, dead>>
+    /\ \E T \in Running : m \in T
+    /\ boot[m][1] < InForce + 1
+    /\ \E Q \in FrozenQ(InForce) :
+          boot' = [boot EXCEPT ![m] = << InForce + 1, \E n \in Q : reg[n] >>]
+    /\ UNCHANGED <<sets, gen, phase, reg, ho, pub, lost, ops, boots, done, dead>>
 
-\* Every member of the target holds the bootstrap: the decree chooses it.
+\* After the decree, an owner sends the bootstrap again to a member of the
+\* set in force that holds none (rules 6 and 7 of #1766): the one it holds
+\* in memory, or, after a reboot, one built on a frozen majority of the set
+\* before.
+Resend(m) ==
+    /\ InForce > 0
+    /\ m \in Current /\ m \notin dead
+    /\ gen[m] < InForce /\ boot[m][1] < InForce
+    /\ \/ \E o \in Owners :
+            /\ pub[o][1] = InForce
+            /\ boot' = [boot EXCEPT ![m] = pub[o]]
+       \/ \E Q \in FrozenQ(InForce - 1) :
+            boot' = [boot EXCEPT ![m] = << InForce, \E n \in Q : reg[n] >>]
+    /\ UNCHANGED <<sets, gen, phase, reg, ho, pub, lost, ops, boots, done, dead>>
+
+\* A majority of a running target holds the bootstrap: the decree over the
+\* set in force chooses it. Every owner learns the outcome and ends its run;
+\* an owner that ran a handover keeps the bootstrap it built (on a frozen
+\* majority) in memory, to publish it.
 Decide ==
-    /\ ho # {}
-    /\ \A m \in ho : boot[m][1] = InForce + 1
-    /\ sets' = Append(sets, ho)
-    /\ ho' = {}
-    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, done, dead>>
+    /\ \E T \in Running :
+          /\ {m \in T : boot[m][1] = InForce + 1} \in Majorities(T)
+          /\ sets' = Append(sets, T)
+    /\ \E R \in [Owners -> BOOLEAN] :
+          /\ \A o \in Owners : ho[o] # {} =>
+                \E Q \in FrozenQ(InForce) : R[o] = \E n \in Q : reg[n]
+          /\ pub' = [o \in Owners |->
+                      IF ho[o] # {} THEN << InForce + 1, R[o] >> ELSE pub[o]]
+    /\ ho' = [o \in Owners |-> {}]
+    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, boots, done, dead>>
 
 \* A `Chosen` reaches m: it activates the bootstrap it holds, whole.
 Activate(m) ==
@@ -170,20 +288,19 @@ Activate(m) ==
     /\ phase' = [phase EXCEPT ![m] = "active"]
     /\ reg' = [reg EXCEPT ![m] = boot[m][2]]
     /\ boot' = [boot EXCEPT ![m] = None]
-    /\ UNCHANGED <<sets, ho, lost, ops, done, dead>>
+    /\ UNCHANGED <<sets, ho, pub, lost, ops, boots, done, dead>>
 
 -----------------------------------------------------------------------------
 \* The fault: machine m stops for good, whatever it held (crash-stop, MMP
-\* §2.1). Its store never boots again empty under its id (a duplicate
-\* `Bootstrap` could then activate a stale registry; `12-known-limits-v1.md`,
-\* L28). It leaves a
-\* majority of the set in force that can serve it, and it is no member of
-\* the target of a running handover (that is the retarget, as above).
+\* §2.1, and rule 1 of #1766: a lost store never runs again under its id).
+\* It leaves a majority of whole copies of the set in force (rule 2: the
+\* matchmaker shard keeps a majority of whole copies). A member of a running
+\* target can stop too; an owner whose target lost its majority starts
+\* again (rule (a)).
 Crash(m) ==
     /\ lost < MaxLost
     /\ m \notin dead
-    /\ m \notin ho
-    /\ LET after == {n \in Current : n # m /\ Alive(n)} IN
+    /\ LET after == {n \in Current : n # m /\ Whole(n)} IN
        \E Q \in Majorities(Current) : Q \subseteq after
     /\ dead' = dead \cup {m}
     /\ gen' = [gen EXCEPT ![m] = -1]
@@ -191,27 +308,29 @@ Crash(m) ==
     /\ reg' = [reg EXCEPT ![m] = FALSE]
     /\ boot' = [boot EXCEPT ![m] = None]
     /\ lost' = lost + 1
-    /\ UNCHANGED <<sets, ho, ops, done>>
+    /\ UNCHANGED <<sets, ho, pub, ops, boots, done>>
 
 -----------------------------------------------------------------------------
 
 Next ==
     \/ Register
-    \/ \E T \in SUBSET Pool : Operator(T)
-    \/ Controller
-    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Activate(m) \/ Crash(m)
+    \/ \E o \in Owners : \/ \E T \in SUBSET Pool : Operator(o, T)
+                         \/ Owner(o)
+                         \/ Reboot(o)
+    \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Resend(m) \/ Activate(m)
+                       \/ Crash(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars
 
-\* The steps that the system takes with nobody watching are fair: the
-\* handover runs to its end, a `Chosen` reaches each member, and the
-\* controller acts. The operator, the client and the faults are not.
+\* The steps that the system takes with nobody watching are fair: the owners
+\* act, the handover runs to its end, a bootstrap and a `Chosen` reach each
+\* member. The operator, the client, the reboots and the faults are not.
 LiveSpec ==
     /\ Spec
-    /\ WF_vars(Controller)
+    /\ \A o \in Owners : WF_vars(Owner(o))
     /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(Bootstrap(m))
-                       /\ WF_vars(Activate(m))
+                       /\ WF_vars(Resend(m)) /\ WF_vars(Activate(m))
     /\ WF_vars(Decide)
 
 -----------------------------------------------------------------------------
@@ -223,26 +342,32 @@ TypeOK ==
     /\ reg \in [Pool -> BOOLEAN]
     /\ lost \in 0..MaxLost
     /\ ops \in 0..MaxOps
+    /\ boots \in 0..MaxBoots
     /\ dead \subseteq Pool
 
 \* A completed registration stays in every serving majority of the set in
-\* force (MMP Appendix B), across each handover off a stuck member.
+\* force (MMP Appendix B), across each handover.
 RegistrationCarried ==
     done =>
         \A Q \in Majorities(Current) :
             (\A m \in Q : Serves(m)) => \E m \in Q : reg[m]
 
 \* The set in force always keeps a majority that serves it, will, or froze
-\* it for the running handover: the faults stay inside what a handover can
-\* heal.
+\* it: the faults stay inside what a handover can heal.
 MajorityKept ==
     \E Q \in Majorities(Current) : \A m \in Q : Alive(m)
 
-\* After the faults and the operator stop, every member of the set in force
-\* serves it, for good.
+\* After the faults, the reboots and the operator stop, every member of the
+\* set in force serves it, for good.
 Heals == <>[] Healed
 
+\* With no spare left, a majority of the set in force serves, for good: the
+\* hold `NoSpareMatchmaker` is a stable end, never a stopped set.
+Serving == <>[] (\E Q \in Majorities(Current) : \A m \in Q : Serves(m))
+
 \* Not a real invariant. TLC must find a trace: a member of the set in force
-\* is stuck (the case that the rule heals).
+\* is stuck (the case that rule (b) heals).
 NoStuck == \A m \in Current : ~ Stuck(m)
+\* Not a real invariant: two owners run two targets at one time.
+NoTwoOwners == Cardinality({o \in Owners : ho[o] # {}}) < 2
 =============================================================================

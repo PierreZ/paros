@@ -1,68 +1,75 @@
 ------------------------------ MODULE Handover ------------------------------
-(* The handover of a matchmaker set onto a target that the caller names, as *)
-(* `matchmaker/reconfigurer.rs` builds it (MMP §5, #1097 (rework 1.8),       *)
-(* #1668 (named target in Stop, close at f+1)). It extends `handover-gc/`    *)
-(* (#1014): the floor crosses the handover as there, and the registrations  *)
-(* cross it too.                                                             *)
+(* The handover of a matchmaker set by its owner, the journal controller,   *)
+(* for #1766 (matchmaker failure: one owner) and #1767 (its TLA+ models).   *)
+(* It follows MMP §5 and the `Reconfigurer` of frankenpaxos, with two       *)
+(* changes that this model checks (rules 4 and 6 of #1766).                 *)
 (*                                                                           *)
-(* The set M0 (generation 0) is replaced by a set that a caller names        *)
-(* (generation 1). The steps are those of `matchmaker/reconfigurer.rs`:     *)
+(* The set M0 (generation 0) is replaced by one target (generation 1). The  *)
+(* steps are those of `matchmaker/reconfigurer.rs`:                         *)
 (*                                                                           *)
-(*   Issue      a caller (the coordinator) starts a reconfigurer on a       *)
-(*              target of live members. It can name a new target when a     *)
-(*              member of the last one is down.                             *)
-(*   Stop       a member of M0 freezes and keeps the target that the first  *)
-(*              `Stop` named, durably. A later `Stop` changes nothing.      *)
-(*   Close      a reconfigurer closes the stop at the `Stopped` that        *)
-(*              completes a majority of M0 (f + 1 members, MMP §5 `StopB`), *)
-(*              and builds the state of the successor: the maximum floor    *)
-(*              and the union of the registrations. It proposes its own     *)
-(*              target. A node that meets a frozen member with no chosen    *)
-(*              successor finishes the handover: it starts a reconfigurer   *)
-(*              on the target that the member keeps, so a finish proposes   *)
-(*              a target that a caller started.                             *)
+(*   Start      an owner starts a reconfigurer on its own target, at any    *)
+(*              time before a set is chosen. Many owners can run at one    *)
+(*              time (two controllers, a controller that changed), each on *)
+(*              its own target. A majority of the target must answer. A    *)
+(*              target can be M0 itself, and it can hold a lost member.    *)
+(*              After the decree chose, an owner starts again only on the  *)
+(*              chosen set, to send the bootstrap to the members that do   *)
+(*              not hold it (rule 7, "publish until reported").            *)
+(*   Stop       a member of M0 freezes. A `Stop` names no target (rule 5). *)
+(*   Close      a reconfigurer closes the stop on f + 1 frozen members     *)
+(*              (MMP §5 `StopB`) and builds the successor state: the       *)
+(*              maximum floor and the union of the registrations. It       *)
+(*              proposes its own target.                                    *)
 (*   Bootstrap  a member of the proposed set stores that state.             *)
 (*   Decide     the decree over M0 chooses one proposal (one step here; the *)
-(*              decree itself is `decree/`).                                *)
-(*   Activate   a member of the chosen set serves generation 1.             *)
-(*   Wipe       a member of M0 at generation 0 loses its store. The store   *)
-(*              has a format marker that the init writes, so the            *)
-(*              member boots inactive (`MatchmakerHardState::formatted`,    *)
-(*              #1670 (wiped matchmaker guard)).                            *)
+(*              decree itself is `decree/`, and the ballot of an owner     *)
+(*              across its runs is `decree-restart/`). It needs a live     *)
+(*              majority of M0, and the first write (`FirstWrite`).        *)
+(*   Activate   a member of the chosen set serves generation 1 with a      *)
+(*              bootstrap of that set. The decree chooses the member list  *)
+(*              only, so two members can activate with two states.         *)
+(*   Forget     every owner reboots. An owner keeps nothing on disk         *)
+(*              (rule 4): it forgets every start and every proposal.       *)
+(*   Lose       a member loses its store, at any generation, at any time.  *)
 (*                                                                           *)
-(* Beside the handover, the clients of the matchmakers: a candidate          *)
-(* registers its ballot b (MMP §3.2; a member refuses a ballot below one it  *)
-(* holds), and a leader raises the GC floor (§3.4).                         *)
+(* Beside the handover, the clients of the matchmakers act at generation 0  *)
+(* and at generation 1: a candidate registers its ballot b (MMP §3.2; a     *)
+(* member refuses a ballot below one it holds), and a leader raises the GC  *)
+(* floor (§3.4). So a member that activates late is judged too.            *)
 (*                                                                           *)
-(* Constants select the rule. The first value is the rule of the code.      *)
+(* Constants select the rule. The first value is the rule of #1766.         *)
 (*                                                                           *)
-(* Finish     : "target"    = a finish proposes the target that the frozen  *)
-(*                 member keeps.                                            *)
-(*              "answerers" = a control: a finish proposes the members that *)
-(*                 answered the freeze, thinned to an odd count.            *)
-(* FirstWrite : "every"    = the decree chooses a proposal only when every  *)
-(*                 member of it holds the bootstrap.                        *)
-(*              "majority" = a majority of the proposed set is enough.      *)
-(* WipeBoots  : "inactive" = a member of M0 that lost its store boots       *)
-(*                 inactive (the rule).                                     *)
-(*              "active"   = a control: it boots active and empty, as a     *)
-(*                 bootstrap member with no format marker would.            *)
-(* Retarget   : TRUE = the caller names a new target when a member of the   *)
-(*                 current one is down.                                     *)
-(* Clients    : TRUE = the candidates and the leader act (safety checks).   *)
-(* Faults     : the most machines that are down at one time, for good.      *)
-(* Wipes      : the most stores that are lost (in the whole run).           *)
+(* FirstWrite : "majority" = the decree chooses a set once a majority of it *)
+(*                 holds the bootstrap (rule 6). The owner sends it to the  *)
+(*                 others again, also after the decree chose.              *)
+(*              "every" = a control: every member must hold it (MMP §5,    *)
+(*                 frankenpaxos, and paros before #1766).                  *)
+(*              "one"   = a control: one member is enough.                 *)
+(* Lost       : "gone"   = a member that lost its store never runs again    *)
+(*                 under its id: the identity mark of its store is gone,   *)
+(*                 at every generation (rule 1). It can come back only as  *)
+(*                 a new spare with a new id, which is another machine.    *)
+(*              "reboot" = a control: it boots again empty and inactive    *)
+(*                 under its id, and takes a bootstrap again (L28).        *)
+(* Budget     : "count" = at most Faults losses in the run.                 *)
+(*              "keep"  = at most Faults losses, and each loss keeps a      *)
+(*                 majority of whole copies of the set that serves or will *)
+(*                 serve (rule 2: the matchmaker shard declares            *)
+(*                 `keep = Majority` of its whole copies).                 *)
+(* Faults     : the most stores lost in the run.                            *)
+(* Reboots    : the most times that the owners reboot.                      *)
+(* Clients    : TRUE = the candidates and the leader act.                   *)
 (* FrozenServes : FALSE = a frozen member serves nothing (the rule).        *)
-(*                 TRUE = a control: a frozen member still serves its       *)
-(*                 clients.                                                 *)
+(*                 TRUE = a control: it still serves its clients.          *)
 EXTENDS Naturals, FiniteSets, Sequences
 
-CONSTANTS M0, Targets, Finish, FirstWrite, WipeBoots, Retarget, Clients,
-          Faults, Wipes, FrozenServes
+CONSTANTS M0, Targets, FirstWrite, Lost, Budget, Faults, Reboots, Clients,
+          FrozenServes
 
-ASSUME Finish \in {"target", "answerers"}
-ASSUME FirstWrite \in {"every", "majority"}
-ASSUME WipeBoots \in {"inactive", "active"}
+ASSUME FirstWrite \in {"every", "majority", "one"}
+ASSUME Lost \in {"gone", "reboot"}
+ASSUME Budget \in {"count", "keep"}
+ASSUME FrozenServes \in BOOLEAN
 
 Pool    == M0 \cup UNION {Targets[i] : i \in 1..Len(Targets)}
 TIdx    == 1..Len(Targets)
@@ -72,24 +79,23 @@ None    == <<>>
 
 VARIABLES gen,      \* machine -> its generation (0 or 1)
           phase,    \* machine -> "active" | "frozen" | "inactive"
-          up,       \* machine -> FALSE once it is down for good
+          up,       \* machine -> FALSE once it is gone for good
           wm,       \* machine -> GC floor
           regs,     \* machine -> the ballots it registered
-          tgt,      \* machine -> index of the target its first Stop named (0: none)
-          issued,   \* index of the target that the caller named last (0: none)
-          started,  \* the indexes of the targets that a reconfigurer started on
-          wiped,    \* the machines that lost their store
-          props,    \* set of <<proposed set, successor state>>
+          started,  \* the indexes of the targets that a running owner started on
+          lost,     \* the machines that lost their store
+          props,    \* set of <<proposed set, successor state>> of the running owners
           boot,     \* set of <<machine, proposal>>: bootstraps stored
           chosen,   \* None, or the proposal that the decree chose
           done,     \* set of <<b, g>>: the registration of b completed at g
-          floors    \* set of <<b, g>>: the floor b is effective at generation g
+          floors,   \* set of <<b, g>>: the floor b is effective at generation g
+          reboots,  \* how many times the owners rebooted
+          offered   \* the member sets that an owner ever proposed (history)
 
-vars == <<gen, phase, up, wm, regs, tgt, issued, started, wiped, props, boot,
-          chosen, done, floors>>
+vars == <<gen, phase, up, wm, regs, started, lost, props, boot, chosen, done,
+          floors, reboots, offered>>
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
-Up(a, b) == IF a >= b THEN a ELSE b
 Majorities(S) == {Q \in SUBSET S : 2 * Cardinality(Q) > Cardinality(S)}
 \* The smallest majorities: f + 1 members of a set of 2f + 1.
 Smallest(S) == {Q \in Majorities(S) : Cardinality(Q) = Cardinality(S) \div 2 + 1}
@@ -97,7 +103,6 @@ Smallest(S) == {Q \in Majorities(S) : Cardinality(Q) = Cardinality(S) \div 2 + 1
 \* The members of generation g.
 Set(g) == IF g = 0 THEN M0 ELSE IF chosen = None THEN {} ELSE chosen[1]
 
-\* m serves generation g now.
 Serves(m, g) ==
     /\ m \in Set(g) /\ gen[m] = g /\ up[m]
     /\ phase[m] = "active" \/ (FrozenServes /\ phase[m] = "frozen")
@@ -105,201 +110,174 @@ Serves(m, g) ==
 \* A quorum of generation g where every member serves.
 Serving(g) == {Q \in Majorities(Set(g)) : \A m \in Q : Serves(m, g)}
 
-Down == {m \in Pool : ~ up[m]}
-
 Init == /\ gen = [m \in Pool |-> 0]
         /\ phase = [m \in Pool |-> IF m \in M0 THEN "active" ELSE "inactive"]
         /\ up = [m \in Pool |-> TRUE]
         /\ wm = [m \in Pool |-> 0]
         /\ regs = [m \in Pool |-> {}]
-        /\ tgt = [m \in Pool |-> 0]
-        /\ issued = 0
         /\ started = {}
-        /\ wiped = {}
+        /\ lost = {}
         /\ props = {}
         /\ boot = {}
         /\ chosen = None
         /\ done = {}
         /\ floors = {}
+        /\ reboots = 0
+        /\ offered = {}
 
 -----------------------------------------------------------------------------
-(* The clients of the matchmakers. Each client step reaches a whole quorum   *)
-(* of generation 0 at once: `handover-chain/` has the clients that reach one *)
-(* member at a time. The clients of generation 1 follow the same rules and   *)
-(* are left out: the properties only ask what generation 1 holds when it    *)
-(* starts.                                                                   *)
+(* The clients, at generation g. Each step reaches a whole quorum at once;  *)
+(* `handover-chain/` has the clients that reach one member at a time.       *)
 
-\* A candidate registers ballot b at the quorum Q. A member refuses a ballot
-\* below one it holds, and a refusal stops the registration.
-Register(b, Q) ==
-    /\ Q \in Serving(0)
+Register(b, Q, g) ==
+    /\ Q \in Serving(g)
     /\ \A m \in Q : \A x \in regs[m] : x <= b
     /\ regs' = [m \in Pool |-> IF m \in Q THEN regs[m] \cup {b} ELSE regs[m]]
-    /\ done' = done \cup {<<b, 0>>}
-    /\ UNCHANGED <<gen, phase, up, wm, tgt, issued, started, wiped, props,
-                   boot, chosen, floors>>
+    /\ done' = done \cup {<<b, g>>}
+    /\ UNCHANGED <<gen, phase, up, wm, started, lost, props, boot, chosen,
+                   floors, reboots, offered>>
 
-\* The leader raises the GC floor to 1 at the quorum Q: the floor is
-\* effective (the applied acks of `handover-gc/`).
-Gc(Q) ==
-    /\ Q \in Serving(0)
+Gc(Q, g) ==
+    /\ Q \in Serving(g)
     /\ wm' = [m \in Pool |-> IF m \in Q THEN 1 ELSE wm[m]]
-    /\ floors' = floors \cup {<<1, 0>>}
-    /\ UNCHANGED <<gen, phase, up, regs, tgt, issued, started, wiped, props,
-                   boot, chosen, done>>
+    /\ floors' = floors \cup {<<1, g>>}
+    /\ UNCHANGED <<gen, phase, up, regs, started, lost, props, boot, chosen,
+                   done, reboots, offered>>
 
 -----------------------------------------------------------------------------
-(* The faults and the caller. *)
+(* The loss of a store. *)
 
-\* The caller starts a reconfigurer on a target of live members. It names a
-\* new one only when a member of the last one is down.
-Issue(i) ==
-    /\ \A m \in Targets[i] : up[m]
-    /\ IF issued = 0 THEN TRUE
-       ELSE Retarget /\ \E m \in Targets[issued] : ~ up[m]
-    /\ issued' = i
-    /\ started' = started \cup {i}
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, wiped, props, boot, chosen,
-                   done, floors>>
+\* The whole copies: before the decree, the live members of M0 with their
+\* store; after it, the live members of the chosen set that hold its
+\* bootstrap.
+Whole == IF chosen = None THEN {m \in M0 : up[m] /\ m \notin lost}
+         ELSE {m \in chosen[1] : up[m] /\ \E p \in boot : p[1] = m /\ p[2][1] = chosen[1]}
+Home == IF chosen = None THEN M0 ELSE chosen[1]
 
-Crash(m) ==
-    /\ Cardinality(Down) < Faults
-    /\ up' = [up EXCEPT ![m] = FALSE]
-    /\ UNCHANGED <<gen, phase, wm, regs, tgt, issued, started, wiped, props,
-                   boot, chosen, done, floors>>
-
-\* A member of M0 at generation 0 loses its store: the floor, the
-\* registrations, the stop and the bootstraps it stored. With the rule the
-\* store has no format marker, so the member boots inactive and waits for a
-\* bootstrap. The control boots it active and empty.
-Wipe(m) ==
-    /\ Cardinality(wiped) < Wipes
-    /\ m \in M0 /\ gen[m] = 0 /\ up[m] /\ m \notin wiped
-    /\ wiped' = wiped \cup {m}
-    /\ phase' = [phase EXCEPT ![m] = IF WipeBoots = "active" THEN "active"
-                                     ELSE "inactive"]
+\* With Budget = "keep", a loss never takes a whole copy that the set needs
+\* for its majority. A copy that is not whole (a spare, a member of the old
+\* set once the decree chose, a member that holds no bootstrap yet) is not in
+\* the shard that the owner declares, so the fault engine may take it.
+Lose(m) ==
+    /\ Cardinality(lost) < Faults
+    /\ up[m] /\ m \notin lost
+    /\ Budget = "keep" => m \notin Whole \/ (Whole \ {m}) \in Majorities(Home)
+    /\ lost' = lost \cup {m}
+    /\ boot' = {x \in boot : x[1] # m}
     /\ wm' = [wm EXCEPT ![m] = 0]
     /\ regs' = [regs EXCEPT ![m] = {}]
-    /\ tgt' = [tgt EXCEPT ![m] = 0]
-    /\ boot' = {x \in boot : x[1] # m}
-    /\ UNCHANGED <<gen, up, issued, started, props, chosen, done, floors>>
+    /\ phase' = [phase EXCEPT ![m] = "inactive"]
+    /\ gen' = [gen EXCEPT ![m] = 0]
+    /\ up' = [up EXCEPT ![m] = (Lost = "reboot")]
+    /\ UNCHANGED <<started, props, chosen, done, floors, reboots, offered>>
 
 -----------------------------------------------------------------------------
 (* The handover. *)
 
-\* A reconfigurer that started on target i stops m: m freezes at
-\* generation 0 and keeps i. A frozen member keeps its state and its first
-\* target, so a later `Stop` is a step that changes nothing.
-Stop(m, i) ==
-    /\ i \in started
+\* An owner starts a reconfigurer on target i. A majority of the target
+\* answers (the reconfigurer refuses a target of which no majority answers).
+\* After the decree chose, an owner starts only on the chosen set.
+Start(i) ==
+    /\ {m \in Targets[i] : up[m]} \in Majorities(Targets[i])
+    /\ chosen # None => Targets[i] = chosen[1]
+    /\ started' = started \cup {i}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, lost, props, boot, chosen, done,
+                   floors, reboots, offered>>
+
+\* A member of M0 freezes. The `Stop` names no target.
+Stop(m) ==
+    /\ started # {}
     /\ m \in M0 /\ gen[m] = 0 /\ up[m] /\ phase[m] = "active"
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ tgt' = [tgt EXCEPT ![m] = i]
-    /\ UNCHANGED <<gen, up, wm, regs, issued, started, wiped, props, boot,
-                   chosen, done, floors>>
+    /\ UNCHANGED <<gen, up, wm, regs, started, lost, props, boot, chosen,
+                   done, floors, reboots, offered>>
 
-\* The members that answered, thinned to an odd count (the control).
-OddAnswerers(Q) ==
-    IF Cardinality(Q) % 2 = 1 THEN Q ELSE Q \ {CHOOSE m \in Q : TRUE}
+\* Every owner reboots: it forgets what it started and proposed.
+Forget ==
+    /\ reboots < Reboots
+    /\ reboots' = reboots + 1
+    /\ started' = {}
+    /\ props' = {}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, lost, boot, chosen, done, floors,
+                   offered>>
 
-\* The successor state that a frozen quorum Q gives (MMP §5): the maximum
-\* floor and the union of the registrations.
+\* The successor state that a frozen quorum Q gives (MMP §5).
 Reconstruct(Q) ==
     <<Max({wm[m] : m \in Q}), UNION {regs[m] : m \in Q}>>
 
-\* A reconfigurer on target i closes the stop on the f + 1 frozen members
-\* Q and proposes its target.
 Close(Q, i) ==
     /\ i \in started
     /\ Q \in Smallest(M0)
-    /\ \A m \in Q : phase[m] = "frozen" /\ up[m]
+    /\ \A m \in Q : phase[m] = "frozen" /\ up[m] /\ gen[m] = 0
     /\ props' = props \cup {<<Targets[i], Reconstruct(Q)>>}
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
-                   boot, chosen, done, floors>>
-
-\* A node meets the frozen member m, which names no successor, and finishes
-\* the handover. With the rule it starts a reconfigurer on the target that m
-\* keeps (the `target` of `MatchRefusal::Stopped`), so its close is a
-\* `Close` on that target. The control closes on the f + 1 frozen members Q
-\* and proposes them, thinned to an odd count.
-FinishFrom(m, Q) ==
-    /\ m \in M0 /\ phase[m] = "frozen" /\ up[m] /\ chosen = None
-    /\ IF Finish = "target"
-       THEN /\ started' = started \cup {tgt[m]}
-            /\ UNCHANGED props
-       ELSE /\ Q \in Smallest(M0)
-            /\ \A x \in Q : phase[x] = "frozen" /\ up[x]
-            /\ props' = props \cup {<<OddAnswerers(Q), Reconstruct(Q)>>}
-            /\ UNCHANGED started
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, wiped, boot, chosen,
-                   done, floors>>
+    /\ offered' = offered \cup {Targets[i]}
+    /\ UNCHANGED <<gen, phase, up, wm, regs, started, lost, boot, chosen,
+                   done, floors, reboots>>
 
 Bootstrap(m, p) ==
     /\ m \in p[1] /\ up[m] /\ gen[m] = 0
     /\ boot' = boot \cup {<<m, p>>}
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
-                   props, chosen, done, floors>>
+    /\ UNCHANGED <<gen, phase, up, wm, regs, started, lost, props, chosen,
+                   done, floors, reboots, offered>>
 
-Booted(p) == {m \in p[1] : <<m, p>> \in boot}
+\* The members of the set S that hold a bootstrap of S.
+Booted(S) == {m \in S : \E x \in boot : x[1] = m /\ x[2][1] = S}
 
-\* The decree over M0 chooses p, once. Its acceptors are the members of M0,
-\* so it needs a live majority of them; every check keeps one up (one fault
-\* of three), so the model does not test it again here.
 Decide(p) ==
     /\ chosen = None
-    /\ IF FirstWrite = "every" THEN Booted(p) = p[1]
-       ELSE Booted(p) \in Majorities(p[1])
+    /\ p \in props
+    /\ \E Q \in Majorities(M0) : \A m \in Q : up[m] /\ m \notin lost
+    /\ CASE FirstWrite = "every"    -> Booted(p[1]) = p[1]
+         [] FirstWrite = "majority" -> Booted(p[1]) \in Majorities(p[1])
+         [] OTHER                   -> Booted(p[1]) # {}
     /\ chosen' = p
-    /\ UNCHANGED <<gen, phase, up, wm, regs, tgt, issued, started, wiped,
-                   props, boot, done, floors>>
+    /\ UNCHANGED <<gen, phase, up, wm, regs, started, lost, props, boot, done,
+                   floors, reboots, offered>>
 
-\* A member of the chosen set activates with its bootstrap (only a member of
-\* the set holds one, and a bootstrap names a proposal, so the decree
-\* chose). It keeps its own floor if it is higher, and installs the
-\* registrations whole. Activating again changes nothing.
-Activate(m) ==
-    /\ <<m, chosen>> \in boot
-    /\ LET s == chosen[2] IN
-       /\ gen' = [gen EXCEPT ![m] = 1]
-       /\ phase' = [phase EXCEPT ![m] = "active"]
-       /\ wm' = [wm EXCEPT ![m] = Up(@, s[1])]
-       /\ regs' = [regs EXCEPT ![m] = s[2]]
-    /\ UNCHANGED <<up, tgt, issued, started, wiped, props, boot, chosen,
-                   done, floors>>
+\* A member of the chosen set activates with a bootstrap of that set that it
+\* holds. It keeps its own floor if it is higher.
+Activate(m, s) ==
+    /\ chosen # None
+    /\ <<m, <<chosen[1], s>>>> \in boot /\ up[m] /\ gen[m] = 0
+    /\ gen' = [gen EXCEPT ![m] = 1]
+    /\ phase' = [phase EXCEPT ![m] = "active"]
+    /\ wm' = [wm EXCEPT ![m] = IF wm[m] >= s[1] THEN wm[m] ELSE s[1]]
+    /\ regs' = [regs EXCEPT ![m] = s[2]]
+    /\ UNCHANGED <<up, started, lost, props, boot, chosen, done, floors,
+                   reboots, offered>>
 
 -----------------------------------------------------------------------------
 
+States == {<<f, r>> : f \in {0, 1}, r \in SUBSET Ballots}
+
 ClientNext ==
     /\ Clients
-    /\ \E Q \in SUBSET M0 :
-         \/ \E b \in Ballots : Register(b, Q)
-         \/ Gc(Q)
+    /\ \E Q \in SUBSET Pool, g \in Gens :
+         \/ \E b \in Ballots : Register(b, Q, g)
+         \/ Gc(Q, g)
 
 HandoverNext ==
-    \/ \E i \in TIdx : Issue(i)
-    \/ \E m \in M0, i \in TIdx : Stop(m, i)
+    \/ \E i \in TIdx : Start(i)
+    \/ \E m \in M0 : Stop(m)
     \/ \E Q \in SUBSET M0, i \in TIdx : Close(Q, i)
-    \/ \E m \in M0, Q \in SUBSET M0 : FinishFrom(m, Q)
     \/ \E m \in Pool, p \in props : Bootstrap(m, p)
     \/ \E p \in props : Decide(p)
-    \/ \E m \in Pool : Activate(m)
+    \/ \E m \in Pool, s \in States : Activate(m, s)
 
-Next ==
-    \/ ClientNext
-    \/ HandoverNext
-    \/ \E m \in Pool : Crash(m) \/ Wipe(m)
+Next == ClientNext \/ HandoverNext \/ Forget \/ \E m \in Pool : Lose(m)
 
 Spec == Init /\ [][Next]_vars
 
-\* The handover steps are fair; the clients and the faults are not.
+\* The steps of the owners and the matchmakers are fair; the clients, the
+\* reboots and the losses are not.
 LiveSpec ==
     /\ Spec
-    /\ WF_vars(\E i \in TIdx : Issue(i))
-    /\ \A m \in M0 : WF_vars(\E i \in TIdx : Stop(m, i))
+    /\ WF_vars(\E i \in TIdx : Start(i))
+    /\ \A m \in M0 : WF_vars(Stop(m))
     /\ WF_vars(\E Q \in SUBSET M0, i \in TIdx : Close(Q, i))
     /\ \A m \in Pool : WF_vars(\E p \in props : Bootstrap(m, p))
     /\ WF_vars(\E p \in props : Decide(p))
-    /\ \A m \in Pool : WF_vars(Activate(m))
+    /\ \A m \in Pool : WF_vars(\E s \in States : Activate(m, s))
 
 -----------------------------------------------------------------------------
 (* The properties. *)
@@ -310,22 +288,9 @@ TypeOK ==
     /\ up \in [Pool -> BOOLEAN]
     /\ wm \in [Pool -> {0, 1}]
     /\ regs \in [Pool -> SUBSET Ballots]
-    /\ tgt \in [Pool -> {0} \cup TIdx]
-    /\ issued \in {0} \cup TIdx
     /\ started \subseteq TIdx
-    /\ wiped \subseteq M0
-
-\* The chosen set is a target that a caller started a reconfigurer on: a
-\* finish proposes a target, never a set of its own.
-TargetKept == chosen # None => \E i \in started : chosen[1] = Targets[i]
-
-\* A frozen member keeps a target that a caller started on.
-StopKept == \A m \in M0 : phase[m] = "frozen" => tgt[m] \in started
-
-\* The first write to a new set needs every new member: the decree chooses
-\* only a set where every member holds the state of the successor.
-FirstWriteFull ==
-    [][chosen = None /\ chosen' # None => Booted(chosen') = chosen'[1]]_vars
+    /\ lost \subseteq Pool
+    /\ reboots \in 0..Reboots
 
 \* An effective floor stays held: each serving quorum of the generation that
 \* reported it, and of each later generation, holds it.
@@ -342,18 +307,26 @@ RegistrationCarried ==
 \* The decree chooses one set, one time.
 ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 
-\* The handover ends: the decree chose a set, and each live member of it
-\* serves generation 1, from then on.
-Ends == <>[](chosen # None /\ \A m \in chosen[1] : up[m] => gen[m] = 1 /\ phase[m] = "active")
+\* The chosen set is a target that an owner proposed.
+ChosenOffered == chosen # None => chosen[1] \in offered
 
-\* Not a real invariant. TLC must find a trace: the handover ends after a
-\* registration and an effective floor, with a member of M0 down and a
-\* store lost.
+\* The matchmakers serve again: in the end a majority of the set in force
+\* serves, for good. A set that stays stopped breaks it.
+Available ==
+    <>[](\/ chosen = None /\ Serving(0) # {}
+         \/ chosen # None /\ Serving(1) # {})
+
+\* Reachability controls, not real invariants: TLC must find a trace.
+\* A handover ends after a registration, a floor and a loss.
 NoHandoverWithState ==
-    ~ (/\ chosen # None
-       /\ \A m \in chosen[1] : gen[m] = 1
-       /\ <<1, 0>> \in done
-       /\ <<1, 0>> \in floors
-       /\ Down # {}
-       /\ wiped # {})
+    ~ (/\ chosen # None /\ Serving(1) # {}
+       /\ <<1, 0>> \in done /\ <<1, 0>> \in floors /\ lost # {})
+\* Two owners proposed two sets, an owner rebooted, and a set serves.
+NoTwoOwnersReboot ==
+    ~ (Cardinality(offered) >= 2 /\ reboots > 0 /\ chosen # None
+       /\ Serving(1) # {})
+\* A member activates after a registration of generation 1 completed.
+NoLateMember ==
+    ~ (\E b \in Ballots : <<b, 1>> \in done
+       /\ \E m \in Set(1) : gen[m] = 1 /\ b \notin regs[m])
 =============================================================================

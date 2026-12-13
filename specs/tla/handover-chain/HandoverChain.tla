@@ -1,10 +1,10 @@
 ---------------------------- MODULE HandoverChain ----------------------------
 (* A chain of matchmaker set handovers, with clients that reach one member   *)
 (* at a time, for #1230 (rules that no check tests). `handover/` checks one  *)
-(* handover with the target rules (the target that the stop names, a machine *)
-(* down, a lost store). It has two generations, and each client step reaches *)
-(* a whole quorum at once, so every stop quorum builds the same successor   *)
-(* state. This model checks what that leaves out:                           *)
+(* handover with the owner rules (many owners, owner reboots, a lost store,  *)
+(* the first write at a majority). It has two generations, and each client  *)
+(* step reaches a whole quorum at once, so every stop quorum builds the     *)
+(* same successor state. This model checks what that leaves out:           *)
 (*                                                                           *)
 (*   - Generation 0 to 1 to 2: the clients act at each generation, and a    *)
 (*     member can skip a generation when it activates (it takes the         *)
@@ -21,8 +21,8 @@
 (*     (`collector.rs`: the generation check before a reply is counted).    *)
 (*                                                                           *)
 (* The targets are fixed: generation g + 1 has the set Sets[g + 1]. The     *)
-(* target rules and the crashes are `handover/`; they are left out here to  *)
-(* keep the chain small. The decree is one step (`decree/`).                *)
+(* owner rules and the lost stores are `handover/`; they are left out here *)
+(* to keep the chain small. The decree is one step (`decree/`).            *)
 (*                                                                           *)
 (* The clients are those of the code (`matchmaker.rs`): a candidate         *)
 (* registers its ballot b (MMP §3.2, `MatchA`; a member refuses a ballot at *)
@@ -162,10 +162,11 @@ Bootstrap(g, Q, m) ==
     /\ UNCHANGED <<gen, phase, wm, regs, chosen, acks, done, skipped>>
 
 \* The decree over generation g chooses the set of g + 1. The first write
-\* needs every new member to hold a bootstrap; `handover/` checks that rule
-\* (its control `first_write_majority`). Here a member with no bootstrap
-\* never activates, which costs only liveness, and this model checks safety
-\* only, so the decree may choose at any time. Choosing again changes nothing.
+\* needs a majority of the new members to hold a bootstrap, and the owner
+\* keeps sending it to the others (`handover/`, rule 6 of #1766). Here a
+\* member with no bootstrap never activates, which costs only liveness, and
+\* this model checks safety only, so the decree may choose at any time, and a
+\* bootstrap may arrive after it. Choosing again changes nothing.
 Decide(g) ==
     /\ chosen' = [chosen EXCEPT ![g + 1] = TRUE]
     /\ UNCHANGED <<gen, phase, wm, regs, boot, acks, done, skipped>>
