@@ -78,7 +78,26 @@ fn round_dir(task: TaskId) -> String {
 }
 
 fn matchmaker_dir(task: TaskId) -> String {
-    format!("journal/matchmaker-{}", task.0)
+    format!("journal/{MATCHMAKER_PREFIX}{}", task.0)
+}
+
+/// The first part of the name of the directory of a matchmaker store.
+const MATCHMAKER_PREFIX: &str = "matchmaker-";
+
+/// Is `path` a file of a matchmaker store, or its directory?
+///
+/// Matchmaker stores take no storage fault (Pierre, 2026-12-13): the
+/// behaviour of a matchmaker whose store fails is not decided, so its
+/// files are exempt from every storage fault family, at every level. A
+/// matchmaker still reboots, and its unsynced writes still resolve to old
+/// or new on a crash. The test is on a whole component of the path, so a
+/// file that the store writes and renames in its directory is exempt too.
+#[must_use]
+pub fn is_matchmaker_path(path: &str) -> bool {
+    path.split('/').any(|part| {
+        part.strip_prefix(MATCHMAKER_PREFIX)
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 impl Disks {
@@ -238,8 +257,27 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Disk, Disks};
+    use super::{Disk, Disks, is_matchmaker_path, matchmaker_dir, node_dir, round_dir};
     use crate::topology::TaskId;
+
+    #[test]
+    fn only_the_matchmaker_stores_are_exempt_from_storage_faults() {
+        let matchmaker = matchmaker_dir(TaskId(7));
+        assert!(is_matchmaker_path(&matchmaker));
+        assert!(is_matchmaker_path(&format!(
+            "{matchmaker}/00000000000000000004.data"
+        )));
+        assert!(is_matchmaker_path(&format!("/sim/{matchmaker}/meta.tmp")));
+        assert!(!is_matchmaker_path(&node_dir(TaskId(7))));
+        assert!(!is_matchmaker_path(&format!(
+            "{}/x.data",
+            node_dir(TaskId(7))
+        )));
+        assert!(!is_matchmaker_path(&round_dir(TaskId(7))));
+        assert!(!is_matchmaker_path("journal"));
+        assert!(!is_matchmaker_path("journal/matchmaker-"));
+        assert!(!is_matchmaker_path("journal/matchmaker-7x/a.data"));
+    }
 
     #[test]
     fn a_wipe_counts_once_also_before_the_first_format() {

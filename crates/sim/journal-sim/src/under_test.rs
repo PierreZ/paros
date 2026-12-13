@@ -1222,7 +1222,8 @@ impl System for ParosJournal {
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
-        let builder = runner::processes(builder, Arc::new(*self));
+        let builder =
+            runner::processes(builder, Arc::new(*self)).storage_exempt(disks::is_matchmaker_path);
         // The rot levels also aim rot at the newest vote of a node while
         // another node is down: the case that keeps a repair probe open.
         if self.level >= Level::Rot {
