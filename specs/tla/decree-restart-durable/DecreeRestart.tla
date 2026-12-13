@@ -1,0 +1,1 @@
+../decree-restart/DecreeRestart.tla

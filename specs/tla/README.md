@@ -1045,7 +1045,7 @@ sends `Accept(1, v2)`. `m1` and `m2` vote `v1`, then `v2`, and both values are c
 1. With the durable round, incarnation 1 opens at round 2; with a run id, it opens at
 `<<1, id>>` with another id, so the old promises and votes are not of its ballot.
 
-`decree-restart/checks.txt` lists the checks. The other candidate of #1229, a nonce of the
+`decree-restart/checks.txt` lists the checks; the `durable` check of the code until #1768 is in `decree-restart-durable/` (the same model), so that each CI job stays inside 30 minutes. The other candidate of #1229, a nonce of the
 incarnation in `Stop` and `Stopped`, was checked too and not chosen; its model is at commit
 `ee1d8f4` of main (`specs/tla/experiments/stale-stopped/`).
 

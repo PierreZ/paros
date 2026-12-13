@@ -1,0 +1,1 @@
+../decree-restart/MC.tla
