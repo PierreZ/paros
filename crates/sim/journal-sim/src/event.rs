@@ -219,6 +219,14 @@ pub enum Event {
         /// The acceptor.
         acceptor: AcceptorId,
     },
+    /// A store of an acceptor refused on evidence of damage (rot, a
+    /// misdirected or phantom write, a latent sector error): it lost every
+    /// promise and every vote, as a wiped disk does. The acceptor must
+    /// never run again under its id.
+    Damaged {
+        /// The acceptor.
+        acceptor: AcceptorId,
+    },
     /// A task of a process met a failure of its disk, and the process
     /// crashed itself: it restarts and reads back only what its disk
     /// holds.
@@ -240,6 +248,19 @@ pub enum Event {
         matchmaker: MatchmakerRef,
         /// What it reports.
         report: MatchmakerReport,
+    },
+    /// A matchmaker found a set chosen: as a frozen member, the successor
+    /// that the handover of its generation chose, durable (a persist that
+    /// wrote it returned, or a boot read it back), before it withdraws its
+    /// view of the nodes; as a member of that successor, the registry it
+    /// installed for it. Recorded once for each boot and set.
+    SetChosen {
+        /// The matchmaker.
+        matchmaker: MatchmakerRef,
+        /// The generation of the chosen set.
+        generation: u64,
+        /// The matchmakers of the chosen set.
+        members: Vec<MatchmakerRef>,
     },
     /// A node retired: it stopped for good, and never runs again under its
     /// id.
@@ -281,10 +302,12 @@ impl Event {
             Event::PromiseSent { .. } => Some("promise sent"),
             Event::VoteSent { .. } => Some("vote sent"),
             Event::Wiped { .. } => Some("wiped"),
+            Event::Damaged { .. } => Some("damaged"),
             Event::DiskFailed => Some("disk failed"),
             Event::Retired { .. } => Some("retired"),
             Event::NodeReport { .. } => Some("node report"),
             Event::MatchmakerReport { .. } => Some("matchmaker report"),
+            Event::SetChosen { .. } => Some("set chosen"),
             Event::Call { .. }
             | Event::Answer { .. }
             | Event::AppendBlock { .. }
@@ -349,15 +372,23 @@ impl Registry {
             let mut promised = self.promised();
             *promised = (*promised).max(Some(*ballot));
         }
-        if let Event::MatchmakerReport { report, .. } = &event
-            && report.active
-        {
+        // A set is in force once a member serves it, or once a member of the
+        // set before it durably learned that the handover chose it.
+        let newer = match &event {
+            Event::MatchmakerReport { report, .. } if report.active => {
+                Some((report.generation, report.members.clone()))
+            }
+            Event::SetChosen {
+                generation,
+                members,
+                ..
+            } => Some((*generation, members.clone())),
+            _ => None,
+        };
+        if let Some((generation, members)) = newer {
             let mut set = self.matchmaker_set();
-            if set
-                .as_ref()
-                .is_none_or(|(generation, _)| report.generation > *generation)
-            {
-                *set = Some((report.generation, report.members.clone()));
+            if set.as_ref().is_none_or(|(known, _)| generation > *known) {
+                *set = Some((generation, members));
             }
         }
         let mut events = self.lock();
@@ -415,7 +446,9 @@ impl Registry {
 
     /// The members of the matchmaker set in force: the set of the highest
     /// generation that an active matchmaker reported
-    /// ([`Event::MatchmakerReport`]); empty before any report.
+    /// ([`Event::MatchmakerReport`]), or that a matchmaker of the
+    /// generation before it wrote as the chosen successor
+    /// ([`Event::SetChosen`]); empty before either.
     #[must_use]
     pub fn matchmakers_in_force(&self) -> Vec<MatchmakerRef> {
         self.matchmaker_set()

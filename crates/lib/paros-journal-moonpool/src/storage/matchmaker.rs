@@ -11,6 +11,7 @@ use paros_consensus::matchmaker::{
 };
 use paros_journal::ports::Storage;
 
+use super::files;
 use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 use super::node::{ballot_id, id_ballot};
 
@@ -87,7 +88,7 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
         member: bool,
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
-        let mut journal = Journal::create(provider, dir, id, config, MARK)
+        let mut journal = files::create(provider, dir, id, config, MARK)
             .await
             .map_err(|e| open_failed("the store of a matchmaker cannot be formatted", e))?;
         if member {
@@ -97,6 +98,7 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
                 [0; ID_SIZE],
                 encode(&MatchmakerHardState::formatted())?,
             );
+            batch.set_meta(MARK.to_vec());
             journal
                 .commit(batch)
                 .await
@@ -120,7 +122,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
 
     async fn load(&mut self) -> io::Result<MemRegistry> {
         self.open = None;
-        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
         let Some((journal, _recovery)) = opened else {
@@ -144,8 +146,8 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             .await
             .map_err(|e| failed("the store of a matchmaker does not read", e))?;
         for (position, read) in replayed {
-            // A damaged record of a matchmaker stops it: the core replaces
-            // a matchmaker whose state is lost.
+            // A damaged record of a matchmaker loses its state: the store
+            // refuses, and never repairs the record in place.
             let entry =
                 read.map_err(|e| read_failed("a record of a matchmaker does not read", e))?;
             if position == SCALARS {
@@ -225,6 +227,11 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         if batch.is_empty() {
             return Ok(());
         }
+        // The metainfo witnesses the batch (its high-water mark): a last
+        // batch that no metainfo names reads as torn when its hints are
+        // damaged, and its loss would be silent. Witnessed, a double fault
+        // of it is a refusal at every load.
+        batch.set_meta(MARK.to_vec());
         let committed = match open.journal.commit(batch).await {
             Ok(()) => merge(&mut open.journal).await,
             Err(failed) => Err(commit_failed(

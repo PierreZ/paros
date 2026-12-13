@@ -69,6 +69,9 @@ pub struct Flavor {
     pub reach: &'static [&'static str],
     /// The seeds of the walk of this flavor in `tests/flavors.rs`.
     pub seeds: u64,
+    /// The chaos steps of each seed of the walk of this flavor in
+    /// `tests/flavors.rs`.
+    pub chaos_steps: u64,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -122,11 +125,22 @@ pub enum Steer {
     /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
     /// ends is followed by the retirement.
     HeldCheck,
+    /// Steered toward a proxy leader that closes the rounds of a superseded
+    /// leadership: the network loses the `Accepted`s and `Nack`s of half
+    /// the slots bound for a proxy during the chaos, and in half of the
+    /// seeds the proxies keep a round for 90 re-fan-outs more ([`Cluster`](super::Cluster)'s
+    /// `proxy_answers`). A proxy round otherwise closes within a few beats by
+    /// its `Commit`, so a new leadership's delegation seldom meets one.
+    SupersededRounds,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
 /// milliseconds in a debug build.
 pub const SEEDS: u64 = 60;
+
+/// The chaos steps of a seed of a flavor's walk in `tests/flavors.rs`:
+/// moonpool-walk's own default.
+pub const CHAOS_STEPS: u64 = 600;
 
 /// Calls `$m!` with the constructor of every flavor of the cluster, in the
 /// order the tests walk them: the one list of flavors. `tests/flavors.rs`
@@ -190,6 +204,7 @@ impl Flavor {
             controllers: false,
             reach: &[reach::LOST_UNSYNCED],
             seeds: SEEDS,
+            chaos_steps: CHAOS_STEPS,
         }
     }
 
@@ -221,6 +236,13 @@ impl Flavor {
         Self {
             name: "proxy-leaders",
             proxies: 2,
+            steer: Steer::SupersededRounds,
+            // A new leadership that meets a proxy's open rounds comes in
+            // about one seed in sixteen at the default length: the crashes
+            // of the chaos leave a leader standing only for short stretches.
+            // Eight times the chaos gives each seed more of those stretches
+            // (about one seed in five).
+            chaos_steps: 8 * CHAOS_STEPS,
             options: &[Action::Resend],
             reach: &[
                 reach::PROXY_COMMIT,
@@ -540,6 +562,11 @@ impl Flavor {
                 reach::HANDED_OVER,
                 reach::CHECK_HELD,
             ],
+            // A check that ends, then the retirement it allows, comes in
+            // about one seed in eighteen at the default length: the held
+            // matchmaker and the handover take most of the chaos. Eight
+            // times the chaos gives it about one seed in ten.
+            chaos_steps: 8 * CHAOS_STEPS,
             ..Self::retirement()
         }
     }

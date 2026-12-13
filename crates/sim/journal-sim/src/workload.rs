@@ -86,7 +86,7 @@ use moonpool_sim::{
 };
 
 use crate::edges::{Edge, Edges};
-use crate::event::{CallId, ClientId, Event, Registry};
+use crate::event::{CallId, ClientId, Event, Registry, Stamped};
 use crate::inputs;
 use crate::judge;
 use crate::judge::settle::Settle;
@@ -896,7 +896,11 @@ pub fn controller_restarts_on(level: Level) -> bool {
 ///   a member now): the journal never books such an id again, and the
 ///   controller may retire it at any time;
 /// - a handover names the generation of the set that it replaces (a
-///   compare-and-set), so a repeated handover is refused.
+///   compare-and-set), so a repeated handover is refused;
+/// - it never names a node whose store refused on damage
+///   ([`Event::Damaged`]): an operator knows that such a machine is broken,
+///   and the journal controller replaces it. A matchmaker store takes no
+///   storage fault, so it never refuses on damage.
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
@@ -1335,7 +1339,8 @@ impl Operator<'_> {
 
     /// The nodes of `pool` that a move may name: the `members`, and every
     /// node that never left (named by a configuration that the operator
-    /// read, or sent a vote) and did not retire.
+    /// read, or sent a vote), that did not retire and whose store did not
+    /// refuse on damage.
     fn free(&self, members: &[TaskId], pool: &[TaskId]) -> Vec<TaskId> {
         let retired = self.system.retired(self.ctx);
         let voted: BTreeSet<TaskId> = self
@@ -1347,8 +1352,9 @@ impl Operator<'_> {
                 _ => None,
             })
             .collect();
+        let lost = self.damaged_nodes();
         pool.iter()
-            .filter(|id| !retired.contains(id))
+            .filter(|id| !retired.contains(id) && !lost.contains(id))
             .filter(|id| members.contains(id) || !(voted.contains(id) || self.seen.contains(id)))
             .copied()
             .collect()
@@ -1367,6 +1373,18 @@ impl Operator<'_> {
             matchmakers: chosen,
         })
         .await;
+    }
+
+    /// The nodes whose store refused on damage in this run.
+    fn damaged_nodes(&self) -> BTreeSet<TaskId> {
+        self.registry
+            .since(0)
+            .iter()
+            .filter_map(|event| match event.event {
+                Event::Damaged { acceptor } => u16::try_from(acceptor.0).ok().map(TaskId),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A sorted draw of `n` of `from`, with `n` drawn among the `sizes`
@@ -1521,6 +1539,47 @@ impl Workload for JournalWorkload {
     }
 }
 
+/// The coverage marks of a journal that settled: what it healed from.
+fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judge: &Settle) {
+    let last_wipe = events
+        .iter()
+        .filter(|event| matches!(event.event, Event::Wiped { .. }))
+        .map(|event| event.seq)
+        .max();
+    if events
+        .iter()
+        .any(|event| matches!(event.event, Event::Damaged { .. }))
+    {
+        assert_sometimes!(true, "journal-sim: the journal healed after a damage");
+    }
+    if judge.retired_any() {
+        assert_sometimes!(true, "journal-sim: every node that left retired");
+    }
+    if let Some(last_wipe) = last_wipe {
+        assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
+        if judge.no_spare_left() {
+            assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
+        }
+        // The configuration in force came from a run of a
+        // controller that started after the last wipe: a restart
+        // that remembered nothing of the journal before it.
+        let members: Vec<TaskId> = judge
+            .members()
+            .into_iter()
+            .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
+            .collect();
+        if system
+            .controllers(ctx)
+            .moved_by_a_run_after(&members, last_wipe)
+        {
+            assert_sometimes!(
+                true,
+                "journal-sim: controllers restarted, then a heal ended"
+            );
+        }
+    }
+}
+
 /// Waits until the journal settled, with nobody watching, until `end`: the
 /// judge of the quiet tail ([`Settle`]) reads the event stream at each poll
 /// and says what is still open. The tail only waits; the judge decides.
@@ -1549,37 +1608,7 @@ async fn settle(
         let judge = Settle::of(&events);
         let open = judge.unsettled();
         if open.is_empty() {
-            let last_wipe = events
-                .iter()
-                .filter(|event| matches!(event.event, Event::Wiped { .. }))
-                .map(|event| event.seq)
-                .max();
-            if judge.retired_any() {
-                assert_sometimes!(true, "journal-sim: every node that left retired");
-            }
-            if let Some(last_wipe) = last_wipe {
-                assert_sometimes!(true, "journal-sim: the journal healed after a wipe");
-                if judge.no_spare_left() {
-                    assert_sometimes!(true, "journal-sim: no fresh spare is left after a wipe");
-                }
-                // The configuration in force came from a run of a
-                // controller that started after the last wipe: a restart
-                // that remembered nothing of the journal before it.
-                let members: Vec<TaskId> = judge
-                    .members()
-                    .into_iter()
-                    .filter_map(|node| u16::try_from(node.0).ok().map(TaskId))
-                    .collect();
-                if system
-                    .controllers(ctx)
-                    .moved_by_a_run_after(&members, last_wipe)
-                {
-                    assert_sometimes!(
-                        true,
-                        "journal-sim: controllers restarted, then a heal ended"
-                    );
-                }
-            }
+            settled_marks(ctx, system, &events, &judge);
             return Ok(());
         }
         if now_ms(ctx) > end {

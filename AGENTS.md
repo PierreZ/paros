@@ -654,7 +654,10 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding
   it retired, while that matchmaker reports the reconfiguration as effective. So a node records
-  which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`); it
+  which matchmaker holds which node retired, from each `Retired` refusal and from each probe
+  answer, which names the retired nodes of the prober's belief, of the effective configuration
+  and of the highest registration (`RetiredHeard`, `MatchOutcome::Probed::retired`: a node
+  outside its belief never campaigns on it, so only the probe teaches it); it
   never adopts a configuration that those matchmakers leave with no quorum, and a belief that
   no quorum can take is probed again and falls back, never below a leadership it knows won: to
   an effective configuration a probe answer names, else to the won leadership's configuration,

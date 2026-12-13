@@ -14,7 +14,10 @@
 //! the disk of a process, each of its nodes is blank ([`Disks::wipe`]): its
 //! store holds no identity mark, and the node never runs again under its
 //! id. Only the planted break formats a blank node again
-//! ([`Disks::format_again`]).
+//! ([`Disks::format_again`]). When a store of a task refused on evidence of
+//! damage (`paros_journal_moonpool::storage::is_damage`), the task is
+//! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
+//! it never runs again under its id. Its stores are never formatted again.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -42,6 +45,9 @@ enum Disk {
     Matchmaker,
     /// The disk of a node after a wipe: its store holds no identity mark.
     Blank,
+    /// A store of the task refused on evidence of damage: the task lost
+    /// its state.
+    Damaged,
 }
 
 /// What the program knows of the disks of the tasks of one iteration.
@@ -63,7 +69,7 @@ fn store_config() -> JournalConfig {
     JournalConfig::small()
 }
 
-fn node_dir(task: TaskId) -> String {
+pub(super) fn node_dir(task: TaskId) -> String {
     format!("journal/node-{}", task.0)
 }
 
@@ -72,7 +78,30 @@ fn round_dir(task: TaskId) -> String {
 }
 
 fn matchmaker_dir(task: TaskId) -> String {
-    format!("journal/matchmaker-{}", task.0)
+    format!("journal/{MATCHMAKER_PREFIX}{}", task.0)
+}
+
+/// The first part of the name of the directory of a matchmaker store.
+const MATCHMAKER_PREFIX: &str = "matchmaker-";
+
+/// Is `path` a file of a matchmaker store, or its directory?
+///
+/// Matchmaker stores take no storage fault: the behaviour of a matchmaker
+/// whose store fails is not decided (L28 of
+/// `docs/architecture/12-known-limits-v1.md`), so its files are exempt
+/// from every storage fault family, at every level. A matchmaker still
+/// reboots, and its unsynced writes still resolve to old or new on a
+/// crash. The test is on a whole component of the path, so a file that the
+/// store writes and renames in its directory is exempt too. moonpool also
+/// guards each directory that holds an exempt entry, so the `journal`
+/// directory of a process that runs a matchmaker never fails a directory
+/// sync, also for the nodes of that process.
+#[must_use]
+pub fn is_matchmaker_path(path: &str) -> bool {
+    path.split('/').any(|part| {
+        part.strip_prefix(MATCHMAKER_PREFIX)
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 impl Disks {
@@ -111,7 +140,7 @@ impl Disks {
         // A blank disk is never formatted again here: the node finds no
         // identity mark on it and refuses to run (only the planted break
         // formats it again, with [`Disks::format_again`]).
-        if !self.formatted(task) && !self.blank(task) {
+        if !self.formatted(task) && !self.blank(task) && !self.damaged(task) {
             self.format_node(ctx, task, config).await?;
         }
         let provider = ctx.storage().clone();
@@ -160,6 +189,20 @@ impl Disks {
     #[must_use]
     pub fn blank(&self, task: TaskId) -> bool {
         self.lock().get(&task) == Some(&Disk::Blank)
+    }
+
+    /// Records that a store of node `task` refused on
+    /// evidence of damage: the task lost its state and never runs again
+    /// under its id. Returns whether it was not damaged before.
+    #[must_use]
+    pub fn damage(&self, task: TaskId) -> bool {
+        self.lock().insert(task, Disk::Damaged) != Some(Disk::Damaged)
+    }
+
+    /// Did a store of `task` refuse on evidence of damage?
+    #[must_use]
+    pub fn damaged(&self, task: TaskId) -> bool {
+        self.lock().get(&task) == Some(&Disk::Damaged)
     }
 
     /// Formats the blank disk of node `task` again with `config`. Only a
@@ -218,8 +261,27 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Disk, Disks};
+    use super::{Disk, Disks, is_matchmaker_path, matchmaker_dir, node_dir, round_dir};
     use crate::topology::TaskId;
+
+    #[test]
+    fn only_the_matchmaker_stores_are_exempt_from_storage_faults() {
+        let matchmaker = matchmaker_dir(TaskId(7));
+        assert!(is_matchmaker_path(&matchmaker));
+        assert!(is_matchmaker_path(&format!(
+            "{matchmaker}/00000000000000000004.data"
+        )));
+        assert!(is_matchmaker_path(&format!("/sim/{matchmaker}/meta.tmp")));
+        assert!(!is_matchmaker_path(&node_dir(TaskId(7))));
+        assert!(!is_matchmaker_path(&format!(
+            "{}/x.data",
+            node_dir(TaskId(7))
+        )));
+        assert!(!is_matchmaker_path(&round_dir(TaskId(7))));
+        assert!(!is_matchmaker_path("journal"));
+        assert!(!is_matchmaker_path("journal/matchmaker-"));
+        assert!(!is_matchmaker_path("journal/matchmaker-7x/a.data"));
+    }
 
     #[test]
     fn a_wipe_counts_once_also_before_the_first_format() {

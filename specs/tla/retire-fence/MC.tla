@@ -17,4 +17,13 @@ RefuseKinds == <<"reconf", "belief", "reconf">>
 \* The checks of #1692 (no leader after a check of a named node): a
 \* shrink, a reconfiguration that names the node again, then a campaign.
 TakeoverKinds == <<"reconf", "reconf", "belief">>
+\* #1692 with disjoint configurations: a campaign that wins on the
+\* bootstrap, then a reconfiguration onto a configuration that names none
+\* of its members.
+Pair == {"n0", "n1"}
+Split == {{"n0", "n1"}, {"n2"}}
+SplitKinds == <<"belief", "reconf">>
+\* The same with one node on each side, small enough for a CI job.
+Solo == {"n0"}
+SoloSplit == {{"n0"}, {"n1"}}
 =============================================================================

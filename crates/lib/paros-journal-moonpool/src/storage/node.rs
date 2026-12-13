@@ -13,6 +13,7 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
+use super::files;
 use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
 
 /// The metainfo of a node store: its identity mark and its scalars.
@@ -185,7 +186,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
     ) -> io::Result<()> {
         clear(&provider, dir).await?;
         let meta = NodeMeta::formatted(node).encode()?;
-        Journal::create(provider, dir, id, config, &meta)
+        files::create(provider, dir, id, config, &meta)
             .await
             .map_err(|e| open_failed("the store of a node cannot be formatted", e))?;
         Ok(())
@@ -198,7 +199,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
 
     async fn load(&mut self) -> io::Result<Option<NodeImage>> {
         self.open = None;
-        let opened = Journal::open(self.provider.clone(), &self.dir, self.id, self.config)
+        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
             .await
             .map_err(|e| open_failed("the store of a node does not open", e))?;
         // No journal: the store holds no identity mark.
@@ -291,7 +292,12 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         if next.first > before.first {
             batch.truncate_prefix(next.first.0);
         }
-        if next != before {
+        // The metainfo witnesses every batch that writes (its high-water
+        // mark): a last batch that no metainfo names reads as torn when its
+        // hints are damaged, and a vote that `persist` returned for would be
+        // lost in silence. Witnessed, a double fault of it is a refusal at
+        // every load.
+        if next != before || !puts.is_empty() {
             batch.set_meta(next.encode()?);
         }
         if batch.is_empty() {

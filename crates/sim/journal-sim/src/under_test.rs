@@ -64,6 +64,7 @@
 //! This module is the only one that knows paros-journal. The judges and
 //! the operations share no code with it.
 
+pub mod aimed_rot;
 pub mod disks;
 pub mod planted;
 pub mod recorded;
@@ -107,7 +108,7 @@ use crate::workload::{controller_restarts_on, wipes_on};
 use crate::writes::WriteLimits;
 use disks::Disks;
 use planted::{Break, Planted};
-use recorded::{Framed, Ordered, RecordedNetwork, RecordedStorage};
+use recorded::{Framed, Ordered, RecordedMatchmakerStorage, RecordedNetwork, RecordedStorage};
 use stale::{SharedStorage, StaleAccepts};
 
 /// The role of a node task of the first configuration.
@@ -515,9 +516,12 @@ impl Edge<'_> {
         })
     }
 
-    /// Is the node `task` lost: on a wiped process, or with a blank disk?
+    /// Is the node `task` lost: on a wiped process, with a blank disk, or
+    /// with a store that refused on damage?
     fn lost(&self, task: &Task) -> bool {
-        self.wiped.contains(&task.process) || self.disks.blank(task.id)
+        self.wiped.contains(&task.process)
+            || self.disks.blank(task.id)
+            || self.disks.damaged(task.id)
     }
 
     /// The node task at the address of each replica of `replicas`.
@@ -927,11 +931,11 @@ fn stopped(error: impl std::fmt::Display) -> SimulationError {
 
 /// The stop of a task whose store failed with `error`: an operating
 /// failure of the disk restarts the process, and a refusal of the store
-/// (evidence of damage, a broken rule of the store) fails the seed. No
-/// level of a system that does not survive rot damages what a sync
-/// covered (a read `EIO` is a latent sector error that stays, so it is in
-/// the family of rot), so a refusal is a finding of the system or of the
-/// store.
+/// fails the seed. A node's refusal on evidence of damage never gets here:
+/// the node lost its state ([`damaged`]). A matchmaker store takes no
+/// storage fault, so its refusal here is a finding, as is a refusal while
+/// a store formats (the program's first boot of the task) or on a broken
+/// rule of the store.
 fn disk(error: io::Error) -> Stop {
     if storage::refuses(&error) {
         Stop::Broken(stopped(error))
@@ -947,6 +951,40 @@ fn task_stopped(error: TaskError) -> Stop {
         TaskError::Storage(error) => disk(error),
         other => Stop::Broken(stopped(other)),
     }
+}
+
+/// Does `task` stay down in this iteration? A retired node and a node whose
+/// store refused on damage never run again under their id; a node whose
+/// disk moonpool wiped is recorded once. A wiped matchmaker breaks the
+/// contract of the journal.
+fn stays_down(
+    task: &Task,
+    ctx: &SimContext,
+    disks: &Disks,
+    retired: &Retired,
+    recorder: &Recorder,
+) -> Result<bool, Stop> {
+    if retired.lock().contains(&task.id) {
+        return Ok(true);
+    }
+    let node = task.role == NODE || task.role == SPARE;
+    let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
+    if matchmaker && wiped_here(ctx) {
+        // The kill policy wipes only a process with no matchmaker: a
+        // matchmaker that loses its state is not the crash-recovery
+        // machine of Matchmaker Paxos (MMP §2.1), so such a wipe breaks
+        // the contract of the journal and tests nothing.
+        return Err(Stop::Broken(SimulationError::InvalidState(format!(
+            "moonpool wiped the disk of matchmaker task {}",
+            task.id.0
+        ))));
+    }
+    if node && wiped_here(ctx) && disks.wipe(task.id) {
+        recorder.wiped();
+    }
+    // A task whose store refused on damage lost its state: it never runs
+    // again under its id, as a wiped node.
+    Ok(disks.damaged(task.id))
 }
 
 #[async_trait]
@@ -1014,24 +1052,11 @@ impl Tasks for ParosJournal {
         let config = journal_config(ctx, topology);
         let disks = Disks::of(ctx.state());
         let retired = Retired::of(ctx.state());
-        if retired.lock().contains(&task.id) {
-            ctx.shutdown().cancelled().await;
-            return Ok(());
-        }
         let node = task.role == NODE || task.role == SPARE;
         let matchmaker = task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER;
-        if matchmaker && wiped_here(ctx) {
-            // The kill policy wipes only a process with no matchmaker: a
-            // matchmaker that loses its state is not the crash-recovery
-            // machine of Matchmaker Paxos (MMP §2.1), so such a wipe breaks
-            // the contract of the journal and tests nothing.
-            return Err(Stop::Broken(SimulationError::InvalidState(format!(
-                "moonpool wiped the disk of matchmaker task {}",
-                task.id.0
-            ))));
-        }
-        if node && wiped_here(ctx) && disks.wipe(task.id) {
-            recorder.wiped();
+        if stays_down(task, ctx, &disks, &retired, &recorder)? {
+            ctx.shutdown().cancelled().await;
+            return Ok(());
         }
         // A node with no identity mark never runs under its id: `run_node`
         // refuses its blank disk (below), its machine is a new node now, and
@@ -1051,10 +1076,8 @@ impl Tasks for ParosJournal {
             let controller = controller(ctx, &config, task, &network, clock, self.level);
             beside(driver, controller).await
         } else if matchmaker {
-            let storage = disks
-                .matchmaker(ctx, task.id, task.role == MATCHMAKER)
-                .await
-                .map_err(disk)?;
+            let inner = disks.matchmaker(ctx, task.id, task.role == MATCHMAKER);
+            let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
                 driver,
@@ -1095,9 +1118,15 @@ impl Tasks for ParosJournal {
                         kept: Mutex::new(Vec::new()),
                         accepts: AtomicU64::new(0),
                     };
-                    run_node(&config, id, storage, rounds, network, clock, random).await
+                    Box::pin(run_node(
+                        &config, id, storage, rounds, network, clock, random,
+                    ))
+                    .await
                 } else {
-                    run_node(&config, id, storage, rounds, network, clock, random).await
+                    Box::pin(run_node(
+                        &config, id, storage, rounds, network, clock, random,
+                    ))
+                    .await
                 };
                 if blank {
                     return ran;
@@ -1125,8 +1154,30 @@ impl Tasks for ParosJournal {
             ctx.shutdown().cancelled().await;
             return Ok(());
         }
-        ran.map_err(task_stopped)
+        match ran {
+            // A matchmaker store takes no storage fault: its refusal is a
+            // finding (`task_stopped`).
+            Err(TaskError::Storage(ref error)) if node && storage::is_damage(error) => {
+                damaged(&disks, task, &recorder);
+                ctx.shutdown().cancelled().await;
+                Ok(())
+            }
+            ran => ran.map_err(task_stopped),
+        }
     }
+}
+
+/// Records that a store of node `task` refused on evidence of damage: the
+/// node lost its promises and votes, and it never runs again under its id.
+/// The shard gate of moonpool placed the damage only where the shard of the
+/// nodes can lose a copy (the stores publish their layout), so the journal
+/// heals: the controller replaces the node with a spare. A damaged store
+/// that the gate did not allow would be a red of the judges or of liveness.
+fn damaged(disks: &Disks, task: &Task, recorder: &Recorder) {
+    if disks.damage(task.id) {
+        recorder.damaged();
+    }
+    assert_sometimes!(true, "journal-sim: a node store refused on damage");
 }
 
 /// Checks that the run of a node on a blank disk ended with the refusal of
@@ -1151,7 +1202,7 @@ impl System for ParosJournal {
     }
 
     fn survives_rot(&self) -> bool {
-        false
+        true
     }
 
     fn at_level(&mut self, level: Level) {
@@ -1172,7 +1223,15 @@ impl System for ParosJournal {
     }
 
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder {
-        runner::processes(builder, Arc::new(*self))
+        let builder =
+            runner::processes(builder, Arc::new(*self)).storage_exempt(disks::is_matchmaker_path);
+        // The rot levels also aim rot at the newest vote of a node while
+        // another node is down: the case that keeps a repair probe open.
+        if self.level >= Level::Rot {
+            builder.fault_factory(|| Box::new(aimed_rot::AimedRot))
+        } else {
+            builder
+        }
     }
 
     /// Every process of the journal, as many at one time as it has: the
@@ -1559,7 +1618,15 @@ impl<N> Declared<N> {
         // registry again without it (`shard::declare_registry`), so the
         // configuration may leave every view first. It is collected when the
         // views of a majority of the matchmaker set in force exclude it; else
-        // it must still be declared.
+        // it must still be declared. A chosen successor is in force from
+        // the moment a matchmaker of the set it replaces finds it durable,
+        // at a persist or at a boot (`Event::SetChosen`), before any
+        // of its members reports that it serves: the replaced set
+        // withdraws its views only after that (`shard::withdraw_registry`). Each member of the
+        // successor declared the registry of its bootstrap before the
+        // decree, and the registry it activates on holds only
+        // registrations of that bootstrap, so a configuration that the
+        // views of a majority of the successor exclude is collected.
         let set = self.recorder.matchmakers_in_force();
         for prior in &leading.prior {
             let prior = hosts(prior.members());

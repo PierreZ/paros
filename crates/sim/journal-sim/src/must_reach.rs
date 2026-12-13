@@ -502,6 +502,22 @@ pub const MUST_REACH: &[Must] = &[
         "journal-sim: a wipe that a withdrawn view would have kept",
         "the kill policy frees a process that only the view of a replaced matchmaker held",
     ),
+    mark(
+        "journal-sim: a node store refused on damage",
+        "rot that the shard gate allowed loses a node's state, and the journal heals onto a spare",
+    ),
+    mark(
+        "journal-sim: a node boots with a faulty record",
+        "rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL)",
+    ),
+    mark(
+        "journal-sim: the journal healed after a damage",
+        "the journal settles after rot lost the state of a node",
+    ),
+    count(
+        "damaged",
+        "a node that lost its state to rot never runs again under its id",
+    ),
     // The recording wrappers: the judge of votes reads them.
     count("boot", "a node boots from its disk"),
     count("promise", "a node makes a promise durable"),

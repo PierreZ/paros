@@ -223,6 +223,10 @@ impl Recorder {
     /// The task booted and read `promise`, `votes` and the `damaged`
     /// records from its storage.
     pub fn booted(&self, promise: Ballot, votes: Vec<VoteRecord>, damaged: Vec<DamagedRecord>) {
+        moonpool_sim::assert_sometimes!(
+            !damaged.is_empty(),
+            "journal-sim: a node boots with a faulty record"
+        );
         self.record(Event::Boot {
             acceptor: self.acceptor,
             promise,
@@ -256,6 +260,14 @@ impl Recorder {
         });
     }
 
+    /// A store of the node refused on evidence of damage: it lost what it
+    /// promised and voted.
+    pub fn damaged(&self) {
+        self.record(Event::Damaged {
+            acceptor: self.acceptor,
+        });
+    }
+
     /// The node of this acceptor reports its state.
     pub fn reports_node(&self, report: NodeReport) {
         self.record(Event::NodeReport {
@@ -269,6 +281,16 @@ impl Recorder {
         self.record(Event::MatchmakerReport {
             matchmaker: MatchmakerRef(self.acceptor.0),
             report,
+        });
+    }
+
+    /// The matchmaker of this task found the set `members` of `generation`
+    /// chosen ([`Event::SetChosen`]).
+    pub fn chose_set(&self, generation: u64, members: Vec<MatchmakerRef>) {
+        self.record(Event::SetChosen {
+            matchmaker: MatchmakerRef(self.acceptor.0),
+            generation,
+            members,
         });
     }
 

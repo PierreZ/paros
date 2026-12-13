@@ -123,6 +123,16 @@ pub(crate) fn withdraw_registry(config: &JournalConfig, id: MatchmakerId) {
     );
 }
 
+/// Says that the copy of the shard of the nodes of the journal of `config`
+/// that this process holds opened intact: the store of a node and the store
+/// of its handover round both loaded, with their own checks. A simulation
+/// counts a whole copy whose last batch a crash tore as lost until this
+/// call (`moonpool_buggify::shard::intact`). A store that refuses never
+/// gets here, so its copy stays lost.
+pub(crate) fn nodes_intact(config: &JournalConfig) {
+    shard::intact(&nodes(config.journal));
+}
+
 /// The replication of a set of configurations: each one needs a majority of
 /// its hosts, to work and to keep the data. `configurations` holds the
 /// hosts of each configuration.
