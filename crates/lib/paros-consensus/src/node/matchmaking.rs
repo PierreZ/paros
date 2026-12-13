@@ -244,7 +244,8 @@ enum Answer {
     /// The effective configuration, the highest registration of either
     /// kind, the highest registration that names the asker (#1002 (retire
     /// fence gaps)), and the floor of the retirement check the probe asked,
-    /// if any.
+    /// if any. The nodes the matchmaker holds retired are learned at
+    /// arrival (`screen_retired`) and go no further.
     Probed(
         Option<(Ballot, AcceptorConfig)>,
         Option<(Ballot, AcceptorConfig)>,
@@ -255,23 +256,28 @@ enum Answer {
 }
 
 /// Decode one reply into the answer the campaign or the probe folds.
-fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer) {
+fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer, Vec<NodeId>) {
     let to = reply.to;
     let ballot = reply.ballot;
+    let mut held = Vec::new();
     let answer = match reply.outcome {
         MatchOutcome::Probed {
             effective,
             latest,
             named,
             retiring,
-        } => Answer::Probed(effective, latest, named, retiring),
+            retired,
+        } => {
+            held = retired;
+            Answer::Probed(effective, latest, named, retiring)
+        }
         outcome => match RegisteredPage::from_outcome(outcome) {
             Some(Ok(page)) => Answer::Page(page),
             Some(Err(refusal)) => Answer::Refused(refusal),
             None => unreachable!("only a probe's answer decodes to no page"),
         },
     };
-    (reply.matchmaker, to, ballot, answer)
+    (reply.matchmaker, to, ballot, answer, held)
 }
 
 /// The open phase's `MatchRequest` from `me`: its kind, ballot and
@@ -751,14 +757,14 @@ impl ColocatedNode {
     pub(crate) fn on_match_reply(&mut self, reply: MatchReply) -> MatchStep {
         self.assert_landed();
         let generation = reply.generation;
-        let (matchmaker, to, ballot, answer) = split_reply(reply);
+        let (matchmaker, to, ballot, answer, held) = split_reply(reply);
         if self.matchmakers.is_none() {
             return MatchStep::Ignored;
         }
         if to != self.config.id {
             return MatchStep::Ignored;
         }
-        let answer = self.screen_retired(matchmaker, answer);
+        let answer = self.screen_retired(matchmaker, answer, &held);
         if let Some(step) = self.fold_check_successor(matchmaker, ballot, &answer) {
             self.assert_invariants();
             return step;
@@ -901,7 +907,28 @@ impl ColocatedNode {
     /// node it holds retired, so the fact stays true. The answer counts as before: only its
     /// effective configuration is gone, as from a matchmaker that holds no
     /// reconfiguration.
-    fn screen_retired(&mut self, matchmaker: MatchmakerId, answer: Answer) -> Answer {
+    ///
+    /// A probe answer names the nodes it holds retired among those of the
+    /// belief, `effective` and `latest` (`held`): they are learned first,
+    /// so that the answer is screened by what it taught. A node outside
+    /// its belief never campaigns on it and hears no refusal; without
+    /// these, it would keep a belief that no matchmaker quorum takes while
+    /// the members of that belief fall back to a configuration that leaves
+    /// them outside, and no node would campaign again.
+    fn screen_retired(
+        &mut self,
+        matchmaker: MatchmakerId,
+        answer: Answer,
+        held: &[NodeId],
+    ) -> Answer {
+        probe!(
+            sometimes,
+            !held.is_empty() && !self.belief.config().contains(self.config.id),
+            "matchmaking: an outsider's probe answer names a retired node"
+        );
+        for node in held {
+            self.retired_heard.hear(matchmaker, *node);
+        }
         match answer {
             Answer::Refused(MatchRefusal::Retired { node }) => {
                 self.retired_heard.hear(matchmaker, node);
@@ -1134,12 +1161,17 @@ impl ColocatedNode {
         if !probe.quorum_held(&matchmakers) {
             return MatchStep::ProbeAnswered;
         }
-        let effective = probe.effective().cloned();
-        let latest = probe.latest().cloned();
+        let probe = probe.clone();
         let tag = probe.ballot();
         let answered_by = probe.answered_by();
         assert!(answered_by > 0, "a closed probe was answered by someone");
         self.query.end_open();
+        // Each answer was screened at its arrival; a later answer of the
+        // same probe may have taught more (`screen_retired`): the highest
+        // configuration still open stands in for a dead one.
+        let open = |config: &AcceptorConfig| !self.quorum_refuses(config);
+        let effective = probe.highest_open(true, open);
+        let latest = probe.highest_open(false, open);
         // The probe's twin of the campaign's guard (#189): an effective
         // configuration naming a node outside the pool is not adopted; the
         // belief stays the bootstrap default and the next election timeout

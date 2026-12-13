@@ -248,6 +248,42 @@ fn a_probe_folds_each_matchmaker_once_and_keeps_the_highest_fact() {
     assert_eq!(probe.answered_by(), 3);
 }
 
+/// A close skips the highest configuration that a later answer showed dead
+/// and keeps the next one an answer named (#1692 (no leader after a check
+/// of a named node)): the running maxima alone would have lost it.
+#[test]
+fn a_probe_close_falls_to_the_next_open_configuration() {
+    use crate::membership::MatchmakerId;
+    let mut probe = MembershipProbe::new(b(9), majority(&[0, 1, 2]));
+    let dead = majority(&[3, 4, 5]);
+    assert!(probe.fold(
+        MatchmakerId(0),
+        Some((b(4), dead.clone())),
+        Some((b(4), dead.clone()))
+    ));
+    assert!(probe.fold(
+        MatchmakerId(1),
+        Some((b(2), majority(&[0, 1, 3]))),
+        Some((b(3), majority(&[0, 1, 2]))),
+    ));
+    assert_eq!(probe.effective(), Some(&(b(4), dead.clone())));
+    let open = |config: &AcceptorConfig| *config != dead;
+    assert_eq!(
+        probe.highest_open(true, open),
+        Some((b(2), majority(&[0, 1, 3])))
+    );
+    assert_eq!(
+        probe.highest_open(false, open),
+        Some((b(3), majority(&[0, 1, 2])))
+    );
+    assert_eq!(
+        probe.highest_open(true, |_| true),
+        probe.effective().cloned()
+    );
+    assert_eq!(probe.highest_open(false, |_| true), probe.latest().cloned());
+    assert_eq!(probe.highest_open(true, |_| false), None);
+}
+
 /// `MembershipProbe::fold` keeps the highest registration of any answer: a
 /// higher one heard later replaces the one held, and one at the same ballot
 /// leaves it.

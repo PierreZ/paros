@@ -251,6 +251,7 @@ pub(super) fn probe_answer(
         latest: None,
         named,
         retiring: None,
+        retired: Vec::new(),
     }
 }
 
@@ -263,5 +264,6 @@ pub(super) fn retire_answer(watermark: Ballot, named: Option<Ballot>) -> MatchOu
         latest: None,
         named,
         retiring: Some(watermark),
+        retired: Vec::new(),
     }
 }

@@ -82,6 +82,20 @@ pub struct MembershipProbe {
     effective: Option<(Ballot, AcceptorConfig)>,
     /// The highest registration of either kind the answers named.
     latest: Option<(Ballot, AcceptorConfig)>,
+    /// Every effective configuration and every highest registration the
+    /// answers named, so that a close can skip one that a later answer of
+    /// the same probe showed no matchmaker quorum takes
+    /// ([`MembershipProbe::highest_open`]).
+    named: Vec<Named>,
+}
+
+/// One configuration an answer named, as the effective one or as the
+/// highest registration.
+#[derive(Clone, Debug)]
+struct Named {
+    effective: bool,
+    ballot: Ballot,
+    config: AcceptorConfig,
 }
 
 impl MembershipProbe {
@@ -94,6 +108,7 @@ impl MembershipProbe {
             answered: BTreeSet::new(),
             effective: None,
             latest: None,
+            named: Vec::new(),
         }
     }
 
@@ -126,6 +141,15 @@ impl MembershipProbe {
             return false;
         }
         let held = self.effective.as_ref().map(|(b, _)| *b);
+        for (is_effective, answer) in [(true, &effective), (false, &latest)] {
+            if let Some((ballot, config)) = answer {
+                self.named.push(Named {
+                    effective: is_effective,
+                    ballot: *ballot,
+                    config: config.clone(),
+                });
+            }
+        }
         if let Some((ballot, config)) = effective {
             crate::matchmaker::raise_effective(&mut self.effective, ballot, &config);
         }
@@ -184,6 +208,26 @@ impl MembershipProbe {
         unanswered
     }
 
+    /// The highest effective configuration (`effective` true) or the highest
+    /// registration (false) that the answers named, among those `open`
+    /// keeps: a close skips a configuration that no matchmaker quorum takes,
+    /// by what all the answers taught, and falls to the next one an answer
+    /// named, never to nothing (#1692 (no leader after a check of a named
+    /// node)). With an `open` that keeps all, it is
+    /// [`MembershipProbe::effective`] or [`MembershipProbe::latest`].
+    #[must_use]
+    pub(crate) fn highest_open(
+        &self,
+        effective: bool,
+        open: impl Fn(&AcceptorConfig) -> bool,
+    ) -> Option<(Ballot, AcceptorConfig)> {
+        self.named
+            .iter()
+            .filter(|named| named.effective == effective && open(&named.config))
+            .max_by_key(|named| named.ballot)
+            .map(|named| (named.ballot, named.config.clone()))
+    }
+
     /// The highest-ballot effective configuration the answers named, `None`
     /// when none named one (the bootstrap is then the only configuration
     /// ever in force, as far as a quorum knows).
@@ -192,6 +236,7 @@ impl MembershipProbe {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn effective(&self) -> Option<&(Ballot, AcceptorConfig)> {
         // Only an answer names an effective configuration.
@@ -205,6 +250,7 @@ impl MembershipProbe {
     }
 
     /// The highest registration of either kind the answers named.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn latest(&self) -> Option<&(Ballot, AcceptorConfig)> {
         self.latest.as_ref()
