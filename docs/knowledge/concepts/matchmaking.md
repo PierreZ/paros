@@ -149,7 +149,10 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
-  matchmaker refused for which node (`RetiredHeard`). When those matchmakers leave a
+  matchmaker refused for which node (`RetiredHeard`), and a probe answer names the same for
+  the nodes of the prober's belief, of the effective configuration and of the highest
+  registration (`MatchOutcome::Probed::retired`), so that a node outside its belief, which
+  never campaigns on it, learns too. When those matchmakers leave a
   configuration with no quorum, the node does not adopt it: a probe drops it from its answer
   (`screen_retired`), and a campaign skips it when it reads the effective configuration
   (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its

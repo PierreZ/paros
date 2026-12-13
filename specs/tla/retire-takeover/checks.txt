@@ -26,3 +26,16 @@ skip_falls_reach          violation  ci
 skip_crash_small          pass       ci
 skip_no_rebook_small      pass       ci
 takeover_release          pass       long
+# The coverage nightly of 2026-12-12: the reconfiguration of the race names
+# none of the members of the configuration below (`SoloSplit`: `{n0}` then
+# `{n1}`; `Split`: `{n0,n1}` then `{n2}`). A node outside its belief never
+# campaigns on it and hears no `Retired` refusal, so with the rule "skip"
+# alone it keeps the dead belief while the member of that belief falls back
+# below and stays outside (`solo_skip`, `split0_skip` are the controls).
+# `Fix = "report"`: a probe answer names the nodes that the matchmaker holds
+# retired (`MatchOutcome::Probed::retired`), and the takeover holds
+# (`solo_report`; `split0_report`, bounded: TLC finds no error in 60 min).
+solo_skip                 violation  ci
+solo_report               pass       ci
+split0_skip               violation  ci
+split0_report             pass       long 60

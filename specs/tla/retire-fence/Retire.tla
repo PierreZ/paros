@@ -85,6 +85,12 @@
 (*                     reconfiguration; a skipped belief falls back to a     *)
 (*                     probe, below it too, never below the highest          *)
 (*                     leadership at or below it.                            *)
+(*         "report"  = as "skip", and a matchmaker's probe answer also names *)
+(*                     each node it holds retired that the probe's           *)
+(*                     configuration (the asker's belief), its effective     *)
+(*                     configuration or its highest registration names       *)
+(*                     (`MatchOutcome::Probed::retired`): a node outside its *)
+(*                     belief, which never campaigns on it, learns too.      *)
 (*         "release" = a node whose check heard a registration that names it *)
 (*                     ends the check and releases it: each matchmaker drops *)
 (*                     the record of that check, and refuses a late ask of   *)
@@ -123,7 +129,7 @@ VARIABLES status,   \* ballot -> "idle" | "matching" | "matched" | "leading" | "
           refused,  \* ballot -> matchmakers that refused it as naming a retired node
           failed,   \* the checks <<node, watermark>> that heard a registration naming the node
           released, \* matchmaker -> the checks <<node, watermark>> it released (Fix = "release")
-          learned,  \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip"; volatile)
+          learned,  \* node -> the <<node, matchmaker>> it heard held retired in a refusal (Fix = "skip" or "report"; volatile)
           known,    \* node -> the highest ballot it knows won, 0 for none (the read basis; volatile)
           stopped   \* the ballots whose leader restarted or crashed since it won
 
@@ -206,10 +212,14 @@ SpareAgain(x) ==
     /\ Spare = "rule" => \A m \in Matchmakers : \A t \in tomb[m] : t[1] # x
 SparesAgain == IF Spare = "none" THEN {} ELSE {x \in Nodes : SpareAgain(x)}
 
+\* The rule "skip" and its extension "report" (#1692 and the nightly red of
+\* 2026-12-12: a node outside a dead belief learned nothing).
+Skip == Fix \in {"skip", "report"}
+
 \* Fix = "skip": a node that heard L (which matchmaker holds which node
 \* retired) skips c when those matchmakers leave no quorum for c.
 SkippedBy(L, c) ==
-    /\ Fix = "skip"
+    /\ Skip
     /\ ~ \E Q \in MMQuorums : \A m \in Q : ~ \E x \in c : <<x, m>> \in L
 Skipped(n, c) == SkippedBy(learned[n], c)
 
@@ -289,7 +299,7 @@ Phase1Done(b) ==
     /\ \A c \in PriorCfgs(b) : Alive(c)
     /\ Live(cfgOf[b])
     /\ status' = [status EXCEPT ![b] = "leading"]
-    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![owner[b]] = Up(@, b)] ELSE known
+    /\ known' = IF Skip THEN [known EXCEPT ![owner[b]] = Up(@, b)] ELSE known
     /\ UNCHANGED <<owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    belief, fence, prom, eff, acks, retired, restarts>>
     /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
@@ -306,7 +316,7 @@ Hear(n, b) ==
     /\ b > belief[n][1]
     /\ belief' = [belief EXCEPT ![n] = <<b, cfgOf[b]>>]
     /\ fence' = [fence EXCEPT ![n] = IF n \in cfgOf[b] THEN Up(@, b) ELSE @]
-    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = Up(@, b)] ELSE known
+    /\ known' = IF Skip THEN [known EXCEPT ![n] = Up(@, b)] ELSE known
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
     /\ UNCHANGED <<crashed, refused, failed, released, learned, stopped>>
@@ -341,8 +351,8 @@ Restart(n) ==
     /\ fence' = [fence EXCEPT ![n] = IF Fence = "durable" THEN @ ELSE 0]
     /\ acks' = [acks EXCEPT ![n] = {}]
     /\ learned' = [learned EXCEPT ![n] = {}]
-    /\ known' = IF Fix = "skip" THEN [known EXCEPT ![n] = 0] ELSE known
-    /\ stopped' = IF Fix = "skip"
+    /\ known' = IF Skip THEN [known EXCEPT ![n] = 0] ELSE known
+    /\ stopped' = IF Skip
                   THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
                   ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -401,7 +411,7 @@ FallBackBy(L, n, Q) ==
         ELSE C0
 
 ProbeFallBack(n, Q) ==
-    /\ Fix = "skip"
+    /\ Skip
     /\ n \notin retired \cup crashed
     /\ SkippedBy(learned[n], belief[n][2])
     /\ LET c == FallBackBy(learned[n], n, Q)
@@ -413,6 +423,36 @@ ProbeFallBack(n, Q) ==
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
                    prom, eff, acks, retired, restarts>>
     /\ UNCHANGED rvars
+
+\* Fix = "report": what matchmaker m names in a probe answer to n. The
+\* highest reconfiguration it holds (the `effective` scalar) and its
+\* highest registration (`latest`).
+EffOf(m) ==
+    LET B == {b \in Ballots : kind[b] = Reconf /\ m \in replied[b]}
+    IN  IF B = {} THEN C0 ELSE cfgOf[Max(B)]
+LatestCfgs(m) == {r[2] : r \in {x \in reg[m] : \A y \in reg[m] : y[1] <= x[1]}}
+Reported(n, m) ==
+    {<<t[1], m>> : t \in {x \in tomb[m] :
+        x[1] \in belief[n][2] \cup EffOf(m) \cup UNION LatestCfgs(m)}}
+
+\* Fix = "report": n hears the probe answers of the quorum Q, and learns
+\* which of them hold which node retired. The answer moves the belief in
+\* `Probe` or `ProbeFallBack`; learning first and adopting after is a
+\* larger set of behaviours than the one step of the code. Only a node
+\* outside its belief learns so: a member campaigns and hears the refusals
+\* (`RefuseRetired`). A member also probes at boot in the code, so the
+\* model teaches less than the code does, and `Takeover` holds all the
+\* same.
+ProbeLearn(n, Q) ==
+    /\ Fix = "report"
+    /\ n \notin retired \cup crashed
+    /\ n \notin belief[n][2]
+    /\ LET L == learned[n] \cup UNION {Reported(n, m) : m \in Q}
+       IN  /\ L # learned[n]
+           /\ learned' = [learned EXCEPT ![n] = L]
+    /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
+                   belief, fence, prom, eff, acks, retired, restarts>>
+    /\ UNCHANGED <<crashed, refused, failed, released, known, stopped>>
 
 \* The five conditions of `ColocatedNode::may_retire`.
 MayRetire(n, w) ==
@@ -477,7 +517,7 @@ Crash(n) ==
     /\ Cardinality(crashed) < Crashes
     /\ \A c \in Needed : \E Q \in Q1(c) : Q \cap (crashed \cup {n}) = {}
     /\ crashed' = crashed \cup {n}
-    /\ stopped' = IF Fix = "skip"
+    /\ stopped' = IF Skip
                   THEN stopped \cup {b \in Ballots : owner[b] = n /\ status[b] = "leading"}
                   ELSE stopped
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -494,11 +534,11 @@ Crash(n) ==
 \* is read by nothing (AbandonRetired takes only a matching ballot), and
 \* the abandon that a refusal may bring is always safe: it ends a campaign.
 RefuseRetired(b, m) ==
-    /\ kind[b] = Reconf \/ Fix = "skip"
+    /\ kind[b] = Reconf \/ Skip
     /\ TombNames(m, b)
     /\ refused' = [refused EXCEPT ![b] = @ \cup {m}]
     /\ learned' = [learned EXCEPT ![owner[b]] =
-                      IF Fix = "skip"
+                      IF Skip
                       THEN @ \cup {<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in cfgOf[b]}}
                       ELSE @]
     /\ UNCHANGED <<status, owner, cfgOf, kind, reg, wm, tomb, replied, hist, hwm,
@@ -551,6 +591,7 @@ Next ==
     \/ \E n \in Nodes : Restart(n)
     \/ \E n \in Nodes, Q \in MMQuorums : Probe(n, Q)
     \/ \E n \in Nodes, Q \in MMQuorums : ProbeFallBack(n, Q)
+    \/ \E n \in Nodes, Q \in MMQuorums : ProbeLearn(n, Q)
     \* The switch Ask takes or leaves whole steps here.
     \/ \E n \in Nodes, w \in Ballots : Retire(n, w)
     \/ Ask # "none" /\ \E n \in Nodes, w \in Ballots, m \in Matchmakers : AskOne(n, w, m)
@@ -800,14 +841,21 @@ Phase1Live ==
 \* follow a leadership above its belief or take a probe. With Fix = "skip",
 \* a campaign on a belief that no matchmaker quorum takes hears the refusal
 \* of each matchmaker that holds a node of it retired (`Taught`), and a
-\* skipped belief is no option. When it fails,
+\* skipped belief is no option. A node outside its belief never campaigns
+\* on it: it hears no refusal, and only Fix = "report" teaches it. When it fails,
 \* every live node is held on a configuration that no matchmaker quorum
 \* takes: once the leader stops, no leader is elected again, since a belief
 \* only goes back at a restart.
+\* Only a member campaigns on its belief, so only a member hears those
+\* refusals; with Fix = "report", a probe from outside hears the same nodes
+\* in the answers of every matchmaker (a probe asks again on each election
+\* timeout, and a late answer counts).
+HeldIn(c) == UNION {{<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in c}} : m \in Matchmakers}
 Taught(n) ==
     learned[n] \cup
-        IF Registrable(belief[n][2]) \/ Fix # "skip" THEN {}
-        ELSE UNION {{<<t[1], m>> : t \in {x \in tomb[m] : x[1] \in belief[n][2]}} : m \in Matchmakers}
+        IF ~ Skip \/ Registrable(belief[n][2]) THEN {}
+        ELSE IF n \in belief[n][2] \/ Fix = "report" THEN HeldIn(belief[n][2])
+        ELSE {}
 
 Options(n) ==
     {o \in {belief[n]} : ~ SkippedBy(Taught(n), o[2])}
@@ -815,7 +863,7 @@ Options(n) ==
     \cup {e \in {EffCfgBy(Taught(n), Q) : Q \in MMQuorums} : ProbeTakesBy(Taught(n), n, e)}
     \cup {<<belief[n][1], c>> :
               c \in {FallBackBy(Taught(n), n, Q) :
-                        Q \in {P \in MMQuorums : /\ Fix = "skip"
+                        Q \in {P \in MMQuorums : /\ Skip
                                                  /\ SkippedBy(Taught(n), belief[n][2])
                                                  /\ ~ SkippedBy(Taught(n), FallBackBy(Taught(n), n, P))}}}
 

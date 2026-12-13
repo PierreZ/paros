@@ -1184,6 +1184,7 @@ mod tests {
             latest: None,
             named: None,
             retiring: None,
+            retired: Vec::new(),
         }));
         assert_eq!(fresh.fields[0], field("answer", "in use"));
         assert_eq!(fresh.fields[2], field("in use", "the first configuration"));
@@ -1196,6 +1197,7 @@ mod tests {
             latest: None,
             named: None,
             retiring: None,
+            retired: Vec::new(),
         }));
         assert_eq!(changed.fields[2], field("in use", "{1, 4} since 3.1"));
         assert_eq!(

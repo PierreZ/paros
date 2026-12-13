@@ -842,6 +842,83 @@ fn race_check_and_reconfiguration(
     (campaigned, prepared)
 }
 
+/// The race of #1692 with a reconfiguration that leaves every member of the
+/// configuration below: `{0,1,2}` to `{3,4,5}` at 3.2 reaches only
+/// matchmaker 2, and matchmakers 0 and 1 hold node 4 retired. Node 0 never
+/// campaigns on `{3,4,5}`, so no campaign refusal teaches it: its probe
+/// adopts `{3,4,5}` from matchmaker 2 and leaves it outside, and a node of
+/// `{3,4,5}` falls back to `{0,1,2}`, outside too. No leader is elected
+/// again unless the probe answers name what each matchmaker holds retired:
+/// matchmakers 0 and 1 name node 4 for the believed `{3,4,5}`, which then
+/// falls back to `{0,1,2}`, and node 0 campaigns on it.
+#[test]
+fn a_probe_from_outside_a_dead_belief_learns_it_is_dead() {
+    let mut mms = registries(3);
+    let mut n0 = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3, 4, 5], 3);
+    let generation = n0
+        .matchmaker_set()
+        .expect("a matchmaker deployment")
+        .generation;
+    let old = cfg(&[0, 1, 2]);
+    let named = cfg(&[3, 4, 5]);
+    let w = ballot(2, 2);
+    register(
+        &mut mms,
+        &MatchRequest::reconfigure(NodeId(2), w, old.clone(), generation),
+    );
+    mms[2].step(MatchRequest::reconfigure(
+        NodeId(2),
+        ballot(3, 2),
+        named.clone(),
+        generation,
+    ));
+    mms[2].ready().advance();
+    let mut ask = MatchRequest::probe(NodeId(4), ballot(1, 4), old.clone(), generation);
+    ask.purpose = MatchPurpose::Retire { watermark: w };
+    let _ = matchmake(
+        &mut mms,
+        (0..3).map(|m| (MatchmakerId(m), ask.clone())).collect(),
+    );
+    let mut believed = Vec::new();
+    let mut campaigned = Vec::new();
+    let mut prepared = false;
+    for _ in 0..6 {
+        fire_election(&mut n0);
+        loop {
+            let (msgs, mut requests) = drain_with(&mut n0, |ready| ready.match_requests().to_vec());
+            prepared |= sends(&msgs, "Prepare");
+            // Matchmaker 2, the one holder of the reconfiguration, answers
+            // first.
+            requests.sort_by_key(|(m, _)| *m != MatchmakerId(2));
+            if requests.is_empty() {
+                break;
+            }
+            for (_, request) in &requests {
+                let seen = if request.purpose.is_probe() {
+                    &mut believed
+                } else {
+                    &mut campaigned
+                };
+                if !seen.contains(&request.config) {
+                    seen.push(request.config.clone());
+                }
+            }
+            for reply in matchmake(&mut mms, requests) {
+                let _ = n0.on_match_reply(reply);
+            }
+        }
+    }
+    assert!(
+        believed.contains(&named),
+        "node 0 first adopts the reconfiguration from matchmaker 2: {believed:?}"
+    );
+    assert!(
+        campaigned.contains(&old),
+        "node 0 falls back to the configuration below: {campaigned:?}"
+    );
+    assert!(prepared, "a matchmaker quorum takes the campaign");
+}
+
 /// The mirror of the case above (#1692): the reconfiguration to `{1,4,5}`
 /// reaches matchmakers 0 and 2, a quorum, and only matchmaker 1 answered
 /// the check of node 4 first and holds it retired. Matchmaker 1's refusal
@@ -1207,6 +1284,7 @@ fn a_retirement_check_whose_probe_meets_an_unknown_member_asks_again() {
         latest: None,
         named: None,
         retiring: Some(w),
+        retired: Vec::new(),
     };
     let mut last = MatchStep::Ignored;
     for mm in 0..2 {

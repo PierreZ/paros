@@ -89,7 +89,23 @@ restart. A belief registration may be a campaign that never won, so it never com
 leadership the node knows won. A leader refuses a reconfiguration onto a dead configuration
 (`ReconfigureRefusal::Retired`). The registration stays in the
 history, and Phase 1 covers it. The rule is on the node, in volatile state, plus one field of
-the probe answer: no new message and no new matchmaker state. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
+the probe answer: no new message and no new matchmaker state.
+
+A node outside a dead belief never campaigns on it, so no `Retired` refusal reaches it (the
+coverage nightly of 2026-12-12 found it). The reconfiguration of the race can leave every member
+of the configuration below, `{0,1,2}` to `{3,4,5}`: the nodes of `{0,1,2}` adopt `{3,4,5}` from
+the one matchmaker that holds it and stay outside, while the nodes of `{3,4,5}` hear the
+refusals, fall back to `{0,1,2}` and stay outside too. No node campaigns again. So a probe
+answer also names each node that the matchmaker holds retired among the members of the
+prober's belief (the configuration of the probe), of its effective configuration and of its
+highest registration (`MatchOutcome::Probed::retired`), and the node records it in
+`RetiredHeard` as it records a refusal. The nodes of `{0,1,2}` probe from outside `{3,4,5}`,
+learn that it is dead, fall back to `{0,1,2}` and campaign. The answer is bounded by three
+configurations. `Fix = "report"` is this rule in `specs/tla/retire-fence/`: in
+`specs/tla/retire-takeover/`, `solo_skip` (configurations `{n0}` then `{n1}`) and `split0_skip`
+(`{n0,n1}` then `{n2}`) find the stall with the rule "skip" alone, and `solo_report` and
+`split0_report` (bounded) pass with the rule. The check `Takeover` gives a node the refusals of its belief only when
+it is a member of it, as a campaign does. The rule not taken, `Fix = "release"` (`takeover_release`), releases a failed
 check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
 for the handover.
 
