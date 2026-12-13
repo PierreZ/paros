@@ -11,7 +11,7 @@
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation, to `L`, toward that target; once the stop stood for [`Policy::install_ticks`] ticks ([`View::stopped_for`]), with each member silent for more than [`Policy::install_ticks`] ticks replaced by a spare matchmaker that answers, outside the target; when the spares do not cover them and no offered spare may only restart, without the silent members and with the spares that answer, while that is a majority of the size of the target; else toward the kept target |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
-//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; with no spare, of `S` without every such member (the members that rule 3 counts stay, a majority); with no such member, `S` smaller than [`Policy::matchmakers`] and a spare that answers, of `S` with that spare |
+//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent) (a stuck member); or no member is stuck and `S` is smaller than [`Policy::matchmakers`]; in both cases `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; with no spare, of `S` without every such member (the members that rule 3 counts stay, a majority); with no such member, `S` smaller than [`Policy::matchmakers`] and a spare that answers, of `S` with that spare |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
@@ -501,17 +501,15 @@ fn stuck_matchmaker(
         .copied()
         .find(|id| !set.contains(*id) && fresh(id).is_some());
     let Some(stuck) = set.members().iter().copied().find(is_stuck) else {
-        // A shrink left the set smaller than the size that the caller
-        // chose: it survives fewer faults until it grows back, one spare
-        // at a time, with every member serving.
+        // A shrink left the set smaller than the size that the operator
+        // chose last: it survives fewer faults until it grows back, one
+        // spare at a time, with every member serving. A set that the
+        // operator chose smaller never grows (`KeepsChoice` of
+        // `specs/tla/handover-heal/`).
         let spare = spare.filter(|_| set.members().len() < policy.matchmakers)?;
         let mut target = set.members().to_vec();
         target.push(spare);
         target.sort_unstable();
-        assert!(
-            target.len() <= policy.matchmakers,
-            "a set grows up to the size that the caller chose"
-        );
         return Some(Order::HandOver {
             leader: leader.id,
             generation: set.generation,

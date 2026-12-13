@@ -36,3 +36,10 @@ grow         pass       ci
 # Control: with no growth, the shrunk set stays smaller than the size that
 # the caller chose, with a spare that answers.
 nogrow       violation  ci
+# The operator may name a set of two or three: growth aims at the size of
+# the set that it named last, so it never undoes a smaller set that the
+# operator chose (`KeepsChoice`), and a shrunk set still comes back to it.
+grow_ops     pass       ci
+# Control: growth aims at the size of `First`, and grows a set of two that
+# the operator chose.
+overgrow     violation  ci

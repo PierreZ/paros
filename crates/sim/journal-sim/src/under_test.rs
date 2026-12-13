@@ -138,6 +138,8 @@ const CONTROLLER_POLICY: Policy = Policy {
     max_age: 8,
     silent_windows: 2,
     install_ticks: 20,
+    // Never used as it is: `controller_pace` sets the size of the drawn
+    // set, and the operator's handovers change it (`ChosenMatchmakers`).
     matchmakers: 1,
 };
 
@@ -693,6 +695,40 @@ impl Retired {
 /// The key of the log of the controllers, in the state of the iteration.
 const CONTROLLERS: &str = "journal-sim controllers";
 
+/// The key of [`ChosenMatchmakers`] in the state of the run.
+const CHOSEN_MATCHMAKERS: &str = "journal-sim chosen matchmakers";
+
+/// The size of the matchmaker set that the operator chose last, as the
+/// program tells it to its controllers ([`Policy::matchmakers`]): zero
+/// until the first handover that the journal starts, then the size of the
+/// set that the last such handover named.
+#[derive(Clone, Default)]
+struct ChosenMatchmakers(Arc<std::sync::atomic::AtomicUsize>);
+
+impl ChosenMatchmakers {
+    fn of(state: &moonpool_sim::StateHandle) -> Self {
+        if let Some(chosen) = state.get::<ChosenMatchmakers>(CHOSEN_MATCHMAKERS) {
+            return chosen;
+        }
+        let chosen = Self::default();
+        state.publish(CHOSEN_MATCHMAKERS, chosen.clone());
+        chosen
+    }
+
+    /// The size that the last handover named, or `first` before any.
+    fn size(&self, first: usize) -> usize {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => first,
+            size => size,
+        }
+    }
+
+    fn chose(&self, size: usize) {
+        assert!(size > 0, "a matchmaker set has a member");
+        self.0.store(size, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The longest life of a controller task in a seed that restarts it, apart
 /// from the restarts of its process: a third of the faulty phase. The
 /// shortest is two beats of the controller ([`controller`]).
@@ -810,6 +846,7 @@ async fn controller<N: paros_journal::ports::Network>(
     let mut config = config.clone();
     config.tunables.controller_tick = tick;
     let log = ControllerLog::of(ctx.state());
+    let chosen = ChosenMatchmakers::of(ctx.state());
     let registry = Registry::of(ctx.state());
     let restarts = controller_restarts_on(level);
     let beat = u64::try_from(tick.as_millis()).unwrap_or(u64::MAX);
@@ -826,13 +863,17 @@ async fn controller<N: paros_journal::ports::Network>(
             time: ctx.time().clone(),
             beat,
         };
+        let chosen = chosen.clone();
         let run = run_controller(
             &config,
             task_address(task),
             watched,
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
-            policy,
+            move || Policy {
+                matchmakers: chosen.size(policy.matchmakers),
+                ..policy
+            },
         );
         if !restarts || registry.quiet() {
             return run.await;
@@ -1316,6 +1357,7 @@ impl System for ParosJournal {
             time: ctx.time().clone(),
             shards: ctx.shards(),
             hosts,
+            chosen: ChosenMatchmakers::of(ctx.state()),
         };
         // The connection ends when its network stops: the handle has no
         // way to send or to hear an answer any more.
@@ -1339,6 +1381,8 @@ struct ParosClient {
     shards: Shards,
     /// The host of each node, as the journal declares it.
     hosts: std::collections::BTreeMap<NodeId, String>,
+    /// What the program tells its controllers of the operator's choice.
+    chosen: ChosenMatchmakers,
 }
 
 /// The view of the simulation for a view of the journal.
@@ -1491,12 +1535,16 @@ impl ParosClient {
                 generation,
                 matchmakers,
             } => {
-                let matchmakers = matchmakers.iter().copied().map(matchmaker_id).collect();
+                let matchmakers: Vec<_> = matchmakers.iter().copied().map(matchmaker_id).collect();
+                let size = matchmakers.len();
                 match handle
                     .hand_over_matchmakers(MatchmakerGeneration(*generation), matchmakers)
                     .await
                 {
-                    Ok(generation) => ChangeAnswer::HandingOver(generation.0),
+                    Ok(generation) => {
+                        self.chosen.chose(size);
+                        ChangeAnswer::HandingOver(generation.0)
+                    }
                     Err(error) => change_refusal(error),
                 }
             }

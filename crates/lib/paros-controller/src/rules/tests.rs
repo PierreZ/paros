@@ -719,7 +719,8 @@ fn rule_3b_grows_a_shrunk_set_back_when_a_spare_answers() {
         Decision::Steady,
         "an offered spare that never answered"
     );
-    // At the size that the caller chose, the set does not grow.
+    // A pair that the operator chose (its last handover named two) never
+    // grows: growth aims at the size of the operator's last choice.
     let two = Policy {
         matchmakers: 2,
         ..POLICY
@@ -727,7 +728,7 @@ fn rule_3b_grows_a_shrunk_set_back_when_a_spare_answers() {
     assert_eq!(
         evaluate(&view, &offer(&[], &[5]), &two),
         Decision::Steady,
-        "the size of the caller"
+        "a pair that the operator chose"
     );
     // A set grows only once it served `install_ticks`: a new member may
     // still wait for its `Chosen`.

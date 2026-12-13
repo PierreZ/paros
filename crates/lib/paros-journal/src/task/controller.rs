@@ -31,7 +31,10 @@ use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
 /// Runs a journal controller of the journal of `config` at `me`, with the
-/// thresholds of `policy`, until its network fails. `random` draws the id
+/// thresholds that `policy` gives at each beat, until its network fails.
+/// `policy` is read again at each beat, so that a program can tell the
+/// controller the size of the matchmaker set that the operator chose last
+/// ([`Policy::matchmakers`]). `random` draws the id
 /// of its first call (`first_call` in this module).
 ///
 /// The controller offers as spares the spare nodes of the journal
@@ -67,25 +70,22 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)), or
-/// when `policy.silent_windows` is zero.
-pub async fn run_controller<N, C, R>(
+/// when a policy has `silent_windows` zero.
+pub async fn run_controller<N, C, R, P>(
     config: &JournalConfig,
     me: Address,
     network: N,
     clock: C,
     random: R,
-    policy: Policy,
+    policy: P,
 ) -> Result<(), TaskError>
 where
     N: Network,
     C: Clock,
     R: Random,
+    P: Fn() -> Policy,
 {
     config.tunables.assert_valid();
-    assert!(
-        policy.silent_windows > 0,
-        "a member is silent for one window at least"
-    );
     let beat = config.tunables.controller_tick;
     let mut controller = Controller {
         config,
@@ -103,14 +103,14 @@ where
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            controller.beat(&policy).await;
+            controller.beat(&policy()).await;
             next_beat += beat;
             continue;
         }
         match first(controller.network.receive(), clock.sleep(wait)).await {
             First::Left(packet) => controller.take(packet.map_err(TaskError::Network)?),
             First::Right(()) => {
-                controller.beat(&policy).await;
+                controller.beat(&policy()).await;
                 next_beat += beat;
             }
         }
@@ -200,6 +200,10 @@ impl<N: Network> Controller<'_, N> {
     /// One beat: age the view, ask every task again, and carry the order
     /// of the rules, if any.
     async fn beat(&mut self, policy: &Policy) {
+        assert!(
+            policy.silent_windows > 0,
+            "a member is silent for one window at least"
+        );
         self.view.tick();
         let ask = Packet::AskFeedback {
             reply_to: self.me.clone(),

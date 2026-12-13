@@ -251,10 +251,12 @@ when its part is built again.
   there are spares, rule 3a of `paros-controller` finishes the handover toward the target
   without its silent members, while a majority of the target stays, and rule 3b hands the set
   in force over without its stuck members. The set in force then has fewer members than the
-  caller chose, and survives fewer faults: a set of two survives none. Rule 3b grows it back by
-  one spare at a time once a spare answers and no member is stuck, up to
-  `Policy::matchmakers`. That size is the caller's policy, not a record of the journal (the
-  size rules of L17): two controllers with different policies can grow the set to different
-  sizes. A fault that lands before the set grows back can still leave the set beyond repair;
-  journal-sim's shard gate and consensus-sim's walk keep their faults inside what the set in
-  force survives.
+  operator chose last, and survives fewer faults: a set of two survives none. Rule 3b grows it
+  back by one spare at a time once a spare answers and no member is stuck, up to
+  `Policy::matchmakers`, the size of the set that the operator's last handover named. A set
+  that the operator chose smaller never grows. That size is what the program tells its
+  controllers, not a record of the journal (the size rules of L17): a controller that has not
+  heard of the operator's last handover can grow the set to the old size. A fault that lands
+  before the set grows back can still leave the set beyond repair; journal-sim's shard gate
+  and consensus-sim's walk keep their faults inside what every set that may be in force
+  survives.

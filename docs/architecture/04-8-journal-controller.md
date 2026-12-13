@@ -261,7 +261,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   shrink) never ends, with two crashes that leave no spare. The majority bound is a rule of
   the caller; the model keeps the old set a majority up as well (its `Crash` guard), since the
   handover needs a quorum of it. A shrunk set has a smaller size than the one that the
-  caller chose and survives fewer faults; rule 3b grows it back once a spare answers (below,
+  operator chose last and survives fewer faults; rule 3b grows it back once a spare answers (below,
   L30 of §12). Rule 3b shrinks the set in force the same way when no spare answers (below).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
   journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
@@ -298,11 +298,16 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   counts (fresh, active, in the set) are a majority and are never stuck, so the smaller set
   keeps a majority. Dropping only one of two stuck members would name a target with a stuck
   member, and that handover never ends (`shrink_one` of `specs/tla/handover-heal/`). A shrunk
-  set survives fewer faults, so rule 3b also grows a set smaller than `Policy::matchmakers` (the
-  size that the caller chose) by the first spare that answers, one at a time, once no member is
-  stuck (Pierre's option 3 of 2026-12-12: "rule 3b grows it back once a spare exists"; `grow` of
+  set survives fewer faults, so rule 3b also grows a set smaller than `Policy::matchmakers` by
+  the first spare that answers, one at a time, once no member is stuck (Pierre's option 3 of
+  2026-12-12: "rule 3b grows it back once a spare exists"; `grow` of
   `specs/tla/handover-heal/`, with the control `nogrow`: a spare that was down for a while comes
-  back, and the set returns to its size). `specs/tla/handover-heal/` checks that the rule heals
+  back, and the set returns to its size). `Policy::matchmakers` is the size of the set that the
+  operator's last handover named (of the first set before any): the program tells it to its
+  controllers, so growth never undoes a smaller set that the operator chose (`KeepsChoice`,
+  `grow_ops` of `specs/tla/handover-heal/`, with the control `overgrow`, which grows toward the
+  size of the first set). This is the proposal of PR #1750 (Make the journal survive disk
+  rot); Pierre has not chosen it yet. `specs/tla/handover-heal/` checks that the rule heals
   every such set once the faults stop, with two controls: no rule (the set stays short), and a
   rule that does not wait (handovers spent on members that would have served). A lost store
   must not boot again empty under its id (§12, L28): a duplicate `Bootstrap` of the set in force

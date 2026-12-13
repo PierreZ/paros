@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
+use paros_consensus::matchmaker::{ReconfigurePurpose, ReconfigurerPhase};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
@@ -50,8 +51,9 @@ pub(super) const LAG: usize = 8;
 /// A matchmaker of the set in force is stuck once the set served for 32
 /// control rounds and it still does not serve it (rule 3b): longer than a
 /// handover takes to publish its `Chosen` to every member here. A shrunk
-/// set grows back to the size of the set of generation 0
-/// ([`Cluster::policy`]).
+/// set grows back to the size of the set that the walk's last handover
+/// named, or of the set of generation 0 ([`Cluster::policy`], which always
+/// sets `matchmakers`).
 pub const POLICY: Policy = Policy {
     max_age: 4,
     silent_windows: 2,
@@ -85,6 +87,10 @@ pub(super) struct Controllers {
     /// member left the configuration in force, or until no node runs that
     /// could replace it.
     pub(super) held: Option<MatchmakerId>,
+    /// The size of the set that the walk's last handover named, as the
+    /// operator that the walk plays tells it to the controllers; `None`
+    /// before the first.
+    pub(super) chosen: Option<usize>,
     /// Each node that the driver started to retire, with the watermarks of
     /// its `Retire` orders. Rule 6 orders no more once the matchmakers
     /// checked the node at the floor in force, so the node's own driver
@@ -95,10 +101,12 @@ pub(super) struct Controllers {
 
 impl Cluster {
     /// The policy of the controllers: [`POLICY`], with the size of the set
-    /// of generation 0 as the size that a shrunk set grows back to.
+    /// that the walk's last handover named (of the set of generation 0
+    /// before) as the size that a shrunk set grows back to.
     pub(super) fn policy(&self) -> Policy {
+        let first = self.bootstrap_matchmakers().len().max(1);
         Policy {
-            matchmakers: self.bootstrap_matchmakers().len().max(1),
+            matchmakers: self.control.chosen.unwrap_or(first),
             ..POLICY
         }
     }
@@ -394,16 +402,22 @@ impl Cluster {
         // members survives no loss (L30 of `docs/architecture/`), as the
         // shard gate of journal-sim judges.
         if cx.rng().chance(1, 2) {
-            let sets = self.matchmaker_sets();
+            let mut sets = self.matchmaker_sets();
+            // The handover requests in flight name sets too: a `Stop` whose
+            // target no matchmaker holds yet, a bootstrap, a decree vote, a
+            // published successor. Nothing is lost: the filter admits none.
+            cx.drop_where(|envelope| {
+                if let super::Wire::Reconfigure(request) = &envelope.msg {
+                    sets.extend(requested_set(&request.purpose));
+                }
+                false
+            });
             let running: Vec<MatchmakerId> = self
                 .matchmakers
                 .iter()
                 .filter(|site| site.live.is_some())
                 .map(|site| site.id)
-                .filter(|id| {
-                    sets.iter()
-                        .all(|set| !set.contains(id) || 2 * (set.len() - 1) > set.len())
-                })
+                .filter(|id| sets.iter().all(|set| self.survives_hold(set, *id)))
                 .collect();
             if let Some(&matchmaker) = cx.rng().pick(&running) {
                 self.control.held = Some(matchmaker);
@@ -414,9 +428,25 @@ impl Cluster {
         }
     }
 
+    /// Whether `set` keeps a majority of running members once `held` is
+    /// down: a set that does not contain it, or whose other running members
+    /// are still a majority of it.
+    fn survives_hold(&self, set: &[MatchmakerId], held: MatchmakerId) -> bool {
+        if !set.contains(&held) {
+            return true;
+        }
+        let running = set
+            .iter()
+            .filter(|id| **id != held && self.matchmaker(**id).live.is_some())
+            .count();
+        2 * running > set.len()
+    }
+
     /// Every matchmaker set that may be in force or chosen: the set that
-    /// each running node believes, and the set and the stopped target that
-    /// each running matchmaker reports.
+    /// each running node believes, the set and the stopped target that each
+    /// running matchmaker reports, the set that each reconfigurer proposes
+    /// or publishes, and every set that a matchmaker's disk names as a
+    /// possible next set.
     fn matchmaker_sets(&self) -> Vec<Vec<MatchmakerId>> {
         let believed = self
             .nodes
@@ -436,7 +466,25 @@ impl Cluster {
             .matchmakers
             .iter()
             .flat_map(super::sites::MatchmakerSite::named_sets);
-        believed.chain(reported).chain(named).collect()
+        let proposed =
+            self.reconfigurers
+                .iter()
+                .filter_map(|reconfigurer| match reconfigurer.phase() {
+                    ReconfigurerPhase::Idle => None,
+                    ReconfigurerPhase::Stopping { target, .. } => Some(target.clone()),
+                    ReconfigurerPhase::Bootstrapping { bootstrap, .. }
+                    | ReconfigurerPhase::Deciding { bootstrap, .. } => {
+                        Some(bootstrap.set.members().to_vec())
+                    }
+                    ReconfigurerPhase::Publishing { successor, .. } => {
+                        Some(successor.members().to_vec())
+                    }
+                });
+        believed
+            .chain(reported)
+            .chain(named)
+            .chain(proposed)
+            .collect()
     }
 
     /// Bring back the matchmaker held down since the calm, once the member
@@ -592,4 +640,15 @@ fn round_waits(behind: &VecDeque<Round>, spares: &[NodeId]) -> bool {
             .iter()
             .any(|node| node.retirement_unchecked.is_some() && !spares.contains(&node.id))
     })
+}
+
+/// The set that a handover request names, if any.
+fn requested_set(purpose: &ReconfigurePurpose) -> Option<Vec<MatchmakerId>> {
+    match purpose {
+        ReconfigurePurpose::Stop { target, .. } => Some(target.clone()),
+        ReconfigurePurpose::Bootstrap { bootstrap } => Some(bootstrap.set.members().to_vec()),
+        ReconfigurePurpose::DecreeAccept { members, .. } => Some(members.clone()),
+        ReconfigurePurpose::Chosen { successor, .. } => Some(successor.members().to_vec()),
+        ReconfigurePurpose::DecreePrepare { .. } => None,
+    }
 }

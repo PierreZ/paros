@@ -48,18 +48,27 @@
 (*                      spare left is never healed.                         *)
 (* MaxPause : the machines outside the set that go down for a while and   *)
 (*            come back (a restart): while down, no spare is left.          *)
-(* Grow     : TRUE = a set smaller than the size of `First` grows back by   *)
-(*                      one matchmaker outside it, once no member is stuck  *)
+(* Grow     : TRUE = a set smaller than the goal grows back by one          *)
+(*                      matchmaker outside it, once no member is stuck      *)
 (*                      (rule 3b); FALSE = a control: a shrunk set stays    *)
 (*                      small, and `Restored` breaks.                       *)
+(* Sizes    : the sizes of the sets that the operator may name.             *)
+(* Goal     : "chosen" = growth aims at the size of the set that the        *)
+(*                      operator named last (the size of `First` before);   *)
+(*            "fixed" = a control: growth aims at the size of `First`, so   *)
+(*                      it undoes an operator that chose a smaller set, and *)
+(*                      `KeepsChoice` breaks.                               *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Pool, First, MaxGen, MaxLost, MaxOps, MaxPause, Rule, Shrink, Grow
+CONSTANTS Pool, First, MaxGen, MaxLost, MaxOps, MaxPause, Rule, Shrink, Grow,
+          Sizes, Goal
 
 ASSUME First \subseteq Pool
 ASSUME Rule \in {"heal", "none", "eager"}
 ASSUME Shrink \in {"majority", "one", "none"}
 ASSUME Grow \in BOOLEAN
+ASSUME Goal \in {"chosen", "fixed"}
+ASSUME Sizes \subseteq 1..Cardinality(Pool)
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -78,9 +87,11 @@ VARIABLES sets,    \* the chosen sets, generation g at sets[g + 1]
           done,    \* TRUE once the registration completed
           dead,    \* the machines that stopped for good
           paused,  \* the machines outside the set that are down for a while
-          pauses   \* the pauses so far
+          pauses,  \* the pauses so far
+          chosen   \* the size of the set that the operator named last
 
-vars == <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead, paused, pauses>>
+vars == <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead, paused, pauses,
+          chosen>>
 
 InForce == Len(sets) - 1
 Set(g) == sets[g + 1]
@@ -107,6 +118,7 @@ Init == /\ sets = << First >>
         /\ dead = {}
         /\ paused = {}
         /\ pauses = 0
+        /\ chosen = Size
 
 -----------------------------------------------------------------------------
 (* The client: one registration, at a majority of the set in force where    *)
@@ -117,7 +129,7 @@ Register ==
           /\ \A m \in Q : Serves(m)
           /\ reg' = [m \in Pool |-> reg[m] \/ m \in Q]
     /\ done' = TRUE
-    /\ UNCHANGED <<sets, gen, phase, boot, ho, lost, ops, dead, paused, pauses>>
+    /\ UNCHANGED <<sets, gen, phase, boot, ho, lost, ops, dead, paused, pauses, chosen>>
 
 -----------------------------------------------------------------------------
 (* The handover (`reconfigurer.rs`), one at a time.                         *)
@@ -130,16 +142,18 @@ Start(T) ==
     /\ ho' = T
     /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, done, dead, paused, pauses>>
 
-\* The operator hands over to any set of the same size.
+\* The operator hands over to any set of a size of `Sizes`. Its size is
+\* the size that a shrunk set grows back to.
 \* It names no machine that stopped for good: a handover whose target lost
 \* a machine is the retarget of the handover (`handover/`, `live.cfg`), not
 \* this model's.
 Operator(T) ==
     /\ ops < MaxOps
-    /\ Cardinality(T) = Size
+    /\ Cardinality(T) \in Sizes
     /\ T \cap (dead \cup paused) = {}
     /\ Start(T)
     /\ ops' = ops + 1
+    /\ chosen' = Cardinality(T)
 
 \* The controller's rule. `eager` drops the wait: a member that holds the
 \* bootstrap and only waits for its `Chosen` counts as stuck too.
@@ -164,20 +178,22 @@ Controller ==
                                ELSE {n \in Current : ~ Candidate(n)} IN
                    /\ kept \in Majorities(Current)
                    /\ Start(kept)
-    /\ UNCHANGED <<ops, dead, paused, pauses>>
+    /\ UNCHANGED <<ops, dead, paused, pauses, chosen>>
 
-\* A set that a shrink left smaller than the size of `First` grows back by
-\* one matchmaker outside it, once no member is stuck and a majority
-\* serves: the size, and so the faults that the set survives, come back as
-\* soon as a spare answers.
+\* A set that a shrink left smaller than the goal grows back by one
+\* matchmaker outside it, once no member is stuck and a majority serves:
+\* the size, and so the faults that the set survives, come back as soon as
+\* a spare answers.
+GoalSize == IF Goal = "chosen" THEN chosen ELSE Size
+
 Grows ==
     /\ Rule # "none"
     /\ Grow
-    /\ Cardinality(Current) < Size
+    /\ Cardinality(Current) < GoalSize
     /\ \A m \in Current : ~ Candidate(m)
     /\ \E Q \in Majorities(Current) : \A n \in Q : Serves(n)
     /\ \E s \in Spares : Start(Current \cup {s})
-    /\ UNCHANGED <<ops, dead, paused, pauses>>
+    /\ UNCHANGED <<ops, dead, paused, pauses, chosen>>
 
 \* A member of the set in force freezes for the running handover.
 Freeze(m) ==
@@ -185,7 +201,7 @@ Freeze(m) ==
     /\ m \notin dead
     /\ Serves(m)
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
-    /\ UNCHANGED <<sets, gen, reg, boot, ho, lost, ops, done, dead, paused, pauses>>
+    /\ UNCHANGED <<sets, gen, reg, boot, ho, lost, ops, done, dead, paused, pauses, chosen>>
 
 \* The reconfigurer sends the bootstrap that the frozen quorum Q gives to the
 \* member m of the target (MMP §5); a member keeps the first one.
@@ -197,7 +213,7 @@ Bootstrap(m) ==
     /\ \E Q \in Majorities(Current) :
           /\ \A n \in Q : gen[n] = InForce /\ phase[n] = "frozen"
           /\ boot' = [boot EXCEPT ![m] = << InForce + 1, \E n \in Q : reg[n] >>]
-    /\ UNCHANGED <<sets, gen, phase, reg, ho, lost, ops, done, dead, paused, pauses>>
+    /\ UNCHANGED <<sets, gen, phase, reg, ho, lost, ops, done, dead, paused, pauses, chosen>>
 
 \* Every member of the target holds the bootstrap: the decree chooses it.
 Decide ==
@@ -205,7 +221,7 @@ Decide ==
     /\ \A m \in ho : boot[m][1] = InForce + 1
     /\ sets' = Append(sets, ho)
     /\ ho' = {}
-    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, done, dead, paused, pauses>>
+    /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, done, dead, paused, pauses, chosen>>
 
 \* A `Chosen` reaches m: it activates the bootstrap it holds, whole.
 Activate(m) ==
@@ -216,7 +232,7 @@ Activate(m) ==
     /\ phase' = [phase EXCEPT ![m] = "active"]
     /\ reg' = [reg EXCEPT ![m] = boot[m][2]]
     /\ boot' = [boot EXCEPT ![m] = None]
-    /\ UNCHANGED <<sets, ho, lost, ops, done, dead, paused, pauses>>
+    /\ UNCHANGED <<sets, ho, lost, ops, done, dead, paused, pauses, chosen>>
 
 -----------------------------------------------------------------------------
 \* The fault: machine m stops for good, whatever it held (crash-stop, MMP
@@ -237,7 +253,7 @@ Crash(m) ==
     /\ reg' = [reg EXCEPT ![m] = FALSE]
     /\ boot' = [boot EXCEPT ![m] = None]
     /\ lost' = lost + 1
-    /\ UNCHANGED <<sets, ho, ops, done, paused, pauses>>
+    /\ UNCHANGED <<sets, ho, ops, done, paused, pauses, chosen>>
 
 \* A machine outside the set in force and outside the running handover goes
 \* down for a while (a restart), and comes back.
@@ -246,12 +262,12 @@ Pause(m) ==
     /\ m \notin Current \cup ho \cup dead \cup paused
     /\ paused' = paused \cup {m}
     /\ pauses' = pauses + 1
-    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead>>
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead, chosen>>
 
 Resume(m) ==
     /\ m \in paused
     /\ paused' = paused \ {m}
-    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead, pauses>>
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, lost, ops, done, dead, pauses, chosen>>
 
 -----------------------------------------------------------------------------
 
@@ -289,6 +305,7 @@ TypeOK ==
     /\ dead \subseteq Pool
     /\ paused \subseteq Pool
     /\ pauses \in 0..MaxPause
+    /\ chosen \in 1..Cardinality(Pool)
 
 \* A completed registration stays in every serving majority of the set in
 \* force (MMP Appendix B), across each handover off a stuck member.
@@ -307,9 +324,12 @@ MajorityKept ==
 \* serves it, for good.
 Heals == <>[] Healed
 
-\* After the faults and the operator stop, the set in force has the size of
-\* `First` again, or no matchmaker outside it is left to grow it.
-Restored == <>[] (Cardinality(Current) >= Size \/ Spares = {})
+\* After the faults and the operator stop, the set in force has the size
+\* that the operator named last again, or no matchmaker outside it is left to grow it.
+Restored == <>[] (Cardinality(Current) >= chosen \/ Spares = {})
+
+\* Growth never takes the set above the size that the operator named last.
+KeepsChoice == [][Grows => Cardinality(Current) < chosen]_vars
 
 \* Not a real invariant. TLC must find a trace: a member of the set in force
 \* is stuck (the case that the rule heals).

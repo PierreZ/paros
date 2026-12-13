@@ -47,6 +47,9 @@ impl Cluster {
         // A matchmaker held down for a retirement check is the lost member
         // that the handover replaces (`Steer::HeldCheck`).
         pool.retain(|m| self.held_for_check.is_none_or(|(held, _)| held != *m));
+        // A matchmaker held down for good since the calm never joins a new
+        // set: a target that names it could lose its majority for good.
+        pool.retain(|m| self.control.held != Some(*m));
         let size = if cx.rng().chance(1, 4) { 1 } else { 3 };
         while pool.len() > size {
             let out = Self::index(cx.rng().below(pool.len() as u64));
@@ -56,9 +59,11 @@ impl Cluster {
             return false;
         }
         let index = Self::index(id.0);
+        let size = pool.len();
         if self.reconfigurers[index].start(&set, pool).is_err() {
             return false;
         }
+        self.control.chosen = Some(size);
         self.flush_reconfigurer(id, cx);
         true
     }

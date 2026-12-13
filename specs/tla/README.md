@@ -694,23 +694,27 @@ while rule 15 sends the member the `Chosen` again. The model takes that wait to 
   registration completes at a serving majority.
 
 The properties: `Heals` (after the faults and the operator stop, every member of the set in
-force serves it, for good), `Restored` (the set in force has the size of `First` again, or
-no matchmaker outside it is left), `RegistrationCarried` and `MajorityKept`.
+force serves it, for good), `Restored` (the set in force has the size that the operator
+named last again, or no matchmaker outside it is left), `KeepsChoice` (growth never takes
+the set above that size), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
 | `Rule` | `heal`: the rule. `none`: a control, no controller. `eager`: a control, the controller does not wait, and also replaces a member that holds the bootstrap and only waits for its `Chosen`. |
 | `Shrink` | `majority`: with no matchmaker outside the set left, the controller hands the set over without every stuck member (the others are a majority, since a crash leaves one). `one`: a control, it drops only the member it acts on. `none`: a control, it never shrinks. |
 | `Pool`, `First` | every matchmaker of the journal, and the set of generation 0. |
-| `Grow` | `TRUE`: a set smaller than `First` grows back by one matchmaker outside it once no member is stuck (rule 3b). `FALSE`: a control, a shrunk set stays small. |
+| `Grow` | `TRUE`: a set smaller than the goal grows back by one matchmaker outside it once no member is stuck (rule 3b). `FALSE`: a control, a shrunk set stays small. |
+| `Sizes`, `Goal` | the sizes that the operator may name. `Goal = "chosen"`: growth aims at the size of the set that the operator named last (of `First` before). `"fixed"`: a control, growth aims at the size of `First`. |
 | `MaxGen`, `MaxLost`, `MaxOps`, `MaxPause` | the last generation, the faults, the handovers of the operator, the machines outside the set that go down for a while and come back (a restart). |
 
 With every matchmaker of the journal in the set (`PoolThree`, `PoolFiveAll`), no spare is left.
 `shrink` and `shrink_five` heal by a shrink; `noshrink` never heals. The trace of `shrink_one`:
 two members of five stop, the controller drops one of them, and the target keeps the other, so
-its bootstrap waits for good. `grow`: the one spare is down for a while when a member stops
-for good, so the controller shrinks the set; the spare comes back, and the controller grows
-the set back to three. `nogrow` (no growth) breaks `Restored`.
+its bootstrap waits for good. `grow` includes the trace where the one spare is down for a
+while when a member stops for good, so the controller shrinks the set; the spare comes back,
+and the controller grows the set back to three. `nogrow` (no growth) breaks `Restored`.
+`grow_ops`: the operator may also name a set of two, and growth keeps it (`KeepsChoice`).
+`overgrow` (growth toward the size of `First`) grows that pair and breaks `KeepsChoice`.
 
 `handover-heal/checks.txt` lists the checks. The trace of `eager`: the operator hands over,
 the controller replaces each member that has not activated yet, and a fault in the last

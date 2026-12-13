@@ -79,11 +79,15 @@ pub struct Policy {
     /// [`Policy::max_age`], so a member is silent only once its feedback is
     /// not fresh.
     pub install_ticks: u64,
-    /// The size of the matchmaker set that the caller chose. A shrink
-    /// (rules 3a and 3b, with no spare that answers) leaves the set
-    /// smaller; rule 3b grows it back by one spare at a time, up to this
-    /// size, once a spare answers (`Grow` of `specs/tla/handover-heal/`).
-    /// A set at or above it never grows. At least one.
+    /// The size of the matchmaker set that the operator chose last: the
+    /// size of the set that its last handover named, or of the first set.
+    /// A shrink (rules 3a and 3b, with no spare that answers) leaves the
+    /// set smaller; rule 3b grows it back by one spare at a time, up to
+    /// this size, once a spare answers (`Grow` of
+    /// `specs/tla/handover-heal/`). A set at or above it never grows, so a
+    /// smaller set that the operator chose stays as it is (`KeepsChoice`).
+    /// The caller updates it when the operator hands the set over. At least
+    /// one.
     pub matchmakers: usize,
 }
 
