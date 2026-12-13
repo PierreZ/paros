@@ -79,15 +79,6 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
-    /// The views of the nodes that the simulation holds (its record of the
-    /// `shard!` declarations) that still declare a move, each as text: who
-    /// declared it, and the move. A system that declares nothing gives
-    /// none.
-    fn open_moves(&self, ctx: &SimContext) -> Vec<String> {
-        let _ = ctx;
-        Vec::new()
-    }
-
     /// May the operator start a move onto `nodes` now? A system whose
     /// kill policy keeps a fresh spare for each lost node until its heal
     /// ends says no when the move would name a spare that a heal needs, or

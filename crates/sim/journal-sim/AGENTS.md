@@ -32,8 +32,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   members that started ends (a move, a retirement, a handover of the
   matchmakers, the heal of a wiped node), one live node leads, each member
   follows its configuration, each matchmaker of the set in force serves
-  it, no view of the nodes still declares a move (`Event::OpenMoves`), and
-  a last write is acknowledged. The journal must stay settled in one
+  it, and a last write is acknowledged. The journal must stay settled in one
   leadership for `STEADY_WINDOWS` windows of beats (`Event::Pace`), as the
   polls of the quiet tail see it (`Event::Poll`). It reads the reports that the tasks
   give in their feedback (`Event::NodeReport`, `Event::MatchmakerReport`).

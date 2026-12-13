@@ -293,11 +293,6 @@ pub enum Event {
     /// The quiet tail looked at the journal: the judge of the quiet tail
     /// reads its state at this time.
     Poll,
-    /// The views of the nodes of the journal that the simulation holds
-    /// (moonpool's record of the `shard!` declarations) that still declare
-    /// a move: each one as its declarer and the move. The quiet tail
-    /// records it at its first poll, and again when it changes.
-    OpenMoves(Vec<String>),
     /// The operator made a change of members, and got this answer. No
     /// judge reads it: the chain and the votes judge the journal across
     /// every change. A campaign counts the answers.
@@ -339,7 +334,6 @@ impl Event {
             | Event::Pool(_)
             | Event::Pace { .. }
             | Event::Poll
-            | Event::OpenMoves(_)
             | Event::Change { .. }
             | Event::Input(_) => None,
         }

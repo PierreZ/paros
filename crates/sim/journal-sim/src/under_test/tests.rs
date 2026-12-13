@@ -192,9 +192,8 @@ fn a_crashed_member_may_take_the_spare_of_a_lost_node() {
     // Node 0 lost, spare 4 fresh: the heal has its spare.
     let mut edge = edge(&topology, &declared, &history, &[1], &[]);
     assert!(edge.can_heal(None, &[]));
-    // Node 1 crashed too: a controller may replace it with spare 4, and
-    // node 0 then has none. A wipe of node 0 is refused, and so is the
-    // crash of node 1 while node 0 is lost.
+    // Node 1 is down too: a controller may replace it with spare 4, and
+    // node 0 then has none. A wipe of node 0 is refused.
     edge.down = [2].into_iter().collect();
     assert!(!edge.can_heal(None, &[]));
     assert!(!edge.can_heal(Some(1), &[]));

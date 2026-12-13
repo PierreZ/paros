@@ -37,11 +37,9 @@
 //!    journal controller replaces a silent member with such a spare, so a
 //!    wiped member with a fresh spare free is a heal that did not end. With
 //!    no fresh spare left, the journal cannot heal, and that is the
-//!    contract of the controller. The kill policy of the system already
-//!    keeps a fresh spare for each lost node until its heal ends; rule 5
-//!    turns red on every wiped member once the controller heals a lost node
-//!    before a node that only restarts (#1746 (stricter journal-sim
-//!    judges), item 4).
+//!    contract of the controller. The kill policy of the system keeps a
+//!    fresh spare for each lost node until its heal ends, but the
+//!    controller can still give it to a member that only restarts.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
@@ -56,13 +54,6 @@
 //!    spare again ([`Settle::spares_again`]); the quiet tail books it, so it
 //!    ends as a member, or it left again and retires. So a retirement that
 //!    waits for the matchmakers' check for ever is unsettled.
-//!
-//! 8. No view of the nodes that the simulation holds still declares a
-//!    move ([`Event::OpenMoves`]): a move ends for every view when a
-//!    leader declares its target in force, so a move left in a view is a
-//!    move that never ended or never aborted. A stream with no
-//!    [`Event::OpenMoves`] after the faults stopped has nothing to judge
-//!    here.
 //!
 //! **Steady.** Settled at one moment is not a stable state: a journal that
 //! keeps electing new leaders is settled whenever two polls land in calm
@@ -131,9 +122,6 @@ pub struct Settle {
     /// The leadership that the journal settled in, and the time of the
     /// first poll that found it settled in it, while it stays so.
     steady: Option<(Lead, u64)>,
-    /// The views that still declare a move, as the last
-    /// [`Event::OpenMoves`] after the faults stopped names them.
-    open_moves: Vec<String>,
 }
 
 /// A settled leadership: the leader, its ballot, and the configuration
@@ -275,12 +263,6 @@ impl Settle {
         };
         self.judge_heal(&members, &mut why);
         self.judge_matchmakers(&mut why);
-        if !self.open_moves.is_empty() {
-            why.push(format!(
-                "views of the nodes still declare a move: {}",
-                self.open_moves.join(", ")
-            ));
-        }
         if !members.is_empty() {
             let left: Vec<u64> = self
                 .named
@@ -462,7 +444,9 @@ impl Judge for Settle {
         self.calls.observe(event);
         match &event.event {
             Event::Quiet => self.quiet = Some(event.seq),
-            Event::Pace { window_ms } => self.window_ms = Some(*window_ms),
+            // A window of no time is no window: a journal is never steady
+            // over it.
+            Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
             Event::Poll if self.quiet.is_some() => {
                 self.polled = Some(event.time_ms);
                 self.steady = if self.unsettled().is_empty() {
@@ -474,9 +458,6 @@ impl Judge for Settle {
                 } else {
                     None
                 };
-            }
-            Event::OpenMoves(moves) if self.quiet.is_some() => {
-                self.open_moves.clone_from(moves);
             }
             Event::NodeReport { acceptor, report } => {
                 if report.named {

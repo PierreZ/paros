@@ -398,9 +398,7 @@ const SHARDS: &str = "journal-sim shards";
 /// more node that needs a spare: a controller replaces a silent member,
 /// and it cannot tell a crash that comes back from a wipe that does not,
 /// so it may give the crashed member the spare that the lost node needs.
-/// So a crash that keeps its disk is judged too: while a node is lost, a
-/// crash of a member that would leave fewer fresh spares than lost and
-/// down members runs as a restart in place (`KillVerdict::Restart`).
+/// A wipe is judged with them. A crash that keeps its disk runs as drawn.
 ///
 /// A node is lost when its process is wiped (moonpool's ledger: nothing
 /// heals a wipe here) or its disk is blank. A fresh spare is a spare node
@@ -412,32 +410,27 @@ const SHARDS: &str = "journal-sim shards";
 /// counts as used up. The policy reads
 /// the configurations that the journal declared and what each needs. The
 /// shard gate of moonpool is the second guard. Every wipe that
-/// the policy refuses runs as a crash, and every crash that it refuses
-/// runs as a restart. The policy draws nothing.
+/// the policy refuses runs as a crash. The policy draws nothing.
 ///
 /// `slack` is the planted break: the policy lets each configuration lose
 /// `slack` more nodes than a majority allows, and asks for no spare.
 fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
     KillPolicy::new(move |state, ask| {
-        // A wipe outside the policy runs as a crash, and a crash outside
-        // it runs as drawn.
-        let outside = if ask.wipes() {
-            KillVerdict::KeepDisk
-        } else {
-            KillVerdict::Allow
-        };
+        if !ask.wipes() {
+            return KillVerdict::Allow;
+        }
         let Some(topology) = Topology::drawn(state).filter(|_| wipes) else {
-            return outside;
+            return KillVerdict::KeepDisk;
         };
         let Some(victim) = topology.process_of(&ask.victim.to_string()) else {
-            return outside;
+            return KillVerdict::KeepDisk;
         };
         let name = paros_journal::shard::nodes(JOURNAL);
         let Some(shards) = state.get::<Shards>(SHARDS) else {
-            return outside;
+            return KillVerdict::KeepDisk;
         };
         let Some(declared) = shards.get(&name) else {
-            return outside;
+            return KillVerdict::KeepDisk;
         };
         let history = history(&shards);
         let processes = |ips: &BTreeSet<std::net::IpAddr>| -> BTreeSet<usize> {
@@ -446,32 +439,18 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
                 .collect()
         };
         let mut lost = processes(&ask.wiped);
-        let mut down = processes(&ask.dead);
-        if ask.wipes() {
-            lost.insert(victim);
-        } else {
-            down.insert(victim);
-        }
+        lost.insert(victim);
         let edge = Edge {
             topology: &topology,
             declared: &declared,
             history: &history,
             wiped: lost,
-            down,
+            down: processes(&ask.dead),
             disks: Disks::of(state),
             voted: acted(&Registry::of(state)),
             retired: Retired::of(state).lock().clone(),
             booked: booked(state),
         };
-        if !ask.wipes() {
-            // A crash keeps the disk: it is refused only when the spares
-            // that the lost nodes keep could go to the crashed members.
-            return if slack > 0 || edge.can_heal(None, &[]) {
-                KillVerdict::Allow
-            } else {
-                KillVerdict::Restart
-            };
-        }
         let matchmakers = topology
             .tasks_in(victim)
             .any(|task| task.role == MATCHMAKER || task.role == SPARE_MATCHMAKER);
@@ -553,8 +532,7 @@ struct Edge<'a> {
     /// The processes whose disk is lost: the ones wiped so far, and the
     /// victim.
     wiped: BTreeSet<usize>,
-    /// The processes that are down now (crashed, not yet back), and the
-    /// victim of a crash that keeps its disk.
+    /// The processes that are down now (crashed, not yet back).
     down: BTreeSet<usize>,
     disks: Disks,
     /// The nodes that sent a vote in the run so far.
@@ -1356,28 +1334,6 @@ impl System for ParosJournal {
                 .map(|task| task.id)
                 .collect(),
         )
-    }
-
-    fn open_moves(&self, ctx: &SimContext) -> Vec<String> {
-        let name = paros_journal::shard::nodes(JOURNAL);
-        let Some(state) = ctx.shards().get(&name) else {
-            return Vec::new();
-        };
-        state
-            .views
-            .iter()
-            .filter_map(|view| {
-                let next = view.next.as_ref()?;
-                Some(format!(
-                    "{} declares a move onto {:?}",
-                    view.by.as_deref().unwrap_or("an unnamed declarer"),
-                    next.replicas
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                ))
-            })
-            .collect()
     }
 
     /// Yes when the seed wipes nothing, or when the fresh spares left

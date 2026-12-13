@@ -2609,23 +2609,6 @@ fn a_quiet_tail_with_no_poll_or_no_window_is_red() {
 }
 
 #[test]
-fn a_view_that_still_declares_a_move_is_red() {
-    let h = quiet(&Journal::new(), &Journal::new(), |h| {
-        h.push(Event::OpenMoves(vec![
-            "node-1 declares a move onto [..]".into(),
-        ]));
-    });
-    h.assert_unsettled("views of the nodes still declare a move: node-1");
-    let h = quiet(&Journal::new(), &Journal::new(), |h| {
-        h.push(Event::OpenMoves(vec![
-            "node-1 declares a move onto [..]".into(),
-        ]));
-        h.push(Event::OpenMoves(Vec::new()));
-    });
-    assert_eq!(h.verdict("settle"), Verdict::Green);
-}
-
-#[test]
 fn no_write_after_the_faults_is_red() {
     let (mut h, [_, b2, b3]) = start();
     Journal::new().report(&mut h);

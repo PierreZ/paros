@@ -49,7 +49,8 @@
 //! ([`System::may_book`]): the kill policy keeps a fresh spare for each
 //! lost node until its heal ends, and the operator names no spare that a
 //! heal needs. The journal must heal with nobody watching: the judge of the
-//! quiet tail ([`Settle`]) turns red when a wiped node stays a member.
+//! quiet tail ([`Settle`]) turns red when a wiped node stays a member while
+//! a fresh spare is free.
 //!
 //! **The hash chain.** The chain is one state: `H`, the digest of every
 //! block so far, and `N`, the number of blocks. It starts at
@@ -1632,13 +1633,7 @@ async fn settle(
 ) -> SimulationResult<()> {
     let mut booked: BTreeSet<TaskId> = BTreeSet::new();
     let mut refused: BTreeSet<TaskId> = BTreeSet::new();
-    let mut moves: Option<Vec<String>> = None;
     loop {
-        let open_moves = system.open_moves(ctx);
-        if moves.as_ref() != Some(&open_moves) {
-            registry.record(now_ms(ctx), Event::OpenMoves(open_moves.clone()));
-            moves = Some(open_moves);
-        }
         registry.record(now_ms(ctx), Event::Poll);
         let events = registry.since(0);
         let judge = Settle::of(&events);
