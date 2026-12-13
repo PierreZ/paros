@@ -897,10 +897,10 @@ pub fn controller_restarts_on(level: Level) -> bool {
 ///   controller may retire it at any time;
 /// - a handover names the generation of the set that it replaces (a
 ///   compare-and-set), so a repeated handover is refused;
-/// - it never names a node or a matchmaker whose store refused on damage
-///   ([`Event::Damaged`], [`Event::MatchmakerDamaged`]): an operator knows
-///   that such a machine is broken. The journal controller replaces such a node; a
-///   matchmaker set goes on with a majority until a handover leaves it.
+/// - it never names a node whose store refused on damage
+///   ([`Event::Damaged`]): an operator knows that such a machine is broken,
+///   and the journal controller replaces it. A matchmaker store takes no
+///   storage fault, so it never refuses on damage.
 struct Operator<'a> {
     ctx: &'a SimContext,
     registry: &'a Registry,
@@ -1264,8 +1264,7 @@ impl Operator<'_> {
     /// the pool, an empty set, a repeated id, a second handover at once, or
     /// a set of an odd or even size.
     async fn odd_hand_over(&mut self, case: u8, read: &Read<'_>) {
-        let whole = self.whole_matchmakers(read.matchmaker_pool);
-        let pool = whole.as_slice();
+        let pool = read.matchmaker_pool;
         let (generation, matchmakers) = match case {
             0 if read.generation == 0 => return,
             0 => (read.generation - 1, self.draw(pool, &[3])),
@@ -1273,9 +1272,7 @@ impl Operator<'_> {
             2 => (read.generation, read.matchmakers.to_vec()),
             3 => {
                 let mut set = self.draw(pool, &[2]);
-                // Outside the whole pool, damaged matchmakers included.
-                let all = read.matchmaker_pool;
-                set.push(TaskId(all.iter().map(|id| id.0).max().unwrap_or(0) + 1));
+                set.push(TaskId(pool.iter().map(|id| id.0).max().unwrap_or(0) + 1));
                 (read.generation, set)
             }
             4 => (read.generation, Vec::new()),
@@ -1369,8 +1366,7 @@ impl Operator<'_> {
     /// Hands the matchmaker set of `generation` over to 3 or 5 matchmakers
     /// drawn from the matchmaker pool.
     async fn hand_over(&mut self, generation: u64, matchmakers: &[TaskId], pool: &[TaskId]) {
-        let pool = self.whole_matchmakers(pool);
-        let chosen = self.draw(&pool, &[3, 5]);
+        let chosen = self.draw(pool, &[3, 5]);
         if chosen.is_empty() || chosen == matchmakers {
             return;
         }
@@ -1380,20 +1376,6 @@ impl Operator<'_> {
             matchmakers: chosen,
         })
         .await;
-    }
-
-    /// The matchmakers of `pool` that did not lose their state: a store
-    /// that refused on damage keeps its matchmaker out of every set the
-    /// operator names.
-    fn whole_matchmakers(&self, pool: &[TaskId]) -> Vec<TaskId> {
-        let damaged = self.damaged(|event| match event {
-            Event::MatchmakerDamaged { matchmaker } => Some(matchmaker.0),
-            _ => None,
-        });
-        pool.iter()
-            .filter(|id| !damaged.contains(id))
-            .copied()
-            .collect()
     }
 
     /// The tasks whose store refused on damage, as `pick` reads them from

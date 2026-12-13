@@ -133,13 +133,6 @@ pub(crate) fn nodes_intact(config: &JournalConfig) {
     shard::intact(&nodes(config.journal));
 }
 
-/// Says that the copy of the shard of the matchmakers of the journal of
-/// `config` that this process holds opened intact: the store of a
-/// matchmaker loaded, with its own checks ([`nodes_intact`]).
-pub(crate) fn matchmakers_intact(config: &JournalConfig) {
-    shard::intact(&matchmakers(config.journal));
-}
-
 /// The replication of a set of configurations: each one needs a majority of
 /// its hosts, to work and to keep the data. `configurations` holds the
 /// hosts of each configuration.

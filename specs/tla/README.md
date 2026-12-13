@@ -610,7 +610,6 @@ Constants select the rule. The first value of each is the rule of the code.
 | `FirstWrite` | `"every"`: the decree chooses a proposal only when every member holds the bootstrap. `"majority"`: a majority of the proposed set is enough. |
 | `WipeBoots` | `"inactive"`: a member of `M0` that lost its store boots inactive. `"active"`: a control, it boots active and empty, as a bootstrap member with no format marker would. |
 | `Retarget` | `TRUE`: the caller names a new target when a member of the last one is down. |
-| `Shrink` | `"majority"`: when no named target has every member up, the caller starts on the last target without its members that are down, with any live spares, while that is a majority of the size of the last target (rule 3a with too few spares). `"none"`: a control, the caller never shrinks. |
 | `FrozenServes` | `FALSE`: a frozen member serves nothing. `TRUE`: a control, a frozen member still serves its clients. |
 | `Faults`, `Wipes` | how many machines can go down for good, and how many stores can be lost. |
 
@@ -626,8 +625,6 @@ The properties:
 - `Ends` (with `LiveSpec`): from some point on, the decree chose a set and each live member
   of it serves generation 1, active. The handover steps are fair, the clients and the faults
   are not.
-- `EndsOnceIssued` (with `LiveSpec`, one named target): once a caller named a target, the
-  handover ends, also when a crash leaves no whole target.
 
 The old set is `{X, Y, Z}`. The targets are `{Y, Z, W}` and `{Z, W, V}`. The liveness checks
 have four targets of three, so that one target of live machines is left whichever machine is
@@ -648,14 +645,6 @@ serves nothing until a bootstrap reaches it.
 `live_noretarget`: `W` goes down after the caller named `{Y, Z, W}`. The bootstrap waits for `W`
 for good, because the first write needs every new member. Only a new target of the caller ends
 the handover: a frozen set never picks its own successor.
-
-`live_noshrink`: one named target `{Y, Z, W}`, and up to two machines go down. No whole target
-is left once `W` is down, and with `Shrink = "none"` the handover never ends. With the rule
-(`live_shrink`) the caller starts on the members that are up with every live spare: `{X, Y, Z}`
-when only `W` is down, and `{Y, Z}`, a majority of the three, when `X` is down too. The shrink is deterministic: it takes every live spare, so the model
-checks one target for each set of crashes. `Crash` keeps a majority of the old set up, since
-the handover needs a quorum of it; `TargetKept` checks that the chosen target is one that a
-caller started.
 
 Finding: the rule "the first write needs every new member" is not a safety rule. With
 `FirstWrite = "majority"`, the floor and the registrations still cross
@@ -690,31 +679,17 @@ while rule 15 sends the member the `Chosen` again. The model takes that wait to 
   stops a member of the target of a running handover, and the operator names no stopped
   machine: such a handover waits for a new target (L16 of `12-known-limits-v1.md`), which
   this model does not build.
-- An operator hands the set over too, to any set of the size of the first set, and one
-  registration completes at a serving majority.
+- An operator hands the set over too, to any set of the same size, and one registration
+  completes at a serving majority.
 
 The properties: `Heals` (after the faults and the operator stop, every member of the set in
-force serves it, for good), `Restored` (the set in force has the size that the operator
-named last again, or no matchmaker outside it is left), `KeepsChoice` (growth never takes
-the set above that size), `RegistrationCarried` and `MajorityKept`.
+force serves it, for good), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
 | `Rule` | `heal`: the rule. `none`: a control, no controller. `eager`: a control, the controller does not wait, and also replaces a member that holds the bootstrap and only waits for its `Chosen`. |
-| `Shrink` | `majority`: with no matchmaker outside the set left, the controller hands the set over without every stuck member (the others are a majority, since a crash leaves one). `one`: a control, it drops only the member it acts on. `none`: a control, it never shrinks. |
 | `Pool`, `First` | every matchmaker of the journal, and the set of generation 0. |
-| `Grow` | `TRUE`: a set smaller than the goal grows back by one matchmaker outside it once no member is stuck (rule 3b). `FALSE`: a control, a shrunk set stays small. |
-| `Sizes`, `Goal` | the sizes that the operator may name. `Goal = "chosen"`: growth aims at the size of the set that the operator named last (of `First` before). `"fixed"`: a control, growth aims at the size of `First`. |
-| `MaxGen`, `MaxLost`, `MaxOps`, `MaxPause` | the last generation, the faults, the handovers of the operator, the machines outside the set that go down for a while and come back (a restart). |
-
-With every matchmaker of the journal in the set (`PoolThree`, `PoolFiveAll`), no spare is left.
-`shrink` and `shrink_five` heal by a shrink; `noshrink` never heals. The trace of `shrink_one`:
-two members of five stop, the controller drops one of them, and the target keeps the other, so
-its bootstrap waits for good. `grow` includes the trace where the one spare is down for a
-while when a member stops for good, so the controller shrinks the set; the spare comes back,
-and the controller grows the set back to three. `nogrow` (no growth) breaks `Restored`.
-`grow_ops`: the operator may also name a set of two, and growth keeps it (`KeepsChoice`).
-`overgrow` (growth toward the size of `First`) grows that pair and breaks `KeepsChoice`.
+| `MaxGen`, `MaxLost`, `MaxOps` | the last generation, the faults, the handovers of the operator. |
 
 `handover-heal/checks.txt` lists the checks. The trace of `eager`: the operator hands over,
 the controller replaces each member that has not activated yet, and a fault in the last

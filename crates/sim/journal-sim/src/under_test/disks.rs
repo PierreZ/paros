@@ -168,7 +168,7 @@ impl Disks {
         self.lock().get(&task) == Some(&Disk::Blank)
     }
 
-    /// Records that a store of `task` (a node or a matchmaker) refused on
+    /// Records that a store of node `task` refused on
     /// evidence of damage: the task lost its state and never runs again
     /// under its id. Returns whether it was not damaged before.
     #[must_use]
@@ -205,10 +205,6 @@ impl Disks {
     /// The store of matchmaker `task`: at its first boot, formatted for a
     /// member of the bootstrap set (`member`), fresh for a spare.
     ///
-    /// # Panics
-    ///
-    /// When the matchmaker is damaged: it never runs again.
-    ///
     /// # Errors
     ///
     /// The simulated disk failed.
@@ -220,10 +216,6 @@ impl Disks {
     ) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
-        assert!(
-            !self.damaged(task),
-            "a damaged matchmaker never runs again under its id"
-        );
         if self.lock().get(&task) != Some(&Disk::Matchmaker) {
             MatchmakerStore::format(
                 provider.clone(),

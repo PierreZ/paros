@@ -578,12 +578,8 @@ where
             {
                 ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)
             }
-            ClientCall::FinishHandover {
-                generation,
-                target,
-                replaced,
-            } => {
-                if self.finish(generation, target, &replaced).await? {
+            ClientCall::FinishHandover { generation, target } => {
+                if self.finish(generation, target).await? {
                     probe!(
                         reachable,
                         "paros-journal: handover: a controller order finishes it"
@@ -1226,7 +1222,6 @@ mod tests {
             let finish = ClientCall::FinishHandover {
                 generation: MatchmakerGeneration(0),
                 target: target.clone(),
-                replaced: Vec::new(),
             };
             // A stop toward such a target would wait for ever for a member
             // with no address; the node sends none and says why.

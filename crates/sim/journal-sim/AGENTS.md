@@ -169,8 +169,10 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   state to damage. A store error that
   `paros_journal_moonpool::storage::is_damage` (evidence of damage: rot, a
   misdirected or phantom write, a latent sector error) loses the state of
-  the task: it never runs again under its id (`Event::Damaged` for a node,
-  `Event::MatchmakerDamaged`), as a wiped node. From the rot level, the aimed rot
+  the node: it never runs again under its id (`Event::Damaged`), as a wiped
+  node. A matchmaker store takes no storage fault (Pierre, 2026-12-13: the
+  fault tolerance of matchmakers is not decided yet), so its refusal is a
+  finding. From the rot level, the aimed rot
   (`aimed_rot.rs`, a `FaultInjector`, on half of the seeds) rots one byte of
   the payload of the newest vote of a node that is ahead, restarts it, and
   then stops the leader: the next election needs the rotted node and lacks

@@ -13,9 +13,7 @@
 //! report since the faults stopped. A node is **live** when its disk was
 //! not wiped, its store did not refuse on damage, and it did not retire: a
 //! wiped or damaged node never runs again under its id, and a retired node
-//! stops for good. A matchmaker whose store refused on damage reports
-//! nothing again, so a set in force that holds it is unsettled (rule 6)
-//! until a handover leaves it.
+//! stops for good.
 //!
 //! The journal is **settled** when all of this holds:
 //!
