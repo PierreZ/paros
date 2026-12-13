@@ -36,7 +36,6 @@ use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::Limits;
-use paros_consensus::collector::GcStep;
 use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
@@ -48,12 +47,12 @@ use paros_consensus::matchmaker::{
 };
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
 use paros_consensus::node::{
-    BeliefSource, Delegation, MatchmakerStep, ProposeResult, ReconfigureResult,
+    BeliefSource, Delegation, ProposeResult, ReconfigureResult,
 };
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
-    Ballot, ColocatedNode, Config, MatchmakerReconfigurer, Message, NodeId, ProxyLeader,
+    Ballot, ColocatedNode, Config, Message, NodeId, ProxyLeader,
     ReplicaNode, Slot, Value, WriteOp,
 };
 
@@ -192,8 +191,28 @@ pub mod reach {
     /// A matchmaker that a retirement check waits for stopped, and stays
     /// down while a handover replaces it ([`Steer::HeldCheck`]).
     pub const CHECK_HELD: &str = "cluster: a matchmaker that a check waits for stays down";
-    /// A matchmaker of the bootstrap set lost its disk, and booted inactive.
-    pub const MATCHMAKER_WIPED: &str = "cluster: a wiped bootstrap matchmaker booted inactive";
+    /// A matchmaker lost its disk, and booted inactive.
+    pub const MATCHMAKER_WIPED: &str = "cluster: a wiped matchmaker booted inactive";
+    /// A matchmaker that served a later generation lost its disk.
+    pub const MATCHMAKER_WIPED_LATER: &str = "cluster: a matchmaker of a later generation lost its disk";
+    /// An owner started a handover while the other owner ran one.
+    pub const OWNERS_AT_ONCE: &str = "cluster: two owners ran a handover at once";
+    /// An owner's decree adopted the set of another owner.
+    pub const OWNER_SUPERSEDED: &str = "cluster: an owner's decree chose another owner's set";
+    /// An owner finished a stopped set with a spare in place of a member.
+    pub const OWNER_FINISH_WITH_SPARE: &str = "cluster: an owner finished a stopped set with a spare";
+    /// An owner told a matchmaker left behind the set in force.
+    pub const OWNER_PUBLISHED_BEHIND: &str = "cluster: an owner told a matchmaker left behind the set";
+    /// An owner handed the set in force over to itself.
+    pub const OWNER_SELF_HANDOVER: &str = "cluster: an owner handed the set in force to itself";
+    /// An owner crashed while it froze a set.
+    pub const OWNER_CRASH_STOPPING: &str = "cluster: an owner crashed while it froze a set";
+    /// An owner crashed while it handed out a bootstrap.
+    pub const OWNER_CRASH_BOOTSTRAPPING: &str = "cluster: an owner crashed in the bootstrap";
+    /// An owner crashed while its decree ran.
+    pub const OWNER_CRASH_DECIDING: &str = "cluster: an owner crashed while its decree ran";
+    /// An owner crashed while it published a chosen set.
+    pub const OWNER_CRASH_PUBLISHING: &str = "cluster: an owner crashed while it published";
 }
 
 /// How long a node waits for its leader, in ticks: drawn per election.
@@ -256,6 +275,9 @@ pub enum Party {
     Replica(NodeId),
     /// A matchmaker.
     Matchmaker(MatchmakerId),
+    /// An owner of the matchmaker set, by its index
+    /// (`cluster/handover.rs`).
+    Owner(u64),
 }
 
 /// A message in flight.
@@ -358,8 +380,9 @@ pub struct Cluster {
     client: Client,
     /// The faults stopped (`Model::calm`): no steer drops a message.
     calmed: bool,
-    /// A crash wiped a matchmaker's disk ([`Flavor::matchmaker_wipes`]).
-    wiped: bool,
+    /// The matchmakers whose disk a crash wiped
+    /// ([`Flavor::matchmaker_wipes`]): none serves under its id again.
+    wiped: BTreeSet<MatchmakerId>,
     /// The highest leader uuid a client used.
     next_uuid: u128,
     /// The rounds a proxy may swallow before its leader takes them back.
@@ -377,10 +400,8 @@ pub struct Cluster {
     early_gc: BTreeSet<paros_consensus::Ballot>,
     /// The steps recorded for the trace check so far.
     tracer: trace::Tracer,
-    /// Each node's handover driver, by node id.
-    reconfigurers: Vec<MatchmakerReconfigurer>,
-    /// Each node's decree round on disk, by node id: it survives a crash.
-    decree_rounds: Vec<u64>,
+    /// The owners of the matchmaker set, by index.
+    owners: Vec<handover::OwnerSite>,
     /// The nodes the operator retired: down for good.
     retired: BTreeSet<NodeId>,
     /// The reconfigurations the operator asked for: each ballot and the
@@ -494,8 +515,8 @@ impl Model for Cluster {
 
     fn deliver(&mut self, envelope: Envelope, cx: &mut Cx<'_, Self>) {
         match (envelope.to, envelope.msg) {
-            (Party::Node(id), Wire::ReconfigureReply(reply)) => {
-                self.reconfigure_reply(id, reply, cx);
+            (Party::Owner(index), Wire::ReconfigureReply(reply)) => {
+                self.owner_reply(index, reply, cx);
             }
             (Party::Node(id), wire) => {
                 let mutant = self.flavor.mutant;
@@ -528,13 +549,9 @@ impl Model for Cluster {
                     }
                     Wire::GcAck(ack) => {
                         let node = self.node_mut(id).live.as_mut().expect("a live node");
-                        // A stable leader meets an abandoned handover only
-                        // here: its driver finishes it.
-                        if let MatchmakerStep::Gc(GcStep::Frozen { generation, target }) =
-                            node.step_matchmaker(ack)
-                        {
-                            self.finish(id, generation, target, cx);
-                        }
+                        // A frozen set is the owners' to finish: the node
+                        // only stops counting its acks.
+                        let _ = node.step_matchmaker(ack);
                     }
                     Wire::Match(_)
                     | Wire::Gc(_)
@@ -578,6 +595,9 @@ impl Model for Cluster {
         parties.extend(self.proxies.iter().map(|s| Party::Proxy(s.id)));
         parties.extend(self.replicas.iter().map(|s| Party::Replica(s.id)));
         parties.extend(self.matchmakers.iter().map(|s| Party::Matchmaker(s.id)));
+        if self.flavor.allows(Action::Handover) {
+            parties.extend((0..handover::OWNERS).map(Party::Owner));
+        }
         parties
     }
 
@@ -600,6 +620,7 @@ impl Model for Cluster {
             Party::Proxy(id) => self.proxy(id).live.is_some(),
             Party::Replica(id) => self.replica(id).live.is_some(),
             Party::Matchmaker(id) => self.matchmaker(id).live.is_some(),
+            Party::Owner(index) => self.owners[Self::index(index)].live.is_some(),
         }
     }
 
@@ -620,9 +641,14 @@ impl Model for Cluster {
                 cx.record(event);
             }
             Party::Replica(id) => self.replica_mut(id).live = None,
+            Party::Owner(index) => self.crash_owner(index),
             Party::Matchmaker(id) => {
                 if self.may_wipe(id) && cx.rng().chance(1, 3) {
-                    self.wiped = true;
+                    sometimes!(
+                        self.matchmaker(id).generation().0 > 0,
+                        reach::MATCHMAKER_WIPED_LATER
+                    );
+                    self.wiped.insert(id);
                     self.matchmaker_mut(id).wipe();
                 } else {
                     self.matchmaker_mut(id).live = None;
@@ -678,6 +704,7 @@ impl Model for Cluster {
                     sometimes!(was_down && site.lost_its_store(), reach::MATCHMAKER_WIPED);
                 }
             }
+            Party::Owner(index) => self.restart_owner(index, cx),
         }
     }
 
@@ -900,7 +927,7 @@ impl Cluster {
             stepped_after_compaction: false,
             client: Client::default(),
             calmed: false,
-            wiped: false,
+            wiped: BTreeSet::new(),
             next_uuid: 0,
             take_back_after,
             expire_after,
@@ -909,8 +936,7 @@ impl Cluster {
             leader_ballot: None,
             early_gc: BTreeSet::new(),
             tracer: trace::Tracer::default(),
-            reconfigurers: Vec::new(),
-            decree_rounds: Vec::new(),
+            owners: Vec::new(),
             retired: BTreeSet::new(),
             asked: Vec::new(),
             removed: BTreeSet::new(),
@@ -924,12 +950,7 @@ impl Cluster {
             pool,
             flavor,
         };
-        cluster.decree_rounds = vec![0; cluster.pool.len()];
-        cluster.reconfigurers = cluster
-            .pool
-            .iter()
-            .map(|id| cluster.reconfigurer(*id))
-            .collect();
+        cluster.owners = Self::boot_owners(cx);
         cluster.nodes = cluster
             .pool
             .iter()
@@ -1200,9 +1221,6 @@ impl Cluster {
             .then(|| Self::index(cx.rng().below(unsynced as u64)));
         sometimes!(keep.is_some_and(|k| k < unsynced), reach::LOST_UNSYNCED);
         self.node_mut(id).crash(mutant, keep);
-        // The crash loses the reconfigurer; it starts again from the decree
-        // round on disk (the driver syncs it before the batch leaves).
-        self.reconfigurers[Self::index(id.0)] = self.reconfigurer(id);
         // What the crash left on the disk is what the restart reads.
         let index = self.node(id).disk.hard_state().chosen_index;
         self.ledger.crashed(&format!("node {}", id.0), index);
@@ -1905,8 +1923,8 @@ impl Cluster {
             let taken = node.take_back_delegated(after);
             sometimes!(!taken.is_empty(), reach::TAKE_BACK);
             self.drain_node(id, cx);
-            self.tick_reconfigurer(id, cx);
         }
+        self.tick_owners(cx);
         for id in self.replica_ids() {
             if let Some(replica) = self.replica_mut(id).live.as_mut() {
                 replica.tick();
@@ -2190,7 +2208,7 @@ impl Cluster {
                 );
                 self.drain_replica(id, cx);
             }
-            Party::Proxy(_) | Party::Matchmaker(_) => {}
+            Party::Proxy(_) | Party::Matchmaker(_) | Party::Owner(_) => {}
         }
     }
 

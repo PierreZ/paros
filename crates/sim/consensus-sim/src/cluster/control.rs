@@ -288,9 +288,9 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
-            // The two start the reconfigurer of the leader in the same way:
-            // toward the target the stopped set kept, or toward the set that
-            // replaces a stuck member.
+            // An owner of the set carries both, from the set that the leader
+            // believes: toward the controller's own target for a stopped
+            // set, or toward the set that replaces a stuck member.
             Order::FinishHandover {
                 leader,
                 generation,
@@ -301,9 +301,7 @@ impl Cluster {
                 generation,
                 target,
             } => {
-                if self.node(leader).live.is_some() {
-                    self.finish(leader, generation, target, cx);
-                }
+                self.carry_handover(leader, generation, target, cx);
             }
             Order::Republish {
                 leader,
