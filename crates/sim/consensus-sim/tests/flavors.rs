@@ -22,8 +22,8 @@ const COMMON: &[&str] = &[
     reach::FENCED,
 ];
 
-/// Walk `flavor` over its seeds, each with the flavor's chaos steps; every site of [`COMMON`] and of the
-/// flavor's own `reach` must pass.
+/// Walk `flavor` over its seeds, each with the flavor's chaos steps; every
+/// site of [`COMMON`] and of the flavor's own `reach` must pass.
 fn walk(flavor: Flavor) {
     let seeds = flavor.seeds;
     let expected: Vec<&str> = COMMON.iter().chain(flavor.reach).copied().collect();

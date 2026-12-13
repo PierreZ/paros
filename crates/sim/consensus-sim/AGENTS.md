@@ -206,7 +206,8 @@ Test only: `publish = false`, never a dependency of another crate.
 ## Tests and seeds
 
 - `tests/flavors.rs` → one walk for each flavor of `for_each_flavor!` (a test named as its
-  constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120), plus the single decree
+  constructor), over `Flavor::seeds` seeds (60; `lagging-reads` takes 120) of
+  `Flavor::chaos_steps` chaos steps each (600; `proxy-leaders` takes 4,800), plus the single decree
   and the batcher. The `proxy-leaders` walk is the judge of the proxy leader: besides its
   commits, take-backs and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
   again, ignore a delegation, close a superseded round and evict an unanswered one
