@@ -230,6 +230,8 @@ majorities).
 | Kind | Name | Proves |
 |---|---|---|
 | mark | `journal-sim: the operator moves the journal` | the operator moves the journal onto spares |
+| mark | `journal-sim: the operator keeps a spare for a heal` | the operator gives up a move that would take a spare a heal needs |
+| mark | `journal-sim: a wipe lands during a move` | the kill policy allows a wipe while a move is declared |
 | mark | `journal-sim: a call is sent again` | a client sends a call again |
 | mark | `journal-sim: the journal healed after a wipe` | the controller heals a wiped member onto a spare |
 | mark | `journal-sim: no fresh spare is left after a wipe` | a wiped seed uses its last spare, and the journal still serves |

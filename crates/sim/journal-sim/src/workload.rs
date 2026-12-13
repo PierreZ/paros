@@ -267,14 +267,6 @@ fn wiped_with_tasks(ctx: &SimContext) -> usize {
         .count()
 }
 
-/// Did the system record a wipe so far?
-fn wiped_here_or_before(registry: &Registry) -> bool {
-    registry
-        .since(0)
-        .iter()
-        .any(|event| matches!(event.event, Event::Wiped { .. }))
-}
-
 /// The time now, in milliseconds of simulated time.
 fn now_ms(ctx: &SimContext) -> u64 {
     u64::try_from(ctx.time().now().as_millis()).unwrap_or(u64::MAX)
@@ -1216,20 +1208,20 @@ impl Operator<'_> {
                     return;
                 };
                 let members = self.draw(&free, &[3, 5]);
-                self.start_move(since, members).await;
+                self.refused_move(since, members).await;
             }
             ChangeEdge::Unchanged => {
                 // Bound to the tag it read: if the configuration moved
                 // since, the move is refused and names no node that left.
-                self.start_move(read.since, read.members.to_vec()).await;
+                self.refused_move(read.since, read.members.to_vec()).await;
             }
             ChangeEdge::OutsidePool => {
                 let mut members = self.draw(&free, &[2, 4]);
                 members.push(outside(read.pool));
-                self.start_move(read.since, members).await;
+                self.refused_move(read.since, members).await;
             }
             ChangeEdge::EmptySet => {
-                self.start_move(read.since, Vec::new()).await;
+                self.refused_move(read.since, Vec::new()).await;
             }
             ChangeEdge::RepeatedId => {
                 let mut members = self.draw(&free, &[2, 3, 4]);
@@ -1320,6 +1312,13 @@ impl Operator<'_> {
         .await;
     }
 
+    /// Sends a move that the journal must refuse (a stale or forged tag,
+    /// the configuration in force, a node outside the pool, no node): it
+    /// books nothing, since it never runs.
+    async fn refused_move(&mut self, since: ConfigTag, members: Vec<TaskId>) {
+        self.send(Change::Reconfigure { since, members }).await;
+    }
+
     /// Sends a move onto `members` from the configuration bound to
     /// `since`, if the system lets the operator book them
     /// ([`System::may_book`]: no spare that a heal needs). Returns whether
@@ -1349,12 +1348,7 @@ impl Operator<'_> {
             return;
         }
         assert_sometimes!(true, "journal-sim: the operator moves the journal");
-        if self.start_move(since, chosen).await && wiped_here_or_before(self.registry) {
-            assert_sometimes!(
-                true,
-                "journal-sim: the operator moves the journal after a wipe"
-            );
-        }
+        self.start_move(since, chosen).await;
     }
 
     /// The nodes of `pool` that a move may name: the `members`, and every
@@ -1674,15 +1668,21 @@ async fn settle(
                 ..
             } = answer
                 && let Some(&lowest) = members.first()
+                && let chosen = {
+                    let mut chosen: Vec<TaskId> = members
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != lowest)
+                        .chain([spare])
+                        .collect();
+                    chosen.sort();
+                    chosen
+                }
+                // As the operator does: no move onto a node whose wipe is
+                // decided, and no spare that a heal needs.
+                && system.may_book(ctx, &chosen)
             {
                 booked.insert(spare);
-                let mut chosen: Vec<TaskId> = members
-                    .iter()
-                    .copied()
-                    .filter(|id| *id != lowest)
-                    .chain([spare])
-                    .collect();
-                chosen.sort();
                 let change = Change::Reconfigure {
                     since,
                     members: chosen,

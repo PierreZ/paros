@@ -465,6 +465,10 @@ fn kill_policy(wipes: bool, slack: usize) -> KillPolicy {
                 "journal-sim: a wipe that a withdrawn view would have kept"
             );
             AllowedWipes::of(state).lock().insert(victim);
+            assert_sometimes!(
+                declared.views.iter().any(|view| view.next.is_some()),
+                "journal-sim: a wipe lands during a move"
+            );
             KillVerdict::Allow
         } else {
             KillVerdict::KeepDisk
