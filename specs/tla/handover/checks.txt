@@ -3,29 +3,45 @@
 #             violation  TLC must find that the invariant of the file is false
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
-# The old set is {X, Y, Z}; the targets are {Y, Z, W} and {Z, W, V}. One
-# machine can go down for good, and one store of M0 can be lost. The
-# liveness checks have four targets of three.
+# The old set is {X, Y, Z}. `Two`: two owners, one on {Y, Z, W}, one on
+# {Z, W, V}. `One`: one spare only, so an owner can hand the set over to
+# itself ({X, Y, Z}) or replace X with W. The clients act at both
+# generations unless the comment says otherwise.
 #
-# `NoHandoverWithState`, a reachability control: the handover ends after a
-# registration and an effective floor, with one machine down and one store
-# lost.
-reach                      violation  ci
-# A finish proposes the members that answered: `TargetKept` breaks.
-answerers                  violation  ci
-# The decree chooses a set that a majority holds: `FirstWriteFull` breaks.
-first_write_majority       violation  ci
-# A member of M0 that lost its store boots active and empty: with one
-# target and no crash, `FloorCarried` or `RegistrationCarried` breaks.
-wipe_active                violation  ci
-# A frozen member serves nothing: the control lets it serve its clients
-# (one target, no crash), and `RegistrationCarried` breaks.
-frozen_serves              violation  ci
-# The caller never names a new target: `Ends` breaks.
-live_noretarget            violation  ci
-# The rules, one crash, one lost store: every safety property holds.
-handover                   pass       ci
-# `FirstWrite = "majority"`: every property but `FirstWriteFull` holds.
-first_write_majority_safe  pass       ci
-# `LiveSpec`, the rules, one crash: `Ends` holds.
-live                       pass       ci
+# Reachability controls (each must find its trace):
+# `NoHandoverWithState`: a handover ends after a registration, a floor and a
+# lost store.
+reach                violation  ci
+# `NoTwoOwnersReboot`: two owners proposed two sets, an owner rebooted, and
+# the chosen set serves.
+reach_owners         violation  ci
+# `NoLateMember`: a member activates after a registration of generation 1
+# completed, so the clients judge a member that activated late.
+reach_late           violation  ci
+# Controls of the safety rules:
+# A lost store boots again empty under its id (L28): `RegistrationCarried`
+# breaks, with a first write at a majority and at every member.
+lost_reboot          violation  ci
+lost_reboot_every    violation  ci
+# A frozen member still serves its clients: `RegistrationCarried` breaks.
+frozen_serves        violation  ci
+# Controls of the first write (rule 6), liveness `Available`:
+# Every member must hold the bootstrap: Z and then the spare W are lost, X
+# and Y stay frozen, no target of the two can be whole, and the set stays
+# stopped for ever (one spare only, `One`).
+live_every           violation  ci
+# One member is enough: the decree chooses a set that only W holds, then
+# the members of the old set that hold no bootstrap are lost (they are no
+# whole copies of the chosen set), and no majority serves.
+live_one             violation  ci
+# The rules. Safety: two owners, one owner reboot, one lost store, first
+# write at a majority.
+handover             pass       ci
+# The fault budget of the fault engine with two lost stores, and the handover
+# of the set to itself, are `handover-budget/` (the same model, so that each
+# folder fits its CI job).
+# The control of the first write is safe too: only liveness decides it.
+every                pass       long
+# Liveness: first write at a majority, two lost stores inside the budget,
+# one owner reboot: `Available` holds.
+live                 pass       ci

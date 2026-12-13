@@ -160,14 +160,17 @@ the Matchmaker Paxos paper (MMP §5), as `matchmaker/reconfigurer.rs` builds it:
   state, so it serves nothing until a bootstrap reaches it: an empty member that served would
   drop registrations and the floor from a quorum.
 
-The model `specs/tla/handover/` checks these rules (#1669 (models judge the code)):
-`TargetKept`, `FloorCarried`, `RegistrationCarried` and `FirstWriteFull` hold, a handover
-with one member down ends, and the controls fail: a finish that proposes the members that
-answered (`answerers`, the rule of the code before #1668, #846 (finish shrinks a set)), a wiped
-member that boots active (`wipe_active`), and a frozen member that serves
-(`frozen_serves`). The model shows that the first-write rule is the size rule, not a safety
-rule: with a majority, the floor and the registrations still cross, but the set serves with a
-member that holds nothing.
+The model `specs/tla/handover/` checks the rules of the owner design that replace these
+(#1766 (matchmaker failure: one owner), #1767 (its TLA+ models); the code follows in #1768 and
+#1769): the journal controller owns the set and runs the handover, a `Stop` names no target, the
+first write needs a majority of the new set, the owner keeps nothing on disk, and a lost store
+never runs again under its id. `FloorCarried`, `RegistrationCarried` and `ChosenOnce` hold with
+two owners, an owner reboot and lost stores. The controls fail: a lost store that boots again
+under its id (`lost_reboot`), and a frozen member that serves (`frozen_serves`). The checks show
+that the first write must be at a majority. The write to every member is safe too. But with no
+spare left, a set then stays stopped for ever once a member of the target is lost
+(`live_every`). Until #1768 changes the code, `specs/tla/handover-named/` checks the rules of
+the code above.
 
 The size of a set is a rule of the caller, above the core:
 

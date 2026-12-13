@@ -6,6 +6,22 @@
 # Three matchmakers, two values, rounds 1 and 2, one restart, unless the
 # comment says otherwise.
 #
+# The rule of #1766 (rule 4), `Bind = "run"`: the owner keeps nothing on
+# disk, and each run draws a new id that its decree ballots carry. With one
+# round, the two runs can meet only through a stale `Stopped` reply (#1229),
+# at round 1 with two ids. Every safety property holds.
+run               pass       ci
+# `NoLearnAfterRestart`: an owner learns after a restart, with one round.
+run_reach         violation  ci
+# `NoTwoIds`: two runs with two ids vote two values at round 1, so `run`
+# sees the case of #1229.
+run_two_ids       violation  ci
+# The control of `run`, with one round: every run has one id and no disk,
+# and two votes of ballot 1 differ.
+stale_nr1         violation  ci
+# The rule with two rounds: a long check.
+run_nr2           pass       long  30
+#
 # The control `Bind = "none"`: a new incarnation counts the `Stopped` replies
 # of the earlier one and opens its decree at the same round. Two votes of one
 # round differ (`stale`), two values are chosen (`stale_agreement`), and the
@@ -15,9 +31,7 @@ stale_agreement   violation  ci
 stale_learn       violation  ci
 # `NoLearnAfterRestart`, a reachability control: a node learns after a restart.
 durable_reach     violation  ci
-# The rule: the decree round is on disk before its `Prepare` leaves, and a new
-# incarnation opens above it. Every safety property holds.
-durable           pass       ci
+# The rule of the code until #1768, `durable`, is in decree-restart-durable/.
 # The rule, no restart, and an incarnation opens its decree again at a higher
 # round.
 retry_one         pass       ci

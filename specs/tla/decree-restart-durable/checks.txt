@@ -1,0 +1,11 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+# The model of decree-restart/, in a folder of its own so that each CI job
+# stays inside its 30 minutes (this check alone takes about 20 minutes).
+#
+# The rule of the code until #1768 (paros-consensus of the owner design): the
+# decree round is on disk before its `Prepare` leaves, and a new incarnation
+# opens above it. Every safety property holds. #1768 moves it to `long` and
+# deletes this folder.
+durable           pass       ci

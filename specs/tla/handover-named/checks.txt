@@ -1,0 +1,35 @@
+# One TLC run for each line: <configuration> <expected result> <where it runs>
+#   expected: pass       TLC explores every state and finds no error
+#             violation  TLC must find that the invariant of the file is false
+#   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
+#             long       only `scripts/check-tla.sh --all` runs it
+# The model of the code until #1768 (paros-consensus of the owner design)
+# merges: a `Stop` names the target, a node finishes from the kept target,
+# the first write needs every member. It was `handover/` at commit
+# `fcf1f70`; #1768 deletes this folder.
+# The old set is {X, Y, Z}; the targets are {Y, Z, W} and {Z, W, V}. One
+# machine can go down for good, and one store of M0 can be lost. The
+# liveness checks have four targets of three.
+#
+# `NoHandoverWithState`, a reachability control: the handover ends after a
+# registration and an effective floor, with one machine down and one store
+# lost.
+reach                      violation  ci
+# A finish proposes the members that answered: `TargetKept` breaks.
+answerers                  violation  ci
+# The decree chooses a set that a majority holds: `FirstWriteFull` breaks.
+first_write_majority       violation  ci
+# A member of M0 that lost its store boots active and empty: with one
+# target and no crash, `FloorCarried` or `RegistrationCarried` breaks.
+wipe_active                violation  ci
+# A frozen member serves nothing: the control lets it serve its clients
+# (one target, no crash), and `RegistrationCarried` breaks.
+frozen_serves              violation  ci
+# The caller never names a new target: `Ends` breaks.
+live_noretarget            violation  ci
+# The rules, one crash, one lost store: every safety property holds.
+handover                   pass       ci
+# `FirstWrite = "majority"`: every property but `FirstWriteFull` holds.
+first_write_majority_safe  pass       ci
+# `LiveSpec`, the rules, one crash: `Ends` holds.
+live                       pass       ci

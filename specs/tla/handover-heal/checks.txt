@@ -4,17 +4,37 @@
 #   where:    ci         scripts/check-tla.sh runs it (CI's `tla` workflow)
 #             long       only `scripts/check-tla.sh --all` runs it
 #
-# `NoStuck`, a reachability control: a member of the set in force is stuck.
-reach   violation  ci
-# The rule: after the faults and the operator stop, every member of the set
-# in force serves it (`Heals`), a completed registration is carried, and the
-# set keeps a majority that can serve it.
-heal    pass       ci
-# Controls of `Heals`: no controller (`none`); a controller that does not
-# wait and also replaces a member that only waits for its `Chosen`
-# (`eager`): it spends a generation on each such member, and a fault in the
-# last generation is then left with no handover.
-none    violation  ci
-eager   violation  ci
+# Reachability controls: `NoStuck`, a member of the set in force is stuck;
+# `NoTwoOwners`, two owners run a handover at one time; `NoSelfStart`, an
+# owner hands the set over to itself.
+reach        violation  ci
+reach_two    violation  ci
+reach_self   violation  ci
+# The rule: after the faults, the reboots and the operator stop, every
+# member of the set in force serves it (`Heals`), a completed registration
+# is carried, and the set keeps a majority of whole copies.
+heal         pass       ci
+# The rule with two owners at one time and an owner reboot.
+heal_owners  pass       ci
 # The rule with five matchmakers (two outside the set) and two faults.
-heal_two  pass     ci
+heal_two     pass       ci
+# No spare left: two faults use the one spare and leave a silent member, the
+# owner holds `NoSpareMatchmaker`, and a majority of the set serves, for
+# good (`Serving`). The simulations never reach this hold; it is a fallback
+# outside their fault budget.
+nospare      pass       ci
+# Controls of `Heals`: no owner acts by itself (`none`); an owner that does
+# not wait and also replaces a member that only waits for its bootstrap
+# (`eager`); an owner that does not start a handover on a stopped set
+# (`nostop`): the owner reboots after the stop, and the set stays stopped.
+# `eager` ends at `MaxGen`: it strands a member again at each generation.
+none         violation  ci
+eager        violation  ci
+nostop       violation  ci
+# Controls of the three rules that this model added: no bootstrap kept in
+# memory (`nopub`, which also ends at `MaxGen`: each handover strands the
+# slow member again), no handover of the set to itself (`noself`), and no
+# give-up of a target that lost its majority (`nogiveup`).
+nopub        violation  ci
+noself       violation  ci
+nogiveup     violation  ci
