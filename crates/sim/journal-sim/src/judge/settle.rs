@@ -37,7 +37,9 @@
 //!    journal controller replaces a silent member with such a spare, so a
 //!    wiped member with a fresh spare free is a heal that did not end. With
 //!    no fresh spare left, the journal cannot heal, and that is the
-//!    contract of the controller.
+//!    contract of the controller. The kill policy of the system keeps a
+//!    fresh spare for each lost node until its heal ends, but the
+//!    controller can still give it to a member that only restarts.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
@@ -53,7 +55,18 @@
 //!    ends as a member, or it left again and retires. So a retirement that
 //!    waits for the matchmakers' check for ever is unsettled.
 //!
-//! At the end of the run the journal must be settled, and a write first
+//! **Steady.** Settled at one moment is not a stable state: a journal that
+//! keeps electing new leaders is settled whenever two polls land in calm
+//! moments. So the journal must stay settled, with the same leader, the
+//! same ballot and the same configuration, for [`STEADY_WINDOWS`] windows
+//! of beats ([`Event::Pace`]), as the polls of the quiet tail see it
+//! ([`Event::Poll`]). A report of a node that changes the leader, its
+//! ballot or its configuration starts the count again, and so does a poll
+//! that finds the journal not settled. The polls and the window come from
+//! the workload, on its clock, so a drifting clock of a process does not
+//! shorten the count.
+//!
+//! At the end of the run the journal must be settled and steady, and a write first
 //! sent after the faults stopped must be acknowledged: the settled journal
 //! still takes writes. The judge reads only once the stream holds a report
 //! of a node: a system that reports nothing (the stand-in of the runner's
@@ -70,6 +83,14 @@ use super::{Calls, Judge, Verdict, red};
 /// calls it silent: the `silent_windows` of the journal controller that
 /// journal-sim runs.
 pub const SILENT_WINDOWS: u64 = 2;
+
+/// The windows of beats ([`Event::Pace`]) for which the journal stays
+/// settled, with the same leader, ballot and configuration, before the
+/// quiet tail ends: twice the windows after which a controller acts on a
+/// silent member, so that a controller that would act sees the journal
+/// settled at least twice.
+pub const STEADY_WINDOWS: u64 = 2 * SILENT_WINDOWS;
+
 use crate::event::{AcceptorId, Event, MatchmakerRef, MatchmakerReport, NodeReport, Stamped};
 use crate::operation::{Answer, Operation};
 
@@ -94,7 +115,23 @@ pub struct Settle {
     calls: Calls,
     /// A write first sent after the faults stopped was acknowledged.
     written: bool,
+    /// The window of beats, in milliseconds ([`Event::Pace`]).
+    window_ms: Option<u64>,
+    /// The time of the last poll after the faults stopped.
+    polled: Option<u64>,
+    /// The leadership that the journal settled in, and the time of the
+    /// first poll that found it settled in it, while it stays so.
+    steady: Option<(Lead, u64)>,
 }
+
+/// A settled leadership: the leader, its ballot, and the configuration
+/// it binds.
+type Lead = (
+    AcceptorId,
+    crate::event::Ballot,
+    crate::event::Ballot,
+    Vec<AcceptorId>,
+);
 
 impl Settle {
     /// A judge that read `events`.
@@ -151,6 +188,51 @@ impl Settle {
             .map_or_else(|_| Vec::new(), |(_, _, report)| report.members.clone())
     }
 
+    /// The leadership of the one live leader, if exactly one leads.
+    fn lead(&self) -> Option<Lead> {
+        self.leader().ok().map(|(leader, _, report)| {
+            (leader, report.ballot, report.since, report.members.clone())
+        })
+    }
+
+    /// How long the journal has stayed settled in one leadership, in
+    /// milliseconds of the polls; `None` when the last poll found it not
+    /// settled.
+    #[must_use]
+    pub fn steady_ms(&self) -> Option<u64> {
+        let (_, from) = self.steady.as_ref()?;
+        self.polled.map(|polled| polled.saturating_sub(*from))
+    }
+
+    /// Did the journal stay settled in one leadership for
+    /// [`STEADY_WINDOWS`] windows of beats? Never with no window
+    /// ([`Event::Pace`]).
+    #[must_use]
+    pub fn steady(&self) -> bool {
+        match (self.steady_ms(), self.window_ms) {
+            (Some(steady), Some(window)) => steady >= STEADY_WINDOWS.saturating_mul(window),
+            _ => false,
+        }
+    }
+
+    /// Why the journal is not steady, if it is not.
+    fn unsteady(&self) -> Option<String> {
+        if self.steady() {
+            return None;
+        }
+        Some(match (self.steady_ms(), self.window_ms) {
+            (_, None) => "no window of beats was recorded".into(),
+            (None, Some(_)) if self.polled.is_none() => {
+                "the quiet tail never polled the journal".into()
+            }
+            (None, Some(_)) => "the last poll found the journal not settled".into(),
+            (Some(steady), Some(window)) => format!(
+                "the journal stayed settled in one leadership for {steady} ms, under \
+                 {STEADY_WINDOWS} windows of {window} ms"
+            ),
+        })
+    }
+
     /// Did a wipe leave the journal with no fresh spare: a node was wiped,
     /// and no live node outside the configuration in force is fresh?
     #[must_use]
@@ -164,7 +246,7 @@ impl Settle {
         !self.retired.is_empty()
     }
 
-    /// Why the journal is not settled now, empty when it is (rules 1 to 7
+    /// Why the journal is not settled now, empty when it is (rules 1 to 8
     /// of the module). The quiet tail waits until it is empty.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
@@ -362,6 +444,21 @@ impl Judge for Settle {
         self.calls.observe(event);
         match &event.event {
             Event::Quiet => self.quiet = Some(event.seq),
+            // A window of no time is no window: a journal is never steady
+            // over it.
+            Event::Pace { window_ms } => self.window_ms = (*window_ms > 0).then_some(*window_ms),
+            Event::Poll if self.quiet.is_some() => {
+                self.polled = Some(event.time_ms);
+                self.steady = if self.unsettled().is_empty() {
+                    let lead = self.lead().expect("a settled journal has one leader");
+                    match self.steady.take() {
+                        Some((steady, from)) if steady == lead => Some((steady, from)),
+                        _ => Some((lead, event.time_ms)),
+                    }
+                } else {
+                    None
+                };
+            }
             Event::NodeReport { acceptor, report } => {
                 if report.named {
                     self.named.insert(*acceptor);
@@ -371,6 +468,16 @@ impl Judge for Settle {
                     self.named.extend(lead.prior.iter().flatten().copied());
                 }
                 self.nodes.insert(*acceptor, (event.seq, report.clone()));
+                // A change of the leadership between two polls starts the
+                // count again, even when the next poll finds the journal
+                // settled in the old one.
+                if self
+                    .steady
+                    .as_ref()
+                    .is_some_and(|(lead, _)| self.lead().as_ref() != Some(lead))
+                {
+                    self.steady = None;
+                }
             }
             Event::MatchmakerReport { matchmaker, report } => {
                 self.matchmakers
@@ -411,6 +518,9 @@ impl Judge for Settle {
             return Verdict::Green;
         }
         let mut why = self.unsettled();
+        if let Some(unsteady) = self.unsteady() {
+            why.push(unsteady);
+        }
         if !self.written {
             why.push("no write sent after the faults stopped was acknowledged".into());
         }

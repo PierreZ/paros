@@ -275,6 +275,24 @@ pub enum Event {
     /// block. The workload records it once, before its first call. A
     /// stream without it has no limit.
     Limits(crate::writes::WriteLimits),
+    /// The pool of nodes of the journal, as the topology of the seed draws
+    /// it: every node that a configuration may name. The workload records
+    /// it once, before its first call, so that the judge of the inputs
+    /// does not take the pool from the system's own answer. A stream
+    /// without it takes the pool from the first `Members` answer.
+    Pool(Vec<crate::topology::TaskId>),
+    /// The longest window of beats of a leader, in milliseconds: the
+    /// `CheckQuorum` window at the top of the range of election timeouts.
+    /// The workload records it before [`Event::Quiet`]. The judge of the
+    /// quiet tail asks the journal to stay settled for
+    /// [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) of them.
+    Pace {
+        /// The window, in milliseconds.
+        window_ms: u64,
+    },
+    /// The quiet tail looked at the journal: the judge of the quiet tail
+    /// reads its state at this time.
+    Poll,
     /// The operator made a change of members, and got this answer. No
     /// judge reads it: the chain and the votes judge the journal across
     /// every change. A campaign counts the answers.
@@ -313,6 +331,9 @@ impl Event {
             | Event::AppendBlock { .. }
             | Event::Quiet
             | Event::Limits(_)
+            | Event::Pool(_)
+            | Event::Pace { .. }
+            | Event::Poll
             | Event::Change { .. }
             | Event::Input(_) => None,
         }

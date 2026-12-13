@@ -34,6 +34,14 @@
 //!   tag read during a move may belong to a move that never takes effect.)
 //! - A node that answered that it retired answers a later retire with
 //!   `Retired` again, or not at all: it never runs again.
+//! - No change is refused "round exhausted": only a leader whose round
+//!   counter reached its last value meets it, and no run opens that many
+//!   rounds.
+//! - The pool of nodes is the one that the topology drew
+//!   ([`Event::Pool`]): a `Members` answer that names another pool is
+//!   red, and the rules above judge a move against the drawn pool. A
+//!   stream with no [`Event::Pool`] takes it from the first `Members`
+//!   answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +55,8 @@ use crate::topology::TaskId;
 #[derive(Debug, Default)]
 pub struct Inputs {
     calls: Calls,
+    /// The pool of nodes, as the topology drew it ([`Event::Pool`]).
+    drawn: Option<BTreeSet<TaskId>>,
     /// The pool of nodes and the pool of matchmakers, as the first
     /// `Members` answer names them.
     pools: Option<(BTreeSet<TaskId>, BTreeSet<TaskId>)>,
@@ -77,6 +87,10 @@ impl Inputs {
             self.named.entry(*new).or_insert(at);
         }
         match &event.event {
+            Event::Pool(pool) => {
+                self.drawn = Some(pool.iter().copied().collect());
+                None
+            }
             Event::Answer { call, answer, .. } => {
                 if let Some(view) = answer.view()
                     && view.first_seq > view.next_seq
@@ -181,12 +195,15 @@ impl Inputs {
         } = answer
         {
             self.generation = self.generation.max(Some(*generation));
-            self.pools.get_or_insert_with(|| {
-                (
-                    pool.iter().copied().collect(),
-                    matchmaker_pool.iter().copied().collect(),
-                )
-            });
+            let answered: BTreeSet<TaskId> = pool.iter().copied().collect();
+            if self.drawn.as_ref().is_some_and(|drawn| *drawn != answered) {
+                return Some("the pool of nodes is the one that the topology drew");
+            }
+            self.pools
+                .get_or_insert_with(|| (answered, matchmaker_pool.iter().copied().collect()));
+        }
+        if *answer == ChangeAnswer::Refused("round exhausted") {
+            return Some("no run opens enough rounds to exhaust the round space");
         }
         let outside =
             |named: &[TaskId], pool: &BTreeSet<TaskId>| named.iter().any(|id| !pool.contains(id));
@@ -196,7 +213,11 @@ impl Inputs {
         );
         match change {
             Change::Reconfigure { since, members } => {
-                if let Some((pool, _)) = &self.pools
+                let pool = self
+                    .drawn
+                    .as_ref()
+                    .or(self.pools.as_ref().map(|(nodes, _)| nodes));
+                if let Some(pool) = pool
                     && outside(members, pool)
                     && !refused_unknown
                 {

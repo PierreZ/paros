@@ -38,10 +38,10 @@ pub mod inputs;
 pub mod settle;
 pub mod votes;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::event::{CallId, Event, Stamped};
-use crate::operation::Operation;
+use crate::operation::{Answer, LeaderUuid, Operation};
 
 /// What a judge says about the run so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,5 +169,79 @@ impl Floor {
     pub(crate) fn before(&self, place: u64) -> Option<(u64, u64)> {
         let index = self.steps.partition_point(|(at, _)| *at < place);
         index.checked_sub(1).map(|i| self.steps[i])
+    }
+}
+
+/// What the stream proves about the leader uuids, as the fence and the
+/// fresh reads need it: which uuids led, and when each replaced uuid was
+/// replaced.
+///
+/// A `SetLeader { new, old }` is a compare-and-set, and the workload never
+/// names a uuid as `new` twice (a fresh uuid each time). So the stream
+/// proves that the call applied in two ways: its answer is `Leader`, or
+/// any view names `new` as the leader. Either one proves that `old` was
+/// replaced at or before that event. A uuid that two calls with other
+/// `old` uuids named as `new` (an odd input) proves nothing by a view: it
+/// is not known which one applied.
+#[derive(Debug, Default)]
+pub(crate) struct Leaders {
+    /// For each uuid that a `SetLeader` named as `new`, with `new` not its
+    /// `old`: the `old` of each such call.
+    olds: BTreeMap<LeaderUuid, BTreeSet<Option<LeaderUuid>>>,
+    /// Each replaced uuid, and the place of the event that proves it.
+    deposed: BTreeMap<LeaderUuid, u64>,
+    /// Each uuid that may lead: named as `new` by a `SetLeader` answered
+    /// `Leader` or with no answer (`Unknown`), or shown by a view.
+    named: BTreeSet<LeaderUuid>,
+}
+
+impl Leaders {
+    /// Reads `event`. `calls` must have read it first.
+    pub(crate) fn observe(&mut self, event: &Stamped, calls: &Calls) {
+        let at = event.seq;
+        match &event.event {
+            Event::Call {
+                op: Operation::SetLeader { new, old },
+                ..
+            } if Some(*new) != *old => {
+                self.olds.entry(*new).or_default().insert(*old);
+            }
+            Event::Answer { call, answer, .. } => {
+                if let Some((Operation::SetLeader { new, old }, _)) = calls.get(*call) {
+                    match answer {
+                        Answer::Leader(_) => {
+                            self.named.insert(*new);
+                            if let Some(old) = old.filter(|old| old != new) {
+                                self.deposed.entry(old).or_insert(at);
+                            }
+                        }
+                        Answer::Unknown => {
+                            self.named.insert(*new);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(leader) = answer.view().and_then(|view| view.leader) {
+                    self.named.insert(leader);
+                    if let Some(olds) = self.olds.get(&leader)
+                        && let [Some(old)] = olds.iter().collect::<Vec<_>>().as_slice()
+                    {
+                        self.deposed.entry(*old).or_insert(at);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The place of the event that proves `leader` was replaced, if any.
+    pub(crate) fn deposed(&self, leader: LeaderUuid) -> Option<u64> {
+        self.deposed.get(&leader).copied()
+    }
+
+    /// May `leader` lead: did a `SetLeader` that may have applied, or a
+    /// view, name it?
+    pub(crate) fn named(&self, leader: LeaderUuid) -> bool {
+        self.named.contains(&leader)
     }
 }

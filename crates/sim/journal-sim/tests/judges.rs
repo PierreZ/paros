@@ -11,7 +11,7 @@ use journal_sim::event::{
     AcceptorId, Ballot, CallId, ClientId, DamagedRecord, Event, LeadReport, MatchmakerRef,
     MatchmakerReport, NodeReport, Registry, Stamped, VoteRecord,
 };
-use journal_sim::judge::settle::Settle;
+use journal_sim::judge::settle::{STEADY_WINDOWS, Settle};
 use journal_sim::judge::{self, Verdict};
 use journal_sim::operation::{
     Answer, Block, Change, ChangeAnswer, ConfigTag, Digest, LeaderUuid, Operation, Seq, View,
@@ -2273,9 +2273,11 @@ fn fourth(b3: Block) -> Block {
 fn quiet(before: &Journal, after: &Journal, between: impl FnOnce(&mut History)) -> History {
     let (mut h, [b1, b2, b3]) = start();
     before.report(&mut h);
+    h.push(Event::Pace { window_ms: 1 });
     h.push(Event::Quiet);
     after.report(&mut h);
     between(&mut h);
+    polls(&mut h);
     let b4 = fourth(b3);
     h.call(
         READER,
@@ -2302,6 +2304,14 @@ fn quiet(before: &Journal, after: &Journal, between: impl FnOnce(&mut History)) 
         },
     );
     h
+}
+
+/// The polls of the quiet tail over [`STEADY_WINDOWS`] windows of one
+/// millisecond: an event is one millisecond in a history.
+fn polls(h: &mut History) {
+    for _ in 0..=STEADY_WINDOWS {
+        h.push(Event::Poll);
+    }
 }
 
 /// The quiet tail of [`Journal::new`] before and after the faults stop.
@@ -2530,11 +2540,82 @@ fn a_wiped_member_with_a_fresh_spare_free_is_red() {
 }
 
 #[test]
+fn a_journal_that_does_not_stay_settled_is_red() {
+    // The leader takes a new ballot between each two polls: every poll
+    // finds the journal settled, and it never stays so.
+    let after = Journal::new();
+    let (mut h, [b1, b2, b3]) = start();
+    after.report(&mut h);
+    h.push(Event::Pace { window_ms: 1 });
+    h.push(Event::Quiet);
+    after.report(&mut h);
+    for round in 6..6 + STEADY_WINDOWS * 2 {
+        let ballot = Ballot { round, node: 1 };
+        for (id, report) in &after.nodes {
+            h.push(Event::NodeReport {
+                acceptor: AcceptorId(*id),
+                report: NodeReport {
+                    ballot,
+                    ..report.clone()
+                },
+            });
+        }
+        h.push(Event::Poll);
+    }
+    let b4 = fourth(b3);
+    h.call(
+        READER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![b4],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.call(
+        READER,
+        Operation::Read {
+            from: Seq(0),
+            max: 64,
+        },
+        Answer::Records {
+            from: Seq(0),
+            blocks: vec![b1, b2, b3, b4],
+            view: view(L1, 4, 0),
+        },
+    );
+    h.assert_unsettled("stayed settled in one leadership for 0 ms");
+    assert!(!Settle::of(&h.events).steady());
+}
+
+#[test]
+fn a_quiet_tail_with_no_poll_or_no_window_is_red() {
+    let without = |drop: fn(&Event) -> bool| {
+        let mut h = History::default();
+        for stamped in settled_with(&Journal::new()).events {
+            if !drop(&stamped.event) {
+                h.push(stamped.event);
+            }
+        }
+        h
+    };
+    without(|event| *event == Event::Poll)
+        .assert_unsettled("the quiet tail never polled the journal");
+    without(|event| matches!(event, Event::Pace { .. }))
+        .assert_unsettled("no window of beats was recorded");
+}
+
+#[test]
 fn no_write_after_the_faults_is_red() {
     let (mut h, [_, b2, b3]) = start();
     Journal::new().report(&mut h);
+    h.push(Event::Pace { window_ms: 1 });
     h.push(Event::Quiet);
     Journal::new().report(&mut h);
+    polls(&mut h);
     h.call(
         READER,
         Operation::Read {
@@ -2669,7 +2750,11 @@ fn a_write_under_a_leader_that_nobody_named_is_red() {
             count: 1,
         },
     );
-    h.assert_red("fence", at, "which no SetLeader named");
+    h.assert_red(
+        "fence",
+        at,
+        "which no SetLeader that may have applied named",
+    );
 }
 
 #[test]
@@ -2755,4 +2840,212 @@ fn a_promise_that_goes_down_is_red() {
         ballot: Ballot { round: 0, node: 1 },
     });
     h.assert_red("votes", at, "after it promised");
+}
+
+#[test]
+fn a_write_under_a_leader_that_a_view_showed_replaced_is_red() {
+    // The SetLeader that replaced L1 has no answer (message faults), but a
+    // read shows L2 as the leader: the call applied, and L1 was replaced.
+    let (mut h, [_, _, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Unknown,
+    );
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(2),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L2, 3, 0),
+        },
+    );
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red("fence", at, "was replaced");
+}
+
+#[test]
+fn a_view_proves_nothing_when_two_calls_named_its_leader() {
+    // Two odd calls named L2 as new, from L1 and from another uuid: the
+    // view of L2 does not say which one applied.
+    let (mut h, [_, _, b3]) = start();
+    for old in [L1, LeaderUuid(98)] {
+        h.call(
+            OTHER,
+            Operation::SetLeader {
+                new: L2,
+                old: Some(old),
+            },
+            Answer::Unknown,
+        );
+    }
+    h.call(
+        OTHER,
+        Operation::Read {
+            from: Seq(2),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L2, 3, 0),
+        },
+    );
+    h.call(
+        WRITER,
+        Operation::Write {
+            leader: L1,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    assert_eq!(h.verdict("fence"), Verdict::Green);
+}
+
+#[test]
+fn a_refused_set_leader_makes_nobody_the_leader() {
+    let (mut h, [_, _, b3]) = start();
+    let l3 = LeaderUuid(33);
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: l3,
+            old: Some(L1),
+        },
+        Answer::LeaderRefused(view(L1, 3, 0)),
+    );
+    let at = h.call(
+        WRITER,
+        Operation::Write {
+            leader: l3,
+            seq: Seq(3),
+            blocks: vec![fourth(b3)],
+        },
+        Answer::Written {
+            seq: Seq(3),
+            count: 1,
+        },
+    );
+    h.assert_red(
+        "fence",
+        at,
+        "which no SetLeader that may have applied named",
+    );
+}
+
+#[test]
+fn a_read_that_sees_a_replaced_leader_is_red() {
+    let (mut h, [_, _, b3]) = start();
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    let at = h.call(
+        WRITER,
+        Operation::Read {
+            from: Seq(2),
+            max: 1,
+        },
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    h.assert_red("fresh reads", at, "sees leader 0xb, which event");
+}
+
+#[test]
+fn a_read_in_flight_across_a_set_leader_may_see_the_old_leader() {
+    let (mut h, [_, _, b3]) = start();
+    let read = Operation::Read {
+        from: Seq(2),
+        max: 1,
+    };
+    let call = h.send(WRITER, read.clone());
+    h.call(
+        OTHER,
+        Operation::SetLeader {
+            new: L2,
+            old: Some(L1),
+        },
+        Answer::Leader(view(L2, 3, 0)),
+    );
+    h.answer(
+        WRITER,
+        call,
+        read,
+        Answer::Records {
+            from: Seq(2),
+            blocks: vec![b3],
+            view: view(L1, 3, 0),
+        },
+    );
+    assert_eq!(h.verdict("fresh reads"), Verdict::Green);
+}
+
+#[test]
+fn a_change_refused_round_exhausted_is_red() {
+    let (h, at) = change_answered(
+        Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![TaskId(0), TaskId(1), TaskId(3)],
+        },
+        ChangeAnswer::Refused("round exhausted"),
+    );
+    h.assert_red("inputs", at, "exhaust the round space");
+}
+
+#[test]
+fn a_pool_other_than_the_drawn_one_is_red() {
+    // The topology drew nodes 0 to 4; the journal answers a pool of 0 to 3.
+    let (mut h, _) = start();
+    h.push(Event::Pool((0..5).map(TaskId).collect()));
+    let at = h.push(Event::Change {
+        change: Change::Members,
+        answer: members(),
+    });
+    h.assert_red("inputs", at, "the one that the topology drew");
+}
+
+#[test]
+fn a_move_outside_the_drawn_pool_is_judged_on_the_drawn_pool() {
+    // The pool is the drawn one even before any Members answer: node 9 is
+    // outside it, and the move starts.
+    let (mut h, _) = start();
+    h.push(Event::Pool((0..4).map(TaskId).collect()));
+    let at = h.push(Event::Change {
+        change: Change::Reconfigure {
+            since: ConfigTag(1, 1),
+            members: vec![TaskId(0), TaskId(9)],
+        },
+        answer: ChangeAnswer::Started(ConfigTag(2, 1)),
+    });
+    h.assert_red("inputs", at, "outside the pool is refused");
 }

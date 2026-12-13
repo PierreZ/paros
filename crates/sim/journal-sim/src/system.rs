@@ -62,6 +62,48 @@ pub trait System: Send + Sync + 'static {
         Controllers::default()
     }
 
+    /// The longest window of beats of a leader of the system: the judge of
+    /// the quiet tail asks the journal to stay settled in one leadership
+    /// for [`STEADY_WINDOWS`](crate::judge::settle::STEADY_WINDOWS) of
+    /// them. A system with no leader gives zero.
+    fn window(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    /// The pool of nodes that the topology of the seed drew: every node
+    /// that a configuration may name. The judge of the inputs reads it
+    /// from here, not from the system's own answer. A system with no pool
+    /// gives none.
+    fn pool(&self, ctx: &SimContext) -> Option<Vec<TaskId>> {
+        let _ = ctx;
+        None
+    }
+
+    /// May the operator start a move onto `nodes` now? A system whose
+    /// kill policy keeps a fresh spare for each lost node until its heal
+    /// ends says no when the move would name a spare that a heal needs, or
+    /// when a majority of `nodes` is not left once the lost nodes are out
+    /// (a wipe already decided counts). It does not count the members that
+    /// are down, as the kill policy does at a wipe: the operator does not
+    /// know which process is down. A booking is never released, also when
+    /// the move is refused: the policy stays on the safe side.
+    /// On yes, it holds the spares of `nodes` as used from now on, so that
+    /// a later wipe counts on none of them. A system that wipes nothing
+    /// says yes.
+    fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let _ = (ctx, nodes);
+        true
+    }
+
+    /// Does a move onto `nodes` keep a majority of nodes that are not lost
+    /// (a wipe already decided counts)? The quiet tail asks only this: no
+    /// wipe comes after the faults stop, so it keeps no spare in reserve.
+    /// A system that wipes nothing says yes.
+    fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
+        let _ = (ctx, nodes);
+        true
+    }
+
     /// A connection to the system, for the workload.
     ///
     /// # Errors
