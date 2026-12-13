@@ -1,0 +1,27 @@
+[package]
+name = "paros-replicated-state-machine"
+description = "A state kept on a paros journal: a member folds the records of the journal into the state of a pure state machine, proposes a record and learns its outcome from its own fold, writes a checkpoint and truncates below it"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# A pure crate (layer 2 of `scripts/layers.sh`): no runtime, no I/O, no
+# clock. It reaches a journal only through the trait of
+# `paros-journal-port`, never through the handle of paros-journal, so a
+# client of parosd can take the place of the handle later.
+[dependencies]
+paros-consensus.workspace = true
+paros-journal-port = { path = "../paros-journal-port" }
+
+[lints]
+workspace = true

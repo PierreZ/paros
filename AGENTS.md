@@ -799,6 +799,16 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   load; a matchmaker keeps its scalars as one record, so a batch stays whole. moonpool
   comes from one git commit (`[patch.crates-io]` of the root `Cargo.toml`) until it
   publishes. Its example `journal_sim` runs one journal on three machines under moonpool-sim.
+- `crates/lib/paros-journal-port` — the four calls of a journal as one trait (`Journal`),
+  layer 1, and `MemJournal`, a journal in memory that keeps the rules of the calls, for the
+  tests and examples of the libraries above. The libraries above a journal depend on this
+  trait, never on the handle of `paros-journal` (Pierre, 2026-12-12); the handle implements
+  it, and a client of parosd can implement it later.
+- `crates/lib/paros-replicated-state-machine` — a state kept on a journal (stage 2 of the journal plan), layer 2:
+  a `StateMachine` that the program gives, and a `Member` that follows the journal with
+  repeated reads (`sync`), proposes a command and learns its outcome from its own fold, writes
+  a checkpoint run and truncates below a run that its fold took, in both writer modes. Its
+  example `kv` keeps a key-value state on a `MemJournal`.
 - `crates/sim/journal-sim` — test only: the simulation of one journal under moonpool-sim
   (stage 1 of the journal plan): the four calls, a hash-chain workload, an operator that
   moves the journal onto spare nodes, retires the nodes that left and hands the

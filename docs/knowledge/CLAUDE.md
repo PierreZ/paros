@@ -43,7 +43,7 @@ is the **subject** of a card, never its only source.
 5. Reads: leaderless quorum reads.
 6. Reconfiguration: matchmaking, reconfiguration as a round change, GC, matchmaker generations.
 7. Storage: corrupted storage recovery, truncation and the trim point, boot safety.
-8. On the log: the writer fence. (Segments left the core on 2026-12-02; their card is
+8. On the log: the writer fence, then [a state on a journal](concepts/state-on-a-journal.md). (Segments left the core on 2026-12-02; their card is
    `../archive/segments/card.md`.)
 9. Operations: the [journal controller](concepts/journal-controller.md).
 

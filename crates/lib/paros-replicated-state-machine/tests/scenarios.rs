@@ -1,0 +1,471 @@
+//! The scenarios of paros-replicated-state-machine, each one a test on the journal in memory
+//! (`MemJournal`). The simulation of step S2 (`replicated-state-machine-sim`) runs the same
+//! rules on the whole journal under faults; these tests show each rule
+//! alone.
+
+use std::cell::Cell;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use paros_consensus::Value;
+use paros_consensus::journal::{JournalView, LeaderUuid, Seq};
+use paros_replicated_state_machine::journal::mem::{Limits, MemJournal};
+use paros_replicated_state_machine::journal::{CallError, Journal, Page, WriterMode, Written};
+use paros_replicated_state_machine::record::Record;
+use paros_replicated_state_machine::{Error, Member, Settled, StateMachine, Tunables};
+
+/// Polls `future` once: every call on a `MemJournal` is ready at once.
+fn now<T>(future: impl Future<Output = T>) -> T {
+    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("a call on a MemJournal is ready at its first poll"),
+    }
+}
+
+/// A sum: each command adds a number and answers the new sum.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Sum(u64);
+
+impl StateMachine for Sum {
+    type Command = u8;
+    type Outcome = u64;
+
+    fn encode(command: &u8) -> Vec<u8> {
+        vec![*command]
+    }
+
+    fn decode(bytes: &[u8]) -> Option<u8> {
+        match bytes {
+            [n] => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn apply(&mut self, _at: Seq, command: u8) -> u64 {
+        self.0 += u64::from(command);
+        self.0
+    }
+
+    fn checkpoint(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
+
+    fn restore(bytes: &[u8]) -> Option<Self> {
+        Some(Self(u64::from_le_bytes(bytes.try_into().ok()?)))
+    }
+}
+
+const A: LeaderUuid = LeaderUuid(0xA);
+const B: LeaderUuid = LeaderUuid(0xB);
+
+fn member<J: Journal>(journal: J, mode: WriterMode) -> Member<J, Sum> {
+    Member::new(journal, mode, Sum::default(), Tunables::DEFAULT)
+}
+
+/// A journal whose next `lose` writes get no answer: the first `applied`
+/// of them reach the journal, the others are lost on the way.
+struct Lossy<'a> {
+    inner: &'a MemJournal,
+    lose: Cell<u32>,
+    applied: Cell<u32>,
+}
+
+impl<'a> Lossy<'a> {
+    fn new(inner: &'a MemJournal) -> Self {
+        Self {
+            inner,
+            lose: Cell::new(0),
+            applied: Cell::new(0),
+        }
+    }
+}
+
+impl Journal for Lossy<'_> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        if self.lose.get() == 0 {
+            return self.inner.write(leader, seq, records).await;
+        }
+        self.lose.set(self.lose.get() - 1);
+        if self.applied.get() > 0 {
+            self.applied.set(self.applied.get() - 1);
+            let _ = self.inner.write(leader, seq, records).await;
+        }
+        Err(CallError::Unknown)
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        self.inner.read(from, max).await
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, CallError> {
+        self.inner.set_leader(new, old).await
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        self.inner.truncate(leader, up_to, seen).await
+    }
+}
+
+#[test]
+fn every_member_has_the_same_state_at_the_same_position() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    let mut reader = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    for n in [3, 4, 5] {
+        now(writer.propose(&n)).unwrap();
+    }
+    assert_eq!(now(reader.sync()).unwrap(), Seq(3));
+    assert_eq!(
+        (reader.position(), reader.state()),
+        (writer.position(), writer.state())
+    );
+    assert_eq!(reader.state(), Some(&Sum(12)));
+}
+
+#[test]
+fn a_proposer_learns_the_outcome_of_its_own_record() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    assert_eq!(now(writer.propose(&1)), Err(Error::NotWriter));
+    now(writer.lead(A)).unwrap();
+    let first = now(writer.propose(&2)).unwrap();
+    let second = now(writer.propose(&5)).unwrap();
+    assert_eq!((first.seq, first.outcome), (Seq(0), 2));
+    assert_eq!((second.seq, second.outcome), (Seq(1), 7));
+}
+
+#[test]
+fn a_command_whose_answer_was_lost_applies_once() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    // The write lands, and its answer is lost.
+    lossy.lose.set(1);
+    lossy.applied.set(1);
+    assert_eq!(
+        now(writer.propose(&4)),
+        Err(Error::Unsettled { seq: Seq(0) })
+    );
+    // Nothing else goes before the member knows.
+    assert_eq!(
+        now(writer.propose(&9)),
+        Err(Error::Unsettled { seq: Seq(0) })
+    );
+    let settled = now(writer.settle()).unwrap();
+    assert_eq!(
+        settled,
+        Some(Settled {
+            seq: Seq(0),
+            outcome: Some(4)
+        })
+    );
+    assert_eq!(now(writer.propose(&1)).unwrap().outcome, 5);
+    assert_eq!(journal.view().next_seq, Seq(2));
+}
+
+#[test]
+fn a_command_lost_on_the_way_lands_when_it_is_settled() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    lossy.lose.set(2);
+    assert_eq!(
+        now(writer.propose(&4)),
+        Err(Error::Unsettled { seq: Seq(0) })
+    );
+    assert_eq!(now(writer.settle()), Err(Error::Unsettled { seq: Seq(0) }));
+    assert_eq!(
+        now(writer.settle()).unwrap(),
+        Some(Settled {
+            seq: Seq(0),
+            outcome: Some(4)
+        })
+    );
+    assert_eq!(now(writer.settle()).unwrap(), None);
+}
+
+#[test]
+fn a_deposed_writer_changes_nothing() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut first = member(&journal, WriterMode::Single);
+    let mut second = member(&journal, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    now(first.propose(&1)).unwrap();
+    now(first.checkpoint()).unwrap();
+    now(second.lead(B)).unwrap();
+    let before = journal.view();
+    assert!(
+        matches!(now(first.propose(&100)), Err(Error::Deposed(view)) if view.leader == Some(B))
+    );
+    assert_eq!(first.writer(), None);
+    assert_eq!(now(first.truncate()), Err(Error::NotWriter));
+    assert_eq!(journal.view(), before);
+    // The new writer folded every record of the first one.
+    assert_eq!(second.state(), Some(&Sum(1)));
+    assert_eq!(now(second.propose(&2)).unwrap().outcome, 3);
+}
+
+#[test]
+fn a_deposed_writer_below_the_new_floor_learns_that_it_was_deposed() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut first = member(&journal, WriterMode::Single);
+    let mut second = member(&journal, WriterMode::Single);
+    now(first.lead(A)).unwrap();
+    now(first.propose(&1)).unwrap();
+    now(second.lead(B)).unwrap();
+    now(second.propose(&2)).unwrap();
+    now(second.checkpoint()).unwrap();
+    now(second.truncate()).unwrap();
+    // The tail of `first` is below the floor: the journal answers
+    // `Truncated` before it judges the writer, and that view names B.
+    assert!(
+        matches!(now(first.propose(&100)), Err(Error::Deposed(view)) if view.leader == Some(B))
+    );
+    assert_eq!(first.writer(), None);
+    now(first.sync()).unwrap();
+    assert_eq!(first.state(), second.state());
+}
+
+#[test]
+fn a_member_with_a_write_in_flight_settles_it_before_it_leads_again() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let lossy = Lossy::new(&journal);
+    let mut writer = member(&lossy, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    lossy.lose.set(1);
+    lossy.applied.set(1);
+    assert_eq!(
+        now(writer.propose(&4)),
+        Err(Error::Unsettled { seq: Seq(0) })
+    );
+    // Leading again would drop the write that may still land, and its
+    // outcome with it.
+    assert_eq!(now(writer.lead(A)), Err(Error::Unsettled { seq: Seq(0) }));
+    assert_eq!(
+        now(writer.settle()).unwrap(),
+        Some(Settled {
+            seq: Seq(0),
+            outcome: Some(4)
+        })
+    );
+    assert_eq!(now(writer.propose(&1)).unwrap().outcome, 5);
+}
+
+#[test]
+fn a_write_refused_under_its_own_writer_moves_to_the_end_of_the_journal() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    // A write under the uuid of the member lands that it does not know of
+    // (a program that shares its uuid between two members breaks the rule
+    // of fresh uuids; the member must still not loop on one position).
+    now(journal.write(A, Seq(0), vec![Record::Command(Sum::encode(&3)).encode()])).unwrap();
+    assert!(matches!(
+        now(writer.propose(&1)),
+        Err(Error::Journal(CallError::Refused(_)))
+    ));
+    let applied = now(writer.propose(&1)).unwrap();
+    assert_eq!((applied.seq, applied.outcome), (Seq(1), 4));
+}
+
+#[test]
+fn a_member_that_lost_the_race_to_lead_is_refused() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut first = member(&journal, WriterMode::Single);
+    let mut second = member(&journal, WriterMode::Single);
+    // Both saw a journal with no writer.
+    now(first.sync()).unwrap();
+    now(second.sync()).unwrap();
+    now(first.lead(A)).unwrap();
+    now(first.propose(&1)).unwrap();
+    // The second one sees the writer at its own catch-up, so its
+    // compare-and-set names A and wins.
+    now(second.lead(B)).unwrap();
+    assert_eq!(second.state(), Some(&Sum(1)));
+    assert!(matches!(now(first.propose(&1)), Err(Error::Deposed(_))));
+}
+
+#[test]
+fn a_win_whose_answer_was_lost_is_found_again() {
+    let journal = MemJournal::new(WriterMode::Single);
+    now(journal.set_leader(A, None)).unwrap();
+    let mut member = member(&journal, WriterMode::Single);
+    // The journal already names A: the member holds it.
+    assert_eq!(now(member.lead(A)).unwrap().leader, Some(A));
+    assert_eq!(now(member.propose(&3)).unwrap().seq, Seq(0));
+}
+
+#[test]
+fn a_new_member_that_starts_from_a_checkpoint_has_the_same_state() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    for n in 1..=5 {
+        now(writer.propose(&n)).unwrap();
+    }
+    let covers = now(writer.checkpoint()).unwrap();
+    assert_eq!(covers, Seq(5));
+    assert_eq!(now(writer.truncate()).unwrap().first_seq, covers);
+    now(writer.propose(&10)).unwrap();
+
+    let mut late = member(&journal, WriterMode::Single);
+    now(late.sync()).unwrap();
+    assert_eq!(late.checkpoint_taken(), Some(covers));
+    assert_eq!(
+        (late.position(), late.state()),
+        (writer.position(), writer.state())
+    );
+    assert_eq!(late.state(), Some(&Sum(25)));
+}
+
+#[test]
+fn a_large_checkpoint_goes_in_several_writes() {
+    let limits = Limits {
+        write_records: 2,
+        write_bytes: 1024,
+    };
+    let journal = MemJournal::with_limits(WriterMode::Single, limits);
+    let tunables = Tunables {
+        read_max: 1024,
+        chunk_bytes: 1,
+    };
+    let mut writer = Member::new(&journal, WriterMode::Single, Sum::default(), tunables);
+    now(writer.lead(A)).unwrap();
+    now(writer.propose(&7)).unwrap();
+    // Eight chunks of one byte, a Begin and an End: five writes of two.
+    assert_eq!(now(writer.checkpoint()).unwrap(), Seq(1));
+    assert_eq!(journal.view().next_seq, Seq(11));
+    now(writer.truncate()).unwrap();
+    let mut late = Member::new(&journal, WriterMode::Single, Sum::default(), tunables);
+    now(late.sync()).unwrap();
+    assert_eq!(late.state(), Some(&Sum(7)));
+}
+
+#[test]
+fn a_truncate_goes_only_to_a_checkpoint_that_the_fold_took() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    now(writer.propose(&1)).unwrap();
+    assert_eq!(now(writer.truncate()), Err(Error::NoCheckpoint));
+    assert_eq!(journal.view().first_seq, Seq(0));
+}
+
+#[test]
+fn a_journal_truncated_to_no_checkpoint_stops_a_new_member() {
+    let journal = MemJournal::new(WriterMode::Single);
+    let mut writer = member(&journal, WriterMode::Single);
+    now(writer.lead(A)).unwrap();
+    now(writer.propose(&1)).unwrap();
+    now(writer.propose(&2)).unwrap();
+    // A client other than the state machine truncates (the precondition of
+    // the library is broken).
+    now(journal.truncate(A, Seq(1), Seq(2))).unwrap();
+    let mut late = member(&journal, WriterMode::Single);
+    assert!(matches!(now(late.sync()), Err(Error::Fold(_))));
+    assert_eq!(late.state(), None);
+}
+
+#[test]
+fn many_writers_see_one_order() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let mut one = member(&journal, WriterMode::Multi);
+    let mut two = member(&journal, WriterMode::Multi);
+    assert_eq!(now(one.lead(A)), Err(Error::ManyWriters));
+    let a = now(one.propose(&1)).unwrap();
+    let b = now(two.propose(&2)).unwrap();
+    let c = now(one.propose(&3)).unwrap();
+    assert_eq!((a.seq, b.seq, c.seq), (Seq(0), Seq(1), Seq(2)));
+    assert_eq!((a.outcome, b.outcome, c.outcome), (1, 3, 6));
+    now(two.sync()).unwrap();
+    assert_eq!((one.state(), one.position()), (two.state(), two.position()));
+}
+
+/// A journal with many writers where another writer appends one command
+/// just before the next write of the member.
+struct Busy<'a> {
+    inner: &'a MemJournal,
+    cut_in: Cell<bool>,
+}
+
+impl Journal for Busy<'_> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, CallError> {
+        if self.cut_in.replace(false) {
+            let other = Record::Command(Sum::encode(&1)).encode();
+            self.inner
+                .write(LeaderUuid::UNSET, seq, vec![other])
+                .await?;
+        }
+        self.inner.write(leader, seq, records).await
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, CallError> {
+        self.inner.read(from, max).await
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, CallError> {
+        self.inner.set_leader(new, old).await
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, CallError> {
+        self.inner.truncate(leader, up_to, seen).await
+    }
+}
+
+#[test]
+fn with_many_writers_a_checkpoint_behind_another_record_is_not_taken() {
+    let journal = MemJournal::new(WriterMode::Multi);
+    let busy = Busy {
+        inner: &journal,
+        cut_in: Cell::new(false),
+    };
+    let mut one = member(&busy, WriterMode::Multi);
+    now(one.propose(&5)).unwrap();
+    // Another record lands between the read of the member and its run: the
+    // run would skip it, so the fold does not take it.
+    busy.cut_in.set(true);
+    assert_eq!(now(one.checkpoint()), Err(Error::NotTaken));
+    assert_eq!(one.checkpoint_taken(), None);
+    assert_eq!(now(one.truncate()), Err(Error::NoCheckpoint));
+    now(one.sync()).unwrap();
+    assert_eq!(one.state(), Some(&Sum(6)));
+    // With no record in between, the next run is taken.
+    let covers = now(one.checkpoint()).unwrap();
+    now(one.truncate()).unwrap();
+    let mut late = member(&journal, WriterMode::Multi);
+    now(late.sync()).unwrap();
+    assert_eq!(late.checkpoint_taken(), Some(covers));
+    assert_eq!(late.state(), Some(&Sum(6)));
+}

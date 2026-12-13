@@ -41,33 +41,7 @@ use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
-/// A write that the journal took.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Written {
-    /// The position of the first record.
-    pub seq: Seq,
-    /// How many records.
-    pub count: u64,
-    /// The write was a retry of one that the journal took before at `seq`:
-    /// nothing moved.
-    pub duplicate: bool,
-}
-
-/// The records of a read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Page {
-    /// The position of the first record.
-    pub from: Seq,
-    /// The records, in order, from `from`: every record up to the end of the
-    /// journal at the point of the read, or fewer when the page is full. A
-    /// page holds at most `max` records, and at most one write's worth
-    /// (`Tunables::write_records` and `Tunables::write_bytes`), so a short
-    /// page is not the end: the caller reads on from
-    /// `from + records.len()` until it reaches `view.next_seq`.
-    pub records: Vec<Value>,
-    /// The journal at the point of the read.
-    pub view: JournalView,
-}
+pub use paros_journal_port::{Page, Written};
 
 /// Why a call did not do what it asked. Each refusal names the journal as
 /// it judged the call.
@@ -651,6 +625,74 @@ fn refusal(answer: ClientAnswer) -> CallError {
     }
 }
 
+/// The handle is a journal for the libraries above one
+/// (`paros_journal_port::Journal`): paros-replicated-state-machine, and later paros-election. A
+/// refusal keeps its view; an answer that does not fit the call, and the
+/// refusals of the calls of an operator, which the four calls never get, are
+/// `Unexpected`.
+///
+/// The journal of this library has one writer. The mode with many writers
+/// comes in step S4 of the journal plan; until then, a write that lands at
+/// another position than the one it names answers `Unknown`, which the trait
+/// does not ask of a journal with many writers.
+impl<N: Network, C: Clock> paros_journal_port::Journal for Handle<N, C> {
+    async fn write(
+        &self,
+        leader: LeaderUuid,
+        seq: Seq,
+        records: Vec<Value>,
+    ) -> Result<Written, paros_journal_port::CallError> {
+        Handle::write(self, leader, seq, records)
+            .await
+            .map_err(|error| to_port(&error))
+    }
+
+    async fn read(&self, from: Seq, max: usize) -> Result<Page, paros_journal_port::CallError> {
+        Handle::read(self, from, max)
+            .await
+            .map_err(|error| to_port(&error))
+    }
+
+    async fn set_leader(
+        &self,
+        new: LeaderUuid,
+        old: Option<LeaderUuid>,
+    ) -> Result<JournalView, paros_journal_port::CallError> {
+        Handle::set_leader(self, new, old)
+            .await
+            .map_err(|error| to_port(&error))
+    }
+
+    async fn truncate(
+        &self,
+        leader: LeaderUuid,
+        up_to: Seq,
+        seen: Seq,
+    ) -> Result<JournalView, paros_journal_port::CallError> {
+        Handle::truncate(self, leader, up_to, seen)
+            .await
+            .map_err(|error| to_port(&error))
+    }
+}
+
+/// The error of one of the four calls, as the trait of the four calls
+/// names it.
+fn to_port(error: &CallError) -> paros_journal_port::CallError {
+    use paros_journal_port::CallError as Port;
+    match error {
+        CallError::Refused(view) => Port::Refused(*view),
+        CallError::Truncated(view) => Port::Truncated(*view),
+        CallError::LeaderRefused(view) => Port::LeaderRefused(*view),
+        CallError::TruncateRefused(view) => Port::TruncateRefused(*view),
+        CallError::WrongMode(view) => Port::WrongMode(*view),
+        CallError::TooLarge => Port::TooLarge,
+        CallError::Unknown => Port::Unknown,
+        CallError::ChangeRefused(_) | CallError::RetireWaits(_) | CallError::Unexpected(_) => {
+            Port::Unexpected
+        }
+    }
+}
+
 /// Whether `ids` names only members of `pool`, and no more of them than
 /// the pool holds: such a list fits the frame of a call. The handle
 /// refuses any other list before it sends, as a node would refuse it.
@@ -793,6 +835,32 @@ mod tests {
         let answer = poll_once(handle.reconfigure(Ballot::zero(), vec![NodeId(1), NodeId(2)]));
         assert!(matches!(answer, Poll::Ready(Err(CallError::Unknown))));
         assert_eq!(sent(&handle), ["node-1"]);
+    }
+
+    #[test]
+    fn the_handle_is_a_journal_for_the_libraries_above() {
+        use paros_journal_port::{CallError as Port, Journal};
+        let (handle, _receiver) = handle(true);
+        let answer = poll_once(Journal::read(&handle, Seq(0), 1));
+        assert_eq!(answer, Poll::Ready(Err(Port::Unknown)));
+        let too_large = vec![Value::from(vec![0_u8; 1]); 1025];
+        let answer = poll_once(Journal::write(&handle, LeaderUuid(1), Seq(0), too_large));
+        assert_eq!(answer, Poll::Ready(Err(Port::TooLarge)));
+        // The four calls never get a refusal of the calls of an operator.
+        let view = JournalView {
+            leader: None,
+            next_seq: Seq(0),
+            first_seq: Seq(0),
+        };
+        assert_eq!(to_port(&CallError::Refused(view)), Port::Refused(view));
+        assert_eq!(
+            to_port(&CallError::ChangeRefused(ChangeRefusal::UnknownMember)),
+            Port::Unexpected
+        );
+        assert_eq!(
+            to_port(&CallError::Unexpected(ClientAnswer::NotServed)),
+            Port::Unexpected
+        );
     }
 
     #[test]

@@ -35,7 +35,7 @@ env:
   # The tests of the journal crates: all that the `test` job runs when a pull
   # request changes only journal crates (`consensus` of `scope`). Keep in step
   # with `JOURNAL` of `scripts/ci-plan.py`.
-  JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool)
+  JOURNAL: package(journal-sim) | package(paros-journal) | package(paros-journal-moonpool) | package(paros-journal-port) | package(paros-replicated-state-machine)
   # The campaigns of journal-sim: many seeds of the whole journal on the
   # simulated disk and network, too slow in debug for the `test` job. They
   # run in the `journal-sim` job, in the `campaigns` profile of Cargo.toml:
@@ -148,6 +148,14 @@ jobs:
       # (`crates/lib/paros-journal-moonpool/examples/`).
       - name: Run journal_sim
         run: nix develop --command cargo run -p paros-journal-moonpool --example journal_sim
+      # The four calls of a journal through the trait of the libraries above a journal, on the
+      # journal in memory (`crates/lib/paros-journal-port/examples/`).
+      - name: Run calls
+        run: nix develop --command cargo run -p paros-journal-port --example calls
+      # A key-value state kept on a journal: two members, a writer that changes hands, a
+      # checkpoint, a truncate and a new member (`crates/lib/paros-replicated-state-machine/examples/`).
+      - name: Run kv
+        run: nix develop --command cargo run -p paros-replicated-state-machine --example kv
       # nextest runs no doc test, so the examples of the rustdoc run here.
       - name: Run the doc examples
         run: nix develop --command cargo test --doc -p paros-consensus -p paros-controller

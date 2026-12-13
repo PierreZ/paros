@@ -1,0 +1,26 @@
+[package]
+name = "paros-journal-port"
+description = "The four calls of a paros journal as one trait (write, read, set leader, truncate), for the libraries that run on a journal, and a journal in memory that keeps the rules of the calls"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords.workspace = true
+categories.workspace = true
+# Agent notes stay in the repository, out of a packaged crate.
+exclude = ["AGENTS.md", "CLAUDE.md"]
+
+# A pure crate (layer 1 of `scripts/layers.sh`): no runtime, no I/O, and no
+# dependency but `paros-consensus` with `default-features = false`, for the
+# scalars of a journal (`Seq`, `LeaderUuid`, `JournalView`, `WriterMode`) and
+# `Value`.
+[dependencies]
+paros-consensus.workspace = true
+
+[lints]
+workspace = true
