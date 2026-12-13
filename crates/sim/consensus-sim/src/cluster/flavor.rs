@@ -69,6 +69,9 @@ pub struct Flavor {
     pub reach: &'static [&'static str],
     /// The seeds of the walk of this flavor in `tests/flavors.rs`.
     pub seeds: u64,
+    /// The chaos steps of each seed of the walk of this flavor in
+    /// `tests/flavors.rs`.
+    pub chaos_steps: u64,
 }
 
 /// The steer of a walk: the one rare protocol event that the walk moves
@@ -135,6 +138,10 @@ pub enum Steer {
 /// milliseconds in a debug build.
 pub const SEEDS: u64 = 60;
 
+/// The chaos steps of a seed of a flavor's walk in `tests/flavors.rs`:
+/// moonpool-walk's own default.
+pub const CHAOS_STEPS: u64 = 600;
+
 /// Calls `$m!` with the constructor of every flavor of the cluster, in the
 /// order the tests walk them: the one list of flavors. `tests/flavors.rs`
 /// makes one test of each, and [`Flavor::all`] builds them.
@@ -197,6 +204,7 @@ impl Flavor {
             controllers: false,
             reach: &[reach::LOST_UNSYNCED],
             seeds: SEEDS,
+            chaos_steps: CHAOS_STEPS,
         }
     }
 
@@ -229,6 +237,12 @@ impl Flavor {
             name: "proxy-leaders",
             proxies: 2,
             steer: Steer::SupersededRounds,
+            // A new leadership that meets a proxy's open rounds comes in
+            // about one seed in sixteen at the default length: the crashes
+            // of the chaos leave a leader standing only for short stretches.
+            // Eight times the chaos gives each seed more of those stretches
+            // (about one seed in five).
+            chaos_steps: 8 * CHAOS_STEPS,
             options: &[Action::Resend],
             reach: &[
                 reach::PROXY_COMMIT,
