@@ -223,13 +223,11 @@ const CRASH_ODDS_DENSE_MAX: u64 = 40;
 enum ProxyAnswers {
     /// The network delivers them as it delivers any message.
     Delivered,
-    /// The network loses every one of them during the chaos, in three in
-    /// four seeds of a walk with proxy leaders, and those proxies keep a
-    /// round for ten election timeouts more. A proxy's rounds then stay
-    /// open until a crash, an eviction or a new leadership's delegation
-    /// closes them, and the last one is [`reach::PROXY_SUPERSEDED`]. A lost
-    /// message is a fault the contract allows: a leader's take-back still
-    /// decides each round, and the calm phase loses none.
+    /// The network loses every one of them until `calm`, and the proxies
+    /// keep a round for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-sends more
+    /// ([`Steer::SupersededRounds`]). A lost message is a fault the contract
+    /// allows: a leader's take-back decides each round the proxy cannot,
+    /// and after `calm` the proxy's re-sends close every open round.
     Lost,
 }
 
@@ -877,7 +875,7 @@ impl Cluster {
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
-        let proxy_answers = if flavor.proxies > 0 && cx.rng().chance(3, 4) {
+        let proxy_answers = if flavor.steer == Steer::SupersededRounds && cx.rng().chance(3, 4) {
             ProxyAnswers::Lost
         } else {
             ProxyAnswers::Delivered
