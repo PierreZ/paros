@@ -88,10 +88,12 @@ data; both do nothing outside a simulation. With the `assertions` feature
   `Random` it takes): a late answer to an order of an earlier run at the
   same address must not match an order of this run. `task/node/handover.rs`
   → the handover of the matchmaker set at a node: the
-  `MatchmakerReconfigurer`, its decree round on a storage of its own
-  (`HandoverRound`, written before a request of the round leaves), the
-  finish of a set stopped with no successor (match refusal or GC
-  `Frozen`), the relay of `Chosen` to a matchmaker that missed it.
+  `MatchmakerReconfigurer` with no disk (a new run id for each run of the
+  task, carried in its decree ballots), started only on an order of the
+  operator or of the controller (rules 3a, 3b), the republish of a set
+  that the controller orders (rule 15), the relay of `Chosen` to a
+  matchmaker that missed it. A node never starts or finishes a handover
+  on its own: a GC `Frozen` answer waits for the controller.
 - `src/handle.rs` → `Handle` (write, read, set_leader, truncate; members,
   reconfigure, retire, hand_over_matchmakers), its `Receiver`, `Written`, `Page`, `CallError`. A
   call that left for a node and got no answer is `Unknown` and is never sent

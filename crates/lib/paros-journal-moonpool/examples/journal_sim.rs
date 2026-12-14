@@ -143,14 +143,9 @@ impl Process for Machine {
         )
         .await
         .map_err(failed)?;
-        MatchmakerStore::format(
-            provider.clone(),
-            &matchmaker_dir,
-            matchmaker_id,
-            store,
-        )
-        .await
-        .map_err(failed)?;
+        MatchmakerStore::format(provider.clone(), &matchmaker_dir, matchmaker_id, store)
+            .await
+            .map_err(failed)?;
         let node_disk = NodeStore::new(provider.clone(), &node_dir, node_id, store);
         let matchmaker_disk = MatchmakerStore::new(provider, &matchmaker_dir, matchmaker_id, store);
         let tasks = future::join(

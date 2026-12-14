@@ -31,7 +31,10 @@ stale_agreement   violation  ci
 stale_learn       violation  ci
 # `NoLearnAfterRestart`, a reachability control: a node learns after a restart.
 durable_reach     violation  ci
-# The rule of the code until #1768, `durable`, is in decree-restart-durable/.
+# The rule of the code before #1768, `durable`: the decree round is on disk
+# before its `Prepare` leaves, and a new incarnation opens above it. Every
+# safety property holds. A long check (about 20 minutes).
+durable           pass       long
 # The rule, no restart, and an incarnation opens its decree again at a higher
 # round.
 retry_one         pass       ci

@@ -80,8 +80,8 @@ const MATCHMAKER_PREFIX: &str = "matchmaker-";
 /// Is `path` a file of a matchmaker store, or its directory?
 ///
 /// Matchmaker stores take no storage fault: the behaviour of a matchmaker
-/// whose store fails is not decided (L28 of
-/// `docs/architecture/12-known-limits-v1.md`), so its files are exempt
+/// whose store fails is decided in #1770 (matchmaker faults in
+/// journal-sim), so its files are exempt
 /// from every storage fault family, at every level. A matchmaker still
 /// reboots, and its unsynced writes still resolve to old or new on a
 /// crash. The test is on a whole component of the path, so a file that the
@@ -218,21 +218,12 @@ impl Disks {
     /// # Errors
     ///
     /// The simulated disk failed.
-    pub async fn matchmaker(
-        &self,
-        ctx: &SimContext,
-        task: TaskId,
-    ) -> io::Result<MatchmakerDisk> {
+    pub async fn matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
         if self.lock().get(&task) != Some(&Disk::Matchmaker) {
-            MatchmakerStore::format(
-                provider.clone(),
-                &matchmaker_dir(task),
-                id,
-                store_config(),
-            )
-            .await?;
+            MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
+                .await?;
             self.lock().insert(task, Disk::Matchmaker);
         }
         Ok(MatchmakerStore::new(

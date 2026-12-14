@@ -20,7 +20,6 @@ ctrl-grid-majority 10.5
 ctrl-grid-restart 17.5
 decree 2
 decree-restart 9.5
-decree-restart-durable 20.5
 generations 18
 grid 0.5
 grid-move 0.5
@@ -30,7 +29,6 @@ handover-chain 1.5
 handover-gc 1.5
 handover-heal 2.5
 handover-heal-3b 0.5
-handover-named 10
 handover-scalars 2
 matchmaker 6.5
 multi-paxos 20

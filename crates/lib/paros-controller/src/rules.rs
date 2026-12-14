@@ -448,9 +448,10 @@ fn stuck_matchmaker(
         // it back from a handover of the set to itself. The first write
         // closes at a majority, so the handover finishes, and the member
         // takes the bootstrap of the new generation.
-        let answers = set.members().iter().any(|id| {
-            fresh(id).is_some_and(|feedback| !feedback.active || feedback.set != *set)
-        });
+        let answers = set
+            .members()
+            .iter()
+            .any(|id| fresh(id).is_some_and(|feedback| !feedback.active || feedback.set != *set));
         if answers {
             return Some(Decision::Order(Order::HandOver {
                 leader: leader.id,
@@ -603,7 +604,8 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
             .filter(|aged| aged.age <= policy.max_age)
             .map(|aged| aged.feedback.id)
             .min();
-        if let (Some(carrier), Some((set, matchmaker))) = (carrier, lagging_matchmaker(view, policy))
+        if let (Some(carrier), Some((set, matchmaker))) =
+            (carrier, lagging_matchmaker(view, policy))
         {
             return Decision::Order(Order::Republish {
                 leader: carrier,

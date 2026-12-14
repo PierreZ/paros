@@ -66,8 +66,8 @@ fn registration(members: &[u64]) -> Registration {
 async fn formatted(dir: &Dir) -> MatchmakerStore<TokioStorageProvider> {
     let provider = TokioStorageProvider::new();
     MatchmakerStore::format(provider.clone(), dir.path(), ID, JournalConfig::small())
-    .await
-    .expect("format");
+        .await
+        .expect("format");
     MatchmakerStore::new(provider, dir.path(), ID, JournalConfig::small())
 }
 

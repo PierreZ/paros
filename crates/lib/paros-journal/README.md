@@ -29,7 +29,7 @@ limits of this version are in §12.6 of
 `docs/architecture/12-known-limits-v1.md`: one writer, majorities only, a
 lost matchmaker store that is not healed under its id, one journal for each
 set of tasks, formats of version 0, and the simulation only (L29), with the
-bounds of L21, L25, L27 and L28.
+bounds of L21, L25 and L27.
 
 ## Reading order
 

@@ -21,7 +21,7 @@
 (*     g - 1 that froze, and their registrations at or above it), or a     *)
 (*     bootstrap of the same set that a peer holds already;                *)
 (*   - `Vote`: a member of g, frozen or still serving, votes in the decree *)
-(*     that chooses the successor of g, for a set whose every member holds *)
+(*     that chooses the successor of g, for a set whose majority holds    *)
 (*     its bootstrap. The decree is Paxos, and `decree/` checks it: here a *)
 (*     vote is any vote that keeps one set at each decree ballot and one   *)
 (*     set chosen for each generation, a superset of the votes that Paxos  *)
@@ -144,14 +144,15 @@ Boot(m, g, s, w, regs) ==
   /\ boots' = boots \cup {[mm |-> m, gen |-> g, set |-> s, wm |-> w, regs |-> regs]}
   /\ UNCHANGED <<gen, phase, wm, reg, frozen, held, acked, votes, chosen>>
 
-\* Member m of generation g votes for the set s at decree ballot b. Every
-\* member of s holds its bootstrap of s, and one set stays chosen. `Next`
+\* Member m of generation g votes for the set s at decree ballot b. A
+\* majority of s holds its bootstrap of s (the first write closes at a
+\* majority, #1766 rule 6), and one set stays chosen. `Next`
 \* and the trace spec (`IsGen`, `IsSet`, `Decrees`) take g, b and s from
 \* their sets.
 Vote(m, g, b, s) ==
   LET V == votes \cup {[mm |-> m, gen |-> g, bal |-> b, set |-> s]} IN
   /\ m \in Set(g) /\ gen[m] = g /\ phase[m] # "inactive"
-  /\ \A x \in s : \E r \in boots : r.mm = x /\ r.gen = g + 1 /\ r.set = s
+  /\ {x \in s : \E r \in boots : r.mm = x /\ r.gen = g + 1 /\ r.set = s} \in Majorities(s)
   /\ \A v \in votes : v.gen = g /\ v.bal = b => v.set = s
   /\ chosen[g] \in {{}, s}
   /\ votes' = V

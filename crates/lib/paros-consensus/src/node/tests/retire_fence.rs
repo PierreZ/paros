@@ -1259,7 +1259,10 @@ fn a_retirement_check_whose_probe_ended_asks_again() {
         n3.ready().advance();
     }
     assert!(n3.membership_probe().is_none(), "a quorum closed the probe");
-    assert!(n3.retirement_unchecked(w), "the ended check counted nothing");
+    assert!(
+        n3.retirement_unchecked(w),
+        "the ended check counted nothing"
+    );
     assert!(n3.check_retirement_heard(), "the check asks again");
     let requests = drain_match_requests(&mut n3);
     assert_eq!(requests.len(), 3);

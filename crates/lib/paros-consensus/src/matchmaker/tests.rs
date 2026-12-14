@@ -1554,7 +1554,7 @@ fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
     assert_eq!(fresh(0).phase(), MatchmakerPhase::Active);
 }
 
-/// L28, rule 1 of #1766 (matchmaker failure: one owner): a member of
+/// Rule 1 of #1766 (matchmaker failure: one owner): a member of
 /// generation 1 whose store was wiped boots with no identity mark. A late
 /// copy of the bootstrap of generation 2 and its `Chosen` must not bring it
 /// back under its id with a stale registry: it refuses the bootstrap and

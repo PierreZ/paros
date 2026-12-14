@@ -160,10 +160,19 @@ Test only: `publish = false`, never a dependency of another crate.
     calls the node's `may_retire` at each tick until the node retires (`finish_retirements`). At the calm, one
     member of the configuration in force stops for good (`stop_for_good`). The last node of the
     pool is never offered as a spare, so rule 6 retires it once a floor is effective.
-  - `cluster/handover.rs` → `Action::Handover`: each node's driver holds a
-    `MatchmakerReconfigurer`, starts a handover to a target from the matchmaker pool, finishes
-    a frozen generation it meets, adopts a chosen set, and republishes it to a matchmaker left
-    behind.
+  - `cluster/handover.rs` → the owners of the matchmaker set (#1766 (one owner)): two owner
+    parties (`Party::Owner`), each with a `MatchmakerReconfigurer` and no disk (a new run id at
+    each restart), that crash and restart at each phase of a handover. `Action::Handover` asks
+    a random owner for a handover to a target from the matchmaker pool. At each beat an idle
+    owner follows the rules of `specs/tla/handover-heal/`: it tells each matchmaker left behind
+    the set in force, finishes a stopped set toward its own target, and hands over a set with a
+    stuck member (a spare in its place, or the set to itself). A node starts no handover; it
+    only adopts a chosen set and tells a matchmaker left behind. A matchmaker may be wiped at
+    any generation (`may_wipe`: a majority of each set that a store or an owner holds keeps
+    its state, and no more wipes than spares); a wiped one never serves under its id again
+    (`judge_wiped`). Two steers: an owner crashes at the chosen set and its bootstraps in
+    flight are lost, and an owner starves one member of the bootstrap after the first write
+    closed, then crashes at the chosen set.
   - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
     written before). The core moves a stuck round to the next column by itself on a re-send
     (`ColocatedNode::resend_pending`); the tick marks `reach::MOVED_ROUND` when a round moved.

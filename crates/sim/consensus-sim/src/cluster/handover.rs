@@ -464,7 +464,7 @@ impl Cluster {
 
     /// A wiped matchmaker never serves under its id again: its store has no
     /// identity mark, so it takes no bootstrap and no `Chosen` activates it
-    /// (§12 L28 of `docs/architecture/`).
+    /// (`MatchmakerHardState::formatted`).
     fn judge_wiped(&self, id: MatchmakerId) {
         if !self.wiped.contains(&id) {
             return;

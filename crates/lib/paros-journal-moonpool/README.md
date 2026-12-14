@@ -6,7 +6,7 @@ moonpool:
 
 - the network, on moonpool-rpc with protobuf;
 - the storage, on moonpool-journal: one journal (a bitcask) for each store
-  of a task (`NodeStore`, `RoundStore`, `MatchmakerStore`);
+  of a task (`NodeStore`, `MatchmakerStore`);
 - the clock and the random values, on the moonpool providers.
 
 This version runs in the simulation only (stage 1 of the journal plan).

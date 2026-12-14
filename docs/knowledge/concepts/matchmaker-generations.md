@@ -29,32 +29,34 @@ And the matchmakers of `g` must not keep registering after the successor took th
 
 | Role | State | Durable? |
 |---|---|---|
-| Matchmaker (`generation.rs`) | its generation and phase (active, `Stopped`), the target that its first `Stop` named, a pending bootstrap, its decree acceptor record, the chosen successor once learned, the format marker | yes |
-| Reconfigurer (`MatchmakerReconfigurer`) | the phase (`Idle`, `Stopping`, `Bootstrapping`, `Deciding`, `Publishing`), the stop answers, the reconstruction, the decree's proposer | no |
+| Matchmaker (`generation.rs`) | its generation and phase (active, `Stopped`), a pending bootstrap, its decree acceptor record, the chosen successor once learned, the format marker | yes |
+| Reconfigurer (`MatchmakerReconfigurer`), run by the owner (the journal controller) | the run id of this run, the phase (`Idle`, `Stopping`, `Bootstrapping`, `Deciding`, `Publishing`), the stop answers, the reconstruction and its bootstrap, the decree's proposer | no |
 | Node | the matchmaker set it believes in force for its journal | learned from the wire |
 
 ## 4. Normal flow
 
-1. **Stop.** The reconfigurer sends `Stop { g, target }` to every member of `M_g`. A stopped
-   matchmaker freezes and keeps the target of its first `Stop` durably: it never registers
+1. **Stop.** The reconfigurer sends `Stop { g }` to every member of `M_g`. A `Stop` names no
+   target: each owner brings its own. A stopped matchmaker freezes durably: it never registers
    again, and answers its registry, its watermark and its decree promise.
 2. **Bootstrap.** At the `Stopped` that completes a quorum of `M_g` (f + 1 answers, [MMP §5]
    `StopB`), it reconstructs: `w` = the maximum watermark, `H` = the union of the histories
-   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to **every** member of the target
-   and waits for all of them: a set is chosen only once fully initialized.
+   at or above `w`. It sends `Bootstrap { g + 1, target, w, H }` to every member of the target.
+   The first write closes at a **majority** of the target; the reconfigurer keeps the bootstrap
+   in memory and sends it to the other members until each one serves the set (#1766 (matchmaker
+   owner design), rule 6).
 3. **Decide.** It runs single-decree Paxos with `M_g` as acceptors (`DecreePrepare`,
-   `DecreeAccept`), at a ballot strictly above the decree round on the node's disk and above the
-   stop quorum's maximum decree promise. If a competing proposal was already voted, P2c makes it
+   `DecreeAccept`), at a ballot `(round, run id)`: the run id is new at each run of the
+   reconfigurer, and the round is above the stop quorum's maximum decree promise. If a competing proposal was already voted, P2c makes it
    propose that one.
-4. **Publish.** It sends `Chosen { g, successor }` to `M_g ∪ successor`, until a quorum of each
-   learned it. A successor member activates its pending bootstrap; an old member records the link
+4. **Publish.** It sends `Chosen { g, successor }` to `M_g ∪ successor`, until a quorum of `M_g`
+   learned it and every member of the successor serves it. A successor member activates its pending bootstrap; an old member records the link
    and stays frozen.
 
 ```mermaid
 sequenceDiagram
     participant R as Reconfigurer
     participant Old as M_g (a quorum)
-    participant New as M_g+1 (all members)
+    participant New as M_g+1 (a majority first)
     R->>Old: Stop
     Old->>R: Stopped(registry, w, decree promise)
     Note over R: w = max; H = union above w
@@ -69,20 +71,25 @@ sequenceDiagram
 
 ## 5. Recovery flow
 
-- **The reconfigurer dies.** It holds no durable state. A later attempt, by this node or another,
-  re-runs the steps: `Stop` is idempotent, the bootstrap is keyed by the proposed set, and the
+- **The reconfigurer dies.** It holds no durable state. A later run, with a new run id, by this
+  owner or another, re-runs the steps: `Stop` is idempotent, the bootstrap is keyed by the proposed set, and the
   decree's votes are durable at `M_g`. The retry adopts what was chosen or completes what was
   started.
-- **A node meets a frozen generation.** `Stopped { successor: None, target }` means a handover
-  stalled mid-way. Any node that meets it finishes the handover: it starts a reconfigurer on the
-  `target` that the member keeps (#1668 (named target in Stop, close at f+1)). A finish never
-  picks a set of its own, so the set that the caller named is the set that is chosen. A leader
-  meets it in a refused GC ack (`GcAck::stopped`, `GcStep::Frozen`).
+- **An owner meets a frozen generation.** A member that reports itself stopped with no
+  successor means a handover stalled mid-way. The owner (rule 3a of `paros-controller`)
+  finishes it toward its own target: a member that holds the set stays, a stuck one gives its
+  place to a spare, or stays when no spare runs. If a vote was already cast, P2c makes the
+  decree choose that set. A node does not finish it: a leader that meets it in a refused GC ack
+  (`GcStep::Frozen`) waits.
+- **A member that does not serve the set.** It missed the bootstrap and its owner died. The
+  owner replaces it with a spare, or, with no spare, hands the set over to itself, which gives
+  it the bootstrap of the next generation (rule 3b, `specs/tla/handover-heal/`, control
+  `noself`).
 - **A straggler.** A member that never heard `Chosen` is told again by any node that meets it:
   a candidate in the refusal of its registration, a stable leader in the refusal of its GC
   request (the leader campaigns for nothing, so it meets the member nowhere else).
-- **A stalled handover.** After a stall budget the driver abandons it (`abandon`); a node that
-  meets the frozen set finishes it.
+- **A stalled handover.** After a stall budget the owner abandons it (`abandon`), and the owner
+  that meets the frozen set finishes it.
 - **A proposer at the old generation.** A frozen matchmaker refuses its registration and names the
   successor once one is chosen; the node adopts only a chosen set.
 
@@ -97,7 +104,7 @@ sequenceDiagram
   winner's vote and proposes it. `Chosen` is sent only from `Publishing`, entered only on a
   Phase-2 quorum, so the published successor is always the chosen set, never a proposal.
 - **No ballot reuse.** A rebooted reconfigurer must never reuse a decree ballot of its earlier
-  incarnation; the decree opens strictly above every stopped member's promise.
+  run; each run carries a new run id in its ballots (`specs/tla/decree-restart/`, `run`).
 - **The fact survives.** The effective configuration and the watermark are carried into every
   successor generation ([configuration GC](configuration-gc.md)).
 
@@ -160,12 +167,16 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
 - [MMP §5] persists the successor in a name service such as DNS. paros keeps the link at the
   frozen matchmakers, and a node learns a set only from its matchmaker pool.
 - The handover's decree is also what `cell init` uses to choose its plan (#277).
-- [MMP §5] does not say how a reconfigurer that restarts picks its next ballot. paros keeps the
-  decree round on the node's disk (#1229).
+- [MMP §5] does not say how a reconfigurer that restarts picks its next ballot. paros puts a new
+  run id in each ballot, and keeps nothing on disk (#1229, #1766).
 - [MMP §5] lets a new node learn the current set from the name service. In paros every
   incarnation of a journal starts at its bootstrap set and walks the successor links forward.
-- [MMP §5] has the proposer that chose `M_new` drive the handover. paros lets any node finish a
-  stalled one; the `Stop` carries the target, so the finish proposes the same set.
+- [MMP §5] has the proposer that chose `M_new` drive the handover. paros has one owner, the
+  journal controller (the `Reconfigurer` role of frankenpaxos); an owner finishes a stalled one
+  toward its own target.
+- frankenpaxos writes the bootstrap to every new member before the decree. paros closes the
+  first write at a majority (`specs/tla/handover/`, `live_every`: with the write to every
+  member, a stopped set whose target lost a member never finishes).
 
 ## 10. Pitfalls
 
@@ -173,13 +184,14 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
   had a value accepted at: two values at one ballot (the handover model checker, seed 103). The
   floor of the stop quorum does not prevent it alone: a `Stopped` sent to the earlier incarnation
   can complete the stop quorum of the later one (#1229 (a stale `Stopped` reply reuses a decree
-  ballot), `specs/tla/decree-restart/`). The reconfigurer writes its decree round to
-  disk before the round's first request leaves (`ReconfigurerReady::round`), the rule of the
-  allocator frontier in [persist before send](persist-before-send.md).
+  ballot), `specs/tla/decree-restart/`). Each run of the reconfigurer puts a new run id in its
+  decree ballots, so no ballot of an earlier run is one of this run.
 - **Publishing a proposal.** A successor published before it was chosen could leave two sets
   acting as `g + 1`. `Chosen` leaves only from `Publishing`.
 - **A set chosen half-initialized.** A member that never got the bootstrap would answer with an
-  empty registry. The reconfigurer waits for every target member before the decree.
+  empty registry. It never serves until it holds the bootstrap: a `Chosen` alone does not
+  activate it, and a store with no identity mark refuses every bootstrap. The decree waits for a
+  majority, which holds the state.
 
 ## 11. Relatives
 

@@ -571,9 +571,9 @@ pub enum ReconfigureOutcome {
         /// above, so its first ballot is not one the stop quorum refuses.
         /// The floor is a liveness hint, not what keeps a ballot to one
         /// value: a reply carries no incarnation, so a reply sent to an
-        /// earlier incarnation of a node can reach a later one. The round
-        /// on the node's disk keeps the ballots of two incarnations apart
-        /// ([`super::ReconfigurerReady::round`]).
+        /// earlier incarnation of a node can reach a later one. The run id
+        /// in each decree ballot keeps the ballots of two incarnations
+        /// apart ([`super::MatchmakerReconfigurer::new`]).
         decree_promised: Ballot,
     },
     /// The bootstrap for `set` is durably pending here: only then may the

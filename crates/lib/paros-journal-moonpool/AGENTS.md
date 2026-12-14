@@ -28,8 +28,9 @@ moonpool line of the workspace, until moonpool publishes it.
 - `src/methods.rs` → `Envelope` (protobuf), `Kind`, the thirteen one-way
   methods, `encode`/`decode` (postcard of `paros_journal::wire::Packet`; a
   packet of another kind than its method is dropped).
-- `src/storage.rs` + `src/storage/` → `NodeStore`, `MatchmakerStore`,
-  `RoundStore` on moonpool-journal. Every store error is either a failure
+- `src/storage.rs` + `src/storage/` → `NodeStore` and `MatchmakerStore`
+  on moonpool-journal. Every matchmaker store holds the identity mark from
+  its creation (`MatchmakerStore::format`). Every store error is either a failure
   of the provider (the disk did not do a call; the program restarts the
   task and it loads again) or a refusal, of kind `InvalidData`
   (`storage::refuses`): evidence of damage that moonpool will not guess
