@@ -535,12 +535,12 @@ impl Flavor {
                 reach::OWNERS_AT_ONCE,
                 reach::OWNER_SUPERSEDED,
                 reach::OWNER_FINISH_WITH_SPARE,
-                reach::OWNER_SELF_HANDOVER,
                 reach::OWNER_PUBLISHED_BEHIND,
                 reach::OWNER_CRASH_STOPPING,
                 reach::OWNER_CRASH_BOOTSTRAPPING,
                 reach::OWNER_CRASH_DECIDING,
                 reach::OWNER_CRASH_PUBLISHING,
+                reach::OWNER_CRASH_STARVED,
             ],
             ..Self::matchmakers()
         }
@@ -571,6 +571,7 @@ impl Flavor {
                 reach::RETIRED,
                 reach::HANDED_OVER,
                 reach::CHECK_HELD,
+                reach::OWNER_SELF_HANDOVER,
             ],
             // A check that ends, then the retirement it allows, comes in
             // about one seed in eighteen at the default length: the held

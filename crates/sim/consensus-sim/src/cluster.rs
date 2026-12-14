@@ -213,6 +213,8 @@ pub mod reach {
     pub const OWNER_CRASH_DECIDING: &str = "cluster: an owner crashed while its decree ran";
     /// An owner crashed while it published a chosen set.
     pub const OWNER_CRASH_PUBLISHING: &str = "cluster: an owner crashed while it published";
+    pub const OWNER_CRASH_STARVED: &str =
+        "cluster: an owner starved a member, then crashed at the choice";
 }
 
 /// How long a node waits for its leader, in ticks: drawn per election.

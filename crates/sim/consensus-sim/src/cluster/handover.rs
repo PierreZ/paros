@@ -56,6 +56,9 @@ pub(super) struct Owner {
     reconfigurer: MatchmakerReconfigurer,
     /// The beats for which a member of the set in force has not served it.
     stuck_for: u64,
+    /// A steer: the member whose bootstraps the network loses until the
+    /// decree chooses the set, when the owner crashes.
+    starved: Option<MatchmakerId>,
 }
 
 /// An owner's site: down after a crash, until the walk restarts it.
@@ -83,6 +86,7 @@ impl Cluster {
         Owner {
             reconfigurer: MatchmakerReconfigurer::new(Self::owner_id(index), run),
             stuck_for: 0,
+            starved: None,
         }
     }
 
@@ -300,7 +304,14 @@ impl Cluster {
         let ready = owner.reconfigurer.ready();
         let requests = ready.requests().to_vec();
         ready.advance();
+        // The faults stop with the chaos: so does the starve steer.
+        let starved = owner.starved.filter(|_| cx.phase() == Phase::Chaos);
         for (to, request) in requests {
+            if starved == Some(to)
+                && matches!(request.purpose, ReconfigurePurpose::Bootstrap { .. })
+            {
+                continue;
+            }
             cx.send(Envelope {
                 to: Party::Matchmaker(to),
                 msg: Wire::Reconfigure(request),
@@ -320,6 +331,9 @@ impl Cluster {
         let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
             return;
         };
+        if !owner.reconfigurer.is_busy() {
+            owner.starved = None;
+        }
         let reconfigurer = &mut owner.reconfigurer;
         if reconfigurer.is_busy() {
             reconfigurer.tick();
@@ -483,15 +497,46 @@ impl Cluster {
             matches!(step, ReconfigurerStep::Superseded { .. }),
             reach::OWNER_SUPERSEDED
         );
+        // A steer: once the first write closed at a majority, one time in
+        // two in the chaos, the network loses every bootstrap to one member
+        // that lacks it until the decree chooses the set, and then the owner
+        // crashes, before its `Publishing` hands that member the bootstrap.
+        // Only a new handover of the set to itself brings it in.
+        if matches!(step, ReconfigurerStep::Deciding { .. })
+            && cx.phase() == Phase::Chaos
+            && cx.rng().chance(1, 2)
+        {
+            let owner = self.owners[Self::index(index)]
+                .live
+                .as_mut()
+                .expect("a running owner");
+            owner.starved = match owner.reconfigurer.phase() {
+                ReconfigurerPhase::Deciding {
+                    bootstrap,
+                    boot_acks,
+                    ..
+                } => bootstrap
+                    .set
+                    .members()
+                    .iter()
+                    .copied()
+                    .find(|id| !boot_acks.contains(id)),
+                _ => None,
+            };
+        }
+        let starved = self.owners[Self::index(index)]
+            .live
+            .as_ref()
+            .is_some_and(|owner| owner.starved.is_some());
         // A steer: an owner that has just learned the chosen set crashes one
-        // time in three in the chaos, and the network loses the bootstraps
-        // it still had in flight, before its `Publishing` hands the
-        // bootstrap to the members that missed the first write. Only a new
-        // handover of the set to itself brings those members in.
+        // time in three in the chaos, and every time after it starved a
+        // member, and the network loses the bootstraps it still had in
+        // flight.
         if matches!(step, ReconfigurerStep::Chosen { .. })
             && cx.phase() == Phase::Chaos
-            && cx.rng().chance(1, 3)
+            && (starved || cx.rng().chance(1, 3))
         {
+            sometimes!(starved, reach::OWNER_CRASH_STARVED);
             let from = Self::owner_id(index);
             cx.drop_where(|envelope| {
                 matches!(

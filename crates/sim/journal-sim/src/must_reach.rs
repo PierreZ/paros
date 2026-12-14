@@ -301,8 +301,8 @@ pub const MUST_REACH: &[Must] = &[
         "a target takes the reconstructed state",
     ),
     mark(
-        "paros-journal: handover: every target holds the bootstrap",
-        "the decree opens once every target holds the bootstrap",
+        "paros-journal: handover: a majority of the target holds the bootstrap",
+        "the decree opens once a majority of the target holds the bootstrap",
     ),
     mark(
         "paros-journal: handover: a target promises the decree",

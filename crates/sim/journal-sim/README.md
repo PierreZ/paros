@@ -185,7 +185,7 @@ majorities).
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
-| mark | `paros-journal: handover: every target holds the bootstrap` | the decree opens once every target holds the bootstrap |
+| mark | `paros-journal: handover: a majority of the target holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
 | mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |
 | mark | `paros-journal: handover: the decree proposes its target` | the decree proposes the kept target |
 | mark | `paros-journal: handover: a target votes the decree` | the decree runs Phase 2 |
@@ -197,8 +197,7 @@ majorities).
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
-| mark | `paros-journal: handover: a stopped answer finishes it` | a node that meets a stopped set finishes the handover |
-| mark | `paros-journal: handover: a frozen gc answer finishes it` | a leader whose gc meets a frozen set finishes the handover |
+| mark | `paros-journal: handover: a frozen gc answer waits` | a leader whose gc meets a frozen set leaves the finish to the controller |
 | mark | `paros-journal: handover: a controller order finishes it` | a leader finishes a handover on the order of rule 3a (#1715) |
 | mark | `paros-journal: handover: a stale matchmaker learns the set` | a matchmaker that missed a publication learns the set |
 | mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set from the next handover, so its stop can close |
