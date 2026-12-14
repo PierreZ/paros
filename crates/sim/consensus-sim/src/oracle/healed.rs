@@ -42,6 +42,9 @@ pub struct Facts<'a> {
     /// The members of the matchmaker set in force that do not serve it: they
     /// do not run, or they run and are not active in that set.
     pub unserved: &'a [MatchmakerId],
+    /// The members of `unserved` that do not run: a member that runs gets
+    /// the set back from a handover of the set to itself (rule 3b).
+    pub unserved_down: &'a [MatchmakerId],
     /// Whether a matchmaker runs outside the matchmaker set in force.
     pub spare_matchmaker_runs: bool,
 }
@@ -63,7 +66,8 @@ pub fn judge(decision: &Decision, facts: &Facts<'_>) -> Result<(), String> {
         Decision::Steady if facts.down.is_empty() && facts.unserved.is_empty() => Ok(()),
         Decision::Hold(HoldReason::NoSpareMatchmaker { matchmaker })
             if facts.down.is_empty()
-                && facts.unserved.contains(matchmaker)
+                && facts.unserved_down.contains(matchmaker)
+                && facts.unserved.iter().all(|id| facts.unserved_down.contains(id))
                 && !facts.spare_matchmaker_runs =>
         {
             Ok(())

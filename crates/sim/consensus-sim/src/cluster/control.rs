@@ -492,6 +492,11 @@ impl Cluster {
             .copied()
             .filter(|id| !self.serves(*id, &set))
             .collect();
+        let unserved_down: Vec<MatchmakerId> = unserved
+            .iter()
+            .copied()
+            .filter(|id| self.matchmaker(*id).live.is_none())
+            .collect();
         let spare_matchmaker_runs = self
             .matchmaker_ids()
             .into_iter()
@@ -505,6 +510,7 @@ impl Cluster {
                 spare_runs,
                 lingering: &lingering,
                 unserved: &unserved,
+                unserved_down: &unserved_down,
                 spare_matchmaker_runs,
             },
         )
