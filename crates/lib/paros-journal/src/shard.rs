@@ -1,74 +1,64 @@
 //! What the journal declares to a simulation with `shard!`: which nodes
 //! hold its data, and what it needs from them.
 //!
-//! A simulation keeps every fault that it draws survivable: before it stops
-//! or cuts a process, it checks that each declared shard still has what it
-//! needs (moonpool-buggify, `shard`). The journal declares two shards:
+//! A simulation keeps every fault that it draws survivable: its fault
+//! engine allows a reboot, a wipe or a storage fault only when each
+//! declared shard still keeps what its rule needs (moonpool-buggify,
+//! `shard`). Each call is the whole truth for its shard: the last call
+//! wins. So each shard has one caller, the party that decides its members.
+//! The journal declares two shards, each with the rule "keep a majority":
 //!
-//! - its nodes ([`nodes`]): a majority of each configuration in force
-//!   keeps the journal working and keeps its data. The leader declares
-//!   them, because only the leader knows which configurations are in force:
-//!   the one it leads with, and, while the garbage collection of a move is
-//!   not effective, the ones before it. During a move the declaration has
-//!   a `next`: the journal must hold on the old configurations **and** on
-//!   the new one, until the move is done. The leader that starts a move
-//!   declares it at once, before the registration of the new configuration
-//!   leaves: the registration can make it effective while the node is
-//!   still a candidate, and a candidate declares nothing.
+//! - its nodes ([`nodes`]): the leader declares them, because only the
+//!   leader knows which configurations are in force: the one it leads
+//!   with, and, while the garbage collection of a move is not effective,
+//!   the one before it (`next`: the simulation holds on both). A node that
+//!   starts a move declares it at once, `members` the configuration it
+//!   leaves and `next` the target, before the registration of the target
+//!   leaves: the registration can make the target effective while the
+//!   node is still a candidate, and a candidate declares nothing else. A
+//!   leader declares again when its view changes, and every
+//!   [`RENEW_BEATS`] beats, so that a late call of a deposed leader stands
+//!   only for a short time.
 //!
-//! Each node declares in its own name ([`declarer`]): a simulation keeps one
-//! view for each node, also when one process runs several nodes, and only
-//! the node that declared a move aborts it. A stale leader that still
-//! declares the old configuration adds its view and leaves the move in
-//! place: the target of the move can still become the effective
-//! configuration (#1719 (a move that another declarer aborts)). A move ends
-//! for every view when a leader declares its target as the configuration in
-//! force.
+//!   A declaration names every member of each configuration. A member
+//!   that holds nothing yet (a spare whose disk was wiped before a move
+//!   named it) is no copy for the simulation until a record of the
+//!   journal lands on its disk: the journal names its records
+//!   (`JournalConfig::shard` of moonpool-journal), and the fault engine
+//!   counts a copy that a call adds only once its disk holds one. The rule
+//!   counts the largest configuration ([`keep_for`]): keep at least a
+//!   majority of it.
+//! - its matchmakers ([`matchmakers`]): the owner of the matchmaker set,
+//!   a journal controller, declares it when its handover chose a set: the
+//!   members that hold the bootstrap of the new set (each one holds a
+//!   whole copy), then every member once each one serves it. A set is
+//!   chosen once, so two owners declare the same one, and an owner that
+//!   sees a later generation declares nothing.
 //!
-//! Each active matchmaker also declares the nodes, in its own name
-//! ([`matchmaker_declarer`]): a majority of each configuration that its
-//! registry holds at or above its garbage-collection watermark. A
-//! candidate's Phase 1 needs a majority of each configuration of `H_b`,
-//! the union of what a matchmaker quorum holds, so these configurations
-//! are in force too, also one that no leader knows: a stale campaign
-//! registers its belief above the watermark, and every later leader needs
-//! a majority of it (or the promise of the campaign's owner) until a
-//! leader raises the watermark above it. A matchmaker declares again when
-//! its registry changes. It also declares the registry of each bootstrap
-//! that it holds for a proposed successor set, before it answers the
-//! bootstrap: the decree starts only once a majority of the target
-//! answered, so a majority of a chosen set declared the registry before
-//! the set is chosen, and each member declares it before it activates. A stopped matchmaker registers
-//! nothing and declares its frozen registry, which a stop reports into a
-//! reconstruction, until it learns a successor that it is not a member of:
-//! the successor's members then hold the registry in their views, and the
-//! stopped one withdraws its view (`withdraw_registry`), unless it holds
-//! a bootstrap of a later set. A matchmaker that holds a bootstrap of a
-//! set that the decree never chooses keeps that view: a stricter
-//! simulation, never a looser one.
-//! - its matchmakers ([`matchmakers`]): a majority of the set in force.
-//!   Only the owner of the matchmaker set, a journal controller, declares
-//!   it ([`OWNER`]), when its handover chose a set: the members that hold
-//!   the bootstrap of the new set (each one holds a whole copy), then every
-//!   member once each one serves it. A set is chosen once, so two owners
-//!   declare the same one. Until a set is chosen, the declaration of the
-//!   set before it stands: a majority of a stopped set can always finish a
-//!   handover toward a new target, so a target that loses its majority
-//!   costs a handover that the owner gives up, never the journal.
+//! The program declares the first configuration and the first matchmaker
+//! set once with [`declare_first`], before it starts a task. Outside a
+//! simulation, every declaration is inert: nothing is evaluated and
+//! nothing is recorded.
 //!
-//! The program declares the first configuration once with [`declare_first`],
-//! early in the run: until it does, the simulation bounds no fault by the
-//! journal. Outside a simulation, every declaration is
-//! inert: nothing is evaluated and nothing is recorded.
+//! A leader with more than one prior configuration declares only the last
+//! one, and the configurations that only the registry of a matchmaker
+//! holds (the belief of a stale campaign) are not declared: the `shard!`
+//! of the simulation names at most two sets (#1764 (adopt the fault
+//! engine)).
 
 use moonpool_buggify::shard;
-use moonpool_buggify::shard::{Need, Replica, Replication};
+use moonpool_buggify::shard::Keep;
 
 use paros_consensus::NodeId;
 use paros_consensus::journal::JournalId;
 use paros_consensus::membership::MatchmakerId;
 
 use crate::config::{Address, JournalConfig};
+
+/// A leader declares its view again every this many beats, also when it
+/// did not change: a deposed leader that declared late is then replaced
+/// within these beats.
+pub const RENEW_BEATS: u64 = 16;
 
 /// The name of the shard of the nodes of `journal`.
 #[must_use]
@@ -82,96 +72,48 @@ pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
 }
 
-/// The name under which the node `id` declares: one view for each node in
-/// the book of a simulation.
-#[must_use]
-pub fn declarer(id: NodeId) -> String {
-    format!("node {}", id.0)
-}
-
-/// The name under which the owner of the matchmaker set declares the
-/// shard of the matchmakers: one name for every journal controller, so the
-/// last declaration of a chosen set stands, whichever controller made it.
-pub const OWNER: &str = "matchmaker owner";
-
-/// The name under which matchmaker `id` declares the nodes: one view for
-/// each matchmaker in the book of a simulation.
-#[must_use]
-pub fn matchmaker_declarer(id: MatchmakerId) -> String {
-    format!("matchmaker {}", id.0)
-}
-
-/// Declares, in the name of matchmaker `id`, the nodes of the journal of
-/// `config` that the configurations of its registry need: `configurations`
-/// holds the hosts of each one. An empty registry declares nothing.
-pub(crate) fn declare_registry(
+/// Declares the nodes of the journal of `config`: `members`, and `next`
+/// during a move (the hosts of the nodes of each configuration that hold
+/// its log). Each set must keep `keep` of them: a majority of its
+/// configuration ([`keep_for`]).
+pub(crate) fn declare_nodes(
     config: &JournalConfig,
-    id: MatchmakerId,
-    configurations: &[Vec<String>],
+    keep: Keep,
+    members: &[String],
+    next: Option<&[String]>,
 ) {
-    if configurations.is_empty() {
-        return;
+    let name = nodes(config.journal);
+    match next {
+        None => shard!(name, keep = keep, members = members),
+        Some(next) => shard!(name, keep = keep, members = members, next = next),
     }
+}
+
+/// The rule of a declaration of the configurations of `sizes` members: keep
+/// at least a majority of the largest. A declaration names only the
+/// members that hold the log, which can be fewer than a configuration, so
+/// the rule counts the configuration, not the names: a majority of the
+/// names would let a fault take the last node of a majority of the
+/// configuration. A smaller set must then keep all of its names, which
+/// asks for more than its own majority, never less.
+pub(crate) fn keep_for(sizes: impl IntoIterator<Item = usize>) -> Keep {
+    Keep::AtLeast(
+        sizes
+            .into_iter()
+            .map(|size| size / 2 + 1)
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+/// Declares the matchmakers of the journal of `config`: `members`, the
+/// hosts of the set in force, which must keep a majority.
+pub(crate) fn declare_matchmakers(config: &JournalConfig, members: &[String]) {
     shard!(
-        nodes(config.journal),
-        by = matchmaker_declarer(id),
-        current = replication(configurations)
+        matchmakers(config.journal),
+        keep = Keep::Majority,
+        members = members
     );
-}
-
-/// Withdraws the view of the nodes of the journal of `config` that
-/// matchmaker `id` declared ([`declare_registry`]): its generation has a
-/// chosen successor that it is not a member of, and the members of that
-/// successor declared the registry before the decree chose them. A
-/// withdraw of a matchmaker that has no view changes nothing.
-pub(crate) fn withdraw_registry(config: &JournalConfig, id: MatchmakerId) {
-    shard!(
-        nodes(config.journal),
-        by = matchmaker_declarer(id),
-        withdraw
-    );
-}
-
-/// Says that the copy of the shard of the nodes of the journal of `config`
-/// that this process holds opened intact: the store of a node and the store
-/// of its handover round both loaded, with their own checks. A simulation
-/// counts a whole copy whose last batch a crash tore as lost until this
-/// call (`moonpool_buggify::shard::intact`). A store that refuses never
-/// gets here, so its copy stays lost.
-pub(crate) fn nodes_intact(config: &JournalConfig) {
-    shard::intact(&nodes(config.journal));
-}
-
-/// The replication of a set of configurations: each one needs a majority of
-/// its hosts, to work and to keep the data. `configurations` holds the
-/// hosts of each configuration.
-///
-/// # Panics
-///
-/// When `configurations` is empty, or one of them is: a programmer error.
-#[must_use]
-pub fn replication(configurations: &[Vec<String>]) -> Replication {
-    assert!(!configurations.is_empty(), "a shard has a configuration");
-    let majorities: Vec<Need> = configurations
-        .iter()
-        .map(|hosts| {
-            assert!(!hosts.is_empty(), "a configuration has a member");
-            Need::majority(hosts.iter().map(Replica::new).collect())
-        })
-        .collect();
-    let mut replicas: Vec<Replica> = configurations.iter().flatten().map(Replica::new).collect();
-    replicas.sort();
-    replicas.dedup();
-    let need = if let [one] = majorities.as_slice() {
-        one.clone()
-    } else {
-        Need::All(majorities)
-    };
-    Replication {
-        replicas,
-        progress: need.clone(),
-        durable: need,
-    }
 }
 
 /// The hosts of `members`, in the order of the members.
@@ -202,41 +144,11 @@ pub(crate) fn matchmaker_hosts(
 
 /// Declares the first configuration of the journal of `config` and its
 /// first matchmaker set. `host` names the process of an address, as
-/// [`crate::ports::Network::host`] does. A program calls it once, as early
-/// as it can: before the call, the simulation bounds no fault by the
-/// journal; after it, and until a leader declares, it keeps the first
-/// configuration whole.
+/// [`crate::ports::Network::host`] does. A program calls it once, before it
+/// starts a task: a later call could replace the declaration of a leader.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     let members = hosts(config, &config.members, &host);
-    shard!(nodes(config.journal), current = replication(&[members]));
+    declare_nodes(config, keep_for([config.members.len()]), &members, None);
     let set = matchmaker_hosts(config, &config.matchmaker_members, &host);
-    shard!(matchmakers(config.journal), current = replication(&[set]));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn hosts(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    #[test]
-    fn one_configuration_needs_its_majority() {
-        let replication = replication(&[hosts(&["a", "b", "c"])]);
-        let up = |names: &'static [&'static str]| move |r: &Replica| names.contains(&r.address());
-        assert!(replication.progress.holds(&up(&["a", "b"])));
-        assert!(!replication.progress.holds(&up(&["a"])));
-        assert_eq!(replication.replicas.len(), 3);
-    }
-
-    #[test]
-    fn a_move_needs_a_majority_of_each_configuration() {
-        let replication = replication(&[hosts(&["a", "b", "c"]), hosts(&["c", "d", "e"])]);
-        let up = |names: &'static [&'static str]| move |r: &Replica| names.contains(&r.address());
-        assert!(replication.progress.holds(&up(&["a", "c", "d"])));
-        assert!(!replication.progress.holds(&up(&["a", "b", "d"])));
-        assert!(!replication.durable.holds(&up(&["d", "e", "a"])));
-        assert_eq!(replication.replicas.len(), 5);
-    }
+    declare_matchmakers(config, &set);
 }

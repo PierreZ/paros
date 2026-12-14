@@ -203,6 +203,17 @@ impl<N: Network> Controller<'_, N> {
             self.declare(successor, successor.members());
             hint!("paros-journal: a handover is done").await;
         }
+        if let ReconfigurerStep::Superseded { successor } = &step {
+            // A member names the successor that the decree chose, so the
+            // set is chosen. The owner that chose it can be gone before it
+            // told the successor: each member of the successor that holds
+            // the bootstrap and missed the `Chosen` stays inactive for
+            // ever, and no member of it serves to publish it (item M3).
+            // The owner that meets the chosen set tells each member.
+            for member in successor.members() {
+                self.publish_to_matchmaker(successor, *member).await;
+            }
+        }
         self.flush_handover().await;
     }
 
@@ -332,11 +343,7 @@ impl<N: Network> Controller<'_, N> {
         if hosts.is_empty() {
             return;
         }
-        moonpool_buggify::shard!(
-            shard::matchmakers(self.config.journal),
-            by = shard::OWNER,
-            current = shard::replication(std::slice::from_ref(&hosts))
-        );
+        shard::declare_matchmakers(self.config, &hosts);
         probe!(
             reachable,
             "paros-journal: handover: the owner declares a chosen set"

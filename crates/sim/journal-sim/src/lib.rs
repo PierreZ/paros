@@ -35,6 +35,7 @@
 pub mod campaign;
 pub mod edges;
 pub mod event;
+pub mod helix;
 pub mod inputs;
 pub mod judge;
 pub mod level;

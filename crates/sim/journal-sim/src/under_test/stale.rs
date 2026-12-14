@@ -133,6 +133,10 @@ where
         }
         Ok(())
     }
+
+    async fn scrub(&mut self) -> io::Result<()> {
+        self.store.lock().await.scrub().await
+    }
 }
 
 /// The network of a node that takes each accept below its durable promise

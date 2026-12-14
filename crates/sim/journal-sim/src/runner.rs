@@ -4,15 +4,17 @@
 //! Stage 1 has no host of roles (plan, "The runner"). The runner is this
 //! small piece of journal-sim:
 //!
-//! - it registers one group of processes with moonpool ([`processes`]),
-//!   and moonpool draws how many the seed has;
+//! - it registers the groups of processes of the system with moonpool
+//!   ([`processes`]), each with the faults its group and the level allow,
+//!   and moonpool draws how many processes each group has;
 //! - each process, at each boot, reads the [`Topology`] of the seed and
 //!   starts the tasks placed in it, with fresh memory;
 //! - it declares the data of the journal with `shard!`, for a system that
 //!   gives its holders ([`Shape::holders`]): the addresses of the tasks that
-//!   hold it, and how many of them it may lose. So the faults of moonpool
-//!   stay inside what the journal tolerates, also when several tasks share
-//!   one process. A system whose holders change declares its own shards;
+//!   hold it, which must keep a majority. So the faults of moonpool stay
+//!   inside what the journal tolerates, also when several tasks share one
+//!   process. The holders never change, so each boot declares the same
+//!   shard again. A system whose holders change declares its own shards;
 //! - when a task stops because its disk failed ([`Stop::Disk`]), the
 //!   process crashes itself and restarts, as a supervisor restarts a
 //!   process that exits on an I/O error. A task never goes on after a
@@ -35,16 +37,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use moonpool_sim::{
-    Process, RandomProvider, RebootKind, SimContext, SimulationBuilder, SimulationError,
+    Keep, Process, RandomProvider, RebootKind, SimContext, SimulationBuilder, SimulationError,
     SimulationResult, TimeProvider, shard,
-    shard::{Replica, Replication},
 };
 
 use crate::event::{
     AcceptorId, Ballot, DamagedRecord, Event, MatchmakerRef, MatchmakerReport, NodeReport,
     Registry, VoteRecord,
 };
-use crate::topology::{GROUP, PROCESSES, Shape, Task, TaskId, Topology};
+use crate::level::Level;
+use crate::topology::{Group, PROCESSES, Shape, Task, TaskId, Topology};
 
 /// How long a process that crashed itself on a failed disk stays down, in
 /// milliseconds: the time a supervisor takes to start it again.
@@ -88,6 +90,13 @@ pub trait Tasks: Send + Sync + 'static {
         PROCESSES
     }
 
+    /// The groups of processes of the system: one group of
+    /// [`Tasks::process_count`] processes for every role ([`Group::all`])
+    /// unless the system splits its roles.
+    fn groups(&self) -> Vec<Group> {
+        vec![Group::all(self.process_count())]
+    }
+
     /// Runs `task` until it stops or the process reboots. The task finds
     /// its peers in `topology`, and reports through `recorder` from the
     /// wrappers around its storage and its network.
@@ -107,21 +116,35 @@ pub trait Tasks: Send + Sync + 'static {
 }
 
 /// Registers the processes of the runner in `builder`: one group of
-/// [`Tasks::process_count`] processes that run the tasks of `tasks`.
+/// processes for each group of [`Tasks::groups`], with the fault rule of
+/// the group and the kinds of fault that `level` gives it.
 #[must_use]
-pub fn processes<T: Tasks>(builder: SimulationBuilder, tasks: Arc<T>) -> SimulationBuilder {
-    builder.processes(tasks.process_count(), move || {
-        Box::new(Runner {
-            tasks: Arc::clone(&tasks),
-        })
-    })
+pub fn processes<T: Tasks>(
+    mut builder: SimulationBuilder,
+    tasks: &Arc<T>,
+    level: Level,
+) -> SimulationBuilder {
+    for group in tasks.groups() {
+        let tasks = Arc::clone(tasks);
+        let name = group.name;
+        builder = builder
+            .processes(group.processes.clone(), move || {
+                Box::new(Runner {
+                    tasks: Arc::clone(&tasks),
+                    group: name,
+                })
+            })
+            .faults(group.faults)
+            .only(&level.kinds(group.holds));
+    }
+    builder
 }
 
 /// The topology of the seed, for a workload: the same that the processes
 /// see.
 #[must_use]
 pub fn topology<T: Tasks>(ctx: &SimContext, tasks: &T) -> Topology {
-    Topology::of(ctx, |ctx| tasks.draw(ctx))
+    Topology::of(ctx, &tasks.groups(), |ctx| tasks.draw(ctx))
 }
 
 /// The time of the simulation, in milliseconds.
@@ -132,12 +155,14 @@ fn now_ms(ctx: &SimContext) -> u64 {
 /// One process of the runner. moonpool creates a fresh one at each boot.
 struct Runner<T> {
     tasks: Arc<T>,
+    /// The name of its group.
+    group: &'static str,
 }
 
 #[async_trait]
 impl<T: Tasks> Process for Runner<T> {
     fn name(&self) -> &str {
-        GROUP
+        self.group
     }
 
     async fn run(&mut self, ctx: &SimContext) -> SimulationResult<()> {
@@ -149,14 +174,10 @@ impl<T: Tasks> Process for Runner<T> {
             ))
         })?;
         if !topology.holders.is_empty() {
-            let replicas = topology
-                .holder_addresses()
-                .into_iter()
-                .map(Replica::new)
-                .collect();
             shard!(
                 "journal",
-                current = Replication::tolerates(replicas, topology.tolerates, topology.tolerates)
+                keep = Keep::Majority,
+                members = topology.holder_addresses()
             );
         }
         let registry = Registry::of(ctx.state());

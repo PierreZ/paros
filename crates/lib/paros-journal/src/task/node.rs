@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use moonpool_buggify::hint;
-use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry, Outcome};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
@@ -75,9 +74,15 @@ struct Node<'a, S, N> {
     /// The token of the next read.
     next_read: u64,
     /// The configurations that this node last declared to a simulation as
-    /// the leader: the hosts of the configurations before the move, and of
-    /// the configuration it leads with.
-    declared: Option<(Vec<Vec<String>>, Vec<String>)>,
+    /// the leader: the hosts of the last configuration before the move, and
+    /// of the configuration it leads with.
+    declared: Option<(
+        Option<Vec<String>>,
+        Vec<String>,
+        moonpool_buggify::shard::Keep,
+    )>,
+    /// The beats since this node last declared as the leader.
+    beats_since_declared: u64,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -167,7 +172,6 @@ where
     }
     let core = ColocatedNode::new(&image, config.core_limits());
     drop(image);
-    crate::shard::nodes_intact(config);
     let mut node = Node {
         id,
         config,
@@ -180,6 +184,7 @@ where
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
+        beats_since_declared: 0,
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -198,6 +203,7 @@ where
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
+            node.storage.scrub().await.map_err(TaskError::Storage)?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
                 return Ok(());
@@ -213,6 +219,7 @@ where
             }
             First::Right(()) => {
                 node.beat();
+                node.storage.scrub().await.map_err(TaskError::Storage)?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
                     return Ok(());
@@ -252,6 +259,8 @@ where
                 self.call(reply_to, id, call).await?;
             }
             Packet::AskFeedback { reply_to } => {
+                // The declaration follows the feedback it answers with.
+                self.declare();
                 let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
                 let _ = self.network.send(&reply_to, feedback).await;
             }
@@ -263,11 +272,10 @@ where
     }
 
     /// Declares to a simulation the configurations in force, when this
-    /// node leads and they changed since its last declaration
-    /// ([`crate::shard`]). A node that does not lead declares nothing: its
-    /// last declaration stays, and only makes the simulation stricter. It
-    /// forgets what it declared, so that it declares again when it leads
-    /// again.
+    /// node leads and they changed since its last declaration, or every
+    /// [`shard::RENEW_BEATS`] beats ([`crate::shard`]). A node that does
+    /// not lead declares nothing. It forgets what it declared, so that it
+    /// declares again when it leads again.
     fn declare(&mut self) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -280,23 +288,26 @@ where
             return;
         };
         let host = |address: &Address| self.network.host(address);
-        let prior: Vec<Vec<String>> = leading
-            .prior
-            .iter()
-            .map(|config| shard::hosts(self.config, config.members(), &host))
-            .collect();
-        let now = shard::hosts(self.config, self.core.acceptors().members(), &host);
-        let view = (prior, now);
-        if self.declared.as_ref() == Some(&view) {
+        // The last prior configuration only: a declaration names at most
+        // two sets ([`crate::shard`]).
+        let prior_config = leading.prior.last();
+        let prior: Option<Vec<String>> =
+            prior_config.map(|config| shard::hosts(self.config, config.members(), &host));
+        let members = self.core.acceptors().members();
+        let now = shard::hosts(self.config, members, &host);
+        let keep = shard::keep_for(
+            std::iter::once(members.len()).chain(prior_config.map(|config| config.members().len())),
+        );
+        let view = (prior, now, keep);
+        if self.declared.as_ref() == Some(&view) && self.beats_since_declared < shard::RENEW_BEATS {
             return;
         }
-        let now = shard::replication(std::slice::from_ref(&view.1));
-        if view.0.is_empty() {
-            self.declare_nodes(now, None);
-        } else {
-            self.declare_nodes(shard::replication(&view.0), Some(now));
+        match &view.0 {
+            None => shard::declare_nodes(self.config, keep, &view.1, None),
+            Some(prior) => shard::declare_nodes(self.config, keep, prior, Some(&view.1)),
         }
         self.declared = Some(view);
+        self.beats_since_declared = 0;
     }
 
     /// Declares to a simulation the move from `from` to `target` that this
@@ -311,30 +322,11 @@ where
             return;
         }
         let host = |address: &Address| self.network.host(address);
+        let keep = shard::keep_for([from.len(), target.len()]);
         let from = shard::hosts(self.config, from, &host);
         let target = shard::hosts(self.config, target, &host);
-        self.declare_nodes(
-            shard::replication(&[from]),
-            Some(shard::replication(&[target])),
-        );
+        shard::declare_nodes(self.config, keep, &from, Some(&target));
         self.declared = None;
-    }
-
-    /// The one place that declares the nodes of the journal: `current`, and
-    /// `next` during a move, in the name of this node. A simulation keys
-    /// the aim of its faults by the site of the `shard!` that starts a move,
-    /// so every move of the nodes starts at this one site. Any leader that
-    /// declares the target of a move as `current` ends it; only this node
-    /// aborts a move that it declared.
-    fn declare_nodes(&self, current: Replication, next: Option<Replication>) {
-        let name = shard::nodes(self.config.journal);
-        let by = shard::declarer(self.id);
-        match next {
-            None => moonpool_buggify::shard!(name, by = by, current = current),
-            Some(next) => {
-                moonpool_buggify::shard!(name, by = by, current = current, next = next);
-            }
-        }
     }
 
     /// The operator asks this node to retire. It retires when
@@ -474,6 +466,7 @@ where
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
     fn beat(&mut self) {
+        self.beats_since_declared = self.beats_since_declared.saturating_add(1);
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
@@ -486,6 +479,9 @@ where
         self.reading.retain(|_, reading| fresh(&reading.call));
         self.taken
             .retain(|_, since| now.saturating_sub(*since) <= keep);
+        // A tick can end a CheckQuorum window, so the members that hold the
+        // log can change with no batch to persist.
+        self.declare();
     }
 
     /// Does the node take the call `id` of `reply_to`? Only its first copy:

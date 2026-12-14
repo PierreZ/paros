@@ -37,9 +37,7 @@
 //!    journal controller replaces a silent member with such a spare, so a
 //!    wiped member with a fresh spare free is a heal that did not end. With
 //!    no fresh spare left, the journal cannot heal, and that is the
-//!    contract of the controller. The kill policy of the system keeps a
-//!    fresh spare for each lost node until its heal ends, but the
-//!    controller can still give it to a member that only restarts.
+//!    contract of the controller.
 //! 6. No matchmaker of the set in force (the highest generation that a
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in

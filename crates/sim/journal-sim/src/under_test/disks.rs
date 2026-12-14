@@ -10,10 +10,11 @@
 //! [`Disks`] is what the program knows outside the processes, in the state
 //! of the iteration: which stores it formatted. The program formats the
 //! stores of a task once, at the first boot of the task; a format that a
-//! crash interrupted is done again at the next boot. When moonpool wiped
-//! the disk of a process, each of its nodes is blank ([`Disks::wipe`]): its
-//! store holds no identity mark, and the node never runs again under its
-//! id. Only the planted break formats a blank node again
+//! crash interrupted is done again at the next boot. A store formatted
+//! before a wipe of its process is lost ([`Disks::wiped`]): moonpool
+//! deletes every file of a process that it wipes. The node is then blank
+//! ([`Disks::wipe`]): its store holds no identity mark, and the node never
+//! runs again under its id. Only the planted break formats a blank node again
 //! ([`Disks::format_again`]). When a store of a task refused on evidence of
 //! damage (`paros_journal_moonpool::storage::is_damage`), the task is
 //! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
@@ -23,7 +24,10 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use moonpool_sim::{SimContext, SimStorageProvider, StateHandle};
+use moonpool_sim::{
+    SIM_FAULT_EVENT_NAME, SimContext, SimStorageProvider, SimulationLayerHandle, StateHandle,
+    TraceQuery,
+};
 use paros_consensus::Config;
 use paros_journal_moonpool::storage::{JournalConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{MatchmakerStore, NodeStore};
@@ -39,10 +43,12 @@ use super::JOURNAL;
 /// What the program knows of the disk of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Disk {
-    /// The stores of the node task are formatted.
-    Formatted,
-    /// The store of the matchmaker task is formatted.
-    Matchmaker,
+    /// The stores of the node task are formatted, when its process had
+    /// had `wipes` wipes ([`wipes`]).
+    Formatted { wipes: usize },
+    /// The store of the matchmaker task is formatted, when its process
+    /// had had `wipes` wipes.
+    Matchmaker { wipes: usize },
     /// The disk of a node after a wipe: its store holds no identity mark.
     Blank,
     /// A store of the task refused on evidence of damage: the task lost
@@ -77,24 +83,24 @@ fn matchmaker_dir(task: TaskId) -> String {
 /// The first part of the name of the directory of a matchmaker store.
 const MATCHMAKER_PREFIX: &str = "matchmaker-";
 
-/// Is `path` a file of a matchmaker store, or its directory?
-///
-/// Matchmaker stores take no storage fault: the behaviour of a matchmaker
-/// whose store fails is decided in #1770 (matchmaker faults in
-/// journal-sim), so its files are exempt
-/// from every storage fault family, at every level. A matchmaker still
-/// reboots, and its unsynced writes still resolve to old or new on a
-/// crash. The test is on a whole component of the path, so a file that the
-/// store writes and renames in its directory is exempt too. moonpool also
-/// guards each directory that holds an exempt entry, so the `journal`
-/// directory of a process that runs a matchmaker never fails a directory
-/// sync, also for the nodes of that process.
+/// How many times moonpool wiped the disk of the process at `ip` so far:
+/// its crashes that deleted every file of the process, from the faults of
+/// the timeline.
 #[must_use]
-pub fn is_matchmaker_path(path: &str) -> bool {
-    path.split('/').any(|part| {
-        part.strip_prefix(MATCHMAKER_PREFIX)
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-    })
+pub fn wipes(ctx: &SimContext, ip: &str) -> usize {
+    wipes_in(ctx.observability(), ip)
+}
+
+/// How many wipes of the process at `ip` the timeline of `obs` holds.
+fn wipes_in(obs: &SimulationLayerHandle, ip: &str) -> usize {
+    obs.snapshot(SIM_FAULT_EVENT_NAME)
+        .iter()
+        .filter(|event| {
+            event.str("kind") == Some("process_force_kill")
+                && event.str("ip") == Some(ip)
+                && event.str("cause") == Some("crash_and_wipe")
+        })
+        .count()
 }
 
 impl Disks {
@@ -115,7 +121,7 @@ impl Disks {
 
     /// Are the stores of node `task` formatted?
     fn formatted(&self, task: TaskId) -> bool {
-        self.lock().get(&task) == Some(&Disk::Formatted)
+        matches!(self.lock().get(&task), Some(Disk::Formatted { .. }))
     }
 
     /// The stores of node `task`: its store and the store of its handover
@@ -157,16 +163,36 @@ impl Disks {
             node,
         )
         .await?;
-        self.lock().insert(task, Disk::Formatted);
+        let wipes = wipes(ctx, ctx.my_ip());
+        self.lock().insert(task, Disk::Formatted { wipes });
         Ok(())
     }
 
-    /// Records that moonpool wiped the disk of node `task`: the node is
-    /// blank now. A disk that the node did not format yet is blank too: the
-    /// machine lost it, and the node never runs under its id. Returns
+    /// Did moonpool wipe the disk of `task`, on the process at `ip`, since
+    /// the program formatted its store? A wipe deletes every file of the
+    /// process. A task that the program did not format yet lost nothing:
+    /// it formats its store at its first boot, as a fresh machine does.
+    #[must_use]
+    pub fn wiped(&self, ctx: &SimContext, task: TaskId, ip: &str) -> bool {
+        let formatted = match self.lock().get(&task) {
+            Some(Disk::Formatted { wipes } | Disk::Matchmaker { wipes }) => *wipes,
+            Some(Disk::Blank | Disk::Damaged) | None => return false,
+        };
+        wipes(ctx, ip) > formatted
+    }
+
+    /// Is node `task`, on the process at `ip`, lost for good: wiped (the
+    /// wipe may not have reached its next boot yet), blank, or damaged?
+    #[must_use]
+    pub fn gone(&self, ctx: &SimContext, task: TaskId, ip: &str) -> bool {
+        self.blank(task) || self.damaged(task) || self.wiped(ctx, task, ip)
+    }
+
+    /// Records that moonpool wiped the disk of node `task` ([`Disks::wiped`]):
+    /// the node is blank now, and it never runs under its id again. Returns
     /// whether the node lost its disk now (`false` when it was blank
-    /// already), so that the loss is recorded once, also for a node that
-    /// never ran: the judges must know every node that is gone for good.
+    /// already), so that the loss is recorded once: the judges must know
+    /// every node that is gone for good.
     #[must_use]
     pub fn wipe(&self, task: TaskId) -> bool {
         self.lock().insert(task, Disk::Blank) != Some(Disk::Blank)
@@ -221,10 +247,11 @@ impl Disks {
     pub async fn matchmaker(&self, ctx: &SimContext, task: TaskId) -> io::Result<MatchmakerDisk> {
         let provider = ctx.storage().clone();
         let id = journal_id(JOURNAL, StoreKind::Matchmaker, u64::from(task.0));
-        if self.lock().get(&task) != Some(&Disk::Matchmaker) {
+        if !matches!(self.lock().get(&task), Some(Disk::Matchmaker { .. })) {
+            let wipes = wipes(ctx, ctx.my_ip());
             MatchmakerStore::format(provider.clone(), &matchmaker_dir(task), id, store_config())
                 .await?;
-            self.lock().insert(task, Disk::Matchmaker);
+            self.lock().insert(task, Disk::Matchmaker { wipes });
         }
         Ok(MatchmakerStore::new(
             provider,
@@ -237,39 +264,39 @@ impl Disks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Disk, Disks, is_matchmaker_path, matchmaker_dir, node_dir};
+    use moonpool_sim::{ProcessKillKind, SimFaultEvent, SimulationLayer};
+
+    use super::{Disk, Disks, wipes_in};
     use crate::topology::TaskId;
 
+    /// The wipes are read from the faults that moonpool records, in the
+    /// words moonpool writes them: a crash is no wipe, and a wipe of
+    /// another process is not this one's.
     #[test]
-    fn only_the_matchmaker_stores_are_exempt_from_storage_faults() {
-        let matchmaker = matchmaker_dir(TaskId(7));
-        assert!(is_matchmaker_path(&matchmaker));
-        assert!(is_matchmaker_path(&format!(
-            "{matchmaker}/00000000000000000004.data"
-        )));
-        assert!(is_matchmaker_path(&format!("/sim/{matchmaker}/meta.tmp")));
-        assert!(!is_matchmaker_path(&node_dir(TaskId(7))));
-        assert!(!is_matchmaker_path(&format!(
-            "{}/x.data",
-            node_dir(TaskId(7))
-        )));
-        assert!(!is_matchmaker_path("journal"));
-        assert!(!is_matchmaker_path("journal/matchmaker-"));
-        assert!(!is_matchmaker_path("journal/matchmaker-7x/a.data"));
+    fn a_wipe_is_read_from_the_timeline() {
+        let (obs, _guard) = SimulationLayer::new().install();
+        let kill = |ip: &str, cause| SimFaultEvent::ProcessForceKill {
+            ip: ip.to_owned(),
+            cause,
+        };
+        obs.record_sim_fault(1, &kill("10.0.1.1", ProcessKillKind::Crash));
+        assert_eq!(wipes_in(&obs, "10.0.1.1"), 0, "a crash is no wipe");
+        obs.record_sim_fault(2, &kill("10.0.1.1", ProcessKillKind::CrashAndWipe));
+        obs.record_sim_fault(3, &kill("10.0.1.2", ProcessKillKind::CrashAndWipe));
+        obs.record_sim_fault(4, &kill("10.0.1.1", ProcessKillKind::CrashAndWipe));
+        assert_eq!(wipes_in(&obs, "10.0.1.1"), 2);
+        assert_eq!(wipes_in(&obs, "10.0.1.2"), 1);
     }
 
     #[test]
-    fn a_wipe_counts_once_also_before_the_first_format() {
+    fn a_wipe_counts_once() {
         let disks = Disks::default();
-        // A node that never formatted its disk loses it all the same.
+        disks.lock().insert(TaskId(2), Disk::Formatted { wipes: 0 });
         assert!(
-            disks.wipe(TaskId(1)),
-            "a wipe before the first format is a loss"
+            disks.wipe(TaskId(2)),
+            "a wipe of a formatted disk is a loss"
         );
-        assert!(disks.blank(TaskId(1)));
-        assert!(!disks.wipe(TaskId(1)), "a blank disk is lost once");
-        disks.lock().insert(TaskId(2), Disk::Formatted);
-        assert!(disks.wipe(TaskId(2)));
-        assert!(!disks.wipe(TaskId(2)));
+        assert!(disks.blank(TaskId(2)));
+        assert!(!disks.wipe(TaskId(2)), "a blank disk is lost once");
     }
 }

@@ -6,11 +6,11 @@ use std::io;
 
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{
-    CommitError, Journal, JournalConfig, JournalId, LayoutShard, OpenError, ReadError, Recovery,
+    CommitError, Journal, JournalConfig, JournalId, OpenError, ReadError, Recovery, ScrubError,
 };
 use paros_consensus::journal::JournalId as ParosJournal;
 
-use super::{MERGE_ABOVE, MERGE_BUDGET};
+use super::{MERGE_ABOVE, MERGE_BUDGET, SCRUB_BUDGET};
 
 /// The kind of a store, a part of the id of its moonpool journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,7 @@ pub(super) fn commit_failed(what: &str, error: CommitError) -> io::Error {
             failed(what, error)
         }
         CommitError::BelowFloor { .. }
+        | CommitError::KeyTooLarge { .. }
         | CommitError::MetaTooLarge { .. }
         | CommitError::BatchTooLarge => refused(what, error),
     }
@@ -140,44 +141,42 @@ pub fn is_damage(error: &io::Error) -> bool {
         .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Damage>)
 }
 
-/// The name of the shard of the simulation whose copy the store of `id`
-/// holds (`moonpool_buggify::shard`): the store of a node holds the node's
-/// copy of the shard of the nodes; the
-/// store of a matchmaker holds its copy of the shard of the matchmakers.
-/// The id is the one [`journal_id`] gives. An id that names no kind (only a
-/// test makes one) names no shard: the store publishes nothing.
+/// The name of the shard of the simulation whose records the store of
+/// `id` holds (`moonpool_buggify::shard`, `record!`): the store of a node
+/// holds its node's copy of each slot of the shard of the nodes, a record
+/// for each position. The store of a matchmaker names no shard: its group
+/// takes no storage fault. The id is the one [`journal_id`] gives. An id
+/// that names no node store names no shard.
 pub(super) fn shard_of(id: JournalId) -> Option<String> {
     let journal = ParosJournal(u64::try_from(id.0 >> 64).ok()?);
     match u8::try_from((id.0 >> 56) & 0xff).ok()? {
         k if k == StoreKind::Node as u8 => Some(paros_journal::shard::nodes(journal)),
-        k if k == StoreKind::Matchmaker as u8 => Some(paros_journal::shard::matchmakers(journal)),
         _ => None,
     }
 }
 
-/// Opens the store of `id`, with its layout published in its shard
-/// ([`shard_of`]) as a whole copy: damage anywhere in the store costs the
-/// task its whole copy, because the store refuses on damage to any of its
-/// metainfo, headers or batches. moonpool-journal publishes each new file
-/// before its first write, so a simulation places damage only where the
-/// shard can lose this copy (the shard gate of moonpool-sim), and a crash
-/// with unsynced bytes keeps the page cache when it cannot. Every provider
-/// but a simulator ignores the layout.
+/// `config` with the shard of the store of `id` ([`shard_of`]): moonpool
+/// declares each put of the store as a record of that shard, the position
+/// its identifier, so a simulation damages one slot of one node, not the
+/// whole copy. Every provider but a simulator ignores it.
+fn with_shard(id: JournalId, mut config: JournalConfig) -> JournalConfig {
+    config.shard = shard_of(id);
+    config
+}
+
+/// Opens the store of `id`, its puts declared in its shard
+/// ([`with_shard`]).
 pub(super) async fn open<P: LocalStorageProvider>(
     provider: P,
     dir: &str,
     id: JournalId,
     config: JournalConfig,
 ) -> Result<Option<(Journal<P>, Recovery)>, OpenError> {
-    match shard_of(id) {
-        Some(shard) => {
-            Journal::open_published(provider, dir, id, config, LayoutShard::Whole(shard)).await
-        }
-        None => Journal::open(provider, dir, id, config).await,
-    }
+    Journal::open(provider, dir, id, with_shard(id, config)).await
 }
 
-/// Creates the store of `id` with `meta`, published as [`open`] does.
+/// Creates the store of `id` with `meta`, its puts declared as [`open`]
+/// does.
 pub(super) async fn create<P: LocalStorageProvider>(
     provider: P,
     dir: &str,
@@ -185,13 +184,7 @@ pub(super) async fn create<P: LocalStorageProvider>(
     config: JournalConfig,
     meta: &[u8],
 ) -> Result<Journal<P>, OpenError> {
-    match shard_of(id) {
-        Some(shard) => {
-            Journal::create_published(provider, dir, id, config, meta, LayoutShard::Whole(shard))
-                .await
-        }
-        None => Journal::create(provider, dir, id, config, meta).await,
-    }
+    Journal::create(provider, dir, id, with_shard(id, config), meta).await
 }
 
 /// Deletes every file of `dir`, so that a format starts from nothing: a
@@ -211,19 +204,54 @@ pub(super) async fn clear<P: LocalStorageProvider>(provider: &P, dir: &str) -> i
 }
 
 /// Merges the oldest file pairs of `journal` when it holds more than
-/// [`MERGE_ABOVE`] of them. A copy that changed in memory refuses the merge
+/// [`MERGE_ABOVE`] of them, or damage that only a merge removes (a damaged
+/// entry that no key points at any more,
+/// [`Journal::holds_stale_damage`]). A copy that changed in memory refuses the merge
 /// with nothing written; the next commit tries again.
 ///
 /// # Errors
 ///
 /// The merge failed after a write: the journal is poisoned.
 pub(super) async fn merge<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
-    if journal.pairs().len() <= MERGE_ABOVE {
+    if journal.pairs().len() <= MERGE_ABOVE && !journal.holds_stale_damage() {
         return Ok(());
     }
     match journal.merge(MERGE_BUDGET).await {
         Ok(_) | Err(CommitError::CopyChanged { .. }) => Ok(()),
         Err(failed) => Err(commit_failed("a merge failed", failed)),
+    }
+}
+
+/// Checks about [`SCRUB_BUDGET`] bytes of `journal` against the device,
+/// and repairs what moonpool can repair alone: a metainfo copy, a file
+/// header, a hint record from its entry. A running store so sees rot
+/// before a second fault makes the next open refuse.
+///
+/// # Errors
+///
+/// - The scrub found a damaged entry: an operating failure ([`failed`]).
+///   The task stops, its process restarts, and the load hands the entry
+///   to the core as a faulty entry, which the node repairs from its peers.
+/// - A hint record and its entry are both damaged: a refusal on evidence
+///   of damage ([`damaged`]), as the next open would give.
+/// - The provider failed, or an earlier failure poisoned the journal
+///   ([`failed`]): the next load reads what the disk holds.
+pub(super) async fn scrub<P: LocalStorageProvider>(journal: &mut Journal<P>) -> io::Result<()> {
+    match journal.scrub(SCRUB_BUDGET).await {
+        Ok(scrub) if scrub.damaged.is_empty() => Ok(()),
+        Ok(scrub) => {
+            let positions: Vec<u64> = scrub
+                .damaged
+                .iter()
+                .map(|(position, _)| *position)
+                .collect();
+            Err(failed(
+                "a scrub found damaged records",
+                format!("positions {positions:?}"),
+            ))
+        }
+        Err(error @ ScrubError::DoubleFault { .. }) => Err(damaged("a scrub", error)),
+        Err(error) => Err(failed("a scrub failed", error)),
     }
 }
 
@@ -256,7 +284,7 @@ mod tests {
             open_failed("open", OpenError::MetaLost),
             open_failed("open", OpenError::LostBatch { batch: 3 }),
             open_failed("open", OpenError::DoubleFault { batch: 3, index: 0 }),
-            read_failed("read", ReadError::Empty { position: 7 }),
+            read_failed("read", ReadError::Empty { key: 7 }),
         ] {
             assert!(is_damage(&error), "{error}");
         }
@@ -275,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn each_store_names_its_shard() {
+    fn a_node_store_names_its_shard() {
         let journal = ParosJournal(7);
         let nodes = paros_journal::shard::nodes(journal);
         assert_eq!(
@@ -284,7 +312,8 @@ mod tests {
         );
         assert_eq!(
             shard_of(journal_id(journal, StoreKind::Matchmaker, 3)),
-            Some(paros_journal::shard::matchmakers(journal))
+            None,
+            "a matchmaker store declares no record"
         );
         assert_eq!(shard_of(JournalId(1)), None);
     }
@@ -300,10 +329,7 @@ mod tests {
             "open",
             OpenError::DoubleFault { batch: 3, index: 0 }
         )));
-        assert!(refuses(&read_failed(
-            "read",
-            ReadError::Empty { position: 7 }
-        )));
+        assert!(refuses(&read_failed("read", ReadError::Empty { key: 7 })));
     }
 
     #[test]
@@ -314,10 +340,7 @@ mod tests {
         )));
         assert!(refuses(&commit_failed(
             "commit",
-            CommitError::BelowFloor {
-                position: 1,
-                floor: 2
-            }
+            CommitError::BelowFloor { key: 1, floor: 2 }
         )));
         assert!(refuses(&refused("a store", "it persists before a load")));
     }

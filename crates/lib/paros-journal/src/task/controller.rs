@@ -351,8 +351,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
     /// did not report it was named, that no matchmaker holds retired, whose
-    /// retirement no check marked, and that no refused reconfiguration
-    /// added.
+    /// retirement no check marked, that no refused reconfiguration added,
+    /// and whose machine holds no member of a configuration that a fresh
+    /// node reports ([`Self::member_hosts`]).
     fn spare_nodes(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -360,10 +361,34 @@ impl<'a, N: Network> Controller<'a, N> {
                 .get(id)
                 .is_some_and(|aged| aged.feedback.retire_mark.checked)
         };
+        let taken = self.member_hosts();
+        let free = |id: &NodeId| {
+            self.config
+                .nodes
+                .get(id)
+                .is_some_and(|address| !taken.contains(&self.network.host(address)))
+        };
         self.config
             .spares()
             .into_iter()
             .filter(|id| !self.named.contains(id) && !self.refused.contains(id) && !checked(id))
+            .filter(free)
+            .collect()
+    }
+
+    /// The machines ([`Network::host`]) of the members of every
+    /// configuration that a fresh node reports. A journal keeps one copy
+    /// on each machine: a spare on the machine of a member would be a
+    /// second copy that one fault of that machine takes with the first, so
+    /// the journal could lose more copies than its configuration survives.
+    fn member_hosts(&self) -> BTreeSet<String> {
+        self.view
+            .nodes()
+            .values()
+            .filter(|aged| aged.age <= self.policy.max_age)
+            .flat_map(|aged| aged.feedback.acceptors.members().iter())
+            .filter_map(|id| self.config.nodes.get(id))
+            .map(|address| self.network.host(address))
             .collect()
     }
 
@@ -542,6 +567,7 @@ mod tests {
     use super::*;
 
     /// A network that records each packet it sends and delivers nothing.
+    /// The host of an address is its part before a `/`.
     #[derive(Default)]
     struct Recording(RefCell<Vec<(Address, Packet)>>);
 
@@ -556,7 +582,7 @@ mod tests {
         }
 
         fn host(&self, address: &Address) -> String {
-            address.0.clone()
+            address.0.split('/').next().unwrap_or_default().to_owned()
         }
     }
 
@@ -633,6 +659,36 @@ mod tests {
         let mut spare = feedback(&config, 4);
         spare.retirement_unchecked = Some(Ballot::zero());
         take(&mut controller, Packet::Feedback(Feedback::Node(spare)));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_on_the_machine_of_a_member_is_not_offered() {
+        // Spare 4 shares the machine of member 1; spare 5 has a machine of
+        // its own.
+        let nodes = [
+            (1, "m1/node-1"),
+            (2, "m2/node-2"),
+            (3, "m3/node-3"),
+            (4, "m1/node-4"),
+            (5, "m5/node-5"),
+        ]
+        .map(|(n, address)| (NodeId(n), Address(address.to_owned())));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members([1, 2, 3].map(NodeId));
+        let mut controller = controller(&config);
+        // With no fresh feedback, no member is known: both spares stand.
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+        take(
+            &mut controller,
+            Packet::Feedback(Feedback::Node(feedback(&config, 2))),
+        );
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // A feedback that ages out no longer names the machines.
+        for _ in 0..=POLICY.max_age {
+            controller.view.tick();
+        }
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 

@@ -397,3 +397,39 @@ fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
     world.settle(0);
     assert_eq!(world.chosen_at(2).members(), [0, 3, 4].map(MatchmakerId));
 }
+
+#[test]
+fn an_owner_that_meets_a_chosen_set_tells_its_members() {
+    let config = journal();
+    let mut world = World::new(&config);
+    // The handover to {2, 3, 4} chooses its set, and 0 and 1 learn it, but
+    // every `Chosen` to a member of the set is lost and the owner stops: no
+    // member of the set serves it, so none can publish it.
+    world.lose = |to, packet| {
+        ["mm-2", "mm-3", "mm-4"].contains(&to.0.as_str())
+            && matches!(
+                packet,
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { .. },
+                    ..
+                }))
+            )
+    };
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    for member in [2, 3, 4] {
+        assert!(
+            !world.matchmakers[&MatchmakerId(member)].feedback().active,
+            "{member} missed it"
+        );
+    }
+    // The next owner stops the set before it, 0 and 1 name the chosen set,
+    // and the owner tells each member of it.
+    world.lose = |_, _| false;
+    world.boot(101, 1_000);
+    world.run(101, &first_set(), [0, 1, 3]);
+    world.settle(0);
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}

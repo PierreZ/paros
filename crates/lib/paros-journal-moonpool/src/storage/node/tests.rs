@@ -76,7 +76,7 @@ fn accept(slot: u64, at: Ballot, command: Command) -> WriteOp {
 
 async fn formatted(dir: &Dir, journal: JournalConfig) -> NodeStore<TokioStorageProvider> {
     let provider = TokioStorageProvider::new();
-    NodeStore::format(provider.clone(), dir.path(), ID, journal, config())
+    NodeStore::format(provider.clone(), dir.path(), ID, journal.clone(), config())
         .await
         .expect("format");
     NodeStore::new(provider, dir.path(), ID, journal)
@@ -344,7 +344,7 @@ fn a_vote_whose_promise_was_lost_raises_the_promise() {
                 .expect("a journal");
         let payload = postcard::to_allocvec(&write(0, b"vote")).expect("encode");
         let mut batch = Batch::new();
-        batch.put(0, ballot_id(ballot(4, 2)), payload);
+        batch.put(0, 4, ballot_id(ballot(4, 2)), payload);
         journal.commit(batch).await.expect("commit");
         drop(journal);
         let mut store = NodeStore::new(provider, dir.path(), ID, JournalConfig::small());
@@ -421,4 +421,33 @@ fn the_stores_of_a_task_have_distinct_ids() {
     assert_ne!(node, journal_id(journal, StoreKind::Matchmaker, 1));
     assert_ne!(node, journal_id(journal, StoreKind::Node, 2));
     assert_ne!(node, journal_id(ParosJournal(8), StoreKind::Node, 1));
+}
+
+/// The beats of a node scrub its store with no write: damage in the
+/// metainfo file, where no read of a load or a commit looks, is repaired
+/// at the scrub of the [`SCRUB_EVERY`](crate::storage::SCRUB_EVERY)-th beat.
+#[test]
+fn the_beats_repair_a_store_that_takes_no_write() {
+    let dir = Dir::new("node-beat-scrub");
+    run(async {
+        let mut store = formatted(&dir, JournalConfig::small()).await;
+        store.load().await.expect("load");
+        let promise = WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(1, 2)));
+        store.persist(&[promise]).await.expect("persist");
+        // A byte between the two metainfo copies: nothing reads it, and a
+        // simulator that keys no byte there counts the copy lost.
+        let meta = dir.0.join("meta");
+        let at = 3 * 4096;
+        let mut bytes = std::fs::read(&meta).expect("the metainfo file");
+        assert_eq!(bytes[at], 0, "the gap holds zeros");
+        bytes[at] = 0xa5;
+        std::fs::write(&meta, &bytes).expect("write back");
+        let gap = || std::fs::read(&meta).expect("the metainfo file")[at];
+        for _ in 1..crate::storage::SCRUB_EVERY {
+            store.scrub().await.expect("a beat");
+        }
+        assert_eq!(gap(), 0xa5, "no scrub before its beat");
+        store.scrub().await.expect("a beat");
+        assert_eq!(gap(), 0, "the scrub of the beat repairs the gap");
+    });
 }
