@@ -284,6 +284,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
             }
         }
     }
+    /// A matchmaker store takes no storage fault and checks nothing.
+    fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 #[cfg(test)]

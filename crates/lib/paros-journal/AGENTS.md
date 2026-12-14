@@ -37,20 +37,22 @@ data; both do nothing outside a simulation. With the `assertions` feature
 - `src/wire.rs` → `Packet` (the ten calls, the last the feedback to a controller), `Feedback`, `ClientCall`, `ClientAnswer`,
   and for the operator `Members` (with the matchmaker set in force),
   `ChangeRefusal`, `RetireWait`.
-- `src/shard.rs` → the two shards of a journal (its nodes, its
-  matchmakers), each with the rule `Keep::Majority`, and `declare_first`.
-  A `shard!` call is the whole truth: the last call wins, so each shard
-  has one caller. The leader declares the nodes after each batch when its
-  view changed, and every `RENEW_BEATS` beats: `members` the last prior
+- `src/shard.rs` → the shards of a journal, each with the rule
+  `Keep::Majority` of each set: its nodes, the `OLDER` shards of its older
+  prior configurations, its matchmakers; and `declare_first`. A `shard!`
+  call is the whole truth: the last call wins, so each shard has one
+  caller. The leader declares the nodes after each batch when its view
+  changed, and every `RENEW_BEATS` beats: `members` the last prior
   configuration and `next` the one it leads with while that prior's
-  garbage collection is not effective, else `members` alone. A node that
-  starts a move declares `members` the configuration it leaves and `next`
-  the target, before the registration leaves. Only the owner of the
-  matchmaker set (a journal controller) declares the matchmaker shard,
-  once its decree chose a set: the members of the new set that hold the
-  bootstrap, then every member. A prior configuration before the last one
-  is not declared (two sets at most; Pierre, 2026-12-14, #1764 (adopt the
-  fault engine)).
+  garbage collection is not effective, else `members` alone; each older
+  prior configuration in force in a shard of its own (`older`), the
+  others empty. A node that starts a move declares `members` the
+  configuration it leaves and `next` the target, before the registration
+  leaves. Only the owner of the matchmaker set (a journal controller)
+  declares the matchmaker shard, once its decree chose a set: the members
+  of the new set that hold the bootstrap, then every member (Pierre,
+  2026-12-14, #1764 (adopt the fault engine): the leader alone declares the
+  nodes).
 - `src/task.rs` + `src/task/` → `run_node`, `run_matchmaker` and
   `run_controller`: one plain loop each. A node storage loads as
   `Option<Image>`: `None` (no identity mark: wiped, or never formatted)

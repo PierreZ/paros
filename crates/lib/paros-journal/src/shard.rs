@@ -6,12 +6,17 @@
 //! declared shard still keeps what its rule needs (moonpool-buggify,
 //! `shard`). Each call is the whole truth for its shard: the last call
 //! wins. So each shard has one caller, the party that decides its members.
-//! The journal declares two shards, each with the rule "keep a majority":
+//! The journal declares its shards with the rule "keep a majority" of each
+//! set:
 //!
 //! - its nodes ([`nodes`]): the leader declares them, because only the
 //!   leader knows which configurations are in force: the one it leads
 //!   with, and, while the garbage collection of a move is not effective,
-//!   the one before it (`next`: the simulation holds on both). A node that
+//!   the one before it (`next`: the simulation holds on both). A `shard!`
+//!   names at most two sets, so each older prior configuration in force
+//!   has a shard of its own ([`older`], [`OLDER`] of them, empty when the
+//!   leader has no such prior): Phase 1 needs a quorum of every
+//!   configuration in force, so each one keeps a majority. A node that
 //!   starts a move declares it at once, `members` the configuration it
 //!   leaves and `next` the target, before the registration of the target
 //!   leaves: the registration can make the target effective while the
@@ -20,14 +25,12 @@
 //!   [`RENEW_BEATS`] beats, so that a late call of a deposed leader stands
 //!   only for a short time.
 //!
-//!   A declaration names every member of each configuration. A member
-//!   that holds nothing yet (a spare whose disk was wiped before a move
-//!   named it) is no copy for the simulation until a record of the
+//!   A declaration names the host of every member of each configuration.
+//!   A member that holds nothing yet (a spare whose disk was wiped before
+//!   a move named it) is no copy for the simulation until a record of the
 //!   journal lands on its disk: the journal names its records
 //!   (`JournalConfig::shard` of moonpool-journal), and the fault engine
-//!   counts a copy that a call adds only once its disk holds one. The rule
-//!   counts the largest configuration ([`keep_for`]): keep at least a
-//!   majority of it.
+//!   counts a copy that a call adds only once its disk holds one.
 //! - its matchmakers ([`matchmakers`]): the owner of the matchmaker set,
 //!   a journal controller, declares it when its handover chose a set: the
 //!   members that hold the bootstrap of the new set (each one holds a
@@ -40,11 +43,11 @@
 //! simulation, every declaration is inert: nothing is evaluated and
 //! nothing is recorded.
 //!
-//! A leader with more than one prior configuration declares only the last
-//! one, and the configurations that only the registry of a matchmaker
-//! holds (the belief of a stale campaign) are not declared: the `shard!`
-//! of the simulation names at most two sets (#1764 (adopt the fault
-//! engine)).
+//! The configurations that only the registry of a matchmaker holds (the
+//! belief of a stale campaign that no leader adopted) are not declared,
+//! and a deposed leader that does not know it yet can declare its view
+//! for up to [`RENEW_BEATS`] beats: both are entries of
+//! `docs/architecture/12-known-limits-v1.md`.
 
 use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
@@ -66,44 +69,48 @@ pub fn nodes(journal: JournalId) -> String {
     format!("journal {} nodes", journal.0)
 }
 
+/// How many older prior configurations a leader declares, each in a shard
+/// of its own ([`older`]). A leader with more prior configurations than
+/// `OLDER + 1` leaves the oldest undeclared, and the declared check of
+/// journal-sim turns the seed red.
+pub const OLDER: usize = 3;
+
+/// The name of the shard of the `index`-th older prior configuration of
+/// `journal`, counted from the one before the last prior configuration.
+#[must_use]
+pub fn older(journal: JournalId, index: usize) -> String {
+    format!("journal {} nodes older {index}", journal.0)
+}
+
 /// The name of the shard of the matchmakers of `journal`.
 #[must_use]
 pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
 }
 
-/// Declares the nodes of the journal of `config`: `members`, and `next`
-/// during a move (the hosts of the nodes of each configuration that hold
-/// its log). Each set must keep `keep` of them: a majority of its
-/// configuration ([`keep_for`]).
-pub(crate) fn declare_nodes(
-    config: &JournalConfig,
-    keep: Keep,
-    members: &[String],
-    next: Option<&[String]>,
-) {
+/// Declares the nodes of the journal of `config`: the hosts `members`, and
+/// `next` during a move. Each set must keep a majority.
+pub(crate) fn declare_nodes(config: &JournalConfig, members: &[String], next: Option<&[String]>) {
     let name = nodes(config.journal);
     match next {
-        None => shard!(name, keep = keep, members = members),
-        Some(next) => shard!(name, keep = keep, members = members, next = next),
+        None => shard!(name, keep = Keep::Majority, members = members),
+        Some(next) => shard!(name, keep = Keep::Majority, members = members, next = next),
     }
 }
 
-/// The rule of a declaration of the configurations of `sizes` members: keep
-/// at least a majority of the largest. A declaration names only the
-/// members that hold the log, which can be fewer than a configuration, so
-/// the rule counts the configuration, not the names: a majority of the
-/// names would let a fault take the last node of a majority of the
-/// configuration. A smaller set must then keep all of its names, which
-/// asks for more than its own majority, never less.
-pub(crate) fn keep_for(sizes: impl IntoIterator<Item = usize>) -> Keep {
-    Keep::AtLeast(
-        sizes
-            .into_iter()
-            .map(|size| size / 2 + 1)
-            .max()
-            .unwrap_or(0),
-    )
+/// Declares the older prior configurations `older` of the journal of
+/// `config` (the hosts of each, oldest first), one shard each, and empties
+/// the shards of [`OLDER`] that no prior fills: an empty set keeps nothing.
+pub(crate) fn declare_older(config: &JournalConfig, older: &[Vec<String>]) {
+    let none: Vec<String> = Vec::new();
+    for index in 0..OLDER {
+        let members = older.get(index).unwrap_or(&none);
+        shard!(
+            self::older(config.journal, index),
+            keep = Keep::Majority,
+            members = members
+        );
+    }
 }
 
 /// Declares the matchmakers of the journal of `config`: `members`, the
@@ -148,7 +155,8 @@ pub(crate) fn matchmaker_hosts(
 /// starts a task: a later call could replace the declaration of a leader.
 pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) {
     let members = hosts(config, &config.members, &host);
-    declare_nodes(config, keep_for([config.members.len()]), &members, None);
+    declare_nodes(config, &members, None);
+    declare_older(config, &[]);
     let set = matchmaker_hosts(config, &config.matchmaker_members, &host);
     declare_matchmakers(config, &set);
 }

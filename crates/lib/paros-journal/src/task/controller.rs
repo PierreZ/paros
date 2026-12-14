@@ -165,6 +165,11 @@ struct Controller<'a, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     resend_in: u64,
+    /// The chosen set that this controller met as the successor of the
+    /// set it stopped, while a member of it does not serve it: the
+    /// controller tells its members again on each re-send of the beat
+    /// ([`handover`]).
+    superseded: Option<paros_consensus::membership::MatchmakerSet>,
     /// The beats with no progress after which this controller gives up its
     /// handover ([`handover::patience_after_give_up`]).
     patience: u64,
@@ -212,6 +217,7 @@ impl<'a, N: Network> Controller<'a, N> {
             next_call: first_call(random),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
+            superseded: None,
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,

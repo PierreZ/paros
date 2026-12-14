@@ -24,7 +24,7 @@ use paros_consensus::{Matchmaker, NodeId, journal::JournalId};
 use super::{Controller, Policy};
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Network, Random};
-use crate::wire::Packet;
+use crate::wire::{Feedback, Packet};
 
 /// The packets in flight, shared by every controller of a test.
 type Queue = Rc<RefCell<VecDeque<(Address, Packet)>>>;
@@ -226,7 +226,19 @@ impl<'a> World<'a> {
         for round in 0..400 {
             let quiet = self.deliver_some(16, schedule.rotate_left(round)) == 0;
             let random = Counter(std::cell::Cell::new(u64::from(round)));
+            // Each matchmaker that runs reports to each controller, as a
+            // matchmaker answers the feedback ask of a controller.
+            let feedback: Vec<_> = self
+                .matchmakers
+                .iter()
+                .filter(|(id, _)| !self.down.contains(id))
+                .map(|(_, core)| core.feedback())
+                .collect();
             for controller in self.controllers.values_mut() {
+                for feedback in &feedback {
+                    let packet = Packet::Feedback(Feedback::Matchmaker(feedback.clone()));
+                    done(controller.take(packet));
+                }
                 done(controller.beat_handover(&random));
             }
             let busy = self
@@ -430,6 +442,47 @@ fn an_owner_that_meets_a_chosen_set_tells_its_members() {
     world.lose = |_, _| false;
     world.boot(101, 1_000);
     world.run(101, &first_set(), [0, 1, 3]);
+    world.settle(0);
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}
+
+/// [`an_owner_that_meets_a_chosen_set_tells_its_members`], with the
+/// `Chosen` requests of the second owner lost too: the owner tells the
+/// members again on its beats, until each one serves the set.
+#[test]
+fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
+    let config = journal();
+    let mut world = World::new(&config);
+    world.lose = |to, packet| {
+        ["mm-2", "mm-3", "mm-4"].contains(&to.0.as_str())
+            && matches!(
+                packet,
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { .. },
+                    ..
+                }))
+            )
+    };
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    // The next owner meets the chosen set, and its first `Chosen` requests
+    // are lost as well.
+    world.boot(101, 1_000);
+    world.run(101, &first_set(), [0, 1, 3]);
+    while world.deliver(false) {}
+    for member in [2, 3, 4] {
+        assert!(
+            !world.matchmakers[&MatchmakerId(member)].feedback().active,
+            "{member} missed it"
+        );
+    }
+    assert!(
+        world.controllers[&NodeId(101)].superseded.is_some(),
+        "the owner keeps the set to tell it again"
+    );
+    world.lose = |_, _| false;
     world.settle(0);
     assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
 }

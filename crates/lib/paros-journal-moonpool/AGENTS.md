@@ -47,7 +47,7 @@ moonpool line of the workspace, until moonpool publishes it.
   position is the id): a fault on the disk costs one entry, and the fault
   engine of moonpool-sim keeps each entry on a majority of clean copies.
   A matchmaker store names no shard: it takes no storage fault. A node
-  store scrubs part of its files every `SCRUB_EVERY` commits; damage that
+  store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
   the scrub finds stops the task, the process restarts, and the load hands
   the faulty entries to the core (CTRL), which a leader repairs.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.

@@ -209,10 +209,13 @@ impl<N: Network> Controller<'_, N> {
             // told the successor: each member of the successor that holds
             // the bootstrap and missed the `Chosen` stays inactive for
             // ever, and no member of it serves to publish it (item M3).
-            // The owner that meets the chosen set tells each member.
+            // The owner that meets the chosen set tells each member, and
+            // tells them again on its beats until each one serves it: the
+            // `Chosen` requests can be lost too.
             for member in successor.members() {
                 self.publish_to_matchmaker(successor, *member).await;
             }
+            self.superseded = Some(successor.clone());
         }
         self.flush_handover().await;
     }
@@ -243,6 +246,7 @@ impl<N: Network> Controller<'_, N> {
     /// too long, else re-send what is not answered.
     pub(super) async fn beat_handover(&mut self, random: &impl Random) {
         if !self.handover.is_busy() {
+            self.republish(random).await;
             // The patience raised by give-ups belongs to one set: once the
             // matchmakers report a newer set, it starts again.
             let latest = self
@@ -276,6 +280,43 @@ impl<N: Network> Controller<'_, N> {
         self.resend_in = random.between(low, high);
         self.handover.resend();
         self.flush_handover().await;
+    }
+
+    /// Tells again each member of the chosen set that this controller met
+    /// as a successor ([`Controller::superseded`]) and that does not serve
+    /// it yet, on the re-send cadence of the handover. It stops once every
+    /// member serves the set, or once a matchmaker reports a later set.
+    async fn republish(&mut self, random: &impl Random) {
+        let Some(set) = self.superseded.clone() else {
+            return;
+        };
+        let matchmakers = self.view.matchmakers();
+        let later = matchmakers
+            .values()
+            .any(|aged| aged.feedback.set.generation > set.generation);
+        let missing: Vec<MatchmakerId> = set
+            .members()
+            .iter()
+            .copied()
+            .filter(|member| {
+                !matchmakers.get(member).is_some_and(|aged| {
+                    aged.feedback.active && aged.feedback.set.generation == set.generation
+                })
+            })
+            .collect();
+        if later || missing.is_empty() {
+            self.superseded = None;
+            return;
+        }
+        if self.resend_in > 0 {
+            self.resend_in -= 1;
+            return;
+        }
+        let (low, high) = RESEND_TICKS;
+        self.resend_in = random.between(low, high);
+        for member in missing {
+            self.publish_to_matchmaker(&set, member).await;
+        }
     }
 
     /// Sends the batch of the handover. The reconfigurer keeps nothing on

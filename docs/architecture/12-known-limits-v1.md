@@ -222,3 +222,16 @@ when its part is built again.
     on its own executor. moonpool comes from one git commit until it publishes, so neither
     crate publishes, and stage 1 ends with no release (Pierre, 2026-12-12). The endpoints of
     the network are public: there is no tenant and no token.
+- **L30. What the journal declares to the simulation** (#1764 (adopt the fault engine); Pierre
+  chose on 2026-12-14 that the leader alone declares the nodes). The fault engine of moonpool
+  protects only what the journal declares with `shard!` (`paros_journal::shard`). Three gaps
+  stay:
+  - A configuration that only the registry of a matchmaker holds (the belief of a stale
+    campaign that no leader adopted) is not declared. A later leader needs a quorum of it only
+    when its campaign meets it in `H_b`, and then declares it as a prior configuration.
+  - The last call of a shard wins. A deposed leader that does not know it yet declares its view
+    again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
+    its clock). In that time its view replaces the view of the true leader.
+  - A leader declares at most `OLDER` older prior configurations, each in a shard of its own. A
+    leader with more prior configurations leaves the oldest undeclared, and the declared check
+    of journal-sim turns the seed red: no seed found one.

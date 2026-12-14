@@ -25,6 +25,11 @@ use resend::Resend;
 
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
+/// What a leader declared ([`Node::declare`]): the hosts of its older prior
+/// configurations (oldest first), of its last prior configuration, and of
+/// the configuration it leads with.
+type Declared = (Vec<Vec<String>>, Option<Vec<String>>, Vec<String>);
+
 /// The re-sends of a slot that a proxy leader did not answer, before the
 /// leader runs the slot itself. A journal of this version has no proxy
 /// leader, so the call takes back nothing; the beat still makes it.
@@ -74,13 +79,9 @@ struct Node<'a, S, N> {
     /// The token of the next read.
     next_read: u64,
     /// The configurations that this node last declared to a simulation as
-    /// the leader: the hosts of the last configuration before the move, and
-    /// of the configuration it leads with.
-    declared: Option<(
-        Option<Vec<String>>,
-        Vec<String>,
-        moonpool_buggify::shard::Keep,
-    )>,
+    /// the leader: the hosts of the older prior configurations, of the
+    /// last one before the move, and of the configuration it leads with.
+    declared: Option<Declared>,
     /// The beats since this node last declared as the leader.
     beats_since_declared: u64,
     /// The floors at which an operator's retirement asked the matchmakers
@@ -288,24 +289,24 @@ where
             return;
         };
         let host = |address: &Address| self.network.host(address);
-        // The last prior configuration only: a declaration names at most
-        // two sets ([`crate::shard`]).
-        let prior_config = leading.prior.last();
-        let prior: Option<Vec<String>> =
-            prior_config.map(|config| shard::hosts(self.config, config.members(), &host));
-        let members = self.core.acceptors().members();
-        let now = shard::hosts(self.config, members, &host);
-        let keep = shard::keep_for(
-            std::iter::once(members.len()).chain(prior_config.map(|config| config.members().len())),
-        );
-        let view = (prior, now, keep);
+        // The last prior configuration goes with the one in force; each
+        // older one has a shard of its own ([`crate::shard`]).
+        let mut priors: Vec<Vec<String>> = leading
+            .prior
+            .iter()
+            .map(|config| shard::hosts(self.config, config.members(), &host))
+            .collect();
+        let prior = priors.pop();
+        let now = shard::hosts(self.config, self.core.acceptors().members(), &host);
+        let view = (priors, prior, now);
         if self.declared.as_ref() == Some(&view) && self.beats_since_declared < shard::RENEW_BEATS {
             return;
         }
-        match &view.0 {
-            None => shard::declare_nodes(self.config, keep, &view.1, None),
-            Some(prior) => shard::declare_nodes(self.config, keep, prior, Some(&view.1)),
+        match &view.1 {
+            None => shard::declare_nodes(self.config, &view.2, None),
+            Some(prior) => shard::declare_nodes(self.config, prior, Some(&view.2)),
         }
+        shard::declare_older(self.config, &view.0);
         self.declared = Some(view);
         self.beats_since_declared = 0;
     }
@@ -322,10 +323,9 @@ where
             return;
         }
         let host = |address: &Address| self.network.host(address);
-        let keep = shard::keep_for([from.len(), target.len()]);
         let from = shard::hosts(self.config, from, &host);
         let target = shard::hosts(self.config, target, &host);
-        shard::declare_nodes(self.config, keep, &from, Some(&target));
+        shard::declare_nodes(self.config, &from, Some(&target));
         self.declared = None;
     }
 
@@ -938,6 +938,9 @@ mod tests {
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Err(io::Error::other("this test boots only")))
         }
+        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
     }
 
     /// A network, a clock and random values that a refused boot never uses.
@@ -1003,6 +1006,9 @@ mod tests {
         }
 
         fn persist(&mut self, _writes: &[WriteOp]) -> impl Future<Output = io::Result<()>> {
+            std::future::ready(Ok(()))
+        }
+        fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
             std::future::ready(Ok(()))
         }
     }

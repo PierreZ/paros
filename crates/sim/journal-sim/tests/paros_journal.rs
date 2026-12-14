@@ -234,6 +234,33 @@ fn the_journal_heals_a_wiped_node() {
     }
 }
 
+/// The planted break of a fault rule past the edge: the fault engine keeps
+/// a majority of the machines of the nodes, spares included, and ignores
+/// the journal's declarations, so a seed with spares can wipe a majority of
+/// a configuration. A seed turns red in the judge of the chain
+/// (acknowledged blocks lost) or in liveness (the journal stops for good).
+/// The same seeds with the journal's declarations stay green
+/// (`the_journal_heals_a_wiped_node`), so the reds come from the rule.
+#[test]
+fn a_wipe_past_the_edge_turns_red() {
+    let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
+        .seeds(WIPE_SEEDS)
+        .run();
+    assert!(
+        !report.red.is_empty(),
+        "no seed turned red: {:?}",
+        report.answers
+    );
+    for red in &report.red {
+        assert!(
+            red.cause.contains("judge chain:") || red.cause.contains("liveness:"),
+            "red for another reason, seed {} (replay it with Campaign::replay): {}",
+            red.seed,
+            red.cause
+        );
+    }
+}
+
 /// The planted break: a node whose disk was wiped runs again under its old
 /// id, on a disk formatted again. The judge of votes turns red, and for no
 /// other reason.

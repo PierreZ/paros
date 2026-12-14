@@ -72,6 +72,9 @@ impl Storage for NodeDisk {
         };
         std::future::ready(written)
     }
+    fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// The disk of a matchmaker: formatted at its creation for a member of the
@@ -90,6 +93,9 @@ impl Storage for MatchmakerDisk {
         for write in writes {
             self.0.borrow_mut().apply(write);
         }
+        std::future::ready(Ok(()))
+    }
+    fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
         std::future::ready(Ok(()))
     }
 }

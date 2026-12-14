@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
 
 use super::disks::node_dir;
-use super::{JOURNAL, NODE};
+use super::{JOURNAL, NODE, SPARE};
 use crate::topology::Topology;
 
 /// The nemesis ([module docs](self)).
@@ -60,7 +60,12 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
     let shard = paros_journal::shard::nodes(JOURNAL);
     // Each live node with a record on its disk, and its records.
     let mut targets = Vec::new();
-    for task in topology.tasks.iter().filter(|task| task.role == NODE) {
+    // A spare that a move made a member holds records too.
+    for task in topology
+        .tasks
+        .iter()
+        .filter(|task| task.role == NODE || task.role == SPARE)
+    {
         let ip = &topology.processes[task.process];
         if ctx.is_dead(ip) {
             continue;
@@ -88,8 +93,11 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
     let (ip, records) = &targets[ctx.random().random_range(0..targets.len())];
     let record = &records[ctx.random().random_range(0..records.len())];
     for (path, bytes) in &record.locations {
-        // Gated: the fault engine refuses the damage where this copy may
-        // not be lost, and leaves the bytes as they are.
+        // Gated: where this copy may not be lost, the fault engine
+        // refuses the damage and leaves the bytes as they are. An error
+        // says that the file is gone (a merge removed it) or that the
+        // bytes are past its durable end: the record moved, and the
+        // strike ends.
         if ctx.corrupt_bytes(ip, path, bytes.clone()).is_err() {
             break;
         }

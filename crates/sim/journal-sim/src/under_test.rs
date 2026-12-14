@@ -79,6 +79,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::{self, Either};
 use moonpool_rpc::{RpcConfig, RpcDriver};
+use moonpool_sim::Keep;
 use moonpool_sim::shard::Replica;
 use moonpool_sim::{
     GroupFaults, RandomProvider, Shards, SimContext, SimProviders, SimTimeProvider,
@@ -282,6 +283,11 @@ pub struct ParosJournal {
     /// accept below its durable promise, writes the vote and answers it
     /// (`stale`).
     stale_accepts: bool,
+    /// The planted break of a fault rule past the edge: the network of each
+    /// node names one machine as the host of every node
+    /// ([`planted::Planted::one_host`]), so the journal declares that one
+    /// machine and the fault engine may wipe every other node.
+    past_the_edge: bool,
     /// The planted break of a change of members ([`planted`]), if any.
     planted: Option<Break>,
 }
@@ -304,17 +310,41 @@ impl ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
+                    one_host: self.one_host(config),
                 },
                 shards: ctx.shards(),
-                hosts: config
-                    .nodes
-                    .iter()
-                    .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
-                    .collect(),
+                hosts: self.declared_hosts(config),
             },
             recorder,
             retiring,
         )
+    }
+
+    /// The one host that every node names in the planted break of a fault
+    /// rule past the edge: the host of the first member. `None` for the
+    /// journal as it is.
+    fn one_host(self, config: &JournalConfig) -> Option<String> {
+        self.past_the_edge
+            .then(|| config.members.first().and_then(|id| config.nodes.get(id)))
+            .flatten()
+            .map(paros_journal_moonpool::address::host)
+    }
+
+    /// The host of each node, as the journal declares it: the one host of
+    /// [`ParosJournal::one_host`] in the planted break of a fault rule past
+    /// the edge, so the declared checks hold there too.
+    fn declared_hosts(self, config: &JournalConfig) -> std::collections::BTreeMap<NodeId, String> {
+        let one_host = self.one_host(config);
+        config
+            .nodes
+            .iter()
+            .map(|(id, address)| {
+                let host = one_host
+                    .clone()
+                    .unwrap_or_else(|| paros_journal_moonpool::address::host(address));
+                (*id, host)
+            })
+            .collect()
     }
 
     /// The journal with the planted break `planted`, which keeps one kind
@@ -324,6 +354,18 @@ impl ParosJournal {
     pub fn planted(planted: Break) -> Self {
         Self {
             planted: Some(planted),
+            ..Self::default()
+        }
+    }
+
+    /// The journal with the planted break of a fault rule past the edge: the
+    /// journal declares one machine as the host of every node, so the
+    /// fault engine may wipe a majority of a configuration. A judge of the
+    /// chain or of liveness must turn red on it.
+    #[must_use]
+    pub fn past_the_edge() -> Self {
+        Self {
+            past_the_edge: true,
             ..Self::default()
         }
     }
@@ -858,6 +900,7 @@ impl Tasks for ParosJournal {
                 inner: Planted {
                     inner: network,
                     planted: self.planted,
+                    one_host: None,
                 },
             };
             // The controller holds the reconfigurer of the matchmaker set:
@@ -1078,7 +1121,12 @@ impl System for ParosJournal {
         if number == 0 {
             // Until a leader declares the configurations in force, the
             // simulation keeps the first one whole.
-            paros_journal::shard::declare_first(&config, paros_journal_moonpool::address::host);
+            let one_host = self.one_host(&config);
+            paros_journal::shard::declare_first(&config, |address| {
+                one_host
+                    .clone()
+                    .unwrap_or_else(|| paros_journal_moonpool::address::host(address))
+            });
         }
         let matchmaker_pool = config
             .matchmakers
@@ -1086,11 +1134,7 @@ impl System for ParosJournal {
             .copied()
             .map(matchmaker_task)
             .collect();
-        let hosts = config
-            .nodes
-            .iter()
-            .map(|(id, address)| (*id, paros_journal_moonpool::address::host(address)))
-            .collect();
+        let hosts = self.declared_hosts(&config);
         let (handle, receiver) = Handle::new(
             config,
             address,
@@ -1379,8 +1423,10 @@ struct Declared<N> {
 }
 
 impl<N> Declared<N> {
-    /// Asserts that the configuration in force in `feedback` of a leader,
-    /// and its last prior configuration, are declared.
+    /// Asserts that each configuration in force in `feedback` of a leader is
+    /// declared: the one it leads with and its last prior configuration in
+    /// the shard of the nodes, and each older prior configuration in its
+    /// own shard, each with the rule "keep a majority".
     ///
     /// # Panics
     ///
@@ -1413,40 +1459,62 @@ impl<N> Declared<N> {
             hosts.dedup();
             hosts
         };
-        let state = self.shards.get(&paros_journal::shard::nodes(JOURNAL));
-        let declared: Vec<Vec<String>> = state
-            .iter()
-            .flat_map(|state| std::iter::once(&state.members).chain(state.next.iter()))
-            .map(|replicas| {
-                let mut hosts: Vec<String> =
-                    replicas.iter().map(|r| r.address().to_owned()).collect();
-                hosts.sort_unstable();
-                hosts.dedup();
-                hosts
-            })
-            .collect();
-        let names = |config: &[String]| declared.iter().any(|set| set == config);
-        let keep = state.as_ref().map(|state| state.keep);
+        // The sets of `shard` (sorted hosts), and whether its rule keeps a
+        // majority of each.
+        let sets = |shard: &str| {
+            let state = self.shards.get(shard);
+            let sets: Vec<Vec<String>> = state
+                .iter()
+                .flat_map(|state| std::iter::once(&state.members).chain(state.next.iter()))
+                .map(|replicas| {
+                    let mut hosts: Vec<String> =
+                        replicas.iter().map(|r| r.address().to_owned()).collect();
+                    hosts.sort_unstable();
+                    hosts.dedup();
+                    hosts
+                })
+                .collect();
+            let majority = state
+                .as_ref()
+                .is_none_or(|state| state.keep == Keep::Majority);
+            (sets, majority)
+        };
+        let (declared, majority) = sets(&paros_journal::shard::nodes(JOURNAL));
+        assert!(
+            majority,
+            "the journal declares its nodes with a rule other than a majority"
+        );
         let config = hosts(feedback.acceptors.members());
         assert!(
-            names(&config),
+            declared.contains(&config),
             "the leader {:?} reports its configuration {config:?} in force, and the journal \
              declares {declared:?}",
             feedback.id
         );
+        let Some((last, older)) = leading.prior.split_last() else {
+            return;
+        };
+        let prior = hosts(last.members());
         assert!(
-            keep.is_some_and(|keep| keep.needs(usize::MAX) > feedback.acceptors.members().len() / 2),
-            "the journal declares the rule {keep:?}, below a majority of {config:?}"
+            declared.contains(&prior),
+            "the leader {:?} reports the prior configuration {prior:?} in force, and the \
+             journal declares {declared:?}",
+            feedback.id
         );
-        if let Some(prior) = leading.prior.last() {
-            let prior = hosts(prior.members());
+        assert_sometimes!(true, "journal-sim: a leader declares a prior configuration");
+        for (index, config) in older.iter().enumerate() {
+            let config = hosts(config.members());
+            let (sets, majority) = sets(&paros_journal::shard::older(JOURNAL, index));
             assert!(
-                names(&prior),
-                "the leader {:?} reports the prior configuration {prior:?} in force, and the \
-                 journal declares {declared:?}",
+                majority && sets.first() == Some(&config) && sets.len() == 1,
+                "the leader {:?} reports the older prior configuration {config:?} in force, and \
+                 the journal declares {sets:?} (a majority: {majority}) as its older prior {index}",
                 feedback.id
             );
-            assert_sometimes!(true, "journal-sim: a leader declares a prior configuration");
+            assert_sometimes!(
+                true,
+                "journal-sim: a leader declares an older prior configuration"
+            );
         }
     }
 }
