@@ -46,6 +46,13 @@ where
     declare(config, &matchmaker, &network, &mut declared, View::Durable);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
+        // A done move of the nodes supersedes, in the book of a
+        // simulation, every stable view of the configuration it left, the
+        // view of this matchmaker too, though its registry still holds
+        // that configuration until a garbage collection lets it go. The
+        // matchmaker cannot see the move, so it declares its view again at
+        // each packet it takes.
+        declare(config, &matchmaker, &network, &mut declared, View::Renew);
         // A request of a node, or a controller that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
@@ -96,6 +103,10 @@ enum View {
     Writing,
     /// The batch is durable: what the matchmaker holds alone.
     Durable,
+    /// As [`View::Durable`], between two batches, and declared again even
+    /// when it did not change: a done move of the nodes can have
+    /// superseded it.
+    Renew,
 }
 
 /// What this matchmaker declared last in this run of its task
@@ -171,6 +182,8 @@ fn declare<N: Network>(
 ///   a chosen set declared before the set is chosen, and each member
 ///   declares before it activates.
 /// - A batch that is being written also keeps the last view.
+/// - A view that did not change is declared again only to renew it
+///   ([`View::Renew`]).
 /// - A matchmaker that holds nothing (a frozen one that a chosen successor
 ///   replaced, or one that is not active and holds no bootstrap) withdraws
 ///   its view once that is durable. The members of the successor declared
@@ -216,12 +229,12 @@ fn plan(
     configurations.dedup();
     if configurations.is_empty() {
         // An active matchmaker with an empty registry needs nothing yet.
-        if !holds && view == View::Durable && *declared != Declared::Withdrawn {
+        if !holds && view != View::Writing && *declared != Declared::Withdrawn {
             return Plan::Withdraw;
         }
         return Plan::Keep;
     }
-    if configurations == last {
+    if configurations == last && view != View::Renew {
         return Plan::Keep;
     }
     Plan::Declare(configurations)

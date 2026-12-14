@@ -162,6 +162,28 @@ fn an_active_matchmaker_declares_its_registry() {
     );
 }
 
+/// A view that did not change is kept, except at a renewal: a done move
+/// of the nodes in a simulation can have superseded it.
+#[test]
+fn an_unchanged_view_is_declared_again_only_to_renew_it() {
+    let mut matchmaker = fresh(0);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    let declared = Declared::View(vec![names(&[1, 2, 3])]);
+    assert_eq!(
+        plan(&matchmaker, &declared, View::Durable, hosts),
+        Plan::Keep
+    );
+    assert_eq!(
+        plan(&matchmaker, &declared, View::Renew, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+    assert_eq!(
+        plan(&fresh(1), &Declared::Withdrawn, View::Renew, hosts),
+        Plan::Keep,
+        "a withdrawn view stays withdrawn"
+    );
+}
+
 /// A frozen member that holds a bootstrap and reboots still declares its
 /// frozen registry: a later stop can report it into a reconstruction.
 #[test]
