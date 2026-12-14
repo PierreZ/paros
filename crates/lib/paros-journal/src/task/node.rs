@@ -261,7 +261,7 @@ where
             }
             Packet::AskFeedback { reply_to } => {
                 // The declaration follows the feedback it answers with.
-                self.declare();
+                self.declare_now();
                 let feedback = Packet::Feedback(Feedback::Node(self.core.feedback()));
                 let _ = self.network.send(&reply_to, feedback).await;
             }
@@ -278,6 +278,20 @@ where
     /// not lead declares nothing. It forgets what it declared, so that it
     /// declares again when it leads again.
     fn declare(&mut self) {
+        self.declare_view(false);
+    }
+
+    /// [`Self::declare`], also when the view did not change: the feedback
+    /// that this node sends next tells a controller the configurations in
+    /// force, and the simulation must hold on what it says, also when a
+    /// deposed leader declared its view since ([`crate::shard`]).
+    fn declare_now(&mut self) {
+        self.declare_view(true);
+    }
+
+    /// Declares the view of this leader: when `always`, or when it changed,
+    /// or when [`shard::RENEW_BEATS`] beats passed.
+    fn declare_view(&mut self, always: bool) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
@@ -299,7 +313,10 @@ where
         let prior = priors.pop();
         let now = shard::hosts(self.config, self.core.acceptors().members(), &host);
         let view = (priors, prior, now);
-        if self.declared.as_ref() == Some(&view) && self.beats_since_declared < shard::RENEW_BEATS {
+        if !always
+            && self.declared.as_ref() == Some(&view)
+            && self.beats_since_declared < shard::RENEW_BEATS
+        {
             return;
         }
         match &view.1 {

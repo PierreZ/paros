@@ -24,7 +24,7 @@ use paros_consensus::{Matchmaker, NodeId, journal::JournalId};
 use super::{Controller, Policy};
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Network, Random};
-use crate::wire::{Feedback, Packet};
+use crate::wire::{ChangeRefusal, ClientAnswer, Feedback, Packet};
 
 /// The packets in flight, shared by every controller of a test.
 type Queue = Rc<RefCell<VecDeque<(Address, Packet)>>>;
@@ -103,6 +103,9 @@ struct World<'a> {
     down: Vec<MatchmakerId>,
     /// A packet that this returns true for is lost.
     lose: fn(&Address, &Packet) -> bool,
+    /// The answers that reached an address that is no matchmaker and no
+    /// controller (an operator).
+    answers: Vec<(Address, Packet)>,
 }
 
 impl<'a> World<'a> {
@@ -124,6 +127,7 @@ impl<'a> World<'a> {
             controllers: BTreeMap::new(),
             down: Vec::new(),
             lose: |_, _| false,
+            answers: Vec::new(),
         }
     }
 
@@ -193,6 +197,10 @@ impl<'a> World<'a> {
                     self.queue.borrow_mut().push_back((address.clone(), packet));
                 }
             }
+            return true;
+        }
+        if matches!(packet, Packet::Answer { .. }) {
+            self.answers.push((to, packet));
             return true;
         }
         let controller = self
@@ -484,5 +492,51 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     );
     world.lose = |_, _| false;
     world.settle(0);
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}
+
+/// An operator that read the set of generation 1 asks a controller whose
+/// view still shows generation 0 to hand generation 0 over. The handover
+/// starts, meets the chosen successor, and the call is answered `Stale`,
+/// never "handing over": the set it names was not in force.
+#[test]
+fn a_handover_of_a_superseded_set_is_answered_stale() {
+    let config = journal();
+    let mut world = World::new(&config);
+    // What the matchmakers of the first set report before the handover.
+    let before: Vec<_> = [0, 1, 2]
+        .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
+        .to_vec();
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    world.settle(0);
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+    world.stop(100);
+    // A controller that saw only the first set in force.
+    world.boot(101, 1_000);
+    let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for feedback in before {
+        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+    }
+    done(controller.take(Packet::Call {
+        reply_to: Address::from("operator"),
+        id: 7,
+        call: crate::wire::ClientCall::HandOver {
+            generation: MatchmakerGeneration(0),
+            matchmakers: [0, 1, 3].map(MatchmakerId).to_vec(),
+        },
+    }));
+    while world.deliver(false) {}
+    assert_eq!(
+        world
+            .answers
+            .iter()
+            .map(|(_, packet)| packet.clone())
+            .collect::<Vec<_>>(),
+        [Packet::Answer {
+            id: 7,
+            answer: ClientAnswer::ChangeRefused(ChangeRefusal::Stale),
+        }]
+    );
     assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
 }

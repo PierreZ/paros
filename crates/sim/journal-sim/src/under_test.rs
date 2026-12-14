@@ -1385,20 +1385,16 @@ impl ParosClient {
     }
 }
 
-/// The network of a node, checked: the configuration that the node, as
-/// the leader, reports in force, and the last prior configuration whose
-/// garbage collection is not effective, are the members or the next
-/// members of the shard of the nodes that the journal declares to the
-/// simulation now (`shard!`). The fault engine of moonpool protects only
-/// what the journal declares, so a configuration in force that the shard
-/// does not name would lose its protection: a move whose declaration a
-/// later one replaced, and that still ended, is such a case. It changes
-/// nothing.
-///
-/// The shard names at most two sets, so a prior configuration before the
-/// last one is not declared (`paros_journal::shard`, #1764 (adopt the
-/// fault engine)); the mark "a leader holds two prior configurations"
-/// counts how often a run meets it.
+/// The network of a node, checked: each configuration that the node, as
+/// the leader, reports in force is declared to the simulation now
+/// (`shard!`), with the rule "keep a majority": the one it leads with and
+/// its last prior configuration (garbage collection not effective) as the
+/// members or the next members of the shard of the nodes, and each older
+/// prior configuration in its own shard (`paros_journal::shard::older`).
+/// The fault engine of moonpool protects only what the journal declares,
+/// so a configuration in force that no shard names would lose its
+/// protection: a move whose declaration a later one replaced, and that
+/// still ended, is such a case. It changes nothing.
 ///
 /// A leader that a later ballot deposed and that does not know it yet
 /// reports the configuration it believes, which the journal may have

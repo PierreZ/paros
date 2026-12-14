@@ -234,10 +234,10 @@ fn the_journal_heals_a_wiped_node() {
     }
 }
 
-/// The planted break of a fault rule past the edge: the fault engine keeps
-/// a majority of the machines of the nodes, spares included, and ignores
-/// the journal's declarations, so a seed with spares can wipe a majority of
-/// a configuration. A seed turns red in the judge of the chain
+/// The planted break of a fault rule past the edge: the network of each
+/// node names one machine as the host of every node, so the journal
+/// declares that one machine and the fault engine may wipe a majority of a
+/// configuration. A seed turns red in the judge of the chain
 /// (acknowledged blocks lost) or in liveness (the journal stops for good).
 /// The same seeds with the journal's declarations stay green
 /// (`the_journal_heals_a_wiped_node`), so the reds come from the rule.

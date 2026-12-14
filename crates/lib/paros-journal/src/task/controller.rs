@@ -170,6 +170,10 @@ struct Controller<'a, N> {
     /// controller tells its members again on each re-send of the beat
     /// ([`handover`]).
     superseded: Option<paros_consensus::membership::MatchmakerSet>,
+    /// The operator's handover call that runs and is not answered yet: the
+    /// address to answer, the call id and the generation it names
+    /// ([`handover`]).
+    answering: Option<(Address, u64, MatchmakerGeneration)>,
     /// The beats with no progress after which this controller gives up its
     /// handover ([`handover::patience_after_give_up`]).
     patience: u64,
@@ -218,6 +222,7 @@ impl<'a, N: Network> Controller<'a, N> {
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
             superseded: None,
+            answering: None,
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,
@@ -263,11 +268,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 if !self.take_once(&reply_to, id) {
                     return;
                 }
-                let answer = self.hand_over(generation, matchmakers).await;
-                let _ = self
-                    .network
-                    .send(&reply_to, Packet::Answer { id, answer })
-                    .await;
+                if let Some(answer) = self.hand_over(&reply_to, id, generation, matchmakers).await {
+                    let _ = self
+                        .network
+                        .send(&reply_to, Packet::Answer { id, answer })
+                        .await;
+                }
             }
             Packet::Answer {
                 id,
@@ -961,16 +967,20 @@ mod tests {
         sees_the_first_set(&mut controller, &config);
         take(&mut controller, hand_over_call(1));
         take(&mut controller, hand_over_call(1));
-        assert_eq!(
-            answers(&controller),
-            [ClientAnswer::HandingOver(MatchmakerGeneration(0))],
-            "the copy gets no second answer, so no refusal says that nothing runs"
+        assert!(
+            answers(&controller).is_empty(),
+            "a handover that starts is answered once its decree proposes, and the copy gets no \
+             refusal that says that nothing runs"
+        );
+        assert!(
+            controller.answering.is_some(),
+            "the call waits for its answer"
         );
         // Another call is a new call: one handover runs at a time.
         take(&mut controller, hand_over_call(2));
         assert_eq!(
-            answers(&controller)[1],
-            ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver)
+            answers(&controller),
+            [ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver)]
         );
     }
 }

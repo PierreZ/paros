@@ -101,15 +101,37 @@ impl<N: Network> Controller<'_, N> {
     }
 
     /// The operator asks for a handover of the set of `generation` to
-    /// `matchmakers` ([`crate::wire::ClientCall::HandOver`]). The
-    /// controller takes it when it sees that generation in force. A target
-    /// equal to the set is a handover of the set to itself: it gives a
-    /// member that lost its bootstrap the set again, under a new generation.
+    /// `matchmakers` ([`crate::wire::ClientCall::HandOver`]), call `id`
+    /// from `reply_to`. The controller takes it when it sees that
+    /// generation in force. A target equal to the set is a handover of the
+    /// set to itself: it gives a member that lost its bootstrap the set
+    /// again, under a new generation.
+    ///
+    /// A refusal is the answer, at once. A handover that starts is answered
+    /// later ([`Self::answer_handover`]): the view of this controller can lag
+    /// behind the set in force (the operator may have read a later
+    /// generation from a leader), so only the matchmakers tell whether the
+    /// set of `generation` is still in force.
     pub(super) async fn hand_over(
+        &mut self,
+        reply_to: &Address,
+        id: u64,
+        generation: MatchmakerGeneration,
+        matchmakers: Vec<MatchmakerId>,
+    ) -> Option<ClientAnswer> {
+        let answer = self.take_hand_over(generation, matchmakers).await;
+        if answer.is_none() {
+            self.answering = Some((reply_to.clone(), id, generation));
+        }
+        answer
+    }
+
+    /// [`Self::hand_over`]: the refusal, or `None` once the handover started.
+    async fn take_hand_over(
         &mut self,
         generation: MatchmakerGeneration,
         mut matchmakers: Vec<MatchmakerId>,
-    ) -> ClientAnswer {
+    ) -> Option<ClientAnswer> {
         matchmakers.sort_unstable();
         matchmakers.dedup();
         if matchmakers.is_empty()
@@ -117,40 +139,75 @@ impl<N: Network> Controller<'_, N> {
                 .iter()
                 .all(|id| self.config.matchmakers.contains_key(id))
         {
-            return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
+            return Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
         }
         if self.handover.is_busy() {
-            return ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver);
+            return Some(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
         }
         // The operator read `generation` from a leader, and the view of
         // this controller can lag behind it (a lost feedback, a handover
         // that another controller ran): a generation below one that any
         // party reported is stale, whatever the view shows in force.
         if generation < self.highest_generation() {
-            return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+            return Some(ClientAnswer::ChangeRefused(ChangeRefusal::Stale));
         }
         let Some(set) = matchmakers_in_force(&self.view, &self.policy) else {
             // A controller that just started heard no feedback yet: it
             // cannot tell which set is in force.
-            return ClientAnswer::ChangeRefused(ChangeRefusal::Unproven);
+            return Some(ClientAnswer::ChangeRefused(ChangeRefusal::Unproven));
         };
         if set.generation != generation {
-            return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+            return Some(ClientAnswer::ChangeRefused(ChangeRefusal::Stale));
         }
         match self.start_handover(&set, matchmakers).await {
             Ok(()) => {}
             Err(StartRefusal::Busy) => {
-                return ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver);
+                return Some(ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver));
             }
             Err(StartRefusal::Empty) => {
-                return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
+                return Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
             }
         }
         probe!(
             reachable,
             "paros-journal: handover: the operator starts one"
         );
-        ClientAnswer::HandingOver(generation)
+        None
+    }
+
+    /// Answers the operator's handover that runs ([`Self::hand_over`]) once
+    /// `step` tells whether its set was in force:
+    ///
+    /// - the decree proposes its own target, with no prior vote in a
+    ///   Phase-1 quorum of the old set: no successor was chosen before, so
+    ///   the set of the call was in force when the handover started, and
+    ///   the answer is `HandingOver`;
+    /// - the decree adopts a prior vote, or a member names a successor: a
+    ///   handover of another owner went first, and the answer is `Stale`.
+    ///
+    /// A handover given up gets no answer: the call of the operator times
+    /// out, and the handover may or may not end.
+    async fn answer_handover(&mut self, step: &ReconfigurerStep) {
+        let answer = match step {
+            ReconfigurerStep::Proposing { adopted: false, .. } => {
+                let Some((_, _, generation)) = &self.answering else {
+                    return;
+                };
+                ClientAnswer::HandingOver(*generation)
+            }
+            ReconfigurerStep::Proposing { adopted: true, .. }
+            | ReconfigurerStep::Superseded { .. } => {
+                ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
+            }
+            _ => return,
+        };
+        let Some((reply_to, id, _)) = self.answering.take() else {
+            return;
+        };
+        let _ = self
+            .network
+            .send(&reply_to, Packet::Answer { id, answer })
+            .await;
     }
 
     /// The highest matchmaker generation that any feedback in the view
@@ -198,6 +255,7 @@ impl<N: Network> Controller<'_, N> {
         }
         let step = self.handover.on_reply(reply);
         mark_step(&step);
+        self.answer_handover(&step).await;
         if let ReconfigurerStep::Done { successor } = &step {
             // Every member serves the set now: each one holds a whole copy.
             self.declare(successor, successor.members());
@@ -268,6 +326,7 @@ impl<N: Network> Controller<'_, N> {
                 "paros-journal: handover: a stalled handover is given up"
             );
             let _ = self.handover.abandon();
+            self.answering = None;
             self.patience =
                 patience_after_give_up(self.patience, self.config.tunables.handover_stall_ticks);
             return;
@@ -284,8 +343,11 @@ impl<N: Network> Controller<'_, N> {
 
     /// Tells again each member of the chosen set that this controller met
     /// as a successor ([`Controller::superseded`]) and that does not serve
-    /// it yet, on the re-send cadence of the handover. It stops once every
-    /// member serves the set, or once a matchmaker reports a later set.
+    /// it yet, on the re-send cadence of the handover. It stops once a
+    /// majority of the set serves it (item M3 then tells each member that
+    /// lags, from a member that serves; a member that never got the
+    /// bootstrap cannot serve from a `Chosen` alone), or once a matchmaker
+    /// reports a later set.
     async fn republish(&mut self, random: &impl Random) {
         let Some(set) = self.superseded.clone() else {
             return;
@@ -304,7 +366,8 @@ impl<N: Network> Controller<'_, N> {
                 })
             })
             .collect();
-        if later || missing.is_empty() {
+        let serving = set.members().len() - missing.len();
+        if later || serving > set.members().len() / 2 {
             self.superseded = None;
             return;
         }
