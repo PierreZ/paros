@@ -245,8 +245,9 @@ pub enum HoldReason {
         node: NodeId,
     },
     /// Rule 3b: no spare matchmaker outside the set in force answers, and
-    /// the stuck member `matchmaker` is silent, so nothing can replace it
-    /// and a handover of the set to itself cannot give it the set. Until one does, a
+    /// every stuck member, `matchmaker` the lowest, is silent or lost its
+    /// store, so nothing can replace it and a handover of the set to itself
+    /// cannot give it the set. Until one does, a
     /// retirement check, which needs every member of the set, cannot end.
     NoSpareMatchmaker {
         /// The stuck member.

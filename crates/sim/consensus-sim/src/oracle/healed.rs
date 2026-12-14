@@ -67,7 +67,10 @@ pub fn judge(decision: &Decision, facts: &Facts<'_>) -> Result<(), String> {
         Decision::Hold(HoldReason::NoSpareMatchmaker { matchmaker })
             if facts.down.is_empty()
                 && facts.unserved_down.contains(matchmaker)
-                && facts.unserved.iter().all(|id| facts.unserved_down.contains(id))
+                && facts
+                    .unserved
+                    .iter()
+                    .all(|id| facts.unserved_down.contains(id))
                 && !facts.spare_matchmaker_runs =>
         {
             Ok(())

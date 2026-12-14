@@ -551,6 +551,7 @@ mod tests {
                 set,
                 active: true,
                 stopped: false,
+                lost: false,
                 effective: None,
                 retired: vec![NodeId(4)],
             },

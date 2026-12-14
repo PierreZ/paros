@@ -680,9 +680,9 @@ impl MatchmakerReconfigurer {
     /// Give up the running handover (back to `Idle`; `false` when nothing
     /// was running). A proposed member that will never answer its
     /// bootstrap, or an old member that will never vote, must not hold a
-    /// `Busy` refusal forever — the next node to meet the frozen generation
-    /// finishes it toward the target its stop named, and a node that names
-    /// another target replaces a member that is gone. Abandoning is always
+    /// `Busy` refusal forever — the owner that meets the frozen generation
+    /// next finishes it toward its own target, which replaces a member that
+    /// is gone. Abandoning is always
     /// safe: the reconfigurer holds no durable state, the freeze and the
     /// bootstrap are idempotent, and the decree's votes stay durable at the
     /// matchmakers.
@@ -704,8 +704,8 @@ impl MatchmakerReconfigurer {
     /// proposer receives STOPB messages from f + 1 matchmakers, it knows
     /// that the matchmakers have effectively been shut down"): reconstruct
     /// the successor's initial state from the stop quorum and move to
-    /// `Bootstrapping`. The proposal is the target the `Stop` named, so an
-    /// ack after the quorum adds nothing that the reconstruction needs.
+    /// `Bootstrapping`. The proposal is this reconfigurer's own target, so
+    /// an ack after the quorum adds nothing that the reconstruction needs.
     ///
     /// # Panics
     ///

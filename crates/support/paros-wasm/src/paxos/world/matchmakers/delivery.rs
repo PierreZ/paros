@@ -503,7 +503,7 @@ fn reconfigurer_step_text(id: NodeId, step: &ReconfigurerStep) -> Option<String>
              highest watermark they reported, and the union of their registries above it: \
              {}. Every registration that ever completed reached a quorum of the old \
              generation. Any two quorums share a matchmaker, so nothing can be missing from \
-             that union. It proposes {}, the target its stop named.",
+             that union. It proposes {}, its own target.",
             who(id),
             many(
                 reconstruction.bootstrap.registry.history.len(),

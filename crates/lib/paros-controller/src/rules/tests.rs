@@ -94,6 +94,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         ),
         active: true,
         stopped: false,
+        lost: false,
         retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
     }
@@ -870,6 +871,7 @@ fn rule_3a_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
     let stopped = |id| MatchmakerFeedback {
         active: false,
         stopped: true,
+        lost: false,
         ..matchmaker(id, &config)
     };
     // Every member still holds the stopped set: the controller finishes it
@@ -938,6 +940,7 @@ fn rule_3a_needs_no_leader_and_orders_a_node_that_believes_the_set() {
         view.observe_matchmaker(MatchmakerFeedback {
             active: false,
             stopped: true,
+            lost: false,
             ..matchmaker(id, &config)
         });
     }
@@ -956,6 +959,7 @@ fn rule_3a_needs_no_leader_and_orders_a_node_that_believes_the_set() {
         view.observe_matchmaker(MatchmakerFeedback {
             active: false,
             stopped: true,
+            lost: false,
             ..matchmaker(id, &config)
         });
     }
@@ -975,6 +979,7 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         stopped: true,
+        lost: false,
         ..matchmaker(0, &config)
     });
     for id in 4..7 {
@@ -998,6 +1003,7 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         stopped: true,
+        lost: false,
         ..matchmaker(0, &config)
     });
     for _ in 0..=POLICY.max_age {
@@ -1625,6 +1631,7 @@ fn rule_15_tells_a_member_that_missed_the_publication() {
         MatchmakerFeedback {
             active: false,
             stopped: true,
+            lost: false,
             ..matchmaker(2, &config)
         },
     );
@@ -1750,6 +1757,7 @@ fn rule_15_tells_an_old_member_with_no_successor_even_with_no_leader() {
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
         stopped: true,
+        lost: false,
         ..matchmaker(0, &config)
     });
     for id in 3..6 {
@@ -1767,6 +1775,57 @@ fn rule_15_tells_an_old_member_with_no_successor_even_with_no_leader() {
             matchmaker: MatchmakerId(0),
         })
     );
+}
+
+#[test]
+fn rule_15_with_no_leader_holds_for_a_member_of_the_set_in_force() {
+    let config = majority(&[1, 2, 3]);
+    // The set {3, 4, 5} of generation 1 serves at 3 and 4; 5 lags. With no
+    // leader, a `Chosen` may not be what 5 lacks (its bootstrap), and only
+    // rule 3b under a leader can hand the set over: the hold is reported.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    let mut view = View::new();
+    view.observe_node(follower(3, &config));
+    view.observe_node(follower(2, &config));
+    for id in 3..6 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: next.clone(),
+            active: id != 5,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
+fn rule_3b_holds_for_a_member_whose_store_is_lost() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut lost = stuck_two(&config)[..3].to_vec();
+    lost[2].lost = true;
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &lost,
+    );
+    // A lost store refuses every bootstrap: no handover of the set to
+    // itself brings it in, and no spare answers.
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Hold(HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2),
+        })
+    );
+    // A spare replaces it.
+    view.observe_matchmaker(stuck_two(&config)[3].clone());
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
 }
 
 #[test]

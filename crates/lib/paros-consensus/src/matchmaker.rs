@@ -486,6 +486,7 @@ impl Matchmaker {
             active: self.phase() == MatchmakerPhase::Active,
             stopped: self.phase() == MatchmakerPhase::Stopped
                 && self.hard_state.successor.is_none(),
+            lost: !self.hard_state.formatted,
             effective: self.effective().cloned(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };

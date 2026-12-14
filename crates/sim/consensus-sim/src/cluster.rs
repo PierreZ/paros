@@ -213,6 +213,8 @@ pub mod reach {
     pub const OWNER_CRASH_DECIDING: &str = "cluster: an owner crashed while its decree ran";
     /// An owner crashed while it published a chosen set.
     pub const OWNER_CRASH_PUBLISHING: &str = "cluster: an owner crashed while it published";
+    /// An owner starved one member of the bootstrap after the first write
+    /// closed, then crashed at the chosen set.
     pub const OWNER_CRASH_STARVED: &str =
         "cluster: an owner starved a member, then crashed at the choice";
 }
@@ -952,7 +954,7 @@ impl Cluster {
             pool,
             flavor,
         };
-        cluster.owners = Self::boot_owners(cx);
+        cluster.owners = Self::boot_owners(&cluster.flavor, cx);
         cluster.nodes = cluster
             .pool
             .iter()

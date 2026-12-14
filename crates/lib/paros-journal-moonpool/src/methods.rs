@@ -374,6 +374,7 @@ mod tests {
             ),
             active: true,
             stopped: false,
+            lost: false,
             retired: Vec::new(),
             effective: None,
         }

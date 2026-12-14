@@ -140,9 +140,10 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
 
 **Judges today:**
 
-- The models `specs/tla/handover/` (the named target, the close at f + 1, the finish, a lost
-  store), `specs/tla/handover-chain/`, `specs/tla/handover-gc/`, `specs/tla/decree-restart/`
-  (the decree round across a restart) and `specs/tla/generations/`, which traces the walks
+- The models `specs/tla/handover/` (the owner design: no target in a `Stop`, the close at
+  f + 1, the first write at a majority, two owners, a reboot, a lost store),
+  `specs/tla/handover-heal/` (the owner's heal rules), `specs/tla/handover-chain/`,
+  `specs/tla/handover-gc/`, `specs/tla/decree-restart/` (the run id across a restart) and `specs/tla/generations/`, which traces the walks
   (`HandoverTrace.tla`).
 - `consensus-sim`'s flavor `Flavor::handover` and `Action::Handover` (`cluster/handover.rs`),
   with the sites "cluster: a handover chose a new matchmaker set" and "cluster: a wiped bootstrap

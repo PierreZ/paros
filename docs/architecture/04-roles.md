@@ -190,12 +190,12 @@ The size of a set is a rule of the caller, above the core:
 **Matchmaker sets are generations** (#563): every matchmaking message is fenced by generation,
 and so is each order of the coordinator to the matchmakers (rule 3); matchmaker quorums are
 **majorities only**; the handover's decree is the shared `Proposer` + `Acceptor` over a one-slot
-log (no second Paxos kernel). The node that runs the handover keeps its decree round on disk:
-it writes the round before the `Prepare` of that round leaves, and a new incarnation starts from
-the round on disk (Pierre, 2026-11-19, #1229 (a stale `Stopped` reply reuses a decree ballot)).
-A `Stopped` reply carries no incarnation, so a reply sent to an earlier incarnation can reach a
-later one, and the floor of the stop quorum alone does not keep the round above the rounds of
-the earlier incarnation (`specs/tla/decree-restart/`). The decree still opens above
+log (no second Paxos kernel). The owner that runs the handover keeps nothing on disk: each run
+draws a new run id, and its decree ballots carry it (Pierre, 2026-12-13, #1766 (matchmaker
+failure: one owner), rule 4; it replaced the decree round on disk of #1229 (a stale `Stopped`
+reply reuses a decree ballot)). A `Stopped` reply carries no incarnation, so a reply sent to an
+earlier run can reach a later one, and the floor of the stop quorum alone does not keep the
+ballots apart; the run id does (`specs/tla/decree-restart/`, `run`). The decree still opens above
 that floor, which skips rounds that the matchmakers would refuse. With one set per journal
 (2026-11-19), a set holds the state of one journal, and one `Matchmaker` serves one journal
 (2026-11-26, #1430 (tenant catalog in the cell)): a `Stopped` answer carries the whole registry of

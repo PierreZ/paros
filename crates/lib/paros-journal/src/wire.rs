@@ -161,16 +161,17 @@ pub enum ClientCall {
         /// nothing.
         ballot: Ballot,
     },
-    /// An operator call to the node that receives it: finish the handover
-    /// that stopped the matchmaker set of `generation` toward `target`, as
-    /// the node does when a matchmaker answers it that the set is stopped.
+    /// An order of the controller (rule 3a) to the node that receives it:
+    /// finish the handover that stopped the matchmaker set of `generation`
+    /// toward `target`, the controller's own target. A node never finishes
+    /// a handover on its own.
     /// Refused `UnknownMember` when the target is empty or names a
     /// matchmaker outside the pool, and `Stale` when the node does not
     /// believe that set or runs a handover.
     FinishHandover {
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
-        /// The target that the stop named.
+        /// The controller's own target for the stopped set.
         target: Vec<MatchmakerId>,
     },
     /// An operator call to the node that receives it: tell `matchmaker`

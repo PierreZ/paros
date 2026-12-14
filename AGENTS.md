@@ -82,11 +82,11 @@ commit and catch-up, restarts; #1185 (rework 1.14)), grid quorums
 (`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
-matchmaker set handover (`specs/tla/handover/`: a target that the caller names and the `Stop`
-carries, the close at f + 1 answers, a finish that proposes the kept target, a lost store, the
-floor and the registrations across the handover; #1097 (rework 1.8), #1668 (named target in
-Stop, close at f+1); `specs/tla/decree-restart/`: the decree round across a restart of the
-reconfigurer, #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
+matchmaker set handover (`specs/tla/handover/`: the owner design of #1766, a `Stop` with no
+target, the close at f + 1 answers, the first write at a majority, two owners, an owner reboot,
+a lost store, the floor and the registrations across the handover; #1097 (rework 1.8), #1767
+(owner models); `specs/tla/decree-restart/`: the run id in the decree ballots across a restart
+of the owner, #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
 and the two fences of the state transfer; `specs/tla/handover-scalars/`: the retirement records
 and the effective configuration across a handover; #1230 (rules no check tests)), the batcher, the replica and the read replica (`specs/tla/compartments/`: each write of a
 batch gets one range, the walk in slot order, the refold at boot, the read replica's leaderless
@@ -786,7 +786,7 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   layer 2: the tasks of one journal (one plain loop for each role: a node, a matchmaker),
   the handle with the four calls and the calls of an operator that changes the nodes
   and the matchmakers (members, reconfigure, retire, hand the matchmakers over; a node
-  runs the handover with its decree round on a storage of its own), the `shard!`
+  runs a handover only on an order, with no disk), the `shard!`
   declarations of the holders of its data, and the four traits a program implements
   (storage, network, clock, random). Pure: its crates outside the workspace are `moonpool-buggify`,
   for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`), and, behind its

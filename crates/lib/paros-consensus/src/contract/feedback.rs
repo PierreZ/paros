@@ -109,6 +109,11 @@ pub struct MatchmakerFeedback {
     /// the owner of the set brings its own (#1766 (matchmaker failure: one
     /// owner), rule 5).
     pub stopped: bool,
+    /// Whether its store holds no identity mark: the store was lost, so it
+    /// refuses every bootstrap and never serves again under its id
+    /// (#1766, rule 1). A controller counts it as silent: no handover of
+    /// the set to itself brings it in, only a spare in its place.
+    pub lost: bool,
     /// The highest-ballot reconfiguration this matchmaker holds for the
     /// journal, and its ballot. One answer can be stale: the effective
     /// configuration is the maximum over a matchmaker quorum, so a reader

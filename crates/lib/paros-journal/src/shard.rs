@@ -36,9 +36,9 @@
 //! leader raises the watermark above it. A matchmaker declares again when
 //! its registry changes. It also declares the registry of each bootstrap
 //! that it holds for a proposed successor set, before it answers the
-//! bootstrap: the decree starts only once every member of the target
-//! answered, so each member of a chosen set declared the registry that it
-//! activates on before the set is chosen. A stopped matchmaker registers
+//! bootstrap: the decree starts only once a majority of the target
+//! answered, so a majority of a chosen set declared the registry before
+//! the set is chosen, and each member declares it before it activates. A stopped matchmaker registers
 //! nothing and declares its frozen registry, which a stop reports into a
 //! reconstruction, until it learns a successor that it is not a member of:
 //! the successor's members then hold the registry in their views, and the

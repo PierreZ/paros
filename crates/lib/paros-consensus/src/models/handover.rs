@@ -1154,7 +1154,7 @@ impl World {
             );
             assert!(
                 reconstruction.bootstrap.set.members() == target.as_slice(),
-                "a close proposes the target its stop named: {:?} vs {target:?}",
+                "a close proposes its own target: {:?} vs {target:?}",
                 reconstruction.bootstrap.set.members()
             );
             assert!(

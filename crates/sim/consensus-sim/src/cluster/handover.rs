@@ -31,7 +31,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{MatchmakerReconfigurer, NodeId};
 
-use super::{Cluster, Envelope, Mutant, Party, Wire, reach, trace};
+use super::{Action, Cluster, Envelope, Flavor, Mutant, Party, Wire, reach, trace};
 
 /// The owners of the matchmaker set that a walk runs: two, so that two
 /// owners can bring two targets to one stopped set.
@@ -91,10 +91,14 @@ impl Cluster {
     }
 
     /// The owner sites of a new walk, every owner running.
-    pub(super) fn boot_owners(cx: &mut Cx<'_, Self>) -> Vec<OwnerSite> {
+    /// A flavor with no handover and no controller has no owner that
+    /// runs: it draws no run id, so its walk draws what it drew before the
+    /// owners came (the differential of the plain flavors).
+    pub(super) fn boot_owners(flavor: &Flavor, cx: &mut Cx<'_, Self>) -> Vec<OwnerSite> {
+        let runs = flavor.allows(Action::Handover) || flavor.controllers;
         (0..OWNERS)
             .map(|index| OwnerSite {
-                live: Some(Self::boot_owner(index, cx)),
+                live: runs.then(|| Self::boot_owner(index, cx)),
             })
             .collect()
     }

@@ -11,7 +11,7 @@
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
-//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback, [`Order::HandOver`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
+//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::HandOver`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
@@ -23,7 +23,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
-//! | 15 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor; and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Republish`] of `S` to that matchmaker, to `L`, or to the lowest fresh node when no leader stands |
+//! | 15 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor (with no leader, only the last case counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Republish`] of `S` to that matchmaker, to `L`, or to the lowest fresh node when no leader stands |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
@@ -310,9 +310,15 @@ fn finish_carrier(
 /// older set, or `S` while it is inactive and not stopped (a stopped set
 /// is the handover of rule 3a). A member of the set before `S` missed it
 /// when it froze and knows no successor: until it learns `S`, it refuses
-/// every campaign with no successor to name. A set of generation 0 was
-/// never published: there is nothing to tell.
-fn lagging_matchmaker(view: &View, policy: &Policy) -> Option<(MatchmakerSet, MatchmakerId)> {
+/// every campaign with no successor to name. With `old_only`, only such a
+/// member of the set before `S` counts. A lost store counts never: a
+/// `Chosen` brings it nothing. A set of generation 0 was never published:
+/// there is nothing to tell.
+fn lagging_matchmaker(
+    view: &View,
+    policy: &Policy,
+    old_only: bool,
+) -> Option<(MatchmakerSet, MatchmakerId)> {
     let fresh: Vec<_> = view
         .matchmakers()
         .values()
@@ -328,7 +334,13 @@ fn lagging_matchmaker(view: &View, policy: &Policy) -> Option<(MatchmakerSet, Ma
         return None;
     }
     let lags = |feedback: &MatchmakerFeedback| {
+        if feedback.lost {
+            return false;
+        }
         if set.contains(feedback.id) {
+            if old_only {
+                return false;
+            }
             feedback.set.generation < set.generation
                 || (feedback.set.generation == set.generation
                     && !feedback.active
@@ -448,10 +460,11 @@ fn stuck_matchmaker(
         // it back from a handover of the set to itself. The first write
         // closes at a majority, so the handover finishes, and the member
         // takes the bootstrap of the new generation.
-        let answers = set
-            .members()
-            .iter()
-            .any(|id| fresh(id).is_some_and(|feedback| !feedback.active || feedback.set != *set));
+        let answers = set.members().iter().any(|id| {
+            fresh(id).is_some_and(|feedback| {
+                !feedback.lost && (!feedback.active || feedback.set != *set)
+            })
+        });
         if answers {
             return Some(Decision::Order(Order::HandOver {
                 leader: leader.id,
@@ -593,10 +606,11 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
             target,
         });
     }
-    // Rule 1. With no leader, rule 15 still runs: the members of the set
-    // before the set in force that froze and know no successor refuse
-    // every campaign until one tells them, so the lowest fresh node relays
-    // the set.
+    // Rule 1. With no leader, rule 15 still runs for the members of the
+    // set before the set in force that froze and know no successor: they
+    // refuse every campaign until one tells them, so the lowest fresh node
+    // relays the set. A member of the set in force that lags waits for a
+    // leader, so that the hold `NoLeader` is still reported.
     let Some((leader, leading)) = fresh_leader(view, policy) else {
         let carrier = view
             .nodes()
@@ -605,7 +619,7 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
             .map(|aged| aged.feedback.id)
             .min();
         if let (Some(carrier), Some((set, matchmaker))) =
-            (carrier, lagging_matchmaker(view, policy))
+            (carrier, lagging_matchmaker(view, policy, true))
         {
             return Decision::Order(Order::Republish {
                 leader: carrier,
@@ -629,7 +643,7 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // Rules 3 to 14, then rule 15: a `Republish` takes the place of a
     // `Steady` or of a hold, never of another order.
     let decision = rules_3_to_14(view, policy, leader, leading, spares);
-    match (&decision, lagging_matchmaker(view, policy)) {
+    match (&decision, lagging_matchmaker(view, policy, false)) {
         (Decision::Steady | Decision::Hold(_), Some((set, matchmaker))) => {
             Decision::Order(Order::Republish {
                 leader: leader.id,
