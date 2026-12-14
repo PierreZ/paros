@@ -1832,8 +1832,12 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
             to: Learner::Matchmaker(MatchmakerId(id)),
         })
     };
+    // The turn walks the matchmakers of the view (3, 4, 5): at the turn of
+    // 3 and of 4, member 4 is told; at the turn of 5, member 5.
     view.tick();
-    assert_eq!(decide(&view), told(5), "the next tick tells the next one");
+    assert_eq!(decide(&view), told(4), "the turn of 4");
+    view.tick();
+    assert_eq!(decide(&view), told(5), "the turn of 5 tells it");
     view.tick();
     assert_eq!(decide(&view), told(4), "and then the first one again");
     // Once every member serves, a node that believes an older set still

@@ -23,7 +23,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
-//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the one at [`View::serving_for`] `S`, modulo their count), else to the lowest node that missed it |
+//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::serving_for`] `S` modulo their count; the lowest when `S` is not the latest generation served), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
@@ -341,12 +341,28 @@ fn lagging(
     // So the matchmakers that lag are told in turn, one at each tick that
     // `S` serves: a member that cannot learn never keeps the others from
     // the `Chosen` that would give `S` a majority that serves.
-    let lags: Vec<_> = fresh.iter().filter(|feedback| lags(feedback)).collect();
-    if !lags.is_empty() {
+    // The turn walks the matchmakers of the view, a list that only grows,
+    // so a member that drops out of the lagging ones for a tick (a
+    // feedback that ages past `max_age`) is not skipped for good: at its
+    // own turn, if it lags, it is told. When `S` is not the latest
+    // generation that a member reported it serves (its reporters aged),
+    // the turn is the first: the lowest lagging member.
+    let lags: Vec<MatchmakerId> = fresh
+        .iter()
+        .filter(|feedback| lags(feedback))
+        .map(|feedback| feedback.id)
+        .collect();
+    if let Some(&lowest) = lags.first() {
+        let known: Vec<MatchmakerId> = view.matchmakers().keys().copied().collect();
         let tick = view.serving_for(set.generation).unwrap_or(0);
-        let turn = usize::try_from(tick % lags.len() as u64)
+        let turn = usize::try_from(tick % known.len() as u64)
             .expect("a turn is below the count of matchmakers");
-        return Some((set.clone(), Learner::Matchmaker(lags[turn].id)));
+        let told = lags
+            .iter()
+            .copied()
+            .find(|id| *id >= known[turn])
+            .unwrap_or(lowest);
+        return Some((set.clone(), Learner::Matchmaker(told)));
     }
     if matchmakers_only {
         return None;
