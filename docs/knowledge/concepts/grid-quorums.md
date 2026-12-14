@@ -121,8 +121,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - `min(rows, cols) - 1` failures anywhere leave a live column and a live member of each column
   (`tolerated_failures`, `specs/tla/grid/GridCheck.tla`). One acceptor down in **every** column
   leaves no Phase-2 quorum (`NoColumnSurvivesOneDownEach`). A Phase 2 that waits for a whole
-  column is the paper's write-all inside a column: it is the one exception to the journal's rule
-  that every step waits for a quorum only (#1257 (quorum everywhere)).
+  column is the paper's write-all inside a column.
 
 ## 8. Costs
 

@@ -163,7 +163,7 @@ when its part is built again.
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
   judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). **Closed** on 2026-12-14
   (#1769 (the controller runs the handover)): a handover publishes the chosen set to a quorum
-  of the old set and a quorum of the new one (quorum everywhere), and item M3 of
+  of the old set and a quorum of the new one, and item M3 of
   `paros-controller` tells each other party that missed it: a member of the old set that
   froze with no known successor, a member of the set in force that reports an older set, and a
   node that believes one. A member of the set in force that lost its store cannot activate on

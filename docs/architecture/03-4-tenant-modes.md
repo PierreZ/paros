@@ -79,8 +79,7 @@ question 2 (a), and #532). The core has two acceptor layouts:
   least (#1664 (refuse grids below 2 x 2)). A write goes to one column and is done when the
   whole column accepted it; an election needs one acceptor of every column; a tail read asks one
   row. It survives `min(rows, cols) - 1` failures. A Phase 2 that waits for a whole column is
-  the paper's rule and the one exception to quorum everywhere (section 2.11, #1257 (quorum
-  everywhere)).
+  the paper's rule.
 - **A stuck round moves** (#1663 (move a stalled round in the core)): the core moves a Phase-2
   round that stays open for `COLUMN_MOVE_RESENDS` re-sends, doubled at each move, to the next
   column, with the same slot, ballot and value (`specs/tla/grid-move/`). Inside one ballot a

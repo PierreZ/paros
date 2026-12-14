@@ -6,7 +6,7 @@
 2026-11-24, D6 of [`docs/archive/journal-design-a/prompt.md`](../archive/journal-design-a/prompt.md)).
 The journal v1 of design A held every journal rule in `docs/journal/` (#1332 (journal
 architecture docs), 2026-11-20): the four calls, the modes, the answers, reads, truncation,
-limits, segments, the matchmaker register, quorum everywhere, the controller and the v1 scope.
+limits, segments, the matchmaker register, quorum everywhere (dropped), the controller and the v1 scope.
 That folder was removed with the journal crates; it is at the git tag `journal-design-a`. Each
 heading below stays so that a reference such as "§2.10" in an issue, a PR or another chapter
 still finds where design A had its rule. What stays here is the part of the service around the
@@ -106,9 +106,9 @@ To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/02
 
 To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/03-segments-and-records.md` at the tag `journal-design-a`: segments §J3.1, a user truncate across segments §J3.2, a leaderless read of the tail across a reshape §J3.3.
 
-### 2.11 Quorum everywhere
+### 2.11 Quorum everywhere (dropped)
 
-To be designed again (D6, 2026-11-24). Design A had moved it to `docs/journal/05-quorums-and-failures.md` §J5.1 at the tag `journal-design-a`.
+Dropped (Pierre, 2026-12-15). The rule of #1257 (quorum everywhere) said that no step waits for every member of a group. It is no longer a rule: a step waits for what its paper asks. Design A had it in `docs/journal/05-quorums-and-failures.md` §J5.1 at the tag `journal-design-a`.
 
 ### 2.12 The grid controller's fenced reshape
 

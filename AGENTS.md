@@ -442,10 +442,6 @@ Other tools: `nix shell nixpkgs#<tool> -c …`; a missing tool goes into the fla
   a final report are read by someone who has not seen your tool calls or the files you opened.
   Put the key points in the first sentences. Do not use a term you made up during the work.
   Say what you found, what you did, how you proved it, and what is next.
-- **Quorum everywhere** (Pierre, 2026-11-20, #1257): no step of the journal waits for every
-  member of a group (no full broadcast as a FoundationDB TLog commit). A new journal step gets
-  a TLA+ check with a control that blocks it one member later (the model of design A,
-  `specs/tla/quorum-everywhere/`, is at the git tag `journal-design-a`).
 - **When in doubt about safety, use TLA+** (Pierre, 2026-11-20): when you are not sure that a
   rule is safe, or that one rule also covers another case, write a TLA+ check (a check that
   passes with the rule and a control that fails without it). Do not argue it in prose.

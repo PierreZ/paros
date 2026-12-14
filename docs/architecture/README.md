@@ -86,7 +86,7 @@ stays valid: find its file in the section map.
 | §2.8 | Underneath (moved to journal §J2.9) | [02-data-plane.md](02-data-plane.md) |
 | §2.9 | Store durability (moved to journal §J2.10) | [02-data-plane.md](02-data-plane.md) |
 | §2.10 | Segments (moved to journal §J3.1 to §J3.3) | [02-data-plane.md](02-data-plane.md) |
-| §2.11 | Quorum everywhere (moved to journal §J5.1) | [02-data-plane.md](02-data-plane.md) |
+| §2.11 | Quorum everywhere (dropped 2026-12-15) | [02-data-plane.md](02-data-plane.md) |
 | §2.12 | The grid controller's fenced reshape (moved to journal §J6.1) | [02-data-plane.md](02-data-plane.md) |
 | §2.13 | A column below quorum (moved to journal §J5.5) | [02-data-plane.md](02-data-plane.md) |
 | §2.14 | Record headers (moved to journal §J2.8) | [02-data-plane.md](02-data-plane.md) |
