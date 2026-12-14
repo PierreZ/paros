@@ -46,13 +46,6 @@ where
     declare(config, &matchmaker, &network, &mut declared, View::Durable);
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
-        // A done move of the nodes supersedes, in the book of a
-        // simulation, every stable view of the configuration it left, the
-        // view of this matchmaker too, though its registry still holds
-        // that configuration until a garbage collection lets it go. The
-        // matchmaker cannot see the move, so it declares its view again at
-        // each packet it takes.
-        declare(config, &matchmaker, &network, &mut declared, View::Renew);
         // A request of a node, or a controller that asks for the feedback,
         // reaches a matchmaker. Anything else is not for it: a correct peer
         // does not send it here.
@@ -73,7 +66,8 @@ where
         // what the disk still holds until the write returns.
         declare(config, &matchmaker, &network, &mut declared, View::Writing);
         let ready = matchmaker.ready();
-        if !ready.writes().is_empty() {
+        let wrote = !ready.writes().is_empty();
+        if wrote {
             storage
                 .persist(ready.writes())
                 .await
@@ -85,7 +79,17 @@ where
         // The batch is durable: the view is what the matchmaker holds
         // alone, so a raised watermark lets the configurations below it go
         // (an empty registry keeps the last view: stricter, never looser).
-        declare(config, &matchmaker, &network, &mut declared, View::Durable);
+        //
+        // A done move of the nodes supersedes, in the book of a
+        // simulation, every stable view of the configuration it left, the
+        // view of this matchmaker too, though its registry still holds
+        // that configuration until a garbage collection lets it go. The
+        // matchmaker cannot see the move, so a batch that it wrote (a
+        // registration, a raised watermark) declares its view again even
+        // when it did not change. Each declaration stays in the book of
+        // the simulation, so a request that wrote nothing renews nothing.
+        let view = if wrote { View::Renew } else { View::Durable };
+        declare(config, &matchmaker, &network, &mut declared, view);
         for (to, reply) in replies {
             if let Some(address) = config.sender(to) {
                 let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
@@ -103,8 +107,8 @@ enum View {
     Writing,
     /// The batch is durable: what the matchmaker holds alone.
     Durable,
-    /// As [`View::Durable`], between two batches, and declared again even
-    /// when it did not change: a done move of the nodes can have
+    /// As [`View::Durable`], after a batch that wrote, and declared again
+    /// even when it did not change: a done move of the nodes can have
     /// superseded it.
     Renew,
 }
