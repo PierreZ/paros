@@ -78,16 +78,19 @@ above the leader's), no Phase-1 quorum of fresh members. Two holds become orders
 nothing else ends them (#1711 (a retire stuck after a matchmaker handover)). Rule 2 orders the
 leader to step down (`StepDown`) when each fresh node and proxy above it is **stranded**: it does
 not lead, and both the leader's configuration and its own belief leave it outside, so it never
-campaigns again, and only a later round can make a GC floor above its ballot effective. Rule 3a
-orders the leader to finish a matchmaker handover (`FinishHandover`) when a fresh matchmaker
-reports its set stopped with no successor: the node that stopped it is gone, and a steady leader
-meets no `Stopped` answer. A step-down changes no promise and no record; a finish proposes the
-target that the stopped matchmakers keep, so any number of finishers choose one successor
-[MMP §5]. Rule 3b orders the leader to hand the matchmaker set over (`HandOver`) off a member
-that never serves the set in force (it reports `Inactive`, or it is silent past
-`Policy::install_ticks`), to a spare matchmaker: the set serves one member short, and a retirement
-check needs every member (#1736 (no component replaces a matchmaker that stays Inactive in the
-set in force)); the handover gives the spare the state of the set whole [MMP §5]. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+campaigns again, and only a later round can make a GC floor above its ballot effective. A
+step-down changes no promise and no record. The controller is also the one owner of the
+matchmaker set, as the `Reconfigurer` role of frankenpaxos (#1766 (matchmaker failure: one
+owner)): it runs each handover itself (`RunHandover`) and tells the set in force to a party
+that missed it (`Publish`). Its matchmaker rule has three items. M1 finishes a set that a fresh
+matchmaker reports stopped with no successor: the owner that stopped it is gone, and no leader
+can be elected on it; the decree proposes what a prior vote holds, so any number of owners
+choose one successor [MMP §5]. M2 replaces a member that never serves the set in force (it
+reports `Inactive`, or it is silent past `Policy::install_ticks`) with a spare matchmaker, or
+hands the set over to itself when no spare answers: the set serves one member short, and a
+retirement check needs every member (#1736 (no component replaces a matchmaker that stays
+Inactive in the set in force)); the handover gives the spare the state of the set whole [MMP
+§5]. M3 tells a matchmaker or a node that believes an older set the set in force. FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is

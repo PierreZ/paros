@@ -1,38 +1,47 @@
 //! The loop of a journal controller: the rules of `paros-controller` over
-//! the feedback of the tasks of one journal.
+//! the feedback of the tasks of one journal, and the handover of the
+//! matchmaker set, which the controller owns ([`handover`]).
 //!
 //! At each beat the controller ages its view, asks every node and every
 //! matchmaker of the journal for its feedback ([`Packet::AskFeedback`]),
 //! and evaluates the rules once. Between two beats it keeps each feedback
 //! that arrives ([`Packet::Feedback`]). An order of the rules becomes the
-//! call that an operator makes: a reconfiguration or a handover of the
-//! matchmakers to the leader, a retirement to the node. The answer to an order shows only in the next
+//! call that an operator makes: a reconfiguration to the leader, a
+//! retirement or a step down to the node. The orders of the matchmaker rule
+//! are acts of the controller itself: it runs a handover, or tells a
+//! matchmaker or a node the set in force. The answer to an order shows only in the next
 //! feedback, with one exception: a reconfiguration refused because the
 //! matchmakers hold a node of it retired ([`ChangeRefusal::Retired`]). The
 //! rules pick the first spare, so without that answer the controller would
 //! send the same refused order at every beat, for ever. The controller
-//! persists nothing and sends nothing else: a controller that restarts
-//! knows nothing and holds until feedback arrives, and two controllers at
-//! one time are safe (`paros_controller`, "Two controllers at the same time
-//! are safe"). Each run of a controller draws the id of its first call
+//! persists nothing: a controller that restarts knows nothing and holds
+//! until feedback arrives, and two controllers at one time are safe
+//! (`paros_controller`, "Two controllers at the same time are safe"; two
+//! owners of the matchmaker set run one decree). Each run of a controller draws the id of its first call
 //! ([`first_call`]): an answer to an order of an earlier run at the same
 //! address can still arrive, and it must not match an order of this run.
 
+mod handover;
+#[cfg(test)]
+mod owners;
+
 use std::collections::BTreeSet;
 
-use paros_consensus::membership::QuorumSystem;
+use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, HoldReason, Order, Policy, Spares, View, evaluate};
+use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, View, evaluate};
 
-use crate::config::{Address, JournalConfig};
+use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
 use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
-/// Runs a journal controller of the journal of `config` at `me`, with the
-/// thresholds of `policy`, until its network fails. `random` draws the id
-/// of its first call (`first_call` in this module).
+/// Runs the journal controller `id` of the journal of `config`, at its
+/// address in [`JournalConfig::controllers`], with the thresholds of
+/// `policy`, until its network fails. `random` draws the id of its first
+/// call (`first_call` in this module) and the run id of its handovers.
 ///
 /// The controller offers as spares the spare nodes of the journal
 /// ([`JournalConfig::spares`]) that no configuration it saw named, that no
@@ -61,7 +70,8 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 ///
 /// # Errors
 ///
-/// The network of the controller stopped ([`TaskError::Network`]).
+/// The network of the controller stopped ([`TaskError::Network`]), or the
+/// journal has no controller `id` ([`TaskError::NotInJournal`]).
 ///
 /// # Panics
 ///
@@ -70,7 +80,7 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 /// when `policy.silent_windows` is zero.
 pub async fn run_controller<N, C, R>(
     config: &JournalConfig,
-    me: Address,
+    id: NodeId,
     network: N,
     clock: C,
     random: R,
@@ -81,36 +91,32 @@ where
     C: Clock,
     R: Random,
 {
+    let Some(me) = config.controllers.get(&id).cloned() else {
+        return Err(TaskError::NotInJournal(Role::Controller(id)));
+    };
     config.tunables.assert_valid();
     assert!(
         policy.silent_windows > 0,
         "a member is silent for one window at least"
     );
     let beat = config.tunables.controller_tick;
-    let mut controller = Controller {
-        config,
-        me,
-        network,
-        view: View::new(),
-        named: BTreeSet::new(),
-        refused: BTreeSet::new(),
-        last_order: None,
-        next_call: first_call(&random),
-    };
+    let mut controller = Controller::new(config, id, me, network, &random, policy);
     let mut next_beat = clock.now();
     loop {
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady feedback would otherwise starve the beats.
         if wait.is_zero() {
-            controller.beat(&policy).await;
+            controller.beat(&random).await;
             next_beat += beat;
             continue;
         }
         match first(controller.network.receive(), clock.sleep(wait)).await {
-            First::Left(packet) => controller.take(packet.map_err(TaskError::Network)?),
+            First::Left(packet) => {
+                controller.take(packet.map_err(TaskError::Network)?).await;
+            }
             First::Right(()) => {
-                controller.beat(&policy).await;
+                controller.beat(&random).await;
                 next_beat += beat;
             }
         }
@@ -132,11 +138,15 @@ fn first_call(random: &impl Random) -> u64 {
     random.between(0, FIRST_CALLS)
 }
 
-/// A controller and its view.
+/// A controller, its view and its handover.
 struct Controller<'a, N> {
     config: &'a JournalConfig,
+    /// The id of this controller: the sender of its handover requests.
+    id: NodeId,
     me: Address,
     network: N,
+    /// The thresholds of the rules.
+    policy: Policy,
     view: View,
     /// Every node that a configuration in a feedback named, that reported
     /// it was named, or that a matchmaker holds retired.
@@ -150,14 +160,78 @@ struct Controller<'a, N> {
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
     next_call: u64,
+    /// The handover of the matchmaker set that this controller runs, if
+    /// any ([`handover`]).
+    handover: MatchmakerReconfigurer,
+    /// The beats before the next re-send of the handover.
+    resend_in: u64,
+    /// The beats with no progress after which this controller gives up its
+    /// handover ([`handover::patience_after_give_up`]).
+    patience: u64,
+    /// The latest matchmaker generation of the view when the patience was
+    /// last set: a newer set starts again at the configured stall.
+    patience_generation: Option<MatchmakerGeneration>,
+    /// The chosen set that this controller last declared to a simulation,
+    /// and the members it named.
+    declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
 }
 
-impl<N: Network> Controller<'_, N> {
+impl<'a, N: Network> Controller<'a, N> {
+    /// A controller that knows nothing. The reconfigurer keeps nothing on
+    /// disk: each run draws a new run id, which its decree ballots carry
+    /// (#1766 (matchmaker failure: one owner), rule 4).
+    fn new(
+        config: &'a JournalConfig,
+        id: NodeId,
+        me: Address,
+        network: N,
+        random: &impl Random,
+        policy: Policy,
+    ) -> Self {
+        Controller {
+            config,
+            id,
+            me,
+            network,
+            policy,
+            view: View::new(),
+            named: BTreeSet::new(),
+            refused: BTreeSet::new(),
+            last_order: None,
+            next_call: first_call(random),
+            handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
+            resend_in: 0,
+            patience: config.tunables.handover_stall_ticks,
+            patience_generation: None,
+            declared: None,
+        }
+    }
+
     /// Keeps a feedback, and the spares of a reconfiguration refused as
-    /// retired. Every other packet is not for a controller (the other
-    /// answers to an order included: the next feedback shows what it did).
-    fn take(&mut self, packet: Packet) {
+    /// retired; steps an answer of a matchmaker to the handover; answers
+    /// the handover call of an operator. Every other packet is not for a
+    /// controller (the other answers to an order included: the next
+    /// feedback shows what it did).
+    async fn take(&mut self, packet: Packet) {
         match packet {
+            Packet::FromMatchmaker(FromMatchmaker::Reconfigure(reply)) => {
+                self.take_handover_reply(reply).await;
+            }
+            Packet::Call {
+                reply_to,
+                id,
+                call:
+                    ClientCall::HandOver {
+                        generation,
+                        matchmakers,
+                    },
+            } => {
+                let answer = self.hand_over(generation, matchmakers).await;
+                let _ = self
+                    .network
+                    .send(&reply_to, Packet::Answer { id, answer })
+                    .await;
+            }
             Packet::Answer {
                 id,
                 answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
@@ -199,8 +273,9 @@ impl<N: Network> Controller<'_, N> {
 
     /// One beat: age the view, ask every task again, and carry the order
     /// of the rules, if any.
-    async fn beat(&mut self, policy: &Policy) {
+    async fn beat(&mut self, random: &impl Random) {
         self.view.tick();
+        self.beat_handover(random).await;
         let ask = Packet::AskFeedback {
             reply_to: self.me.clone(),
         };
@@ -213,7 +288,7 @@ impl<N: Network> Controller<'_, N> {
             let _ = self.network.send(address, ask.clone()).await;
         }
         let spares = self.spares();
-        let decision = evaluate(&self.view, &spares, policy);
+        let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
         if let Decision::Order(order) = decision {
             self.carry(order).await;
@@ -223,7 +298,7 @@ impl<N: Network> Controller<'_, N> {
     /// What the controller offers: the spare nodes of [`Self::spare_nodes`],
     /// and every matchmaker of the journal, the spare matchmakers
     /// ([`JournalConfig::spare_matchmakers`]) first. The rules take the
-    /// first one outside the set in force that answers (rule 3b of
+    /// first one outside the set in force that answers (item M2 of
     /// `paros_controller::rules`). A matchmaker that left an earlier set, or
     /// that a stuck store left inactive, is a spare as a fresh one is: a
     /// handover gives it the state of the set that it joins, whole.
@@ -295,27 +370,26 @@ impl<N: Network> Controller<'_, N> {
             }
             Order::Retire { node, .. } => (node, ClientCall::Retire),
             Order::StepDown { leader, ballot } => (leader, ClientCall::StepDown { ballot }),
-            Order::FinishHandover {
-                leader,
-                generation,
-                target,
-            } => (leader, ClientCall::FinishHandover { generation, target }),
-            Order::HandOver {
-                leader,
-                generation,
-                target,
-            } => (
-                leader,
-                ClientCall::HandOver {
-                    generation,
-                    matchmakers: target,
-                },
-            ),
-            Order::Republish {
-                leader,
+            Order::RunHandover { set, target } => {
+                if self.run_handover(&set, target).await {
+                    probe!(
+                        reachable,
+                        "paros-journal: handover: a controller runs one on its rules"
+                    );
+                }
+                return;
+            }
+            Order::Publish {
                 set,
-                matchmaker,
-            } => (leader, ClientCall::Republish { set, matchmaker }),
+                to: Learner::Matchmaker(matchmaker),
+            } => {
+                self.publish_to_matchmaker(&set, matchmaker).await;
+                return;
+            }
+            Order::Publish {
+                set,
+                to: Learner::Node(node),
+            } => (node, ClientCall::Publish { set }),
         };
         let Some(address) = self.config.nodes.get(&to) else {
             return;
@@ -347,22 +421,28 @@ fn mark_decision(decision: &Decision) {
         Decision::Order(Order::StepDown { .. }) => {
             probe!(reachable, "paros-journal: controller: order a step down");
         }
-        Decision::Order(Order::FinishHandover { .. }) => {
+        Decision::Order(Order::RunHandover { .. }) => {
             probe!(
                 reachable,
-                "paros-journal: controller: order to finish a handover"
+                "paros-journal: controller: run a matchmaker handover"
             );
         }
-        Decision::Order(Order::HandOver { .. }) => {
+        Decision::Order(Order::Publish {
+            to: Learner::Matchmaker(_),
+            ..
+        }) => {
             probe!(
                 reachable,
-                "paros-journal: controller: hand over off a stuck matchmaker"
+                "paros-journal: controller: publish the set to a matchmaker"
             );
         }
-        Decision::Order(Order::Republish { .. }) => {
+        Decision::Order(Order::Publish {
+            to: Learner::Node(_),
+            ..
+        }) => {
             probe!(
                 reachable,
-                "paros-journal: controller: order to republish the set"
+                "paros-journal: controller: publish the set to a node"
             );
         }
         Decision::Hold(HoldReason::NoLeader) => {
@@ -401,13 +481,11 @@ fn mark_decision(decision: &Decision) {
         // fresh majority that rule 4 found. The tests of paros-controller
         // reach them with other pools and with grids.
         //
-        // Rule 3b holds only when no matchmaker outside the set in force
-        // answers. The journal-sim seeds where a store can lose its
-        // bootstrap (the storage faults) keep a matchmaker outside the set,
-        // so they never hold there; a member that only waits for its
-        // `Chosen` can still meet the hold in a seed with no matchmaker
-        // outside, until a node tells it. The tests of paros-controller
-        // reach the hold.
+        // Item M2 holds only when no matchmaker outside the set in force
+        // answers and every stuck member is silent or lost its store: a
+        // member that answers gets the set back from a handover of the set
+        // to itself. The journal-sim seeds keep a spare matchmaker, so they
+        // never hold there. The tests of paros-controller reach the hold.
         Decision::Hold(
             HoldReason::SpareNotAdmitted { .. }
             | HoldReason::NewConfigurationLost { .. }
@@ -418,7 +496,7 @@ fn mark_decision(decision: &Decision) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::io;
     use std::pin::pin;
@@ -458,16 +536,34 @@ mod tests {
         JournalConfig::new(JournalId(1), nodes, matchmakers).with_members([1, 2, 3].map(NodeId))
     }
 
+    const POLICY: Policy = Policy {
+        max_age: 4,
+        silent_windows: 2,
+        install_ticks: 8,
+    };
+
     fn controller(config: &JournalConfig) -> Controller<'_, Recording> {
         Controller {
-            config,
-            me: Address("controller".to_owned()),
-            network: Recording::default(),
-            view: View::new(),
-            named: BTreeSet::new(),
-            refused: BTreeSet::new(),
-            last_order: None,
             next_call: 0,
+            ..Controller::new(
+                config,
+                NodeId(100),
+                Address("controller".to_owned()),
+                Recording::default(),
+                &Counter::default(),
+                POLICY,
+            )
+        }
+    }
+
+    /// A random source that counts up from 1.
+    #[derive(Default)]
+    struct Counter(Cell<u64>);
+
+    impl crate::ports::Random for Counter {
+        fn between(&self, low: u64, high: u64) -> u64 {
+            self.0.set(self.0.get() + 1);
+            low + self.0.get() % (high - low)
         }
     }
 
@@ -479,6 +575,11 @@ mod tests {
 
     fn majority(members: [u64; 3]) -> AcceptorConfig {
         AcceptorConfig::new(members.map(NodeId).to_vec(), QuorumSystem::Majority)
+    }
+
+    /// Steps `packet` into `controller`.
+    fn take(controller: &mut Controller<'_, Recording>, packet: Packet) {
+        done(controller.take(packet));
     }
 
     fn done<F: Future>(future: F) -> F::Output {
@@ -500,7 +601,7 @@ mod tests {
         // that left. It is still a spare.
         let mut spare = feedback(&config, 4);
         spare.retirement_unchecked = Some(Ballot::zero());
-        controller.take(Packet::Feedback(Feedback::Node(spare)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(spare)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
@@ -510,13 +611,13 @@ mod tests {
         let mut controller = controller(&config);
         let mut member = feedback(&config, 1);
         member.acceptors = majority([1, 2, 4]);
-        controller.take(Packet::Feedback(Feedback::Node(member)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(member)));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
         // Node 4 leaves the configuration again: it stays out of the
         // spares, so the rules may retire it.
         let mut member = feedback(&config, 1);
         member.acceptors = majority([1, 2, 3]);
-        controller.take(Packet::Feedback(Feedback::Node(member)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(member)));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
@@ -531,7 +632,7 @@ mod tests {
             round: 3,
             node: NodeId(1),
         };
-        controller.take(Packet::Feedback(Feedback::Node(left)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(left)));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
@@ -545,17 +646,20 @@ mod tests {
             paros_consensus::membership::MatchmakerGeneration(0),
             [0, 1, 2].map(MatchmakerId).to_vec(),
         );
-        controller.take(Packet::Feedback(Feedback::Matchmaker(
-            paros_consensus::contract::feedback::MatchmakerFeedback {
-                id: MatchmakerId(0),
-                set,
-                active: true,
-                stopped: false,
-                lost: false,
-                effective: None,
-                retired: vec![NodeId(4)],
-            },
-        )));
+        take(
+            &mut controller,
+            Packet::Feedback(Feedback::Matchmaker(
+                paros_consensus::contract::feedback::MatchmakerFeedback {
+                    id: MatchmakerId(0),
+                    set,
+                    active: true,
+                    stopped: false,
+                    lost: false,
+                    effective: None,
+                    retired: vec![NodeId(4)],
+                },
+            )),
+        );
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
@@ -565,7 +669,7 @@ mod tests {
         let mut controller = controller(&config);
         let mut spare = feedback(&config, 5);
         spare.retire_mark.checked = true;
-        controller.take(Packet::Feedback(Feedback::Node(spare)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(spare)));
         assert_eq!(controller.spare_nodes(), [NodeId(4)]);
     }
 
@@ -576,7 +680,7 @@ mod tests {
         let mut stranger = feedback(&config, 1);
         stranger.id = NodeId(9);
         stranger.acceptors = majority([1, 4, 5]);
-        controller.take(Packet::Feedback(Feedback::Node(stranger)));
+        take(&mut controller, Packet::Feedback(Feedback::Node(stranger)));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
         assert!(controller.view.nodes().is_empty());
     }
@@ -611,11 +715,11 @@ mod tests {
             id,
             answer: ClientAnswer::ChangeRefused(refusal),
         };
-        controller.take(refusal(id, ChangeRefusal::Moving));
-        controller.take(refusal(id + 1, ChangeRefusal::Retired));
+        take(&mut controller, refusal(id, ChangeRefusal::Moving));
+        take(&mut controller, refusal(id + 1, ChangeRefusal::Retired));
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
         // The matchmakers hold node 4 retired: the rules get node 5 next.
-        controller.take(refusal(id, ChangeRefusal::Retired));
+        take(&mut controller, refusal(id, ChangeRefusal::Retired));
         assert_eq!(controller.spare_nodes(), [NodeId(5)]);
     }
 
@@ -654,10 +758,13 @@ mod tests {
         }));
         // The refusal of the first run's order reaches the second run: it
         // says nothing of node 5.
-        second.take(Packet::Answer {
-            id: old,
-            answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
-        });
+        take(
+            &mut second,
+            Packet::Answer {
+                id: old,
+                answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
+            },
+        );
         assert_eq!(second.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 

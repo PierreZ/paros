@@ -3,7 +3,7 @@
 //! machine back under a new id.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::task::Poll;
@@ -23,9 +23,6 @@ use super::disks::{MatchmakerDisk, NodeDisk};
 use super::executor::Executor;
 use super::wire::{Mailboxes, Wire};
 
-/// The address of the journal controller.
-const CONTROLLER: &str = "controller";
-
 /// The gate that the journal controller waits at before it starts.
 const CONTROLLER_GATE: &str = "start-controller";
 
@@ -41,6 +38,8 @@ pub struct Machines {
     pub clock: VirtualClock,
     mailboxes: Rc<RefCell<Mailboxes>>,
     disks: RefCell<BTreeMap<NodeId, NodeDisk>>,
+    /// The nodes whose task ended because they retired.
+    retired: Rc<RefCell<BTreeSet<NodeId>>>,
     /// The network of the program itself: it opens the gates of the tasks
     /// that start later.
     program: Wire,
@@ -58,6 +57,7 @@ impl Machines {
             clock: VirtualClock::default(),
             mailboxes,
             disks: RefCell::default(),
+            retired: Rc::default(),
             program,
         }
     }
@@ -80,16 +80,21 @@ impl Machines {
             match role {
                 Role::Node(id) => self.spawn_node(executor, id, later.contains(&id)),
                 Role::Matchmaker(id) => self.spawn_matchmaker(executor, id),
+                Role::Controller(id) => self.spawn_controller(executor, id, policy),
             }
         }
+    }
+
+    /// Runs the journal controller `id` with `policy`, once
+    /// [`Machines::start_controller`] opens its gate.
+    fn spawn_controller(&self, executor: &mut Executor, id: NodeId, policy: Policy) {
         let (config, clock) = (self.config.clone(), self.clock.clone());
-        let network = self.wire(&Address::from(CONTROLLER));
+        let network = self.wire(&config.controllers[&id]);
         let start = self.gate(CONTROLLER_GATE);
         executor.spawn(async move {
             start.await;
-            let me = network.me.clone();
-            let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d));
-            let stopped = run_controller(&config, me, network, clock, random, policy).await;
+            let random = Draws(Cell::new(0x2545_f491_4f6c_dd1d ^ id.0));
+            let stopped = run_controller(&config, id, network, clock, random, policy).await;
             panic!("the controller stopped: {stopped:?}");
         });
     }
@@ -132,6 +137,11 @@ impl Machines {
             .await;
     }
 
+    /// Whether the task of node `id` ended because the node retired.
+    pub fn retired(&self, id: NodeId) -> bool {
+        self.retired.borrow().contains(&id)
+    }
+
     /// The journal controller starts.
     pub async fn start_controller(&self) {
         self.open(CONTROLLER_GATE).await;
@@ -166,6 +176,7 @@ impl Machines {
             Draws(Cell::new(0x9e37_79b9_7f4a_7c15 ^ id.0)),
         );
         let start = later.then(|| self.gate(&format!("start-{}", config.nodes[&id])));
+        let retired = Rc::clone(&self.retired);
         executor.spawn(async move {
             if let Some(start) = start {
                 start.await;
@@ -173,6 +184,7 @@ impl Machines {
             // A node runs until it retires, until its storage or its network
             // fails, which never happens here, or until its machine stops.
             let lost = Rc::clone(&disk.lost);
+            let retired = Rc::clone(&retired);
             let mut node = Box::pin(run_node(&config, id, disk, network, clock, random));
             let stopped = std::future::poll_fn(|cx| {
                 if lost.get() {
@@ -183,7 +195,10 @@ impl Machines {
             })
             .await;
             match stopped {
-                Some(Ok(())) => println!("   node {id} stopped: it retired"),
+                Some(Ok(())) => {
+                    retired.borrow_mut().insert(id);
+                    println!("   node {id} stopped: it retired");
+                }
                 Some(Err(error)) => panic!("node {id} stopped: {error}"),
                 None => println!("   node {id} stopped: its machine is gone"),
             }

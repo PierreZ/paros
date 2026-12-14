@@ -181,13 +181,13 @@ fn core_pages(ctx: &SimContext) -> Limits {
 /// The key of the handover stall of a seed in its state.
 const STALL: &str = "journal-sim handover stall";
 
-/// How many beats with no progress a node of this seed lets a handover
-/// of the matchmakers run before it gives it up, drawn on the first call:
-/// half of the seeds keep the default, the others give up after 2 to 20
-/// beats. A handover given up in its decree leaves the set stopped; a
-/// node finishes it on a new decree round (on the order of rule 3a of the
-/// controller, or when it meets a `Stopped` answer), and that round adopts
-/// the vote of the round before it (P2c).
+/// How many beats with no progress a journal controller of this seed lets
+/// a handover of the matchmakers run before it gives it up, drawn on the
+/// first call: half of the seeds keep the default, the others give up
+/// after 2 to 20 beats. A handover given up in its decree leaves the set
+/// stopped; a controller finishes it on a new decree ballot (item M1 of
+/// its rules), and that ballot adopts the vote of the one before it
+/// (P2c).
 fn handover_stall(ctx: &SimContext, default: u64) -> u64 {
     if let Some(stall) = ctx.state().get::<u64>(STALL) {
         return stall;
@@ -232,8 +232,8 @@ fn controller_pace(ctx: &SimContext, tunables_tick: Duration) -> (Policy, Durati
         (CONTROLLER_POLICY, tunables_tick)
     } else {
         let beat_ms = random.random_range(25..251u64);
-        // Rule 15 tells a member that missed its `Chosen` again at each
-        // beat; rule 3b waits a few seconds more before it replaces it.
+        // Item M3 tells a member that missed its `Chosen` again at each
+        // beat; item M2 waits a few seconds more before it replaces it.
         let install_ms = random.random_range(3_000..10_001u64);
         let policy = Policy {
             max_age: random.random_range(1..9u64),
@@ -938,7 +938,7 @@ async fn controller<N: paros_journal::ports::Network>(
         };
         let run = run_controller(
             &config,
-            task_address(task),
+            node_id(task.id),
             watched,
             clock.clone(),
             MoonpoolRandom(ctx.random().clone()),
@@ -1004,7 +1004,8 @@ fn journal_config(ctx: &SimContext, topology: &Topology) -> JournalConfig {
         tasks(&[MATCHMAKER, SPARE_MATCHMAKER]).map(|(id, address)| (matchmaker_id(id), address)),
     )
     .with_members(tasks(&[NODE]).map(|(id, _)| node_id(id)))
-    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)));
+    .with_matchmaker_members(tasks(&[MATCHMAKER]).map(|(id, _)| matchmaker_id(id)))
+    .with_controllers(tasks(&[CONTROLLER]).map(|(id, address)| (node_id(id), address)));
     config.tunables.write_records = usize::try_from(limits.records).expect("a limit of a seed");
     config.tunables.write_bytes = usize::try_from(limits.bytes).expect("a limit of a seed");
     config.tunables.handover_stall_ticks =
@@ -1201,8 +1202,17 @@ impl Tasks for ParosJournal {
         let (driver, network) = runtime(ctx, &config, &task.address, &task_address(task)).await?;
         let clock = MoonpoolClock(ctx.time().clone());
         let ran = if task.role == CONTROLLER {
-            let network = Ordered { inner: network };
-            let controller = controller(ctx, &config, task, &network, clock, self.level);
+            // The controller runs each handover, so a planted break of a
+            // handover lives in its network.
+            let network = Ordered {
+                inner: Planted {
+                    inner: network,
+                    planted: self.planted,
+                },
+            };
+            // The controller holds the reconfigurer of the matchmaker set:
+            // its future lives on the heap.
+            let controller = Box::pin(controller(ctx, &config, task, &network, clock, self.level));
             beside(driver, controller).await
         } else if matchmaker {
             let inner = disks.matchmaker(ctx, task.id);
@@ -1638,7 +1648,6 @@ impl ParosClient {
                         .map(matchmaker_task)
                         .collect(),
                     matchmaker_pool: self.matchmaker_pool.clone(),
-                    handing_over: members.handing_over,
                 },
                 Err(error) => change_refusal(error),
             },

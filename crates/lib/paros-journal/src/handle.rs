@@ -344,30 +344,31 @@ impl<N: Network, C: Clock> Handle<N, C> {
     }
 
     /// Replaces the matchmaker set of generation `generation` with a new
-    /// set of `matchmakers`, drawn from the matchmaker pool, if the leader
-    /// still believes that generation in force ([`Members::matchmakers`]).
-    /// A set of any size is taken; each of its quorums is a majority, so a
-    /// set of 2f + 1 matchmakers stands the loss of f. Returns the
-    /// generation that the handover replaces: it is done when
-    /// [`Handle::members`] reports a set of a later generation and
-    /// [`Members::handing_over`] is false.
+    /// set of `matchmakers`, drawn from the matchmaker pool, if a journal
+    /// controller sees that generation in force. A set of any size is
+    /// taken; each of its quorums is a majority, so a set of 2f + 1
+    /// matchmakers stands the loss of f. Returns the generation that the
+    /// handover replaces: it is done when [`Handle::members`] reports a set
+    /// of a later generation.
     ///
-    /// The leader runs the handover of Matchmaker Paxos §5: it stops a
-    /// majority of the old set, hands what they hold to every member of the
-    /// new set, decides the new set by single-decree Paxos among the old
-    /// set, and tells both sets. The journal keeps serving writes during
-    /// the handover. The steps that need the matchmakers wait until it ends:
-    /// a new election, the end of a move of the members (the garbage
-    /// collection of the old configuration) and the check before a
-    /// retirement. A node that
-    /// meets a set stopped with no successor (the node that ran the
-    /// handover crashed) finishes the handover toward the set that the stop
-    /// named.
+    /// A journal controller is the one owner of the matchmaker set (#1766
+    /// (matchmaker failure: one owner)), so the call goes to the
+    /// controllers of the journal ([`JournalConfig::controllers`]), one
+    /// after the other, until one answers. The controller runs the handover
+    /// of Matchmaker Paxos §5: it stops a majority of the old set, hands
+    /// what they hold to the new set, decides the new set by single-decree
+    /// Paxos among the old set, and tells both sets. The journal keeps
+    /// serving writes during the handover. The steps that need the
+    /// matchmakers wait until it ends: a new election, the end of a move of
+    /// the members (the garbage collection of the old configuration) and
+    /// the check before a retirement. A controller that meets a set stopped
+    /// with no successor (the controller that ran the handover stopped)
+    /// finishes it toward a target of its own.
     ///
     /// # Errors
     ///
     /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
-    /// answer came in time: the handover may start later, or never.
+    /// controller answered in time: the handover may start later, or never.
     pub async fn hand_over_matchmakers(
         &self,
         generation: MatchmakerGeneration,
@@ -380,11 +381,18 @@ impl<N: Network, C: Clock> Handle<N, C> {
             generation,
             matchmakers,
         };
-        match self.ask(call).await? {
-            ClientAnswer::HandingOver(generation) => Ok(generation),
-            ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
-            answer => Err(CallError::Unexpected(answer)),
+        for address in self.inner.config.controllers.values() {
+            match self.inner.ask_address(address, call.clone()).await {
+                Ok(ClientAnswer::HandingOver(generation)) => return Ok(generation),
+                Ok(ClientAnswer::ChangeRefused(refusal)) => {
+                    return Err(CallError::ChangeRefused(refusal));
+                }
+                Ok(answer) => return Err(CallError::Unexpected(answer)),
+                Err(CallError::Unknown) => {}
+                Err(error) => return Err(error),
+            }
         }
+        Err(CallError::Unknown)
     }
 
     /// Sends `call` to the node that leads, as far as this handle knows,
@@ -416,7 +424,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             // unable to serve in time (the core drops a read after its read
             // window, with no answer). So each node gets its turn, and no
             // node holds the handle for ever.
-            let mut pending = Pending::new(inner, id, target, mailbox.clone());
+            let mut pending = Pending::new(inner, id, Some(target), mailbox.clone());
             let packet = Packet::Call {
                 reply_to: inner.me.clone(),
                 id,
@@ -486,7 +494,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
 struct Pending<'a, N, C> {
     inner: &'a Inner<N, C>,
     id: u64,
-    target: NodeId,
+    /// The node that the call asked, for a call that moves the handle to
+    /// the next node when it gets no answer.
+    target: Option<NodeId>,
     answered: bool,
 }
 
@@ -494,7 +504,7 @@ impl<'a, N, C> Pending<'a, N, C> {
     fn new(
         inner: &'a Inner<N, C>,
         id: u64,
-        target: NodeId,
+        target: Option<NodeId>,
         mailbox: Mailbox<ClientAnswer>,
     ) -> Self {
         inner.waiting().insert(id, mailbox);
@@ -514,15 +524,15 @@ impl<'a, N, C> Pending<'a, N, C> {
 impl<N, C> Drop for Pending<'_, N, C> {
     fn drop(&mut self) {
         self.inner.waiting().remove(&self.id);
-        if self.answered {
+        let Some(target) = self.target.filter(|_| !self.answered) else {
             return;
-        }
+        };
         let nodes: Vec<NodeId> = self.inner.config.nodes.keys().copied().collect();
         let mut first = self.inner.first_mut();
         // Move on only from the node that this call asked: a concurrent call
         // that heard of the leader since then keeps what it heard.
-        if first.is_none_or(|node| node == self.target) {
-            *first = Some(after(&nodes, self.target));
+        if first.is_none_or(|node| node == target) {
+            *first = Some(after(&nodes, target));
         }
     }
 }
@@ -564,13 +574,23 @@ impl<N: Network, C: Clock> Inner<N, C> {
             .nodes
             .get(&node)
             .unwrap_or_else(|| panic!("node {node:?} is not a node of the journal"));
+        self.ask_address(address, call).await
+    }
+
+    /// Sends `call` to the task at `address` alone, and waits for its
+    /// answer until the call timeout. Unlike a call to the leader, a call
+    /// to one task moves nothing: the next call asks the node that it would
+    /// have asked.
+    async fn ask_address(
+        &self,
+        address: &Address,
+        call: ClientCall,
+    ) -> Result<ClientAnswer, CallError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mailbox = Mailbox::new();
         // The guard takes the mailbox out of the handle however the call
-        // ends. Unlike a call to the leader, a call to one node moves
-        // nothing: the next call asks the node that it would have asked.
-        let mut pending = Pending::new(self, id, node, mailbox.clone());
-        pending.answered();
+        // ends.
+        let _pending = Pending::new(self, id, None, mailbox.clone());
         let packet = Packet::Call {
             reply_to: self.me.clone(),
             id,

@@ -354,8 +354,6 @@ pub enum ChangeAnswer {
         matchmakers: Vec<crate::topology::TaskId>,
         /// Every matchmaker that a set may name.
         matchmaker_pool: Vec<crate::topology::TaskId>,
-        /// A handover of the matchmaker set runs.
-        handing_over: bool,
     },
     /// The move started, at this tag.
     Started(ConfigTag),
@@ -377,9 +375,6 @@ impl ChangeAnswer {
     pub fn kind(&self) -> &'static str {
         match self {
             ChangeAnswer::Members { moving: true, .. } => "members moving",
-            ChangeAnswer::Members {
-                handing_over: true, ..
-            } => "members handing over",
             ChangeAnswer::Members { generation: 0, .. } => "members",
             ChangeAnswer::Members { .. } => "members after a handover",
             ChangeAnswer::Started(_) => "move started",

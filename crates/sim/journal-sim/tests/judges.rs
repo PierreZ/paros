@@ -1749,7 +1749,6 @@ fn members() -> ChangeAnswer {
         generation: 0,
         matchmakers: vec![TaskId(4), TaskId(5), TaskId(6)],
         matchmaker_pool: vec![TaskId(4), TaskId(5), TaskId(6)],
-        handing_over: false,
     }
 }
 
@@ -2075,7 +2074,6 @@ fn a_handover_of_a_generation_below_one_read_that_starts_is_red() {
             generation: 2,
             matchmakers,
             matchmaker_pool,
-            handing_over: false,
         },
     });
     let at = h.push(Event::Change {
@@ -2426,8 +2424,20 @@ fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
             },
         );
     settled_with(&after).assert_unsettled("matchmaker 13 of the set in force (generation 1)");
-    // Told: green. A member of the old set that never heard the successor
-    // serves nothing, and is not judged.
+    // Told, but matchmaker 12 of the old set froze and never heard the
+    // successor: the controller tells it (item M3), so it is red (L26).
+    let frozen = MatchmakerReport {
+        active: false,
+        stopped: true,
+        ..serves()
+    };
+    let after = Journal::new()
+        .matchmaker(10, next.clone())
+        .matchmaker(11, next.clone())
+        .matchmaker(13, next.clone())
+        .matchmaker(12, frozen.clone());
+    settled_with(&after).assert_unsettled("matchmaker 12 froze generation 0 and never learned");
+    // Told too: it knows the successor, and serves nothing. Green.
     let after = Journal::new()
         .matchmaker(10, next.clone())
         .matchmaker(11, next.clone())
@@ -2435,9 +2445,8 @@ fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
         .matchmaker(
             12,
             MatchmakerReport {
-                active: false,
-                stopped: true,
-                ..serves()
+                stopped: false,
+                ..frozen
             },
         );
     assert_eq!(settled_with(&after).verdict("settle"), Verdict::Green);

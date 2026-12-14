@@ -7,11 +7,14 @@ read, set leader and truncate. The journal is Matchmaker Paxos from
 
 The nodes and the matchmakers change. An operator moves the journal onto
 spare nodes of the pool (`Handle::reconfigure`), retires the nodes that left
-(`Handle::retire`), and hands the matchmakers over to another set of the
-matchmaker pool (`Handle::hand_over_matchmakers`). A journal controller
-(`task::run_controller`, the rules of `paros-controller`) does the same with
-nobody watching: it replaces a node that stays silent, for example a node
-whose disk was wiped, with a spare, and it finishes a handover that stopped.
+(`Handle::retire`), and asks a journal controller to hand the matchmakers
+over to another set of the matchmaker pool (`Handle::hand_over_matchmakers`).
+A journal controller (`task::run_controller`, the rules of `paros-controller`)
+also acts with nobody watching: it replaces a node that stays silent, for
+example a node whose disk was wiped, with a spare. It is the one owner of the
+matchmaker set: it runs each handover itself, with no disk, finishes a
+handover that an owner left, replaces a matchmaker that does not serve the
+set, and tells the set in force to each party that missed it.
 A wiped node never runs again under its id: its storage holds no identity
 mark, and `run_node` refuses it.
 
@@ -53,7 +56,7 @@ bounds of L21, L25 and L27.
    matchmaker loops take one input, step their role, write the batch, and
    only then send. A role holds its inputs while a batch is in flight. The
    controller persists nothing: each beat it asks for feedback and carries
-   the order of the rules.
+   the order of the rules; it runs the matchmaker handovers itself.
 5. `src/wire.rs`: the ten calls of the protocol, which carry the types of
    `paros-consensus` as they are.
 6. `src/config.rs`: the configuration of one journal: the pool of nodes,

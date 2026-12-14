@@ -32,7 +32,7 @@ pub struct Aged<F> {
 ///
 /// The view also keeps, for the latest matchmaker generation that a member
 /// reported it serves, the ticks since the first such report
-/// ([`View::serving_for`]). Rule 3b of [`super::rules`] waits on it: a
+/// ([`View::serving_for`]). Item M2 of [`super::rules`] waits on it: a
 /// member of a new set activates only when a `Chosen` reaches it, so a
 /// member that does not serve a set that serves for a short time is not
 /// stuck yet.

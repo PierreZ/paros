@@ -108,8 +108,7 @@ impl Kind {
                 | ClientCall::Retire
                 | ClientCall::HandOver { .. }
                 | ClientCall::StepDown { .. }
-                | ClientCall::FinishHandover { .. }
-                | ClientCall::Republish { .. } => Self::Operate,
+                | ClientCall::Publish { .. } => Self::Operate,
             },
             Packet::Answer { .. } => Self::CallAnswer,
             Packet::AskFeedback { .. } => Self::AskFeedback,
@@ -333,7 +332,6 @@ mod tests {
                         MatchmakerGeneration(1),
                         vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
                     ),
-                    handing_over: false,
                 }),
             },
             Packet::Answer {

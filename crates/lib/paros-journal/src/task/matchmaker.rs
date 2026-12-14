@@ -80,7 +80,7 @@ where
         // (an empty registry keeps the last view: stricter, never looser).
         declare(config, &matchmaker, &network, &mut declared, View::Durable);
         for (to, reply) in replies {
-            if let Some(address) = config.nodes.get(&to) {
+            if let Some(address) = config.sender(to) {
                 let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
             }
         }

@@ -1,0 +1,338 @@
+//! The acceptance tests of the owner of the matchmaker set (#1766
+//! (matchmaker failure: one owner)): a journal controller can change, two
+//! can run the same handover at once, and one can stop at any step of a
+//! handover while another one, or its own next run, ends it.
+//!
+//! The matchmakers are the cores of `paros-consensus`, in memory; the
+//! packets go through one queue in the order that a schedule picks, so
+//! each test walks many orders with no random source.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
+use std::io;
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use paros_consensus::matchmaker::{FromMatchmaker, MemRegistry};
+use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
+use paros_consensus::{Matchmaker, NodeId, journal::JournalId};
+
+use super::{Controller, Policy};
+use crate::config::{Address, JournalConfig};
+use crate::ports::{Network, Random};
+use crate::wire::Packet;
+
+/// The packets in flight, shared by every controller of a test.
+type Queue = Rc<RefCell<VecDeque<(Address, Packet)>>>;
+
+/// A network that puts each packet it sends in the shared queue.
+struct Queued(Queue);
+
+impl Network for Queued {
+    fn send(&self, to: &Address, packet: Packet) -> impl Future<Output = io::Result<()>> {
+        self.0.borrow_mut().push_back((to.clone(), packet));
+        std::future::ready(Ok(()))
+    }
+
+    fn receive(&self) -> impl Future<Output = io::Result<Packet>> {
+        std::future::pending()
+    }
+
+    fn host(&self, address: &Address) -> String {
+        address.0.clone()
+    }
+}
+
+/// A random source that counts up from its seed: each controller run gets
+/// a seed of its own, so two runs draw two run ids.
+struct Counter(std::cell::Cell<u64>);
+
+impl Random for Counter {
+    fn between(&self, low: u64, high: u64) -> u64 {
+        self.0.set(self.0.get() + 1);
+        low + self.0.get() % (high - low)
+    }
+}
+
+const POLICY: Policy = Policy {
+    max_age: 4,
+    silent_windows: 2,
+    install_ticks: 8,
+};
+
+/// Three nodes, matchmakers 0, 1 and 2 in the first set, and matchmakers 3
+/// and 4 spares; controllers 100 and 101.
+fn journal() -> JournalConfig {
+    let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+    let matchmakers = [0, 1, 2, 3, 4].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+    JournalConfig::new(JournalId(1), nodes, matchmakers)
+        .with_members([1, 2, 3].map(NodeId))
+        .with_matchmaker_members([0, 1, 2].map(MatchmakerId))
+        .with_controllers([100, 101].map(|c| (NodeId(c), Address(format!("controller-{c}")))))
+}
+
+fn first_set() -> MatchmakerSet {
+    MatchmakerSet::new(
+        MatchmakerGeneration(0),
+        [0, 1, 2].map(MatchmakerId).to_vec(),
+    )
+}
+
+fn done<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a send to the queue is at once"),
+    }
+}
+
+/// The matchmakers of the journal, the queue and the controllers that run.
+struct World<'a> {
+    config: &'a JournalConfig,
+    queue: Queue,
+    matchmakers: BTreeMap<MatchmakerId, Matchmaker>,
+    controllers: BTreeMap<NodeId, Controller<'a, Queued>>,
+}
+
+impl<'a> World<'a> {
+    fn new(config: &'a JournalConfig) -> Self {
+        let matchmakers = config
+            .matchmakers
+            .keys()
+            .map(|&id| {
+                let image = MemRegistry::formatted();
+                let core =
+                    Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
+                (id, core)
+            })
+            .collect();
+        World {
+            config,
+            queue: Rc::default(),
+            matchmakers,
+            controllers: BTreeMap::new(),
+        }
+    }
+
+    /// Starts controller `id` with no memory, on a run of its own.
+    fn boot(&mut self, id: u64, seed: u64) {
+        let id = NodeId(id);
+        let controller = Controller::new(
+            self.config,
+            id,
+            self.config.controllers[&id].clone(),
+            Queued(Rc::clone(&self.queue)),
+            &Counter(std::cell::Cell::new(seed)),
+            POLICY,
+        );
+        self.controllers.insert(id, controller);
+    }
+
+    /// Controller `id` stops: it forgets all it held.
+    fn stop(&mut self, id: u64) {
+        self.controllers.remove(&NodeId(id));
+    }
+
+    /// Controller `id` starts a handover of `set` toward `target`.
+    fn run(&mut self, id: u64, set: &MatchmakerSet, target: [u64; 3]) {
+        let controller = self.controllers.get_mut(&NodeId(id)).expect("it runs");
+        let target = target.map(MatchmakerId).to_vec();
+        assert!(
+            done(controller.run_handover(set, target)),
+            "the handover starts"
+        );
+    }
+
+    /// Delivers one packet: the front of the queue, or its back when `back`.
+    /// Whether one was in flight.
+    fn deliver(&mut self, back: bool) -> bool {
+        let next = if back {
+            self.queue.borrow_mut().pop_back()
+        } else {
+            self.queue.borrow_mut().pop_front()
+        };
+        let Some((to, packet)) = next else {
+            return false;
+        };
+        let matchmaker = self
+            .config
+            .matchmakers
+            .iter()
+            .find_map(|(id, address)| (*address == to).then_some(*id));
+        if let (Some(id), Packet::ToMatchmaker(request)) = (matchmaker, &packet) {
+            let core = self
+                .matchmakers
+                .get_mut(&id)
+                .expect("a matchmaker of the pool");
+            core.step(request.clone());
+            let ready = core.ready();
+            let replies = ready.replies();
+            ready.advance();
+            for (to, reply) in replies {
+                if let Some(address) = self.config.sender(to) {
+                    let packet = Packet::FromMatchmaker(reply);
+                    self.queue.borrow_mut().push_back((address.clone(), packet));
+                }
+            }
+            return true;
+        }
+        let controller = self
+            .controllers
+            .values_mut()
+            .find(|controller| controller.me == to);
+        if let (Some(controller), Packet::FromMatchmaker(FromMatchmaker::Reconfigure(_))) =
+            (controller, &packet)
+        {
+            done(controller.take(packet));
+        }
+        // A packet to a controller that stopped is lost.
+        true
+    }
+
+    /// Delivers `count` packets in the order that `schedule` picks (bit `i`
+    /// set: the `i`-th packet is the back of the queue). How many it
+    /// delivered.
+    fn deliver_some(&mut self, count: usize, schedule: u64) -> usize {
+        let mut delivered = 0;
+        while delivered < count && self.deliver(schedule >> (delivered % 64) & 1 == 1) {
+            delivered += 1;
+        }
+        delivered
+    }
+
+    /// Delivers until nothing is in flight, with a beat of each controller
+    /// every `beat` packets, so that a controller re-sends what a stopped
+    /// one left unanswered, and gives up what cannot end.
+    fn settle(&mut self, schedule: u64) {
+        for round in 0..400 {
+            let quiet = self.deliver_some(16, schedule.rotate_left(round)) == 0;
+            let random = Counter(std::cell::Cell::new(u64::from(round)));
+            for controller in self.controllers.values_mut() {
+                done(controller.beat_handover(&random));
+            }
+            let busy = self
+                .controllers
+                .values()
+                .any(|controller| controller.handover.is_busy());
+            if quiet && !busy && self.queue.borrow().is_empty() {
+                return;
+            }
+        }
+        panic!("the handover does not end");
+    }
+
+    /// The one set that the matchmakers chose to follow `first_set()`: every
+    /// matchmaker that knows a successor or serves generation 1 names the
+    /// same set, and each member of that set serves it.
+    fn chosen(&self) -> MatchmakerSet {
+        let mut chosen: Option<MatchmakerSet> = None;
+        let mut agree = |set: &MatchmakerSet| {
+            assert_eq!(set.generation, MatchmakerGeneration(1), "one handover runs");
+            match &chosen {
+                Some(known) => assert_eq!(known, set, "two sets chosen for generation 1"),
+                None => chosen = Some(set.clone()),
+            }
+        };
+        for core in self.matchmakers.values() {
+            if let Some(successor) = core.successor() {
+                agree(successor);
+            }
+            let feedback = core.feedback();
+            if feedback.active && feedback.set.generation.0 == 1 {
+                agree(&feedback.set);
+            }
+        }
+        let chosen = chosen.expect("a set is chosen");
+        for member in chosen.members() {
+            let feedback = self.matchmakers[member].feedback();
+            assert!(
+                feedback.active && feedback.set == chosen,
+                "matchmaker {} serves the chosen set: {feedback:?}",
+                member.0
+            );
+        }
+        chosen
+    }
+}
+
+/// How many packets a whole handover of one controller takes, with no
+/// fault: the steps that the stop tests cut at.
+fn steps_of_one_handover() -> usize {
+    let config = journal();
+    let mut world = World::new(&config);
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    let mut steps = 0;
+    while world.deliver(false) {
+        steps += 1;
+    }
+    assert!(steps > 10, "a handover has its steps: {steps}");
+    let chosen = world.chosen();
+    assert_eq!(chosen.members(), [0, 1, 3].map(MatchmakerId));
+    steps
+}
+
+#[test]
+fn two_controllers_that_run_the_same_handover_choose_one_set() {
+    for schedule in 0..64u64 {
+        let config = journal();
+        let mut world = World::new(&config);
+        world.boot(100, 1);
+        world.boot(101, 1_000);
+        world.run(100, &first_set(), [0, 1, 3]);
+        world.run(101, &first_set(), [1, 2, 4]);
+        world.settle(schedule.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let chosen = world.chosen();
+        assert!(
+            chosen.members() == [0, 1, 3].map(MatchmakerId)
+                || chosen.members() == [1, 2, 4].map(MatchmakerId),
+            "the chosen set is the target of one controller: {chosen:?}"
+        );
+    }
+}
+
+#[test]
+fn another_controller_ends_a_handover_that_one_left_at_any_step() {
+    let steps = steps_of_one_handover();
+    for cut in 0..=steps {
+        let config = journal();
+        let mut world = World::new(&config);
+        world.boot(100, 1);
+        world.run(100, &first_set(), [0, 1, 3]);
+        world.deliver_some(cut, 0);
+        world.stop(100);
+        // A fresh controller meets a set that may be stopped, half
+        // bootstrapped, half decided or chosen and not published.
+        world.boot(101, 1_000);
+        world.run(101, &first_set(), [1, 2, 4]);
+        world.settle(0);
+        let chosen = world.chosen();
+        if cut == steps {
+            assert_eq!(chosen.members(), [0, 1, 3].map(MatchmakerId), "it was done");
+        }
+    }
+}
+
+#[test]
+fn the_next_run_of_a_controller_ends_the_handover_of_its_last_run() {
+    let steps = steps_of_one_handover();
+    for cut in 0..=steps {
+        let config = journal();
+        let mut world = World::new(&config);
+        world.boot(100, 1);
+        world.run(100, &first_set(), [0, 1, 3]);
+        world.deliver_some(cut, 0);
+        // The controller reboots: same id, no memory, a new run id. A late
+        // answer to its last run reaches the new one.
+        world.stop(100);
+        world.boot(100, 7_000);
+        world.run(100, &first_set(), [0, 1, 3]);
+        world.settle(u64::MAX);
+        assert_eq!(world.chosen().members(), [0, 1, 3].map(MatchmakerId));
+    }
+}

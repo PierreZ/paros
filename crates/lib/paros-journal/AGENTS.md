@@ -12,7 +12,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
 - `src/probe.rs` → `probe!(reachable, "paros-journal: ...")`: the
   must-reach marks. Each answer and refusal that a node sends
   (`mark_answer` in `task/node.rs`), each step of a matchmaker handover
-  (`mark_step` in `task/node/handover.rs`), each decision of the controller
+  (`mark_step` in `task/controller/handover.rs`), each decision of the controller
   (`mark_decision` in `task/controller.rs`), a node that refuses a blank
   storage, a write applied across a move. journal-sim's must-reach list
   names each one, and its night fails when no seed reached one: a new
@@ -43,8 +43,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   takes no storage fault, so its copy is never lost). The leader declares the
   configurations in force after each batch when they changed: `next` while
   a configuration before them is in force (a move), none once the garbage
-  collection is effective. The leader, or a node that runs a handover,
-  declares the matchmaker set: `next` = the target while a handover runs.
+  collection is effective. Only the owner of the matchmaker set (a journal
+  controller) declares the matchmaker shard, once its decree chose a set:
+  the members of the new set that hold the bootstrap, then every member.
   Each active matchmaker declares the nodes too, in its own name: a
   majority of each configuration of its registry (at or above its GC
   watermark), before the answers of a batch leave. A stale campaign
@@ -74,28 +75,32 @@ data; both do nothing outside a simulation. With the `assertions` feature
   `Tunables::resend_max_ticks` beats at most): a re-send on every beat
   costs each acceptor a durable vote per round, and on a slow disk the
   votes come slower than the re-sends, so no round ends. A
-  controller's `Republish` makes the leader send the set in force to a
-  matchmaker of it that missed the publication (rule 15).
-  `task/controller.rs` → the journal controller (it persists nothing):
-  each beat it asks every task, evaluates `paros_controller::evaluate`
-  once, and carries an order as a `Reconfigure` to the leader or a
-  `Retire` to the node. Its spares are `JournalConfig::spares` minus every
+  controller's `Publish` tells a node the matchmaker set in force (item M3).
+  `task/controller.rs` → the journal controller (it persists nothing),
+  at an address of `JournalConfig::controllers`, with an id that is no node
+  id (a matchmaker answers it at that address): each beat it asks every
+  task, evaluates `paros_controller::evaluate` once, and carries an order as
+  a `Reconfigure` or a `StepDown` to the leader, a `Retire` to the node, a
+  `Publish` to a node or a matchmaker, or a handover that it runs itself. Its spares are `JournalConfig::spares` minus every
   node that a feedback showed in a configuration (a never-member spare
   hears the floor like a node that left, so only that memory keeps rule 6
   from retiring it), minus checked retirements, minus the spares of a
   reconfiguration refused as `Retired` (else it sends that order at every
   beat). Each run draws the id of its first call (`first_call`, from the
   `Random` it takes): a late answer to an order of an earlier run at the
-  same address must not match an order of this run. `task/node/handover.rs`
-  → the handover of the matchmaker set at a node: the
-  `MatchmakerReconfigurer` with no disk (a new run id for each run of the
-  task, carried in its decree ballots), started only on an order of the
-  operator or of the controller (rules 3a, 3b), the republish of a set
-  that the controller orders (rule 15), the relay of `Chosen` to a
-  matchmaker that missed it. A node never starts or finishes a handover
-  on its own: a GC `Frozen` answer waits for the controller.
+  same address must not match an order of this run. `task/controller/handover.rs`
+  → the owner of the matchmaker set (#1766): the `MatchmakerReconfigurer`
+  with no disk (a new run id for each run of the controller, carried in its
+  decree ballots), started on the operator's `HandOver` call or on items M1
+  and M2 of the rules, its re-sends and give-ups, the `Chosen` of item M3,
+  and the matchmaker shard. `task/controller/owners.rs` → its acceptance
+  tests on matchmaker cores in memory: two controllers at once, a controller
+  that stops after each step of a handover and another one or its next run
+  that ends it. `task/node/handover.rs` → a node never starts, finishes or
+  publishes a handover: a GC `Frozen` answer waits, and a `Publish` of a
+  controller teaches it the set in force.
 - `src/handle.rs` → `Handle` (write, read, set_leader, truncate; members,
-  reconfigure, retire, hand_over_matchmakers), its `Receiver`, `Written`, `Page`, `CallError`. A
+  reconfigure, retire, hand_over_matchmakers, which goes to the controllers), its `Receiver`, `Written`, `Page`, `CallError`. A
   call that left for a node and got no answer is `Unknown` and is never sent
   again by the handle. `reconfigure` is a compare-and-set on the `since` of
   the configuration in force; `retire` goes to the node itself, which

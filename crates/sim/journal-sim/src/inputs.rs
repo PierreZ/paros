@@ -170,7 +170,9 @@ pub struct OperatorBelief {
     pub matchmakers: Vec<TaskId>,
     /// The pool of matchmakers.
     pub matchmaker_pool: Vec<TaskId>,
-    /// A handover ran when it read.
+    /// The operator started a handover after its last read of the
+    /// members: a members read does not show a handover, since the
+    /// controller runs it, not the leader.
     pub handing_over: bool,
     /// The nodes of the pool that left: named by a configuration that it
     /// read, or that sent a vote, and not members now. The journal never

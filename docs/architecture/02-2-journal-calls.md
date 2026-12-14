@@ -105,31 +105,34 @@ At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls (§2
 #### The calls of an operator
 
 An operator uses the same handle. A move and a handover are each a compare-and-set on what the
-operator read, as the node that answers knows it, so a call that is repeated is refused.
+operator read, as the node or the controller that answers knows it, so a call that is repeated
+is refused.
 
 **`members()`** returns the configuration in force as the leader reports it (`Members`: its
-ballot `since`, its nodes, the pool, the matchmaker set in force, and whether a move or a
-handover is not done). `Unknown` means that no leader answered in time.
+ballot `since`, its nodes, the pool, the matchmaker set that it believes in force, and whether
+a move is not done). The leader does not run a handover, so it cannot say whether one runs. `Unknown` means that no leader answered in time.
 
 **`reconfigure(since, members)`** moves the journal onto `members`, nodes of the pool, if the
 configuration in force is still the one bound to `since`. It returns the ballot of the move.
 The move is done when `members()` reports `members` bound to that ballot or a later one, and
 `moving` is false. The journal serves no write until it leads again on the new configuration.
-`hand_over_matchmakers(generation, matchmakers)` replaces the matchmaker set of `generation`
-with a set from the matchmaker pool, and returns the generation that it replaces. It is done
-when `members()` reports a later generation and `handing_over` is false. The journal serves
+`hand_over_matchmakers(generation, matchmakers)` asks a journal controller, the one owner of
+the matchmaker set (#1766), to replace the set of `generation` with a set from the matchmaker
+pool; the handle asks each controller of `JournalConfig::controllers` in turn until one
+answers. It returns the generation that it replaces, and it is done when `members()` reports a
+later generation. A target equal to the set hands the set over to itself. The journal serves
 writes during a handover. Both calls are refused with a `ChangeRefusal`; nothing changed:
 
 | Refusal | Call | What it means |
 |---|---|---|
-| `Stale` | both | The configuration in force is not bound to `since`, or the set believed in force is not of `generation`. Read `members()` again. |
-| `Unchanged` | both | The new configuration, or the new set, is the one in force. |
+| `Stale` | both | The configuration in force is not bound to `since`, or the set that the controller sees in force is not of `generation`. Read `members()` again. |
+| `Unchanged` | move | The new configuration is the one in force. |
 | `UnknownMember` | both | The list names a member outside its pool, or is longer than the pool: the handle refuses it before it sends. A node refuses an empty list, and a configuration that the core cannot build. |
 | `Moving` | move | The last move is not done. One move runs at a time. |
 | `Retired` | move | The matchmakers hold a node of the new configuration retired. |
-| `Unproven` | move | Nothing proves that the configuration in force still answers the leader. Ask again after a beat. |
+| `Unproven` | both | Nothing proves that the configuration in force still answers the leader, or the controller has no fresh feedback that shows the set in force (it just started). Ask again after a beat. |
 | `RoundExhausted` | move | The round counter ran out. No run of this journal reaches it. |
-| `HandingOver` | handover | A handover runs at this node. One runs at a time. |
+| `HandingOver` | handover | The controller runs a handover. One runs at a time in each controller. |
 
 `Unknown` means that the move or the handover may start later, or never: read `members()`.
 
@@ -144,10 +147,11 @@ matchmaker that agrees refuses every later configuration that names the node.
 | `RetireWaits(Member)` | The node is a member of the configuration that it believes in force. |
 | `RetireWaits(Leader)` | The node leads. |
 | `RetireWaits(NoFloor)` | The node heard no floor at which it may retire yet. |
-| `RetireWaits(Checking)` | The node asked the matchmakers. Once every matchmaker of the set in force agreed, the node retires by itself at its next beat, with no further call. A matchmaker that is down delays the retirement until a handover replaces it (rule 3b of `paros-controller`, or an operator). |
+| `RetireWaits(Checking)` | The node asked the matchmakers. Once every matchmaker of the set in force agreed, the node retires by itself at its next beat, with no further call. A matchmaker that is down delays the retirement until a handover replaces it (item M2 of `paros-controller`, or an operator). |
 | `Unknown` | The node may have retired. A retired node runs no more, so it answers nothing, and each later call is `Unknown` too. This is the usual end after `Checking`. |
 
-The journal controller (`task::run_controller`) sends the same changes (rule 3b of
-`paros-controller` orders a handover), and three calls that the handle does not offer, each to
-the leader: `StepDown` (rule 2), `FinishHandover` (rule 3a) and `Republish` (rule 15) (§4.8). A
-controller persists nothing, so a restart costs only time.
+The journal controller (`task::run_controller`) sends the same changes, and two calls that the
+handle does not offer: `StepDown` to the leader (rule 2), and `Publish` to a node that believes
+an older matchmaker set (item M3). It runs each matchmaker handover itself (items M1 and M2)
+(§4.8). A controller persists nothing, so a restart costs only time: its next run draws a new
+run id for its decree ballots.

@@ -4,8 +4,9 @@
 //! A program that is not paros uses the journal like this. It implements
 //! the four traits of `paros_journal::ports`, runs each task of the
 //! journal, and makes the four calls through a handle. Then an operator
-//! moves the journal onto a spare node, hands the matchmakers over to a set
-//! with the spare matchmaker, and retires the node that left. Last, a node
+//! moves the journal onto a spare node, and asks the journal controller to
+//! hand the matchmakers over to a set with the spare matchmaker; the node
+//! that left retires. Last, a node
 //! loses its disk: it never runs again under its id, its machine comes back
 //! as the second spare, and the journal controller moves the journal onto
 //! it with nobody watching.
@@ -41,19 +42,21 @@ fn main() {
     // configuration, and nodes 4 and 5 are spares. Node 5 is the new id of
     // a machine that comes back with an empty disk: it runs only then.
     // Four matchmakers: 0, 1 and 2 are the first set, and matchmaker 3 is
-    // a spare.
+    // a spare. One journal controller, with an id that is not a node id: it
+    // owns the matchmaker set.
     let nodes = [1, 2, 3, 4, 5].map(|n| (NodeId(n), Address(format!("node-{n}"))));
     let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("matchmaker-{m}"))));
     let config = JournalConfig::new(JournalId(7), nodes, matchmakers)
         .with_members([NodeId(1), NodeId(2), NodeId(3)])
-        .with_matchmaker_members([MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)]);
+        .with_matchmaker_members([MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)])
+        .with_controllers([(NodeId(100), Address::from("controller"))]);
     assert_eq!(config.spares(), [NodeId(4), NodeId(5)]);
     assert_eq!(config.spare_matchmakers(), [MatchmakerId(3)]);
 
     // 1. Run each task of the journal, with its own disk and its address,
     //    and a journal controller. The controller starts only after the
-    //    operator's changes, so that it does not retire node 3 before the
-    //    operator does.
+    //    change of members: it runs the handover of the matchmakers that
+    //    the operator asks for.
     println!("== the tasks of the journal");
     let machines = Machines::new(config);
     let mut executor = Executor::default();
@@ -220,13 +223,15 @@ async fn change_members(handle: &Handle<Wire, VirtualClock>, machines: &Machines
 /// its leader and its records.
 async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, machines: &Machines) {
     let clock = &machines.clock;
+    println!("== the controller starts, and the operator asks it for a handover");
     println!("== hand over: matchmakers 0, 1 and 2 hand over to 1, 2 and 3");
+    machines.start_controller().await;
     let before = handle.members().await.expect("a leader answers");
     assert_eq!(before.matchmakers.generation, MatchmakerGeneration(0));
     let target = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)];
     let refused = |result: Result<MatchmakerGeneration, CallError>| match result {
         Err(CallError::ChangeRefused(refusal)) => refusal,
-        other => panic!("the leader refuses the handover: {other:?}"),
+        other => panic!("the controller refuses the handover: {other:?}"),
     };
     // Matchmaker 9 is not in the pool.
     let outside = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(9)];
@@ -235,12 +240,23 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, machines: &M
         refused(handle.hand_over_matchmakers(generation_0, outside).await),
         ChangeRefusal::UnknownMember
     );
-    let generation = handle
-        .hand_over_matchmakers(before.matchmakers.generation, target.clone())
-        .await
-        .expect("the leader starts the handover");
+    // The controller that just started has no feedback yet: it does not
+    // know which set is in force, and asks for a beat.
+    let start = clock.now();
+    let generation = loop {
+        machines.give_up_after(start, "the start of the handover");
+        match handle
+            .hand_over_matchmakers(generation_0, target.clone())
+            .await
+        {
+            Ok(generation) => break generation,
+            Err(CallError::ChangeRefused(ChangeRefusal::Unproven)) => {}
+            other => panic!("the controller starts the handover: {other:?}"),
+        }
+        clock.sleep(Duration::from_millis(50)).await;
+    };
     println!(
-        "   the leader stops generation {}, bootstraps the new set, and decides it",
+        "   the controller stops generation {}, bootstraps the new set, and decides it",
         generation.0
     );
     // The same call again is refused: one handover at a time.
@@ -258,7 +274,6 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, machines: &M
         machines.give_up_after(start, "the handover of the matchmakers");
         if let Ok(members) = handle.members().await
             && members.matchmakers.generation > generation
-            && !members.handing_over
         {
             break members;
         }
@@ -292,26 +307,36 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, machines: &M
     println!("   the writer appends \"delta\" at position 3");
 }
 
-/// Node 3 left the configuration: the operator retires it. Every
-/// matchmaker of the set in force agrees first: the new set, since the
-/// handover ran while node 3 knew only the old one. The records stay.
+/// Node 3 left the configuration, and it retires: the journal controller
+/// orders it (rule 6 of `paros_controller`), or the operator asks first.
+/// Every matchmaker of the set in force agrees first: the new set, since
+/// the handover ran while node 3 knew only the old one. The records stay.
 async fn retire(handle: &Handle<Wire, VirtualClock>, machines: &Machines) {
     let clock = &machines.clock;
     println!("== retire: node 3 left; it stops once the matchmakers agree");
     let start = clock.now();
     loop {
         machines.give_up_after(start, "the retirement of node 3");
+        if machines.retired(NodeId(3)) {
+            println!("   the controller retired node 3 before the operator asked");
+            break;
+        }
         match handle.retire(NodeId(3)).await {
-            Ok(()) => break,
+            Ok(()) => {
+                println!("   node 3 retired on the operator's call");
+                break;
+            }
             Err(CallError::RetireWaits(wait)) => {
                 println!("   node 3 waits: {wait:?}");
                 assert_ne!(wait, RetireWait::Member, "node 3 is not a member any more");
             }
+            // A node that the controller retired meanwhile stopped and does
+            // not answer; the next turn sees it retired.
+            Err(CallError::Unknown) => {}
             Err(error) => panic!("a retirement fails: {error:?}"),
         }
         clock.sleep(Duration::from_millis(50)).await;
     }
-    println!("   node 3 retired");
 
     println!("== the records stay");
     let page = handle.read(Seq(2), 10).await.expect("a read is served");
@@ -344,11 +369,10 @@ async fn heal(handle: &Handle<Wire, VirtualClock>, machines: &Machines) {
         again.unwrap_err()
     );
 
-    println!("== the machine comes back as node 5, and the controller starts");
+    println!("== the machine comes back as node 5");
     // The program gives the machine a new id, and formats its empty disk
     // with the identity of that id.
     machines.bring_back(NodeId(5)).await;
-    machines.start_controller().await;
     let start = machines.clock.now();
     let healed = loop {
         machines.clock.sleep(Duration::from_millis(250)).await;

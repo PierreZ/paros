@@ -254,11 +254,13 @@ fn stuck_matchmaker(view: &mut View, next: &AcceptorConfig, bound: Ballot, spare
     let order = evaluate(view, &spares, &POLICY);
     assert_eq!(
         order,
-        Decision::Order(Order::HandOver {
-            leader: NodeId(1),
-            generation: MatchmakerGeneration(0),
+        Decision::Order(Order::RunHandover {
+            set: MatchmakerSet::new(
+                MatchmakerGeneration(0),
+                vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+            ),
             target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(3)],
         })
     );
-    println!("   {order:?}: the leader starts the handover");
+    println!("   {order:?}: the controller runs the handover itself");
 }

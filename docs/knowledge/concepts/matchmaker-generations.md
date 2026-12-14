@@ -76,18 +76,18 @@ sequenceDiagram
   decree's votes are durable at `M_g`. The retry adopts what was chosen or completes what was
   started.
 - **An owner meets a frozen generation.** A member that reports itself stopped with no
-  successor means a handover stalled mid-way. The owner (rule 3a of `paros-controller`)
+  successor means a handover stalled mid-way. The owner (item M1 of `paros-controller`)
   finishes it toward its own target: a member that holds the set stays, a stuck one gives its
   place to a spare, or stays when no spare runs. If a vote was already cast, P2c makes the
   decree choose that set. A node does not finish it: a leader that meets it in a refused GC ack
   (`GcStep::Frozen`) waits.
 - **A member that does not serve the set.** It missed the bootstrap and its owner died. The
   owner replaces it with a spare, or, with no spare, hands the set over to itself, which gives
-  it the bootstrap of the next generation (rule 3b, `specs/tla/handover-heal/`, control
+  it the bootstrap of the next generation (item M2, `specs/tla/handover-heal/`, control
   `noself`).
-- **A straggler.** A member that never heard `Chosen` is told again by any node that meets it:
-  a candidate in the refusal of its registration, a stable leader in the refusal of its GC
-  request (the leader campaigns for nothing, so it meets the member nowhere else).
+- **A straggler.** A member that never heard `Chosen` is told again by the owner: the journal
+  controller sees it in the feedback of the matchmakers (item M3 of `paros-controller`), and a
+  node that believes an older set is told the same way. A node relays nothing.
 - **A stalled handover.** After a stall budget the owner abandons it (`abandon`), and the owner
   that meets the frozen set finishes it.
 - **A proposer at the old generation.** A frozen matchmaker refuses its registration and names the
