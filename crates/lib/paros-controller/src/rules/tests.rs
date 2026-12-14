@@ -609,7 +609,7 @@ fn rule_3b_replaces_a_member_that_knows_only_an_older_set() {
 }
 
 #[test]
-fn rule_3b_holds_when_no_spare_matchmaker_answers() {
+fn rule_3b_hands_the_set_over_to_itself_when_no_spare_matchmaker_answers() {
     let config = majority(&[1, 2, 3]);
     let followers = [follower(2, &config), follower(3, &config)];
     let mut view = View::new();
@@ -620,22 +620,16 @@ fn rule_3b_holds_when_no_spare_matchmaker_answers() {
         &followers,
         &stuck_two(&config),
     );
-    let hold = Decision::Hold(HoldReason::NoSpareMatchmaker {
-        matchmaker: MatchmakerId(2),
+    let itself = Decision::Order(Order::HandOver {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(0),
+        target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
     });
-    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), hold, "none");
+    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), itself, "none");
     assert_eq!(
         evaluate(&view, &offer(&[], &[0, 2, 8]), &POLICY),
-        hold,
+        itself,
         "members and silent matchmakers"
-    );
-    assert_eq!(
-        HoldReason::NoSpareMatchmaker {
-            matchmaker: MatchmakerId(2)
-        }
-        .node(),
-        None,
-        "the hold names no node"
     );
     // A spare whose feedback is stale does not answer.
     let mut view = View::new();
@@ -647,7 +641,38 @@ fn rule_3b_holds_when_no_spare_matchmaker_answers() {
         &followers,
         &stuck_two(&config)[..3],
     );
-    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), hold, "stale");
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), itself, "stale");
+}
+
+#[test]
+fn rule_3b_holds_when_no_spare_answers_and_the_stuck_member_is_silent() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let first = set(0, &[0, 1, 2]);
+    let heard = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+    ];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &heard,
+    );
+    let hold = Decision::Hold(HoldReason::NoSpareMatchmaker {
+        matchmaker: MatchmakerId(2),
+    });
+    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), hold);
+    assert_eq!(
+        HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2)
+        }
+        .node(),
+        None,
+        "the hold names no node"
+    );
 }
 
 /// The order of rule 3b that hands `{0, 1, 2}` over off matchmaker 2.
@@ -769,12 +794,16 @@ fn rule_3b_comes_after_a_reconfiguration_and_before_a_retirement() {
         evaluate(&view, &offer(&[], &[3]), &POLICY),
         Decision::Order(Order::HandOver { .. })
     ));
-    // With no spare matchmaker, the retirement: its check meets the stuck
-    // member, and tells a member that only waits for its `Chosen` again.
-    assert!(matches!(
+    // With no spare matchmaker, the handover of the set to itself: the
+    // check of the retirement would meet the stuck member for ever.
+    assert_eq!(
         evaluate(&view, &offer(&[], &[]), &POLICY),
-        Decision::Order(Order::Retire { .. })
-    ));
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
     // With the set whole, the retirement.
     view.observe_matchmaker(in_set(2, &first, true, &config));
     assert!(matches!(

@@ -218,8 +218,7 @@ pub enum ChangeRefusal {
     /// The last move is not done: a configuration before it is still in
     /// force. One move runs at a time.
     Moving,
-    /// The new configuration, or the new matchmaker set, is the one in
-    /// force.
+    /// The new configuration is the one in force.
     Unchanged,
     /// The new configuration names a node that is not in the pool, no
     /// node, or more nodes than the pool holds; or the new matchmaker set

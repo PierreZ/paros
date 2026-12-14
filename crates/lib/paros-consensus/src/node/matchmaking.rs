@@ -1392,12 +1392,32 @@ impl ColocatedNode {
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
-            // A refusal ends the probe with nothing kept: no later answer at
-            // its tag counts, so a retirement check that rides on it ends
-            // too, and the next `check_retirement` asks on a fresh probe.
+            // A refusal is no answer (MMP §3.2, as for a campaign, #1677
+            // (wait for f + 1 `MatchB`)): the probe waits while the
+            // matchmakers that did not refuse can still make a quorum, so a
+            // member that lags behind the set never holds a probe back. A
+            // retirement check that rides on the probe needs every member,
+            // so it ends at once, and the next `check_retirement` asks on a
+            // fresh probe. A refusal that names a later set, or one that
+            // leaves no quorum, ends the probe with nothing kept.
             Answer::Refused(refusal) => {
-                self.query.end_open();
                 self.query.drop_retire();
+                let later = refusal
+                    .successor()
+                    .is_some_and(|set| self.accepts_matchmakers(set));
+                let matchmakers = self.deployment_matchmakers().clone();
+                if !later && let Some(probe) = self.query.open_mut() {
+                    probe.refuse(matchmaker);
+                    if probe.quorum_reachable(&matchmakers) {
+                        self.raise_round_floor(&refusal);
+                        probe!(
+                            reachable,
+                            "matchmaking: a refusal of a probe counts as no answer while a quorum can still answer"
+                        );
+                        return MatchStep::Ignored;
+                    }
+                }
+                self.query.end_open();
                 self.fold_refusal(refusal)
             }
             // A registration's page at a probe's tag: not an answer to

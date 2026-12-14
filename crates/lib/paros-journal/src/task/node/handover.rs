@@ -258,7 +258,9 @@ where
 
     /// The operator asks for a handover of the set of `generation` to
     /// `matchmakers`. Only the leader takes it, so that the operator reads
-    /// its progress from the same node ([`Node::members`]).
+    /// its progress from the same node ([`Node::members`]). A target equal
+    /// to the set is a handover of the set to itself: it gives a member
+    /// that lost its bootstrap the set again, under a new generation.
     pub(super) async fn hand_over(
         &mut self,
         generation: MatchmakerGeneration,
@@ -284,9 +286,6 @@ where
                 .all(|id| self.config.matchmakers.contains_key(id))
         {
             return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember));
-        }
-        if matchmakers == believed.members() {
-            return Ok(ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged));
         }
         if self.handover.start(&believed, matchmakers).is_err() {
             // Neither busy nor empty: checked above.

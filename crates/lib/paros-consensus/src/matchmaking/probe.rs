@@ -78,6 +78,10 @@ pub struct MembershipProbe {
     believed: AcceptorConfig,
     /// Matchmakers whose answer has been folded.
     answered: BTreeSet<MatchmakerId>,
+    /// Matchmakers that refused the probe without naming a later set: a
+    /// refusal is no answer (MMP §3.2, as for a campaign, #1677 (wait for
+    /// f + 1 `MatchB`)).
+    refused: BTreeSet<MatchmakerId>,
     /// The highest-ballot effective configuration any answer reported.
     effective: Option<(Ballot, AcceptorConfig)>,
     /// The highest registration of either kind the answers named.
@@ -106,6 +110,7 @@ impl MembershipProbe {
             ballot,
             believed,
             answered: BTreeSet::new(),
+            refused: BTreeSet::new(),
             effective: None,
             latest: None,
             named: Vec::new(),
@@ -137,7 +142,7 @@ impl MembershipProbe {
         effective: Option<(Ballot, AcceptorConfig)>,
         latest: Option<(Ballot, AcceptorConfig)>,
     ) -> bool {
-        if !self.answered.insert(matchmaker) {
+        if self.refused.contains(&matchmaker) || !self.answered.insert(matchmaker) {
             return false;
         }
         let held = self.effective.as_ref().map(|(b, _)| *b);
@@ -183,6 +188,33 @@ impl MembershipProbe {
             assert!(!self.answered.is_empty(), "an answered quorum is someone");
         }
         held
+    }
+
+    /// Record that `matchmaker` refused the probe. A matchmaker that
+    /// already answered cannot also refuse it; such a reply is ignored.
+    pub(crate) fn refuse(&mut self, matchmaker: MatchmakerId) {
+        if self.answered.contains(&matchmaker) {
+            return;
+        }
+        self.refused.insert(matchmaker);
+        assert!(
+            self.answered.is_disjoint(&self.refused),
+            "a matchmaker answers or refuses, never both"
+        );
+    }
+
+    /// Whether the matchmakers that did not refuse can still make a quorum
+    /// of `matchmakers`. While they can, a refusal is only a missing
+    /// answer, and the probe waits.
+    #[must_use]
+    pub(crate) fn quorum_reachable(&self, matchmakers: &MatchmakerSet) -> bool {
+        let open: BTreeSet<MatchmakerId> = matchmakers
+            .members()
+            .iter()
+            .copied()
+            .filter(|m| !self.refused.contains(m))
+            .collect();
+        matchmakers.has_quorum(&open)
     }
 
     /// How many distinct matchmakers have answered: the count a closed

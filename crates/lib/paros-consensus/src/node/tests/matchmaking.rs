@@ -1680,10 +1680,12 @@ fn a_successor_set_outside_the_pool_is_a_plain_refusal() {
     );
 }
 
-/// A refusal of an open membership probe closes the probe. The node stays
-/// a follower and opens no campaign.
+/// A refusal of an open membership probe is no answer while the other
+/// matchmakers can still make a quorum (MMP §3.2, as for a campaign). The
+/// probe ends once they cannot; the node stays a follower and opens no
+/// campaign.
 #[test]
-fn a_refused_membership_probe_closes_the_probe() {
+fn a_membership_probe_ends_once_its_refusals_leave_no_quorum() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
     fire_election(&mut n);
     let tag = probe_tag(&n);
@@ -1691,7 +1693,16 @@ fn a_refused_membership_probe_closes_the_probe() {
     let refusal = MatchRefusal::Stale {
         highest: ballot(4, 2),
     };
+    // One refusal is no answer: matchmakers 1 and 2 can still answer, and
+    // a second refusal of matchmaker 0 changes nothing.
     let reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
+    assert_eq!(n.on_match_reply(reply), MatchStep::Ignored);
+    let reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
+    assert_eq!(n.on_match_reply(reply), MatchStep::Ignored);
+    assert!(n.membership_probe().is_some(), "the probe waits");
+    // A second refusal leaves no quorum: the probe ends.
+    let mut reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
+    reply.matchmaker = MatchmakerId(1);
     assert_eq!(n.on_match_reply(reply), MatchStep::Refused(refusal));
     assert!(n.membership_probe().is_none());
     assert!(!n.matchmaking_pending());
