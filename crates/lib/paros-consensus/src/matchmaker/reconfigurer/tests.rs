@@ -1024,6 +1024,25 @@ fn an_idle_reconfigurer_with_a_running_clock_breaks_its_invariants() {
     r.assert_invariants();
 }
 
+/// A publishing reconfigurer that counts a matchmaker outside the successor
+/// toward its quorum breaks its invariants.
+#[test]
+#[should_panic(expected = "only members of the successor count toward its quorum")]
+fn a_publishing_reconfigurer_with_an_outsider_ack_breaks_its_invariants() {
+    let mut pool = pool(4, &[0, 1, 2]);
+    let mut r = MatchmakerReconfigurer::new(NodeId(7), 7);
+    r.start(&set(0, &[0, 1, 2]), ids(&[0, 1, 3]))
+        .expect("start");
+    while !matches!(r.phase(), ReconfigurerPhase::Publishing { .. }) {
+        exchange(&mut r, &mut pool, &[]);
+    }
+    let ReconfigurerPhase::Publishing { new_acks, .. } = &mut r.phase else {
+        unreachable!("publishing");
+    };
+    new_acks.insert(MatchmakerId(2));
+    r.assert_invariants();
+}
+
 fn ballot(round: u64, node: u64) -> Ballot {
     Ballot {
         round,

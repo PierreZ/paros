@@ -1035,6 +1035,24 @@ fn the_feedback_reports_a_set_stopped_with_no_successor() {
     assert!(!done.stopped, "the successor is chosen");
 }
 
+/// A matchmaker whose store holds no identity mark reports it lost, so that
+/// the controller counts it as silent; a marked store reports nothing lost.
+#[test]
+fn the_feedback_reports_a_store_with_no_identity_mark_as_lost() {
+    let marked = Matchmaker::new(
+        &mmconfig(3, &[0, 1, 2]),
+        &MemRegistry::formatted(),
+        Limits::DEFAULT,
+    );
+    assert!(!marked.feedback().lost, "a marked store");
+    let blank = Matchmaker::new(
+        &mmconfig(3, &[0, 1, 2]),
+        &MemRegistry::new(MatchmakerHardState::default(), BTreeMap::new()),
+        Limits::DEFAULT,
+    );
+    assert!(blank.feedback().lost, "a store with no identity mark");
+}
+
 /// A frozen generation with a successor sends every request of its own
 /// generation or of an earlier one to the successor, and serves no later
 /// one.
