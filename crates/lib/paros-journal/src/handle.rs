@@ -365,6 +365,14 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// with no successor (the controller that ran the handover stopped)
     /// finishes it toward a target of its own.
     ///
+    /// A controller refuses at once, but answers a handover that starts
+    /// only once its decree proposes: then the matchmakers have shown that
+    /// the set of `generation` was still in force (a controller's view can
+    /// lag behind it). A controller that does not answer before the call
+    /// timeout passes the call to the next controller, which may start a
+    /// handover of the same generation: two owners can run one, and they
+    /// choose one set.
+    ///
     /// # Errors
     ///
     /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no

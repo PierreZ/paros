@@ -174,6 +174,10 @@ struct Controller<'a, N> {
     /// address to answer, the call id and the generation it names
     /// ([`handover`]).
     answering: Option<(Address, u64, MatchmakerGeneration)>,
+    /// Whether a member of the old set reported a decree vote in a promise
+    /// of the handover that runs: an earlier owner may have chosen a
+    /// successor, so the operator's call is answered `Stale` ([`handover`]).
+    saw_vote: bool,
     /// The beats with no progress after which this controller gives up its
     /// handover ([`handover::patience_after_give_up`]).
     patience: u64,
@@ -223,6 +227,7 @@ impl<'a, N: Network> Controller<'a, N> {
             resend_in: 0,
             superseded: None,
             answering: None,
+            saw_vote: false,
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,

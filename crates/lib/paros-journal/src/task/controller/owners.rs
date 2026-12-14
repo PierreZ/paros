@@ -518,25 +518,111 @@ fn a_handover_of_a_superseded_set_is_answered_stale() {
     for feedback in before {
         done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
     }
-    done(controller.take(Packet::Call {
+    done(controller.take(hand_over_to([0, 1, 3])));
+    while world.deliver(false) {}
+    assert_eq!(
+        operator_answers(&world),
+        [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)]
+    );
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}
+
+/// The operator's calls of the tests below: a handover of generation 0 to
+/// `target`, call 7.
+fn hand_over_to(target: [u64; 3]) -> Packet {
+    Packet::Call {
         reply_to: Address::from("operator"),
         id: 7,
         call: crate::wire::ClientCall::HandOver {
             generation: MatchmakerGeneration(0),
-            matchmakers: [0, 1, 3].map(MatchmakerId).to_vec(),
+            matchmakers: target.map(MatchmakerId).to_vec(),
         },
-    }));
-    while world.deliver(false) {}
+    }
+}
+
+/// The answers that reached the operator.
+fn operator_answers(world: &World<'_>) -> Vec<ClientAnswer> {
+    world
+        .answers
+        .iter()
+        .filter_map(|(_, packet)| match packet {
+            Packet::Answer { answer, .. } => Some(answer.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A handover of the set in force is answered "handing over" once its
+/// decree proposes, and it ends.
+#[test]
+fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
+    let config = journal();
+    let mut world = World::new(&config);
+    let before: Vec<_> = [0, 1, 2]
+        .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
+        .to_vec();
+    world.boot(101, 1_000);
+    let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for feedback in before {
+        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+    }
+    done(controller.take(hand_over_to([2, 3, 4])));
+    assert!(
+        operator_answers(&world).is_empty(),
+        "no answer before the decree"
+    );
+    world.settle(0);
     assert_eq!(
-        world
-            .answers
-            .iter()
-            .map(|(_, packet)| packet.clone())
-            .collect::<Vec<_>>(),
-        [Packet::Answer {
-            id: 7,
-            answer: ClientAnswer::ChangeRefused(ChangeRefusal::Stale),
-        }]
+        operator_answers(&world),
+        [ClientAnswer::HandingOver(MatchmakerGeneration(0))]
     );
     assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}
+
+/// An earlier owner chose {2, 3, 4} and told only matchmaker 3 before it
+/// stopped: the old members voted and never learned the choice, so a stop
+/// meets no successor. A controller whose view still shows generation 0
+/// takes a call for the same target. Its decree finds the votes, which
+/// equal its own proposal, and the call is answered `Stale`: generation 1
+/// was chosen before the call, and an operator may have read it.
+#[test]
+fn a_handover_whose_target_was_already_chosen_is_answered_stale() {
+    let config = journal();
+    let mut world = World::new(&config);
+    let before: Vec<_> = [0, 1, 2]
+        .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
+        .to_vec();
+    world.lose = |to, packet| {
+        to.0 != "mm-3"
+            && matches!(
+                packet,
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { .. },
+                    ..
+                }))
+            )
+    };
+    world.boot(100, 1);
+    world.run(100, &first_set(), [2, 3, 4]);
+    while world.deliver(false) {}
+    world.stop(100);
+    assert!(
+        world.matchmakers[&MatchmakerId(3)].feedback().active,
+        "3 learned the chosen set"
+    );
+    // 3 is down: no member that serves the chosen set answers the second
+    // owner, so only the votes tell it.
+    world.lose = |_, _| false;
+    world.down = vec![MatchmakerId(3)];
+    world.boot(101, 1_000);
+    let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for feedback in before {
+        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+    }
+    done(controller.take(hand_over_to([2, 3, 4])));
+    while world.deliver(false) {}
+    assert_eq!(
+        operator_answers(&world),
+        [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)]
+    );
 }

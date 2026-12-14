@@ -94,6 +94,7 @@ impl<N: Network> Controller<'_, N> {
             return Err(StartRefusal::Empty);
         }
         self.handover.start(set, target)?;
+        self.saw_vote = false;
         self.resend_in = 0;
         hint!("paros-journal: a controller starts a handover").await;
         self.flush_handover().await;
@@ -178,25 +179,26 @@ impl<N: Network> Controller<'_, N> {
     /// Answers the operator's handover that runs ([`Self::hand_over`]) once
     /// `step` tells whether its set was in force:
     ///
-    /// - the decree proposes its own target, with no prior vote in a
-    ///   Phase-1 quorum of the old set: no successor was chosen before, so
-    ///   the set of the call was in force when the handover started, and
-    ///   the answer is `HandingOver`;
-    /// - the decree adopts a prior vote, or a member names a successor: a
-    ///   handover of another owner went first, and the answer is `Stale`.
+    /// - the decree proposes, and no member of the old set reported a vote
+    ///   in its promise ([`Controller::saw_vote`]): a quorum of the old set
+    ///   promised the decree with no vote, so no successor was chosen
+    ///   before the call (a choice needs the votes of a quorum, and two
+    ///   quorums meet), and the answer is `HandingOver`;
+    /// - a member reported a vote, even one for the same target, or a
+    ///   member names a successor: a handover of another owner may have
+    ///   gone first, and the answer is `Stale`.
     ///
     /// A handover given up gets no answer: the call of the operator times
     /// out, and the handover may or may not end.
     async fn answer_handover(&mut self, step: &ReconfigurerStep) {
         let answer = match step {
-            ReconfigurerStep::Proposing { adopted: false, .. } => {
+            ReconfigurerStep::Proposing { .. } if !self.saw_vote => {
                 let Some((_, _, generation)) = &self.answering else {
                     return;
                 };
                 ClientAnswer::HandingOver(*generation)
             }
-            ReconfigurerStep::Proposing { adopted: true, .. }
-            | ReconfigurerStep::Superseded { .. } => {
+            ReconfigurerStep::Proposing { .. } | ReconfigurerStep::Superseded { .. } => {
                 ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
             }
             _ => return,
@@ -252,6 +254,9 @@ impl<N: Network> Controller<'_, N> {
             );
             let old = old.clone();
             self.publish_to_matchmaker(&old, reply.matchmaker).await;
+        }
+        if let ReconfigureOutcome::Promised { vote: Some(_), .. } = &reply.outcome {
+            self.saw_vote = true;
         }
         let step = self.handover.on_reply(reply);
         mark_step(&step);
