@@ -893,6 +893,47 @@ fn rule_3a_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
 }
 
 #[test]
+fn rule_3a_needs_no_leader_and_orders_a_node_that_believes_the_set() {
+    let config = majority(&[1, 2, 3]);
+    // No leader stands: a stopped set refuses every campaign. Node 3
+    // believes another generation, so the lowest node that believes the
+    // stopped one carries the finish.
+    let mut view = View::new();
+    view.observe_node(follower(2, &config));
+    view.observe_node(NodeFeedback {
+        matchmakers: Some(MatchmakerGeneration(1)),
+        ..follower(1, &config)
+    });
+    view.observe_node(follower(3, &config));
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped: true,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(2),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
+    // With no node that believes the stopped generation, nothing carries
+    // the finish: the rules go on to rule 1.
+    let mut view = View::new();
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped: true,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
 fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() {
     let config = majority(&[1, 2, 3]);
     // The set of generation 0 stopped, and generation 1 serves.
