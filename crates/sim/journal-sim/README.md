@@ -185,7 +185,7 @@ majorities).
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
-| mark | `paros-journal: handover: a majority of the target holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
+| mark | `paros-journal: handover: a target majority holds the bootstrap` | the decree opens once a majority of the target holds the bootstrap |
 | mark | `paros-journal: handover: a target promises the decree` | the decree runs Phase 1 |
 | mark | `paros-journal: handover: the decree proposes its target` | the decree proposes the kept target |
 | mark | `paros-journal: handover: a target votes the decree` | the decree runs Phase 2 |

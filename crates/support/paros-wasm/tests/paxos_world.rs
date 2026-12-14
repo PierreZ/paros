@@ -1561,7 +1561,7 @@ fn a_matchmaker_set_handover_chooses_one_successor() {
     world.start_election(NodeId(0)).expect("node 0 campaigns");
     deliver_everything(&mut world);
     world
-        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[3]))
+        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[0, 1, 3]))
         .expect("started");
     for _ in 0..8 {
         deliver_everything(&mut world);
@@ -1665,7 +1665,7 @@ fn a_frozen_matchmaker_refuses_a_registration_for_the_generation_it_left() {
         .map(|entry| entry.id)
         .expect("a registration for matchmaker 2");
     world
-        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[3]))
+        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[0, 1, 3]))
         .expect("started");
     for _ in 0..8 {
         deliver_where_plane(&mut world, "reconfigure");

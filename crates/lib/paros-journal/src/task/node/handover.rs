@@ -459,7 +459,7 @@ fn mark_step(step: &ReconfigurerStep) {
         ReconfigurerStep::Deciding { .. } => {
             probe!(
                 reachable,
-                "paros-journal: handover: a majority of the target holds the bootstrap"
+                "paros-journal: handover: a target majority holds the bootstrap"
             );
         }
         ReconfigurerStep::Proposing { adopted: false, .. } => {
