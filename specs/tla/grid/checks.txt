@@ -13,7 +13,7 @@
 # Phase-1 quorum. `ToleratedIsExact`, `tolerated_failures`
 # (`min(rows - 1, cols - 1)`) is the largest number of failures, wherever they
 # are, that leaves a Phase-1 and a Phase-2 quorum.
-# `NoColumnSurvivesOneDownEach` (#1257 (quorum everywhere)): one acceptor down
+# `NoColumnSurvivesOneDownEach` (the paper's full-column write): one acceptor down
 # in every column leaves a Phase-1 quorum and no Phase-2 quorum. Also `Tight`
 # and `Admits`.
 grid            pass       ci

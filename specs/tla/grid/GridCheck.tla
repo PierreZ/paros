@@ -59,8 +59,7 @@ ToleratedIsExact == Survives(Tolerated) /\ ~Survives(Tolerated + 1)
 
 \* One acceptor down in every column leaves a Phase-1 quorum and no Phase-2
 \* quorum: a write needs a whole column, so the grid survives no member down
-\* in every column (#1257 (quorum everywhere) counts the full column as the
-\* paper's write quorum).
+\* in every column (the full column is the paper's write quorum).
 NoColumnSurvivesOneDownEach ==
   \A D \in {S \in SUBSET GridMembers(M) :
             \A j \in 0..(cols - 1) : Cardinality(S \cap GridColumn(M, cols, j)) = 1} :
