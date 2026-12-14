@@ -61,7 +61,7 @@ fn green_at(level: Level) -> Report {
     let report = Campaign::new(ParosJournal::default(), level)
         .seeds(seeds)
         .run();
-    assert!(report.is_green(), "{report:#?}");
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
     // The judge of the quiet tail reads the reports of the tasks: a
     // campaign whose tasks report nothing judges no change.
     for kind in ["node report", "matchmaker report"] {

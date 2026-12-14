@@ -158,6 +158,24 @@ impl Report {
         self.red.is_empty() && self.stalled.is_empty() && self.seeds > 0
     }
 
+    /// One line for each seed that did not stay green, `<level> <seed>:
+    /// <cause>`, ready for `nightly replay`. A failed check prints these
+    /// first: the seeds of a campaign are new on each run, and the whole
+    /// report is long enough that a cut or filtered output loses them.
+    #[must_use]
+    pub fn red_lines(&self) -> String {
+        let level = format!("{:?}", self.level).to_lowercase();
+        let red = self
+            .red
+            .iter()
+            .map(|red| format!("journal-sim red seed: {level} {}: {}", red.seed, red.cause));
+        let stalled = self
+            .stalled
+            .iter()
+            .map(|seed| format!("journal-sim red seed: {level} {seed}: stalled"));
+        red.chain(stalled).collect::<Vec<_>>().join("\n")
+    }
+
     /// How many answers of `kind` the seeds got ([`Answer::kind`](crate::operation::Answer::kind)).
     #[must_use]
     pub fn answered(&self, kind: &str) -> u64 {
