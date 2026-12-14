@@ -605,25 +605,17 @@ impl Cluster {
     }
 
     /// The driver of node `id` carries the controller's `Republish` (rule
-    /// 15): it tells matchmaker `to` the set of `generation`, when the node
-    /// runs and believes that set.
-    pub(super) fn republish_believed(
+    /// 15): it tells matchmaker `to` that `set` was chosen, when the node
+    /// runs.
+    pub(super) fn republish_ordered(
         &mut self,
         id: NodeId,
-        generation: MatchmakerGeneration,
+        set: &MatchmakerSet,
         to: MatchmakerId,
         cx: &mut Cx<'_, Self>,
     ) {
-        let Some(believed) = self
-            .node(id)
-            .live
-            .as_ref()
-            .and_then(|node| node.matchmaker_set().cloned())
-        else {
-            return;
-        };
-        if believed.generation == generation && generation.0 > 0 {
-            Self::republish(id, to, &believed, cx);
+        if self.node(id).live.is_some() && set.generation.0 > 0 {
+            Self::republish(id, to, set, cx);
         }
     }
 

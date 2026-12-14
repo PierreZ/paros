@@ -54,7 +54,9 @@ pub mod view;
 pub use self::rules::evaluate;
 pub use self::view::View;
 
-use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
+};
 use paros_consensus::{Ballot, NodeId};
 
 /// The thresholds of the rules. Both are counts of the controller's
@@ -164,17 +166,20 @@ pub enum Order {
         /// The target the controller chose.
         target: Vec<MatchmakerId>,
     },
-    /// The leader `leader` tells the matchmaker `matchmaker` that the set
-    /// of `generation` it believes was chosen (rule 15): the `Chosen`
-    /// request that a driver sends to a matchmaker that answers it as
-    /// inactive or as a member of an older set. The driver drops the order
-    /// when the node believes another generation.
+    /// The node `leader` tells the matchmaker `matchmaker` that `set` was
+    /// chosen (rule 15): the `Chosen` request that a driver sends to a
+    /// matchmaker that answers it as inactive or as a member of an older
+    /// set. `set` is a set that a fresh matchmaker reports active, and only
+    /// a chosen set is ever active, so the node relays it whatever it
+    /// believes; a matchmaker records it only when it fits what it holds.
     Republish {
-        /// The leader that the view saw.
+        /// The leader that the view saw, or the lowest fresh node when no
+        /// leader stands.
         leader: NodeId,
-        /// The generation of the set in force.
-        generation: MatchmakerGeneration,
-        /// The member of that set that does not serve it.
+        /// The set in force.
+        set: MatchmakerSet,
+        /// A member of that set that does not serve it, or a member of the
+        /// set before it that froze and knows no successor.
         matchmaker: MatchmakerId,
     },
     /// The leader `leader` hands the matchmaker set of `generation` over to

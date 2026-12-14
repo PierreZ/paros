@@ -936,7 +936,12 @@ fn rule_3a_needs_no_leader_and_orders_a_node_that_believes_the_set() {
 #[test]
 fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() {
     let config = majority(&[1, 2, 3]);
-    // The set of generation 0 stopped, and generation 1 serves.
+    // The set of generation 0 stopped, and generation 1 serves: rule 3a
+    // finishes nothing, and rule 15 tells the frozen member its successor.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)],
+    );
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
@@ -946,14 +951,18 @@ fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() 
     for id in 4..7 {
         view.observe_matchmaker(MatchmakerFeedback {
             id: MatchmakerId(id),
-            set: MatchmakerSet::new(
-                MatchmakerGeneration(1),
-                vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)],
-            ),
+            set: next.clone(),
             ..matchmaker(id, &config)
         });
     }
-    assert_eq!(decide(&view), Decision::Steady);
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::Republish {
+            leader: NodeId(1),
+            set: next,
+            matchmaker: MatchmakerId(0),
+        })
+    );
 
     // A stale feedback of a stopped member.
     let mut view = View::new();
@@ -1573,7 +1582,7 @@ fn lagging_view(config: &AcceptorConfig, lagging: MatchmakerFeedback) -> View {
 fn republish_to(matchmaker: u64) -> Decision {
     Decision::Order(Order::Republish {
         leader: NodeId(1),
-        generation: MatchmakerGeneration(1),
+        set: second_set(),
         matchmaker: MatchmakerId(matchmaker),
     })
 }
@@ -1685,7 +1694,7 @@ fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
     view.observe_matchmaker(matchmaker(2, &config));
     let told = Decision::Order(Order::Republish {
         leader: NodeId(1),
-        generation: MatchmakerGeneration(2),
+        set: third.clone(),
         matchmaker: MatchmakerId(2),
     });
     assert_eq!(decide(&view), told);
@@ -1693,6 +1702,42 @@ fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
     // each evaluation, while its feedback is fresh (L26).
     view.tick();
     assert_eq!(decide(&view), told);
+}
+
+#[test]
+fn rule_15_tells_an_old_member_with_no_successor_even_with_no_leader() {
+    let config = majority(&[1, 2, 3]);
+    // The set {3, 4, 5} of generation 1 serves; matchmaker 0 froze the set
+    // of generation 0 and never heard the successor, so it refuses every
+    // campaign with no successor to name. No leader stands: the lowest
+    // fresh node relays the set.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    let mut view = View::new();
+    view.observe_node(follower(3, &config));
+    view.observe_node(follower(2, &config));
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped: true,
+        ..matchmaker(0, &config)
+    });
+    for id in 3..6 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: next.clone(),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::Republish {
+            leader: NodeId(2),
+            set: next,
+            matchmaker: MatchmakerId(0),
+        })
+    );
 }
 
 #[test]

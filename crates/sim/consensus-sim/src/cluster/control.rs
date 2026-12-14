@@ -305,9 +305,9 @@ impl Cluster {
             }
             Order::Republish {
                 leader,
-                generation,
+                set,
                 matchmaker,
-            } => self.republish_believed(leader, generation, matchmaker, cx),
+            } => self.republish_ordered(leader, &set, matchmaker, cx),
         }
     }
 

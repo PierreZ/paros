@@ -585,12 +585,9 @@ where
                     ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
                 }
             }
-            ClientCall::Republish {
-                generation,
-                matchmaker,
-            } => {
-                if self.republish_believed(generation, matchmaker).await {
-                    ClientAnswer::HandingOver(generation)
+            ClientCall::Republish { set, matchmaker } => {
+                if self.republish_ordered(&set, matchmaker).await {
+                    ClientAnswer::HandingOver(set.generation)
                 } else {
                     ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
                 }

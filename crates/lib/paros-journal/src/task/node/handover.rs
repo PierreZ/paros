@@ -227,19 +227,12 @@ where
     /// `paros_controller::rules`), since a steady leader sends no
     /// matchmaking request and so never meets the member's refusal.
     /// Whether it sent the `Chosen`.
-    pub(super) async fn republish_believed(
-        &self,
-        generation: MatchmakerGeneration,
-        to: MatchmakerId,
-    ) -> bool {
-        let Some(believed) = self.core.matchmaker_set().cloned() else {
-            return false;
-        };
-        if believed.generation != generation || generation.0 == 0 {
+    pub(super) async fn republish_ordered(&self, set: &MatchmakerSet, to: MatchmakerId) -> bool {
+        if set.generation.0 == 0 || !self.config.matchmakers.contains_key(&to) {
             return false;
         }
         hint!("paros-journal: a node tells a matchmaker the set in force").await;
-        self.republish(to, &believed).await;
+        self.republish(to, set).await;
         true
     }
 

@@ -313,15 +313,9 @@ impl<N: Network> Controller<'_, N> {
             ),
             Order::Republish {
                 leader,
-                generation,
+                set,
                 matchmaker,
-            } => (
-                leader,
-                ClientCall::Republish {
-                    generation,
-                    matchmaker,
-                },
-            ),
+            } => (leader, ClientCall::Republish { set, matchmaker }),
         };
         let Some(address) = self.config.nodes.get(&to) else {
             return;
