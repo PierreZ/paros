@@ -260,10 +260,11 @@ ballot. The core asserts there (one ballot, one value — crash beats corruption
 assert a later proposer's Phase 1 would see two values at one ballot and could choose the wrong
 one. The handover model checker found this on seed 103.
 
-The rule: the reconfigurer's decree round is durable. The driver writes each new round before
-the batch that carries its first request leaves (`ReconfigurerReady::round`), and a new
-incarnation starts from the round on disk (`MatchmakerReconfigurer::new`). Decided by Pierre on
-2026-11-19, #1229 (a stale `Stopped` reply reuses a decree ballot).
+The rule: each run of the reconfigurer draws a new run id, and its decree ballots carry it
+(`MatchmakerReconfigurer::new(node, run)`), with nothing on disk (#1766 (matchmaker failure: one
+owner), rule 4, 2026-12-13). It replaced the durable decree round that Pierre chose on
+2026-11-19 for #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/decree-restart/`
+checks both, and `durable` is now a long check.
 
 The rule before it was a floor: every `Stopped` reply carries the matchmaker's decree promise,
 and the decree opens at `max(own round, max promise over the stop quorum) + 1`, with nothing on

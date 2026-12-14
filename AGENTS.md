@@ -82,11 +82,11 @@ commit and catch-up, restarts; #1185 (rework 1.14)), grid quorums
 (`specs/tla/grid/`, run by `reads/`, `multi-paxos/`, `compartments/`, and `proxy-leader/`; #1102 (rework 1.13)), Matchmaker
 Paxos (`specs/tla/matchmaker/`: matchmaking, Phase 1 over every configuration of `H_b`, a
 reconfiguration as a round change, GC and retirement; #1200 (TLA+ model Matchmaker Paxos)), the
-matchmaker set handover (`specs/tla/handover/`: a target that the caller names and the `Stop`
-carries, the close at f + 1 answers, a finish that proposes the kept target, a lost store, the
-floor and the registrations across the handover; #1097 (rework 1.8), #1668 (named target in
-Stop, close at f+1); `specs/tla/decree-restart/`: the decree round across a restart of the
-reconfigurer, #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
+matchmaker set handover (`specs/tla/handover/`: the owner design of #1766, a `Stop` with no
+target, the close at f + 1 answers, the first write at a majority, two owners, an owner reboot,
+a lost store, the floor and the registrations across the handover; #1097 (rework 1.8), #1767
+(owner models); `specs/tla/decree-restart/`: the run id in the decree ballots across a restart
+of the owner, #1229 (a stale `Stopped` reply reuses a decree ballot); `specs/tla/handover-chain/`: three generations, clients that reach one member at a time,
 and the two fences of the state transfer; `specs/tla/handover-scalars/`: the retirement records
 and the effective configuration across a handover; #1230 (rules no check tests)), the batcher, the replica and the read replica (`specs/tla/compartments/`: each write of a
 batch gets one range, the walk in slot order, the refold at boot, the read replica's leaderless
@@ -567,8 +567,9 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   a promise quorum of **every** configuration in `H_b` — never `quorum(union)` — and Phase 2
   addresses `C_b` alone. A refusal counts as no answer (MMP §3.2, f + 1 `MatchB`; #1677 (wait
   for f + 1 MatchB)): the campaign ends only once the matchmakers that did not refuse cannot make
-  a quorum, or at once when the refusal names a later matchmaker set. A refusal raises the round
-  floor at once. A slow campaign is re-asked on election timeouts, never abandoned by the clock.
+  a quorum, or at once when the refusal names a later matchmaker set. A membership probe counts
+  a refusal the same way, so a member that lags behind the set never holds a probe back. A
+  refusal raises the round floor at once. A slow campaign is re-asked on election timeouts, never abandoned by the clock.
 - **A belief is not a fact.** A registration is a belief (an ordinary campaign) or a
   reconfiguration; the **effective configuration** is the highest-ballot reconfiguration the
   matchmakers report: a candidate takes the maximum over the answers it heard, and a handover's
@@ -670,16 +671,25 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is
   no longer in force, so a re-ask the read left stale never starts a second handover);
   matchmaker quorums are **majorities only**; the handover's decree is the shared `Proposer` +
-  `Acceptor` over a one-slot log (no second Paxos kernel) and opens strictly above the decree
-  round on the node's disk, which the driver writes before the round's first request leaves
-  (`ReconfigurerReady::round`; decided on 2026-11-19, #1229 (a stale `Stopped` reply reuses a
-  decree ballot): a `Stopped` sent to an earlier incarnation can reach a later one, so the stop
-  quorum's maximum decree promise alone does not keep two incarnations apart), and above that
-  maximum promise, which only skips rounds the matchmakers refuse; any node that meets `Stopped { successor: None, target }` finishes
-  the handover on that target: every `Stop` names the target, and a member keeps the first one
-  (#1668 (named target in Stop, close at f+1)). The stop closes at the `Stopped` that completes
-  a majority (MMP §5). A bootstrap member whose store has no format marker boots inactive
-  (`MatchmakerHardState::formatted`, #1670 (wiped matchmaker guard)). `MatchmakerSet::new` / `AcceptorConfig::new` and their fallible `try_*` forms (for wire
+  `Acceptor` over a one-slot log (no second Paxos kernel). **One owner runs each handover**
+  (Pierre, 2026-12-13, #1766 (matchmaker owner design), `specs/tla/handover/`,
+  `specs/tla/handover-heal/`): the journal controller, as the `Reconfigurer` role of
+  frankenpaxos; a node never starts or finishes a handover by itself, and a GC `Frozen` answer
+  only waits. The owner keeps nothing on disk: each run of a `MatchmakerReconfigurer` draws a new
+  run id, and its decree ballots carry it (`Ballot { round, node: NodeId(run) }`), so a
+  `Stopped` sent to an earlier run that reaches a later one (#1229 (a stale `Stopped` reply
+  reuses a decree ballot)) is never of its ballot; the decree opens above the stop quorum's
+  maximum decree promise, which only skips rounds the matchmakers refuse. A `Stop` names no
+  target: each owner brings its own, and an owner that meets a stopped set finishes it toward
+  its own target (a member that holds the set stays, a stuck one gives its place to a spare, or
+  stays when no spare runs). The stop closes at the `Stopped` that completes a majority (MMP
+  §5). The first write closes at a majority of the target, and the owner keeps the bootstrap in
+  memory and sends it to the other members until each one serves the set (a departure from
+  the write to every member of frankenpaxos: with it, a stopped set whose target lost a member
+  never finishes; `live_every` of `handover/`). Every matchmaker store, spares included,
+  holds the identity mark from its creation (`MatchmakerHardState::formatted`), and a store
+  with no mark refuses every bootstrap, so a lost store never serves under its id again at
+  any generation (#1670 (wiped matchmaker guard); it closed L28). `MatchmakerSet::new` / `AcceptorConfig::new` and their fallible `try_*` forms (for wire
   and operator input) are the only constructors.
 
 Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure.rs`,
@@ -776,7 +786,7 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
   layer 2: the tasks of one journal (one plain loop for each role: a node, a matchmaker),
   the handle with the four calls and the calls of an operator that changes the nodes
   and the matchmakers (members, reconfigure, retire, hand the matchmakers over; a node
-  runs the handover with its decree round on a storage of its own), the `shard!`
+  runs a handover only on an order, with no disk), the `shard!`
   declarations of the holders of its data, and the four traits a program implements
   (storage, network, clock, random). Pure: its crates outside the workspace are `moonpool-buggify`,
   for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`), and, behind its

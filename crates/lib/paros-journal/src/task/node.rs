@@ -23,7 +23,7 @@ use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
-use crate::task::{HandoverRound, TaskError};
+use crate::task::TaskError;
 use resend::Resend;
 
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
@@ -59,13 +59,12 @@ struct Reading {
 }
 
 /// The node, and the calls that wait on it.
-struct Node<'a, S, D, N> {
+struct Node<'a, S, N> {
     id: NodeId,
     config: &'a JournalConfig,
     core: ColocatedNode,
     storage: S,
     /// The storage of the round of the handover's decree.
-    rounds: D,
     network: N,
     /// The handover of the matchmaker set that this node runs, if any.
     handover: MatchmakerReconfigurer,
@@ -118,9 +117,8 @@ enum Flow {
 /// Runs node `id` of the journal until it retires, or its storage or its
 /// network fails.
 ///
-/// The node boots from `storage`, and its handover from `rounds`
-/// ([`HandoverRound`]): a storage that holds only its identity mark is a
-/// new node of the pool (a member of the first configuration, or a spare),
+/// The node boots from `storage`: a storage that holds only its identity
+/// mark is a new node of the pool (a member of the first configuration, or a spare),
 /// a storage that a crash left is the same node again. It then takes one
 /// input at a time and beats every
 /// [`Tunables::tick`](crate::config::Tunables::tick).
@@ -152,11 +150,10 @@ enum Flow {
 ///
 /// When a tunable is below its floor
 /// ([`Tunables::assert_valid`](crate::config::Tunables::assert_valid)).
-pub async fn run_node<S, I, D, N, C, R>(
+pub async fn run_node<S, I, N, C, R>(
     config: &JournalConfig,
     id: NodeId,
     mut storage: S,
-    mut rounds: D,
     network: N,
     clock: C,
     random: R,
@@ -164,7 +161,6 @@ pub async fn run_node<S, I, D, N, C, R>(
 where
     S: Storage<Image = Option<I>, Write = WriteOp>,
     I: paros_consensus::Storage,
-    D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
     C: Clock,
     R: Random,
@@ -191,16 +187,17 @@ where
     }
     let core = ColocatedNode::new(&image, config.core_limits());
     drop(image);
-    let HandoverRound(round) = rounds.load().await.map_err(TaskError::Storage)?;
     crate::shard::nodes_intact(config);
     let mut node = Node {
         id,
         config,
         core,
         storage,
-        rounds,
         network,
-        handover: MatchmakerReconfigurer::new(id, round),
+        // The reconfigurer keeps nothing on disk: each run of the task draws
+        // a new run id, which its decree ballots carry (#1766 (matchmaker
+        // failure: one owner), rule 4).
+        handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
         handover_resend_in: 0,
         handover_patience: config.tunables.handover_stall_ticks,
         patience_generation: None,
@@ -267,10 +264,9 @@ fn next_beat_after(due: Duration, tick: Duration, now: Duration) -> Duration {
     if next < now { now + tick } else { next }
 }
 
-impl<S, D, N> Node<'_, S, D, N>
+impl<S, N> Node<'_, S, N>
 where
     S: Storage<Write = WriteOp>,
-    D: Storage<Image = HandoverRound, Write = HandoverRound>,
     N: Network,
 {
     /// Steps one packet into the node.
@@ -589,12 +585,9 @@ where
                     ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
                 }
             }
-            ClientCall::Republish {
-                generation,
-                matchmaker,
-            } => {
-                if self.republish_believed(generation, matchmaker).await {
-                    ClientAnswer::HandingOver(generation)
+            ClientCall::Republish { set, matchmaker } => {
+                if self.republish_ordered(&set, matchmaker).await {
+                    ClientAnswer::HandingOver(set.generation)
                 } else {
                     ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
                 }
@@ -1004,22 +997,6 @@ mod tests {
 
     use super::*;
 
-    /// The decree round of a node that never ran a handover.
-    struct Rounds;
-
-    impl Storage for Rounds {
-        type Image = HandoverRound;
-        type Write = HandoverRound;
-
-        fn load(&mut self) -> impl Future<Output = io::Result<HandoverRound>> {
-            std::future::ready(Ok(HandoverRound(0)))
-        }
-
-        fn persist(&mut self, _writes: &[HandoverRound]) -> impl Future<Output = io::Result<()>> {
-            std::future::ready(Err(io::Error::other("this test boots only")))
-        }
-    }
-
     /// A node storage: its writes are the writes of the core.
     struct NodeDisk(Option<MemStorage>);
 
@@ -1077,15 +1054,7 @@ mod tests {
 
     /// Boots node 1 of `config` on `image`; the boot must end at once.
     fn boot(config: &JournalConfig, image: Option<MemStorage>) -> Result<(), TaskError> {
-        let run = run_node(
-            config,
-            NodeId(1),
-            NodeDisk(image),
-            Rounds,
-            Unused,
-            Unused,
-            Unused,
-        );
+        let run = run_node(config, NodeId(1), NodeDisk(image), Unused, Unused, Unused);
         match pin!(run)
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
@@ -1152,7 +1121,6 @@ mod tests {
             config,
             NodeId(1),
             Sink(Some(image)),
-            Rounds,
             &script,
             Unused,
             Unused,
@@ -1263,7 +1231,6 @@ mod tests {
             &config,
             NodeId(1),
             Sink(Some(image)),
-            Rounds,
             &script,
             Unused,
             Unused,
@@ -1372,7 +1339,6 @@ mod tests {
             &config,
             NodeId(1),
             Sink(Some(image)),
-            Rounds,
             &script,
             Unused,
             Unused,

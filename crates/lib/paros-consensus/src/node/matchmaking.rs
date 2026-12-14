@@ -141,8 +141,10 @@ pub enum MatchmakerStep {
     Match(MatchStep),
     /// What a garbage-collection ack did to the leader's floor.
     Gc(GcStep),
-    /// A handover answer: the node does not fold it. The driver hands it
-    /// to the node's [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer).
+    /// A handover answer: the node does not fold it, and runs no handover
+    /// (#1766 (matchmaker failure: one owner), rule 3). The driver hands it
+    /// to the [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer) of
+    /// the owner that sent the request, if it hosts one.
     Handover(ReconfigureReply),
 }
 
@@ -673,7 +675,7 @@ impl ColocatedNode {
     /// [`crate::Matchmaker`]s send back to the requests of
     /// [`Ready::to_matchmakers`](crate::Ready::to_matchmakers). A handover
     /// answer ([`FromMatchmaker::Reconfigure`]) comes back unchanged in
-    /// [`MatchmakerStep::Handover`], for the node's
+    /// [`MatchmakerStep::Handover`], for the owner's
     /// [`MatchmakerReconfigurer`](crate::MatchmakerReconfigurer). A node without matchmakers ignores every answer.
     ///
     /// ```
@@ -694,7 +696,7 @@ impl ColocatedNode {
     ///     applied: true,
     ///     watermark: Ballot::zero(),
     ///     newer: None,
-    ///     stopped: None,
+    ///     stopped: false,
     /// };
     /// let step = node.step_matchmaker(FromMatchmaker::Gc(ack));
     /// assert_eq!(step, MatchmakerStep::Gc(paros_consensus::collector::GcStep::Ignored));
@@ -1390,12 +1392,32 @@ impl ColocatedNode {
                 self.fold_retire_answer(matchmaker, tag, named, retiring);
                 step
             }
-            // A refusal ends the probe with nothing kept: no later answer at
-            // its tag counts, so a retirement check that rides on it ends
-            // too, and the next `check_retirement` asks on a fresh probe.
+            // A refusal is no answer (MMP §3.2, as for a campaign, #1677
+            // (wait for f + 1 `MatchB`)): the probe waits while the
+            // matchmakers that did not refuse can still make a quorum, so a
+            // member that lags behind the set never holds a probe back. A
+            // retirement check that rides on the probe needs every member,
+            // so it ends at once, and the next `check_retirement` asks on a
+            // fresh probe. A refusal that names a later set, or one that
+            // leaves no quorum, ends the probe with nothing kept.
             Answer::Refused(refusal) => {
-                self.query.end_open();
                 self.query.drop_retire();
+                let later = refusal
+                    .successor()
+                    .is_some_and(|set| self.accepts_matchmakers(set));
+                let matchmakers = self.deployment_matchmakers().clone();
+                if !later && let Some(probe) = self.query.open_mut() {
+                    probe.refuse(matchmaker);
+                    if probe.quorum_reachable(&matchmakers) {
+                        self.raise_round_floor(&refusal);
+                        probe!(
+                            reachable,
+                            "matchmaking: a refusal of a probe counts as no answer while a quorum can still answer"
+                        );
+                        return MatchStep::Ignored;
+                    }
+                }
+                self.query.end_open();
                 self.fold_refusal(refusal)
             }
             // A registration's page at a probe's tag: not an answer to

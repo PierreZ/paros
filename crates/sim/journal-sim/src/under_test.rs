@@ -1205,7 +1205,7 @@ impl Tasks for ParosJournal {
             let controller = controller(ctx, &config, task, &network, clock, self.level);
             beside(driver, controller).await
         } else if matchmaker {
-            let inner = disks.matchmaker(ctx, task.id, task.role == MATCHMAKER);
+            let inner = disks.matchmaker(ctx, task.id);
             let storage = RecordedMatchmakerStorage::new(inner.await.map_err(disk)?, &recorder);
             let network = RecordedNetwork::new(network, recorder.clone(), Arc::new(|| {}));
             beside(
@@ -1215,7 +1215,7 @@ impl Tasks for ParosJournal {
             .await
         } else {
             let id = node_id(task.id);
-            let (inner, rounds) = disks
+            let inner = disks
                 .node(ctx, task.id, config.node_config(id))
                 .await
                 .map_err(disk)?;
@@ -1247,15 +1247,9 @@ impl Tasks for ParosJournal {
                         kept: Mutex::new(Vec::new()),
                         accepts: AtomicU64::new(0),
                     };
-                    Box::pin(run_node(
-                        &config, id, storage, rounds, network, clock, random,
-                    ))
-                    .await
+                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
                 } else {
-                    Box::pin(run_node(
-                        &config, id, storage, rounds, network, clock, random,
-                    ))
-                    .await
+                    Box::pin(run_node(&config, id, storage, network, clock, random)).await
                 };
                 if blank {
                     return ran;

@@ -16,8 +16,8 @@
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
 //! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
 //! [`Order::StepDown`] is `ColocatedNode::step_down`, and
-//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set that
-//! a driver runs on a `Stopped` answer (`MatchmakerReconfigurer::start`),
+//! [`Order::FinishHandover`] is the finish of a stopped matchmaker set
+//! toward a target the controller chooses (`MatchmakerReconfigurer::start`),
 //! [`Order::HandOver`] is the start of a matchmaker set handover
 //! (`MatchmakerReconfigurer::start` at the leader), and [`Order::Republish`]
 //! is the `Chosen` request that a driver sends to a matchmaker that missed
@@ -54,7 +54,9 @@ pub mod view;
 pub use self::rules::evaluate;
 pub use self::view::View;
 
-use paros_consensus::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet,
+};
 use paros_consensus::{Ballot, NodeId};
 
 /// The thresholds of the rules. Both are counts of the controller's
@@ -149,32 +151,35 @@ pub enum Order {
         /// Its ballot.
         ballot: Ballot,
     },
-    /// The leader `leader` finishes the handover that stopped the matchmaker
-    /// set of `generation` toward `target` (rule 3). A driver does the same
-    /// when a matchmaker answers it `Stopped` with no successor; a steady
-    /// leader sends no matchmaking request, so the controller asks. The
-    /// driver drops the order when the node believes another generation or
-    /// runs a handover already.
+    /// The handover that stopped the matchmaker set of `generation` is
+    /// finished toward `target` (rule 3a). The stop names no target (#1766
+    /// (matchmaker failure: one owner), rule 5): the controller chooses it,
+    /// the stopped set with a spare in place of each member that no longer
+    /// holds it. The driver drops the order when the owner believes another
+    /// generation or runs a handover already. `leader` is the host of the
+    /// handover until the controller runs it itself (#1769).
     FinishHandover {
         /// The leader that the view saw.
         leader: NodeId,
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
-        /// The target that the stop named, as the stopped matchmakers keep
-        /// it.
+        /// The target the controller chose.
         target: Vec<MatchmakerId>,
     },
-    /// The leader `leader` tells the matchmaker `matchmaker` that the set
-    /// of `generation` it believes was chosen (rule 15): the `Chosen`
-    /// request that a driver sends to a matchmaker that answers it as
-    /// inactive or as a member of an older set. The driver drops the order
-    /// when the node believes another generation.
+    /// The node `leader` tells the matchmaker `matchmaker` that `set` was
+    /// chosen (rule 15): the `Chosen` request that a driver sends to a
+    /// matchmaker that answers it as inactive or as a member of an older
+    /// set. `set` is a set that a fresh matchmaker reports active, and only
+    /// a chosen set is ever active, so the node relays it whatever it
+    /// believes; a matchmaker records it only when it fits what it holds.
     Republish {
-        /// The leader that the view saw.
+        /// The leader that the view saw, or the lowest fresh node when no
+        /// leader stands.
         leader: NodeId,
-        /// The generation of the set in force.
-        generation: MatchmakerGeneration,
-        /// The member of that set that does not serve it.
+        /// The set in force.
+        set: MatchmakerSet,
+        /// A member of that set that does not serve it, or a member of the
+        /// set before it that froze and knows no successor.
         matchmaker: MatchmakerId,
     },
     /// The leader `leader` hands the matchmaker set of `generation` over to
@@ -239,8 +244,10 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 3b: no spare matchmaker outside the set in force answers, so
-    /// nothing can replace the stuck member `matchmaker`. Until one does, a
+    /// Rule 3b: no spare matchmaker outside the set in force answers, and
+    /// every stuck member, `matchmaker` the lowest, is silent or lost its
+    /// store, so nothing can replace it and a handover of the set to itself
+    /// cannot give it the set. Until one does, a
     /// retirement check, which needs every member of the set, cannot end.
     NoSpareMatchmaker {
         /// The stuck member.

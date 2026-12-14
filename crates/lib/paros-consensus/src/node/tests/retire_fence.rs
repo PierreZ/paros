@@ -1220,7 +1220,6 @@ fn a_retirement_check_moves_to_the_set_that_a_handover_chose() {
         0,
         MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None,
         },
     );
     assert_eq!(step, MatchStep::Superseded { set: successor });
@@ -1244,11 +1243,25 @@ fn a_retirement_check_moves_to_the_set_that_a_handover_chose() {
 /// and the check completes on its answers.
 #[test]
 fn a_retirement_check_whose_probe_ended_asks_again() {
-    let (mut n3, mut mms, w, _) = checking_outsider();
+    let (mut n3, mut mms, w, requests) = checking_outsider();
     let _ = refuse_probe(&mut n3, 0, MatchRefusal::Inactive);
     assert!(
-        n3.membership_probe().is_none(),
-        "the refusal ends the probe"
+        n3.membership_probe().is_some(),
+        "a refusal is no answer: the probe waits for matchmakers 1 and 2"
+    );
+    assert!(
+        n3.retirement_unchecked(w),
+        "the refusal ends the check, which needs every member"
+    );
+    let rest: Vec<_> = requests.into_iter().filter(|(mm, _)| mm.0 != 0).collect();
+    for reply in matchmake(&mut mms, rest) {
+        let _ = n3.on_match_reply(reply);
+        n3.ready().advance();
+    }
+    assert!(n3.membership_probe().is_none(), "a quorum closed the probe");
+    assert!(
+        n3.retirement_unchecked(w),
+        "the ended check counted nothing"
     );
     assert!(n3.check_retirement_heard(), "the check asks again");
     let requests = drain_match_requests(&mut n3);
@@ -1299,7 +1312,6 @@ fn a_retirement_check_on_a_closed_probe_moves_to_a_later_set() {
         generation: MatchmakerGeneration(0),
         outcome: MatchOutcome::Refused(MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None,
         }),
     });
     n3.ready().advance();
@@ -1442,7 +1454,6 @@ fn a_retirement_check_stuck_on_an_inactive_member_learns_the_later_set() {
     // pool (wire input).
     let stopped = MatchRefusal::Stopped {
         successor: Some(later.clone()),
-        target: None,
     };
     assert_eq!(refuse_at(&mut n, 5, tag, stopped), MatchStep::Ignored);
     let foreign = MatchRefusal::Generation {

@@ -101,14 +101,8 @@ fn reconfigure(matchmaker: &mut Matchmaker, purpose: ReconfigurePurpose) -> Reco
     outcome.clone()
 }
 
-fn stop(matchmaker: &mut Matchmaker, target: &[u64]) {
-    let outcome = reconfigure(
-        matchmaker,
-        ReconfigurePurpose::Stop {
-            generation: G0,
-            target: target.iter().copied().map(MatchmakerId).collect(),
-        },
-    );
+fn stop(matchmaker: &mut Matchmaker) {
+    let outcome = reconfigure(matchmaker, ReconfigurePurpose::Stop { generation: G0 });
     assert!(
         matches!(outcome, ReconfigureOutcome::Stopped { .. }),
         "{outcome:?}"
@@ -174,7 +168,7 @@ fn an_active_matchmaker_declares_its_registry() {
 fn a_frozen_matchmaker_keeps_its_registry_across_a_reboot() {
     let mut matchmaker = fresh(0);
     register(&mut matchmaker, 1, &[1, 2, 3]);
-    stop(&mut matchmaker, &[0, 3, 4]);
+    stop(&mut matchmaker);
     bootstrap(&mut matchmaker, &set(1, &[0, 3, 4]), 2, &[5, 6, 7]);
     let rebooted = reboot(&matchmaker);
     assert_eq!(rebooted.phase(), MatchmakerPhase::Stopped);
@@ -190,7 +184,7 @@ fn a_frozen_matchmaker_keeps_its_registry_across_a_reboot() {
 fn a_replaced_matchmaker_withdraws_its_view() {
     let mut matchmaker = fresh(1);
     register(&mut matchmaker, 1, &[1, 2, 3]);
-    stop(&mut matchmaker, &[0, 3, 4]);
+    stop(&mut matchmaker);
     let last = Declared::View(vec![names(&[1, 2, 3])]);
     assert_eq!(
         plan(&matchmaker, &last, View::Durable, hosts),
@@ -225,7 +219,7 @@ fn a_replaced_matchmaker_withdraws_its_view() {
 fn a_member_of_the_successor_keeps_its_view_until_it_activates() {
     let mut matchmaker = fresh(0);
     register(&mut matchmaker, 1, &[1, 2, 3]);
-    stop(&mut matchmaker, &[0, 3, 4]);
+    stop(&mut matchmaker);
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
     assert_eq!(matchmaker.phase(), MatchmakerPhase::Stopped);
     assert_eq!(
@@ -255,7 +249,7 @@ fn an_activated_member_declares_the_registry_it_activated_on() {
 fn a_replaced_member_whose_bootstrap_lost_withdraws() {
     let mut matchmaker = fresh(2);
     register(&mut matchmaker, 1, &[1, 2, 3]);
-    stop(&mut matchmaker, &[2, 3, 4]);
+    stop(&mut matchmaker);
     bootstrap(&mut matchmaker, &set(1, &[2, 3, 4]), 2, &[5, 6, 7]);
     let last = Declared::View(vec![names(&[1, 2, 3]), names(&[5, 6, 7])]);
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
@@ -275,7 +269,7 @@ fn a_replaced_member_whose_bootstrap_lost_withdraws() {
 fn a_replaced_matchmaker_declares_a_later_bootstrap() {
     let mut matchmaker = fresh(1);
     register(&mut matchmaker, 1, &[1, 2, 3]);
-    stop(&mut matchmaker, &[0, 3, 4]);
+    stop(&mut matchmaker);
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
     bootstrap(&mut matchmaker, &set(2, &[1, 3, 4]), 5, &[8, 9, 10]);
     assert_eq!(

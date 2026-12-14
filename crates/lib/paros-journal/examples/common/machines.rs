@@ -19,7 +19,7 @@ use paros_journal::task::{Policy, TaskError, run_controller, run_matchmaker, run
 use paros_journal::wire::Packet;
 
 use super::clock::{Draws, VirtualClock};
-use super::disks::{MatchmakerDisk, NodeDisk, RoundDisk};
+use super::disks::{MatchmakerDisk, NodeDisk};
 use super::executor::Executor;
 use super::wire::{Mailboxes, Wire};
 
@@ -120,16 +120,7 @@ impl Machines {
         let disk = self.disks.borrow()[&id].clone();
         let clock = self.clock.clone();
         let (program, random) = (self.program.clone(), Draws(Cell::new(1)));
-        run_node(
-            &self.config,
-            id,
-            disk,
-            RoundDisk::default(),
-            program,
-            clock,
-            random,
-        )
-        .await
+        run_node(&self.config, id, disk, program, clock, random).await
     }
 
     /// A machine comes back with an empty disk under the new id `id`: the
@@ -182,8 +173,7 @@ impl Machines {
             // A node runs until it retires, until its storage or its network
             // fails, which never happens here, or until its machine stops.
             let lost = Rc::clone(&disk.lost);
-            let rounds = RoundDisk::default();
-            let mut node = Box::pin(run_node(&config, id, disk, rounds, network, clock, random));
+            let mut node = Box::pin(run_node(&config, id, disk, network, clock, random));
             let stopped = std::future::poll_fn(|cx| {
                 if lost.get() {
                     Poll::Ready(None)
@@ -200,14 +190,10 @@ impl Machines {
         });
     }
 
-    /// Matchmaker `id`, with a disk formatted for a member of the first set,
-    /// or fresh for a spare.
+    /// Matchmaker `id`, with a disk that holds the identity mark: a member
+    /// of the first set serves generation 0, a spare waits for a handover.
     fn spawn_matchmaker(&self, executor: &mut Executor, id: MatchmakerId) {
-        let store = if self.config.matchmaker_members.contains(&id) {
-            MemRegistry::formatted()
-        } else {
-            MemRegistry::default()
-        };
+        let store = MemRegistry::formatted();
         let disk = MatchmakerDisk(Rc::new(RefCell::new(store)));
         let config = self.config.clone();
         let network = self.wire(&config.matchmakers[&id]);

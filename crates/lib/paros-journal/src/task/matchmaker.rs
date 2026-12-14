@@ -167,8 +167,9 @@ fn declare<N: Network>(
 ///   holds for a proposed successor, because the decree can choose that set
 ///   and the bootstrap then becomes its registry. A member declares it
 ///   before it answers the bootstrap, and the reconfigurer starts the
-///   decree only once every member of the target answered, so every member
-///   of a chosen set declared before the set is chosen.
+///   decree only once a majority of the target answered, so a majority of
+///   a chosen set declared before the set is chosen, and each member
+///   declares before it activates.
 /// - A batch that is being written also keeps the last view.
 /// - A matchmaker that holds nothing (a frozen one that a chosen successor
 ///   replaced, or one that is not active and holds no bootstrap) withdraws

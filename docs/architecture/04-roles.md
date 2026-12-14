@@ -136,41 +136,44 @@ traces stay as controls of `config-register`, and the 2x2 grid of `abandoned-bal
  hold every recovered slot at a Phase-2 quorum of B, then switch the register: B in force.
 ```
 
-**Rule 2 at the matchmakers: the caller names the target** (#1045 (finish proposes the
-target); #1668 (named target in Stop, close at f+1), 2026-12-08). The handover is the one of
-the Matchmaker Paxos paper (MMP §5), as `matchmaker/reconfigurer.rs` builds it:
+**Rule 2 at the matchmakers: one owner runs the handover** (Pierre, 2026-12-13, #1766
+(matchmaker failure: one owner); it replaced the target that a `Stop` named, #1045 and #1668).
+The handover is the one of the Matchmaker Paxos paper (MMP §5), as `matchmaker/reconfigurer.rs`
+builds it, run by one owner, the journal controller, as the `Reconfigurer` role of frankenpaxos:
 
-- **The caller names the target set.** A generation handover's `Stop` carries the target set.
-  A member of the old set keeps the target of the first `Stop` that freezes it, durably, and a
-  later `Stop` changes nothing. An answer to a freeze proves only that the old set stopped; it
-  never chooses the members.
+- **Each owner brings its target.** A `Stop` names no target. An answer to a freeze proves only
+  that the old set stopped; it never chooses the members. An owner that meets a stopped set
+  with no successor finishes it toward its own target: a member that holds the set stays, a
+  stuck one gives its place to a spare, or stays when no spare runs. The decree chooses one set
+  (P2c), whatever the owners propose. A node never starts or finishes a handover by itself.
 - **The stop closes at f + 1 answers.** The reconfigurer builds the successor state at the
   `Stopped` that completes a majority of the old set (MMP §5, `StopB`): the maximum GC floor,
   the union of the registrations at or above it, the maximum effective configuration and the
   merged retirement records. No driver step is needed for the close.
-- **A finish proposes the target again.** A node that meets a frozen member with no chosen
-  successor (`MatchRefusal::Stopped`, `GcAck::stopped`) starts a reconfigurer on the target
-  that the member keeps. A frozen set never picks its own successor, so a target that lost a member waits for a
-  new target from the caller (§12, L16).
-- **The first write to a new set needs every new member.** The decree chooses only a set
-  where every member holds the bootstrap.
-- **A store that lost its contents boots inactive** (#1670 (wiped matchmaker guard)). A
-  matchmaker store has a format marker that the deployment's init writes when it creates the
-  store of a bootstrap member (`MatchmakerHardState::formatted`). A bootstrap member whose store has no marker lost its
-  state, so it serves nothing until a bootstrap reaches it: an empty member that served would
-  drop registrations and the floor from a quorum.
+- **The first write to a new set needs a majority.** The decree opens once a majority of the
+  target holds the bootstrap. The owner keeps the bootstrap in memory and sends it to the other
+  members until each one serves the set. So a stopped set can always finish, toward itself
+  too.
+- **The owner keeps nothing on disk.** Each run draws a new run id, and its decree ballots
+  carry it, so a stale `Stopped` of an earlier run never shares a ballot with a later run
+  (#1229).
+- **A lost store never runs again under its id.** Every matchmaker store, spares included,
+  holds an identity mark from its creation (`MatchmakerHardState::formatted`), and a store
+  with no mark refuses every bootstrap (#1670 (wiped matchmaker guard)): an empty member that
+  served would drop registrations and the floor from a quorum. It comes back only as a new
+  spare id.
 
-The model `specs/tla/handover/` checks the rules of the owner design that replace these
-(#1766 (matchmaker failure: one owner), #1767 (its TLA+ models); the code follows in #1768 and
-#1769): the journal controller owns the set and runs the handover, a `Stop` names no target, the
+The model `specs/tla/handover/` checks these rules (#1766 (matchmaker failure: one owner),
+#1767 (its TLA+ models); the code follows in #1768 and #1769): the journal controller owns the
+set and runs the handover, a `Stop` names no target, the
 first write needs a majority of the new set, the owner keeps nothing on disk, and a lost store
 never runs again under its id. `FloorCarried`, `RegistrationCarried` and `ChosenOnce` hold with
 two owners, an owner reboot and lost stores. The controls fail: a lost store that boots again
 under its id (`lost_reboot`), and a frozen member that serves (`frozen_serves`). The checks show
 that the first write must be at a majority. The write to every member is safe too. But with no
 spare left, a set then stays stopped for ever once a member of the target is lost
-(`live_every`). Until #1768 changes the code, `specs/tla/handover-named/` checks the rules of
-the code above.
+(`live_every`). `paros-consensus` follows these rules since #1768 (owner design, consensus
+step).
 
 The size of a set is a rule of the caller, above the core:
 
@@ -187,12 +190,12 @@ The size of a set is a rule of the caller, above the core:
 **Matchmaker sets are generations** (#563): every matchmaking message is fenced by generation,
 and so is each order of the coordinator to the matchmakers (rule 3); matchmaker quorums are
 **majorities only**; the handover's decree is the shared `Proposer` + `Acceptor` over a one-slot
-log (no second Paxos kernel). The node that runs the handover keeps its decree round on disk:
-it writes the round before the `Prepare` of that round leaves, and a new incarnation starts from
-the round on disk (Pierre, 2026-11-19, #1229 (a stale `Stopped` reply reuses a decree ballot)).
-A `Stopped` reply carries no incarnation, so a reply sent to an earlier incarnation can reach a
-later one, and the floor of the stop quorum alone does not keep the round above the rounds of
-the earlier incarnation (`specs/tla/decree-restart/`). The decree still opens above
+log (no second Paxos kernel). The owner that runs the handover keeps nothing on disk: each run
+draws a new run id, and its decree ballots carry it (Pierre, 2026-12-13, #1766 (matchmaker
+failure: one owner), rule 4; it replaced the decree round on disk of #1229 (a stale `Stopped`
+reply reuses a decree ballot)). A `Stopped` reply carries no incarnation, so a reply sent to an
+earlier run can reach a later one, and the floor of the stop quorum alone does not keep the
+ballots apart; the run id does (`specs/tla/decree-restart/`, `run`). The decree still opens above
 that floor, which skips rounds that the matchmakers would refuse. With one set per journal
 (2026-11-19), a set holds the state of one journal, and one `Matchmaker` serves one journal
 (2026-11-26, #1430 (tenant catalog in the cell)): a `Stopped` answer carries the whole registry of

@@ -67,6 +67,7 @@ fn follower(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         retire_mark: RetireMark::default(),
         named: SINCE,
         retirement_unchecked: None,
+        matchmakers: Some(MatchmakerGeneration(0)),
         leading: None,
     }
 }
@@ -92,7 +93,8 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
             vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         ),
         active: true,
-        stopped_toward: None,
+        stopped: false,
+        lost: false,
         retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
     }
@@ -608,7 +610,7 @@ fn rule_3b_replaces_a_member_that_knows_only_an_older_set() {
 }
 
 #[test]
-fn rule_3b_holds_when_no_spare_matchmaker_answers() {
+fn rule_3b_hands_the_set_over_to_itself_when_no_spare_matchmaker_answers() {
     let config = majority(&[1, 2, 3]);
     let followers = [follower(2, &config), follower(3, &config)];
     let mut view = View::new();
@@ -619,22 +621,16 @@ fn rule_3b_holds_when_no_spare_matchmaker_answers() {
         &followers,
         &stuck_two(&config),
     );
-    let hold = Decision::Hold(HoldReason::NoSpareMatchmaker {
-        matchmaker: MatchmakerId(2),
+    let itself = Decision::Order(Order::HandOver {
+        leader: NodeId(1),
+        generation: MatchmakerGeneration(0),
+        target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
     });
-    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), hold, "none");
+    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), itself, "none");
     assert_eq!(
         evaluate(&view, &offer(&[], &[0, 2, 8]), &POLICY),
-        hold,
+        itself,
         "members and silent matchmakers"
-    );
-    assert_eq!(
-        HoldReason::NoSpareMatchmaker {
-            matchmaker: MatchmakerId(2)
-        }
-        .node(),
-        None,
-        "the hold names no node"
     );
     // A spare whose feedback is stale does not answer.
     let mut view = View::new();
@@ -646,7 +642,38 @@ fn rule_3b_holds_when_no_spare_matchmaker_answers() {
         &followers,
         &stuck_two(&config)[..3],
     );
-    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), hold, "stale");
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), itself, "stale");
+}
+
+#[test]
+fn rule_3b_holds_when_no_spare_answers_and_the_stuck_member_is_silent() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let first = set(0, &[0, 1, 2]);
+    let heard = [
+        in_set(0, &first, true, &config),
+        in_set(1, &first, true, &config),
+    ];
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &heard,
+    );
+    let hold = Decision::Hold(HoldReason::NoSpareMatchmaker {
+        matchmaker: MatchmakerId(2),
+    });
+    assert_eq!(evaluate(&view, &offer(&[], &[]), &POLICY), hold);
+    assert_eq!(
+        HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2)
+        }
+        .node(),
+        None,
+        "the hold names no node"
+    );
 }
 
 /// The order of rule 3b that hands `{0, 1, 2}` over off matchmaker 2.
@@ -768,12 +795,16 @@ fn rule_3b_comes_after_a_reconfiguration_and_before_a_retirement() {
         evaluate(&view, &offer(&[], &[3]), &POLICY),
         Decision::Order(Order::HandOver { .. })
     ));
-    // With no spare matchmaker, the retirement: its check meets the stuck
-    // member, and tells a member that only waits for its `Chosen` again.
-    assert!(matches!(
+    // With no spare matchmaker, the handover of the set to itself: the
+    // check of the retirement would meet the stuck member for ever.
+    assert_eq!(
         evaluate(&view, &offer(&[], &[]), &POLICY),
-        Decision::Order(Order::Retire { .. })
-    ));
+        Decision::Order(Order::HandOver {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
     // With the set whole, the retirement.
     view.observe_matchmaker(in_set(2, &first, true, &config));
     assert!(matches!(
@@ -835,55 +866,144 @@ fn the_view_counts_the_service_of_the_latest_generation_only() {
 // ---- two leaders ----------------------------------------------------------
 
 #[test]
-fn rule_3a_orders_the_finish_of_a_stopped_set() {
+fn rule_3a_orders_the_finish_of_a_stopped_set_toward_its_own_target() {
     let config = majority(&[1, 2, 3]);
+    let stopped = |id| MatchmakerFeedback {
+        active: false,
+        stopped: true,
+        lost: false,
+        ..matchmaker(id, &config)
+    };
+    // Every member still holds the stopped set: the controller finishes it
+    // toward the set itself, since the stop names no target.
     let mut view = view_of(&config, &[], &[1, 2, 3]);
-    let target = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)];
-    for id in 0..2 {
-        view.observe_matchmaker(MatchmakerFeedback {
-            active: false,
-            stopped_toward: Some(target.clone()),
-            ..matchmaker(id, &config)
-        });
+    for id in 0..3 {
+        view.observe_matchmaker(stopped(id));
     }
     assert_eq!(
         decide(&view),
         Decision::Order(Order::FinishHandover {
             leader: NodeId(1),
             generation: MatchmakerGeneration(0),
-            target,
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
+    // Member 2 lost its store (it reports the set, inactive and not
+    // stopped): a fresh spare takes its place, and the size stays.
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        ..matchmaker(2, &config)
+    });
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(4),
+        active: false,
+        ..matchmaker(4, &config)
+    });
+    let spares = Spares {
+        nodes: Vec::new(),
+        matchmakers: vec![MatchmakerId(4)],
+    };
+    assert_eq!(
+        evaluate(&view, &spares, &POLICY),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(4)],
+        })
+    );
+    // With no spare, the member stays in the target: a handover of the set
+    // to itself gives it a new bootstrap.
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(1),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
         })
     );
 }
 
 #[test]
+fn rule_3a_needs_no_leader_and_orders_a_node_that_believes_the_set() {
+    let config = majority(&[1, 2, 3]);
+    // No leader stands: a stopped set refuses every campaign. Node 3
+    // believes another generation, so the lowest node that believes the
+    // stopped one carries the finish.
+    let mut view = View::new();
+    view.observe_node(follower(2, &config));
+    view.observe_node(NodeFeedback {
+        matchmakers: Some(MatchmakerGeneration(1)),
+        ..follower(1, &config)
+    });
+    view.observe_node(follower(3, &config));
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped: true,
+            lost: false,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::FinishHandover {
+            leader: NodeId(2),
+            generation: MatchmakerGeneration(0),
+            target: vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)],
+        })
+    );
+    // With no node that believes the stopped generation, nothing carries
+    // the finish: the rules go on to rule 1.
+    let mut view = View::new();
+    for id in 0..3 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            active: false,
+            stopped: true,
+            lost: false,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
 fn rule_3a_reads_no_stopped_set_of_an_older_generation_or_of_a_stale_feedback() {
     let config = majority(&[1, 2, 3]);
-    let target = vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)];
-    // The set of generation 0 stopped, and generation 1 serves.
+    // The set of generation 0 stopped, and generation 1 serves: rule 3a
+    // finishes nothing, and rule 15 tells the frozen member its successor.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)],
+    );
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
-        stopped_toward: Some(target.clone()),
+        stopped: true,
+        lost: false,
         ..matchmaker(0, &config)
     });
     for id in 4..7 {
         view.observe_matchmaker(MatchmakerFeedback {
             id: MatchmakerId(id),
-            set: MatchmakerSet::new(
-                MatchmakerGeneration(1),
-                vec![MatchmakerId(4), MatchmakerId(5), MatchmakerId(6)],
-            ),
+            set: next.clone(),
             ..matchmaker(id, &config)
         });
     }
-    assert_eq!(decide(&view), Decision::Steady);
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::Republish {
+            leader: NodeId(1),
+            set: next,
+            matchmaker: MatchmakerId(0),
+        })
+    );
 
     // A stale feedback of a stopped member.
     let mut view = View::new();
     view.observe_matchmaker(MatchmakerFeedback {
         active: false,
-        stopped_toward: Some(target),
+        stopped: true,
+        lost: false,
         ..matchmaker(0, &config)
     });
     for _ in 0..=POLICY.max_age {
@@ -1497,7 +1617,7 @@ fn lagging_view(config: &AcceptorConfig, lagging: MatchmakerFeedback) -> View {
 fn republish_to(matchmaker: u64) -> Decision {
     Decision::Order(Order::Republish {
         leader: NodeId(1),
-        generation: MatchmakerGeneration(1),
+        set: second_set(),
         matchmaker: MatchmakerId(matchmaker),
     })
 }
@@ -1510,7 +1630,8 @@ fn rule_15_tells_a_member_that_missed_the_publication() {
         &config,
         MatchmakerFeedback {
             active: false,
-            stopped_toward: Some(second_set().members().to_vec()),
+            stopped: true,
+            lost: false,
             ..matchmaker(2, &config)
         },
     );
@@ -1609,7 +1730,7 @@ fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
     view.observe_matchmaker(matchmaker(2, &config));
     let told = Decision::Order(Order::Republish {
         leader: NodeId(1),
-        generation: MatchmakerGeneration(2),
+        set: third.clone(),
         matchmaker: MatchmakerId(2),
     });
     assert_eq!(decide(&view), told);
@@ -1617,6 +1738,94 @@ fn rule_15_tells_a_member_two_generations_behind_at_each_evaluation() {
     // each evaluation, while its feedback is fresh (L26).
     view.tick();
     assert_eq!(decide(&view), told);
+}
+
+#[test]
+fn rule_15_tells_an_old_member_with_no_successor_even_with_no_leader() {
+    let config = majority(&[1, 2, 3]);
+    // The set {3, 4, 5} of generation 1 serves; matchmaker 0 froze the set
+    // of generation 0 and never heard the successor, so it refuses every
+    // campaign with no successor to name. No leader stands: the lowest
+    // fresh node relays the set.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    let mut view = View::new();
+    view.observe_node(follower(3, &config));
+    view.observe_node(follower(2, &config));
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        stopped: true,
+        lost: false,
+        ..matchmaker(0, &config)
+    });
+    for id in 3..6 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: next.clone(),
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(
+        decide(&view),
+        Decision::Order(Order::Republish {
+            leader: NodeId(2),
+            set: next,
+            matchmaker: MatchmakerId(0),
+        })
+    );
+}
+
+#[test]
+fn rule_15_with_no_leader_holds_for_a_member_of_the_set_in_force() {
+    let config = majority(&[1, 2, 3]);
+    // The set {3, 4, 5} of generation 1 serves at 3 and 4; 5 lags. With no
+    // leader, a `Chosen` may not be what 5 lacks (its bootstrap), and only
+    // rule 3b under a leader can hand the set over: the hold is reported.
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    let mut view = View::new();
+    view.observe_node(follower(3, &config));
+    view.observe_node(follower(2, &config));
+    for id in 3..6 {
+        view.observe_matchmaker(MatchmakerFeedback {
+            id: MatchmakerId(id),
+            set: next.clone(),
+            active: id != 5,
+            ..matchmaker(id, &config)
+        });
+    }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
+fn rule_3b_holds_for_a_member_whose_store_is_lost() {
+    let config = majority(&[1, 2, 3]);
+    let followers = [follower(2, &config), follower(3, &config)];
+    let mut lost = stuck_two(&config)[..3].to_vec();
+    lost[2].lost = true;
+    let mut view = View::new();
+    beats(
+        &mut view,
+        POLICY.install_ticks + 1,
+        &config,
+        &followers,
+        &lost,
+    );
+    // A lost store refuses every bootstrap: no handover of the set to
+    // itself brings it in, and no spare answers.
+    assert_eq!(
+        evaluate(&view, &offer(&[], &[]), &POLICY),
+        Decision::Hold(HoldReason::NoSpareMatchmaker {
+            matchmaker: MatchmakerId(2),
+        })
+    );
+    // A spare replaces it.
+    view.observe_matchmaker(stuck_two(&config)[3].clone());
+    assert_eq!(evaluate(&view, &offer(&[], &[3]), &POLICY), off_two());
 }
 
 #[test]

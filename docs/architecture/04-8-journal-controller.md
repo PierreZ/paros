@@ -235,54 +235,52 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   one or two controllers in every seed (Pierre, 2026-12-12), and its quiet tail judges that
   each node that left retires.
 
-- **A handover that its node left (decided by Pierre on 2026-12-12, #1711).** A node stops the
-  matchmaker set in force, then goes away (wiped, cut off or deposed) before the decree chose a
-  successor. The core lets any node that meets a `Stopped` answer with no successor finish the
-  handover toward the target that the stop named, but a steady leader sends no matchmaking
-  request, so no node meets it. The set stays stopped, and rule 3 holds for ever. Rule 3a reads
-  one fresh member that reports its set stopped, so it comes before rules 3 to 14 even while a
-  majority still serves, and it can fire beside a node that still runs the handover: the
-  finishers then run one decree. Each
-  matchmaker now reports the target that it keeps while it is stopped with no successor
-  (`MatchmakerFeedback::stopped_toward`), and rule 3a of `paros-controller` orders the leader to
-  finish the handover toward that target (`Order::FinishHandover`). The finish proposes the kept
-  target, so any number of finishers choose one successor (`specs/tla/handover/`).
+- **A handover that its owner left (decided by Pierre on 2026-12-12, #1711; one owner since
+  2026-12-13, #1766).** An owner stops the matchmaker set in force, then goes away before the
+  decree chose a successor. A steady leader sends no matchmaking request, and a node never
+  finishes a handover, so the set stays stopped, and rule 3 holds for ever. Each matchmaker
+  reports that it is stopped with no successor (`MatchmakerFeedback::stopped`). Rule 3a reads
+  one fresh member that reports it and orders the finish (`Order::FinishHandover`) toward the
+  controller's own target: a member that holds the set stays, a member that does not gives its
+  place to a spare, or stays when no spare answers. It comes first, before rule 1: it needs no
+  leader, since no leader can be elected on a stopped set, and the order goes to the leader when
+  it believes the set, else to the lowest fresh node that does. The decree chooses one set
+  whatever the finishers propose (P2c; `specs/tla/handover/`, two owners).
 - **A matchmaker that missed the publication (2026-12-12, found by the quiet-tail judge of
-  journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set to a quorum of
-  the old set and a quorum of the new one (quorum everywhere), and a driver tells a straggler
-  again only when it meets one: a matchmaking request that the straggler refuses as inactive or
-  as a member of an older set. A steady leader sends no matchmaking request, so a member of the
-  set in force that missed the `Chosen` stayed inactive for ever, and the set had one member
-  less to lose (journal-sim saw it at the calm and the message levels). Rule 15 of
-  `paros-controller` reads a fresh member of the set in force that reports an older set, or the
-  set while it is inactive with no stopped target, and orders the leader to send it the set that
-  the leader believes (`Order::Republish`, the `Chosen` request that a driver already relays).
-  A set is chosen only once each member holds its bootstrap, so a member that kept its store
-  activates on the `Chosen`; a member that lost its store only records the link of the chain,
-  stays inactive and gets the order again at each evaluation (§12, L26). Rule 15 adds no
-  message to the protocol. It is read last: it
-  takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
-  activate (its store was lost) never starves a heal or a retirement (the lesson of #1589).
+  journal-sim, C1 of the stage 1 close-out).** A handover publishes the chosen set until a
+  quorum of the old set knows it and every member of the new set serves it, but an owner that
+  stops goes away with its bootstrap. A member of the set in force that missed the `Chosen`
+  stays inactive, and a member of the old set that missed it stays stopped with no successor.
+  Rule 15 of `paros-controller` reads a fresh member of the set in force that reports an older
+  set, or the set while it is inactive, and a member of the old set that is stopped with no
+  successor while a later set is in force. It orders a node that believes the set to send it the
+  set (`Order::Republish`, the `Chosen` request that a driver already relays): the leader, or,
+  with no leader, the lowest fresh node. A member that holds the bootstrap activates on the
+  `Chosen`; a member that does not only records the link of the chain, stays inactive and gets
+  the order again at each evaluation, until rule 3b hands the set over (§12, L26). Rule 15 adds
+  no message to the protocol. It is read last: it takes the place of a `Steady` or of a hold,
+  never of another order, so a member that cannot activate never starves a heal or a
+  retirement (the lesson of #1589).
 - **A matchmaker that never serves the set (decided by Pierre on 2026-12-12, #1736 (no
-  component replaces a matchmaker that stays Inactive in the set in force)).** A member of a
-  chosen set serves it only once it activates the bootstrap of the handover. A member that lost
-  that bootstrap stays `Inactive`, and a member whose store is lost for good stays silent. The
-  set then serves one member short: quorum steps work, but a retirement check needs every
-  member, so no node retires under it (#1734 (retire check stalls on an inactive matchmaker)).
-  Rule 3b of `paros-controller` hands the set over to the same set with a spare matchmaker in
-  place of the lowest such member (`Order::HandOver`, the call of an operator). A member is
-  stuck when its fresh feedback says that it does not serve the set in force, or when it sent
-  no feedback for more than `Policy::install_ticks` ticks; the rule waits until the set served
-  for `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare
-  is the first matchmaker of the caller's list outside the set that sends fresh feedback; with
-  none, the hold is `NoSpareMatchmaker`. `specs/tla/handover-heal/` checks that the rule heals
-  every such set once the faults stop, with two controls: no rule (the set stays short), and a
-  rule that does not wait (handovers spent on members that would have served). A lost store
-  must not boot again empty under its id (§12, L28): a duplicate `Bootstrap` of the set in force
-  could reach it, and a `Chosen` would then activate a stale registry. A handover whose target
-  loses a member waits for a new target (§12, L16). While rule 3b waits, rule 15 (below) sends a
-  member that only missed its `Chosen` the set again; rule 3b orders a handover, so rule 15
-  never takes its place.
+  component replaces a matchmaker that stays Inactive in the set in force); a handover of the
+  set to itself since 2026-12-13, #1766).** A member of a chosen set serves it only once it
+  activates the bootstrap of the handover. A member that missed that bootstrap stays
+  `Inactive`, and a member whose store is lost for good stays silent. The set then serves one
+  member short: quorum steps work, but a retirement check needs every member, so no node
+  retires under it (#1734 (retire check stalls on an inactive matchmaker)). Rule 3b of
+  `paros-controller` hands the set over to the same set with a spare matchmaker in place of the
+  lowest such member (`Order::HandOver`, the call of an operator). With no spare that answers,
+  and a stuck member that answers, it hands the set over to itself: the first write closes at a
+  majority, so the handover ends, and the member takes the bootstrap of the new generation
+  (`specs/tla/handover-heal/`, the control `noself`). A member is stuck when its fresh feedback
+  says that it does not serve the set in force, or when it sent no feedback for more than
+  `Policy::install_ticks` ticks; the rule waits until the set served for
+  `Policy::install_ticks` ticks, since a member may only wait for its `Chosen`. The spare is the
+  first matchmaker of the caller's list outside the set that sends fresh feedback. With no
+  spare and every stuck member silent, the hold is `NoSpareMatchmaker`; the simulations never
+  reach it, since the fault engine never takes more matchmakers than the spares can replace
+  (Pierre, 2026-12-13). A lost store never serves under its id again: every matchmaker store
+  holds an identity mark, and a store with no mark refuses every bootstrap.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller
   keeps in memory which nodes a configuration named, so that it never offers a node that left as
   a spare. Each node also reports the highest ballot it knows names it (`NodeFeedback::named`:

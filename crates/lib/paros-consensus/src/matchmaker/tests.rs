@@ -101,8 +101,6 @@ fn image(mm: &Matchmaker) -> MemRegistry {
 
 const G0: MatchmakerGeneration = MatchmakerGeneration(0);
 
-/// The target the stops of these tests name.
-const TARGET: [MatchmakerId; 3] = [MatchmakerId(0), MatchmakerId(3), MatchmakerId(4)];
 /// A registry: its watermark, history and effective configuration.
 fn journal_registry(
     gc_watermark: Ballot,
@@ -650,10 +648,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     drain(&mut mm);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(
@@ -674,10 +669,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
     // Idempotent: no second write.
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a re-sent stop writes nothing");
@@ -692,10 +684,7 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         assert!(writes.is_empty(), "a stopped matchmaker writes nothing");
         assert_eq!(
             replies[0].outcome,
-            MatchOutcome::Refused(MatchRefusal::Stopped {
-                successor: None,
-                target: Some(TARGET.to_vec())
-            })
+            MatchOutcome::Refused(MatchRefusal::Stopped { successor: None })
         );
     }
     // A stop for another generation is refused with what is known.
@@ -703,7 +692,6 @@ fn a_stop_freezes_durably_and_is_idempotent() {
         from: NodeId(5),
         purpose: ReconfigurePurpose::Stop {
             generation: MatchmakerGeneration(4),
-            target: TARGET.to_vec(),
         },
     });
     let (_, replies) = drain_reconfigure(&mut mm);
@@ -778,10 +766,7 @@ fn a_chosen_successor_activates_its_pending_bootstrap() {
     drain(&mut mm);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -897,7 +882,6 @@ fn a_departed_matchmaker_answers_with_its_successor() {
         replies[0].outcome,
         MatchOutcome::Refused(MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None
         })
     );
     // A second, different "chosen" for the same generation is refused
@@ -944,7 +928,7 @@ fn a_gc_ack_names_the_floor_in_force() {
             applied: true,
             watermark: ballot(5, 1),
             newer: None,
-            stopped: None,
+            stopped: false,
         }
     );
     let lower = answer_gc(&mut mm, &gc_request(G0, ballot(3, 1)));
@@ -966,10 +950,7 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let successor = set(1, &[0, 3, 4]);
@@ -977,10 +958,7 @@ fn a_gc_ack_from_a_stopped_generation_names_the_successor() {
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
     assert!(!ack.applied);
     assert_eq!(ack.newer, Some(successor));
-    assert!(
-        ack.stopped.is_none(),
-        "a generation with a successor is not frozen"
-    );
+    assert!(!ack.stopped, "a generation with a successor is not frozen");
     assert_eq!(ack.watermark, Ballot::zero(), "a refusal raises nothing");
 }
 
@@ -991,16 +969,13 @@ fn a_gc_ack_from_a_frozen_generation_says_it_is_stopped() {
     let mut mm = fresh(0);
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut mm);
     let ack = answer_gc(&mut mm, &gc_request(G0, ballot(5, 1)));
     assert!(!ack.applied);
     assert_eq!(ack.newer, None);
-    assert_eq!(ack.stopped, Some(TARGET.to_vec()));
+    assert!(ack.stopped);
 }
 
 /// An active matchmaker behind or ahead of the addressed generation refuses
@@ -1015,15 +990,12 @@ fn a_gc_ack_names_the_set_in_force_only_to_a_request_behind_it() {
     );
     assert!(!ack.applied);
     assert_eq!(ack.newer, None, "an earlier set is not a later one");
-    assert!(ack.stopped.is_none());
+    assert!(!ack.stopped);
 
     let mut stopped = fresh(0);
     stopped.step_reconfigure(ReconfigureRequest {
         from: NodeId(5),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     drain_reconfigure(&mut stopped);
     assert_eq!(
@@ -1040,7 +1012,6 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
         generation: MatchmakerGeneration(2),
         members: [0, 1, 2].map(MatchmakerId).to_vec(),
         phase: MatchmakerPhase::Stopped,
-        target: successor.is_none().then(|| TARGET.to_vec()),
         successor,
         ..MatchmakerHardState::formatted()
     };
@@ -1051,32 +1022,35 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
     )
 }
 
-/// A matchmaker reports the kept target of a set stopped with no successor,
-/// so that a controller can order the finish of that handover. A serving
+/// A matchmaker reports a set stopped with no successor, so that the owner
+/// of the set finishes that handover toward a target of its own. A serving
 /// matchmaker and a set whose successor is chosen report none.
 #[test]
-fn the_feedback_reports_the_target_of_a_set_stopped_with_no_successor() {
-    assert_eq!(fresh(0).feedback().stopped_toward, None, "a serving set");
+fn the_feedback_reports_a_set_stopped_with_no_successor() {
+    assert!(!fresh(0).feedback().stopped, "a serving set");
     let open = stopped(None).feedback();
-    assert_eq!(open.stopped_toward, Some(TARGET.to_vec()));
+    assert!(open.stopped);
     assert!(!open.active);
-    // A set stops toward its target, then the decree chooses the
-    // successor: the stop keeps its target, and the feedback reports none.
-    let hard_state = MatchmakerHardState {
-        generation: MatchmakerGeneration(2),
-        members: [0, 1, 2].map(MatchmakerId).to_vec(),
-        phase: MatchmakerPhase::Stopped,
-        target: Some(TARGET.to_vec()),
-        successor: Some(set(3, &[0, 1, 2])),
-        ..MatchmakerHardState::formatted()
-    };
-    let done = Matchmaker::new(
-        &mmconfig(0, &[0, 1, 2]),
-        &MemRegistry::new(hard_state, BTreeMap::new()),
+    let done = stopped(Some(set(3, &[0, 1, 2]))).feedback();
+    assert!(!done.stopped, "the successor is chosen");
+}
+
+/// A matchmaker whose store holds no identity mark reports it lost, so that
+/// the controller counts it as silent; a marked store reports nothing lost.
+#[test]
+fn the_feedback_reports_a_store_with_no_identity_mark_as_lost() {
+    let marked = Matchmaker::new(
+        &mmconfig(3, &[0, 1, 2]),
+        &MemRegistry::formatted(),
         Limits::DEFAULT,
-    )
-    .feedback();
-    assert_eq!(done.stopped_toward, None, "the successor is chosen");
+    );
+    assert!(!marked.feedback().lost, "a marked store");
+    let blank = Matchmaker::new(
+        &mmconfig(3, &[0, 1, 2]),
+        &MemRegistry::new(MatchmakerHardState::default(), BTreeMap::new()),
+        Limits::DEFAULT,
+    );
+    assert!(blank.feedback().lost, "a store with no identity mark");
 }
 
 /// A frozen generation with a successor sends every request of its own
@@ -1090,14 +1064,12 @@ fn a_frozen_generation_names_its_successor_to_every_request_behind_it() {
         mm.generation_refusal(MatchmakerGeneration(1)),
         Some(MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None
         })
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(2)),
         Some(MatchRefusal::Stopped {
             successor: Some(successor.clone()),
-            target: None
         })
     );
     assert_eq!(
@@ -1127,10 +1099,7 @@ fn a_frozen_generation_with_no_successor_names_itself_to_a_request_behind_it() {
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(2)),
-        Some(MatchRefusal::Stopped {
-            successor: None,
-            target: Some(TARGET.to_vec())
-        })
+        Some(MatchRefusal::Stopped { successor: None })
     );
     assert_eq!(
         mm.generation_refusal(MatchmakerGeneration(3)),
@@ -1584,10 +1553,7 @@ fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
     );
     mm.step_reconfigure(ReconfigureRequest {
         from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: TARGET.to_vec(),
-        },
+        purpose: ReconfigurePurpose::Stop { generation: G0 },
     });
     let (writes, replies) = drain_reconfigure(&mut mm);
     assert!(writes.is_empty(), "a wiped member does not freeze");
@@ -1606,31 +1572,56 @@ fn a_bootstrap_member_whose_store_lost_its_contents_serves_nothing() {
     assert_eq!(fresh(0).phase(), MatchmakerPhase::Active);
 }
 
-/// A stop names the successor to propose: a stop with an empty target is
-/// refused, and the generation does not freeze.
+/// Rule 1 of #1766 (matchmaker failure: one owner): a member of
+/// generation 1 whose store was wiped boots with no identity mark. A late
+/// copy of the bootstrap of generation 2 and its `Chosen` must not bring it
+/// back under its id with a stale registry: it refuses the bootstrap and
+/// stays inactive. A spare whose init wrote the mark takes both and serves.
 #[test]
-fn a_stop_with_no_target_is_refused() {
-    let mut mm = fresh(0);
-    mm.step_reconfigure(ReconfigureRequest {
-        from: NodeId(6),
-        purpose: ReconfigurePurpose::Stop {
-            generation: G0,
-            target: Vec::new(),
-        },
-    });
-    let (writes, replies) = drain_reconfigure(&mut mm);
-    assert!(writes.is_empty(), "a refused stop writes nothing");
-    assert!(
-        matches!(
-            replies[0],
-            ReconfigureOutcome::Refused {
-                phase: MatchmakerPhase::Active,
-                ..
-            }
-        ),
-        "an empty target is refused: {:?}",
-        replies[0]
+fn a_store_with_no_identity_mark_never_takes_a_bootstrap() {
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        [0, 1, 3].map(MatchmakerId).to_vec(),
     );
-    assert_eq!(mm.phase(), MatchmakerPhase::Active);
-    assert_eq!(mm.hard_state().target, None);
+    let bootstrap = one_registration_bootstrap(&next, 4);
+    for (disk, marked) in [
+        (
+            MemRegistry::new(MatchmakerHardState::default(), BTreeMap::new()),
+            false,
+        ),
+        (MemRegistry::formatted(), true),
+    ] {
+        let mut mm = Matchmaker::new(&mmconfig(3, &[0, 1, 2]), &disk, Limits::DEFAULT);
+        assert_eq!(mm.phase(), MatchmakerPhase::Inactive);
+        mm.step_reconfigure(ReconfigureRequest {
+            from: NodeId(9),
+            purpose: ReconfigurePurpose::Bootstrap {
+                bootstrap: bootstrap.clone(),
+            },
+        });
+        let (writes, replies) = drain_reconfigure(&mut mm);
+        assert_eq!(
+            matches!(replies[0], ReconfigureOutcome::Bootstrapped { .. }),
+            marked,
+            "only a marked store takes a bootstrap: {:?}",
+            replies[0]
+        );
+        assert_eq!(
+            writes.is_empty(),
+            !marked,
+            "a refused bootstrap writes nothing"
+        );
+        chosen(&mut mm, 9, &next);
+        if marked {
+            assert_eq!(mm.phase(), MatchmakerPhase::Active);
+            assert_eq!(mm.set(), &next);
+        } else {
+            assert_eq!(
+                mm.phase(),
+                MatchmakerPhase::Inactive,
+                "a wiped store stays out"
+            );
+            assert_ne!(mm.set(), &next);
+        }
+    }
 }

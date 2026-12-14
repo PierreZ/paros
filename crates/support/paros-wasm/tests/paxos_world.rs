@@ -1510,9 +1510,10 @@ fn a_freeze_closes_at_the_ack_that_completes_its_quorum() {
 
 #[test]
 fn a_stalled_handover_is_given_up_after_the_stall_timeout() {
-    // A proposed member that never answers its bootstrap must not hold a busy
-    // refusal for the rest of the run: the phase is abandoned, and the freeze
-    // and the votes stay on the matchmakers' own disks.
+    // A proposed set whose majority never answers its bootstrap must not
+    // hold a busy refusal for the rest of the run: the phase is abandoned,
+    // and the freeze and the votes stay on the matchmakers' own disks. The
+    // first write closes at a majority, so the target {3} is all crashed.
     let mut world =
         matchmaker_cluster(&[0, 1, 2], &[0, 1, 2], &[0, 1, 2], &[3]).with_reconfigure_timeout(4);
     world.start_election(NodeId(0)).expect("node 0 campaigns");
@@ -1521,7 +1522,7 @@ fn a_stalled_handover_is_given_up_after_the_stall_timeout() {
         .crash_matchmaker(MatchmakerId(3))
         .expect("a deployed matchmaker");
     world
-        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[0, 1, 3]))
+        .reconfigure_matchmakers(NodeId(0), matchmaker_ids(&[3]))
         .expect("started");
     for _ in 0..8 {
         deliver_everything(&mut world);

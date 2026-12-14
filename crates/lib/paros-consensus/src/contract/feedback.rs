@@ -18,7 +18,9 @@
 //! `counters()` of its deployment.
 
 use crate::contract::write::RetireMark;
-use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
+use crate::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet, ProxyId,
+};
 use crate::types::{Ballot, NodeId};
 
 /// What a [`crate::node::ColocatedNode`] reports.
@@ -52,6 +54,11 @@ pub struct NodeFeedback {
     /// when it heard no floor, when it may retire already (`may_retire`),
     /// or when a local condition keeps it.
     pub retirement_unchecked: Option<Ballot>,
+    /// The generation of the matchmaker set the node believes, `None` on a
+    /// deployment without matchmakers. The owner of the set publishes a
+    /// chosen set until every node reports it (#1766 (matchmaker failure:
+    /// one owner), rule 7).
+    pub matchmakers: Option<MatchmakerGeneration>,
     /// What only a leader reports: `Some` exactly when the node leads.
     pub leading: Option<LeaderFeedback>,
 }
@@ -97,10 +104,16 @@ pub struct MatchmakerFeedback {
     pub set: MatchmakerSet,
     /// Whether it serves matchmaking for its generation now.
     pub active: bool,
-    /// The target that the `Stop` which froze its generation named, while
-    /// it is frozen and knows no successor: a handover stopped this set and
-    /// did not finish yet (MMP §5). `None` otherwise.
-    pub stopped_toward: Option<Vec<MatchmakerId>>,
+    /// Whether it is frozen and knows no successor: a handover stopped this
+    /// set and did not finish yet (MMP §5). The stop names no target, so
+    /// the owner of the set brings its own (#1766 (matchmaker failure: one
+    /// owner), rule 5).
+    pub stopped: bool,
+    /// Whether its store holds no identity mark: the store was lost, so it
+    /// refuses every bootstrap and never serves again under its id
+    /// (#1766, rule 1). A controller counts it as silent: no handover of
+    /// the set to itself brings it in, only a spare in its place.
+    pub lost: bool,
     /// The highest-ballot reconfiguration this matchmaker holds for the
     /// journal, and its ballot. One answer can be stale: the effective
     /// configuration is the maximum over a matchmaker quorum, so a reader

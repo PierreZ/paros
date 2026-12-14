@@ -288,9 +288,9 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
-            // The two start the reconfigurer of the leader in the same way:
-            // toward the target the stopped set kept, or toward the set that
-            // replaces a stuck member.
+            // An owner of the set carries both, from the set that the leader
+            // believes: toward the controller's own target for a stopped
+            // set, or toward the set that replaces a stuck member.
             Order::FinishHandover {
                 leader,
                 generation,
@@ -301,15 +301,13 @@ impl Cluster {
                 generation,
                 target,
             } => {
-                if self.node(leader).live.is_some() {
-                    self.finish(leader, generation, target, cx);
-                }
+                self.carry_handover(leader, generation, target, cx);
             }
             Order::Republish {
                 leader,
-                generation,
+                set,
                 matchmaker,
-            } => self.republish_believed(leader, generation, matchmaker, cx),
+            } => self.republish_ordered(leader, &set, matchmaker, cx),
         }
     }
 
@@ -494,6 +492,11 @@ impl Cluster {
             .copied()
             .filter(|id| !self.serves(*id, &set))
             .collect();
+        let unserved_down: Vec<MatchmakerId> = unserved
+            .iter()
+            .copied()
+            .filter(|id| self.matchmaker(*id).live.is_none())
+            .collect();
         let spare_matchmaker_runs = self
             .matchmaker_ids()
             .into_iter()
@@ -507,6 +510,7 @@ impl Cluster {
                 spare_runs,
                 lingering: &lingering,
                 unserved: &unserved,
+                unserved_down: &unserved_down,
                 spare_matchmaker_runs,
             },
         )

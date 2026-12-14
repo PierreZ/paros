@@ -484,12 +484,9 @@ impl Matchmaker {
             id: self.id(),
             set: self.set().clone(),
             active: self.phase() == MatchmakerPhase::Active,
-            stopped_toward: match self.phase() {
-                MatchmakerPhase::Stopped if self.hard_state.successor.is_none() => {
-                    self.hard_state.target.clone()
-                }
-                _ => None,
-            },
+            stopped: self.phase() == MatchmakerPhase::Stopped
+                && self.hard_state.successor.is_none(),
+            lost: !self.hard_state.formatted,
             effective: self.effective().cloned(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
         };
@@ -957,41 +954,33 @@ impl Matchmaker {
         newer
     }
 
-    /// The target of `generation` when this matchmaker froze exactly
-    /// `generation` and knows no successor: the refusal a handover nobody
-    /// finished leaves (`MatchRefusal::Stopped { successor: None, .. }`).
-    /// The GC ack carries it to a stable leader, which campaigns for nothing
-    /// and so meets the frozen generation nowhere else.
+    /// Whether this matchmaker froze exactly `generation` and knows no
+    /// successor: the refusal a handover nobody finished leaves
+    /// (`MatchRefusal::Stopped { successor: None }`). The GC ack carries it
+    /// to a stable leader, which campaigns for nothing and so meets the
+    /// frozen generation nowhere else.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants fails: a programmer error,
     /// never an operating condition.
     #[must_use]
-    pub(crate) fn frozen_without_successor(
-        &self,
-        generation: MatchmakerGeneration,
-    ) -> Option<Vec<MatchmakerId>> {
-        let Some(MatchRefusal::Stopped {
-            successor: None,
-            target,
-        }) = self.judge_generation(generation)
-        else {
-            return None;
-        };
-        assert!(
-            self.phase() == MatchmakerPhase::Stopped,
-            "a frozen generation is a stopped matchmaker's"
+    pub(crate) fn frozen_without_successor(&self, generation: MatchmakerGeneration) -> bool {
+        let frozen = matches!(
+            self.judge_generation(generation),
+            Some(MatchRefusal::Stopped { successor: None })
         );
-        assert!(
-            self.newer_set(generation).is_none(),
-            "a frozen generation with no successor names no later set"
-        );
-        assert!(
-            target.is_some(),
-            "a generation frozen with no successor keeps the target of its stop"
-        );
-        target
+        if frozen {
+            assert!(
+                self.phase() == MatchmakerPhase::Stopped,
+                "a frozen generation is a stopped matchmaker's"
+            );
+            assert!(
+                self.newer_set(generation).is_none(),
+                "a frozen generation with no successor names no later set"
+            );
+        }
+        frozen
     }
 
     /// The generation fence for a matchmaking or GC request: `None` when
@@ -1041,7 +1030,6 @@ impl Matchmaker {
                     },
                     (Ordering::Equal | Ordering::Less, successor) => MatchRefusal::Stopped {
                         successor: successor.clone(),
-                        target: self.hard_state.target.clone(),
                     },
                 },
             ),
@@ -1132,16 +1120,14 @@ impl Matchmaker {
             applied: !refused,
             watermark: self.hard_state.gc_watermark(),
             newer: refused.then(|| self.newer_set(generation)).flatten(),
-            stopped: refused
-                .then(|| self.frozen_without_successor(generation))
-                .flatten(),
+            stopped: refused && self.frozen_without_successor(generation),
         };
         assert!(
             ack.applied || self.generation_refusal(generation).is_some(),
             "only a matchmaker not active for the generation refuses"
         );
         assert!(
-            ack.stopped.is_none() || ack.newer.is_none(),
+            !ack.stopped || ack.newer.is_none(),
             "a frozen generation names no successor"
         );
         assert!(
@@ -1278,22 +1264,6 @@ impl Matchmaker {
                     .all(|p| p.set.generation > successor.generation || p.set == *successor),
                 "a settled generation keeps no pending bootstrap but the successor's"
             );
-        }
-        // A frozen generation names its way out: its successor, or the
-        // target of the stop that froze it. Only a freeze writes a target.
-        if self.hard_state.phase == MatchmakerPhase::Stopped {
-            assert!(
-                self.hard_state.successor.is_some() || self.hard_state.target.is_some(),
-                "a frozen generation keeps its successor or the target of its stop"
-            );
-        } else {
-            assert!(
-                self.hard_state.target.is_none(),
-                "only a frozen generation keeps a stop target"
-            );
-        }
-        if let Some(target) = &self.hard_state.target {
-            assert!(!target.is_empty(), "a stop target names a matchmaker");
         }
         let current = self.set().generation;
         assert!(

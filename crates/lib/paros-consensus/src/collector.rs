@@ -35,13 +35,11 @@ pub enum GcStep {
     },
     /// A matchmaker of the believed generation froze it and knows no
     /// successor: a handover nobody finished. The floor waits for a
-    /// successor set: the driver finishes the handover of `generation`
-    /// toward `target`, the target its stop named.
+    /// successor set, which the owner of the matchmaker set chooses; the
+    /// driver reports it and never finishes the handover itself.
     Frozen {
         /// The generation that was frozen.
         generation: MatchmakerGeneration,
-        /// The target the stop of `generation` named.
-        target: Vec<MatchmakerId>,
     },
     /// A matchmaker quorum holds the floor: `watermark` is effective and the
     /// acceptors in `retired` are no longer needed by any future leader.

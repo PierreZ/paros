@@ -307,7 +307,9 @@ impl World {
         let reconfigurers: Vec<MatchmakerReconfigurer> = pool
             .iter()
             .copied()
-            .map(|node| MatchmakerReconfigurer::new(node, 0))
+            // The run id of each node's reconfigurer is its own: no two
+            // reconfigurers of the world draw one decree ballot.
+            .map(|node| MatchmakerReconfigurer::new(node, node.0 + 1))
             .collect();
         let nodes: Vec<Option<ColocatedNode>> = disks
             .iter()

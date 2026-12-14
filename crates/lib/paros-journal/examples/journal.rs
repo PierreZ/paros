@@ -228,17 +228,12 @@ async fn hand_over_matchmakers(handle: &Handle<Wire, VirtualClock>, machines: &M
         Err(CallError::ChangeRefused(refusal)) => refusal,
         other => panic!("the leader refuses the handover: {other:?}"),
     };
-    // Matchmaker 9 is not in the pool, and the set in force is no change.
+    // Matchmaker 9 is not in the pool.
     let outside = vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(9)];
-    let same = vec![MatchmakerId(0), MatchmakerId(1), MatchmakerId(2)];
     let generation_0 = before.matchmakers.generation;
     assert_eq!(
         refused(handle.hand_over_matchmakers(generation_0, outside).await),
         ChangeRefusal::UnknownMember
-    );
-    assert_eq!(
-        refused(handle.hand_over_matchmakers(generation_0, same).await),
-        ChangeRefusal::Unchanged
     );
     let generation = handle
         .hand_over_matchmakers(before.matchmakers.generation, target.clone())

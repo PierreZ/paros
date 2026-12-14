@@ -1,52 +1,236 @@
-//! The matchmaker set handover ([`Action::Handover`](super::Action::Handover)):
-//! each node's driver holds a `MatchmakerReconfigurer`. A node starts a
-//! handover to a target drawn from the matchmaker pool, finishes a frozen
-//! generation it meets with no successor toward the target that its stop
-//! named (MMP §5), adopts the set a handover chose,
-//! and tells a matchmaker left behind the set it knows (the discovery rules of
-//! `paros_consensus::models::handover`). The reconfigurer keeps only its
-//! decree round on disk: a crash of its node loses the rest.
+//! The matchmaker set handover ([`Action::Handover`](super::Action::Handover))
+//! and its owners (#1766 (matchmaker failure: one owner)): a handover runs
+//! only at an owner of the matchmaker set, never at a node. The walk runs
+//! [`OWNERS`] owners, each a `MatchmakerReconfigurer` with no disk, so two
+//! owners can run at once and an owner can crash at any phase; a restarted
+//! owner draws a new run id, which keeps its decree ballots apart from
+//! those of every earlier run (`specs/tla/decree-restart/`, `Bind = "run"`).
+//!
+//! An owner follows the rules of `specs/tla/handover-heal/` at each beat:
+//!
+//! - it finishes a set that a stop froze with no successor toward its own
+//!   target: the stopped set, with a spare for each member that no longer
+//!   holds it, or the member itself when no spare runs (MMP §5; the stop
+//!   names no target);
+//! - it hands the set in force over to itself (or to a spare) when a member
+//!   of it stays out of the set for [`HEAL_TICKS`] beats: a member that
+//!   holds no bootstrap is brought back by a new handover;
+//! - it publishes the chosen set to the old and the new members until a
+//!   majority of each knows it (the reconfigurer's own `Publishing`).
+//!
+//! A node only tells a matchmaker left behind the set it knows (the
+//! discovery rules of `paros_consensus::models::handover`), and carries no
+//! handover. A wiped matchmaker never serves under its id again: its store
+//! has no identity mark, and the owners offer it as no spare.
 
-use moonpool_walk::{Cx, sometimes};
+use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::matchmaker::{
-    MatchOutcome, MatchRefusal, MatchReply, ReconfigurePurpose, ReconfigureReply,
-    ReconfigureRequest, ReconfigurerStep,
+    MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase, ReconfigurePurpose, ReconfigureReply,
+    ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{MatchmakerReconfigurer, NodeId};
 
-use super::{Cluster, Envelope, Mutant, Party, Wire, reach, trace};
+use super::{Action, Cluster, Envelope, Flavor, Mutant, Party, Wire, reach, trace};
 
-/// The driver ticks a handover may stall before its node gives it up.
+/// The owners of the matchmaker set that a walk runs: two, so that two
+/// owners can bring two targets to one stopped set.
+pub(super) const OWNERS: u64 = 2;
+
+/// The id of the first owner: far above every node of a pool, so a reply
+/// to an owner never reaches a node.
+const OWNER_BASE: u64 = 1 << 32;
+
+/// The driver ticks a handover may stall before its owner gives it up.
 const ABANDON_TICKS: u64 = 12;
 
+/// The beats a member of the set in force may stay out of it before an
+/// owner hands the set over again: as long as an owner waits on a stalled
+/// handover before it gives it up.
+const HEAL_TICKS: u64 = ABANDON_TICKS;
+
+/// One owner of the matchmaker set: what it holds in memory while it runs.
+#[derive(Debug)]
+pub(super) struct Owner {
+    /// The handover it runs, with the run id of this incarnation.
+    reconfigurer: MatchmakerReconfigurer,
+    /// The beats for which a member of the set in force has not served it.
+    stuck_for: u64,
+    /// A steer: the member whose bootstraps the network loses until the
+    /// decree chooses the set, when the owner crashes.
+    starved: Option<MatchmakerId>,
+}
+
+/// An owner's site: down after a crash, until the walk restarts it.
+#[derive(Debug)]
+pub(super) struct OwnerSite {
+    /// The owner while it runs.
+    pub(super) live: Option<Owner>,
+}
+
 impl Cluster {
-    /// A fresh reconfigurer for node `id`, from its decree round on disk.
-    pub(super) fn reconfigurer(&self, id: NodeId) -> MatchmakerReconfigurer {
-        let round = self.decree_rounds[Self::index(id.0)];
-        MatchmakerReconfigurer::new(id, round)
+    /// The node id under which owner `index` sends its requests.
+    fn owner_id(index: u64) -> NodeId {
+        assert!(index < OWNERS, "an owner of the walk");
+        NodeId(OWNER_BASE + index)
     }
 
-    /// A node starts a handover from the set it believes to a target drawn
-    /// from the matchmaker pool. Returns whether a handover started.
-    pub(super) fn handover(&mut self, cx: &mut Cx<'_, Self>) -> bool {
-        let live: Vec<NodeId> = self
-            .nodes
+    /// The owner that `from` names, if it names one.
+    fn owner_of(from: NodeId) -> Option<u64> {
+        (from.0 >= OWNER_BASE).then(|| from.0 - OWNER_BASE)
+    }
+
+    /// A new incarnation of owner `index`: nothing on disk, a fresh run id.
+    pub(super) fn boot_owner(index: u64, cx: &mut Cx<'_, Self>) -> Owner {
+        let run = 1 + cx.rng().below(u64::MAX - 1);
+        Owner {
+            reconfigurer: MatchmakerReconfigurer::new(Self::owner_id(index), run),
+            stuck_for: 0,
+            starved: None,
+        }
+    }
+
+    /// The owner sites of a new walk, every owner running.
+    /// A flavor with no handover and no controller has no owner that
+    /// runs: it draws no run id, so its walk draws what it drew before the
+    /// owners came (the differential of the plain flavors).
+    pub(super) fn boot_owners(flavor: &Flavor, cx: &mut Cx<'_, Self>) -> Vec<OwnerSite> {
+        let runs = flavor.allows(Action::Handover) || flavor.controllers;
+        (0..OWNERS)
+            .map(|index| OwnerSite {
+                live: runs.then(|| Self::boot_owner(index, cx)),
+            })
+            .collect()
+    }
+
+    /// Owner `index` crashes: it loses its handover, whatever its phase.
+    pub(super) fn crash_owner(&mut self, index: u64) {
+        let site = &mut self.owners[Self::index(index)];
+        if let Some(owner) = site.live.take() {
+            let phase = owner.reconfigurer.phase();
+            sometimes!(
+                matches!(phase, ReconfigurerPhase::Stopping { .. }),
+                reach::OWNER_CRASH_STOPPING
+            );
+            sometimes!(
+                matches!(phase, ReconfigurerPhase::Bootstrapping { .. }),
+                reach::OWNER_CRASH_BOOTSTRAPPING
+            );
+            sometimes!(
+                matches!(phase, ReconfigurerPhase::Deciding { .. }),
+                reach::OWNER_CRASH_DECIDING
+            );
+            sometimes!(
+                matches!(phase, ReconfigurerPhase::Publishing { .. }),
+                reach::OWNER_CRASH_PUBLISHING
+            );
+        }
+    }
+
+    /// Owner `index` restarts with a new run id.
+    pub(super) fn restart_owner(&mut self, index: u64, cx: &mut Cx<'_, Self>) {
+        if self.owners[Self::index(index)].live.is_none() {
+            let owner = Self::boot_owner(index, cx);
+            self.owners[Self::index(index)].live = Some(owner);
+        }
+    }
+
+    /// The set in force as the matchmakers report it: the highest
+    /// generation that a matchmaker that runs serves or froze. Only a
+    /// chosen set is ever active, so a proposed set is never taken.
+    fn set_in_force(&self) -> Option<MatchmakerSet> {
+        self.matchmakers
             .iter()
-            .filter(|site| site.live.is_some())
-            .map(|site| site.id)
+            .filter_map(|site| site.live.as_ref())
+            .map(paros_consensus::Matchmaker::feedback)
+            .filter(|feedback| feedback.active || feedback.stopped)
+            .map(|feedback| feedback.set)
+            .max_by_key(|set| set.generation)
+    }
+
+    /// Whether matchmaker `id` runs and holds `set`: it serves it, or a stop
+    /// froze it in `set`.
+    fn holds(&self, id: MatchmakerId, set: &MatchmakerSet) -> bool {
+        self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
+            let feedback = matchmaker.feedback();
+            feedback.set == *set && (feedback.active || feedback.stopped)
+        })
+    }
+
+    /// The matchmakers that an owner may name in a target: every matchmaker
+    /// of the pool but the wiped ones, which come back under no id of the
+    /// pool, and the one a retirement check holds down
+    /// (`Steer::HeldCheck`).
+    fn offered(&self) -> Vec<MatchmakerId> {
+        self.matchmaker_ids()
+            .into_iter()
+            .filter(|id| !self.wiped.contains(id))
+            .filter(|id| self.held_for_check.is_none_or(|(held, _)| held != *id))
+            .collect()
+    }
+
+    /// The owner's own target for `set`: each member that holds it stays,
+    /// each other member gives its place to the next spare that runs
+    /// outside the set, or stays when no spare runs (`stopped_set` of
+    /// `paros-controller`, `specs/tla/handover-heal/`).
+    fn own_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
+        self.target_keeping(set, |id| self.holds(id, set))
+    }
+
+    /// The owner's target to heal `set`: a member that runs and was never
+    /// wiped stays, since a handover of the set to itself hands it the
+    /// bootstrap it lacks; a member that is down or wiped gives its place to
+    /// the next spare that runs, or stays when no spare runs
+    /// (`specs/tla/handover-heal/`, the control `noself`).
+    fn heal_target(&self, set: &MatchmakerSet) -> Vec<MatchmakerId> {
+        self.target_keeping(set, |id| {
+            self.matchmaker(id).live.is_some() && !self.wiped.contains(&id)
+        })
+    }
+
+    /// The target for `set` that keeps each member that `keep` keeps and
+    /// gives the place of each other member to the next spare that runs
+    /// outside the set, or keeps it when no spare runs.
+    fn target_keeping(
+        &self,
+        set: &MatchmakerSet,
+        keep: impl Fn(MatchmakerId) -> bool,
+    ) -> Vec<MatchmakerId> {
+        let mut spares: Vec<MatchmakerId> = self
+            .offered()
+            .into_iter()
+            .filter(|id| !set.contains(*id) && self.matchmaker(*id).live.is_some())
             .collect();
-        let Some(&id) = cx.rng().pick(&live) else {
+        spares.reverse();
+        let mut target: Vec<MatchmakerId> = set
+            .members()
+            .iter()
+            .map(|&id| {
+                if keep(id) {
+                    id
+                } else {
+                    spares.pop().unwrap_or(id)
+                }
+            })
+            .collect();
+        target.sort_unstable();
+        target.dedup();
+        assert_eq!(
+            target.len(),
+            set.members().len(),
+            "an owner's own target keeps the size of the set"
+        );
+        target
+    }
+
+    /// The operator asks an idle owner to hand the set in force over to a
+    /// target drawn from the matchmakers it may name. Returns whether a
+    /// handover started.
+    pub(super) fn handover(&mut self, cx: &mut Cx<'_, Self>) -> bool {
+        let Some(set) = self.set_in_force() else {
             return false;
         };
-        let node = self.node(id).live.as_ref().expect("a live node");
-        let Some(set) = node.matchmaker_set().cloned() else {
-            return false;
-        };
-        let mut pool = self.matchmaker_ids();
-        // A matchmaker held down for a retirement check is the lost member
-        // that the handover replaces (`Steer::HeldCheck`).
-        pool.retain(|m| self.held_for_check.is_none_or(|(held, _)| held != *m));
+        let mut pool = self.offered();
         let size = if cx.rng().chance(1, 4) { 1 } else { 3 };
         while pool.len() > size {
             let out = Self::index(cx.rng().below(pool.len() as u64));
@@ -55,26 +239,83 @@ impl Cluster {
         if pool == set.members() {
             return false;
         }
-        let index = Self::index(id.0);
-        if self.reconfigurers[index].start(&set, pool).is_err() {
+        let index = cx.rng().below(OWNERS);
+        self.start_owner(index, &set, pool, cx)
+    }
+
+    /// Owner `index` starts a handover of `set` to `target`, when it runs
+    /// and runs no other. Returns whether it started.
+    fn start_owner(
+        &mut self,
+        index: u64,
+        set: &MatchmakerSet,
+        target: Vec<MatchmakerId>,
+        cx: &mut Cx<'_, Self>,
+    ) -> bool {
+        let busy_elsewhere = self.owners.iter().enumerate().any(|(i, site)| {
+            i != Self::index(index) && site.live.as_ref().is_some_and(|o| o.reconfigurer.is_busy())
+        });
+        let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
+            return false;
+        };
+        if owner.reconfigurer.start(set, target).is_err() {
             return false;
         }
-        self.flush_reconfigurer(id, cx);
+        owner.stuck_for = 0;
+        sometimes!(busy_elsewhere, reach::OWNERS_AT_ONCE);
+        self.flush_owner(index, cx);
         true
     }
 
-    /// Send the reconfigurer's batch of node `id`.
-    pub(super) fn flush_reconfigurer(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
-        let index = Self::index(id.0);
-        let ready = self.reconfigurers[index].ready();
-        // Persist before send: the round is on disk before its requests leave.
-        let round = ready.round();
+    /// A controller's `FinishHandover` or `HandOver`: the first owner that
+    /// runs and runs no handover takes it, from the set that the node
+    /// `leader` believes, when it is the generation of the order.
+    pub(super) fn carry_handover(
+        &mut self,
+        leader: NodeId,
+        generation: MatchmakerGeneration,
+        target: Vec<MatchmakerId>,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(believed) = self
+            .node(leader)
+            .live
+            .as_ref()
+            .and_then(|node| node.matchmaker_set().cloned())
+        else {
+            return;
+        };
+        if believed.generation != generation {
+            return;
+        }
+        let idle = (0..OWNERS).find(|&index| {
+            self.owners[Self::index(index)]
+                .live
+                .as_ref()
+                .is_some_and(|owner| !owner.reconfigurer.is_busy())
+        });
+        if let Some(index) = idle {
+            let _ = self.start_owner(index, &believed, target, cx);
+        }
+    }
+
+    /// Send the reconfigurer's batch of owner `index`. Nothing goes to disk:
+    /// the run id keeps the decree ballots of each incarnation apart.
+    fn flush_owner(&mut self, index: u64, cx: &mut Cx<'_, Self>) {
+        let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
+            return;
+        };
+        let ready = owner.reconfigurer.ready();
         let requests = ready.requests().to_vec();
         ready.advance();
-        if let Some(round) = round {
-            self.decree_rounds[index] = round;
-        }
+        // The faults stop with the chaos: so does the starve steer.
+        let starved = owner.starved.filter(|_| cx.phase() == Phase::Chaos);
         for (to, request) in requests {
+            if starved == Some(to)
+                && matches!(request.purpose, ReconfigurePurpose::Bootstrap { .. })
+            {
+                continue;
+            }
             cx.send(Envelope {
                 to: Party::Matchmaker(to),
                 msg: Wire::Reconfigure(request),
@@ -82,20 +323,107 @@ impl Cluster {
         }
     }
 
-    /// The driver's beat of node `id`'s handover: give up a stalled one,
-    /// re-send what is unanswered.
-    pub(super) fn tick_reconfigurer(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
-        let reconfigurer = &mut self.reconfigurers[Self::index(id.0)];
-        if !reconfigurer.is_busy() {
+    /// The beat of every owner that runs: give up a stalled handover,
+    /// re-send what is unanswered, and follow the owner rules when idle.
+    pub(super) fn tick_owners(&mut self, cx: &mut Cx<'_, Self>) {
+        for index in 0..OWNERS {
+            self.tick_owner(index, cx);
+        }
+    }
+
+    fn tick_owner(&mut self, index: u64, cx: &mut Cx<'_, Self>) {
+        let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
+            return;
+        };
+        if !owner.reconfigurer.is_busy() {
+            owner.starved = None;
+        }
+        let reconfigurer = &mut owner.reconfigurer;
+        if reconfigurer.is_busy() {
+            reconfigurer.tick();
+            if reconfigurer.stalled_for() >= ABANDON_TICKS {
+                let _ = reconfigurer.abandon();
+                return;
+            }
+            reconfigurer.resend();
+            self.flush_owner(index, cx);
             return;
         }
-        reconfigurer.tick();
-        if reconfigurer.stalled_for() >= ABANDON_TICKS {
-            let _ = reconfigurer.abandon();
+        if self.flavor.allows(super::Action::Handover) {
+            self.owner_rules(index, cx);
+        }
+    }
+
+    /// The rules of an idle owner over the set in force: finish it when a
+    /// stop froze it, hand it over again when a member stays out of it.
+    fn owner_rules(&mut self, index: u64, cx: &mut Cx<'_, Self>) {
+        let Some(set) = self.set_in_force() else {
+            return;
+        };
+        self.publish_left_behind(index, &set, cx);
+        let stopped = set.members().iter().any(|&id| {
+            self.matchmaker(id)
+                .live
+                .as_ref()
+                .is_some_and(|m| m.feedback().stopped && m.feedback().set == set)
+        });
+        if stopped {
+            let target = self.own_target(&set);
+            sometimes!(
+                target.as_slice() != set.members(),
+                reach::OWNER_FINISH_WITH_SPARE
+            );
+            let _ = self.start_owner(index, &set, target, cx);
             return;
         }
-        reconfigurer.resend();
-        self.flush_reconfigurer(id, cx);
+        // A member that is down comes back with its store: the walk
+        // restarts it. A wiped member never does, and a member that runs
+        // outside the set waits for a handover.
+        let out = set.members().iter().any(|&id| {
+            self.wiped.contains(&id)
+                || self
+                    .matchmaker(id)
+                    .live
+                    .as_ref()
+                    .is_some_and(|m| m.phase() != MatchmakerPhase::Active || m.set() != &set)
+        });
+        let owner = self.owners[Self::index(index)]
+            .live
+            .as_mut()
+            .expect("a running owner");
+        owner.stuck_for = if out { owner.stuck_for + 1 } else { 0 };
+        if owner.stuck_for >= HEAL_TICKS {
+            let target = self.heal_target(&set);
+            sometimes!(
+                target.as_slice() == set.members(),
+                reach::OWNER_SELF_HANDOVER
+            );
+            let _ = self.start_owner(index, &set, target, cx);
+        }
+    }
+
+    /// Owner `index` tells each matchmaker that runs behind `set`, the set
+    /// in force, that `set` was chosen: a member that holds its bootstrap
+    /// activates, and an old member learns its successor (rule 7 of #1766:
+    /// publish until every party reports the set). A handover whose owner
+    /// crashed after the decree leaves such members, and only a member
+    /// that serves `set` can freeze it for the next handover.
+    fn publish_left_behind(&self, index: u64, set: &MatchmakerSet, cx: &mut Cx<'_, Self>) {
+        if set.generation.0 == 0 {
+            return;
+        }
+        let behind: Vec<MatchmakerId> = self
+            .matchmakers
+            .iter()
+            .filter_map(|site| site.live.as_ref())
+            .map(paros_consensus::Matchmaker::feedback)
+            .filter(|feedback| feedback.set.generation < set.generation)
+            .map(|feedback| feedback.id)
+            .collect();
+        sometimes!(!behind.is_empty(), reach::OWNER_PUBLISHED_BEHIND);
+        for to in behind {
+            Self::republish(Self::owner_id(index), to, set, cx);
+        }
     }
 
     /// A matchmaker answers a handover's request: step, persist, reply.
@@ -123,45 +451,115 @@ impl Cluster {
                 cx.record(event);
             }
         }
+        self.judge_wiped(id);
         self.bind_registrations(id);
+        // A node sends only a `Chosen` it knows; only an owner reads the
+        // answers.
+        let Some(owner) = Self::owner_of(from) else {
+            return;
+        };
         for reply in replies {
             cx.send(Envelope {
-                to: Party::Node(from),
+                to: Party::Owner(owner),
                 msg: Wire::ReconfigureReply(reply),
             });
         }
     }
 
-    /// Node `id`'s reconfigurer folds a matchmaker's answer; the node adopts
-    /// a set the handover chose.
-    pub(super) fn reconfigure_reply(
+    /// A wiped matchmaker never serves under its id again: its store has no
+    /// identity mark, so it takes no bootstrap and no `Chosen` activates it
+    /// (`MatchmakerHardState::formatted`).
+    fn judge_wiped(&self, id: MatchmakerId) {
+        if !self.wiped.contains(&id) {
+            return;
+        }
+        if let Some(matchmaker) = self.matchmaker(id).live.as_ref() {
+            assert!(
+                matchmaker.phase() != MatchmakerPhase::Active,
+                "wiped matchmaker {} serves under its id again",
+                id.0
+            );
+        }
+    }
+
+    /// Owner `index`'s reconfigurer folds a matchmaker's answer.
+    pub(super) fn owner_reply(
         &mut self,
-        id: NodeId,
+        index: u64,
         reply: ReconfigureReply,
         cx: &mut Cx<'_, Self>,
     ) {
-        if self.node(id).live.is_none() {
+        let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
             return;
-        }
-        let step = self.reconfigurers[Self::index(id.0)].on_reply(reply);
+        };
+        let step = owner.reconfigurer.on_reply(reply);
         sometimes!(
             matches!(step, ReconfigurerStep::Chosen { .. }),
             reach::HANDED_OVER
         );
-        if let ReconfigurerStep::Chosen { successor }
-        | ReconfigurerStep::Done { successor }
-        | ReconfigurerStep::Superseded { successor } = &step
+        sometimes!(
+            matches!(step, ReconfigurerStep::Superseded { .. }),
+            reach::OWNER_SUPERSEDED
+        );
+        // A steer: once the first write closed at a majority, one time in
+        // two in the chaos, the network loses every bootstrap to one member
+        // that lacks it until the decree chooses the set, and then the owner
+        // crashes, before its `Publishing` hands that member the bootstrap.
+        // Only a new handover of the set to itself brings it in.
+        if matches!(step, ReconfigurerStep::Deciding { .. })
+            && cx.phase() == Phase::Chaos
+            && cx.rng().chance(1, 2)
         {
-            let node = self.node_mut(id).live.as_mut().expect("a live node");
-            let _ = node.learn_matchmakers(successor);
-            self.drain_node(id, cx);
+            let owner = self.owners[Self::index(index)]
+                .live
+                .as_mut()
+                .expect("a running owner");
+            owner.starved = match owner.reconfigurer.phase() {
+                ReconfigurerPhase::Deciding {
+                    bootstrap,
+                    boot_acks,
+                    ..
+                } => bootstrap
+                    .set
+                    .members()
+                    .iter()
+                    .copied()
+                    .find(|id| !boot_acks.contains(id)),
+                _ => None,
+            };
         }
-        self.flush_reconfigurer(id, cx);
+        let starved = self.owners[Self::index(index)]
+            .live
+            .as_ref()
+            .is_some_and(|owner| owner.starved.is_some());
+        // A steer: an owner that has just learned the chosen set crashes one
+        // time in three in the chaos, and every time after it starved a
+        // member, and the network loses the bootstraps it still had in
+        // flight.
+        if matches!(step, ReconfigurerStep::Chosen { .. })
+            && cx.phase() == Phase::Chaos
+            && (starved || cx.rng().chance(1, 3))
+        {
+            sometimes!(starved, reach::OWNER_CRASH_STARVED);
+            let from = Self::owner_id(index);
+            cx.drop_where(|envelope| {
+                matches!(
+                    &envelope.msg,
+                    Wire::Reconfigure(ReconfigureRequest {
+                        from: sender,
+                        purpose: ReconfigurePurpose::Bootstrap { .. },
+                    }) if *sender == from
+                )
+            });
+            self.crash_owner(index);
+            return;
+        }
+        self.flush_owner(index, cx);
     }
 
     /// The driver's discovery rules on a matchmaking answer to node `id`,
-    /// before the node folds it: finish a frozen generation with no
-    /// successor, and tell a matchmaker left behind the set the node knows.
+    /// before the node folds it: tell a matchmaker left behind the set the
+    /// node knows. A node finishes no handover: the owners do.
     pub(super) fn discover(&mut self, id: NodeId, reply: &MatchReply, cx: &mut Cx<'_, Self>) {
         let MatchOutcome::Refused(refusal) = &reply.outcome else {
             return;
@@ -175,12 +573,6 @@ impl Cluster {
             return;
         };
         match refusal {
-            MatchRefusal::Stopped {
-                successor: None,
-                target: Some(target),
-            } => {
-                self.finish(id, reply.generation, target.clone(), cx);
-            }
             MatchRefusal::Generation { current }
                 if current.generation < believed.generation && believed.generation.0 > 0 =>
             {
@@ -193,71 +585,86 @@ impl Cluster {
         }
     }
 
-    /// Node `id` met `generation` frozen with no successor (a matchmaking
-    /// refusal or a GC ack): it finishes the handover toward `target`, the
-    /// target that the stop which froze it named, when it believes that
-    /// generation and runs no handover of its own.
-    pub(super) fn finish(
-        &mut self,
-        id: NodeId,
-        generation: MatchmakerGeneration,
-        target: Vec<MatchmakerId>,
-        cx: &mut Cx<'_, Self>,
-    ) {
-        let Some(believed) = self
-            .node(id)
-            .live
-            .as_ref()
-            .and_then(|node| node.matchmaker_set().cloned())
-        else {
-            return;
-        };
-        let reconfigurer = &mut self.reconfigurers[Self::index(id.0)];
-        if generation == believed.generation
-            && !reconfigurer.is_busy()
-            && reconfigurer.start(&believed, target).is_ok()
-        {
-            self.flush_reconfigurer(id, cx);
+    /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
+    /// wipes, the faults are on, a spare is left for each wiped matchmaker,
+    /// and every set that a store or an owner holds keeps a majority of
+    /// members that hold its state on a disk that was never wiped (each set
+    /// a store serves or froze, each proposed set it holds a bootstrap of,
+    /// each successor it learned, each set an owner runs from or toward).
+    /// A set whose state only a minority holds can never be stopped again
+    /// nor activate the rest of its members: a wipe there is a fault beyond
+    /// the contract of the set (the first write closes at a majority, so a
+    /// chosen set may have only a majority of holders until a handover
+    /// brings the rest).
+    pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
+        if !self.flavor.matchmaker_wipes || self.calmed {
+            return false;
         }
+        if self.wiped.len() as u64 >= self.flavor.matchmaker_spares {
+            return false;
+        }
+        self.held_sets()
+            .iter()
+            .filter(|set| set.contains(id))
+            .all(|set| {
+                let holders = set
+                    .members()
+                    .iter()
+                    .filter(|&&m| m != id && !self.wiped.contains(&m))
+                    .filter(|&&m| self.matchmaker(m).holds_state_of(set))
+                    .count();
+                2 * holders > set.members().len()
+            })
     }
 
-    /// Whether a crash of matchmaker `id` may wipe its disk: the flavor
-    /// wipes, the faults are on, no disk was wiped yet, `id` is a member of
-    /// the bootstrap set, no matchmaker holds a later generation, and `id`
-    /// holds no bootstrap of a proposed set. The bootstrap set has three
-    /// members, so one lost store leaves a quorum. A proposed set can be
-    /// smaller: a set of one survives no loss, so a wipe of a member that
-    /// holds its bootstrap is a fault beyond the contract of the set, and
-    /// the chosen set could never activate.
-    pub(super) fn may_wipe(&self, id: MatchmakerId) -> bool {
-        self.flavor.matchmaker_wipes
-            && !self.calmed
-            && !self.wiped
-            && id.0 < self.flavor.matchmakers
-            && self.matchmakers.iter().all(|site| site.generation().0 == 0)
-            && !self.matchmaker(id).holds_a_bootstrap()
+    /// Every set that a store or an owner holds: see [`Self::may_wipe`].
+    fn held_sets(&self) -> Vec<MatchmakerSet> {
+        let mut sets: Vec<MatchmakerSet> = Vec::new();
+        for site in &self.matchmakers {
+            sets.push(site.set_on_disk());
+            let state = site.hard_state();
+            sets.extend(state.successor.iter().cloned());
+            sets.extend(state.pending.iter().map(|pending| pending.set.clone()));
+        }
+        for site in &self.owners {
+            let Some(owner) = &site.live else { continue };
+            match owner.reconfigurer.phase() {
+                ReconfigurerPhase::Idle => {}
+                ReconfigurerPhase::Stopping { old, target, .. } => {
+                    sets.push(old.clone());
+                    sets.push(MatchmakerSet::new(
+                        MatchmakerGeneration(old.generation.0 + 1),
+                        target.clone(),
+                    ));
+                }
+                ReconfigurerPhase::Bootstrapping { old, bootstrap, .. }
+                | ReconfigurerPhase::Deciding { old, bootstrap, .. } => {
+                    sets.push(old.clone());
+                    sets.push(bootstrap.set.clone());
+                }
+                ReconfigurerPhase::Publishing { old, successor, .. } => {
+                    sets.push(old.clone());
+                    sets.push(successor.clone());
+                }
+            }
+        }
+        sets.sort_by_key(|set| (set.generation, set.members().to_vec()));
+        sets.dedup();
+        sets
     }
 
     /// The driver of node `id` carries the controller's `Republish` (rule
-    /// 15): it tells matchmaker `to` the set of `generation`, when the node
-    /// runs and believes that set.
-    pub(super) fn republish_believed(
+    /// 15): it tells matchmaker `to` that `set` was chosen, when the node
+    /// runs.
+    pub(super) fn republish_ordered(
         &mut self,
         id: NodeId,
-        generation: MatchmakerGeneration,
+        set: &MatchmakerSet,
         to: MatchmakerId,
         cx: &mut Cx<'_, Self>,
     ) {
-        let Some(believed) = self
-            .node(id)
-            .live
-            .as_ref()
-            .and_then(|node| node.matchmaker_set().cloned())
-        else {
-            return;
-        };
-        if believed.generation == generation && generation.0 > 0 {
-            Self::republish(id, to, &believed, cx);
+        if self.node(id).live.is_some() && set.generation.0 > 0 {
+            Self::republish(id, to, set, cx);
         }
     }
 

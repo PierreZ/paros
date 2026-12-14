@@ -9,8 +9,7 @@
 //! its own runtime.
 //!
 //! Each task keeps its state in its own moonpool journal on the simulated
-//! disk of its machine: the node in a [`NodeStore`], the round of its
-//! handover of the matchmakers in a [`RoundStore`], the matchmaker in a
+//! disk of its machine: the node in a [`NodeStore`], the matchmaker in a
 //! [`MatchmakerStore`]. The program formats each store once, before the
 //! task first runs. No fault of moonpool-sim is on. The two fault
 //! points of the adapter (a repeated and a held-back packet) fire as in
@@ -37,8 +36,7 @@ use paros_journal::handle::{CallError, Handle};
 use paros_journal::task::{run_matchmaker, run_node};
 use paros_journal_moonpool::storage::{JournalConfig as StoreConfig, StoreKind, journal_id};
 use paros_journal_moonpool::{
-    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, RoundStore, address,
-    rpc_config,
+    JournalRpc, MatchmakerStore, MoonpoolClock, MoonpoolRandom, NodeStore, address, rpc_config,
 };
 
 /// The id of the journal.
@@ -129,13 +127,12 @@ impl Process for Machine {
         // a format clears what the store holds.
         let provider = ctx.storage().clone();
         let at = |kind| journal_id(JOURNAL, kind, n);
-        let (node_dir, round_dir, matchmaker_dir) = (
+        let (node_dir, matchmaker_dir) = (
             format!("journal/node-{n}"),
-            format!("journal/round-{n}"),
             format!("journal/matchmaker-{n}"),
         );
         let store = StoreConfig::small();
-        let (node_id, round_id) = (at(StoreKind::Node), at(StoreKind::Round));
+        let node_id = at(StoreKind::Node);
         let matchmaker_id = at(StoreKind::Matchmaker);
         NodeStore::format(
             provider.clone(),
@@ -146,27 +143,16 @@ impl Process for Machine {
         )
         .await
         .map_err(failed)?;
-        RoundStore::format(provider.clone(), &round_dir, round_id, store)
+        MatchmakerStore::format(provider.clone(), &matchmaker_dir, matchmaker_id, store)
             .await
             .map_err(failed)?;
-        MatchmakerStore::format(
-            provider.clone(),
-            &matchmaker_dir,
-            matchmaker_id,
-            store,
-            true,
-        )
-        .await
-        .map_err(failed)?;
         let node_disk = NodeStore::new(provider.clone(), &node_dir, node_id, store);
-        let round_disk = RoundStore::new(provider.clone(), &round_dir, round_id, store);
         let matchmaker_disk = MatchmakerStore::new(provider, &matchmaker_dir, matchmaker_id, store);
         let tasks = future::join(
             run_node(
                 &config,
                 node,
                 node_disk,
-                round_disk,
                 node_network,
                 MoonpoolClock(ctx.time().clone()),
                 MoonpoolRandom(ctx.random().clone()),

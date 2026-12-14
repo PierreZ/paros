@@ -220,16 +220,9 @@ pub(crate) fn why(refusal: &paros_consensus::matchmaker::MatchRefusal) -> String
             set.generation.0,
             show_set(set.members())
         ),
-        paros_consensus::matchmaker::MatchRefusal::Stopped {
-            successor: None,
-            target,
-        } => match target {
-            Some(target) => format!(
-                "it is frozen, no successor is chosen yet, and its stop named {}",
-                show_set(target)
-            ),
-            None => "it is frozen, and no successor is chosen yet".to_string(),
-        },
+        paros_consensus::matchmaker::MatchRefusal::Stopped { successor: None } => {
+            "it is frozen, and no successor is chosen yet".to_string()
+        }
         paros_consensus::matchmaker::MatchRefusal::Generation { current } => format!(
             "it now serves generation {} = {}",
             current.generation.0,

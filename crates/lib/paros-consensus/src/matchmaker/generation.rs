@@ -46,7 +46,7 @@ impl Matchmaker {
         let floor = self.hard_state.gc_watermark();
         let generation = self.hard_state.generation;
         let outcome = match request.purpose {
-            ReconfigurePurpose::Stop { generation, target } => self.on_stop(generation, target),
+            ReconfigurePurpose::Stop { generation } => self.on_stop(generation),
             ReconfigurePurpose::Bootstrap { bootstrap } => self.on_bootstrap(bootstrap),
             ReconfigurePurpose::DecreePrepare { generation, ballot } => {
                 self.on_decree_prepare(generation, ballot)
@@ -118,25 +118,18 @@ impl Matchmaker {
     }
 
     /// `StopA`: freeze `generation` (durably, before the answer leaves),
-    /// keep the `target` the stop names, and report the registry the
-    /// successor is reconstructed from. A frozen registry never changes, so
-    /// two reports of one member agree whenever they are asked. The first
-    /// stop's target stays: a later stop with another target changes
-    /// nothing here, and the decree serializes the proposals.
-    fn on_stop(
-        &mut self,
-        generation: MatchmakerGeneration,
-        target: Vec<MatchmakerId>,
-    ) -> ReconfigureOutcome {
-        // Wire hygiene: a stop names a successor to propose.
-        if !self.serves_handover_of(generation) || target.is_empty() {
+    /// and report the registry the successor is reconstructed from. A
+    /// frozen registry never changes, so two reports of one member agree
+    /// whenever they are asked. The stop names no target: each owner
+    /// brings its own to the decree, which serializes the proposals.
+    fn on_stop(&mut self, generation: MatchmakerGeneration) -> ReconfigureOutcome {
+        if !self.serves_handover_of(generation) {
             return self.refusal();
         }
         if self.phase() == MatchmakerPhase::Active {
-            // The freeze and its target, durable before the answer leaves:
-            // a matchmaker that forgot it stopped and resumed registering
-            // would break the reconstruction the successor rests on.
-            self.hard_state.target = Some(target);
+            // The freeze, durable before the answer leaves: a matchmaker
+            // that forgot it stopped and resumed registering would break
+            // the reconstruction the successor rests on.
             self.freeze();
         }
         // A stopped generation registers nothing more, ever.
@@ -173,6 +166,16 @@ impl Matchmaker {
             .successor
             .as_ref()
             .is_some_and(|s| set.generation <= s.generation && set != *s);
+        // A store with no identity mark lost its contents (rule 1 of #1766
+        // (matchmaker failure: one owner)): a late copy of a bootstrap must
+        // never bring it back under its id with a stale registry.
+        if !self.hard_state.formatted {
+            probe!(
+                reachable,
+                "matchmaker: a store with no identity mark refuses a bootstrap"
+            );
+            return self.refusal();
+        }
         if !set.contains(me)
             || set.generation <= current.generation
             || settled
@@ -539,6 +542,12 @@ impl Matchmaker {
             successor.contains(self.config.id) && successor.generation > self.set().generation,
             "an activation moves a member of the successor forward"
         );
+        // Paired with the refusal of `on_bootstrap`: only a store with its
+        // identity mark holds a bootstrap, so only it activates.
+        assert!(
+            self.hard_state.formatted,
+            "only a store with its identity mark activates"
+        );
         let reconstructed = self.hard_state.pending.remove(index).registry;
         assert!(
             reconstructed.holds_nothing_below(),
@@ -595,7 +604,6 @@ impl Matchmaker {
         self.hard_state.members = successor.members().to_vec();
         self.hard_state.phase = MatchmakerPhase::Active;
         self.hard_state.successor = None;
-        self.hard_state.target = None;
         self.hard_state.decree = DecreeRecord::default();
         // Every caller pruned the settled bootstraps first, and the
         // successor's own was taken above: what stays is for later sets.

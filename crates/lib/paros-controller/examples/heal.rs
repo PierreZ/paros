@@ -75,6 +75,7 @@ fn node(id: u64, config: &AcceptorConfig) -> NodeFeedback {
         retire_mark: RetireMark::default(),
         named: SINCE,
         retirement_unchecked: None,
+        matchmakers: Some(MatchmakerGeneration(0)),
         leading: None,
     }
 }
@@ -99,7 +100,8 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         id: MatchmakerId(id),
         set: MatchmakerSet::new(MatchmakerGeneration(0), (0..3).map(MatchmakerId).collect()),
         active: true,
-        stopped_toward: None,
+        stopped: false,
+        lost: false,
         retired: Vec::new(),
         effective: Some((since, config.clone())),
     }

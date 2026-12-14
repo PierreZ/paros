@@ -7,11 +7,11 @@
 //!
 //! | # | Guard | Decision |
 //! |---|---|---|
+//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped with no successor, and a fresh node believes that generation; read first | Order: [`Order::FinishHandover`] of that generation toward the controller's own target (below), to `L` when it believes that generation, else to the lowest fresh node that does |
 //! | 1 | No fresh feedback of a leader | Hold: [`HoldReason::NoLeader`] |
 //! | 2 | A fresh node or proxy reports a ballot above the ballot of `L` | Order: [`Order::StepDown`] of `L` when each such report is a node **stranded** above `L`; else hold: [`HoldReason::LeadershipMoves`] |
-//! | 3a | A fresh matchmaker of the latest generation that the fresh matchmakers report, a member of its set, reports its set stopped toward a target with no successor | Order: [`Order::FinishHandover`] of that generation toward that target, to `L` |
 //! | 3 | No set of the latest generation that the fresh, active matchmakers report has a majority of its own members that report it, or one of them reports a configuration in force above the one `L` believes | Hold: [`HoldReason::Matchmakers`] |
-//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
+//! | 3b | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::HandOver`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::HandOver`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
 //! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
@@ -23,7 +23,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
-//! | 15 | A fresh matchmaker is a member of `S`, the set of the latest generation (above 0) that a fresh, active member of `S` reports, and does not serve `S`: it reports an older set, or `S` and inactive with no stopped target; and rules 3 to 14 give no order | Order: [`Order::Republish`] of `S` to that matchmaker, to `L` |
+//! | 15 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor (with no leader, only the last case counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Republish`] of `S` to that matchmaker, to `L`, or to the lowest fresh node when no leader stands |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
@@ -44,16 +44,18 @@
 //! matchmaker handover)). A step-down changes no promise and no
 //! record, so it is safe at any time; it costs one election.
 //!
-//! Rule 3a finishes a matchmaker handover that its node left: the node
-//! that stopped the set is gone, and a steady leader sends no matchmaking
-//! request, so no node meets the `Stopped` answer that would make it finish
-//! the handover. Rule 3a fires on one fresh member that reports its set
-//! stopped, so it comes before rules 3 to 14 even while a majority still
-//! serves (#1711). It can also fire while a node still runs that handover:
-//! the two finishers then run one decree. A finish proposes the target that the stopped
-//! matchmakers keep, so two finishers, or a finisher beside the node that
-//! started the handover, choose one successor (the decree of
-//! `specs/tla/handover/`).
+//! Rule 3a finishes a matchmaker handover that its owner left: the owner
+//! that stopped the set is gone, and no node finishes a handover (#1766
+//! (matchmaker failure: one owner), rule 3). Rule 3a fires on one fresh
+//! member that reports its set stopped, so it comes before rules 3 to 14
+//! even while a majority still serves (#1711). It comes before rule 1 too:
+//! a stopped set refuses every campaign, so no leader may stand, and the
+//! lowest fresh node that believes the set carries the finish. It can also fire while
+//! another owner still runs that handover: the two finishers then run one
+//! decree and choose one successor (the decree of `specs/tla/handover/`).
+//! The stop names no target (rule 5), so the rule chooses one: the stopped
+//! set, with a fresh spare in place of each member that no longer holds it,
+//! and the member itself when no spare is left. The size never changes.
 //!
 //! Rule 3b replaces a matchmaker that stays **stuck** in the set in force
 //! (#1736 (no component replaces a matchmaker that stays Inactive in the
@@ -218,10 +220,21 @@ fn leadership_moves(view: &View, policy: &Policy, leader: &NodeFeedback) -> Opti
     Some(!proxy_above && nodes_above.iter().all(|node| stranded(node)))
 }
 
-/// Rule 3a: the generation and the kept target of a set that a handover
-/// stopped and did not finish, as a fresh member of the latest generation
-/// that the fresh matchmakers report says it.
-fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
+/// Rule 3a: the generation of a set that a handover stopped and did not
+/// finish, as a fresh member of the latest generation that the fresh
+/// matchmakers report says it, and the target this controller brings to
+/// the finish. A `Stop` names no target (#1766 (matchmaker failure: one
+/// owner), rule 5), so the controller chooses it: each member of the set
+/// that fresh feedback shows still holding it stays, and each other member
+/// is replaced by a fresh spare outside the set while one is left, else it
+/// stays too. The size never changes; a target equal to the set itself
+/// brings back a member that holds no bootstrap
+/// (`specs/tla/handover-heal/`, the control `noself`).
+fn stopped_set(
+    view: &View,
+    policy: &Policy,
+    spares: &[MatchmakerId],
+) -> Option<(MatchmakerGeneration, Vec<MatchmakerId>)> {
     let fresh: Vec<_> = view
         .matchmakers()
         .values()
@@ -229,23 +242,83 @@ fn stopped_set(view: &View, policy: &Policy) -> Option<(MatchmakerGeneration, Ve
         .map(|aged| &aged.feedback)
         .collect();
     let latest = fresh.iter().map(|feedback| feedback.set.generation).max()?;
-    fresh
+    let set = fresh
         .iter()
-        .filter(|feedback| feedback.set.generation == latest)
-        .find_map(|feedback| feedback.stopped_toward.clone())
-        .map(|target| (latest, target))
+        .filter(|feedback| feedback.set.generation == latest && feedback.stopped)
+        .map(|feedback| feedback.set.clone())
+        .next()?;
+    let holds = |id: MatchmakerId| {
+        view.matchmakers().get(&id).is_some_and(|aged| {
+            aged.age <= policy.max_age
+                && aged.feedback.set == set
+                && (aged.feedback.active || aged.feedback.stopped)
+        })
+    };
+    let mut free = spares.iter().copied().filter(|id| {
+        !set.contains(*id)
+            && view
+                .matchmakers()
+                .get(id)
+                .is_some_and(|aged| aged.age <= policy.max_age)
+    });
+    let mut target: Vec<MatchmakerId> = set
+        .members()
+        .iter()
+        .map(|id| {
+            if holds(*id) {
+                *id
+            } else {
+                free.next().unwrap_or(*id)
+            }
+        })
+        .collect();
+    target.sort_unstable();
+    target.dedup();
+    assert!(
+        target.len() == set.members().len(),
+        "a finish keeps the size of the set"
+    );
+    Some((latest, target))
 }
 
-/// Rule 15: a fresh member of `S` that does not serve it, lowest first,
-/// and the generation of `S`. `S` is the set of the latest generation that
-/// a fresh, active member of it reports. A member does not serve `S` when
-/// it reports an older set, or `S` while it is inactive and keeps no
-/// stopped target (a stopped target is the handover of rule 3a). A set of
-/// generation 0 was never published: there is nothing to tell.
+/// The node that carries the finish of rule 3a for the stopped
+/// `generation`: the fresh leader when it believes that generation, else
+/// the lowest fresh node that believes it. A stopped set refuses every
+/// campaign, so no leader may stand; any node that believes the set can
+/// host the handover until the controller runs it itself (#1769).
+fn finish_carrier(
+    view: &View,
+    policy: &Policy,
+    generation: MatchmakerGeneration,
+) -> Option<NodeId> {
+    let believes = |feedback: &NodeFeedback| feedback.matchmakers == Some(generation);
+    if let Some((leader, _)) = fresh_leader(view, policy)
+        && believes(leader)
+    {
+        return Some(leader.id);
+    }
+    view.nodes()
+        .values()
+        .filter(|aged| aged.age <= policy.max_age && believes(&aged.feedback))
+        .map(|aged| aged.feedback.id)
+        .min()
+}
+
+/// Rule 15: `S` and a fresh matchmaker that missed its publication, lowest
+/// first. `S` is the set of the latest generation that a fresh, active
+/// member of it reports. A member of `S` missed it when it reports an
+/// older set, or `S` while it is inactive and not stopped (a stopped set
+/// is the handover of rule 3a). A member of the set before `S` missed it
+/// when it froze and knows no successor: until it learns `S`, it refuses
+/// every campaign with no successor to name. With `old_only`, only such a
+/// member of the set before `S` counts. A lost store counts never: a
+/// `Chosen` brings it nothing. A set of generation 0 was never published:
+/// there is nothing to tell.
 fn lagging_matchmaker(
     view: &View,
     policy: &Policy,
-) -> Option<(MatchmakerGeneration, MatchmakerId)> {
+    old_only: bool,
+) -> Option<(MatchmakerSet, MatchmakerId)> {
     let fresh: Vec<_> = view
         .matchmakers()
         .values()
@@ -260,16 +333,30 @@ fn lagging_matchmaker(
     if set.generation.0 == 0 {
         return None;
     }
-    fresh
-        .iter()
-        .filter(|feedback| set.contains(feedback.id))
-        .find(|feedback| {
+    let lags = |feedback: &MatchmakerFeedback| {
+        if feedback.lost {
+            return false;
+        }
+        if set.contains(feedback.id) {
+            if old_only {
+                return false;
+            }
             feedback.set.generation < set.generation
                 || (feedback.set.generation == set.generation
                     && !feedback.active
-                    && feedback.stopped_toward.is_none())
-        })
-        .map(|feedback| (set.generation, feedback.id))
+                    && !feedback.stopped)
+        } else {
+            // A member of the set before `S` that froze and knows no
+            // successor: the publication of `S` missed it.
+            feedback.stopped
+                && feedback.set.generation.0 + 1 == set.generation.0
+                && feedback.set.contains(feedback.id)
+        }
+    };
+    fresh
+        .iter()
+        .find(|feedback| lags(feedback))
+        .map(|feedback| (set.clone(), feedback.id))
 }
 
 /// Rule 3: the set in force, as the fresh, active matchmakers report it: a
@@ -334,7 +421,9 @@ fn matchmakers_hold(
 
 /// Rule 3b: the order that replaces the lowest member of the set in force
 /// that stays stuck (it reports that it does not serve the set, or it is
-/// silent), or the hold when no spare matchmaker answers; `None`
+/// silent), the handover of the set to itself when no spare matchmaker
+/// answers and a stuck member answers, or the hold when no spare answers
+/// and every stuck member is silent; `None`
 /// when no member is stuck.
 fn stuck_matchmaker(
     view: &View,
@@ -367,6 +456,22 @@ fn stuck_matchmaker(
         .copied()
         .find(|id| !set.contains(*id) && fresh(id).is_some())
     else {
+        // No spare: a member that answers but does not serve the set gets
+        // it back from a handover of the set to itself. The first write
+        // closes at a majority, so the handover finishes, and the member
+        // takes the bootstrap of the new generation.
+        let answers = set.members().iter().any(|id| {
+            fresh(id).is_some_and(|feedback| {
+                !feedback.lost && (!feedback.active || feedback.set != *set)
+            })
+        });
+        if answers {
+            return Some(Decision::Order(Order::HandOver {
+                leader: leader.id,
+                generation: set.generation,
+                target: set.members().to_vec(),
+            }));
+        }
         return Some(Decision::Hold(HoldReason::NoSpareMatchmaker {
             matchmaker: stuck,
         }));
@@ -490,8 +595,38 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
         policy.install_ticks >= policy.max_age,
         "a matchmaker is silent only once its feedback is not fresh"
     );
-    // Rule 1.
+    // Rule 3a comes first: a set that a stop froze refuses every election,
+    // so it may have to be finished by a node that does not lead.
+    if let Some((generation, target)) = stopped_set(view, policy, &spares.matchmakers)
+        && let Some(carrier) = finish_carrier(view, policy, generation)
+    {
+        return Decision::Order(Order::FinishHandover {
+            leader: carrier,
+            generation,
+            target,
+        });
+    }
+    // Rule 1. With no leader, rule 15 still runs for the members of the
+    // set before the set in force that froze and know no successor: they
+    // refuse every campaign until one tells them, so the lowest fresh node
+    // relays the set. A member of the set in force that lags waits for a
+    // leader, so that the hold `NoLeader` is still reported.
     let Some((leader, leading)) = fresh_leader(view, policy) else {
+        let carrier = view
+            .nodes()
+            .values()
+            .filter(|aged| aged.age <= policy.max_age)
+            .map(|aged| aged.feedback.id)
+            .min();
+        if let (Some(carrier), Some((set, matchmaker))) =
+            (carrier, lagging_matchmaker(view, policy, true))
+        {
+            return Decision::Order(Order::Republish {
+                leader: carrier,
+                set,
+                matchmaker,
+            });
+        }
         return Decision::Hold(HoldReason::NoLeader);
     };
     // Rule 2.
@@ -508,11 +643,11 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     // Rules 3 to 14, then rule 15: a `Republish` takes the place of a
     // `Steady` or of a hold, never of another order.
     let decision = rules_3_to_14(view, policy, leader, leading, spares);
-    match (&decision, lagging_matchmaker(view, policy)) {
-        (Decision::Steady | Decision::Hold(_), Some((generation, matchmaker))) => {
+    match (&decision, lagging_matchmaker(view, policy, false)) {
+        (Decision::Steady | Decision::Hold(_), Some((set, matchmaker))) => {
             Decision::Order(Order::Republish {
                 leader: leader.id,
-                generation,
+                set,
                 matchmaker,
             })
         }
@@ -520,8 +655,8 @@ pub fn evaluate(view: &View, spares: &Spares, policy: &Policy) -> Decision {
     }
 }
 
-/// Rules 3a to 14, for the leader `leader` of rule 1, once rule 2 gave
-/// nothing.
+/// Rules 3 to 14, for the leader `leader` of rule 1, once rule 2 gave
+/// nothing (rule 3a comes before rule 1).
 fn rules_3_to_14(
     view: &View,
     policy: &Policy,
@@ -530,14 +665,6 @@ fn rules_3_to_14(
     spares: &Spares,
 ) -> Decision {
     let config = &leader.acceptors;
-    // Rule 3a.
-    if let Some((generation, target)) = stopped_set(view, policy) {
-        return Decision::Order(Order::FinishHandover {
-            leader: leader.id,
-            generation,
-            target,
-        });
-    }
     // Rule 3.
     let in_force = set_in_force(view, policy);
     if matchmakers_hold(in_force.as_ref(), leader) {

@@ -181,7 +181,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner): the models are ahead of the code until #1768 and #1769 merge) | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
@@ -703,9 +703,10 @@ member again, and the bound turns that loop into a stop. The code's guard is a t
 held, a frozen majority left). So the model shows that the rule heals with the wait taken to its
 limit, not that a given timer is long enough.
 
-`handover-named/` and `handover-heal-3b/` keep the models of today's code (the target that a
-`Stop` names, the finish by a node, the first write at every member, rule 3b) until #1768 and
-#1769 change the code; each of those pull requests deletes its folder.
+`handover-heal-3b/` keeps the model of rule 3b of the controller before the owner design until
+#1769 (the controller runs the handover) deletes it. The model of the core before the owner
+design (the target that a `Stop` names, the finish by a node, the first write at every member)
+left the tree with #1768.
 
 ### `handover-chain/`: a chain of handovers with clients that reach one member at a time, for #1230 (rules no check tests)
 
@@ -1045,7 +1046,7 @@ sends `Accept(1, v2)`. `m1` and `m2` vote `v1`, then `v2`, and both values are c
 1. With the durable round, incarnation 1 opens at round 2; with a run id, it opens at
 `<<1, id>>` with another id, so the old promises and votes are not of its ballot.
 
-`decree-restart/checks.txt` lists the checks; the `durable` check of the code until #1768 is in `decree-restart-durable/` (the same model), so that each CI job stays inside 30 minutes. The other candidate of #1229, a nonce of the
+`decree-restart/checks.txt` lists the checks; `durable`, the rule of the code before #1768 (a decree round on the node's disk), is a long check. The other candidate of #1229, a nonce of the
 incarnation in `Stop` and `Stopped`, was checked too and not chosen; its model is at commit
 `ee1d8f4` of main (`specs/tla/experiments/stale-stopped/`).
 

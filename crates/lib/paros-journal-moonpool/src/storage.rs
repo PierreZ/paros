@@ -9,8 +9,6 @@
 //! - [`MatchmakerStore`]: the store of a matchmaker. One registration is
 //!   one position, its ballot is the id, and the scalars are one more entry
 //!   at [`SCALARS`], written in the same batch as the registrations.
-//! - [`RoundStore`]: the round of the handover's decree of a node, in the
-//!   metainfo of a journal of its own.
 //!
 //! **What a batch keeps after a crash.** moonpool keeps the entries of a
 //! batch whole or absent. It writes the metainfo after the entries, so a
@@ -32,8 +30,7 @@
 //!   replaces the records and the scalars at once, or not at all.
 //!
 //! **Formatting.** The program formats each store once, when it creates
-//! the task ([`NodeStore::format`], [`MatchmakerStore::format`],
-//! [`RoundStore::format`]). A format that a crash interrupted is done again
+//! the task ([`NodeStore::format`], [`MatchmakerStore::format`]). A format that a crash interrupted is done again
 //! from the start: it deletes what the directory holds. A node store that
 //! holds no journal afterwards (a wiped disk) loads as `None`, and the node
 //! does not run.
@@ -48,8 +45,10 @@
 //! again under its id, as on a wiped disk. A node is replaced by a spare
 //! (the journal controller), never repaired in place: its promises and
 //! votes are gone, and no peer holds what it promised. What a program does
-//! with a matchmaker whose store lost its state is not decided
-//! (`docs/architecture/12-known-limits-v1.md`, L28).
+//! with a matchmaker whose store lost its state: it never serves under its
+//! id again (its store holds no identity mark, so it takes no bootstrap),
+//! and the owner of the set replaces it with a spare (#1766 (matchmaker
+//! failure: one owner), rule 1).
 //!
 //! **Witness.** Every batch that writes also sets the metainfo (the node
 //! scalars, the matchmaker mark), so the high-water mark of moonpool-journal
@@ -60,7 +59,7 @@
 //!
 //! **Shards.** After each open, a store publishes its layout as a whole
 //! copy in the shard that it holds a copy of (`paros_journal::shard`): the
-//! node store and the round store in the shard of the nodes, the matchmaker
+//! node store in the shard of the nodes, the matchmaker
 //! store in the shard of the matchmakers. A simulation then places damage
 //! only where the shard can lose that copy, so rot stays inside what the
 //! journal survives. Every provider but a simulator ignores it.
@@ -73,12 +72,10 @@
 mod files;
 mod matchmaker;
 mod node;
-mod round;
 
 pub use files::{StoreKind, is_damage, journal_id, refuses};
 pub use matchmaker::{MatchmakerStore, SCALARS};
 pub use node::{NodeImage, NodeStore};
-pub use round::RoundStore;
 
 /// The number of file pairs above which a store merges after a commit.
 pub const MERGE_ABOVE: usize = 4;

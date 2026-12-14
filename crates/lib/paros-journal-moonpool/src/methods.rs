@@ -373,7 +373,8 @@ mod tests {
                 vec![MatchmakerId(1), MatchmakerId(2), MatchmakerId(3)],
             ),
             active: true,
-            stopped_toward: None,
+            stopped: false,
+            lost: false,
             retired: Vec::new(),
             effective: None,
         }
@@ -400,6 +401,7 @@ mod tests {
             retire_mark: RetireMark { checked: false },
             named: ballot,
             retirement_unchecked: Some(paros_consensus::Ballot::zero()),
+            matchmakers: Some(paros_consensus::membership::MatchmakerGeneration(2)),
             leading: Some(LeaderFeedback {
                 settled: true,
                 prior: vec![config([1, 2, 4])],

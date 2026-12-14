@@ -15,10 +15,13 @@
 //! program may run: it asks each node and each matchmaker for its
 //! feedback, and replaces a node that stays silent with a spare.
 //!
-//! A node also runs the handover of the matchmaker set when an operator
-//! asks for one, or when it meets a set that a handover stopped and did
-//! not finish. The handover keeps one value on a storage of its own: the
-//! round of its decree ([`HandoverRound`]).
+//! A node also runs the handover of the matchmaker set when an operator or
+//! a journal controller orders one, toward the target of the order. The
+//! handover keeps nothing on disk: each run draws a new run id, which its
+//! decree ballots carry, so a restart never reuses a decree ballot
+//! (`specs/tla/decree-restart/`, `Bind = "run"`). A node never finishes a
+//! stopped set on its own: the controller orders the finish toward its own
+//! target.
 //!
 //! A role holds its inputs while a batch is in flight: the loop takes the
 //! next input only once the batch is durable and sent (the flight rule
@@ -36,16 +39,6 @@ pub use controller::run_controller;
 pub use matchmaker::run_matchmaker;
 pub use node::run_node;
 pub use paros_controller::Policy;
-
-/// The durable state of the handover of the matchmaker set at one node:
-/// the last round of its decree (`MatchmakerReconfigurer`). A node keeps
-/// it in a storage of its own, `Storage<Image = HandoverRound, Write =
-/// HandoverRound>`: a fresh storage reads round 0, and each write replaces
-/// the round. A node writes a round before any request of that round
-/// leaves, so a node that restarts never opens the decree at a round that
-/// it used before (`specs/tla/decree-restart/`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HandoverRound(pub u64);
 
 use std::io;
 

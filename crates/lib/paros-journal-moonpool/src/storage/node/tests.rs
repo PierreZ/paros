@@ -418,7 +418,6 @@ fn a_busy_store_merges_its_old_files() {
 fn the_stores_of_a_task_have_distinct_ids() {
     let journal = ParosJournal(9);
     let node = journal_id(journal, StoreKind::Node, 1);
-    assert_ne!(node, journal_id(journal, StoreKind::Round, 1));
     assert_ne!(node, journal_id(journal, StoreKind::Matchmaker, 1));
     assert_ne!(node, journal_id(journal, StoreKind::Node, 2));
     assert_ne!(node, journal_id(ParosJournal(8), StoreKind::Node, 1));

@@ -161,25 +161,27 @@ pub enum ClientCall {
         /// nothing.
         ballot: Ballot,
     },
-    /// An operator call to the node that receives it: finish the handover
-    /// that stopped the matchmaker set of `generation` toward `target`, as
-    /// the node does when a matchmaker answers it that the set is stopped.
+    /// An order of the controller (rule 3a) to the node that receives it:
+    /// finish the handover that stopped the matchmaker set of `generation`
+    /// toward `target`, the controller's own target. A node never finishes
+    /// a handover on its own.
     /// Refused `UnknownMember` when the target is empty or names a
     /// matchmaker outside the pool, and `Stale` when the node does not
     /// believe that set or runs a handover.
     FinishHandover {
         /// The generation of the stopped set.
         generation: MatchmakerGeneration,
-        /// The target that the stop named.
+        /// The controller's own target for the stopped set.
         target: Vec<MatchmakerId>,
     },
     /// An operator call to the node that receives it: tell `matchmaker`
-    /// that the set of `generation` was chosen, if the node believes that
-    /// set, as the node does when a matchmaker answers it as inactive or as
-    /// a member of an older set.
+    /// that `set` was chosen, as the node does when a matchmaker answers it
+    /// as inactive or as a member of an older set. The caller read `set`
+    /// active at a matchmaker, so it was chosen; a matchmaker records it
+    /// only when it fits what it holds.
     Republish {
-        /// The generation of the set in force.
-        generation: MatchmakerGeneration,
+        /// The set in force.
+        set: MatchmakerSet,
         /// The matchmaker that missed the publication.
         matchmaker: MatchmakerId,
     },
@@ -217,8 +219,7 @@ pub enum ChangeRefusal {
     /// The last move is not done: a configuration before it is still in
     /// force. One move runs at a time.
     Moving,
-    /// The new configuration, or the new matchmaker set, is the one in
-    /// force.
+    /// The new configuration is the one in force.
     Unchanged,
     /// The new configuration names a node that is not in the pool, no
     /// node, or more nodes than the pool holds; or the new matchmaker set

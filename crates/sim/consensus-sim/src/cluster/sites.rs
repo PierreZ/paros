@@ -2,6 +2,7 @@
 
 use paros_consensus::contract::mem_storage::MemStorage;
 use paros_consensus::contract::write::AcceptorWrite;
+use paros_consensus::membership::MatchmakerSet;
 
 use paros_consensus::matchmaker::{
     FromMatchmaker, GcAck, GcRequest, MatchReply, Matchmaker, MatchmakerConfig, MemRegistry,
@@ -216,9 +217,32 @@ impl MatchmakerSite {
         self.disk = MemRegistry::default();
     }
 
-    /// Whether the disk holds the bootstrap of a proposed set.
-    pub(super) fn holds_a_bootstrap(&self) -> bool {
-        !self.disk.hard_state().pending.is_empty()
+    /// The set that the disk serves or froze: generation 0's bootstrap set
+    /// until a later generation is durable.
+    pub(super) fn set_on_disk(&self) -> MatchmakerSet {
+        match &self.live {
+            Some(matchmaker) => matchmaker.set().clone(),
+            None => Matchmaker::new(&self.config, &self.disk, self.limits)
+                .set()
+                .clone(),
+        }
+    }
+
+    /// Whether the disk holds the state of `set`: it serves or froze it, or
+    /// it holds its bootstrap.
+    pub(super) fn holds_state_of(&self, set: &MatchmakerSet) -> bool {
+        self.set_on_disk() == *set
+            || self
+                .disk
+                .hard_state()
+                .pending
+                .iter()
+                .any(|pending| pending.set == *set)
+    }
+
+    /// The hard state on disk.
+    pub(super) fn hard_state(&self) -> &paros_consensus::matchmaker::MatchmakerHardState {
+        self.disk.hard_state()
     }
 
     /// The generation on disk.

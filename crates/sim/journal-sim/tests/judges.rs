@@ -2201,7 +2201,7 @@ fn serves() -> MatchmakerReport {
         generation: 0,
         members: matchmakers(&[10, 11, 12]),
         active: true,
-        stopped_toward: None,
+        stopped: false,
         retired: Vec::new(),
     }
 }
@@ -2396,7 +2396,7 @@ fn a_retirement_that_waits_for_its_check_for_ever_is_red() {
 fn a_handover_left_half_done_is_red() {
     let stopped = MatchmakerReport {
         active: false,
-        stopped_toward: Some(matchmakers(&[10, 11, 13])),
+        stopped: true,
         ..serves()
     };
     let after = (10..13).fold(Journal::new(), |journal, id| {
@@ -2436,7 +2436,7 @@ fn a_member_of_the_set_in_force_that_does_not_serve_it_is_red() {
             12,
             MatchmakerReport {
                 active: false,
-                stopped_toward: Some(set),
+                stopped: true,
                 ..serves()
             },
         );
@@ -2678,10 +2678,10 @@ fn the_set_in_force_follows_a_chosen_successor() {
     };
     registry.record(1, report(10, serves()));
     assert_eq!(registry.matchmakers_in_force(), matchmakers(&[10, 11, 12]));
-    // Frozen toward {11}, no successor yet: the set in force stays.
+    // Frozen, no successor yet: the set in force stays.
     let stopped = MatchmakerReport {
         active: false,
-        stopped_toward: Some(matchmakers(&[11])),
+        stopped: true,
         ..serves()
     };
     registry.record(2, report(10, stopped));
