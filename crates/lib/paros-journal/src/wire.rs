@@ -8,8 +8,7 @@
 //!   kinds of [`ToMatchmaker`] in [`Packet::ToMatchmaker`], answered by
 //!   [`Packet::FromMatchmaker`]. A node sends the first two; a journal
 //!   controller, the one owner of the matchmaker set, runs the handover
-//!   and sends the third (a node only relays a `Chosen` to a matchmaker
-//!   that refuses it as stale);
+//!   and sends the third;
 //! - the four calls of the handle, [`ClientCall`] in [`Packet::Call`],
 //!   answered by [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]

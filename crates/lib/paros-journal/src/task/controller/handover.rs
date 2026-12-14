@@ -27,8 +27,8 @@
 
 use moonpool_buggify::hint;
 use paros_consensus::matchmaker::{
-    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ReconfigurerPhase, ReconfigurerStep,
-    ToMatchmaker,
+    MatchmakerPhase, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
+    ReconfigurerPhase, ReconfigurerStep, StartRefusal, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_controller::matchmakers_in_force;
@@ -77,18 +77,27 @@ impl<N: Network> Controller<'_, N> {
         set: &MatchmakerSet,
         target: Vec<MatchmakerId>,
     ) -> bool {
-        if target.is_empty()
-            || !target
-                .iter()
-                .all(|id| self.config.matchmakers.contains_key(id))
-            || self.handover.start(set, target).is_err()
+        self.start_handover(set, target).await.is_ok()
+    }
+
+    /// [`Self::run_handover`], with the reason when it does not start: a
+    /// target outside the pool is [`StartRefusal::Empty`], as an empty one.
+    async fn start_handover(
+        &mut self,
+        set: &MatchmakerSet,
+        target: Vec<MatchmakerId>,
+    ) -> Result<(), StartRefusal> {
+        if !target
+            .iter()
+            .all(|id| self.config.matchmakers.contains_key(id))
         {
-            return false;
+            return Err(StartRefusal::Empty);
         }
+        self.handover.start(set, target)?;
         self.resend_in = 0;
         hint!("paros-journal: a controller starts a handover").await;
         self.flush_handover().await;
-        true
+        Ok(())
     }
 
     /// The operator asks for a handover of the set of `generation` to
@@ -113,6 +122,13 @@ impl<N: Network> Controller<'_, N> {
         if self.handover.is_busy() {
             return ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver);
         }
+        // The operator read `generation` from a leader, and the view of
+        // this controller can lag behind it (a lost feedback, a handover
+        // that another controller ran): a generation below one that any
+        // party reported is stale, whatever the view shows in force.
+        if generation < self.highest_generation() {
+            return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
+        }
         let Some(set) = matchmakers_in_force(&self.view, &self.policy) else {
             // A controller that just started heard no feedback yet: it
             // cannot tell which set is in force.
@@ -121,9 +137,14 @@ impl<N: Network> Controller<'_, N> {
         if set.generation != generation {
             return ClientAnswer::ChangeRefused(ChangeRefusal::Stale);
         }
-        if !self.run_handover(&set, matchmakers).await {
-            // Neither busy nor outside the pool: checked above.
-            return ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver);
+        match self.start_handover(&set, matchmakers).await {
+            Ok(()) => {}
+            Err(StartRefusal::Busy) => {
+                return ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver);
+            }
+            Err(StartRefusal::Empty) => {
+                return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
+            }
         }
         probe!(
             reachable,
@@ -132,11 +153,54 @@ impl<N: Network> Controller<'_, N> {
         ClientAnswer::HandingOver(generation)
     }
 
+    /// The highest matchmaker generation that any feedback in the view
+    /// reported: a set that a matchmaker serves or froze, or a set that a
+    /// node believes. Each party only moves forward, so it never falls.
+    fn highest_generation(&self) -> MatchmakerGeneration {
+        let matchmakers = self
+            .view
+            .matchmakers()
+            .values()
+            .map(|aged| aged.feedback.set.generation);
+        let nodes = self
+            .view
+            .nodes()
+            .values()
+            .filter_map(|aged| aged.feedback.matchmakers);
+        matchmakers
+            .chain(nodes)
+            .max()
+            .unwrap_or(MatchmakerGeneration(0))
+    }
+
     /// Steps one answer of a matchmaker to a step of the handover.
+    ///
+    /// A member of the set that the handover stops can refuse the stop
+    /// because it missed the publication of that set: it reports an older
+    /// set, or the set while it is inactive. The owner stops only a set
+    /// that a member served, so the set was chosen, and the owner tells
+    /// the member (the `Chosen` request): a member that holds the
+    /// bootstrap activates and its next answer is a stop. Without it, a
+    /// stop that needs that member would never close.
     pub(super) async fn take_handover_reply(&mut self, reply: ReconfigureReply) {
+        if let ReconfigureOutcome::Refused { current, phase, .. } = &reply.outcome
+            && let ReconfigurerPhase::Stopping { old, .. } = self.handover.phase()
+            && old.contains(reply.matchmaker)
+            && (current.generation < old.generation
+                || (current.generation == old.generation && *phase == MatchmakerPhase::Inactive))
+        {
+            probe!(
+                reachable,
+                "paros-journal: handover: a stale member learns the set"
+            );
+            let old = old.clone();
+            self.publish_to_matchmaker(&old, reply.matchmaker).await;
+        }
         let step = self.handover.on_reply(reply);
         mark_step(&step);
-        if let ReconfigurerStep::Done { .. } = &step {
+        if let ReconfigurerStep::Done { successor } = &step {
+            // Every member serves the set now: each one holds a whole copy.
+            self.declare(successor, successor.members());
             hint!("paros-journal: a handover is done").await;
         }
         self.flush_handover().await;
@@ -220,26 +284,37 @@ impl<N: Network> Controller<'_, N> {
     }
 
     /// Declares to a simulation the matchmaker set that the running
-    /// handover chose ([`crate::shard`]), when it changed since the last
-    /// declaration of this controller: the members that hold its bootstrap
-    /// while the handover publishes it (only they hold a whole copy), and
-    /// every member once the handover is done. Only the owner declares the
-    /// matchmaker shard, and only a chosen set: a set is chosen once, so
-    /// two owners declare the same one. A controller whose view shows a
-    /// later generation than the set it chose declares nothing: its answer
-    /// came late.
+    /// handover chose ([`crate::shard`]) while it publishes it: the members
+    /// that hold its bootstrap or already serve it (only they hold a whole
+    /// copy). [`Self::take_handover_reply`] declares every member once the
+    /// handover is done. Only the owner declares the matchmaker shard, and
+    /// only a chosen set: a set is chosen once, so two owners declare the
+    /// same one.
     fn declare_matchmakers(&mut self) {
-        if !moonpool_buggify::shard::is_active() {
-            return;
-        }
         let (successor, holders) = match self.handover.phase() {
             ReconfigurerPhase::Publishing {
                 successor,
                 boot_acks,
+                new_acks,
                 ..
-            } => (successor.clone(), boot_acks.iter().copied().collect()),
+            } => (
+                successor.clone(),
+                boot_acks.union(new_acks).copied().collect::<Vec<_>>(),
+            ),
             _ => return,
         };
+        self.declare(&successor, &holders);
+    }
+
+    /// Declares `holders`, members of the chosen set `successor`, as the
+    /// holders of the matchmaker shard, when it changed since the last
+    /// declaration of this controller. A controller whose view shows a
+    /// later generation than `successor` declares nothing: its answer came
+    /// late.
+    fn declare(&mut self, successor: &MatchmakerSet, holders: &[MatchmakerId]) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
         let later = self
             .view
             .matchmakers()
@@ -248,13 +323,12 @@ impl<N: Network> Controller<'_, N> {
         if later {
             return;
         }
-        let holders: Vec<MatchmakerId> = holders;
-        let declared = (successor.generation, holders.clone());
+        let declared = (successor.generation, holders.to_vec());
         if self.declared.as_ref() == Some(&declared) {
             return;
         }
         let host = |address: &Address| self.network.host(address);
-        let hosts = shard::matchmaker_hosts(self.config, &holders, &host);
+        let hosts = shard::matchmaker_hosts(self.config, holders, &host);
         if hosts.is_empty() {
             return;
         }

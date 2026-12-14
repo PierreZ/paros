@@ -59,8 +59,8 @@ pub enum Role {
     /// ballot.
     Matchmaker(MatchmakerId),
     /// A journal controller: it heals the journal, and it is the one owner
-    /// of the matchmaker set. It is not in [`JournalConfig::tasks`]: a
-    /// program places its controllers itself.
+    /// of the matchmaker set. Its id is no node id: a matchmaker answers
+    /// it at its address ([`JournalConfig::sender`]).
     Controller(NodeId),
 }
 
@@ -98,12 +98,14 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
-    /// How many beats a handover of the matchmaker set may first run with
-    /// no progress before its node gives it up. Each give-up doubles that
-    /// patience, up to 64 times this value, so a short stall cannot give up
-    /// every attempt in a loop; it starts again here once the node believes
-    /// a newer set. A node that meets the stopped set finishes it later, and
-    /// the operator can ask again. Floor: above zero.
+    /// How many beats of its controller a handover of the matchmaker set
+    /// may first run with no progress before the controller gives it up.
+    /// Each give-up doubles that patience, up to 64 times this value, so a
+    /// short stall cannot give up every attempt in a loop; it starts again
+    /// here once the matchmakers in the controller's view report a newer
+    /// set. A controller that meets the stopped set finishes it later (item
+    /// M1 of `paros_controller::rules`), and the operator can ask again.
+    /// Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The most beats between two re-sends of the open rounds of a leader.
     /// The wait doubles at each re-send and halves at each decision, so a

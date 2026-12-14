@@ -25,7 +25,7 @@ mod handover;
 #[cfg(test)]
 mod owners;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
@@ -174,7 +174,18 @@ struct Controller<'a, N> {
     /// The chosen set that this controller last declared to a simulation,
     /// and the members it named.
     declared: Option<(MatchmakerGeneration, Vec<MatchmakerId>)>,
+    /// The operator calls that this run answered, newest last, at most
+    /// [`TAKEN_CALLS`]: the network may repeat a packet, and a repeated
+    /// handover call must not get a second answer (a refusal that reaches
+    /// the handle first would say that nothing changed while a handover
+    /// runs).
+    taken: VecDeque<(Address, u64)>,
 }
+
+/// How many operator calls a controller remembers ([`Controller::taken`]).
+/// An operator sends one call at a time and waits for its answer, so a
+/// repeat comes within a few calls of the first copy.
+const TAKEN_CALLS: usize = 64;
 
 impl<'a, N: Network> Controller<'a, N> {
     /// A controller that knows nothing. The reconfigurer keeps nothing on
@@ -204,7 +215,22 @@ impl<'a, N: Network> Controller<'a, N> {
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,
+            taken: VecDeque::new(),
         }
+    }
+
+    /// Whether the call `id` of `reply_to` is new to this run; it is
+    /// remembered from now on.
+    fn take_once(&mut self, reply_to: &Address, id: u64) -> bool {
+        let key = (reply_to.clone(), id);
+        if self.taken.contains(&key) {
+            return false;
+        }
+        if self.taken.len() == TAKEN_CALLS {
+            self.taken.pop_front();
+        }
+        self.taken.push_back(key);
+        true
     }
 
     /// Keeps a feedback, and the spares of a reconfiguration refused as
@@ -226,6 +252,11 @@ impl<'a, N: Network> Controller<'a, N> {
                         matchmakers,
                     },
             } => {
+                // A copy that the network repeated: the first copy got the
+                // answer.
+                if !self.take_once(&reply_to, id) {
+                    return;
+                }
                 let answer = self.hand_over(generation, matchmakers).await;
                 let _ = self
                     .network
@@ -803,5 +834,81 @@ mod tests {
         assert_eq!(to.0, "node-3");
         assert_eq!(*call, ClientCall::Retire);
         assert!(controller.last_order.is_none());
+    }
+
+    /// `controller` with the feedback of matchmakers 0, 1 and 2 of the
+    /// first set, which serve generation 0.
+    fn sees_the_first_set(controller: &mut Controller<'_, Recording>, config: &JournalConfig) {
+        for id in [0, 1, 2].map(MatchmakerId) {
+            let image = paros_consensus::matchmaker::MemRegistry::formatted();
+            let core = paros_consensus::Matchmaker::new(
+                &config.matchmaker_config(id),
+                &image,
+                config.core_limits(),
+            );
+            controller.view.observe_matchmaker(core.feedback());
+        }
+    }
+
+    fn hand_over_call(id: u64) -> Packet {
+        Packet::Call {
+            reply_to: Address::from("operator"),
+            id,
+            call: ClientCall::HandOver {
+                generation: MatchmakerGeneration(0),
+                matchmakers: [0, 1, 2].map(MatchmakerId).to_vec(),
+            },
+        }
+    }
+
+    fn answers(controller: &Controller<'_, Recording>) -> Vec<ClientAnswer> {
+        controller
+            .network
+            .0
+            .borrow()
+            .iter()
+            .filter_map(|(_, packet)| match packet {
+                Packet::Answer { answer, .. } => Some(answer.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_handover_call_below_a_generation_that_a_node_reported_is_stale() {
+        let config = journal();
+        let mut controller = controller(&config);
+        sees_the_first_set(&mut controller, &config);
+        // A node believes generation 1: a handover ran that the feedback of
+        // the matchmakers does not show yet.
+        controller.view.observe_node(NodeFeedback {
+            matchmakers: Some(MatchmakerGeneration(1)),
+            ..feedback(&config, 1)
+        });
+        take(&mut controller, hand_over_call(1));
+        assert_eq!(
+            answers(&controller),
+            [ClientAnswer::ChangeRefused(ChangeRefusal::Stale)]
+        );
+    }
+
+    #[test]
+    fn a_repeated_handover_call_gets_one_answer() {
+        let config = journal();
+        let mut controller = controller(&config);
+        sees_the_first_set(&mut controller, &config);
+        take(&mut controller, hand_over_call(1));
+        take(&mut controller, hand_over_call(1));
+        assert_eq!(
+            answers(&controller),
+            [ClientAnswer::HandingOver(MatchmakerGeneration(0))],
+            "the copy gets no second answer, so no refusal says that nothing runs"
+        );
+        // Another call is a new call: one handover runs at a time.
+        take(&mut controller, hand_over_call(2));
+        assert_eq!(
+            answers(&controller)[1],
+            ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver)
+        );
     }
 }

@@ -15,7 +15,9 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
-use paros_consensus::matchmaker::{FromMatchmaker, MemRegistry};
+use paros_consensus::matchmaker::{
+    FromMatchmaker, MemRegistry, ReconfigurePurpose, ReconfigureRequest, ToMatchmaker,
+};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use paros_consensus::{Matchmaker, NodeId, journal::JournalId};
 
@@ -97,6 +99,10 @@ struct World<'a> {
     queue: Queue,
     matchmakers: BTreeMap<MatchmakerId, Matchmaker>,
     controllers: BTreeMap<NodeId, Controller<'a, Queued>>,
+    /// The matchmakers that are down: a packet to one is lost.
+    down: Vec<MatchmakerId>,
+    /// A packet that this returns true for is lost.
+    lose: fn(&Address, &Packet) -> bool,
 }
 
 impl<'a> World<'a> {
@@ -116,6 +122,8 @@ impl<'a> World<'a> {
             queue: Rc::default(),
             matchmakers,
             controllers: BTreeMap::new(),
+            down: Vec::new(),
+            lose: |_, _| false,
         }
     }
 
@@ -159,11 +167,17 @@ impl<'a> World<'a> {
         let Some((to, packet)) = next else {
             return false;
         };
+        if (self.lose)(&to, &packet) {
+            return true;
+        }
         let matchmaker = self
             .config
             .matchmakers
             .iter()
             .find_map(|(id, address)| (*address == to).then_some(*id));
+        if matchmaker.is_some_and(|id| self.down.contains(&id)) {
+            return true;
+        }
         if let (Some(id), Packet::ToMatchmaker(request)) = (matchmaker, &packet) {
             let core = self
                 .matchmakers
@@ -230,11 +244,19 @@ impl<'a> World<'a> {
     /// matchmaker that knows a successor or serves generation 1 names the
     /// same set, and each member of that set serves it.
     fn chosen(&self) -> MatchmakerSet {
+        self.chosen_at(1)
+    }
+
+    /// [`Self::chosen`] for the set of `generation`. A member that is down
+    /// is not asked.
+    fn chosen_at(&self, generation: u64) -> MatchmakerSet {
         let mut chosen: Option<MatchmakerSet> = None;
         let mut agree = |set: &MatchmakerSet| {
-            assert_eq!(set.generation, MatchmakerGeneration(1), "one handover runs");
+            if set.generation.0 != generation {
+                return;
+            }
             match &chosen {
-                Some(known) => assert_eq!(known, set, "two sets chosen for generation 1"),
+                Some(known) => assert_eq!(known, set, "two sets chosen for one generation"),
                 None => chosen = Some(set.clone()),
             }
         };
@@ -243,12 +265,12 @@ impl<'a> World<'a> {
                 agree(successor);
             }
             let feedback = core.feedback();
-            if feedback.active && feedback.set.generation.0 == 1 {
+            if feedback.active {
                 agree(&feedback.set);
             }
         }
         let chosen = chosen.expect("a set is chosen");
-        for member in chosen.members() {
+        for member in chosen.members().iter().filter(|id| !self.down.contains(id)) {
             let feedback = self.matchmakers[member].feedback();
             assert!(
                 feedback.active && feedback.set == chosen,
@@ -335,4 +357,43 @@ fn the_next_run_of_a_controller_ends_the_handover_of_its_last_run() {
         world.settle(u64::MAX);
         assert_eq!(world.chosen().members(), [0, 1, 3].map(MatchmakerId));
     }
+}
+
+#[test]
+fn a_member_that_missed_its_chosen_does_not_block_the_next_stop() {
+    let config = journal();
+    let mut world = World::new(&config);
+    // The handover to {0, 1, 3} chooses its set, but the `Chosen` to 3 is
+    // lost for good: 3 holds the bootstrap and stays inactive. The owner
+    // stops before it tells 3 again.
+    world.lose = |to, packet| {
+        to.0 == "mm-3"
+            && matches!(
+                packet,
+                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
+                    purpose: ReconfigurePurpose::Chosen { .. },
+                    ..
+                }))
+            )
+    };
+    world.boot(100, 1);
+    world.run(100, &first_set(), [0, 1, 3]);
+    while world.deliver(false) {}
+    world.stop(100);
+    let next = MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        [0, 1, 3].map(MatchmakerId).to_vec(),
+    );
+    assert!(
+        !world.matchmakers[&MatchmakerId(3)].feedback().active,
+        "3 missed it"
+    );
+    // Then matchmaker 1 is down. A stop of {0, 1, 3} closes only with 3:
+    // the next owner tells 3 the set when 3 refuses the stop.
+    world.lose = |_, _| false;
+    world.down.push(MatchmakerId(1));
+    world.boot(101, 1_000);
+    world.run(101, &next, [0, 3, 4]);
+    world.settle(0);
+    assert_eq!(world.chosen_at(2).members(), [0, 3, 4].map(MatchmakerId));
 }

@@ -145,8 +145,20 @@ impl Cluster {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
         }
-        if !chaos && let Decision::Order(order @ Order::RunHandover { set, .. }) = &fresh {
-            let members = set.members();
+        // The judge takes the set from the cluster, never from the order:
+        // the set that the first leader that runs believes. An order of
+        // another generation is a stopped set (item M1) or a stale view,
+        // and the matchmakers refuse it.
+        if !chaos
+            && let Decision::Order(order @ Order::RunHandover { set, .. }) = &fresh
+            && let Some(believed) = self
+                .leaders()
+                .first()
+                .and_then(|leader| self.node(*leader).live.as_ref())
+                .and_then(|node| node.matchmaker_set().cloned())
+            && believed.generation == set.generation
+        {
+            let members = believed.members();
             judge_hand_over(order, members, |id| self.serves(id, members));
         }
         for decision in [fresh, stale] {

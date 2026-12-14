@@ -353,6 +353,10 @@ pub const MUST_REACH: &[Must] = &[
         "a handover with no progress is given up",
     ),
     mark(
+        "paros-journal: handover: a stale member learns the set",
+        "a member that missed a publication learns the set when it refuses a stop, so the stop can close",
+    ),
+    mark(
         "paros-journal: handover: a frozen gc answer waits",
         "a node whose gc meets a frozen set waits for the controller",
     ),
