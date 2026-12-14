@@ -1153,12 +1153,11 @@ impl MatchmakerReconfigurer {
         // at a ballot of this run, so no other run shares it (one ballot,
         // one value), and above the stop quorum's decree floor, so the
         // matchmakers do not refuse it.
-        if acks.len() < bootstrap.set.members().len() {
-            probe!(
-                reachable,
-                "reconfigurer: the first write closes at a majority of the target"
-            );
-        }
+        probe!(
+            sometimes,
+            acks.len() < bootstrap.set.members().len(),
+            "reconfigurer: the first write closes at a majority of the target"
+        );
         let round = mint(&mut self.round, decree_floor.round);
         let run = NodeId(self.run);
         let ballot = Ballot { round, node: run };

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use super::{ClusterEvent, Cmd, Spec};
@@ -409,6 +410,30 @@ const HANDOVER: &[Rule] = &[
         },
     },
     exists!("two handovers in one walk", ClusterEvent::MmActivate { set, .. } if set.generation.0 >= 2),
+    Rule {
+        name: "a matchmaker registers above a gc floor",
+        // A registration at a matchmaker after its gc ack at a ballot that a
+        // lower registration of the walk precedes: the floor ranks above 1,
+        // so the edit "register below the floor" has a place.
+        met: |events| {
+            let mut lowest: Option<Ballot> = None;
+            let mut floor: BTreeSet<MatchmakerId> = BTreeSet::new();
+            events.iter().any(|e| match e {
+                ClusterEvent::Register { matchmaker, ballot } => {
+                    let above = floor.contains(matchmaker);
+                    lowest = Some(lowest.map_or(*ballot, |l| l.min(*ballot)));
+                    above
+                }
+                ClusterEvent::GcAck { matchmaker, ballot } => {
+                    if lowest.is_some_and(|l| l < *ballot) {
+                        floor.insert(*matchmaker);
+                    }
+                    false
+                }
+                _ => false,
+            })
+        },
+    },
 ];
 
 impl Spec {
