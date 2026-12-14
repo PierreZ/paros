@@ -284,7 +284,12 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     only records the link of the chain, stays inactive, and M2 replaces it. M3 is read last: it
     takes the place of a `Steady` or of a hold, never of another order, so a member that cannot
     activate never starves a heal or a retirement (the lesson of #1589). With no leader, M3
-    tells only a member of the set before (a node needs no set to wait).
+    tells only matchmakers (a node needs no set to wait): a member of the set before, and a
+    member of the set in force, which can be what keeps the set from a majority that serves.
+    The feedback does not say which member holds the bootstrap, so M3 tells the matchmakers
+    that lag in turn, one at each tick that the set serves: after an owner reboot, a set can
+    serve at one member, with a second that holds the bootstrap and a third that holds none,
+    and only the `Chosen` to the second gives the journal a leader again.
   - **The shard.** Only the owner declares the matchmaker shard to a simulation, once its decree
     chose a set: the members of the new set that hold the bootstrap, then every member.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller

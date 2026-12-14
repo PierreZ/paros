@@ -23,7 +23,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
-//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to that matchmaker, else to that node |
+//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the one at [`View::serving_for`] `S`, modulo their count), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
@@ -111,6 +111,11 @@
 //! its bootstrap, and the owner gives the others the bootstrap until each
 //! one serves, so a member that kept its store and holds the bootstrap
 //! activates on the `Chosen`; one that holds none waits for item M2. The
+//! feedback does not say which member holds a bootstrap, so the item tells
+//! the matchmakers that lag in turn, one at each tick that the set serves:
+//! an owner that stopped can leave a set with one member that serves, one
+//! that holds the bootstrap and one that holds none, and only the `Chosen`
+//! to the second gives the set a majority, and the journal a leader. The
 //! item also tells a node that believes an older set (#1762 (a leader never
 //! learns the set another node finished)): a steady leader meets no
 //! refusal that names the set in force. It is read last: it takes the
@@ -285,7 +290,8 @@ fn stopped_set(
 }
 
 /// Item M3: `S` and who missed its publication, a matchmaker first, the
-/// lowest first. `S` is the set of the latest generation that a fresh,
+/// matchmakers in turn (one at each tick that `S` serves), then the
+/// lowest node. `S` is the set of the latest generation that a fresh,
 /// active member of it reports. A member of `S` missed it when it reports
 /// an older set, or `S` while it is inactive and not stopped (a stopped set
 /// is the handover of item M1). A member of the set before `S` missed it
@@ -330,8 +336,17 @@ fn lagging(
                 && feedback.set.contains(feedback.id)
         }
     };
-    if let Some(feedback) = fresh.iter().find(|feedback| lags(feedback)) {
-        return Some((set.clone(), Learner::Matchmaker(feedback.id)));
+    // A member of `S` that holds no bootstrap of `S` cannot learn it from
+    // a `Chosen`, and the feedback does not say which member holds one.
+    // So the matchmakers that lag are told in turn, one at each tick that
+    // `S` serves: a member that cannot learn never keeps the others from
+    // the `Chosen` that would give `S` a majority that serves.
+    let lags: Vec<_> = fresh.iter().filter(|feedback| lags(feedback)).collect();
+    if !lags.is_empty() {
+        let tick = view.serving_for(set.generation).unwrap_or(0);
+        let turn = usize::try_from(tick % lags.len() as u64)
+            .expect("a turn is below the count of matchmakers");
+        return Some((set.clone(), Learner::Matchmaker(lags[turn].id)));
     }
     if matchmakers_only {
         return None;

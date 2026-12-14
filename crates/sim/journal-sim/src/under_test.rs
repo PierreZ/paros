@@ -488,7 +488,11 @@ fn lost_processes(state: &moonpool_sim::StateHandle, topology: &Topology) -> BTr
 }
 
 /// Does a target of `nodes` keep a majority of nodes that are not lost?
+/// The journal takes a target with a repeated node as the set of its
+/// nodes, so a repeated node counts once: `[1, 3, 1]` is the target
+/// `{1, 3}`, which a lost node 3 leaves with no majority.
 fn keeps_majority(edge: &Edge<'_>, nodes: &[TaskId]) -> bool {
+    let nodes: BTreeSet<TaskId> = nodes.iter().copied().collect();
     let kept = nodes
         .iter()
         .filter_map(|id| edge.topology.task(*id))

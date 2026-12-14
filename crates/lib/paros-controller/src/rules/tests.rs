@@ -1801,8 +1801,9 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
     let config = majority(&[1, 2, 3]);
     // The set {3, 4, 5} of generation 1 serves at 3 alone; 4 and 5 missed
     // their `Chosen`. No leader can be elected while the set has no
-    // majority that serves, so item M3 tells them with no leader, the
-    // lowest first. A node that lags waits for a leader.
+    // majority that serves, so item M3 tells them with no leader, in
+    // turn: one of them can hold no bootstrap, and a `Chosen` to it never
+    // activates it. A node that lags waits for a leader.
     let next = MatchmakerSet::new(
         MatchmakerGeneration(1),
         vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
@@ -1825,6 +1826,16 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
             to: Learner::Matchmaker(MatchmakerId(4)),
         })
     );
+    let told = |id| {
+        Decision::Order(Order::Publish {
+            set: next.clone(),
+            to: Learner::Matchmaker(MatchmakerId(id)),
+        })
+    };
+    view.tick();
+    assert_eq!(decide(&view), told(5), "the next tick tells the next one");
+    view.tick();
+    assert_eq!(decide(&view), told(4), "and then the first one again");
     // Once every member serves, a node that believes an older set still
     // waits for a leader.
     for id in 4..6 {
