@@ -22,13 +22,13 @@ paros is a learning project. It is not for production. Releases go to crates.io 
      the rules order no more, and the node retires when `may_retire(watermark)` holds.
    - `Order::StepDown { leader, ballot }`: when the node `leader` still leads at `ballot`, call
      `ColocatedNode::step_down`.
-   - `Order::FinishHandover { leader, generation, target }`: on the node `leader`, finish the
-     handover of the stopped matchmaker set of `generation` toward `target`, as the driver does
-     when a matchmaker answers `Stopped` with no successor (`MatchmakerReconfigurer::start`).
-   - `Order::HandOver { leader, generation, target }`: on the node `leader`, hand the matchmaker
-     set of `generation` over to `target`, as an operator does (`MatchmakerReconfigurer::start`).
-     `target` is the set in force with a spare matchmaker of `Spares::matchmakers` in place of a
-     member that never serves it.
+   - `Order::RunHandover { set, target }`: the controller itself runs a handover of the
+     matchmaker set `set` toward `target` with a `MatchmakerReconfigurer` of the core: it is the
+     one owner of the set (#1766). `set` is the set in force, or a set that a stop froze; `target`
+     has the same size, with a spare matchmaker of `Spares::matchmakers` in place of each member
+     that does not serve the set, or is the set itself when no spare answers.
+   - `Order::Publish { set, to }`: the controller itself tells `to` that `set` was chosen: the
+     `Chosen` request of the core to a matchmaker, or `ColocatedNode::learn_matchmakers` on a node.
    - `Decision::Hold(reason)` or `Decision::Steady`: do nothing.
 
 Each order is a call that the consensus core judges again, so a late or wrong view costs work,

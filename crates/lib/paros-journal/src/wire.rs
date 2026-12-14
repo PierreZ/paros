@@ -6,12 +6,16 @@
 //! - one between nodes: [`Packet::Peer`], a consensus [`Message`];
 //! - three to a matchmaker: match, clean up and reconfigure, the three
 //!   kinds of [`ToMatchmaker`] in [`Packet::ToMatchmaker`], answered by
-//!   [`Packet::FromMatchmaker`];
+//!   [`Packet::FromMatchmaker`]. A node sends the first two; a journal
+//!   controller, the one owner of the matchmaker set, runs the handover
+//!   and sends the third;
 //! - the four calls of the handle, [`ClientCall`] in [`Packet::Call`],
 //!   answered by [`Packet::Answer`];
 //! - the calls of an operator that changes the members, [`ClientCall`]
-//!   too: read the members, reconfigure, retire, hand the matchmakers
-//!   over. A network may carry them as one call;
+//!   too: read the members, reconfigure, retire, and, to a journal
+//!   controller, hand the matchmakers over; and the act of a controller
+//!   that tells a node the matchmaker set in force. A network may carry
+//!   them as one call;
 //! - the feedback of a node or a matchmaker to a journal controller:
 //!   [`Packet::AskFeedback`], answered by [`Packet::Feedback`].
 //!
@@ -141,13 +145,15 @@ pub enum ClientCall {
     /// An operator call to the node that receives it: stop for good, if no
     /// configuration in force names it and the matchmakers agree.
     Retire,
-    /// An operator call: replace the matchmaker set of generation
-    /// `generation` with a new set of `matchmakers`, if the leader still
-    /// believes that generation in force.
+    /// An operator call to a journal controller
+    /// ([`crate::task::run_controller`]), the one owner of the matchmaker
+    /// set: replace the matchmaker set of generation `generation` with a
+    /// new set of `matchmakers`, if the controller sees that generation in
+    /// force. A node answers nothing to it.
     HandOver {
         /// The generation of the set that the caller replaces: a
-        /// compare-and-set on the set that the node that answers believes,
-        /// so a repeated call is refused once the handover is done.
+        /// compare-and-set on the set that the controller sees in force, so
+        /// a repeated call is refused once the handover is done.
         generation: MatchmakerGeneration,
         /// The matchmakers of the new set, which runs on a majority of
         /// them.
@@ -161,29 +167,17 @@ pub enum ClientCall {
         /// nothing.
         ballot: Ballot,
     },
-    /// An order of the controller (rule 3a) to the node that receives it:
-    /// finish the handover that stopped the matchmaker set of `generation`
-    /// toward `target`, the controller's own target. A node never finishes
-    /// a handover on its own.
-    /// Refused `UnknownMember` when the target is empty or names a
-    /// matchmaker outside the pool, and `Stale` when the node does not
-    /// believe that set or runs a handover.
-    FinishHandover {
-        /// The generation of the stopped set.
-        generation: MatchmakerGeneration,
-        /// The controller's own target for the stopped set.
-        target: Vec<MatchmakerId>,
-    },
-    /// An operator call to the node that receives it: tell `matchmaker`
-    /// that `set` was chosen, as the node does when a matchmaker answers it
-    /// as inactive or as a member of an older set. The caller read `set`
-    /// active at a matchmaker, so it was chosen; a matchmaker records it
-    /// only when it fits what it holds.
-    Republish {
+    /// An act of a journal controller (item M3 of
+    /// `paros_controller::rules`) to the node that receives it: learn that
+    /// `set` was chosen (`ColocatedNode::learn_matchmakers`). The controller
+    /// read `set` active at a matchmaker, so it was chosen; the node takes
+    /// it only when it is later than the set it believes. A steady leader
+    /// meets no refusal that names a later set, so without it a leader
+    /// could believe an older set for ever (#1762 (a leader never learns
+    /// the set another node finished)).
+    Publish {
         /// The set in force.
         set: MatchmakerSet,
-        /// The matchmaker that missed the publication.
-        matchmaker: MatchmakerId,
     },
 }
 
@@ -202,19 +196,17 @@ pub struct Members {
     pub moving: bool,
     /// The matchmaker set that the leader believes in force.
     pub matchmakers: MatchmakerSet,
-    /// The leader runs a handover of the matchmaker set.
-    pub handing_over: bool,
 }
 
-/// Why a node refused a reconfiguration or a handover of the matchmaker
-/// set. Nothing changed; the operator
+/// Why a node refused a reconfiguration, or a journal controller a handover
+/// of the matchmaker set. Nothing changed; the operator
 /// reads the members again and decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ChangeRefusal {
     /// The configuration in force is not bound to the `since` of the call,
-    /// or the matchmaker set believed in force is not of the `generation`
-    /// of the call.
+    /// or the matchmaker set that the controller sees in force is not of
+    /// the `generation` of the call.
     Stale,
     /// The last move is not done: a configuration before it is still in
     /// force. One move runs at a time.
@@ -229,11 +221,12 @@ pub enum ChangeRefusal {
     /// The matchmakers hold a node of the new configuration retired.
     Retired,
     /// Nothing proves that the configuration in force still answers the
-    /// leader: ask again after a beat.
+    /// leader, or the controller has no fresh feedback that shows the
+    /// matchmaker set in force: ask again after a beat.
     Unproven,
     /// The round space is exhausted.
     RoundExhausted,
-    /// A handover of the matchmaker set runs at this node: one runs at a
+    /// The controller runs a handover of the matchmaker set: one runs at a
     /// time.
     HandingOver,
 }
@@ -292,9 +285,9 @@ pub enum ClientAnswer {
     /// leader reports the new configuration bound to this ballot or a later
     /// one, and no move.
     Reconfiguring(Ballot),
-    /// The handover of the matchmaker set of this generation started. It
-    /// is done when the leader reports a matchmaker set of a later
-    /// generation.
+    /// The handover of the matchmaker set of this generation started at a
+    /// controller. It is done when the leader reports a matchmaker set of a
+    /// later generation.
     HandingOver(MatchmakerGeneration),
     /// The reconfiguration or the handover was refused.
     ChangeRefused(ChangeRefusal),

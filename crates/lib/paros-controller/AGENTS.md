@@ -11,7 +11,8 @@ not change the consensus core.
 - `lib.rs` → `Policy`, `Decision`, `Order`, `HoldReason` and the crate doc (a doc test).
 - `view.rs` → `View`, `Aged` → the last feedback of each node, proxy leader and matchmaker, and
   its age in ticks of the holder of the view.
-- `rules.rs` → `evaluate` → the ordered table of rules 1 to 14 in its doc; the first rule whose
+- `rules.rs` → `evaluate` → the ordered table of rules 1 to 14 and the matchmaker rule (items M1, M2,
+  M3) in its doc; the first rule whose
   guard holds gives the decision. `rules/tests.rs` → one table test for each rule and its
   negative, on a majority and on a grid.
 - `examples/heal.rs` → four rules in a row, on feedback written by hand.

@@ -151,14 +151,41 @@ fn chosen(matchmaker: &mut Matchmaker, generation: u64, successor: &MatchmakerSe
 fn an_active_matchmaker_declares_its_registry() {
     let mut matchmaker = fresh(0);
     assert_eq!(
-        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        plan(&matchmaker, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Keep,
         "an empty registry needs nothing"
     );
     register(&mut matchmaker, 1, &[1, 2, 3]);
     assert_eq!(
-        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        plan(&matchmaker, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+}
+
+/// A view that did not change is kept, except at a renewal: a done move
+/// of the nodes in a simulation can have superseded it.
+#[test]
+fn an_unchanged_view_is_declared_again_only_when_a_batch_writes() {
+    let mut matchmaker = fresh(0);
+    register(&mut matchmaker, 1, &[1, 2, 3]);
+    let declared = Declared::View(vec![names(&[1, 2, 3])]);
+    assert_eq!(
+        plan(&matchmaker, &declared, View::Durable, false, hosts),
+        Plan::Keep
+    );
+    assert_eq!(
+        plan(&matchmaker, &declared, View::Durable, true, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+    // A batch that writes renews the view before the write, too.
+    assert_eq!(
+        plan(&matchmaker, &declared, View::Writing, true, hosts),
+        Plan::Declare(vec![names(&[1, 2, 3])])
+    );
+    assert_eq!(
+        plan(&fresh(1), &Declared::Withdrawn, View::Durable, true, hosts),
+        Plan::Keep,
+        "a withdrawn view stays withdrawn"
     );
 }
 
@@ -173,7 +200,7 @@ fn a_frozen_matchmaker_keeps_its_registry_across_a_reboot() {
     let rebooted = reboot(&matchmaker);
     assert_eq!(rebooted.phase(), MatchmakerPhase::Stopped);
     assert_eq!(
-        plan(&rebooted, &Declared::Nothing, View::Durable, hosts),
+        plan(&rebooted, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Declare(vec![names(&[1, 2, 3]), names(&[5, 6, 7])])
     );
 }
@@ -187,27 +214,33 @@ fn a_replaced_matchmaker_withdraws_its_view() {
     stop(&mut matchmaker);
     let last = Declared::View(vec![names(&[1, 2, 3])]);
     assert_eq!(
-        plan(&matchmaker, &last, View::Durable, hosts),
+        plan(&matchmaker, &last, View::Durable, false, hosts),
         Plan::Keep,
         "a frozen matchmaker with no successor keeps its view"
     );
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
     assert_eq!(
-        plan(&matchmaker, &last, View::Writing, hosts),
+        plan(&matchmaker, &last, View::Writing, false, hosts),
         Plan::Keep,
         "the successor is not durable yet"
     );
     assert_eq!(
-        plan(&matchmaker, &last, View::Durable, hosts),
+        plan(&matchmaker, &last, View::Durable, false, hosts),
         Plan::Withdraw
     );
     assert_eq!(
-        plan(&matchmaker, &Declared::Withdrawn, View::Durable, hosts),
+        plan(
+            &matchmaker,
+            &Declared::Withdrawn,
+            View::Durable,
+            false,
+            hosts
+        ),
         Plan::Keep
     );
     let rebooted = reboot(&matchmaker);
     assert_eq!(
-        plan(&rebooted, &Declared::Nothing, View::Durable, hosts),
+        plan(&rebooted, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Withdraw
     );
 }
@@ -223,7 +256,7 @@ fn a_member_of_the_successor_keeps_its_view_until_it_activates() {
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
     assert_eq!(matchmaker.phase(), MatchmakerPhase::Stopped);
     assert_eq!(
-        plan(&matchmaker, &Declared::Nothing, View::Durable, hosts),
+        plan(&matchmaker, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Declare(vec![names(&[1, 2, 3])])
     );
 }
@@ -239,8 +272,8 @@ fn an_activated_member_declares_the_registry_it_activated_on() {
     let last = Declared::View(vec![names(&[5, 6, 7])]);
     chosen(&mut spare, 0, &successor);
     assert_eq!(spare.phase(), MatchmakerPhase::Active);
-    assert_eq!(plan(&spare, &last, View::Writing, hosts), Plan::Keep);
-    assert_eq!(plan(&spare, &last, View::Durable, hosts), Plan::Keep);
+    assert_eq!(plan(&spare, &last, View::Writing, false, hosts), Plan::Keep);
+    assert_eq!(plan(&spare, &last, View::Durable, false, hosts), Plan::Keep);
 }
 
 /// A replaced member whose bootstrap lost the decree drops it, and
@@ -258,7 +291,7 @@ fn a_replaced_member_whose_bootstrap_lost_withdraws() {
         "the lost bootstrap goes"
     );
     assert_eq!(
-        plan(&matchmaker, &last, View::Durable, hosts),
+        plan(&matchmaker, &last, View::Durable, false, hosts),
         Plan::Withdraw
     );
 }
@@ -273,7 +306,13 @@ fn a_replaced_matchmaker_declares_a_later_bootstrap() {
     chosen(&mut matchmaker, 0, &set(1, &[0, 3, 4]));
     bootstrap(&mut matchmaker, &set(2, &[1, 3, 4]), 5, &[8, 9, 10]);
     assert_eq!(
-        plan(&matchmaker, &Declared::Withdrawn, View::Durable, hosts),
+        plan(
+            &matchmaker,
+            &Declared::Withdrawn,
+            View::Durable,
+            false,
+            hosts
+        ),
         Plan::Declare(vec![names(&[8, 9, 10])])
     );
 }
@@ -284,12 +323,12 @@ fn a_replaced_matchmaker_declares_a_later_bootstrap() {
 fn a_spare_declares_only_its_bootstraps() {
     let mut spare = fresh(4);
     assert_eq!(
-        plan(&spare, &Declared::Nothing, View::Durable, hosts),
+        plan(&spare, &Declared::Nothing, View::Durable, false, hosts),
         Plan::Withdraw
     );
     bootstrap(&mut spare, &set(1, &[0, 3, 4]), 2, &[5, 6, 7]);
     assert_eq!(
-        plan(&spare, &Declared::Withdrawn, View::Writing, hosts),
+        plan(&spare, &Declared::Withdrawn, View::Writing, false, hosts),
         Plan::Declare(vec![names(&[5, 6, 7])])
     );
 }

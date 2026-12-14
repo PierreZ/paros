@@ -1,6 +1,6 @@
 //! The loop of a node: a `ColocatedNode` of paros-consensus, its storage,
-//! its network and its clock, and the handover of the matchmaker set that
-//! the node runs ([`handover`]).
+//! its network and its clock, and what the node does with the matchmaker
+//! set, which a journal controller owns ([`handover`]).
 
 mod handover;
 mod resend;
@@ -11,13 +11,11 @@ use std::time::Duration;
 use moonpool_buggify::hint;
 use moonpool_buggify::shard::Replication;
 use paros_consensus::journal::{Command, Control, Entry, Outcome};
-use paros_consensus::membership::{
-    AcceptorConfig, MatchmakerGeneration, MatchmakerId, QuorumSystem,
-};
+use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
 use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
-use paros_consensus::{Ballot, ColocatedNode, MatchmakerReconfigurer, NodeId, Slot, WriteOp};
+use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, WriteOp};
 
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random, Storage};
@@ -64,21 +62,7 @@ struct Node<'a, S, N> {
     config: &'a JournalConfig,
     core: ColocatedNode,
     storage: S,
-    /// The storage of the round of the handover's decree.
     network: N,
-    /// The handover of the matchmaker set that this node runs, if any.
-    handover: MatchmakerReconfigurer,
-    /// The beats before the next re-send of the handover.
-    handover_resend_in: u64,
-    /// The beats with no progress after which this node gives up its
-    /// handover ([`handover::patience_after_give_up`]).
-    handover_patience: u64,
-    /// The generation of the believed matchmaker set when the patience was
-    /// last set: a newer set starts again at the configured stall.
-    patience_generation: Option<MatchmakerGeneration>,
-    /// The matchmakers that this node taught the believed set since the
-    /// last beat: at most one lesson per matchmaker and beat.
-    taught: BTreeSet<MatchmakerId>,
     /// The wait between two re-sends of the open rounds.
     resend: Resend,
     /// The calls proposed in a slot, by slot.
@@ -94,10 +78,6 @@ struct Node<'a, S, N> {
     /// the leader: the hosts of the configurations before the move, and of
     /// the configuration it leads with.
     declared: Option<(Vec<Vec<String>>, Vec<String>)>,
-    /// The matchmaker sets that this node last declared to a simulation:
-    /// the hosts of the set it believes, and of the target of the handover
-    /// it runs.
-    declared_matchmakers: Option<(Vec<String>, Option<Vec<String>>)>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -194,21 +174,12 @@ where
         core,
         storage,
         network,
-        // The reconfigurer keeps nothing on disk: each run of the task draws
-        // a new run id, which its decree ballots carry (#1766 (matchmaker
-        // failure: one owner), rule 4).
-        handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
-        handover_resend_in: 0,
-        handover_patience: config.tunables.handover_stall_ticks,
-        patience_generation: None,
-        taught: BTreeSet::new(),
         resend: Resend::new(config.tunables.resend_max_ticks),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
         next_read: 0,
         declared: None,
-        declared_matchmakers: None,
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -221,14 +192,12 @@ where
         }
         node.drain().await?;
         node.declare();
-        node.declare_matchmakers();
         let wait = next_beat.saturating_sub(clock.now());
         // A due beat goes first: `first` polls the network before the clock,
         // so steady traffic would otherwise starve the beats (heartbeats,
         // resends, election timeouts, the expiry of calls).
         if wait.is_zero() {
             node.beat();
-            node.beat_handover(&random).await?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
                 return Ok(());
@@ -244,7 +213,6 @@ where
             }
             First::Right(()) => {
                 node.beat();
-                node.beat_handover(&random).await?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
                     return Ok(());
@@ -273,7 +241,7 @@ where
     async fn take(&mut self, packet: Packet) -> Result<Flow, TaskError> {
         match packet {
             Packet::Peer { message, .. } => self.core.step(message),
-            Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply).await?,
+            Packet::FromMatchmaker(reply) => self.take_matchmaker_answer(reply),
             Packet::Call { reply_to, id, call } => {
                 if !self.take_once(&reply_to, id) {
                     return Ok(Flow::Go);
@@ -440,7 +408,6 @@ where
             pool: self.core.pool().to_vec(),
             moving,
             matchmakers,
-            handing_over: self.handover.is_busy(),
         })
     }
 
@@ -562,36 +529,7 @@ where
                 }
                 answer
             }
-            ClientCall::HandOver {
-                generation,
-                matchmakers,
-            } => self.hand_over(generation, matchmakers).await?,
-            ClientCall::FinishHandover { target, .. }
-                if target.is_empty()
-                    || !target
-                        .iter()
-                        .all(|id| self.config.matchmakers.contains_key(id)) =>
-            {
-                ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)
-            }
-            ClientCall::FinishHandover { generation, target } => {
-                if self.finish(generation, target).await? {
-                    probe!(
-                        reachable,
-                        "paros-journal: handover: a controller order finishes it"
-                    );
-                    ClientAnswer::HandingOver(generation)
-                } else {
-                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
-                }
-            }
-            ClientCall::Republish { set, matchmaker } => {
-                if self.republish_ordered(&set, matchmaker).await {
-                    ClientAnswer::HandingOver(set.generation)
-                } else {
-                    ClientAnswer::ChangeRefused(ChangeRefusal::Stale)
-                }
-            }
+            ClientCall::Publish { set } => self.learn(&set),
             ClientCall::StepDown { ballot } => self.step_down(ballot),
             call => return Ok(Err(call)),
         };
@@ -654,14 +592,15 @@ where
                 seen,
             }),
             // `take` answers a retirement, and `change` the calls that
-            // change or read the members.
+            // change or read the members. A handover is a call to a journal
+            // controller, the one owner of the matchmaker set: a node
+            // answers nothing to it.
             ClientCall::Retire
             | ClientCall::Members
             | ClientCall::Reconfigure { .. }
-            | ClientCall::HandOver { .. }
-            | ClientCall::FinishHandover { .. }
-            | ClientCall::Republish { .. }
-            | ClientCall::StepDown { .. } => return Ok(()),
+            | ClientCall::Publish { .. }
+            | ClientCall::StepDown { .. }
+            | ClientCall::HandOver { .. } => return Ok(()),
         };
         let proposed = match &command {
             Command::Write(entry) => self.core.propose(entry.clone()),
@@ -835,7 +774,7 @@ fn mark_answer(answer: &ClientAnswer) {
         ClientAnswer::HandingOver(_) => {
             probe!(
                 reachable,
-                "paros-journal: a node answers a handover started"
+                "paros-journal: a node answers the set it believes"
             );
         }
         ClientAnswer::ChangeRefused(refusal) => mark_change_refused(*refusal),
@@ -967,14 +906,10 @@ fn mark_change_refused(refusal: ChangeRefusal) {
             );
         }
         // Only a leader whose round counter reached its last value meets
-        // it: no run opens that many rounds.
-        ChangeRefusal::RoundExhausted => {}
-        ChangeRefusal::HandingOver => {
-            probe!(
-                reachable,
-                "paros-journal: a node refuses a change: handing over"
-            );
-        }
+        // `RoundExhausted`: no run opens that many rounds. Only a journal
+        // controller refuses a handover while it runs one (`HandingOver`);
+        // a node never answers it.
+        ChangeRefusal::RoundExhausted | ChangeRefusal::HandingOver => {}
     }
 }
 
@@ -989,10 +924,6 @@ mod tests {
     use paros_consensus::Value;
     use paros_consensus::contract::MemStorage;
     use paros_consensus::journal::{JournalId, LeaderUuid, Seq};
-    use paros_consensus::matchmaker::{
-        FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchmakerPhase,
-        ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
-    };
     use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 
     use super::*;
@@ -1184,21 +1115,35 @@ mod tests {
     }
 
     #[test]
-    fn a_finish_toward_a_matchmaker_outside_the_pool_is_refused() {
+    fn a_published_set_moves_the_belief_and_an_older_one_does_not() {
         let config = journal(1);
-        for target in [vec![], vec![MatchmakerId(0), MatchmakerId(99)]] {
-            let finish = ClientCall::FinishHandover {
-                generation: MatchmakerGeneration(0),
-                target: target.clone(),
-            };
-            // A stop toward such a target would wait for ever for a member
-            // with no address; the node sends none and says why.
-            assert_eq!(
-                answer_of(&config, finish),
-                Some(ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember)),
-                "target {target:?}"
-            );
-        }
+        let set = |generation, members: [u64; 3]| {
+            MatchmakerSet::new(
+                MatchmakerGeneration(generation),
+                members.map(MatchmakerId).to_vec(),
+            )
+        };
+        // A controller tells the node of a later set: the node believes it.
+        assert_eq!(
+            answer_of(
+                &config,
+                ClientCall::Publish {
+                    set: set(1, [0, 1, 2])
+                }
+            ),
+            Some(ClientAnswer::HandingOver(MatchmakerGeneration(1)))
+        );
+        // The set the node boots on is generation 0; a publish of it keeps
+        // the belief where it is.
+        assert_eq!(
+            answer_of(
+                &config,
+                ClientCall::Publish {
+                    set: set(0, [0, 1, 2])
+                }
+            ),
+            Some(ClientAnswer::HandingOver(MatchmakerGeneration(0)))
+        );
     }
 
     #[test]
@@ -1288,94 +1233,5 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    /// The `Chosen` lessons that node 1 sends after it learned the set
-    /// {0, 1, 2} of generation 1 (the journal starts on {0, 1, 2, 3}) and
-    /// then met each refusal of `refusers`, all for generation 0.
-    fn lessons_after(refusers: &[u64]) -> Vec<Address> {
-        let matchmakers = [0, 1, 2, 3].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
-        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
-        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
-        let set_of = |generation, members: &[u64]| {
-            MatchmakerSet::new(
-                MatchmakerGeneration(generation),
-                members.iter().copied().map(MatchmakerId).collect(),
-            )
-        };
-        let newer = set_of(1, &[0, 1, 2]);
-        let script = Script::default();
-        script
-            .inbox
-            .lock()
-            .unwrap()
-            .push_back(Packet::FromMatchmaker(FromMatchmaker::Match(MatchReply {
-                matchmaker: MatchmakerId(0),
-                to: NodeId(1),
-                ballot: Ballot::default(),
-                generation: MatchmakerGeneration(0),
-                outcome: MatchOutcome::Refused(MatchRefusal::Generation {
-                    current: newer.clone(),
-                }),
-            })));
-        for &from in refusers {
-            script
-                .inbox
-                .lock()
-                .unwrap()
-                .push_back(Packet::FromMatchmaker(FromMatchmaker::Reconfigure(
-                    ReconfigureReply {
-                        matchmaker: MatchmakerId(from),
-                        outcome: ReconfigureOutcome::Refused {
-                            current: set_of(0, &[0, 1, 2, 3]),
-                            phase: MatchmakerPhase::Stopped,
-                            successor: None,
-                        },
-                    },
-                )));
-        }
-        let image = MemStorage::new(config.node_config(NodeId(1)));
-        let run = run_node(
-            &config,
-            NodeId(1),
-            Sink(Some(image)),
-            &script,
-            Unused,
-            Unused,
-        );
-        let mut run = pin!(run);
-        let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..refusers.len() + 4 {
-            assert!(run.as_mut().poll(&mut cx).is_pending(), "the node runs");
-        }
-        assert!(script.inbox.lock().unwrap().is_empty(), "every packet read");
-        let sent = script.sent.lock().unwrap();
-        sent.iter()
-            .filter_map(|(to, packet)| match packet {
-                Packet::ToMatchmaker(ToMatchmaker::Reconfigure(ReconfigureRequest {
-                    purpose: ReconfigurePurpose::Chosen { successor, .. },
-                    ..
-                })) if *successor == newer => Some(to.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn a_node_teaches_a_stale_member_of_its_set_once_a_beat() {
-        assert_eq!(
-            lessons_after(&[1, 1, 1]),
-            vec![Address::from("mm-1")],
-            "one lesson, however often the member refuses in one beat"
-        );
-    }
-
-    #[test]
-    fn a_node_never_teaches_a_matchmaker_outside_its_set() {
-        assert_eq!(
-            lessons_after(&[3, 3, 1]),
-            vec![Address::from("mm-1")],
-            "a matchmaker that the set left out cannot apply the lesson; a member can"
-        );
     }
 }

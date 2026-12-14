@@ -29,7 +29,7 @@ use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, Prox
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::node::ReconfigureResult;
 use paros_consensus::{Ballot, NodeId};
-use paros_controller::{Decision, Order, Policy, Spares, View, evaluate};
+use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
 
 use super::{Cluster, ClusterEvent, Mutant, reach};
 use crate::oracle::healed::{Facts, HEALED, judge, judge_hand_over, judge_order};
@@ -48,7 +48,7 @@ pub(super) const LAG: usize = 8;
 /// the 200 settle rounds that bound goal 2 here.
 ///
 /// A matchmaker of the set in force is stuck once the set served for 32
-/// control rounds and it still does not serve it (rule 3b): longer than a
+/// control rounds and it still does not serve it (item M2): longer than a
 /// handover takes to publish its `Chosen` to every member here.
 pub const POLICY: Policy = Policy {
     max_age: 4,
@@ -145,9 +145,21 @@ impl Cluster {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
         }
-        if !chaos && let Decision::Order(order @ Order::HandOver { leader, .. }) = &fresh {
-            let set = self.matchmaker_set_of(*leader);
-            judge_hand_over(order, &set, |id| self.serves(id, &set));
+        // The judge takes the set from the cluster, never from the order:
+        // the set that the first leader that runs believes. An order of
+        // another generation is a stopped set (item M1) or a stale view,
+        // and the matchmakers refuse it.
+        if !chaos
+            && let Decision::Order(order @ Order::RunHandover { set, .. }) = &fresh
+            && let Some(believed) = self
+                .leaders()
+                .first()
+                .and_then(|leader| self.node(*leader).live.as_ref())
+                .and_then(|node| node.matchmaker_set().cloned())
+            && believed.generation == set.generation
+        {
+            let members = believed.members();
+            judge_hand_over(order, members, |id| self.serves(id, members));
         }
         for decision in [fresh, stale] {
             if let Decision::Order(order) = decision {
@@ -288,26 +300,18 @@ impl Cluster {
                 node.step_down();
                 self.drain_node(leader, cx);
             }
-            // An owner of the set carries both, from the set that the leader
-            // believes: toward the controller's own target for a stopped
-            // set, or toward the set that replaces a stuck member.
-            Order::FinishHandover {
-                leader,
-                generation,
-                target,
-            }
-            | Order::HandOver {
-                leader,
-                generation,
-                target,
-            } => {
-                self.carry_handover(leader, generation, target, cx);
-            }
-            Order::Republish {
-                leader,
+            // An owner of the set runs it: toward the controller's own
+            // target for a stopped set, or toward the set that replaces a
+            // stuck member.
+            Order::RunHandover { set, target } => self.carry_handover(&set, target, cx),
+            Order::Publish {
                 set,
-                matchmaker,
-            } => self.republish_ordered(leader, &set, matchmaker, cx),
+                to: Learner::Matchmaker(matchmaker),
+            } => self.publish_to_matchmaker(&set, matchmaker, cx),
+            Order::Publish {
+                set,
+                to: Learner::Node(node),
+            } => self.publish_to_node(&set, node, cx),
         }
     }
 

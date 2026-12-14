@@ -785,19 +785,20 @@ Cargo workspace, every package under `crates/`. Each crate's `AGENTS.md` is its 
 - `crates/lib/paros-journal` — the journal as a library (stage 1 of the journal plan),
   layer 2: the tasks of one journal (one plain loop for each role: a node, a matchmaker),
   the handle with the four calls and the calls of an operator that changes the nodes
-  and the matchmakers (members, reconfigure, retire, hand the matchmakers over; a node
-  runs a handover only on an order, with no disk), the `shard!`
+  and the matchmakers (members, reconfigure, retire, hand the matchmakers over, a call to a
+  journal controller), the `shard!`
   declarations of the holders of its data, and the four traits a program implements
   (storage, network, clock, random). Pure: its crates outside the workspace are `moonpool-buggify`,
   for its `hint!` marks (`FAULT_MARKS` of `scripts/layers.sh`), and, behind its
   default feature `assertions`, `moonpool-assertions`, for its `probe!` marks
   (observation only). It also runs the rules
   of `paros-controller` as one more task, the journal controller, which replaces a node
-  that stays silent with a spare; a node whose storage holds no identity mark (a wiped
+  that stays silent with a spare and is the one owner of the matchmaker set (it runs
+  each handover itself, with no disk); a node whose storage holds no identity mark (a wiped
   disk) never runs under its id again. Its example `journal` runs three nodes, two spare
   nodes, three matchmakers, a spare matchmaker, a controller and a handle in memory,
-  with a small executor of its own, moves the journal onto a spare node, hands the
-  matchmakers over to a set with the spare matchmaker, and heals a wiped node.
+  with a small executor of its own, moves the journal onto a spare node, asks the
+  controller to hand the matchmakers over to a set with the spare matchmaker, and heals a wiped node.
 - `crates/lib/paros-journal-moonpool` — the moonpool side of the journal, layer 6 (an
   adapter): the network of paros-journal on moonpool-rpc (one protobuf envelope, one
   one-way method for each kind of packet, well-known endpoints, fault points for a repeated

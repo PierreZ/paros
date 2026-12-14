@@ -2,9 +2,10 @@
 //! that the journal started from ever ending, and the judge of the quiet
 //! tail ([`crate::judge::settle`]) must turn red on it.
 //!
-//! A break is a thin wrapper around the network of a node ([`Planted`]):
+//! A break is a thin wrapper around the network of a node or a controller
+//! ([`Planted`]):
 //! it drops, for good, the packets that one step of a change needs. The
-//! code of the node does not know it. So each break is a journal that
+//! code of the task does not know it. So each break is a journal that
 //! never settles, and no other part of the journal changes.
 
 use std::io;
@@ -48,9 +49,10 @@ impl Break {
     }
 }
 
-/// The network of a node, with the planted break of the seed, if any.
+/// The network of a node or of a journal controller, with the planted
+/// break of the seed, if any.
 pub struct Planted<N> {
-    /// The network of the node.
+    /// The network of the task.
     pub inner: N,
     /// The break, `None` for the journal as it is.
     pub planted: Option<Break>,

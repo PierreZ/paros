@@ -43,7 +43,14 @@ where
         Matchmaker::new(&config.matchmaker_config(id), &image, config.core_limits());
     drop(image);
     let mut declared = Declared::Nothing;
-    declare(config, &matchmaker, &network, &mut declared, View::Durable);
+    declare(
+        config,
+        &matchmaker,
+        &network,
+        &mut declared,
+        View::Durable,
+        false,
+    );
     loop {
         let packet = network.receive().await.map_err(TaskError::Network)?;
         // A request of a node, or a controller that asks for the feedback,
@@ -59,14 +66,34 @@ where
             _ => continue,
         };
         matchmaker.step(request);
+        // A done move of the nodes supersedes, in the book of a
+        // simulation, every stable view of the configuration it left, the
+        // view of this matchmaker too, though its registry still holds
+        // that configuration until a garbage collection lets it go. The
+        // matchmaker cannot see the move. Its dropped view matters again
+        // only when a batch makes the registry it declares needed again (a
+        // registration, a raised watermark), so a batch that writes renews
+        // the view even when it did not change, before the write; a
+        // request that writes nothing renews nothing. A renewed view can end
+        // a node move whose target is the one configuration it holds: this
+        // matchmaker then let the old configuration go, and a matchmaker
+        // that still holds it declares it in its own view.
+        let renew = !matchmaker.ready().writes().is_empty();
         // The step applied its batch to the registry in memory. A
         // registration is declared before the batch is written: a crash
         // after the write and before a later declaration leaves it on the
         // disk, and the simulation holds on it from now on. The view keeps
         // what the disk still holds until the write returns.
-        declare(config, &matchmaker, &network, &mut declared, View::Writing);
+        declare(
+            config,
+            &matchmaker,
+            &network,
+            &mut declared,
+            View::Writing,
+            renew,
+        );
         let ready = matchmaker.ready();
-        if !ready.writes().is_empty() {
+        if renew {
             storage
                 .persist(ready.writes())
                 .await
@@ -78,9 +105,16 @@ where
         // The batch is durable: the view is what the matchmaker holds
         // alone, so a raised watermark lets the configurations below it go
         // (an empty registry keeps the last view: stricter, never looser).
-        declare(config, &matchmaker, &network, &mut declared, View::Durable);
+        declare(
+            config,
+            &matchmaker,
+            &network,
+            &mut declared,
+            View::Durable,
+            false,
+        );
         for (to, reply) in replies {
-            if let Some(address) = config.nodes.get(&to) {
+            if let Some(address) = config.sender(to) {
                 let _ = network.send(address, Packet::FromMatchmaker(reply)).await;
             }
         }
@@ -124,21 +158,22 @@ enum Plan {
 }
 
 /// Declares to a simulation the configurations that `matchmaker` holds,
-/// with `view`, when they changed since `declared` ([`crate::shard`],
-/// [`plan`]).
+/// with `view`, when they changed since `declared`, or when `renew` asks
+/// for it ([`crate::shard`], [`plan`]).
 fn declare<N: Network>(
     config: &JournalConfig,
     matchmaker: &Matchmaker,
     network: &N,
     declared: &mut Declared,
     view: View,
+    renew: bool,
 ) {
     if !moonpool_buggify::shard::is_active() {
         return;
     }
     let host = |address: &Address| network.host(address);
     let hosts = |acceptors: &AcceptorConfig| shard::hosts(config, acceptors.members(), &host);
-    match plan(matchmaker, declared, view, hosts) {
+    match plan(matchmaker, declared, view, renew, hosts) {
         Plan::Keep => {}
         Plan::Declare(configurations) => {
             shard::declare_registry(config, matchmaker.id(), &configurations);
@@ -171,6 +206,9 @@ fn declare<N: Network>(
 ///   a chosen set declared before the set is chosen, and each member
 ///   declares before it activates.
 /// - A batch that is being written also keeps the last view.
+/// - A view that did not change is declared again only to renew it
+///   (`renew`, a batch that writes: a done move of the nodes can have
+///   superseded it in the book of a simulation).
 /// - A matchmaker that holds nothing (a frozen one that a chosen successor
 ///   replaced, or one that is not active and holds no bootstrap) withdraws
 ///   its view once that is durable. The members of the successor declared
@@ -180,6 +218,7 @@ fn plan(
     matchmaker: &Matchmaker,
     declared: &Declared,
     view: View,
+    renew: bool,
     hosts: impl Fn(&AcceptorConfig) -> Vec<String>,
 ) -> Plan {
     let phase = matchmaker.phase();
@@ -221,7 +260,7 @@ fn plan(
         }
         return Plan::Keep;
     }
-    if configurations == last {
+    if configurations == last && !renew {
         return Plan::Keep;
     }
     Plan::Declare(configurations)

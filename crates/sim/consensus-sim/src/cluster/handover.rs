@@ -267,27 +267,17 @@ impl Cluster {
         true
     }
 
-    /// A controller's `FinishHandover` or `HandOver`: the first owner that
-    /// runs and runs no handover takes it, from the set that the node
-    /// `leader` believes, when it is the generation of the order.
+    /// A controller's `RunHandover` (items M1 and M2 of
+    /// `paros_controller::rules`): the first owner that runs and runs no
+    /// handover takes it, from the set that the controller sees in force.
+    /// An owner that a stale controller sends to a set that is not in force
+    /// meets refusals, and gives the handover up.
     pub(super) fn carry_handover(
         &mut self,
-        leader: NodeId,
-        generation: MatchmakerGeneration,
+        set: &MatchmakerSet,
         target: Vec<MatchmakerId>,
         cx: &mut Cx<'_, Self>,
     ) {
-        let Some(believed) = self
-            .node(leader)
-            .live
-            .as_ref()
-            .and_then(|node| node.matchmaker_set().cloned())
-        else {
-            return;
-        };
-        if believed.generation != generation {
-            return;
-        }
         let idle = (0..OWNERS).find(|&index| {
             self.owners[Self::index(index)]
                 .live
@@ -295,7 +285,7 @@ impl Cluster {
                 .is_some_and(|owner| !owner.reconfigurer.is_busy())
         });
         if let Some(index) = idle {
-            let _ = self.start_owner(index, &believed, target, cx);
+            let _ = self.start_owner(index, set, target, cx);
         }
     }
 
@@ -653,18 +643,37 @@ impl Cluster {
         sets
     }
 
-    /// The driver of node `id` carries the controller's `Republish` (rule
-    /// 15): it tells matchmaker `to` that `set` was chosen, when the node
-    /// runs.
-    pub(super) fn republish_ordered(
+    /// A controller's `Publish` to a matchmaker (item M3 of
+    /// `paros_controller::rules`): the first owner that runs tells
+    /// matchmaker `to` that `set` was chosen.
+    pub(super) fn publish_to_matchmaker(
         &mut self,
-        id: NodeId,
         set: &MatchmakerSet,
         to: MatchmakerId,
         cx: &mut Cx<'_, Self>,
     ) {
-        if self.node(id).live.is_some() && set.generation.0 > 0 {
-            Self::republish(id, to, set, cx);
+        let running = (0..OWNERS).find(|&index| self.owners[Self::index(index)].live.is_some());
+        if let Some(index) = running
+            && set.generation.0 > 0
+        {
+            Self::republish(Self::owner_id(index), to, set, cx);
+        }
+    }
+
+    /// A controller's `Publish` to a node (item M3): the driver of node
+    /// `id` hands `set` to the node, which learns it when it is later than
+    /// the set it believes.
+    pub(super) fn publish_to_node(
+        &mut self,
+        set: &MatchmakerSet,
+        id: NodeId,
+        cx: &mut Cx<'_, Self>,
+    ) {
+        let Some(node) = self.node_mut(id).live.as_mut() else {
+            return;
+        };
+        if node.learn_matchmakers(set) {
+            self.drain_node(id, cx);
         }
     }
 

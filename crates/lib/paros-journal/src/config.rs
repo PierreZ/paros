@@ -58,6 +58,10 @@ pub enum Role {
     /// A matchmaker of Matchmaker Paxos: it keeps the configuration of each
     /// ballot.
     Matchmaker(MatchmakerId),
+    /// A journal controller: it heals the journal, and it is the one owner
+    /// of the matchmaker set. Its id is no node id: a matchmaker answers
+    /// it at its address ([`JournalConfig::sender`]).
+    Controller(NodeId),
 }
 
 impl Role {
@@ -67,6 +71,7 @@ impl Role {
         match self {
             Role::Node(_) => "node",
             Role::Matchmaker(_) => "matchmaker",
+            Role::Controller(_) => "controller",
         }
     }
 }
@@ -93,12 +98,14 @@ pub struct Tunables {
     /// `call_timeout / tick`, or a node drops a call that its handle still
     /// waits for (the default keeps 10 s against 3 s).
     pub pending_ticks: u64,
-    /// How many beats a handover of the matchmaker set may first run with
-    /// no progress before its node gives it up. Each give-up doubles that
-    /// patience, up to 64 times this value, so a short stall cannot give up
-    /// every attempt in a loop; it starts again here once the node believes
-    /// a newer set. A node that meets the stopped set finishes it later, and
-    /// the operator can ask again. Floor: above zero.
+    /// How many beats of its controller a handover of the matchmaker set
+    /// may first run with no progress before the controller gives it up.
+    /// Each give-up doubles that patience, up to 64 times this value, so a
+    /// short stall cannot give up every attempt in a loop; it starts again
+    /// here once the matchmakers in the controller's view report a newer
+    /// set. A controller that meets the stopped set finishes it later (item
+    /// M1 of `paros_controller::rules`), and the operator can ask again.
+    /// Floor: above zero.
     pub handover_stall_ticks: u64,
     /// The most beats between two re-sends of the open rounds of a leader.
     /// The wait doubles at each re-send and halves at each decision, so a
@@ -224,6 +231,13 @@ pub struct JournalConfig {
     /// The matchmakers of the first set, sorted. Every other matchmaker of
     /// [`JournalConfig::matchmakers`] is a spare.
     pub matchmaker_members: Vec<MatchmakerId>,
+    /// The address of each journal controller
+    /// ([`crate::task::run_controller`]), by its id. A controller owns the
+    /// matchmaker set: its handover requests name it by this id, and a
+    /// matchmaker sends the answers to its address. The ids are not ids of
+    /// [`JournalConfig::nodes`]. A journal with no controller never heals
+    /// and never hands its matchmakers over.
+    pub controllers: BTreeMap<NodeId, Address>,
     /// The limits of the core. The tasks run the core under
     /// [`JournalConfig::core_limits`]: these, with a page byte budget of
     /// at most one write.
@@ -254,6 +268,7 @@ impl JournalConfig {
             nodes,
             matchmaker_members: matchmakers.keys().copied().collect(),
             matchmakers,
+            controllers: BTreeMap::new(),
             limits: Limits::DEFAULT,
             tunables: Tunables::DEFAULT,
         };
@@ -327,6 +342,34 @@ impl JournalConfig {
         self
     }
 
+    /// The same journal, with these journal controllers.
+    ///
+    /// # Panics
+    ///
+    /// When a controller has the id of a node of the journal: a matchmaker
+    /// would send its answers to the node.
+    #[must_use]
+    pub fn with_controllers(
+        mut self,
+        controllers: impl IntoIterator<Item = (NodeId, Address)>,
+    ) -> Self {
+        self.controllers = controllers.into_iter().collect();
+        assert!(
+            self.controllers
+                .keys()
+                .all(|id| !self.nodes.contains_key(id)),
+            "a controller id is not a node id"
+        );
+        self
+    }
+
+    /// The address of the node or of the journal controller `id`: where a
+    /// matchmaker sends an answer to a request that `id` sent.
+    #[must_use]
+    pub fn sender(&self, id: NodeId) -> Option<&Address> {
+        self.nodes.get(&id).or_else(|| self.controllers.get(&id))
+    }
+
     /// The matchmakers that are not in the first set.
     #[must_use]
     pub fn spare_matchmakers(&self) -> Vec<MatchmakerId> {
@@ -337,8 +380,9 @@ impl JournalConfig {
             .collect()
     }
 
-    /// Every task of the journal, with its address: the nodes, then the
-    /// matchmakers. A program runs each of them once.
+    /// Every task of the journal, with its address: the nodes, the
+    /// matchmakers, then the journal controllers. A program runs each of
+    /// them once.
     #[must_use]
     pub fn tasks(&self) -> Vec<(Role, Address)> {
         let nodes = self
@@ -349,7 +393,11 @@ impl JournalConfig {
             .matchmakers
             .iter()
             .map(|(id, address)| (Role::Matchmaker(*id), address.clone()));
-        nodes.chain(matchmakers).collect()
+        let controllers = self
+            .controllers
+            .iter()
+            .map(|(id, address)| (Role::Controller(*id), address.clone()));
+        nodes.chain(matchmakers).chain(controllers).collect()
     }
 
     /// The address of `role`, if the journal has it.
@@ -358,6 +406,7 @@ impl JournalConfig {
         match role {
             Role::Node(id) => self.nodes.get(&id),
             Role::Matchmaker(id) => self.matchmakers.get(&id),
+            Role::Controller(id) => self.controllers.get(&id),
         }
     }
 

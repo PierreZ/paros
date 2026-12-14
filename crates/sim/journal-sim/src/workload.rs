@@ -939,7 +939,6 @@ struct Read<'a> {
     generation: u64,
     matchmakers: &'a [TaskId],
     matchmaker_pool: &'a [TaskId],
-    handing_over: bool,
 }
 
 /// A change that a careful operator never makes, or makes rarely.
@@ -1095,7 +1094,6 @@ impl Operator<'_> {
                     generation,
                     matchmakers,
                     matchmaker_pool,
-                    handing_over,
                 },
             ) => {
                 let belief = &mut self.belief;
@@ -1106,7 +1104,7 @@ impl Operator<'_> {
                 belief.generation = *generation;
                 belief.matchmakers.clone_from(matchmakers);
                 belief.matchmaker_pool.clone_from(matchmaker_pool);
-                belief.handing_over = *handing_over;
+                belief.handing_over = false;
                 belief
                     .retired
                     .extend(self.system.retired(self.ctx).iter().copied());
@@ -1151,7 +1149,6 @@ impl Operator<'_> {
                 generation,
                 matchmakers,
                 matchmaker_pool,
-                handing_over,
             } = self.send(Change::Members).await
             else {
                 continue;
@@ -1161,9 +1158,7 @@ impl Operator<'_> {
                 assert_sometimes!(true, "journal-sim: the matchmakers handed over");
                 self.generation = generation;
             }
-            let hand_over = self.hand_over
-                && !handing_over
-                && (!self.moves || self.ctx.random().random_bool(0.3));
+            let hand_over = self.hand_over && (!self.moves || self.ctx.random().random_bool(0.3));
             let read = Read {
                 since,
                 members: &members,
@@ -1172,7 +1167,6 @@ impl Operator<'_> {
                 generation,
                 matchmakers: &matchmakers,
                 matchmaker_pool: &matchmaker_pool,
-                handing_over,
             };
             if let Some(edge) = self.edges.pick(
                 self.ctx.random(),
@@ -1288,9 +1282,7 @@ impl Operator<'_> {
                     generation: read.generation,
                     matchmakers: self.draw(pool, &[3, 5]),
                 };
-                if !read.handing_over
-                    && !matches!(self.send(first).await, ChangeAnswer::HandingOver(_))
-                {
+                if !matches!(self.send(first).await, ChangeAnswer::HandingOver(_)) {
                     return;
                 }
                 (read.generation, self.draw(pool, &[3, 5]))
@@ -1666,7 +1658,6 @@ async fn settle(
                 since,
                 members,
                 moving: false,
-                handing_over: false,
                 ..
             } = answer
                 && let Some(&lowest) = members.first()

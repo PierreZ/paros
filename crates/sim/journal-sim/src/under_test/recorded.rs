@@ -27,7 +27,9 @@ use moonpool_sim::assert_sometimes;
 use paros_consensus::contract::AcceptorWrite;
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback};
 use paros_consensus::journal::command_fingerprint;
-use paros_consensus::matchmaker::{MatchmakerHardState, MatchmakerWriteOp, RegistryStorage};
+use paros_consensus::matchmaker::{
+    MatchmakerHardState, MatchmakerWriteOp, ReconfigurePurpose, RegistryStorage, ToMatchmaker,
+};
 use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Message, NodeId, Slot, WriteOp};
 use paros_journal::config::Address;
@@ -365,11 +367,16 @@ pub struct Ordered<N> {
 
 impl<N: Network> Network for Ordered<N> {
     async fn send(&self, to: &Address, packet: Packet) -> io::Result<()> {
-        if let Packet::Call { call, .. } = &packet {
-            assert_sometimes!(
-                matches!(call, ClientCall::Republish { .. }),
+        match &packet {
+            Packet::ToMatchmaker(ToMatchmaker::Reconfigure(request)) => assert_sometimes!(
+                matches!(request.purpose, ReconfigurePurpose::Chosen { .. }),
                 "journal-sim: a controller tells a matchmaker the set in force"
-            );
+            ),
+            Packet::Call { call, .. } => assert_sometimes!(
+                matches!(call, ClientCall::Publish { .. }),
+                "journal-sim: a controller tells a node the set in force"
+            ),
+            _ => {}
         }
         self.inner.send(to, packet).await
     }

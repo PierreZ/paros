@@ -703,10 +703,10 @@ member again, and the bound turns that loop into a stop. The code's guard is a t
 held, a frozen majority left). So the model shows that the rule heals with the wait taken to its
 limit, not that a given timer is long enough.
 
-`handover-heal-3b/` keeps the model of rule 3b of the controller before the owner design until
-#1769 (the controller runs the handover) deletes it. The model of the core before the owner
-design (the target that a `Stop` names, the finish by a node, the first write at every member)
-left the tree with #1768.
+The models of the design before the owner left the tree: the core of a `Stop` that names a
+target, the finish by a node and the first write at every member with #1768, and rule 3b of the
+controller (`handover-heal-3b/`) with #1769 (the controller runs the handover), whose matchmaker
+rule follows `handover-heal/`.
 
 ### `handover-chain/`: a chain of handovers with clients that reach one member at a time, for #1230 (rules no check tests)
 

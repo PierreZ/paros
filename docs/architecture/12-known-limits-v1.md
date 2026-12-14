@@ -161,17 +161,15 @@ when its part is built again.
   delay (a table of the applied calls in the replicated state), is a change of the core: it
   needs Pierre's go.
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
-  judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). A handover publishes the
-  chosen set to a quorum of the old set and a quorum of the new one (quorum everywhere), so a
-  member of the old set that is not in the new one can stay frozen with no known successor.
-  It serves nothing: a node that meets it learns the set in force from the others, and finishes
-  nothing, since a finish needs the set that the node believes. The judge of the quiet tail
-  does not judge such a matchmaker; it judges each member of the set in force, and rule 15 of
-  `paros-controller` tells a member of the set in force that missed the publication. A
-  member of the set in force that lost its store cannot activate on that order (it holds no
-  bootstrap of the set): rule 15 orders the leader to tell it again at each evaluation while
-  its feedback is fresh, a cost of one `Chosen` per beat of the controller, until rule 3b of
-  `paros-controller` hands the set over off it (#1736), or to itself when no spare answers.
+  judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). **Closed** on 2026-12-14
+  (#1769 (the controller runs the handover)): a handover publishes the chosen set to a quorum
+  of the old set and a quorum of the new one (quorum everywhere), and item M3 of
+  `paros-controller` tells each other party that missed it: a member of the old set that
+  froze with no known successor, a member of the set in force that reports an older set, and a
+  node that believes one. A member of the set in force that lost its store cannot activate on
+  that (it holds no bootstrap of the set), and item M2 hands the set over off it, or to itself
+  when no spare answers. The quiet-tail judge of journal-sim now judges the members of the set
+  before the set in force too.
 - **L27. Bounds of the moonpool adapter and of a node's memory** (fresh review C5 of the stage 1
   close-out, 2026-12-12). These bounds are known and not checked at the call:
   - A node remembers each client call that it took, and each call that waits, for
@@ -206,8 +204,8 @@ when its part is built again.
     journal: it has one pool for every node, and only majorities.
   - **A lost matchmaker store is not healed under its id.** A wiped node never runs again
     under its id, and the controller moves the journal onto a spare. A matchmaker store with
-    no identity mark refuses every bootstrap, so it never serves again under its id, and rule
-    3b of `paros-controller` replaces it. journal-sim never wipes the disk of a matchmaker
+    no identity mark refuses every bootstrap, so it never serves again under its id, and item
+    M2 of `paros-controller` replaces it. journal-sim never wipes the disk of a matchmaker
     process, and no matchmaker store takes a storage fault: what a matchmaker does when its
     store fails is decided in #1770 (matchmaker faults in journal-sim).
   - **One journal for each set of tasks.** A `JournalConfig` names one `JournalId`, and each

@@ -98,6 +98,24 @@ fn a_configuration_keeps_a_majority_and_not_one_node_less() {
 }
 
 #[test]
+fn a_target_with_a_repeated_node_counts_it_once() {
+    let topology = topology();
+    let declared = declared(&topology, &[&[0, 1, 2]], None);
+    let history = history(&declared);
+    // Node 2 (process 3) lost. The journal takes the target [0, 2, 0] as
+    // {0, 2}, which the lost node leaves with no majority.
+    let edge = edge(&topology, &declared, &history, &[3], &[]);
+    assert!(!super::keeps_majority(
+        &edge,
+        &[TaskId(0), TaskId(2), TaskId(0)]
+    ));
+    assert!(super::keeps_majority(
+        &edge,
+        &[TaskId(0), TaskId(1), TaskId(2)]
+    ));
+}
+
+#[test]
 fn each_configuration_of_a_move_keeps_its_majority() {
     let topology = topology();
     // A move from [0, 1, 2] to [0, 2, 3]: node 3 lost alone is one of three

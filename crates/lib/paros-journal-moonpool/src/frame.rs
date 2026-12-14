@@ -358,7 +358,6 @@ mod tests {
                     pool,
                     moving: true,
                     matchmakers: set,
-                    handing_over: true,
                 }),
             },
         ]

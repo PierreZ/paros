@@ -21,7 +21,7 @@ pub const HEALED: &str = "the journal is whole again, or its controller holds fo
 /// of the cluster as it is never removes a member that runs again: a member
 /// that the leader missed while it was down in the chaos sends a fresh
 /// feedback once it runs. The same holds for a matchmaker: a handover of
-/// rule 3b removes only a member that does not serve the set in force.
+/// item M2 removes only a member that does not serve the set in force.
 pub const NO_FALSE_SILENCE: &str =
     "once the faults stop, a controller replaces no member that runs";
 
@@ -43,7 +43,7 @@ pub struct Facts<'a> {
     /// do not run, or they run and are not active in that set.
     pub unserved: &'a [MatchmakerId],
     /// The members of `unserved` that do not run: a member that runs gets
-    /// the set back from a handover of the set to itself (rule 3b).
+    /// the set back from a handover of the set to itself (item M2).
     pub unserved_down: &'a [MatchmakerId],
     /// Whether a matchmaker runs outside the matchmaker set in force.
     pub spare_matchmaker_runs: bool,
@@ -123,7 +123,7 @@ pub fn judge_hand_over(
     members: &[MatchmakerId],
     serves: impl Fn(MatchmakerId) -> bool,
 ) {
-    if let Order::HandOver { target, .. } = order {
+    if let Order::RunHandover { target, .. } = order {
         for &member in members {
             assert!(
                 target.contains(&member) || !serves(member),

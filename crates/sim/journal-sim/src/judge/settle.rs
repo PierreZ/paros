@@ -44,9 +44,12 @@
 //!    matchmaker reports) reports it stopped with no known successor: a
 //!    handover of it was left half done. Every matchmaker of the set in
 //!    force reported after the faults stopped, serves that generation and
-//!    is active. A matchmaker outside the set in force is not judged: a
-//!    handover tells a quorum of the old set (quorum everywhere), and the
-//!    old set serves nothing once its successor is chosen.
+//!    is active. A matchmaker of the set before it that reported after the
+//!    faults stopped knows its successor: a handover tells a quorum of the
+//!    old set (quorum everywhere), and the journal controller tells each
+//!    other member that froze (item M3 of `paros_controller::rules`), so a
+//!    member that stays frozen with no known successor is a publication
+//!    that did not end (L26, closed).
 //! 7. Each node that left is retired: a node that a configuration or a
 //!    registration named, or that voted, and that is not a member now and
 //!    not wiped. A node that left and forgot it (it reports that no
@@ -379,12 +382,19 @@ impl Settle {
             why.push("no matchmaker reported".into());
             return;
         };
-        for (matchmaker, (_, report)) in &self.matchmakers {
+        for (matchmaker, (at, report)) in &self.matchmakers {
             if report.generation == set.generation && report.stopped {
                 why.push(format!(
                     "matchmaker {} froze generation {} and knows no successor: a handover \
                      was left half done",
                     matchmaker.0, report.generation,
+                ));
+            }
+            if self.fresh(*at) && report.generation + 1 == set.generation && report.stopped {
+                why.push(format!(
+                    "matchmaker {} froze generation {} and never learned its successor, \
+                     generation {}: the controller did not tell it",
+                    matchmaker.0, report.generation, set.generation,
                 ));
             }
         }

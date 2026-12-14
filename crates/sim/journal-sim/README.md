@@ -42,10 +42,10 @@ rule.
   ends, but the controller can give it to a member that only restarts, so
   red on every wiped member waits for that fix (#1746 (stricter
   journal-sim judges), item 4). A
-  matchmaker of an old set that never learns its successor is not judged
-  (L26); rule 15 of `paros-controller` tells a member of the set in force
-  that missed the publication, and rule 3b replaces a member that lost its
-  store.
+  matchmaker of the set before the set in force that froze must know its
+  successor (L26, closed): item M3 of `paros-controller` tells each party
+  that missed the publication, a member of either set or a node, and item
+  M2 replaces a member of the set in force that lost its store.
 
 The fault levels stay inside what the journal can heal (Pierre,
 2026-12-12: no excuses, and the system always converges), but at the edge
@@ -141,7 +141,6 @@ majorities).
 |---|---|---|
 | count | `members` | the operator reads the members |
 | count | `members moving` | the operator sees a move under way |
-| count | `members handing over` | the operator sees a handover under way |
 | count | `members after a handover` | the leader runs on a later matchmaker set |
 | count | `move started` | a move onto spare nodes starts |
 | count | `handover started` | a handover of the matchmakers starts |
@@ -162,13 +161,12 @@ majorities).
 |---|---|---|
 | mark | `paros-journal: a node answers the members` | a leader reports the configuration in force |
 | mark | `paros-journal: a node answers a move started` | a leader starts a move as a round change |
-| mark | `paros-journal: a node answers a handover started` | a leader starts a matchmaker handover |
+| mark | `paros-journal: a node answers the set it believes` | a node answers a controller that publishes the set in force |
 | mark | `paros-journal: a node refuses a change: stale` | a change is fenced by the tag it read |
 | mark | `paros-journal: a node refuses a change: moving` | one move at a time |
 | mark | `paros-journal: a node refuses a change: unchanged` | a move onto the members in force is refused |
 | mark | `paros-journal: a node refuses a change: unknown member` | a move outside the pool is refused |
 | mark | `paros-journal: a node refuses a change: retired member` | a move onto a node that a matchmaker holds retired is refused |
-| mark | `paros-journal: a node refuses a change: handing over` | one handover at a time |
 | mark | `paros-journal: a node answers retired` | a node retires once its retirement is checked |
 | mark | `paros-journal: a node answers a retire waits: member` | a member does not retire |
 | mark | `paros-journal: a node refuses a change: unproven` | a leader that has not proven its leadership starts no move |
@@ -181,7 +179,8 @@ majorities).
 
 | Kind | Name | Proves |
 |---|---|---|
-| mark | `paros-journal: handover: the operator starts one` | the operator hands the matchmakers over |
+| mark | `paros-journal: handover: the operator starts one` | a controller runs the handover that the operator asks for |
+| mark | `paros-journal: handover: a controller runs one on its rules` | a controller runs a handover on item M1 or M2 of its rules (#1766) |
 | mark | `paros-journal: handover: a matchmaker stops` | a matchmaker of the old set freezes |
 | mark | `paros-journal: handover: the stop closes at a majority` | the stop closes at f + 1 answers |
 | mark | `paros-journal: handover: a target takes the bootstrap` | a target takes the reconstructed state |
@@ -191,17 +190,16 @@ majorities).
 | mark | `paros-journal: handover: a target votes the decree` | the decree runs Phase 2 |
 | mark | `paros-journal: handover: the decree adopts a prior vote` | the decree proposes the value of a prior vote, not its own (P2c) |
 | mark | `paros-journal: handover: a higher promise preempts the decree` | two decrees race, and the lower one opens again above |
-| mark | `paros-journal: handover: a chosen successor supersedes it` | a node adopts a successor that another node chose |
+| mark | `paros-journal: handover: a chosen successor supersedes it` | an owner adopts a successor that another owner chose |
 | mark | `paros-journal: handover: the successor is chosen` | the decree chooses the successor |
 | mark | `paros-journal: handover: a matchmaker learns the successor` | the successor is published |
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
+| mark | `paros-journal: handover: the owner declares a chosen set` | only the owner declares the matchmaker shard, once a set is chosen |
+| mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
-| mark | `paros-journal: handover: a frozen gc answer waits` | a leader whose gc meets a frozen set leaves the finish to the controller |
-| mark | `paros-journal: handover: a controller order finishes it` | a leader finishes a handover on the order of rule 3a (#1715) |
-| mark | `paros-journal: handover: a stale matchmaker learns the set` | a matchmaker that missed a publication learns the set |
-| mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set from the next handover, so its stop can close |
-| mark | `paros-journal: handover: an inactive matchmaker learns the set` | an inactive matchmaker learns the set |
+| mark | `paros-journal: handover: a stale member learns the set` | a member that missed a publication learns the set when it refuses a stop, so the stop can close |
+| mark | `paros-journal: handover: a frozen gc answer waits` | a node whose gc meets a frozen set waits for the controller |
 | mark | `journal-sim: the operator hands the matchmakers over` | the operator asks for a handover |
 | mark | `journal-sim: the matchmakers handed over` | the leader reaches the new set |
 
@@ -213,9 +211,9 @@ majorities).
 | mark | `paros-journal: controller: order a move onto a spare` | rule 14: a silent member is replaced by a spare |
 | mark | `paros-journal: controller: order a retirement` | rule 6: a node that left retires |
 | mark | `paros-journal: controller: order a step down` | rule 2: the leader steps down above a ballot outside (#1711) |
-| mark | `paros-journal: controller: order to finish a handover` | rule 3a: a handover that its node left is finished (#1715) |
-| mark | `paros-journal: controller: hand over off a stuck matchmaker` | rule 3b: a matchmaker that does not serve the set in force is replaced (#1736) |
-| mark | `paros-journal: controller: order to republish the set` | rule 15: a matchmaker that missed the publication is told the set (#1727) |
+| mark | `paros-journal: controller: run a matchmaker handover` | items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766) |
+| mark | `paros-journal: controller: publish the set to a matchmaker` | item M3: a matchmaker that missed the publication is told the set (#1727) |
+| mark | `paros-journal: controller: publish the set to a node` | item M3: a node that believes an older set is told the set (#1762) |
 | mark | `paros-journal: controller: hold, no leader` | rule 1: no fresh leader, no order |
 | mark | `paros-journal: controller: hold, the leadership moves` | rule 2: a higher ballot, no order |
 | mark | `paros-journal: controller: hold, the matchmakers` | rule 3: the matchmakers are not a majority, no order |

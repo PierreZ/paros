@@ -47,10 +47,14 @@
 //! set that the decree never chooses keeps that view: a stricter
 //! simulation, never a looser one.
 //! - its matchmakers ([`matchmakers`]): a majority of the set in force.
-//!   The node that runs a handover declares it, because it knows the set
-//!   that it freezes and the target: during a handover the declaration has
-//!   a `next`, a majority of the old set **and** of the target, until the
-//!   new set is chosen and published.
+//!   Only the owner of the matchmaker set, a journal controller, declares
+//!   it ([`OWNER`]), when its handover chose a set: the members that hold
+//!   the bootstrap of the new set (each one holds a whole copy), then every
+//!   member once each one serves it. A set is chosen once, so two owners
+//!   declare the same one. Until a set is chosen, the declaration of the
+//!   set before it stands: a majority of a stopped set can always finish a
+//!   handover toward a new target, so a target that loses its majority
+//!   costs a handover that the owner gives up, never the journal.
 //!
 //! The program declares the first configuration once with [`declare_first`],
 //! early in the run: until it does, the simulation bounds no fault by the
@@ -84,6 +88,11 @@ pub fn matchmakers(journal: JournalId) -> String {
 pub fn declarer(id: NodeId) -> String {
     format!("node {}", id.0)
 }
+
+/// The name under which the owner of the matchmaker set declares the
+/// shard of the matchmakers: one name for every journal controller, so the
+/// last declaration of a chosen set stands, whichever controller made it.
+pub const OWNER: &str = "matchmaker owner";
 
 /// The name under which matchmaker `id` declares the nodes: one view for
 /// each matchmaker in the book of a simulation.

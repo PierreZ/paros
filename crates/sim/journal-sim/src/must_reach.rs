@@ -174,10 +174,6 @@ pub const MUST_REACH: &[Must] = &[
     count("members", "the operator reads the members"),
     count("members moving", "the operator sees a move under way"),
     count(
-        "members handing over",
-        "the operator sees a handover under way",
-    ),
-    count(
         "members after a handover",
         "the leader runs on a later matchmaker set",
     ),
@@ -217,7 +213,7 @@ pub const MUST_REACH: &[Must] = &[
         "change unknown",
         "a change with no answer is judged both ways",
     ),
-    // The calls of the operator and of the controller, as a node answers
+    // The calls of the operator and of a controller, as a node answers
     // them.
     mark(
         "paros-journal: a node answers the members",
@@ -228,8 +224,8 @@ pub const MUST_REACH: &[Must] = &[
         "a leader starts a move as a round change",
     ),
     mark(
-        "paros-journal: a node answers a handover started",
-        "a leader starts a matchmaker handover",
+        "paros-journal: a node answers the set it believes",
+        "a node answers a controller that publishes the set in force",
     ),
     mark(
         "paros-journal: a node refuses a change: stale",
@@ -250,10 +246,6 @@ pub const MUST_REACH: &[Must] = &[
     mark(
         "paros-journal: a node refuses a change: retired member",
         "a move onto a node that a matchmaker holds retired is refused",
-    ),
-    mark(
-        "paros-journal: a node refuses a change: handing over",
-        "one handover at a time",
     ),
     mark(
         "paros-journal: a node answers retired",
@@ -286,7 +278,11 @@ pub const MUST_REACH: &[Must] = &[
     // Each step of a matchmaker handover (MMP §5).
     mark(
         "paros-journal: handover: the operator starts one",
-        "the operator hands the matchmakers over",
+        "a controller runs the handover that the operator asks for",
+    ),
+    mark(
+        "paros-journal: handover: a controller runs one on its rules",
+        "a controller runs a handover on item M1 or M2 of its rules (#1766)",
     ),
     mark(
         "paros-journal: handover: a matchmaker stops",
@@ -326,7 +322,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a chosen successor supersedes it",
-        "a node adopts a successor that another node chose",
+        "an owner adopts a successor that another owner chose",
     ),
     mark(
         "paros-journal: handover: the successor is chosen",
@@ -341,6 +337,14 @@ pub const MUST_REACH: &[Must] = &[
         "the handover ends",
     ),
     mark(
+        "paros-journal: handover: the owner declares a chosen set",
+        "only the owner declares the matchmaker shard, once a set is chosen",
+    ),
+    mark(
+        "paros-journal: handover: a node learns the set it is told",
+        "a steady leader learns a set that it never met (#1762)",
+    ),
+    mark(
         "paros-journal: handover: a reply of another phase is ignored",
         "a late reply changes nothing",
     ),
@@ -349,24 +353,12 @@ pub const MUST_REACH: &[Must] = &[
         "a handover with no progress is given up",
     ),
     mark(
-        "paros-journal: handover: a frozen gc answer waits",
-        "a leader whose gc meets a frozen set leaves the finish to the controller",
-    ),
-    mark(
-        "paros-journal: handover: a controller order finishes it",
-        "a leader finishes a handover on the order of rule 3a (#1715)",
-    ),
-    mark(
-        "paros-journal: handover: a stale matchmaker learns the set",
-        "a matchmaker that missed a publication learns the set",
-    ),
-    mark(
         "paros-journal: handover: a stale member learns the set",
-        "a member that missed a publication learns the set from the next handover, so its stop can close",
+        "a member that missed a publication learns the set when it refuses a stop, so the stop can close",
     ),
     mark(
-        "paros-journal: handover: an inactive matchmaker learns the set",
-        "an inactive matchmaker learns the set",
+        "paros-journal: handover: a frozen gc answer waits",
+        "a node whose gc meets a frozen set waits for the controller",
     ),
     mark(
         "journal-sim: the operator hands the matchmakers over",
@@ -394,16 +386,16 @@ pub const MUST_REACH: &[Must] = &[
         "rule 2: the leader steps down above a ballot outside (#1711)",
     ),
     mark(
-        "paros-journal: controller: order to finish a handover",
-        "rule 3a: a handover that its node left is finished (#1715)",
+        "paros-journal: controller: run a matchmaker handover",
+        "items M1 and M2: a stopped set is finished, a stuck member is replaced (#1766)",
     ),
     mark(
-        "paros-journal: controller: hand over off a stuck matchmaker",
-        "rule 3b: a matchmaker that does not serve the set in force is replaced (#1736)",
+        "paros-journal: controller: publish the set to a matchmaker",
+        "item M3: a matchmaker that missed the publication is told the set (#1727)",
     ),
     mark(
-        "paros-journal: controller: order to republish the set",
-        "rule 15: a matchmaker that missed the publication is told the set (#1727)",
+        "paros-journal: controller: publish the set to a node",
+        "item M3: a node that believes an older set is told the set (#1762)",
     ),
     mark(
         "paros-journal: controller: hold, no leader",
