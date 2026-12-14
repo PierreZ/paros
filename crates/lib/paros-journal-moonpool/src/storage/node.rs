@@ -149,7 +149,7 @@ impl CoreStorage for NodeImage {
 /// The store of a node on a moonpool journal in directory `dir`.
 ///
 /// Each record of the log is an entry at its slot, whose id is its ballot
-/// ([`ballot_id`]) and whose stamp (moonpool-journal keeps a `u64` with
+/// (`ballot_id`) and whose stamp (moonpool-journal keeps a `u64` with
 /// every put) is the round of that ballot: the Paxos time of the vote.
 pub struct NodeStore<P: LocalStorageProvider> {
     provider: P,
