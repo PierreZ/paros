@@ -353,8 +353,9 @@ the stored configuration)).
 - Any node of the pool campaigns with its stored configuration, a member of it or not, as any
   proposer of the paper. A node outside it waits two election timeouts, so a member campaigns
   first.
-- An order is bound to no ballot. The next configuration the node hears (a leadership's beat, a
-  probe) replaces it, so the controller sends it again until it is in force.
+- An order is bound to no ballot until the first campaign that registers it, which binds it to
+  its own ballot. The next configuration the node hears (a leadership's beat, a probe) replaces
+  it, so the controller sends it again until it is in force.
 - The controller gives its order to the leader it sees (rule 14, `Order::Configure`), fenced by
   the ballot that the leader's configuration is bound to (`since`; a driver may compare the
   leader's ballot too), so a late order never moves a configuration that the view did not see.
@@ -368,5 +369,17 @@ the stored configuration)).
   every matchmaker of the set in force, and the matchmakers refuse each later registration that
   names the node (`specs/tla/owner-config/`, #1776 (TLA+ owner-chosen configurations): the
   paper's GC alone lets a campaign on a configuration with retired members win).
+- A stored configuration that every GC floor passed is refused (decided by Pierre on
+  2026-12-15, a departure from the paper). A configuration a node heard is bound to the ballot
+  of the leadership that ran it (`Bound::Heard`); an order is bound to no ballot
+  (`Bound::Order`). A matchmaker refuses a belief bound below its GC floor whose configuration
+  it keeps no registration of (`MatchRefusal::Released`). The refusal names the newest
+  registration the matchmaker keeps, and the node stores that configuration, bound to that
+  registration, for its next campaign. An order is exempt only for its first campaign, as
+  `Assign` of the model binds an order to its own ballot. Without the rule, a node that missed a move registers
+  its old configuration above the floor, every later `H_b` must then cover it, and a wipe of
+  its members (which nothing keeps once the floor passed it) leaves no leader for good
+  (`specs/tla/owner-config/`, `stale` passes and the control `stale_none` breaks
+  `Electable`; witness: journal-sim top 1770631419742841741 on 7c5f3ab).
 - #1779 (remove the probe and the effective configuration) removes the probe and the effective
   configuration once the controller orders every configuration.

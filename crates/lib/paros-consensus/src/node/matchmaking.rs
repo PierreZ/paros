@@ -125,7 +125,7 @@
 use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
 use crate::collector::GcStep;
 use crate::contract::WriteOp;
-use crate::contract::write::StoredConfig;
+use crate::contract::write::{Bound, StoredConfig};
 use crate::matchmaker::{
     FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
     RegistrationKind,
@@ -287,7 +287,14 @@ fn split_reply(reply: MatchReply) -> (MatchmakerId, NodeId, Ballot, Answer, Vec<
 /// configuration, fenced by `generation`, asked from the start of the
 /// history (a paged answer continues it with `MatchRequest::paged_from`).
 fn phase_request(me: NodeId, m: &Matchmaking, generation: MatchmakerGeneration) -> MatchRequest {
-    MatchRequest::for_kind(m.kind(), me, m.ballot(), m.config().clone(), generation)
+    MatchRequest::for_kind(
+        m.kind(),
+        me,
+        m.ballot(),
+        m.config().clone(),
+        m.bound(),
+        generation,
+    )
 }
 
 impl ColocatedNode {
@@ -1565,7 +1572,7 @@ impl ColocatedNode {
         // stored configuration)): a restart campaigns with it.
         self.belief_source = BeliefSource::Heard;
         self.store_config(StoredConfig {
-            since: self.belief.since(),
+            bound: Bound::Heard(self.belief.since()),
             config: self.belief.config().clone(),
         });
         assert!(
@@ -1738,6 +1745,18 @@ impl ColocatedNode {
         {
             return self.fold_refusal(refusal);
         }
+        if self.matchmaking.is_none() {
+            return MatchStep::Ignored;
+        }
+        if let MatchRefusal::Released {
+            newest: Some((ballot, config)),
+            ..
+        } = &refusal
+        {
+            // The refusal teaches the configuration in use above the floor
+            // (Pierre, 2026-12-15): the next campaign registers it.
+            self.store_released(*ballot, config.clone());
+        }
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             return MatchStep::Ignored;
         };
@@ -1778,6 +1797,14 @@ impl ColocatedNode {
                 // partitioned leader that outlived a GC recovers by
                 // campaigning higher).
                 self.round_floor = self.round_floor.max(watermark.round);
+            }
+            MatchRefusal::Released { watermark, newest } => {
+                // The next campaign registers the kept configuration, so
+                // it opens above its registration and above the floor.
+                let newest = newest
+                    .as_ref()
+                    .map_or(Ballot::zero(), |(ballot, _)| *ballot);
+                self.round_floor = self.round_floor.max(watermark.round).max(newest.round);
             }
             MatchRefusal::Stopped { .. }
             | MatchRefusal::Generation { .. }

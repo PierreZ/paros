@@ -172,6 +172,18 @@ Two facts paros asserts make this hold:
   each configuration (`history_page` in `matchmaker.rs`; the checks `page`, `page_owners` and
   `page_newest` of the model); the trace checks of consensus-sim judge each skip of a walk
   against the node model.
+- **A belief that every GC floor passed is refused** (Pierre, 2026-12-15; a departure from
+  [MMP §3.2], which registers any ballot above the watermark). A node campaigns with the
+  configuration it stores [MMP §4.2]; a configuration it heard is bound to the ballot of the
+  leadership that ran it, and an owner's order is bound to none (`Bound` in
+  `contract/write.rs`). A matchmaker refuses a belief bound below its GC floor whose
+  configuration it keeps no registration of (`MatchRefusal::Released`), and names the newest
+  registration it keeps; the node stores that configuration for its next campaign. The GC of
+  [MMP §3.4] lets the acceptors below the floor shut down, and a fault may take them, so a
+  registration of their configuration above the floor would put a configuration with no live
+  quorum in every later `H_b`. The model is `specs/tla/owner-config` (`Stale = "refuse"`, control
+  `stale_none`). Sim gate: `"matchmaker: a belief bound below the gc floor is refused"` and
+  `"matchmaking: a released belief stores the configuration a matchmaker keeps"`.
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot
   bump straight to `Prepare`; `H_b` is implicitly `{C}` (the `node/matchmaking.rs` module doc).
 

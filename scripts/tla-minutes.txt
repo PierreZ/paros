@@ -34,7 +34,7 @@ matchmaker 6.5
 multi-paxos 20
 node 18
 node-more 6
-owner-config 1.5
+owner-config 4
 proxy-leader 3.5
 read-replica 1
 reconfig-guards 0.5

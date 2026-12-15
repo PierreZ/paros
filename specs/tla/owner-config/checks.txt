@@ -24,6 +24,14 @@ quorum       violation  ci
 # shutdown. `Electable` breaks: a campaign registers a configuration above
 # a move, and the leader of the move retires that configuration's members.
 read_paper   violation  ci
+# A node that campaigns with an old stored configuration (`Stale`), with
+# faults that take an acceptor for good once no matchmaker keeps a
+# configuration that names it. The rule: a matchmaker refuses a belief bound
+# below its GC floor, unless it keeps a registration of that configuration.
+stale        pass       ci
+# Control: the matchmaker registers the stale belief, whose only member a
+# wipe took. `Electable` breaks.
+stale_none   violation  ci
 # The rule with three-acceptor configurations (a move that keeps a3),
 # bounded: TLC does not finish.
 all_large    pass       long  40

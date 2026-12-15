@@ -2,6 +2,7 @@ use super::{
     Audience, Ballot, BeliefSource, ColocatedNode, Command, Message, NodeId, NodeRole, Party, Slot,
 };
 use crate::belief::Judgement;
+use crate::contract::write::Bound;
 use crate::contract::write::{StoredConfig, WriteOp};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT};
 
@@ -232,7 +233,7 @@ impl ColocatedNode {
         self.query.forget();
         self.record_membership();
         self.store_config(StoredConfig {
-            since,
+            bound: Bound::Heard(since),
             config: self.belief.config().clone(),
         });
         assert!(
@@ -289,10 +290,10 @@ impl ColocatedNode {
         // the middle of the move it was ordered campaigns with the order.
         probe!(
             sometimes,
-            stored.since == Ballot::zero(),
+            stored.bound == Bound::Order,
             "boot: a node campaigns with an order of the owner"
         );
-        self.belief.bind(stored.config.clone(), stored.since);
+        self.belief.bind(stored.config.clone(), stored.since());
         self.belief_source = BeliefSource::Heard;
         self.record_membership();
         self.stored = Some(stored);
@@ -325,6 +326,75 @@ impl ColocatedNode {
             "a belief is bound at or above the fact it matches"
         );
         self.belief_fact = fact;
+    }
+
+    /// What binds the configuration of the next belief campaign
+    /// ([`Bound`]): an owner's order (stored bound to no ballot), the
+    /// ballot of the leadership whose configuration this node stores, or the
+    /// bootstrap at ballot zero when it stores nothing.
+    pub(super) fn campaign_bound(&self) -> Bound {
+        if let Some(stored) = &self.stored {
+            return stored.bound;
+        }
+        assert!(
+            self.belief.since() == Ballot::zero(),
+            "a node that stores nothing believes the bootstrap"
+        );
+        Bound::Heard(Ballot::zero())
+    }
+
+    /// Bind a stored owner's order of `config` to the ballot of the
+    /// campaign that registers it now (see [`ColocatedNode::open_campaign`]).
+    /// A stored configuration that is no order, or another configuration,
+    /// stays.
+    pub(super) fn bind_order(&mut self, config: &AcceptorConfig) {
+        let Some(stored) = self.stored.as_ref() else {
+            return;
+        };
+        if stored.bound != Bound::Order || stored.config != *config {
+            return;
+        }
+        probe!(
+            reachable,
+            "matchmaking: an order is bound to the first campaign that registers it"
+        );
+        self.store_config(StoredConfig {
+            bound: Bound::Heard(self.ballot),
+            config: config.clone(),
+        });
+        assert!(
+            self.campaign_bound() == Bound::Heard(self.ballot),
+            "a campaign binds the order it registers"
+        );
+    }
+
+    /// A matchmaker refused the belief of this node as released
+    /// ([`MatchRefusal::Released`](crate::matchmaker::MatchRefusal::Released)) and named `config`, the configuration
+    /// of its highest kept registration, at `ballot`: store it, so the next
+    /// campaign registers a configuration that is in use above the floor.
+    /// An order, a stored configuration bound at or above `ballot`, and a
+    /// configuration outside the pool leave the store as it is.
+    pub(super) fn store_released(&mut self, ballot: Ballot, config: AcceptorConfig) {
+        let Bound::Heard(since) = self.campaign_bound() else {
+            return;
+        };
+        // A configuration outside the pool is no campaign of this node: the
+        // pool is the driver's admission, as for an owner's order.
+        if since >= ballot || !config.is_drawn_from(&self.pool) {
+            return;
+        }
+        probe!(
+            reachable,
+            "matchmaking: a released belief stores the configuration a matchmaker keeps"
+        );
+        self.store_config(StoredConfig {
+            bound: Bound::Heard(ballot),
+            config,
+        });
+        assert!(
+            self.campaign_bound() == Bound::Heard(ballot),
+            "the next campaign is bound to the kept registration"
+        );
     }
 
     /// Record that `acceptors`/`acceptors_since` just moved: if the new

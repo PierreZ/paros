@@ -1075,6 +1075,7 @@ mod tests {
             purpose,
             from_ballot: None,
             generation: MatchmakerGeneration(0),
+            bound: paros_consensus::matchmaker::Bound::Order,
         }
     }
 

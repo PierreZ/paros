@@ -74,7 +74,7 @@ use std::fmt::Write as _;
 use super::support::{Mailbox, Rng, env_or};
 use crate::contract::limits::Limits;
 use crate::matchmaker::{
-    MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
+    Bound, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
     ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration, RegistrationKind,
@@ -1300,7 +1300,8 @@ impl World {
             }
             MatchRefusal::Stale { .. }
             | MatchRefusal::BelowWatermark { .. }
-            | MatchRefusal::Retired { .. } => {}
+            | MatchRefusal::Retired { .. }
+            | MatchRefusal::Released { .. } => {}
         }
     }
 
@@ -1551,7 +1552,15 @@ impl World {
         } else {
             RegistrationKind::Belief
         };
-        let request = MatchRequest::for_kind(kind, node, ballot, config, believed.generation);
+        let request = MatchRequest::for_kind(
+            kind,
+            node,
+            ballot,
+            config,
+            // The model's campaigns name the set they believe in force.
+            Bound::Order,
+            believed.generation,
+        );
         self.node(node).campaign = Some(Campaign {
             tally: Matchmaking::new(ballot, request.config.clone(), kind),
             generation: believed.generation,
