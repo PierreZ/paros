@@ -455,7 +455,10 @@ fn a_retired_node_that_boots_again_stays_retired() {
     );
     assert!(refused.iter().all(|r| matches!(
         r.outcome,
-        MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(2) })
+        MatchOutcome::Refused(MatchRefusal::Retired {
+            node: NodeId(2),
+            ..
+        })
     )));
 }
 

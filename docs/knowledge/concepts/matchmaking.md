@@ -137,13 +137,12 @@ Two facts paros asserts make this hold:
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
-  matchmaker refused for which node (`RetiredHeard`), and a probe answer names the same for
-  the nodes of the prober's belief, of the effective configuration and of the highest
-  registration (`MatchOutcome::Probed::retired`), so that a node outside its belief, which
-  never campaigns on it, learns too. When those matchmakers leave a
-  configuration with no quorum, the node does not adopt it: a probe drops it from its answer
-  (`screen_retired`), and a campaign skips it when it reads the effective configuration
-  (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
+  matchmaker refused for which node (`RetiredHeard`). The refusal also names the newest
+  registration the matchmaker keeps; a node whose stored configuration names the retired
+  node stores that configuration for its next campaign, since its own can never register
+  again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`).
+  When those matchmakers leave a configuration with no quorum, a campaign skips it when it
+  reads the effective configuration (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
   own ballot: the skipped registration stays in `H_b`,
   so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
   ([Configuration GC and retirement](configuration-gc.md)).

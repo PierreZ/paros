@@ -106,7 +106,9 @@ these rules updates this page.
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
-  campaign ends once no quorum can take it. The plain path writes and sends nothing new. The operator's half: retire no node a
+  campaign ends once no quorum can take it. The refusal names the newest registration the
+  matchmaker keeps, and a node whose stored configuration names the retired node stores it
+  (`store_replacing_retired`). The plain path writes and sends nothing new. The operator's half: retire no node a
   reconfiguration it asked for above the floor names, and ask no retirement check of one
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding

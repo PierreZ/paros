@@ -372,6 +372,43 @@ impl ColocatedNode {
         );
     }
 
+    /// A matchmaker refused a campaign because its configuration names
+    /// `retired`, a node it holds retired for good
+    /// ([`MatchRefusal::Retired`](crate::matchmaker::MatchRefusal::Retired)),
+    /// and named `config`, the configuration of its highest kept
+    /// registration, at `ballot`. A stored configuration that names
+    /// `retired` can never register again, so the node stores `config`,
+    /// bound to `ballot`, for its next campaign. A stored configuration that
+    /// does not name `retired`, a `config` that names it, and a `config`
+    /// outside the pool leave the store as it is. This is a choice of which
+    /// earlier configuration a campaign takes, which MMP leaves free
+    /// (`Belief` of `specs/tla/owner-config/`): safety comes from `H_b`.
+    pub(super) fn store_replacing_retired(
+        &mut self,
+        retired: NodeId,
+        ballot: Ballot,
+        config: AcceptorConfig,
+    ) {
+        if !self.campaign_config().contains(retired)
+            || config.contains(retired)
+            || !config.is_drawn_from(&self.pool)
+        {
+            return;
+        }
+        probe!(
+            reachable,
+            "matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"
+        );
+        self.store_config(StoredConfig {
+            bound: Bound::Heard(ballot),
+            config,
+        });
+        assert!(
+            !self.campaign_config().contains(retired),
+            "the next campaign names no node a matchmaker holds retired"
+        );
+    }
+
     /// Record that `acceptors`/`acceptors_since` just moved: if the new
     /// configuration names this node, the ballot it is bound to is the newest
     /// at which this node was a member. Called from every assignment to

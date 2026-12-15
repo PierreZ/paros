@@ -705,7 +705,7 @@ impl ColocatedNode {
     /// set: a matchmaker never drops a node it holds retired, so the fact
     /// stays true. The answer itself goes on unchanged.
     fn screen_retired(&mut self, matchmaker: MatchmakerId, answer: Answer) -> Answer {
-        if let Answer::Refused(MatchRefusal::Retired { node }) = &answer {
+        if let Answer::Refused(MatchRefusal::Retired { node, .. }) = &answer {
             self.retired_heard.hear(matchmaker, *node);
         }
         answer
@@ -1024,13 +1024,23 @@ impl ColocatedNode {
             // (Pierre, 2026-12-15): the next campaign registers it.
             self.store_released(*ballot, config.clone());
         }
+        if let MatchRefusal::Retired {
+            node,
+            newest: Some((ballot, config)),
+        } = &refusal
+        {
+            // The stored configuration names a node the matchmaker holds
+            // retired for good: it can never register again. The node
+            // stores the configuration in use instead.
+            self.store_replacing_retired(*node, *ballot, config.clone());
+        }
         let Some(matchmakers) = self.matchmakers.as_ref() else {
             return MatchStep::Ignored;
         };
         let Some(matchmaking) = self.matchmaking.as_mut() else {
             return MatchStep::Ignored;
         };
-        if let MatchRefusal::Retired { node } = refusal {
+        if let MatchRefusal::Retired { node, .. } = refusal {
             matchmaking.refuse_retired(matchmaker, node);
         } else {
             matchmaking.refuse(matchmaker);

@@ -596,6 +596,16 @@ impl Matchmaker {
     /// `stale_none`). Every registration this matchmaker keeps is at or
     /// above its floor, so a kept registration of the same configuration
     /// shows that the configuration is still in use above the floor.
+    /// The highest registration this matchmaker keeps: what a
+    /// [`MatchRefusal::Released`] or a [`MatchRefusal::Retired`] names, so
+    /// the refused node campaigns next with a configuration in use.
+    fn newest_registration(&self) -> Option<(Ballot, AcceptorConfig)> {
+        self.registry()
+            .iter()
+            .next_back()
+            .map(|(ballot, newest)| (*ballot, newest.config.clone()))
+    }
+
     fn released(&self, registration: &Registration, bound: Bound) -> bool {
         let Bound::Heard(since) = bound else {
             return false;
@@ -672,7 +682,10 @@ impl Matchmaker {
                 reachable,
                 "matchmaker: a registration naming a retired node is refused"
             );
-            MatchOutcome::Refused(MatchRefusal::Retired { node })
+            MatchOutcome::Refused(MatchRefusal::Retired {
+                node,
+                newest: self.newest_registration(),
+            })
         } else if ballot < self.hard_state.gc_watermark() {
             MatchOutcome::Refused(MatchRefusal::BelowWatermark {
                 watermark: self.hard_state.gc_watermark(),
@@ -684,11 +697,7 @@ impl Matchmaker {
             );
             MatchOutcome::Refused(MatchRefusal::Released {
                 watermark: self.hard_state.gc_watermark(),
-                newest: self
-                    .registry()
-                    .iter()
-                    .next_back()
-                    .map(|(ballot, newest)| (*ballot, newest.config.clone())),
+                newest: self.newest_registration(),
             })
         } else if let Some(highest) = self.highest().filter(|highest| ballot <= *highest) {
             match self.registry().get(&ballot) {

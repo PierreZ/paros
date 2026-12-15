@@ -227,7 +227,7 @@ pub(crate) fn why(refusal: &paros_consensus::matchmaker::MatchRefusal) -> String
         paros_consensus::matchmaker::MatchRefusal::Inactive => {
             "it serves no generation: it is a spare".to_string()
         }
-        paros_consensus::matchmaker::MatchRefusal::Retired { node } => {
+        paros_consensus::matchmaker::MatchRefusal::Retired { node, .. } => {
             format!(
                 "the configuration names node {}, which it let retire",
                 node.0
