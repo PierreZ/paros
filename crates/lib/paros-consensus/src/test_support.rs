@@ -50,6 +50,7 @@ impl MemStorage {
             faulty,
             sealed: n.replica().journal_base(),
             registration_fence: n.registration_fence(),
+            phase2_opened: n.phase2_opened(),
             retire_mark: n.retire_mark(),
             stored_config: n.stored_config().cloned(),
         }

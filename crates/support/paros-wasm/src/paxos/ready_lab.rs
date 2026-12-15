@@ -472,6 +472,9 @@ fn write_view(op: &WriteOp) -> WriteView {
             "RegistrationFence",
             format!("registered at {}", show_ballot(*ballot)),
         ),
+        WriteOp::Phase2Opened(ballot) => {
+            ("Phase2Opened", format!("won at {}", show_ballot(*ballot)))
+        }
         WriteOp::RetireMark(mark) => (
             "RetireMark",
             if mark.checked {

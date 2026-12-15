@@ -71,6 +71,8 @@ pub struct Disk {
     provisioned: bool,
     /// The registration fence (#1002 (retire fence gaps)), read back at boot.
     registration_fence: Ballot,
+    /// The owner testimony: the highest ballot the node won.
+    phase2_opened: Ballot,
     retire_mark: RetireMark,
     stored_config: Option<StoredConfig>,
 }
@@ -90,6 +92,7 @@ impl Disk {
             formatted: true,
             provisioned: true,
             registration_fence: Ballot::zero(),
+            phase2_opened: Ballot::zero(),
             retire_mark: RetireMark::default(),
             stored_config: None,
         }
@@ -182,6 +185,7 @@ impl Disk {
         self.first_slot = Slot(0);
         self.formatted = false;
         self.registration_fence = Ballot::zero();
+        self.phase2_opened = Ballot::zero();
         self.retire_mark = RetireMark::default();
         self.stored_config = None;
     }
@@ -246,6 +250,9 @@ impl Disk {
             }
             WriteOp::RegistrationFence(ballot) => {
                 self.registration_fence = self.registration_fence.max(*ballot);
+            }
+            WriteOp::Phase2Opened(ballot) => {
+                self.phase2_opened = self.phase2_opened.max(*ballot);
             }
             WriteOp::RetireMark(mark) => self.retire_mark = *mark,
             WriteOp::StoredConfig(stored) => self.stored_config = Some(stored.clone()),
@@ -318,6 +325,9 @@ impl Storage for Disk {
 
     fn registration_fence(&self) -> Ballot {
         self.registration_fence
+    }
+    fn phase2_opened(&self) -> Ballot {
+        self.phase2_opened
     }
 
     fn retire_mark(&self) -> RetireMark {

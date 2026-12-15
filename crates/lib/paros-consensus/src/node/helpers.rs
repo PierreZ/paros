@@ -369,8 +369,6 @@ impl ColocatedNode {
             ballot <= self.acceptor.promised(),
             "a Prepare's ballot is one this node promised"
         );
-        // The owner testimony covers this Prepare before it leaves.
-        self.phase1_opened = self.phase1_opened.max(ballot);
         let prepare = Message::Prepare {
             reply_to: self.config.id,
             ballot,

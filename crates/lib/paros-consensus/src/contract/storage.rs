@@ -25,15 +25,18 @@ use crate::types::{Ballot, Slot};
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
 ///
-/// Six methods are required. The last three serve only a deployment with
+/// Six methods are required. The last four serve only a deployment with
 /// matchmakers, and their defaults fit a deployment without them: no
-/// registration fence, and the retire mark of a node that never retired. A
-/// deployment with matchmakers persists
+/// registration fence, the retire mark of a node that never retired, no
+/// stored configuration and no won ballot. A deployment with matchmakers
+/// persists
 /// [`WriteOp::RegistrationFence`](crate::WriteOp::RegistrationFence) and
 /// [`WriteOp::RetireMark`](crate::WriteOp::RetireMark) and
-/// [`WriteOp::StoredConfig`](crate::WriteOp::StoredConfig), so its store must
+/// [`WriteOp::StoredConfig`](crate::WriteOp::StoredConfig) and
+/// [`WriteOp::Phase2Opened`](crate::WriteOp::Phase2Opened), so its store must
 /// read them back: a default that hid a persisted fence would let a node
-/// retire below a registration that names it. Each default asserts that
+/// retire below a registration that names it, and one that hid a won
+/// ballot would let a candidate skip a configuration that holds a vote. Each default asserts that
 /// the configuration has no matchmakers, so a store that forgot to override
 /// one stops the boot.
 pub trait Storage {
@@ -102,6 +105,27 @@ pub trait Storage {
         assert!(
             !config.has_matchmakers(),
             "node {}: a store of a deployment with matchmakers implements Storage::registration_fence",
+            config.id
+        );
+        Ballot::zero()
+    }
+
+    /// The durable **owner testimony** (the gone-node gap, PR #1064): the
+    /// highest ballot at which this node won Phase 1
+    /// ([`crate::contract::WriteOp::Phase2Opened`]). Read once at
+    /// construction: a restarted node never testifies below a ballot at which
+    /// it sent an `Accept`. A plain deployment never writes it, and a store
+    /// that never held one returns `Ballot::zero()`: this node never won.
+    ///
+    /// # Panics
+    ///
+    /// The default panics when the configuration names matchmakers: such a
+    /// store must implement this method.
+    fn phase2_opened(&self) -> Ballot {
+        let (_, config) = self.initial_state();
+        assert!(
+            !config.has_matchmakers(),
+            "node {}: a store of a deployment with matchmakers implements Storage::phase2_opened",
             config.id
         );
         Ballot::zero()

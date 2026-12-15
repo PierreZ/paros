@@ -63,9 +63,9 @@
 (*   Phase1      "every": a Phase-1 quorum of each configuration of `H_b`. *)
 (*               "own": a quorum of `C_b` alone.                           *)
 (*   MatchCheck  TRUE: a matchmaker refuses a ballot below one it holds.   *)
-(*   Gone        "owner": a configuration leaves `H_b` only when the owner *)
-(*               of each of its ballots promised `b` and never prepared    *)
-(*               that ballot. "any": it may leave whatever happened.       *)
+(*   Gone        "won": a configuration leaves `H_b` only when the owner   *)
+(*               of each of its ballots promised `b` and that ballot never *)
+(*               won Phase 1. "any": it may leave whatever happened.       *)
 (*   Gc          "learned": the GC request waits for a Phase-2 quorum of   *)
 (*               `C_b` that holds the prefix below the frontier. "early":  *)
 (*               it goes at the win.                                       *)
@@ -140,7 +140,7 @@ ASSUME Static \subseteq Acceptors /\ \A c \in Configs : c # {} /\ c \subseteq Ac
 ASSUME Alloc \in {"frontier", "prefix"}
 ASSUME Pick \in {"highest", "lowest"}
 ASSUME Phase1 \in {"every", "own"}
-ASSUME Gone \in {"owner", "any"}
+ASSUME Gone \in {"won", "any"}
 ASSUME Gc \in {"learned", "early"}
 ASSUME Retire \in {"effective", "oneAck"}
 ASSUME FloorGuard \in {"nack", "ignore"}
@@ -331,12 +331,15 @@ Union(S) ==
 
 \* Configuration c of the history of ballot b that only abandoned ballots
 \* registered, given the messages M: the owner of each such ballot x
-\* promised b (so it never prepares x) and never prepared x.
+\* promised b and x never won Phase 1. `Win` needs the owner's promise at
+\* x, so x never wins once its owner promised b: x holds no vote and never
+\* gets one. The owner reports it in its promise from a durable scalar
+\* (`WriteOp::Phase2Opened`); `won` never shrinks, a restart included.
 AbandonedIn(b, c, M) ==
   /\ Matchmaking
   /\ \/ Gone = "any"
      \/ \A r \in answers[b] : \A x \in {en[1] : en \in {en \in r.hist : en[2] = c}} :
-          /\ ~\E m \in M : m.type = "1a" /\ m.bal = x
+          /\ x \notin won
           /\ \E m \in M : m.type = "1b" /\ m.acc = Owner[x] /\ m.bal = b
 Abandoned(b, c) == AbandonedIn(b, c, msgs)
 

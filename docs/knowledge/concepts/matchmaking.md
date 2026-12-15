@@ -167,19 +167,24 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   (gone-node gap)). [MMP §3.2] asks a Phase-1 quorum of every configuration in `H_b`. paros
   drops a configuration from `H_b` when every registration that names it lies strictly between
   the GC watermark and `b`, and the owner of each such ballot `j` promised `b` with an **owner
-  testimony** (`Promise::prepared`) below `j`: the owner never sent a `Prepare` at `j`, and,
-  having promised `b`, never will (a node opens Phase 1 only at its own promise). Such a ballot
-  holds no vote, so the configuration has nothing Phase 1 must find. This is the idea of
+  testimony** (`Promise::won`) below `j`: the owner never won Phase 1 at `j`, so it sent no
+  `Accept` there, and, having promised `b`, it never will (a node wins only at its own
+  promise). Such a ballot holds no vote, so the configuration has nothing Phase 1 must find. A
+  campaign that sent its `Prepare`s and lost counts too: a node that restarts with a stale
+  stored configuration whose members are gone registers it and loses, and a later candidate
+  skips it (journal-sim `wipe` 13968478716021152790, 2026-12-15). The candidate asks each
+  such owner for a promise, a member of `H_b` or not: an owner outside every configuration of
+  `H_b` testifies only when it is asked (journal-sim `tornwrite` 18125312873573529517). This is the idea of
   Vertical Paxos II (a ballot that never became active does not count) without a master. It
   closes the liveness gap where a stale belief of a live node names a configuration that lost
-  its Phase-1 quorum to crashes. The testimony is volatile: a boot sets it to the durable
-  promise, which is never lower. The model is `specs/tla/abandoned-ballot`. Sim gate:
+  its Phase-1 quorum to crashes. The testimony is durable (`WriteOp::Phase2Opened`, written in
+  the batch of the win, before its first `Accept`), so a restart never lowers it. The model is
+  `specs/tla/abandoned-ballot` (`Skip = "phase2"`), and the node model's `Gone = "won"`. Sim gate:
   `"phase1: a candidate drops a configuration only abandoned ballots registered"`. The
   candidate must hear every owner, so a history page keeps each owner's lowest registration of
   each configuration (`history_page` in `matchmaker.rs`; the checks `page`, `page_owners` and
-  `page_newest` of the model); the sim oracle that judges a skip
-  from the wire is `"reconfiguration: no Accept leaves before every prior configuration
-  promised a quorum"`.
+  `page_newest` of the model); the trace checks of consensus-sim judge each skip of a walk
+  against the node model.
 - **Plain Multi-Paxos never matchmakes.** A deployment with no matchmakers goes from the ballot
   bump straight to `Prepare`; `H_b` is implicitly `{C}` (the `node/matchmaking.rs` module doc).
 
