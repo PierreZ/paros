@@ -220,6 +220,21 @@ impl Level {
         kinds
     }
 
+    /// The reboots of this level: a clean reboot or a crash of a process,
+    /// which stays down for the level's recovery time. From [`Level::Reboot`] on,
+    /// [`Level::apply_to`] draws them in swarm mode, so a seed may have none.
+    #[must_use]
+    pub fn reboots(self) -> Attrition {
+        Attrition {
+            prob_graceful: 0.4,
+            prob_crash: 0.6,
+            prob_wipe: 0.0,
+            recovery_delay_ms: Some(self.recovery()),
+            grace_period_ms: None,
+            scope: AttritionScope::PerProcess,
+        }
+    }
+
     /// Turns on the faults of this level for `system` in `builder`.
     #[must_use]
     pub fn apply(self, system: &dyn System, builder: SimulationBuilder) -> SimulationBuilder {
@@ -235,14 +250,7 @@ impl Level {
         let mut chaos = Vec::new();
         if self >= Self::Reboot {
             chaos.push(Chaos::Attrition {
-                config: Attrition {
-                    prob_graceful: 0.4,
-                    prob_crash: 0.6,
-                    prob_wipe: 0.0,
-                    recovery_delay_ms: Some(self.recovery()),
-                    grace_period_ms: None,
-                    scope: AttritionScope::PerProcess,
-                },
+                config: self.reboots(),
                 mode: ChaosMode::Swarm,
             });
         }
