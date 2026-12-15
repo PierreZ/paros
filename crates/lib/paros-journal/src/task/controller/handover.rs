@@ -255,10 +255,22 @@ impl<N: Network> Controller<'_, N> {
             let old = old.clone();
             self.publish_to_matchmaker(&old, reply.matchmaker).await;
         }
-        if let ReconfigureOutcome::Promised { vote: Some(_), .. } = &reply.outcome {
+        let held_vote = matches!(
+            &reply.outcome,
+            ReconfigureOutcome::Promised { vote: Some(_), .. }
+        );
+        let step = self.handover.on_reply(reply);
+        // Only a promise the decree counted tells of a vote: a repeated or
+        // late promise of an earlier generation or ballot is ignored by the
+        // reconfigurer, and the vote it carries says nothing of this decree.
+        if held_vote
+            && matches!(
+                step,
+                ReconfigurerStep::Promised { .. } | ReconfigurerStep::Proposing { .. }
+            )
+        {
             self.saw_vote = true;
         }
-        let step = self.handover.on_reply(reply);
         mark_step(&step);
         self.answer_handover(&step).await;
         if let ReconfigurerStep::Done { successor } = &step {

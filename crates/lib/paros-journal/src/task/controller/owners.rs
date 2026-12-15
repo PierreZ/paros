@@ -16,10 +16,11 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
 use paros_consensus::matchmaker::{
-    FromMatchmaker, MemRegistry, ReconfigurePurpose, ReconfigureRequest, ToMatchmaker,
+    FromMatchmaker, MemRegistry, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply,
+    ReconfigureRequest, ToMatchmaker,
 };
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
-use paros_consensus::{Matchmaker, NodeId, journal::JournalId};
+use paros_consensus::{Ballot, Matchmaker, NodeId, journal::JournalId};
 
 use super::{Controller, Policy};
 use crate::config::{Address, JournalConfig};
@@ -571,6 +572,48 @@ fn a_handover_of_the_set_in_force_is_answered_once_it_proposes() {
         operator_answers(&world).is_empty(),
         "no answer before the decree"
     );
+    world.settle(0);
+    assert_eq!(
+        operator_answers(&world),
+        [ClientAnswer::HandingOver(MatchmakerGeneration(0))]
+    );
+    assert_eq!(world.chosen().members(), [2, 3, 4].map(MatchmakerId));
+}
+
+/// A promise that holds a vote but belongs to an earlier generation (the
+/// network repeats a packet of a past handover) is ignored by the decree,
+/// so it does not turn the answer into `Stale`.
+#[test]
+fn a_stale_promise_with_a_vote_does_not_refuse_the_call() {
+    let config = journal();
+    let mut world = World::new(&config);
+    let before: Vec<_> = [0, 1, 2]
+        .map(|member| world.matchmakers[&MatchmakerId(member)].feedback())
+        .to_vec();
+    world.boot(101, 1_000);
+    let controller = world.controllers.get_mut(&NodeId(101)).expect("it runs");
+    for feedback in before {
+        done(controller.take(Packet::Feedback(Feedback::Matchmaker(feedback))));
+    }
+    done(controller.take(hand_over_to([2, 3, 4])));
+    let stale = ReconfigureReply {
+        matchmaker: MatchmakerId(0),
+        outcome: ReconfigureOutcome::Promised {
+            generation: MatchmakerGeneration(7),
+            ballot: Ballot {
+                round: 1,
+                node: NodeId(9),
+            },
+            vote: Some((
+                Ballot {
+                    round: 1,
+                    node: NodeId(9),
+                },
+                vec![MatchmakerId(5)],
+            )),
+        },
+    };
+    done(controller.take(Packet::FromMatchmaker(FromMatchmaker::Reconfigure(stale))));
     world.settle(0);
     assert_eq!(
         operator_answers(&world),
