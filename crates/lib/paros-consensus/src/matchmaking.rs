@@ -707,12 +707,16 @@ impl Matchmaking {
         let prior = self.prior();
         let mut out = Vec::new();
         for config in prior {
-            // The registrations of `H_b`: those at or above the maximum
-            // watermark, as `prior` reads them. One below it is collected:
-            // a matchmaker whose own floor lags still reports it.
+            // Every registration the matchmakers reported, below the
+            // maximum watermark too: a page keeps each owner's lowest
+            // registration of a configuration, so one below the watermark
+            // can stand for a registration of the same owner at or above
+            // it, the watermark's own ballot included, which the page left
+            // out. Such a registration keeps the configuration out of the
+            // skip.
             let named: Vec<Ballot> = self
                 .history
-                .range(self.watermark..)
+                .iter()
                 .filter(|(_, configs)| configs.contains(&config))
                 .map(|(b, _)| *b)
                 .collect();
