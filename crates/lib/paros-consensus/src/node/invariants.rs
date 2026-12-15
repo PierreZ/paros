@@ -271,8 +271,8 @@ impl ColocatedNode {
         );
     }
 
-    /// The `None` arm (the crate's `AGENTS.md`,
-    /// *Plain Multi-Paxos is the `None` arm*): a plain deployment hears no GC floor and queues no
+    /// The `None` arm (the crate's `AGENTS.md`, *Plain Multi-Paxos is the
+    /// `None` arm*): a plain deployment hears no GC floor and queues no
     /// matchmaker or GC request. The `Ready` getters and the floor's getter
     /// check the same, but only when a driver calls them.
     fn assert_plain_arm_invariants(&self) {
@@ -466,13 +466,11 @@ impl ColocatedNode {
                 !self.belief.config().contains(self.config.id),
                 "a retirement check runs with the node outside"
             );
-            // Only a probe at the check's tag, open or closed outside,
-            // folds the answers that complete it: a check with no such
-            // probe would wait for ever.
+            // The check's tag is a round no later campaign opens at, so its
+            // answers are never mistaken for a campaign's.
             assert!(
-                self.query.open_tag() == Some(check.tag())
-                    || self.query.closed_tag() == Some(check.tag()),
-                "a retirement check rides on the probe at its tag"
+                check.tag().round <= self.round_floor,
+                "every later campaign opens above a check's tag"
             );
         }
     }
@@ -493,10 +491,6 @@ impl ColocatedNode {
             assert!(
                 self.matchmaking.is_none(),
                 "a plain deployment never opens a matchmaking phase"
-            );
-            assert!(
-                !self.query.is_open(),
-                "a plain deployment never probes its membership"
             );
             assert!(
                 self.belief.config().members() == self.config.peers,
@@ -559,83 +553,11 @@ impl ColocatedNode {
             );
         }
         // The belief's provenance (#173): a configuration bound to a ballot
-        // was heard (every binding goes through `adopt_configuration`), and
-        // a membership probe is open only on the default it asks about, a
-        // heard belief leaving this node outside (a boot probe closes outside
-        // and the node re-asks while its campaign waits), or a belief or a
-        // stored configuration that no matchmaker quorum can take (#1692),
-        // beside no campaign and no leadership.
+        // was heard (every binding goes through `adopt_configuration`).
         if self.belief.since() != Ballot::zero() {
             assert!(
                 self.belief_source == BeliefSource::Heard,
                 "a configuration bound to a ballot is a heard belief"
-            );
-        }
-        self.assert_fact_invariants();
-        if self.query.is_open() && self.belief_source == BeliefSource::Heard {
-            assert!(
-                !self.belief.config().contains(self.config.id)
-                    || self.quorum_refuses(self.belief.config())
-                    || self.quorum_refuses(&self.campaign_config()),
-                "a membership probe asks about a heard belief only from outside it, or when no matchmaker quorum can take it or the configuration it stores"
-            );
-        }
-        if let Some(tag) = self.query.open_tag() {
-            assert!(
-                self.role == NodeRole::Follower,
-                "a membership probe never overlaps a leadership or a candidacy"
-            );
-            assert!(
-                self.matchmaking.is_none(),
-                "a membership probe never overlaps a campaign"
-            );
-            assert!(
-                tag.round <= self.round_floor,
-                "every later campaign opens above an open probe's tag"
-            );
-        }
-    }
-
-    /// The matched reconfiguration fact and a closed probe's tag (#278).
-    fn assert_fact_invariants(&self) {
-        if !self.config.has_matchmakers() {
-            assert!(
-                self.query.closed_tag().is_none(),
-                "a plain deployment never keeps a closed probe's tag"
-            );
-            assert!(
-                self.belief_fact == Ballot::zero(),
-                "a plain deployment matches no reconfiguration fact"
-            );
-        }
-        // The matched reconfiguration fact (#278) is a heard one, never
-        // above the ballot the belief is bound to.
-        assert!(
-            self.belief_fact <= self.belief.since(),
-            "a belief is bound at or above the fact it matches"
-        );
-        if self.belief_fact != Ballot::zero() {
-            assert!(
-                self.belief_source == BeliefSource::Heard,
-                "a matched reconfiguration fact is a heard belief"
-            );
-        }
-        if self.query.closed_tag().is_some() {
-            // A probe closes with its node outside (`fold_probe_answer`),
-            // and every move of the belief, a campaign or a fresh probe
-            // drops the tag.
-            assert!(
-                self.role == NodeRole::Follower,
-                "a closed probe's tag lives on a follower"
-            );
-            assert!(
-                self.belief_source == BeliefSource::Heard
-                    && !self.belief.config().contains(self.config.id),
-                "a closed probe's tag lives on a node outside its heard belief"
-            );
-            assert!(
-                self.matchmaking.is_none(),
-                "a closed probe's tag never coexists with a campaign"
             );
         }
     }
@@ -697,10 +619,8 @@ impl ColocatedNode {
         }
     }
 
-    /// What a campaign may hold beyond its open phase: on a matchmaker
-    /// deployment a node registers only a belief that it heard
-    /// (`docs/design/consensus-rules.md`, "Membership probe"). A campaign whose
-    /// configuration names this node raised the retirement fence to its ballot when it opened
+    /// What a campaign may hold beyond its open phase. A campaign whose configuration names
+    /// this node raised the retirement fence to its ballot when it opened
     /// (`last_member_ballot`, #1002 (retire fence gaps)): the registration
     /// stays in the matchmakers' histories whether or not the campaign goes
     /// on.
@@ -714,10 +634,6 @@ impl ColocatedNode {
         if !self.config.has_matchmakers() {
             return;
         }
-        assert!(
-            self.belief_source == BeliefSource::Heard,
-            "a matchmaker deployment campaigns only on a heard belief"
-        );
         if let Some(matchmaking) = self.matchmaking.as_ref()
             && matchmaking.config().contains(self.config.id)
         {

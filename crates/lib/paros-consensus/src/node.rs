@@ -48,8 +48,8 @@ use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, StoredConfig, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
+use crate::matchmaking::Matchmaking;
 use crate::matchmaking::RetiredHeard;
-use crate::matchmaking::{Matchmaking, MembershipProbe};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
 use crate::proposer::Proposer;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
@@ -168,14 +168,15 @@ pub enum Delegation {
 /// has *heard* anything since it booted, and that is the whole distinction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BeliefSource {
-    /// The bootstrap configuration this incarnation booted with; nothing
-    /// heard since. A node in this state probes the matchmakers before it
-    /// acts on the default at all: neither "I am outside" nor "I am inside,
-    /// and this is the set to register" is a fact it heard.
+    /// The bootstrap configuration this incarnation booted with, and no
+    /// stored configuration; nothing heard since. A node in this state
+    /// campaigns with the bootstrap configuration: any configuration is
+    /// safe to campaign with (MMP §4.2), and the matchmakers refuse every
+    /// registration that names a node they hold retired.
     Bootstrap,
     /// Heard since boot: a configuration adopted through
-    /// `ColocatedNode::adopt_configuration`, or the bootstrap confirmed in
-    /// force by a probe that found no reconfiguration.
+    /// `ColocatedNode::adopt_configuration`, or restored from the stored
+    /// configuration.
     Heard,
 }
 
@@ -245,33 +246,17 @@ pub struct ColocatedNode {
     belief: Belief,
     /// Where the belief's configuration came from: the bootstrap default every incarnation
     /// boots with, or something this incarnation **heard** — a leader's
-    /// wire, its own election, an adopted effective configuration,
-    /// or a membership probe's answer. Volatile, like the belief itself. A
-    /// node whose belief is only the default probes the matchmakers before
-    /// its first campaign or skip (#173); see [`BeliefSource`].
+    /// wire, its own election, or its stored configuration. Volatile, like
+    /// the belief itself; see [`BeliefSource`].
     belief_source: BeliefSource,
-    /// The ballot of the **reconfiguration fact** the belief is known to
-    /// match (#278): the effective configuration a membership probe or a
-    /// `StaleConfiguration` adopted, kept while the wire confirms the same
-    /// configuration, and `Ballot::zero()` for the bootstrap or a
-    /// *different* configuration learned off the wire, which carries no
-    /// fact. A probe compares against this and the read basis
-    /// (`probe_floor`), never `acceptors_since`, which may be a *campaign*
-    /// ballot (`learn_config` binds a `Prepare`'s `C_b` to its ballot): a
-    /// campaign that never won and left this node outside must not outrank
-    /// the older reconfiguration that names it. At most `acceptors_since`;
-    /// volatile.
-    belief_fact: Ballot,
     /// The nodes the matchmakers were heard to hold retired, and which
     /// matchmakers (`MatchRefusal::Retired`, #1692 (no leader after a check
-    /// of a named node)). A configuration that no matchmaker quorum can take
-    /// by them ([`RetiredHeard::blocks`]) is never adopted. A reconfiguration
-    /// that only a minority took can still be the effective one, when a
-    /// retirement check of a node it names ran at the other matchmakers
-    /// first; a belief that no quorum can take is probed again and falls
-    /// back to the highest effective configuration that a quorum can take,
-    /// never below a leadership this node knows won. Volatile: a restart
-    /// learns it again from the next refusals.
+    /// of a named node)). A leader refuses a reconfiguration, and a node
+    /// refuses an owner's order, onto a configuration that no matchmaker
+    /// quorum can take by them ([`RetiredHeard::blocks`]), and a candidate
+    /// drops their registrations from `H_b` only as the abandoned-ballot
+    /// rule allows. Volatile: a restart learns it again from the next
+    /// refusals.
     retired_heard: RetiredHeard,
     /// The highest ballot at which a configuration this node **belonged to**
     /// was in force here, or at which this node **registered** one that
@@ -290,7 +275,7 @@ pub struct ColocatedNode {
     /// The **registration fence** (#1002 (retire fence gaps)): the highest
     /// ballot of a matchmaker registration this node knows names it — the
     /// ballot of every campaign it opened with a configuration naming it,
-    /// and the `named` ballot of every probe answer
+    /// and the `named` ballot of every retirement check answer
     /// ([`crate::matchmaker::MatchOutcome::Probed`]). Durable
     /// ([`WriteOp::RegistrationFence`], written in the batch that raises it,
     /// before the registration is sent) and read back at boot, so a restart
@@ -322,7 +307,7 @@ pub struct ColocatedNode {
     /// belief it heard ([`ColocatedNode::adopt_configuration`]). Durable
     /// ([`WriteOp::StoredConfig`], written in the batch that changes it) and
     /// read back at boot, where it becomes the belief: a restarted node
-    /// campaigns with it and does not probe the matchmakers. Every campaign
+    /// campaigns with it. Every campaign
     /// registers it (MMP §4.2: an outside service picks `C_i`, and the
     /// proposer need not be a member of it). `None` on plain Multi-Paxos, and
     /// on a node that never received one.
@@ -335,7 +320,9 @@ pub struct ColocatedNode {
     /// The **addressable pool** in force (#189): every node this one follows,
     /// counts and answers — `Config::pool` at boot, grown at runtime by
     /// [`ColocatedNode::extend_pool`] as the deployment's node registry
-    /// admits nodes. Grow-only, sorted and deduplicated, a superset of every
+    /// admits nodes, and by the members of a campaign's prior
+    /// configurations (`H_b`, MMP §3.2), which its Phase 1 must address.
+    /// Grow-only, sorted and deduplicated, a superset of every
     /// configuration this node has adopted. Volatile: a restart boots from
     /// `Config::pool` again and the driver extends it anew.
     pool: Vec<NodeId>,
@@ -428,14 +415,10 @@ pub struct ColocatedNode {
     /// deployment, always.
     matchmaking: Option<Matchmaking>,
     /// What this node asks the matchmakers outside a campaign
-    /// ([`query::MatchQuery`]): the **membership probe** (#173,
-    /// [`MembershipProbe`]) of a node whose belief is the bootstrap default
-    /// or leaves it outside, open or closed with its late answers still
-    /// folded (#278, [`ColocatedNode::on_match_reply`]); the **retirement
-    /// check** that [`ColocatedNode::check_retirement`] opens on a probe's
-    /// tag (#1002 (retire fence gaps)); and the clock that asks them again under a
-    /// leader. Never coexists with a campaign; idle on a plain deployment,
-    /// always.
+    /// ([`query::MatchQuery`]): the **retirement check** that
+    /// [`ColocatedNode::check_retirement`] opens on a tag of its own (#1002
+    /// (retire fence gaps)), and the clock that asks it again. Never
+    /// coexists with a campaign; idle on a plain deployment, always.
     query: query::MatchQuery,
     /// Matchmaking requests to send this batch, drained via
     /// [`Ready::match_requests`]. A separate wire from `pending_messages`:
@@ -962,9 +945,9 @@ impl ColocatedNode {
             // that already answered from campaigning over it (#428 (paging
             // livelock)), on the leader's beat cadence.
             self.keep_paging_promisers();
-            // A probe open under a followed leader is asked again on its own
-            // clock (#1002 (retire fence gaps)).
-            self.tick_probe();
+            // An open retirement check is asked again on its own clock
+            // (#1002 (retire fence gaps)).
+            self.tick_check();
         }
         self.tick_repair();
         // A log stalled for an election timeout asks for a new round.

@@ -87,7 +87,7 @@ sequenceDiagram
   configuration of a campaign it promised (#1228 (stale read by a lagging reader)).
 - **A learner above the leader** (#890 (learner above the leader), option (b), decided by Pierre
   on 2026-11-12). A node outside the leader's configuration campaigns on a stale belief, promises
-  its own ballot, and the matchmakers refuse the campaign (`StaleConfiguration`) before any
+  its own ballot, and the matchmakers refuse the campaign before any
   `Prepare` leaves. Its promise now sits above the leader for good, so the strict gate would
   leave it with no basis until the next leader change. The exception: when the only promise
   above the basis is this node's own campaign that sent no `Prepare`, and the node is outside

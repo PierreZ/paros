@@ -893,7 +893,10 @@ fn a_handover_carries_every_retired_node_to_the_successor() {
         ready.advance();
         assert!(matches!(
             replies[0].outcome,
-            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(9) })
+            MatchOutcome::Refused(MatchRefusal::Retired {
+                node: NodeId(9),
+                ..
+            })
         ));
     }
 }

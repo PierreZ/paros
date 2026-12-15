@@ -96,9 +96,9 @@
 //! (`Registration::kind == RegistrationKind::Belief`), and the flagged record that
 //! says which acceptor set is in force may be many rounds below. Collecting
 //! it would leave every later campaign's histories naming no reconfiguration
-//! at all, so `Matchmaking::stale_belief` could never fire again and a node
-//! that rebooted to its bootstrap belief would be elected under the
-//! superseded configuration (review finding P1).
+//! at all, and the matchmakers could not report the configuration in force
+//! (review finding P1; #1779 (remove the membership probe) part 2 removes
+//! the effective configuration).
 //!
 //! What survives is therefore not the *record* but a **durable monotone
 //! scalar** the watermark never touches:
@@ -286,30 +286,26 @@ impl ColocatedNode {
     ///    leader can need this node's Phase-1 promise" a fact rather than an
     ///    operator's belief. A registration counts whether or not its
     ///    campaign went on: a candidate that registered its belief above an
-    ///    effective floor and then met the reconfiguration that left it out
-    ///    (`MatchStep::StaleConfiguration`) binds its belief *below* that
-    ///    registration, yet the registration sits in the matchmakers'
-    ///    histories above the floor and every later Phase 1 covers it
+    ///    effective floor and then adopted a configuration that left it out
+    ///    binds its belief *below* that registration, yet the registration
+    ///    sits in the matchmakers' histories above the floor and every later
+    ///    Phase 1 covers it
     ///    (witness `3055323747627105565 515957:2164842326828835157` on
     ///    2949e4e: two released members dropped a journal whose every later
     ///    campaign needed one of their promises, and it never led again); and
     /// 5. the configuration this node believes in force is bound to exactly
     ///    `watermark` (`acceptors_since == watermark`): the belief condition 2
-    ///    reads is `C_w`, the configuration the floor was computed over. A
-    ///    probe may bind a reconfiguration it adopted at a higher campaign
-    ///    ballot it heard (#278); it does so only from outside the belief it
-    ///    replaces, so the node is outside `C_w` then too, which is what
-    ///    legs 2 and 5 together need; and
+    ///    reads is `C_w`, the configuration the floor was computed over; and
     /// 6. every matchmaker of the generation in force agreed, under that
     ///    belief, that no registration at or above the floor names this
-    ///    node (`registrations_checked == watermark`): a membership probe
+    ///    node (`registrations_checked == watermark`): a retirement check
     ///    whose answers carry `named` closed with the node outside `C_w`,
     ///    and each answer's highest registration naming it raised the
     ///    registration fence that leg 4 reads (#1002 (retire fence gaps)).
     ///    Each matchmaker that agrees records the node as retired, durably,
     ///    before it answers, and refuses every later registration that names
     ///    it (`MatchRefusal::Retired`). [`ColocatedNode::check_retirement`]
-    ///    opens that probe. Without it, leg 4 saw only this node's own
+    ///    opens that check. Without it, leg 4 saw only this node's own
     ///    campaigns: a stale belief that *another* node registered above the
     ///    floor, naming this node, needs its promise in every later Phase 1,
     ///    and a node that retired on the floor alone left the journal with no
@@ -401,7 +397,8 @@ impl ColocatedNode {
 
     /// Whether [`ColocatedNode::may_retire`] at `watermark` waits only for
     /// the matchmakers' check of the registrations that name this node (leg
-    /// 6): legs 1 to 5 hold and no probe closed under this belief yet. What
+    /// 6): legs 1 to 5 hold and no retirement check agreed under this belief
+    /// yet. What
     /// a driver reports as the `unchecked` refusal.
     ///
     /// # Panics
@@ -422,35 +419,29 @@ impl ColocatedNode {
 
     /// Ask the matchmakers which registrations name this node, so that
     /// [`ColocatedNode::may_retire`] at `watermark` can hold (leg 6, #1002
-    /// (retire fence gaps)): open a membership probe when legs 1 to 5 hold,
-    /// no probe closed under this belief yet, and the node follows with no
-    /// campaign or probe open. The probe registers nothing. Each answer
+    /// (retire fence gaps)): open a retirement check when legs 1 to 5 hold
+    /// and the node follows with no campaign open. The check registers
+    /// nothing. Its tag is a round this node never campaigns at: it sits at
+    /// the next campaign round and raises the round floor over it, so a late
+    /// answer can never be mistaken for a later campaign's. Each answer
     /// raises the registration fence to the highest registration that names
     /// this node; once every matchmaker of the set in force agreed with the
-    /// node still outside, the check is done. An open probe is asked again on the node's own clock
-    /// (`tick`). A check whose probe ended with nothing kept (a refusal), or
-    /// that a later matchmaker set ended, is gone, so the next call asks
-    /// again on a fresh probe. Returns whether a probe or a check is open after
-    /// the call. A plain
+    /// node still outside, the check is done. An open check is asked again
+    /// on the node's own clock (`tick`). A check that a refusal or a later
+    /// matchmaker set ended is gone, so the next call asks again on a fresh
+    /// tag. Returns whether a check is open after the call. A plain
     /// deployment never opens one: nothing is sent and nothing is written.
     ///
     /// The driver calls it when it refuses an operator's `Retire` as
     /// `unchecked`, and on the floor a beat carried for a released slot
     /// ([`ColocatedNode::check_retirement_heard`]).
     ///
-    /// One operator asks no check of a node that a reconfiguration it
-    /// asked for above `watermark` names (rule 6 of `paros-controller`
-    /// checks no spare of its own). Each matchmaker that agrees holds the
-    /// node retired for good and refuses every registration that names it,
-    /// so that reconfiguration can never reach a matchmaker quorum, while a
-    /// matchmaker that took it before the check still reports it as
-    /// effective to every later probe. With two controllers
-    /// (`docs/design/journal-controller.md`, "Two controllers") the check can
-    /// still meet such a node: a node
-    /// then learns from the refusals of its campaign which matchmakers hold
-    /// it retired, and falls back from a belief that they leave with no
-    /// quorum (`retired_heard`, #1692 (no leader after a check of a named
-    /// node)).
+    /// One operator asks no check of a node that a configuration it ordered
+    /// above `watermark` names (rule 6 of `paros-controller` checks no spare
+    /// of its own). Each matchmaker that agrees holds the node retired for
+    /// good and refuses every registration that names it, so a campaign on
+    /// such a configuration never reaches a matchmaker quorum
+    /// (`specs/tla/owner-config/`, guard "all").
     ///
     /// # Panics
     ///
@@ -459,7 +450,10 @@ impl ColocatedNode {
     pub fn check_retirement(&mut self, watermark: Ballot) -> bool {
         self.assert_landed();
         if !self.config.has_matchmakers() {
-            assert!(!self.query.is_open(), "a plain deployment never probes");
+            assert!(
+                self.query.retire().is_none(),
+                "a plain deployment never checks"
+            );
             return false;
         }
         // A follower holds no matchmaking phase (`assert_invariants`).
@@ -468,35 +462,39 @@ impl ColocatedNode {
             .query
             .retire()
             .is_some_and(|check| check.watermark() == watermark);
-        if !self.query.is_open() && idle && !asking && self.retirement_unchecked(watermark) {
+        if idle && !asking && self.retirement_unchecked(watermark) {
             probe!(
                 reachable,
                 "gc: a retirement asks the matchmakers which registrations name the node"
             );
-            // The check rides on a fresh probe's tag: its requests ask every
-            // matchmaker whether this node may retire on `watermark`.
             self.query.set_check(None);
-            self.probe_membership();
-            if let Some(tag) = self.query.open_tag() {
+            if let Some(round) = self.next_campaign_round() {
+                self.round_floor = self.round_floor.max(round);
+                let tag = Ballot {
+                    round,
+                    node: self.config.id,
+                };
                 self.query.set_check(Some(RetireCheck::retire(
                     tag,
                     watermark,
                     self.deployment_matchmakers().generation,
                 )));
-                self.pending_match_requests
-                    .retain(|(_, request)| request.ballot != tag);
-                self.queue_probe_requests(false);
+                self.queue_check_requests(false);
+                // Every later campaign opens strictly above the check's tag.
+                assert!(
+                    self.next_campaign_round().is_none_or(|next| next > round),
+                    "the next campaign opens above the check's tag"
+                );
             }
             self.query.reset_clock();
             self.assert_invariants();
         }
-        // A probe or a check runs only on a follower.
+        // A check runs only on a follower.
         assert!(
-            self.role == NodeRole::Follower
-                || (!self.query.is_open() && self.query.retire().is_none()),
+            self.role == NodeRole::Follower || self.query.retire().is_none(),
             "a retirement check runs on a follower"
         );
-        self.query.is_open() || self.query.retire().is_some()
+        self.query.retire().is_some()
     }
 
     /// [`ColocatedNode::check_retirement`] at the floor a followed

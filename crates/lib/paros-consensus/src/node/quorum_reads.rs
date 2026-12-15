@@ -152,8 +152,7 @@ impl ColocatedNode {
     /// pool-based), to a pooled reader or a replica (#144: a replica reads
     /// the same way).
     ///
-    /// A rebooted node answers too, before its membership probe binds its
-    /// belief: the fence of its answer is its durable promise when that is
+    /// A rebooted node answers too, before it hears a leadership: the fence of its answer is its durable promise when that is
     /// above its belief (`wire_read_fence`), so the answer ends every read
     /// on a basis below a campaign it promised before the crash
     /// (`specs/tla/reads/`, `reboot_promise_open`).

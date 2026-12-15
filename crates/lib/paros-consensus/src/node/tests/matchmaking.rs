@@ -4,6 +4,7 @@
 //! safety-critical rule — that Phase 1 completes only with a promise quorum
 //! of **every** prior configuration, never of their union.
 
+use super::messages::match_reply;
 use super::*;
 use crate::contract::write::{Bound, StoredConfig};
 
@@ -665,12 +666,13 @@ fn a_removed_member_still_answers_phase_one_for_a_non_member_leader() {
 
 // ---- the effective configuration (#122, review of #132) --------------------
 
-/// A stale candidate never reinstates a superseded configuration: the
-/// quorum's histories name a reconfiguration to `{2, 3, 4}`, so a campaign
-/// that registered the bootstrap `{0, 1, 2}` abandons, adopts it, and its
-/// next campaign registers it.
+/// A campaign on a superseded configuration completes (MMP §3.2: any
+/// configuration is safe to campaign with): the quorum's histories name a
+/// reconfiguration to `{2, 3, 4}`, so `H_b` holds it, and Phase 1 asks a
+/// quorum of it as well as of the configuration the campaign registered.
+/// The belief does not move: the owner chooses the configuration (#1779).
 #[test]
-fn a_stale_candidate_adopts_the_highest_reconfiguration_and_re_campaigns() {
+fn a_campaign_on_a_superseded_configuration_covers_it_in_phase_one() {
     let mut n = deployed_node(2, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     campaign(&mut n);
     let b = n.ballot();
@@ -678,31 +680,25 @@ fn a_stale_candidate_adopts_the_highest_reconfiguration_and_re_campaigns() {
     let history = BTreeMap::from([
         belief(ballot(1, 0), &[0, 1, 2]),
         reconfigured(ballot(4, 1), &[2, 3, 4]),
-        // A later *belief* in the old set (a rival that was itself stale)
-        // does not outrank the reconfiguration.
         belief(ballot(6, 0), &[0, 1, 2]),
     ]);
     let step = n.on_match_reply(registered_with(0, b, history, Ballot::zero()));
-    assert_eq!(
-        step,
-        MatchStep::StaleConfiguration {
-            newest: ballot(4, 1)
-        }
-    );
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(*n.acceptors(), cfg(&[2, 3, 4]));
-    assert_eq!(n.acceptors_since(), ballot(4, 1));
+    let MatchStep::Completed { prior, .. } = step else {
+        panic!("the campaign completes: {step:?}");
+    };
     assert!(
-        sent_to(&drain(&mut n), "Prepare").is_empty(),
-        "no Prepare under the stale belief"
+        prior.contains(&cfg(&[2, 3, 4])),
+        "H_b holds the reconfiguration"
     );
-    campaign(&mut n);
-    let requests = drain_match_requests(&mut n);
-    assert!(
-        requests
-            .iter()
-            .all(|(_, r)| r.config == cfg(&[2, 3, 4]) && !r.purpose.is_reconfiguration())
-    );
+    assert_eq!(n.role(), NodeRole::Candidate);
+    assert_eq!(*n.acceptors(), cfg(&[0, 1, 2]), "the belief stands");
+    let prepared = sent_to(&drain(&mut n), "Prepare");
+    for member in [0, 1, 3, 4] {
+        assert!(
+            prepared.contains(&NodeId(member)),
+            "Phase 1 asks node {member} of a configuration of H_b"
+        );
+    }
 }
 
 /// Beliefs are not facts: a history made only of other candidates'
@@ -725,45 +721,10 @@ fn other_candidates_beliefs_never_change_a_belief() {
     assert_eq!(n.role(), NodeRole::Candidate);
 }
 
-/// The highest reconfiguration wins, across replies: matchmaker 0 knows an
-/// older change, matchmaker 1 a newer one, and the union's highest is the
-/// effective configuration. A belief that already matches it completes.
+/// A reconfiguring leader's campaign registers its target, whatever the
+/// ledger held before, and the request it sends is flagged as one.
 #[test]
-fn the_effective_configuration_is_the_highest_reconfiguration_across_the_quorum() {
-    let mut stale = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
-    campaign(&mut stale);
-    let b = stale.ballot();
-    drain_match_requests(&mut stale);
-    let older = BTreeMap::from([reconfigured(ballot(2, 1), &[1, 2, 3])]);
-    let newer = BTreeMap::from([
-        reconfigured(ballot(2, 1), &[1, 2, 3]),
-        reconfigured(ballot(5, 2), &[2, 3, 4]),
-    ]);
-    assert_eq!(
-        stale.on_match_reply(registered_with(0, b, older, Ballot::zero())),
-        MatchStep::Registered { remaining: 1 }
-    );
-    assert_eq!(
-        stale.on_match_reply(registered_with(1, b, newer.clone(), Ballot::zero())),
-        MatchStep::StaleConfiguration {
-            newest: ballot(5, 2)
-        }
-    );
-    assert_eq!(*stale.acceptors(), cfg(&[2, 3, 4]));
-
-    let mut current = deployed_node(2, &[2, 3, 4], &[0, 1, 2, 3, 4], 1);
-    campaign(&mut current);
-    let b = current.ballot();
-    drain_match_requests(&mut current);
-    let step = current.on_match_reply(registered_with(0, b, newer, Ballot::zero()));
-    assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
-}
-
-/// A reconfiguring leader is exempt: its own registration *is* the next
-/// effective configuration, whatever the ledger held before — and the
-/// request it sends is flagged as one.
-#[test]
-fn a_reconfiguration_campaign_is_never_stale() {
+fn a_reconfiguration_campaign_registers_its_target() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 1);
     let mut mms = registries(1);
     campaign(&mut n);
@@ -800,87 +761,29 @@ fn a_reconfiguration_campaign_is_never_stale() {
     assert_eq!(n.role(), NodeRole::Candidate);
 }
 
-/// The GC hole (review finding P1): a leader's garbage collection raises the
-/// watermark above the last reconfiguration's record, so every history is
-/// empty and no reply can *show* the effective configuration. The durable
-/// scalar reports it anyway, and a candidate that rebooted to its bootstrap
-/// belief still abandons and adopts it — without the scalar it would have
-/// completed and been elected under the superseded configuration.
+/// A campaign above a GC floor that collected every older configuration
+/// completes with its own configuration alone: no future leader needs the
+/// collected ones (MMP §3.4).
 #[test]
-fn a_stale_candidate_adopts_the_effective_configuration_after_gc() {
+fn a_campaign_above_the_floor_covers_its_own_configuration_alone() {
     let mut n = deployed_node(2, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
     campaign(&mut n);
     let b = n.ballot();
     drain_match_requests(&mut n);
-    // The floor sits above the reconfiguration's ballot: its record is gone
-    // and the history is empty, exactly as `advance_gc_watermark` leaves it.
     let floor = ballot(9, 0);
-    let step = n.on_match_reply(registered_effective(
-        0,
-        b,
-        BTreeMap::new(),
-        floor,
-        Some((ballot(4, 1), cfg(&[2, 3, 4]))),
-    ));
-    assert_eq!(
-        step,
-        MatchStep::StaleConfiguration {
-            newest: ballot(4, 1)
-        },
-        "the reported scalar is the only witness left of the configuration in force"
-    );
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(*n.acceptors(), cfg(&[2, 3, 4]));
-    assert_eq!(n.acceptors_since(), ballot(4, 1));
-    campaign(&mut n);
-    let requests = drain_match_requests(&mut n);
+    let step = n.on_match_reply(registered_with(0, b, BTreeMap::new(), floor));
+    let MatchStep::Completed {
+        prior, watermark, ..
+    } = step
+    else {
+        panic!("the campaign completes: {step:?}");
+    };
+    assert_eq!(watermark, floor);
     assert!(
-        requests
-            .iter()
-            .all(|(_, r)| r.config == cfg(&[2, 3, 4]) && !r.purpose.is_reconfiguration())
+        prior.is_empty(),
+        "the floor collected every older configuration"
     );
-}
-
-/// An honored reconfiguration may bind a node to an *older* ballot than the
-/// one it holds: a reconfiguration campaign at 4 whose registration reached
-/// a quorum after an ordinary leader at 9 was elected is still adopted by
-/// every later campaign. The adoption rolls `acceptors_since` back to 4, and
-/// the membership fence keeps the 9 it already recorded — the fence is the
-/// maximum over every membership, never the current binding (seeds
-/// 15760233921517076726 and 15615437002394963727: the sweep panicked on a
-/// fence asserted to never run ahead of the configuration).
-#[test]
-fn an_honored_reconfiguration_may_bind_an_older_ballot_than_the_fence() {
-    let mut n = deployed_node(2, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
-    // A leader at 9 taught this node the membership it holds.
-    let learned = ballot(9, 1);
-    n.step(prepare(1, learned).config(cfg(&[1, 2, 3])));
-    n.ready().advance();
-    assert_eq!(n.acceptors_since(), learned);
-    campaign(&mut n);
-    let b = n.ballot();
-    drain_match_requests(&mut n);
-    // The quorum reports a reconfiguration at 4 that names this node.
-    let step = n.on_match_reply(registered_effective(
-        0,
-        b,
-        BTreeMap::new(),
-        Ballot::zero(),
-        Some((ballot(4, 1), cfg(&[2, 3, 4]))),
-    ));
-    assert_eq!(
-        step,
-        MatchStep::StaleConfiguration {
-            newest: ballot(4, 1)
-        }
-    );
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(*n.acceptors(), cfg(&[2, 3, 4]));
-    assert_eq!(n.acceptors_since(), ballot(4, 1));
-    // The fence did not follow the binding down: this node is a member of
-    // the adopted configuration, so it refuses to retire at any watermark.
-    assert!(!n.may_retire(ballot(9, 1)));
-    assert!(!n.may_retire(ballot(10, 1)));
+    assert_eq!(*n.acceptors(), cfg(&[0, 1, 2]));
 }
 
 /// A node's belief about its own membership comes only from what it heard,
@@ -929,43 +832,6 @@ fn a_belief_older_than_the_floor_refuses_to_retire() {
     late.ready().advance();
     assert!(!late.is_acceptor());
     assert!(!late.may_retire(w));
-}
-
-/// The reported scalar and the histories are folded together, maximum wins:
-/// a matchmaker whose floor collected the newest record still reports it,
-/// and a matchmaker still holding an older record does not outrank it.
-#[test]
-fn the_effective_configuration_is_the_maximum_of_the_shown_and_the_reported() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3, 4], 3);
-    campaign(&mut n);
-    let b = n.ballot();
-    drain_match_requests(&mut n);
-    // Matchmaker 0 still holds the older change; matchmaker 1 collected
-    // both records but reports the newer one as its durable scalar.
-    let older = BTreeMap::from([reconfigured(ballot(2, 1), &[1, 2, 3])]);
-    assert_eq!(
-        n.on_match_reply(registered_effective(
-            0,
-            b,
-            older,
-            Ballot::zero(),
-            Some((ballot(2, 1), cfg(&[1, 2, 3]))),
-        )),
-        MatchStep::Registered { remaining: 1 }
-    );
-    assert_eq!(
-        n.on_match_reply(registered_effective(
-            1,
-            b,
-            BTreeMap::new(),
-            ballot(8, 0),
-            Some((ballot(5, 2), cfg(&[2, 3, 4]))),
-        )),
-        MatchStep::StaleConfiguration {
-            newest: ballot(5, 2)
-        }
-    );
-    assert_eq!(*n.acceptors(), cfg(&[2, 3, 4]));
 }
 
 /// Beliefs are not facts: a candidate never reports an effective
@@ -1484,24 +1350,6 @@ fn set_at(generation: u64) -> crate::membership::MatchmakerSet {
     )
 }
 
-/// The tag of the membership probe open on `n`.
-fn probe_tag(n: &ColocatedNode) -> Ballot {
-    n.membership_probe()
-        .map(crate::matchmaking::MembershipProbe::ballot)
-        .expect("a bootstrap belief probes first")
-}
-
-/// A reply from matchmaker 0 to node `to` at `tag`, generation 0.
-fn reply_at(to: u64, tag: Ballot, outcome: MatchOutcome) -> MatchReply {
-    MatchReply {
-        matchmaker: MatchmakerId(0),
-        to: NodeId(to),
-        ballot: tag,
-        generation: MatchmakerGeneration(0),
-        outcome,
-    }
-}
-
 /// A `BelowWatermark` refusal from a quorum stops the campaign. The next
 /// campaign opens above the round of the watermark, not one round above
 /// its own.
@@ -1681,39 +1529,6 @@ fn a_successor_set_outside_the_pool_is_a_plain_refusal() {
     );
 }
 
-/// A refusal of an open membership probe is no answer while the other
-/// matchmakers can still make a quorum (MMP §3.2, as for a campaign). The
-/// probe ends once they cannot; the node stays a follower and opens no
-/// campaign.
-#[test]
-fn a_membership_probe_ends_once_its_refusals_leave_no_quorum() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
-    fire_election(&mut n);
-    let tag = probe_tag(&n);
-    drain_match_requests(&mut n);
-    let refusal = MatchRefusal::Stale {
-        highest: ballot(4, 2),
-    };
-    // One refusal is no answer: matchmakers 1 and 2 can still answer, and
-    // a second refusal of matchmaker 0 changes nothing.
-    let reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
-    assert_eq!(n.on_match_reply(reply), MatchStep::Ignored);
-    let reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
-    assert_eq!(n.on_match_reply(reply), MatchStep::Ignored);
-    assert!(n.membership_probe().is_some(), "the probe waits");
-    // A second refusal leaves no quorum: the probe ends.
-    let mut reply = reply_at(0, tag, MatchOutcome::Refused(refusal.clone()));
-    reply.matchmaker = MatchmakerId(1);
-    assert_eq!(n.on_match_reply(reply), MatchStep::Refused(refusal));
-    assert!(n.membership_probe().is_none());
-    assert!(!n.matchmaking_pending());
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert!(
-        drain_match_requests(&mut n).is_empty(),
-        "an abandoned campaign sends no match request"
-    );
-}
-
 /// A reply for another journal, for another generation, of the wrong kind,
 /// or to a node with no matchmakers changes nothing. The open campaign
 /// still needs the same number of registrations.
@@ -1723,7 +1538,14 @@ fn a_reply_the_campaign_did_not_ask_for_is_ignored() {
     let good = registered(0, b, &[], Ballot::zero());
     let mut other_generation = good.clone();
     other_generation.generation = MatchmakerGeneration(1);
-    let probed = registered_reply(1, b, probe_answer(None, None));
+    let probed = registered_reply(
+        1,
+        b,
+        MatchOutcome::Probed {
+            named: None,
+            retiring: None,
+        },
+    );
     for reply in [other_generation, probed] {
         assert_eq!(
             n.on_match_reply(reply.clone()),
@@ -1742,73 +1564,6 @@ fn a_reply_the_campaign_did_not_ask_for_is_ignored() {
     let mut plain = node(0, &[0, 1, 2]);
     assert_eq!(plain.on_match_reply(good), MatchStep::Ignored);
     assert!(!plain.matchmaking_pending());
-}
-
-/// At an open probe's tag, only a probe answer or a refusal counts. A
-/// registration page there answers nothing the node asked.
-#[test]
-fn a_registration_page_at_a_probe_tag_is_ignored() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
-    fire_election(&mut n);
-    let tag = probe_tag(&n);
-    let page = reply_at(
-        0,
-        tag,
-        MatchOutcome::Registered {
-            from_ballot: Ballot::zero(),
-            history: BTreeMap::new(),
-            next_from_ballot: None,
-            gc_watermark: Ballot::zero(),
-            effective: None,
-        },
-    );
-    assert_eq!(n.on_match_reply(page), MatchStep::Ignored);
-    let probe = n.membership_probe().expect("the probe stays open");
-    assert_eq!(probe.answered_by(), 0, "the page counted for nothing");
-}
-
-/// After a probe closed with this node outside, its tag accepts only late
-/// probe answers. A refusal or a page at that tag is ignored, and a later
-/// late answer still moves the belief.
-#[test]
-fn a_closed_probe_tag_takes_only_late_probe_answers() {
-    let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
-    fire_election(&mut n);
-    let tag = probe_tag(&n);
-    let closed = n.on_match_reply(reply_at(3, tag, probe_answer(None, None)));
-    assert!(
-        matches!(closed, MatchStep::ProbeClosed { member: false, .. }),
-        "{closed:?}"
-    );
-    let refusal = reply_at(3, tag, MatchOutcome::Refused(MatchRefusal::Inactive));
-    assert_eq!(n.on_match_reply(refusal), MatchStep::Ignored);
-    let page = reply_at(
-        3,
-        tag,
-        MatchOutcome::Registered {
-            from_ballot: Ballot::zero(),
-            history: BTreeMap::new(),
-            next_from_ballot: None,
-            gc_watermark: Ballot::zero(),
-            effective: None,
-        },
-    );
-    assert_eq!(n.on_match_reply(page), MatchStep::Ignored);
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert!(!n.is_acceptor());
-
-    let late = reply_at(
-        3,
-        tag,
-        probe_answer(Some((ballot(5, 1), cfg(&[1, 2, 3]))), None),
-    );
-    let step = n.on_match_reply(late);
-    assert!(
-        matches!(step, MatchStep::ProbeLate { member: true, .. }),
-        "{step:?}"
-    );
-    assert_eq!(*n.acceptors(), cfg(&[1, 2, 3]));
-    assert_eq!(n.role(), NodeRole::Candidate, "a member campaigns at once");
 }
 
 /// The node shows its open matchmaking phase, and only while it is open.
@@ -1850,30 +1605,13 @@ fn the_matchmaking_role_shows_the_open_phase_only() {
 /// Returns the node and the won ballot.
 fn won_leader() -> (ColocatedNode, Ballot) {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
+    // A refusal of an earlier round taught the node a floor: the won
+    // ballot leaves room for a ballot below it.
+    n.round_floor = 1;
     open_phase1(&mut n, &[]);
     assert!(n.is_leader());
     let won = n.ballot();
     (n, won)
-}
-
-/// A reconfiguration at or below a leadership this node won, to the
-/// configuration that leadership ran, is in force. A later campaign that
-/// registers another belief adopts it and stops.
-#[test]
-fn a_campaign_adopts_the_reconfiguration_its_won_leadership_ran() {
-    let (mut n, won) = won_leader();
-    // A higher Prepare teaches the node an older candidate's belief.
-    n.step(prepare(1, ballot(won.round + 1, 1)).config(cfg(&[0, 1, 3])));
-    n.ready().advance();
-    assert_eq!(*n.acceptors(), cfg(&[0, 1, 3]));
-    campaign(&mut n);
-    let b = n.ballot();
-    drain_match_requests(&mut n);
-    let history = BTreeMap::from([reconfigured(won, &[0, 1, 2])]);
-    let step = n.on_match_reply(registered_with(0, b, history, Ballot::zero()));
-    assert_eq!(step, MatchStep::StaleConfiguration { newest: won });
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert_eq!(*n.acceptors(), cfg(&[0, 1, 2]), "the honored one is back");
 }
 
 /// A reconfiguration below a leadership this node won, to a configuration
@@ -1906,15 +1644,11 @@ fn a_campaign_keeps_its_belief_over_a_reconfiguration_below_its_won_leadership()
 }
 
 /// A campaign's registration stays in the matchmakers' histories whether or
-/// not the campaign goes on, and every later Phase 1 covers it. A candidate
-/// that registered its belief above an effective floor and then met the
-/// reconfiguration that left it out (`StaleConfiguration`) binds its belief
-/// *below* that registration, so without the fence following the
-/// registration it was retirable at the floor, dropped the journal on its
-/// slot's release, and every later campaign needed a promise it no longer
-/// gave (witness `3055323747627105565 515957:2164842326828835157` on 2949e4e:
-/// no leader for the rest of the run). The fence moves to the campaign's
-/// ballot, so the node retires only on a floor above it, which a beat of the
+/// not the campaign goes on, and every later Phase 1 covers it, so the
+/// membership fence follows the registration at once (witness
+/// `3055323747627105565 515957:2164842326828835157` on 2949e4e: a node
+/// retirable below its own registration left no leader for the rest of the
+/// run). The node retires only on a floor above it, which a beat of the
 /// leadership that collected it carries.
 #[test]
 fn a_belief_registered_above_the_floor_holds_the_fence_until_a_floor_passes_it() {
@@ -1925,7 +1659,7 @@ fn a_belief_registered_above_the_floor_holds_the_fence_until_a_floor_passes_it()
     n.ready().advance();
     assert_eq!(n.acceptors_since(), learned);
     assert_eq!(n.last_member_ballot(), learned);
-    // Its own campaign registers that belief at 4: the fence follows at once.
+    // Its own campaign registers that belief: the fence follows at once.
     campaign(&mut n);
     let b = n.ballot();
     assert!(b > learned);
@@ -1935,33 +1669,11 @@ fn a_belief_registered_above_the_floor_holds_the_fence_until_a_floor_passes_it()
         "a registration naming this node moves the fence"
     );
     drain_match_requests(&mut n);
-    // The quorum names the reconfiguration to `{0}` at `w`, below the
-    // campaign: the belief was stale, the campaign is abandoned, and the
-    // belief binds to `w`, below the registration at `b`.
-    let w = ballot(4, 0);
-    assert!(w < b);
-    let step = n.on_match_reply(registered_effective(
-        0,
-        b,
-        BTreeMap::new(),
-        Ballot::zero(),
-        Some((w, cfg(&[0]))),
-    ));
-    assert_eq!(step, MatchStep::StaleConfiguration { newest: w });
-    assert_eq!(n.role(), NodeRole::Follower);
-    assert!(!n.is_acceptor());
-    assert_eq!(n.acceptors_since(), w);
-    // The floor at `w` proves nothing about the registration at `b`: the node
-    // keeps answering Phase 1, with or without an operator's `Retire`.
-    assert!(
-        !n.may_retire(w),
-        "a registration above the floor holds the fence"
-    );
     assert!(n.gc_floor_heard().is_none());
     assert!(!n.may_retire_heard());
     // A later leadership covered the registration (its Phase 1 reached this
     // node) and made its own floor effective: its beat carries both.
-    let later = ballot(5, 0);
+    let later = ballot(b.round + 1, 0);
     n.step(beat(0, later).config(cfg(&[0])).gc_floor(later));
     n.ready().advance();
     assert_eq!(n.acceptors_since(), later);
@@ -2255,6 +1967,132 @@ fn a_plain_win_writes_no_testimony() {
     assert_eq!(testimony_to(&msgs, 1, higher), None);
 }
 
+/// A campaign whose configuration names a node that a matchmaker quorum
+/// holds retired can never register: the refusals name the highest
+/// registration each matchmaker keeps, and the node stores it for its next
+/// campaign, which opens above it. One refusal proves nothing, whatever it
+/// names.
+#[test]
+fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    let _ = drain_match_requests(&mut n);
+    let b = n.ballot();
+    let kept = ballot(9, 1);
+    let retired = |node: u64, members: &[u64]| MatchRefusal::Retired {
+        node: NodeId(node),
+        newest: Some((kept, cfg(members))),
+    };
+    // The negative space: none of these changes the store.
+    let _ = n.on_match_reply(refused(0, b, retired(7, &[0, 1])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 2])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 9])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 1])));
+    assert_eq!(
+        n.stored_config(),
+        None,
+        "one matchmaker's refusal proves nothing"
+    );
+    let _ = n.on_match_reply(refused(1, b, retired(2, &[0, 1])));
+    assert_eq!(
+        n.stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1]),
+        }),
+        "a matchmaker quorum refuses: the node stores the kept configuration"
+    );
+    // The next campaign registers it, above its registration.
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    assert!(n.ballot().round > kept.round, "the campaign opens above it");
+    let requests = drain_match_requests(&mut n);
+    assert_ne!(requests, Vec::new());
+    assert!(
+        requests.iter().all(|(_, r)| r.config == cfg(&[0, 1])),
+        "the next campaign registers the kept configuration"
+    );
+}
+
+/// A kept configuration that names the retired node is never stored, even
+/// when the matchmakers that hold it retired make no quorum: here the
+/// quorum refuses the campaign for two different nodes.
+#[test]
+fn a_refusal_never_stores_a_configuration_that_names_the_retired_node() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    let _ = drain_match_requests(&mut n);
+    let b = n.ballot();
+    let one = MatchRefusal::Retired {
+        node: NodeId(1),
+        newest: None,
+    };
+    let _ = n.on_match_reply(refused(1, b, one));
+    let two = MatchRefusal::Retired {
+        node: NodeId(2),
+        newest: Some((ballot(9, 1), cfg(&[0, 2]))),
+    };
+    let _ = n.on_match_reply(refused(0, b, two));
+    assert_eq!(
+        n.stored_config(),
+        None,
+        "a configuration naming the retired node is no replacement"
+    );
+}
+
+/// A kept configuration outside the pool is never stored, even when a
+/// matchmaker quorum refuses the campaign: the node cannot reach a member
+/// it does not know.
+#[test]
+fn a_refusal_never_stores_a_configuration_outside_the_pool() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    let _ = drain_match_requests(&mut n);
+    let b = n.ballot();
+    for mm in 0..2 {
+        let refusal = MatchRefusal::Retired {
+            node: NodeId(2),
+            newest: Some((ballot(9, 1), cfg(&[0, 9]))),
+        };
+        let _ = n.on_match_reply(refused(mm, b, refusal));
+    }
+    assert_eq!(
+        n.stored_config(),
+        None,
+        "a configuration outside the pool is no replacement"
+    );
+}
+
+/// An owner's order that names a node a matchmaker quorum holds retired is
+/// dead: the refusals replace it with the configuration the matchmakers
+/// keep.
+#[test]
+fn a_refusal_naming_a_retired_node_replaces_an_order() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    let _ = n.order_configuration(&cfg(&[0, 2]));
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    assert!(requests.iter().all(|(_, r)| r.config == cfg(&[0, 2])));
+    let b = n.ballot();
+    let kept = ballot(9, 1);
+    for mm in 0..2 {
+        let refusal = MatchRefusal::Retired {
+            node: NodeId(2),
+            newest: Some((kept, cfg(&[0, 1]))),
+        };
+        let _ = n.on_match_reply(refused(mm, b, refusal));
+    }
+    assert_eq!(
+        n.stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1]),
+        }),
+        "the dead order is replaced"
+    );
+}
+
 /// The rule of `specs/tla/owner-config/` (`Stale = "refuse"`), on the
 /// node's side: a node that stores nothing registers the bootstrap bound at
 /// ballot zero. A matchmaker quorum refuses it as released, naming the
@@ -2387,4 +2225,62 @@ fn an_order_is_bound_to_the_first_campaign_that_registers_it() {
         bound,
         config: cfg(&[0, 1]),
     })));
+}
+
+/// #858 for a campaign: a node that heard a configuration naming it
+/// campaigns on the generation it booted with, and every matchmaker of
+/// that generation is gone for good (a spare a move booked after the set
+/// moved off its birth machines). The campaign's re-ask on an election
+/// timeout asks the pool outside the believed set too, and a later
+/// generation's `Generation` refusal abandons the campaign and moves the
+/// belief; nothing else an outsider says counts.
+#[test]
+fn a_campaign_whose_set_is_gone_learns_the_set_in_force_from_the_pool() {
+    let mut storage = MemStorage::for_node(3, &[3, 4, 5]);
+    storage.config.nodes = (0..6).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.config.matchmaker_pool = (0..6).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    campaign(&mut n);
+    assert_eq!(n.role(), NodeRole::Candidate);
+    let tag = n
+        .matchmaking_role()
+        .map(crate::matchmaking::Matchmaking::ballot)
+        .expect("a campaign is open");
+    let first = drain_match_requests(&mut n);
+    assert!(
+        !first.is_empty() && first.iter().all(|(m, _)| m.0 < 3),
+        "the first registration goes to the believed set only"
+    );
+    // Nobody of {0, 1, 2} answers: the election timeout re-asks the pool.
+    fire_election(&mut n);
+    assert_eq!(n.ballot(), tag, "the re-ask keeps the campaign's ballot");
+    let asked: Vec<u64> = drain_match_requests(&mut n)
+        .iter()
+        .map(|(m, _)| m.0)
+        .collect();
+    assert!(asked.contains(&4), "the re-ask reaches the pool");
+    let later = crate::membership::MatchmakerSet::new(
+        MatchmakerGeneration(1),
+        vec![MatchmakerId(3), MatchmakerId(4), MatchmakerId(5)],
+    );
+    let outside = |outcome: MatchOutcome| match_reply(4, 3, tag, outcome);
+    // The negative space: a refusal that names no later set is ignored,
+    // and the campaign stays open.
+    assert_eq!(
+        n.on_match_reply(outside(MatchOutcome::Refused(MatchRefusal::Inactive))),
+        MatchStep::Ignored
+    );
+    assert_eq!(n.role(), NodeRole::Candidate, "the campaign stays open");
+    // A later generation's refusal moves the belief.
+    let refusal = MatchRefusal::Generation {
+        current: later.clone(),
+    };
+    assert_eq!(
+        n.on_match_reply(outside(MatchOutcome::Refused(refusal))),
+        MatchStep::Superseded { set: later.clone() }
+    );
+    assert_eq!(n.matchmaker_set(), Some(&later));
+    assert_eq!(n.role(), NodeRole::Follower, "the campaign is abandoned");
+    assert!(n.matchmaking_role().is_none());
 }

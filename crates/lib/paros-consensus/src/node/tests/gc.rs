@@ -486,35 +486,28 @@ fn a_registration_at_the_watermark_keeps_the_node() {
     assert!(!n.may_retire(w));
 }
 
-/// A retirement check needs every matchmaker, its probe only a quorum: once
-/// the probe closed, the check is still open, a second call opens no new
-/// probe, and the node still reports a check in flight.
+/// A retirement check needs every matchmaker: with two of three agreed,
+/// the check is still open, a second call opens no new check, and the node
+/// still reports a check in flight.
 #[test]
-fn a_check_outlives_its_probe() {
+fn a_check_waits_for_every_matchmaker() {
     let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 3);
     let w = ballot(9, 1);
     n.step(beat(1, w).config(cfg(&[1, 2])).gc_floor(w));
     n.ready().advance();
     assert!(n.check_retirement(w));
-    let tag = n
-        .membership_probe()
-        .map(crate::matchmaking::MembershipProbe::ballot)
-        .expect("a probe");
+    let tag = check_tag(&n);
     let _ = drain_match_requests(&mut n);
     for m in [0, 1] {
         let _ = n.on_match_reply(match_reply(m, 3, tag, retire_answer(w, None)));
     }
     n.ready().advance();
-    assert!(
-        n.membership_probe().is_none(),
-        "the probe closed at a quorum"
-    );
     assert!(!n.may_retire(w), "matchmaker 2 has not agreed");
     assert!(n.check_retirement(w), "the check is still in flight");
-    assert!(n.membership_probe().is_none(), "no second probe");
+    assert_eq!(check_tag(&n), tag, "no second check");
     assert_eq!(drain_match_requests(&mut n), Vec::new());
-    // Under a followed leader, the check asks the missing matchmaker again
-    // once an election timeout passed, and the rest of the pool, which can
+    // The check asks the missing matchmaker again once an election
+    // timeout passed, and the rest of the pool, which can
     // name a later set if a handover replaced this one (#1734 (retire check
     // stalls on an inactive matchmaker)).
     n.set_election_timeout(3);
@@ -549,10 +542,7 @@ fn a_check_that_closes_under_a_later_belief_lets_nothing_retire() {
     n.step(beat(w));
     n.ready().advance();
     assert!(n.check_retirement(w));
-    let tag = n
-        .membership_probe()
-        .map(crate::matchmaking::MembershipProbe::ballot)
-        .expect("a probe");
+    let tag = check_tag(&n);
     let _ = drain_match_requests(&mut n);
     let agree = |m: u64| match_reply(m, 3, tag, retire_answer(w, None));
     for m in [0, 1] {

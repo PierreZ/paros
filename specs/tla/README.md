@@ -267,9 +267,10 @@ model has no effective configuration, no stale-belief abort and no abandoned-bal
 - `NoRevert` of the 2026-12-08 model does not apply: an owner may choose an older configuration.
 - It says nothing on legs 4 and 5 of `may_retire` (the fence `last_member_ballot`, and a belief
   bound to the watermark).
-- It does not check the stall of #1760 (overtaken reconfiguration), which is a liveness stall of
-  the membership probe and of the rule that only a member campaigns. Its control is
-  `retire-takeover/overtaken`, on the model of the code today. Step 4 removes both rules.
+- It does not check the stall of #1760 (overtaken reconfiguration), which was a liveness stall
+  of the membership probe and of the rule that only a member campaigns. #1779 (remove the
+  membership probe) removed the probe, and #1777 the member rule; `retire-takeover/overtaken`
+  stays as a model of the code before them.
 
 **A stored configuration that every GC floor passed** (Pierre, 2026-12-15; a departure from the
 paper). `Stale` adds a node that campaigns with an old stored configuration: `Belief(b, s)`
@@ -446,10 +447,13 @@ controller asks the retirement check of a node that a reconfiguration of the oth
 only one matchmaker took that reconfiguration. The matchmakers that agreed hold the node retired,
 the reconfiguration stays effective, and no live node can open a campaign that a matchmaker
 quorum takes (`Takeover`). The constant `Fix` names the rule: `"none"` (the control
-`takeover_reach` violates `Takeover`), `"skip"` (the rule of the core: a node skips a
-configuration whose refusers leave no matchmaker quorum, and falls back; `takeover_skip` passes,
-and `skip_falls_reach` is the control that shows the fallback happens) and `"release"` (the rule
-not taken; `takeover_release`, long). `takeover_operator` shows that one operator that keeps its
+`takeover_reach` violates `Takeover`), `"skip"` (the rule of the core before #1779 (remove the
+membership probe): a node skips a configuration whose refusers leave no matchmaker quorum, and
+falls back; `takeover_skip` passes, and `skip_falls_reach` is the control that shows the
+fallback happens) and `"release"` (the rule not taken; `takeover_release`, long). The core no
+longer falls back: a campaign on such a configuration ends on the refusals, and the owner orders
+another configuration (MMP §4.2). `owner-config/` checks that an owner can always order one
+that wins (`Orderable`), so `"skip"` models a removed rule. `takeover_operator` shows that one operator that keeps its
 half needs no rule. The checks have a folder of their own so that each folder fits one CI job.
 
 ### `stranded/`: rule 2 of the controller steps the leader down past stranded nodes, for #1711 (a retire stuck after a matchmaker handover)
@@ -861,7 +865,7 @@ Constants select the rule:
 | `Basis` | `won`: a node learns its read basis only from a leadership that won its ballot (#260). `belief`: the basis is the configuration of the ballot that the node promised. |
 | `Fence` | What a `PreReadAck` carries; an answer above the basis ends the read (#1099 (rework 1.10)). `promise`: the higher of the promise and the belief ballot of the acceptor (`wire_read_fence`, the code since PR #1074 (fence a leaderless read on the promise)). `belief`: the belief ballot alone (`acceptors_since`, the code before PR #1074), a control. `none`: no ballot, a control. |
 | `Laggers` | The acceptors whose pool can lag: such an acceptor can ignore the configuration of a ballot that it promises or accepts (`learn_config`), and its belief ballot stays where it was. Its promise moves all the same. |
-| `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers. A reader also forgets its read basis and its open read. |
+| `Restarters` | The acceptors that can restart. The promise and the votes are durable. The belief goes back to the bootstrap, bound to no ballot, and the node did not hear what is in force until its membership probe answers (the code before #1779 (remove the membership probe): a node now keeps its stored configuration). A reader also forgets its read basis and its open read. |
 | `Fill` | `TRUE`: a leader that won proposes a `Noop` into each free slot up to the vote watermark of a member of its configuration (`fill_to_watermark`, the code). `FALSE`: a control, only the recovery and the clients propose. |
 | `Learner` | The options of #890 (learner above the leader). A reader campaigns with a stale belief, promises its own ballot and sends no `Prepare`. `strict`: the node never takes a leadership below its promise as its read basis, and opens or serves no read on it (the code before option (b)). `own`: option (b), the code (`ColocatedNode::reader_fence`), the node takes the basis when the only promise above it is its own abandoned campaign. `any`: the node ignores its promise. `off`: no such campaign. |
 | `Q1s`, `Q2s`, `Targets` | The quorum system, for each configuration (#1102 (rework 1.13)): the Phase-1 quorums, the Phase-2 quorums, and the sets of acceptors that a reader asks. A majority asks the whole membership. A grid takes them from `grid/Grid.tla`: a reader asks one row (`row_of`). |

@@ -206,28 +206,19 @@ impl ColocatedNode {
     /// **The one way the configuration in force moves**: bind `config` to
     /// `since` and record what that does to this node's membership. Every
     /// site that moves it — [`ColocatedNode::learn_config`], a won election,
-    /// the adoption of an effective configuration — comes
+    /// an owner's order — comes
     /// through here, so none can forget the membership record that
     /// [`ColocatedNode::may_retire`] and the quorum reads depend on.
     ///
     /// Whatever moved it, the belief is now one this incarnation **heard**
-    /// ([`BeliefSource::Heard`]), and a membership probe still open is
-    /// answered by it: a probe only ever asks about the bootstrap default
-    /// (#173). A closed probe's late answers stop counting (#278), and a
-    /// *different* configuration (or a binding below the fact) drops the
-    /// reconfiguration fact the old one matched: the caller that adopted a fact names it afterwards
-    /// ([`ColocatedNode::bind_fact`]).
+    /// ([`BeliefSource::Heard`]), and a retirement check still open ends: it
+    /// ran under the belief bound to its floor.
     pub(super) fn adopt_configuration(&mut self, config: AcceptorConfig, since: Ballot) {
         // Plain Multi-Paxos never moves its static membership.
         assert!(
             self.config.has_matchmakers(),
             "only a matchmaker deployment adopts a configuration"
         );
-        // A binding below the fact cannot carry it either: the fact is
-        // always at most the ballot the belief is bound to.
-        if config != *self.belief.config() || since < self.belief_fact {
-            self.belief_fact = Ballot::zero();
-        }
         self.belief.bind(config, since);
         self.belief_source = BeliefSource::Heard;
         self.query.forget();
@@ -312,22 +303,6 @@ impl ColocatedNode {
             .map_or_else(|| self.belief.config().clone(), |s| s.config.clone())
     }
 
-    /// Name the reconfiguration fact the belief now matches (#278): the
-    /// effective configuration a probe or a `StaleConfiguration` just
-    /// adopted, registered under `fact`. Called right after
-    /// [`ColocatedNode::adopt_configuration`] bound that configuration.
-    pub(super) fn bind_fact(&mut self, fact: Ballot) {
-        assert!(
-            fact != Ballot::zero(),
-            "a reconfiguration fact is registered under a ballot"
-        );
-        assert!(
-            fact <= self.belief.since(),
-            "a belief is bound at or above the fact it matches"
-        );
-        self.belief_fact = fact;
-    }
-
     /// What binds the configuration of the next belief campaign
     /// ([`Bound`]): an owner's order (stored bound to no ballot), the
     /// ballot of the leadership whose configuration this node stores, or the
@@ -372,15 +347,16 @@ impl ColocatedNode {
     /// ([`MatchRefusal::Released`](crate::matchmaker::MatchRefusal::Released)) and named `config`, the configuration
     /// of its highest kept registration, at `ballot`: store it, so the next
     /// campaign registers a configuration that is in use above the floor.
-    /// An order, a stored configuration bound at or above `ballot`, and a
-    /// configuration outside the pool leave the store as it is.
+    /// An order, a stored configuration bound at or above `ballot`, a
+    /// configuration outside the pool and one that no matchmaker quorum can
+    /// take (`quorum_refuses`) leave the store as it is.
     pub(super) fn store_released(&mut self, ballot: Ballot, config: AcceptorConfig) {
         let Bound::Heard(since) = self.campaign_bound() else {
             return;
         };
         // A configuration outside the pool is no campaign of this node: the
         // pool is the driver's admission, as for an owner's order.
-        if since >= ballot || !config.is_drawn_from(&self.pool) {
+        if since >= ballot || !config.is_drawn_from(&self.pool) || self.quorum_refuses(&config) {
             return;
         }
         probe!(
@@ -394,6 +370,52 @@ impl ColocatedNode {
         assert!(
             self.campaign_bound() == Bound::Heard(ballot),
             "the next campaign is bound to the kept registration"
+        );
+    }
+
+    /// A matchmaker refused a campaign because its configuration names
+    /// `retired`, a node it holds retired for good
+    /// ([`MatchRefusal::Retired`](crate::matchmaker::MatchRefusal::Retired)),
+    /// and named `config`, the configuration of its highest kept
+    /// registration, at `ballot`. A campaign configuration that no
+    /// matchmaker quorum can take, by the refusals heard, never registers
+    /// again, so the node stores `config` bound to `ballot` for its next
+    /// campaign, in place of an owner's order too. A campaign configuration
+    /// that does not name `retired` or that a quorum may still take, and a
+    /// `config` that names `retired`, that no quorum can take or that lies
+    /// outside the pool, leave the store as it is. This is a choice of which
+    /// earlier configuration a campaign takes, which MMP leaves free
+    /// (`Belief` of `specs/tla/owner-config/`): safety comes from `H_b`.
+    pub(super) fn store_replacing_retired(
+        &mut self,
+        retired: NodeId,
+        ballot: Ballot,
+        config: AcceptorConfig,
+    ) {
+        // One refusal proves nothing: the other matchmakers may still take
+        // the configuration. The store moves once no matchmaker quorum can
+        // take it, by the refusals heard (`retired_heard`), and never to a
+        // configuration that no quorum can take either.
+        let current = self.campaign_config();
+        if !current.contains(retired)
+            || !self.quorum_refuses(&current)
+            || config.contains(retired)
+            || self.quorum_refuses(&config)
+            || !config.is_drawn_from(&self.pool)
+        {
+            return;
+        }
+        probe!(
+            reachable,
+            "matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"
+        );
+        self.store_config(StoredConfig {
+            bound: Bound::Heard(ballot),
+            config,
+        });
+        assert!(
+            !self.campaign_config().contains(retired),
+            "the next campaign names no node a matchmaker holds retired"
         );
     }
 

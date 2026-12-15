@@ -157,9 +157,9 @@ impl MatchRequest {
         request
     }
 
-    /// A **membership probe** from `from` (#173): "which configuration is in
-    /// force?", answered with the matchmaker's effective configuration and
-    /// nothing else ([`MatchOutcome::Probed`]). It registers nothing, so it
+    /// A query from `from` that registers nothing (#173), answered with
+    /// [`MatchOutcome::Probed`]: the registrations that name `from` and the
+    /// floor of a retirement check. It registers nothing, so it
     /// leaves no record a later campaign's `H_b` must cover; `ballot` only
     /// names the probe so its answers can be told apart, and `believed` is
     /// the configuration the prober holds, carried for observability.
@@ -334,11 +334,16 @@ pub enum MatchRefusal {
     Inactive,
     /// The configuration names `node`, which this matchmaker allowed to
     /// retire from the journal (#1002 (retire fence gaps)): a later Phase 1
-    /// could never have its promise. A candidate drops its campaign and
-    /// learns the configuration in force elsewhere.
+    /// could never have its promise. `newest` is the highest registration
+    /// the matchmaker keeps that names no node it holds retired. Once no
+    /// matchmaker quorum can take the candidate's configuration, the
+    /// candidate stores `newest` (when it does not name `node` and is drawn
+    /// from its pool) and campaigns with it next.
     Retired {
         /// The retired node the configuration names.
         node: NodeId,
+        /// The highest registration this matchmaker keeps, if any.
+        newest: Option<(Ballot, AcceptorConfig)>,
     },
     /// The belief is bound below this matchmaker's GC floor, and the
     /// matchmaker keeps no registration of the same configuration
@@ -401,22 +406,10 @@ pub enum MatchOutcome {
         /// in force after a floor rose over the last reconfiguration.
         effective: Option<(Ballot, AcceptorConfig)>,
     },
-    /// The answer to a membership probe ([`MatchPurpose::Probe`]): the
-    /// effective configuration this matchmaker durably holds, and nothing
-    /// registered. A probe is served only by the active generation, like a
-    /// registration, since a stopped generation's scalar may lag a
-    /// reconfiguration its successor registered.
+    /// The answer to a probe ([`MatchPurpose::Probe`]) or a retirement
+    /// check ([`MatchPurpose::Retire`]): nothing registered. It is served
+    /// only by the active generation, like a registration.
     Probed {
-        /// The effective configuration (see
-        /// `super::JournalScalars::effective`), `None` when no
-        /// reconfiguration was ever registered here.
-        effective: Option<(Ballot, AcceptorConfig)>,
-        /// The highest registration this matchmaker holds, of either kind:
-        /// a campaign on a belief that won is registered at a quorum, but
-        /// it never moves `effective`. A node whose belief no matchmaker
-        /// quorum can take falls back to it (#1692 (no leader after a check
-        /// of a named node)). `None` when GC left no registration here.
-        latest: Option<(Ballot, AcceptorConfig)>,
         /// The highest ballot of a registration this matchmaker holds, at
         /// or above its watermark, whose configuration names the prober
         /// (#1002 (retire fence gaps)); `None` when no such registration is
@@ -434,14 +427,6 @@ pub enum MatchOutcome {
         /// recorded nothing (#1686 (stale probe answer as a retirement
         /// agreement)).
         retiring: Option<Ballot>,
-        /// The nodes this matchmaker holds retired that the probe's
-        /// configuration (the prober's belief), `effective` or `latest`
-        /// names, in order. A node that only probes registers nothing, so no
-        /// `MatchRefusal::Retired` teaches it that no matchmaker quorum can
-        /// take that belief: this list does (#1692
-        /// (no leader after a check of a named node)). A matchmaker never
-        /// drops a node it holds retired, so each entry stays true.
-        retired: Vec<NodeId>,
     },
     /// The request was refused; nothing was registered.
     Refused(MatchRefusal),

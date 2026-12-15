@@ -1,13 +1,14 @@
-# Reconfiguration as a round change, beliefs and the membership probe
+# Reconfiguration as a round change and the stored configuration
 
-Group: Reconfiguration. Status: verified 2026-10-31.
+Group: Reconfiguration. Status: verified 2026-12-15.
 
 A configuration is **bound to a ballot and never edited**. To change the acceptor set, the leader
 opens a fresh ballot with the new configuration: it matchmakes `(b', C_new)`, runs Phase 1 over
 every configuration in `H_b'`, and leads at `b'` under `C_new` ([MMP §4.3]). The configuration
 **in force** is a fact the matchmakers hold: the highest-ballot **reconfiguration** registration
-a matchmaker quorum holds. What a node believes is only a belief. A node that does not know the
-fact asks for it with a **membership probe**, which registers nothing.
+a matchmaker quorum holds. What a node believes is only a belief. The configuration of a
+campaign comes from outside the protocol ([MMP §4.2]): a node campaigns with the configuration it
+stores, which the owner (the journal controller) orders, and never asks the matchmakers first.
 
 ## 1. Problem
 
@@ -15,16 +16,17 @@ Editing the acceptor set under a live ballot breaks every quorum tally in flight
 registry's `ballot → configuration` map a lie (the `node/reconfigure.rs` module doc). A log-based
 reconfiguration chooses the next configuration at a log index, and needs a window `α` of
 commands it can run ahead ([MMP §6]). With matchmakers, a reconfiguration is a round change: no
-log entry, no window. That leaves two questions: which configuration is in force, and how does a
-node that rebooted learn it?
+log entry, no window. That leaves two questions: which configuration is in force, and which
+configuration does a node that rebooted campaign with?
 
 ## 2. Model
 
 - The Matchmaker Paxos model ([matchmaking.md](matchmaking.md) §2).
 - The configuration choice is orthogonal: an operator, or paros's tenant coordinator, asks the
   leader for `C_new` ([MMP §4.2]).
-- A node's belief (`acceptors`, `last_member_ballot`) is volatile: a reboot regresses it to the
-  bootstrap configuration.
+- A node's belief (`acceptors`, `last_member_ballot`) is volatile, but the last configuration it
+  heard or was ordered is durable (`WriteOp::StoredConfig`); a node that stores none starts from
+  the bootstrap configuration.
 
 ## 3. Roles and state
 
@@ -33,7 +35,7 @@ node that rebooted learn it?
 | Leader | the configuration bound to its ballot | in the registration, at the matchmakers |
 | Matchmaker | each registration's kind: `Belief` (an ordinary campaign) or reconfiguration; the effective configuration (`MatchmakerHardState::effective`) | yes |
 | Node | its belief: the configuration it thinks is in force, the ballot that belief is bound to | no |
-| Node (`MembershipProbe`) | the answers of an open probe, the effective configurations they report | no |
+| Node | its stored configuration: the last one it heard or the owner ordered | yes |
 
 ## 4. Normal flow
 
@@ -73,24 +75,22 @@ and learns the configuration, then heals its log by catch-up and `TrimmedTo` ([M
 - **The leader dies mid-change.** If the registration reached a matchmaker quorum, the change is
   honored: the next campaign's histories name it. If not, it may be lost, as any proposal short of
   a quorum (the `node/matchmaking.rs` module doc).
-- **A stale belief.** An ordinary candidate registers its belief. If the histories name a
-  higher reconfiguration to another configuration, the campaign is abandoned, adopts it and runs
-  again (`MatchStep::StaleConfiguration`). Only reconfiguration records decide; beliefs never do.
-- **A reboot.** A node stores the last configuration it heard or that the operator ordered
+- **A stale belief.** An ordinary candidate registers its belief and runs Phase 1 over every
+  configuration of `H_b`, a later reconfiguration included. It does not abandon: any configuration
+  is safe ([MMP §3.3]), and choosing a configuration with a live quorum is the owner's job
+  (#1779 (remove the membership probe)).
+- **A reboot.** A node stores the last configuration it heard or that the owner ordered
   (`WriteOp::StoredConfig`, #1777 (campaign with the stored configuration)). A reboot campaigns
-  with it and asks nothing first: in the paper the configuration of a campaign comes from
-  outside the protocol ([MMP §4.2]). Only a node with no stored configuration probes a
-  matchmaker quorum for the effective configuration before its first campaign (#173).
+  with it and asks nothing first. A node that stores none campaigns with the bootstrap
+  configuration (#1779).
 - **The believed set is gone.** A reboot believes the bootstrap matchmaker set. After a
-  handover moved the set and its old members shut down, no one in that set answers. So the
-  probe's re-ask also asks the pool members outside the set (#858 (boot from the cached
+  handover moved the set and its old members shut down, no one in that set answers. So a
+  campaign's re-ask also asks the pool members outside the set (#858 (boot from the cached
   registry)). An outsider's answer counts only when it is a `Generation` refusal that names a
-  later generation. The probe then learns that set and asks it.
+  later generation. The node then learns that set.
 - **Outside the stored configuration.** A node of the pool that its stored configuration leaves
   out still campaigns with it, as any proposer of the paper can. It waits two election timeouts,
   so that a member campaigns first.
-- **A late answer.** A probe that closed with its node outside still folds its late answers
-  (`MatchStep::ProbeLate`, #278).
 
 ## 6. Why it is safe
 
@@ -100,13 +100,6 @@ Nothing chosen under `C_old` is lost. Two overlapping reconfigurations are safe 
 reason: with `R1 → C1` and `R2 → C2` both registered, `R2`'s Phase 1 covers `C1`. "Paxos safety is
 the acceptors' quorums; configuration monotonicity is the matchmakers'" (the `node/matchmaking.rs`
 module doc).
-
-The probe is safe because it registers nothing. A quorum of effective configurations intersects
-the quorum that holds the latest reconfiguration, so the maximum it reports is at least that one.
-A probe adopts a reconfiguration only above what the node knows is in force: the fact its belief
-matches, or a leadership it knows won (the probe floor, #278), never a campaign it only promised.
-An answer from outside the believed set never counts toward the probe's quorum. It can only
-name a later generation, and the node then probes that generation's own quorum.
 
 **Removed is not shut down.** A node in `C_old` and not in `C_new` keeps answering Phase 1 for
 the ballots it took part in, because its `on_prepare` guard is pool-based, never
@@ -120,23 +113,24 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
   Choosing a `C_new` with a live quorum is the caller's job: the sim's workload asserts each
   configuration it asks for keeps one (`"reconfiguration: a requested configuration keeps a live
   quorum"`, `workload/reconfigure.rs`).
-- The probe makes a cell whose new members all rebooted live again: each re-probes until it
-  finds itself inside and campaigns.
+- A rebooted node that campaigns with a stale configuration registers it, and every later `H_b`
+  covers it until the abandoned-ballot rule drops it (each registering owner promised the next
+  candidate below its ballot) or GC forgets it. The owner orders a configuration with a live
+  quorum, and the node stops registering the stale one.
 
 ## 8. Costs
 
 - One leader change per reconfiguration: a matchmaking round trip and a Phase 1.
 - [MMP §7.1]: new acceptors were active within 1 ms, and reconfiguring once per second changed
   median latency and throughput by less than about 4%.
-- One probe round trip per incarnation on a matchmaker deployment, before the first campaign.
 
 ## 9. In paros
 
 | What | Where |
 |---|---|
 | The round change | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::reconfigure`, `ReconfigureResult` |
-| The effective configuration, stale beliefs | `paros-consensus/src/matchmaking.rs`: `Matchmaking::effective`, `stale_belief`; `paros-consensus/src/node/matchmaking.rs` |
-| The probe | `paros-consensus/src/matchmaking/probe.rs`: `MembershipProbe` |
+| The effective configuration | `paros-consensus/src/matchmaking.rs`: `Matchmaking::effective`; `paros-consensus/src/node/matchmaking.rs` |
+| The stored configuration and the owner's order | `paros-consensus/src/node/reconfigure.rs`: `ColocatedNode::order_configuration`; `paros-controller` |
 | The client | `paros-client/src/lib.rs`: `reconfigure`, `reconfigure_to` |
 | Who asks in a cell | `paros-coordinator/src/tenant/moves.rs`: a move off a draining machine reconfigures onto the machines that stay |
 
@@ -146,8 +140,8 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 - `consensus-sim`'s flavors `Flavor::reconfiguring` and `Flavor::reconfigured_compartments`, with
   the walk sites "cluster: a leader started a reconfiguration" and "cluster: a slot was chosen
   after a reconfiguration".
-- Core probes of `node/matchmaking.rs` ("matchmaking: a campaign adopts a reconfiguration its won
-  leadership ran", "node: a probe learns a later set from outside its set", and more).
+- Core probes of `node/election.rs` ("reconfiguration: a node outside its stored configuration
+  campaigns", "election: an open retirement check holds the campaign").
 
 **Divergences from the sources:**
 
@@ -157,31 +151,23 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
   module doc; known limit L19 of `docs/design/known-limits.md`).
 - [MMP §4.3] lets a leader select any new configuration. A paros leader refuses a
   reconfiguration onto a configuration that the matchmakers leave with no quorum because they
-  hold its nodes retired (`ReconfigureRefusal::Retired`), and a node falls back from a belief
-  that no quorum can take, never below a leadership it knows won (#1692 (no leader after a
-  check of a named node), `specs/tla/retire-takeover/`; the
+  hold its nodes retired (`ReconfigureRefusal::Retired`), and a node refuses such an order of
+  the owner (#1692 (no leader after a check of a named node), `specs/tla/retire-takeover/`; the
   [configuration GC card](configuration-gc.md) has the rule).
-- [MMP] has no notion of a belief or a probe: a proposer always knows its configuration. paros
-  nodes reboot to the bootstrap, so the probe is paros's own.
 - Plain Multi-Paxos refuses every reconfiguration: it is a permanent configuration, not a
   transitional one.
 
 ## 10. Pitfalls
 
-- **Registering a rebooted belief.** A rebooted node campaigned and registered the bootstrap
-  before `StaleConfiguration` corrected it. Every later `H_b` then had to cover it: with `q1 = 5`
-  over a five-node bootstrap and one member retired, no campaign could win (#173, commit
-  `65ac850`). The probe registers nothing.
+- **Registering a rebooted belief.** A rebooted node campaigned and registered the bootstrap.
+  Every later `H_b` then had to cover it: with `q1 = 5` over a five-node bootstrap and one member
+  retired, no campaign could win (#173, commit `65ac850`). The stored configuration (#1777) keeps
+  what the node heard across a reboot, and the owner orders a live configuration (#1778).
 - **Outside, never asking again.** A reconfiguration that reached one matchmaker of three left the
-  old members and the new members each believing themselves outside, and nobody campaigned. The
-  sweep was red on "cluster converged after chaos" without the re-probe, and green with it (#270).
-- **Comparing against a promised campaign.** A probe compared a reconfiguration against the ballot
-  of a campaign it only promised, so an older fact never won; and the one holder of a
-  minority-registered change always answered late. Three hunt seeds were red on "every node
-  converges to the cluster's chosen prefix" and "cluster converged after chaos" without the probe
-  floor and the late fold, and green with them (#278, commit `7005f29`).
+  old members and the new members each believing themselves outside, and nobody campaigned
+  (#270). Any node of the pool now campaigns with its stored configuration, a member or not.
 - **Beliefs that decide.** "Adopt the newest registration" made two stale candidates re-adopt
-  each other's beliefs for ever. Only reconfiguration records decide.
+  each other's beliefs for ever. No registration makes a campaign abandon now.
 
 ## 11. Relatives
 

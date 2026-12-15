@@ -1605,9 +1605,7 @@ fn a_campaign_on_a_released_belief_abandons_and_stores_the_set_in_force() {
     world.start_election(NodeId(0)).expect("node 0 campaigns");
     deliver_everything(&mut world);
     // Node 2 is cut off while the set changes: it keeps the set of three it
-    // heard from node 0's `Prepare`. (A node that crashed instead comes back
-    // on its bootstrap default, which it never trusts: it probes the
-    // matchmakers first and learns the change, #173.)
+    // heard from node 0's `Prepare`.
     let config = world
         .compose(&[0, 1, 2, 3], QuorumSystem::Majority)
         .expect("a well-formed set");

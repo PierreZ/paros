@@ -150,9 +150,9 @@ pub struct JournalScalars {
     /// registers only a belief, so the floor routinely rises above the last
     /// reconfiguration record and [`Matchmaker::advance_gc_watermark`](crate::Matchmaker::advance_gc_watermark)
     /// dropped it — after which no campaign's histories named a
-    /// reconfiguration at all, `Matchmaking::stale_belief` could never fire
-    /// again, and a node that rebooted to its bootstrap belief was elected
-    /// under a superseded configuration, rolling the whole cluster back.
+    /// reconfiguration at all, and no matchmaker could report the
+    /// configuration in force (#1779 (remove the membership probe) part 2
+    /// removes this scalar).
     /// Keeping the *record* would mean bounding GC by it; keeping this
     /// scalar keeps GC unconditional and costs one configuration.
     pub(crate) effective: Option<(Ballot, AcceptorConfig)>,

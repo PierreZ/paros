@@ -3,8 +3,8 @@
 
 use super::{
     Acceptor, AcceptorConfig, Ballot, BeliefSource, ColocatedNode, Command, Config, HardState,
-    Limits, MatchmakerId, MembershipProbe, NodeId, NodeRole, Proposer, ProxyId, QuorumReads,
-    ReadBasis, Replica, Seq, Slot, StoredConfig,
+    Limits, MatchmakerId, NodeId, NodeRole, Proposer, ProxyId, QuorumReads, ReadBasis, Replica,
+    Seq, Slot, StoredConfig,
 };
 
 impl ColocatedNode {
@@ -152,13 +152,6 @@ impl ColocatedNode {
     #[must_use]
     pub fn stored_config(&self) -> Option<&StoredConfig> {
         self.stored.as_ref()
-    }
-
-    /// The open membership probe, if any (#173) — read-only, like
-    /// [`ColocatedNode::matchmaking_role`].
-    #[must_use]
-    pub fn membership_probe(&self) -> Option<&MembershipProbe> {
-        self.query.open()
     }
 
     /// The membership fence [`ColocatedNode::may_retire`] reads: the highest

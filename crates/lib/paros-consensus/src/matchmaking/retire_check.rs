@@ -32,8 +32,7 @@ use crate::membership::{MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::Ballot;
 
 /// The tally of a node that asks every matchmaker of one generation to
-/// agree that it may retire at one GC floor, on the requests of one probe
-/// tag.
+/// agree that it may retire at one GC floor, on the requests of one tag.
 ///
 /// Agreements never add up across matchmaker generations: a check that
 /// meets a later generation restarts with no agreement
@@ -42,7 +41,7 @@ use crate::types::Ballot;
 pub struct RetireCheck {
     /// The GC floor the node retires on.
     watermark: Ballot,
-    /// The tag of the probe the requests ride on.
+    /// The check's own tag: a round its node never campaigns at.
     tag: Ballot,
     /// The matchmaker generation every agreement in `agreed` came from.
     generation: MatchmakerGeneration,
@@ -51,7 +50,7 @@ pub struct RetireCheck {
 }
 
 impl RetireCheck {
-    /// Open a retirement check on the probe tagged `tag`, for the floor
+    /// Open a retirement check tagged `tag`, for the floor
     /// `watermark`, under matchmaker generation `generation`.
     #[must_use]
     pub(crate) fn retire(tag: Ballot, watermark: Ballot, generation: MatchmakerGeneration) -> Self {
@@ -63,21 +62,13 @@ impl RetireCheck {
         }
     }
 
-    /// The same check on the probe tagged `tag`, with no agreement yet: a
-    /// fresh probe carries it, and the matchmakers that agreed on the old
-    /// tag agree again.
-    #[must_use]
-    pub(crate) fn retagged(&self, tag: Ballot) -> Self {
-        Self::retire(tag, self.watermark, self.generation)
-    }
-
     /// The GC floor the check asks about.
     #[must_use]
     pub(crate) fn watermark(&self) -> Ballot {
         self.watermark
     }
 
-    /// The tag of the probe the check rides on.
+    /// The check's own tag.
     #[must_use]
     pub(crate) fn tag(&self) -> Ballot {
         self.tag
@@ -89,7 +80,7 @@ impl RetireCheck {
         self.generation
     }
 
-    /// `request`, a probe's request, turned into this check's question.
+    /// `request`, a probe request at the check's tag, turned into this check's question.
     #[must_use]
     pub(crate) fn ask(&self, request: MatchRequest) -> MatchRequest {
         request.retiring(self.watermark)
@@ -193,22 +184,6 @@ mod tests {
         assert!(check.agree(MatchmakerId(1), g(0)));
         assert!(!check.agree(MatchmakerId(1), g(0)));
         assert!(!check.all_agreed(&set(0, &[1, 2])));
-    }
-
-    #[test]
-    fn a_retagged_check_keeps_its_question_and_drops_its_agreements() {
-        let tag = |round| Ballot {
-            round,
-            node: crate::types::NodeId(1),
-        };
-        let watermark = tag(3);
-        let mut check = RetireCheck::retire(tag(5), watermark, g(1));
-        assert!(check.agree(MatchmakerId(1), g(1)));
-        let fresh = check.retagged(tag(7));
-        assert_eq!(fresh.tag(), tag(7));
-        assert_eq!(fresh.watermark(), watermark);
-        assert_eq!(fresh.generation(), g(1));
-        assert_eq!(fresh.unanswered(&set(1, &[1, 2])).len(), 2);
     }
 
     #[test]

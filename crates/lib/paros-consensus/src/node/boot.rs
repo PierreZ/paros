@@ -118,7 +118,6 @@ impl ColocatedNode {
             config,
             belief: Belief::new(acceptors, matchmakers.is_some()),
             belief_source: BeliefSource::Bootstrap,
-            belief_fact: Ballot::zero(),
             retired_heard: RetiredHeard::default(),
             // The bootstrap configuration is bound to `Ballot::zero()`, so a
             // node that boots inside it was a member at exactly that ballot —

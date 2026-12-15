@@ -214,7 +214,10 @@ fn a_reconfiguration_refused_by_a_quorum_as_naming_a_retired_node_is_abandoned()
                 mm,
                 0,
                 b,
-                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(3) }),
+                MatchOutcome::Refused(MatchRefusal::Retired {
+                    node: NodeId(3),
+                    newest: None,
+                }),
             )
         })
     };
@@ -264,7 +267,10 @@ fn a_node_refused_as_retired_itself_asks_nothing_new() {
             0,
             0,
             b,
-            MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(0) }),
+            MatchOutcome::Refused(MatchRefusal::Retired {
+                node: NodeId(0),
+                newest: None,
+            }),
         )
     });
     assert!(matches!(step, MatchStep::Ignored), "{step:?}");
@@ -470,7 +476,6 @@ fn a_retired_node_never_campaigns() {
     fire_election(&mut n);
     n.campaign();
     assert_eq!(n.role(), NodeRole::Follower);
-    assert!(n.membership_probe().is_none(), "no probe either");
     assert!(
         drain_match_requests(&mut n).is_empty(),
         "nothing is asked yet"

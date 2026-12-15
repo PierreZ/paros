@@ -127,7 +127,7 @@
 //! a new round and makes a follower send [`Message::Recover`] to its leader.
 //! Before `tick`, the driver asks for the two re-sends to the matchmakers,
 //! [`ColocatedNode::resend_matchmaking`] and [`ColocatedNode::resend_gc`]
-//! (the open requests: a campaign, a membership probe, a garbage
+//! (the open requests: a campaign, a retirement check, a garbage
 //! collection). Each call does nothing when nothing is open, and a skipped
 //! call costs time only: a driver that makes neither waits for an election
 //! timeout after a lost request to a matchmaker. The quick start above

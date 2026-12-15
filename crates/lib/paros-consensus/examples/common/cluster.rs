@@ -476,7 +476,7 @@ impl Cluster {
     /// one time, and the driver asks for each re-send to the matchmakers:
     ///
     /// - `resend_matchmaking`: the open request of a campaign or of a
-    ///   membership probe to the matchmakers that did not answer;
+    ///   retirement check to the matchmakers that did not answer;
     /// - `resend_gc`: the open garbage-collection request, the same way.
     ///
     /// Each call does nothing when nothing is open, and a call that a

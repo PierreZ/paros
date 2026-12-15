@@ -73,8 +73,9 @@ sequenceDiagram
   above the refuser's highest round (#1677 (wait for f + 1 MatchB)).
 - **A slow matchmaker.** A slow phase is re-asked on each election timeout and never abandoned by
   the clock (`docs/design/consensus-rules.md`).
-- **A stale belief.** If the histories name a reconfiguration to another configuration, the
-  ordinary campaign is abandoned, adopts it and campaigns again (`MatchStep::StaleConfiguration`;
+- **A stale belief.** The campaign goes on: any configuration is safe, because Phase 1 covers
+  every configuration of `H_b` [MMP §3.3], and the configuration of a round comes from outside
+  [MMP §4.2]. The owner orders the configuration in force (#1779 (remove the membership probe);
   reconfiguration card).
 - **A matchmaker restart.** It recovers every durable registration; an un-synced registration does
   not survive, and so was never answered.
@@ -112,7 +113,7 @@ Two facts paros asserts make this hold:
 
 | What | Where |
 |---|---|
-| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `stale_belief`, `effective`, `fold` |
+| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `effective`, `fold` |
 | The wiring | `paros-consensus/src/node/matchmaking.rs`; `ColocatedNode::step_matchmaker`; `paros-consensus/src/node/election.rs`: `start_phase1` |
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
 | The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |
@@ -136,13 +137,13 @@ Two facts paros asserts make this hold:
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
-  matchmaker refused for which node (`RetiredHeard`), and a probe answer names the same for
-  the nodes of the prober's belief, of the effective configuration and of the highest
-  registration (`MatchOutcome::Probed::retired`), so that a node outside its belief, which
-  never campaigns on it, learns too. When those matchmakers leave a
-  configuration with no quorum, the node does not adopt it: a probe drops it from its answer
-  (`screen_retired`), and a campaign skips it when it reads the effective configuration
-  (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
+  matchmaker refused for which node (`RetiredHeard`). The refusal also names the newest
+  registration the matchmaker keeps that names no node it holds retired; once no matchmaker
+  quorum can take the node's campaign configuration, the node stores that configuration for
+  its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`). Sim gate:
+  `"matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"`.
+  When those matchmakers leave a configuration with no quorum, a campaign skips it when it
+  reads the effective configuration (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
   own ballot: the skipped registration stays in `H_b`,
   so Phase 1 still asks a quorum of it. The model is `specs/tla/retire-takeover/`
   ([Configuration GC and retirement](configuration-gc.md)).

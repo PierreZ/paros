@@ -13,11 +13,12 @@
 //!   *each* of (`Matchmaking::prior`): every distinct configuration
 //!   registered at or above the maximum watermark, in ballot order. The
 //!   union is filtered once, at closure, by the *maximum* watermark (§3.2)
-//!   — never per reply, never by the minimum;
-//! - whether an ordinary campaign's **belief is stale**
-//!   (`Matchmaking::stale_belief`): the histories name a reconfiguration
-//!   to a configuration other than the one registered, so the campaign
-//!   must be abandoned and the effective configuration adopted.
+//!   — never per reply, never by the minimum.
+//!
+//! A campaign never abandons on what the histories name: any configuration
+//! is safe to campaign with, since Phase 1 covers every configuration of
+//! `H_b` (MMP §3.3), and the configuration of a campaign comes from outside
+//! (MMP §4.2, #1779 (remove the membership probe)).
 //!
 //! Why a quorum suffices: every earlier ballot registered with a matchmaker
 //! quorum before it sent its own `Prepare` (the node's invariant 1), and any
@@ -43,8 +44,9 @@
 //! has landed at a matchmaker quorum — before, and independently of, any
 //! Phase 1 or Phase 2 under the new acceptor set. From then on quorum
 //! intersection puts that record in every later campaign's histories, and
-//! the effective configuration every ordinary campaign must register is the
-//! **highest-ballot reconfiguration registration** those histories name.
+//! the campaign tallies the **highest-ballot reconfiguration registration**
+//! those histories name (`Matchmaking::effective`, observed only; a campaign
+//! registers its stored configuration and never abandons on it).
 //! Beliefs never count: the ledger also records every candidate's belief,
 //! and "adopt the newest registration" made two candidates re-adopt each
 //! other's abandoned beliefs and flip-flop forever. GC collects the flagged
@@ -52,19 +54,7 @@
 //! configuration as a durable scalar beside its history
 //! (`crate::matchmaker::MatchmakerHardState::effective`) and the fold takes the
 //! maximum of the two.
-//!
-//! # The membership probe
-//!
-//! [`MembershipProbe`] is the phase's registration-free sibling (#173): the
-//! tally of a node that is *not* campaigning — one whose belief is only the
-//! bootstrap default and who stores no configuration, or whose stored
-//! configuration no matchmaker quorum can take (#1692) — and
-//! asks a matchmaker quorum for nothing but
-//! the effective configuration. It shares the phase's intersection argument
-//! and none of its registrations.
 
-pub mod probe;
-pub use probe::MembershipProbe;
 pub mod retire_check;
 pub use retire_check::RetireCheck;
 
@@ -765,34 +755,6 @@ impl Matchmaking {
             "an abandonable registration lies between the watermark and the ballot"
         );
         out
-    }
-
-    /// The stale-belief signal: the effective configuration the quorum's
-    /// histories name, when this is an ordinary campaign that registered
-    /// something else. A reconfiguration campaign is exempt — it *is* the
-    /// next effective configuration. `None` when no reconfiguration was ever
-    /// registered below this ballot, or the belief already matches it.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn stale_belief(&self) -> Option<(Ballot, AcceptorConfig)> {
-        if self.kind.is_reconfiguration() {
-            return None;
-        }
-        let (newest, config) = self.effective.as_ref()?;
-        if *config == self.config {
-            return None;
-        }
-        // Only an ordinary campaign can be stale, against a configuration
-        // other than its own.
-        assert!(
-            !self.kind.is_reconfiguration(),
-            "a reconfiguration is never stale"
-        );
-        Some((*newest, config.clone()))
     }
 }
 

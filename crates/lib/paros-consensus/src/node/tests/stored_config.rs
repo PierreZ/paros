@@ -61,7 +61,6 @@ fn a_heard_configuration_is_stored_and_survives_a_restart() {
     assert!(ready.writes().is_empty(), "a boot writes nothing");
     ready.advance();
     fire_election(&mut r);
-    assert!(r.membership_probe().is_none(), "no probe");
     assert_eq!(r.role(), NodeRole::Candidate);
     let requests = drain_match_requests(&mut r);
     assert!(!requests.is_empty(), "the campaign asks the matchmakers");
@@ -244,11 +243,12 @@ fn a_follower_campaigns_with_an_order_without_a_restart() {
     );
 }
 
-/// An order that the matchmakers refuse after it was stored (one of them
-/// holds node 4 retired, so no quorum can take it) is no panic: the next
-/// election timeout probes again, and the probe falls back.
+/// An order that the matchmakers refuse after it was stored (two of them
+/// hold node 4 retired, so no quorum can take it) is no panic: the next
+/// election timeout campaigns with it all the same, and the owner orders
+/// another configuration (MMP §4.2: the configuration comes from outside).
 #[test]
-fn an_order_the_matchmakers_refuse_later_is_probed_again() {
+fn an_order_the_matchmakers_refuse_later_is_campaigned_with() {
     let (mut nodes, _) = deployed_cluster();
     assert_eq!(
         nodes[1].order_configuration(&cfg(&[0, 1, 4])),
@@ -258,11 +258,12 @@ fn an_order_the_matchmakers_refuse_later_is_probed_again() {
     nodes[1].retired_heard.hear(MatchmakerId(0), NodeId(4));
     nodes[1].retired_heard.hear(MatchmakerId(1), NodeId(4));
     fire_election(&mut nodes[1]);
+    assert_eq!(nodes[1].role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut nodes[1]);
     assert!(
-        nodes[1].membership_probe().is_some(),
-        "the order is probed again"
+        requests.iter().all(|(_, q)| q.config == cfg(&[0, 1, 4])),
+        "the campaign registers the order"
     );
-    assert_eq!(nodes[1].role(), NodeRole::Follower);
 }
 
 /// An outsider whose campaign waits on its matchmakers keeps one election
@@ -397,4 +398,38 @@ fn an_order_of_the_stored_configuration_keeps_its_binding() {
             .any(|op| matches!(op, WriteOp::StoredConfig(_))),
         "an order of the stored configuration writes nothing"
     );
+}
+
+/// A member that stores no configuration campaigns with the bootstrap
+/// configuration at its first election timeout: it asks the matchmakers
+/// nothing first, and registers it (MMP §3.3: Phase 1 covers every
+/// configuration of `H_b`, so any configuration is safe).
+#[test]
+fn a_member_with_no_stored_configuration_campaigns_with_the_bootstrap() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    fire_election(&mut n);
+    assert_eq!(n.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut n);
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|(_, r)| {
+        r.config == cfg(&[0, 1, 2]) && r.purpose == MatchPurpose::Register(RegistrationKind::Belief)
+    }));
+}
+
+/// A node outside the bootstrap configuration, with none stored, waits
+/// two election timeouts, so a member campaigns first, and then
+/// campaigns with the bootstrap configuration too.
+#[test]
+fn an_outsider_on_the_bootstrap_waits_two_timeouts() {
+    let mut n = deployed_node(3, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    n.set_election_timeout(1);
+    assert_eq!(n.election_window(), 2);
+    n.tick();
+    assert_eq!(n.role(), NodeRole::Follower, "one timeout is not enough");
+    assert_eq!(drain_match_requests(&mut n), vec![]);
+    n.tick();
+    assert_eq!(n.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut n);
+    assert_ne!(requests, vec![]);
+    assert!(requests.iter().all(|(_, r)| r.config == cfg(&[0, 1, 2])));
 }

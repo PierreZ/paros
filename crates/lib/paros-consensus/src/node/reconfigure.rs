@@ -156,8 +156,9 @@ impl ColocatedNode {
     /// "admin or external service" of MMP §4.2) gives this node the
     /// acceptor configuration of its next round. The node stores it
     /// durably, so every later campaign of this node registers it, after a
-    /// restart too, until the node hears another configuration
-    /// ([`OrderResult::Stored`]). The order is bound to no ballot
+    /// restart too, until the node hears another configuration, or until a
+    /// matchmaker quorum refuses it for a retired node and names a
+    /// configuration it keeps ([`OrderResult::Stored`]). The order is bound to no ballot
     /// (`Ballot::zero()`): no round ran it yet, and a ballot binds the one
     /// configuration its round ran, so a restart on an order takes the
     /// first leadership it hears as newer. A leader also moves to it now, as frankenpaxos's

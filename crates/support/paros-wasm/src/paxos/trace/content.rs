@@ -64,8 +64,8 @@ fn match_request(request: &MatchRequest) -> Content {
     ];
     let voice = match request.purpose {
         MatchPurpose::Probe => {
-            fields.insert(0, field("asks", "which acceptors are in use"));
-            "Which acceptors are in use now? Do not write anything down.".to_string()
+            fields.insert(0, field("asks", "what names me"));
+            "Which registration names me? Do not write anything down.".to_string()
         }
         MatchPurpose::Retire { watermark, .. } => {
             fields.insert(0, field("asks", "may I retire"));
@@ -142,25 +142,14 @@ fn match_reply(answer: &MatchReply) -> Content {
                 )
             }
         }
-        MatchOutcome::Probed { effective, .. } => {
-            fields.insert(0, field("answer", "in use"));
-            if let Some((at, config)) = effective {
-                fields.push(field(
-                    "in use",
-                    format!(
-                        "{} since {}",
-                        show_members(config.members()),
-                        show_ballot(*at)
-                    ),
-                ));
-                format!(
-                    "Acceptors {} are in use since ballot {}.",
-                    show_members(config.members()),
-                    show_ballot(*at)
-                )
+        MatchOutcome::Probed { named, .. } => {
+            fields.insert(0, field("answer", "named"));
+            if let Some(at) = named {
+                fields.push(field("names you", show_ballot(*at)));
+                format!("A registration at ballot {} names you.", show_ballot(*at))
             } else {
-                fields.push(field("in use", "the first configuration"));
-                "Nobody changed the acceptors. The first configuration is in use.".to_string()
+                fields.push(field("names you", "nothing"));
+                "No registration I hold names you.".to_string()
             }
         }
         MatchOutcome::Refused(refusal) => {
@@ -1092,10 +1081,10 @@ mod tests {
     #[test]
     fn a_match_request_says_whether_it_writes() {
         let probe = match_request(&request(MatchPurpose::Probe));
-        assert_eq!(probe.fields[0], field("asks", "which acceptors are in use"));
+        assert_eq!(probe.fields[0], field("asks", "what names me"));
         assert_eq!(
             probe.voice,
-            "Which acceptors are in use now? Do not write anything down."
+            "Which registration names me? Do not write anything down."
         );
         let belief = match_request(&request(MatchPurpose::Register(RegistrationKind::Belief)));
         assert_eq!(
@@ -1169,32 +1158,20 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_reply_names_the_set_in_use() {
-        let fresh = match_reply(&reply(MatchOutcome::Probed {
-            effective: None,
-            latest: None,
+    fn a_probe_reply_says_what_names_the_node() {
+        let none = match_reply(&reply(MatchOutcome::Probed {
             named: None,
             retiring: None,
-            retired: Vec::new(),
         }));
-        assert_eq!(fresh.fields[0], field("answer", "in use"));
-        assert_eq!(fresh.fields[2], field("in use", "the first configuration"));
-        assert_eq!(
-            fresh.voice,
-            "Nobody changed the acceptors. The first configuration is in use."
-        );
-        let changed = match_reply(&reply(MatchOutcome::Probed {
-            effective: Some((ballot(3, 1), acceptors(&[1, 4]))),
-            latest: None,
-            named: None,
+        assert_eq!(none.fields[0], field("answer", "named"));
+        assert_eq!(none.fields[2], field("names you", "nothing"));
+        assert_eq!(none.voice, "No registration I hold names you.");
+        let named = match_reply(&reply(MatchOutcome::Probed {
+            named: Some(ballot(3, 1)),
             retiring: None,
-            retired: Vec::new(),
         }));
-        assert_eq!(changed.fields[2], field("in use", "{1, 4} since 3.1"));
-        assert_eq!(
-            changed.voice,
-            "Acceptors {1, 4} are in use since ballot 3.1."
-        );
+        assert_eq!(named.fields[2], field("names you", "3.1"));
+        assert_eq!(named.voice, "A registration at ballot 3.1 names you.");
     }
 
     #[test]
