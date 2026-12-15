@@ -108,7 +108,7 @@
 //! The GC rule stays the stronger one paros has (`node/gc.rs`, *Re-read
 //! against a replica tier*).
 //!
-//! Hard `assert!`s throughout (AGENTS.md, *Assertion doctrine*).
+//! Hard `assert!`s throughout (the crate's `AGENTS.md`, *Hard `assert!` only*).
 
 pub mod ready;
 

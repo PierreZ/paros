@@ -62,7 +62,7 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
 ### Zones & placement
 - [`papers/wpaxos/`](papers/wpaxos/): Ailijiang, Charapko, Demirbas, Tasci. Per-zone flexible
   quorums (`fz`, `fn`) and object stealing for wide-area deployments; the source of
-  `docs/architecture/05-failure-model-and-zones.md` §5's zone rules.
+  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5's zone rules.
 - [`papers/dpaxos/`](papers/dpaxos/): Nawab, Agrawal, El Abbadi. Zones, delegate quorums and
   leader zones that keep data close to users.
 
@@ -79,7 +79,7 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   timestamps, and the testing/correctness chapter (deterministic simulation, formal methods).
 - [`papers/aws-cell-based-architecture/`](papers/aws-cell-based-architecture/): AWS
   Well-Architected whitepaper. Cells as blast-radius boundaries, cell sizing, the thin router,
-  partition mapping, cell migration and static stability; the source of `docs/architecture/03-7-universe.md`
+  partition mapping, cell migration and static stability; the source of [`docs/architecture/03-7-universe.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-7-universe.md)
   §3.7's cell rules.
 
 ### Production systems (geo-distributed SQL)
@@ -146,7 +146,7 @@ See also the sibling sans-IO core model:
   ["The Paxos Algorithm"](https://www.youtube.com/watch?v=d7nAGI_NZPk). A gentle,
   diagram-driven walkthrough of single-decree Paxos (Prepare/Promise/Accept, the dueling
   proposers cured by exponential backoff) and a Megastore-style replicated log. The source
-  of the old book's bank-balance example (`website/zola/content/paxos/replicated-log.md`, removed by #810; see git history).
+  of the old book's bank-balance example ([`website/zola/content/paxos/replicated-log.md` at d187598](https://github.com/PierreZ/paros/blob/d187598ec937efdbbfa5c815d1c0f37b9e6f9edb/website/zola/content/paxos/replicated-log.md)).
 
 ## Suggested reading order (for the sans-IO Multi-Paxos goal)
 

@@ -56,7 +56,7 @@
 //! is a permanent configuration, not a transitional one.
 
 use super::{ColocatedNode, NodeId, NodeRole};
-use crate::contract::write::StoredConfig;
+use crate::contract::write::{Bound, StoredConfig};
 use crate::matchmaker::RegistrationKind;
 use crate::membership::AcceptorConfig;
 use crate::types::Ballot;
@@ -212,7 +212,7 @@ impl ColocatedNode {
             .is_none_or(|stored| stored.config != *config)
         {
             self.store_config(StoredConfig {
-                since: Ballot::zero(),
+                bound: Bound::Order,
                 config: config.clone(),
             });
         }

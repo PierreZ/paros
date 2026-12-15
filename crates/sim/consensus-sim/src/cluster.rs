@@ -2480,7 +2480,7 @@ impl Cluster {
 }
 
 /// The client that writes the journal, as a pipelined writer does
-/// (`docs/architecture/02-data-plane.md` §2.2): it writes under the uuid it
+/// (`docs/knowledge/concepts/writer-fence.md`): it writes under the uuid it
 /// believes leads, at the next position it believes free, without waiting
 /// for the answer of the write in front. A wrong belief is refused at
 /// apply. A refusal at a wrong position names the journal's next position,

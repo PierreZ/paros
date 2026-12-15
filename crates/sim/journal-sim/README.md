@@ -28,7 +28,7 @@ rule.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never sends a vote that it wrote below its promise. Known limit: a stale
   accept below the promise that the acceptor writes and never sends stays
-  green (L24 of `docs/architecture/12-known-limits-v1.md`).
+  green (L24 of `docs/design/known-limits.md`).
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover of
   the matchmakers and heal of a wiped node that started ends; one live node
@@ -74,7 +74,7 @@ target/campaigns/nightly judge *.hits
 `src/must_reach.rs` holds the list; this table is the same list, and the
 test `tests/must_reach.rs` fails when the two differ. A **mark** is the
 message of a coverage mark that moonpool counts: a `probe!` of
-paros-journal (`src/probe.rs` there) or of paros-consensus, or an
+paros-journal (`crates/lib/paros-journal/src/probe.rs`) or of paros-consensus, or an
 `assert_sometimes!` of journal-sim. A **count** is a kind of answer, event
 or `shard!` declaration that the workload counts. Every input class of
 `src/inputs.rs` (`CLASSES`) is on the list too.

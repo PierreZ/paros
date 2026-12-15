@@ -124,7 +124,7 @@ compare node 3's probes and the controller's view, settle round by settle
 round.
 
 **Decided: a batch is atomic** (Pierre, 2026-12-05). The contract of `Ready`,
-`WriteOp` and `MemStorage` and §5 of `docs/architecture/` say so. The torn fault is
+`WriteOp` and `MemStorage` and §5 of [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) say so. The torn fault is
 outside the contract, and the walk stays as it is. The two answers were:
 
 - If yes, the contract of `Ready` and `MemStorage` says so, and a store must

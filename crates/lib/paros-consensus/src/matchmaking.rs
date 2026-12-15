@@ -71,7 +71,7 @@ pub use retire_check::RetireCheck;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::limits::REGISTRY_PAGE;
-use crate::matchmaker::{MatchOutcome, MatchRefusal, MatchReply, Registration};
+use crate::matchmaker::{Bound, MatchOutcome, MatchRefusal, MatchReply, Registration};
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
 
@@ -172,6 +172,9 @@ pub struct Matchmaking {
     /// [`RegistrationKind::Belief`] campaign is subject to the
     /// stale-configuration abort.
     kind: RegistrationKind,
+    /// What binds `config`: an order, or the ballot of the leadership that
+    /// ran a belief. A matchmaker refuses a belief bound below its floor.
+    bound: Bound,
     /// Matchmakers whose **complete** answer has been folded — a paged one
     /// counts only once its last page arrived.
     registered_by: BTreeSet<MatchmakerId>,
@@ -221,6 +224,7 @@ impl Matchmaking {
             ballot,
             config,
             kind,
+            bound: Bound::Order,
             registered_by: BTreeSet::new(),
             page_next: BTreeMap::new(),
             history: BTreeMap::new(),
@@ -313,6 +317,28 @@ impl Matchmaking {
     #[must_use]
     pub fn kind(&self) -> RegistrationKind {
         self.kind
+    }
+
+    /// The same phase, its belief bound as `bound` says ([`Bound`]).
+    ///
+    /// # Panics
+    ///
+    /// If a reconfiguration is bound to an earlier ballot.
+    #[must_use]
+    pub(crate) fn bound_at(mut self, bound: Bound) -> Self {
+        // A reconfiguration names a configuration that is in force now.
+        assert!(
+            !self.kind.is_reconfiguration() || bound == Bound::Order,
+            "a reconfiguration is bound to no earlier ballot"
+        );
+        self.bound = bound;
+        self
+    }
+
+    /// What binds `C_b`: an order, or the ballot that ran a belief.
+    #[must_use]
+    pub fn bound(&self) -> Bound {
+        self.bound
     }
 
     /// The maximum GC watermark any reply reported so far.

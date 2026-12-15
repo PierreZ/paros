@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 
 use super::{JournalRegistry, MatchmakerPhase, PendingBootstrap, Registration, RegistrationKind};
+pub use crate::contract::write::Bound;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId, MatchmakerSet};
 use crate::types::{Ballot, NodeId};
 
@@ -48,11 +49,16 @@ pub struct MatchRequest {
     /// exactly the unbounded reply the log's own `Promise` is paged to
     /// avoid.
     pub from_ballot: Option<Ballot>,
+    /// What binds the configuration: the ballot of the leadership that ran
+    /// a belief, or an owner's order. A matchmaker refuses a belief bound
+    /// below its GC floor ([`MatchRefusal::Released`]).
+    pub bound: Bound,
 }
 
 impl MatchRequest {
     /// A candidate's request to register its belief `config` under `ballot`
-    /// at `generation`.
+    /// at `generation`, as an owner's order ([`Bound::Order`]);
+    /// [`MatchRequest::bound_at`] binds it to the ballot that ran it.
     ///
     /// # Panics
     ///
@@ -72,6 +78,7 @@ impl MatchRequest {
             purpose: MatchPurpose::Register(RegistrationKind::Belief),
             generation,
             from_ballot: None,
+            bound: Bound::Order,
         };
         assert!(
             !request.purpose.is_reconfiguration(),
@@ -105,6 +112,7 @@ impl MatchRequest {
             purpose: MatchPurpose::Register(RegistrationKind::Reconfiguration),
             generation,
             from_ballot: None,
+            bound: Bound::Order,
         };
         assert!(
             request.purpose.is_reconfiguration(),
@@ -133,10 +141,11 @@ impl MatchRequest {
         from: NodeId,
         ballot: Ballot,
         config: AcceptorConfig,
+        bound: Bound,
         generation: MatchmakerGeneration,
     ) -> Self {
         let request = match kind {
-            RegistrationKind::Belief => Self::new(from, ballot, config, generation),
+            RegistrationKind::Belief => Self::new(from, ballot, config, generation).bound_at(bound),
             RegistrationKind::Reconfiguration => {
                 Self::reconfigure(from, ballot, config, generation)
             }
@@ -173,6 +182,7 @@ impl MatchRequest {
             purpose: MatchPurpose::Probe,
             generation,
             from_ballot: None,
+            bound: Bound::Order,
         };
         assert!(request.purpose.is_probe(), "a probe registers nothing");
         request
@@ -196,6 +206,22 @@ impl MatchRequest {
             self.purpose.is_probe(),
             "a retirement check registers nothing"
         );
+        self
+    }
+
+    /// The same belief, bound as `bound` says ([`Bound`]).
+    ///
+    /// # Panics
+    ///
+    /// If the request registers no belief: only a belief is bound to an
+    /// earlier ballot.
+    #[must_use]
+    pub(crate) fn bound_at(mut self, bound: Bound) -> Self {
+        assert!(
+            self.purpose == MatchPurpose::Register(RegistrationKind::Belief),
+            "only a belief is bound to an earlier ballot"
+        );
+        self.bound = bound;
         self
     }
 
@@ -313,6 +339,17 @@ pub enum MatchRefusal {
     Retired {
         /// The retired node the configuration names.
         node: NodeId,
+    },
+    /// The belief is bound below this matchmaker's GC floor, and the
+    /// matchmaker keeps no registration of the same configuration
+    /// ([`Bound`]). The candidate stores `newest`, the configuration of the
+    /// highest registration the matchmaker keeps, and campaigns with it
+    /// next.
+    Released {
+        /// The matchmaker's GC watermark.
+        watermark: Ballot,
+        /// The highest registration the matchmaker keeps, if any.
+        newest: Option<(Ballot, AcceptorConfig)>,
     },
 }
 

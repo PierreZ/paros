@@ -52,15 +52,15 @@ journal limits each write (`Tunables::write_records`, `write_bytes`:
 1,024 records and 10 MB by default) and refuses a larger one with
 `TooLarge`. `rpc_config` sizes the frame and the queues of the runtime
 from those limits, and `JournalRpc::network` refuses a journal whose
-largest packet does not fit the frame (§2.7 of `docs/architecture/`).
+largest packet does not fit the frame (§2.7 of [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture)).
 Two control packets are bounded only by the garbage collection (L21 of
-`docs/architecture/12-known-limits-v1.md`): a packet above the frame is
+`docs/design/known-limits.md`): a packet above the frame is
 refused with `PacketTooLarge`, never sent to be lost. This holds when
 every runtime that carries a task of the journal uses `rpc_config` of that
 journal: a runtime with a smaller frame drops a large packet. A task that
 does not keep up loses packets, never memory: its mailbox holds at most
 `MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes. L27 of
-§12.6 lists these bounds and the bounds of the stores.
+`docs/design/known-limits.md` lists these bounds and the bounds of the stores.
 
 ## Reading order
 

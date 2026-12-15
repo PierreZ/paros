@@ -77,7 +77,7 @@ const spans = (d: string) => d.split("`").map((part, i) => ({ code: i % 2 === 1,
       <p>One ordered, durable log for each journal id, with four calls: <code>Write</code>, <code>Read</code>, <code>Truncate</code> and <code>SetLeader</code>.
         <code>paros-journal</code> runs one journal on the core, with a controller that heals it.
         It runs in its example and in moonpool-sim only.</p>
-      <p class="aside"><a href={`${REPO}/blob/main/docs/architecture/02-2-journal-calls.md`}>What each call promises</a> · <a href={`${REPO}/blob/main/docs/architecture/12-known-limits-v1.md`}>its limits</a> (§12.6). The service around it, <a href={url("parosd/")}><code>parosd</code></a>, is not built; the version before the
+      <p class="aside"><a href={`${REPO}/blob/main/docs/design/journal-calls.md`}>What each call promises</a> · <a href={`${REPO}/blob/main/docs/design/known-limits.md`}>its limits</a> ("The journal library"). The service around it, <a href={url("parosd/")}><code>parosd</code></a>, is not built; the version before the
         rewrite is at the tag <a href={TAG}><code>v0.2.0-alpha.1</code></a>.</p>
     </Panel>
 

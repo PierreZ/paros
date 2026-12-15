@@ -1,39 +1,21 @@
-[← 11-alternatives.md](11-alternatives.md) · [Index](README.md)
+# Known limits
 
-## 12. Known limits of v1
+What the code on `main` does not do, as a numbered list. An entry says what the code does,
+and what would decide the point later. A design text that leaves a point open names its entry
+here. Numbers are never used again: L3 to L14, L16, L18, L22, L23 and L28 are gone.
 
-Version 1 is one stable version of `paros-consensus` (Pierre, 2026-12-02: Matchmaker Paxos and
-Compartmentalized Paxos, plan <https://claude.ai/artifact/TcGjbWc1kWU5VFRzftjTB7>). This chapter
-lists what v1 does not do. Each entry was a point marked **Open** in another chapter; that
-chapter now names the entry here. An entry says what v1 does, and what decides the point later.
-An entry does not change a recorded decision. L19 and L20 were not points
-marked **Open**: they are two rules of the Matchmaker Paxos paper that v1 leaves out, and
-the knowledge cards of matchmaking, reconfiguration and configuration GC name them.
+## The consensus core
 
-Entries L1, L2, L17, L19 and L20 are about the consensus core, L15 about the journal controller, and L21, L24 to L27 and L29 about the journal library (§12.6). L22, L23, L16 and L28 were closed and their numbers are not used again (L16 and L28 by #1768: one owner finishes a handover toward its own target, and every matchmaker store holds an identity mark). Entries
-L3 to L14 and L18 are about the service above
-the core (parosd, the coordinators, the coordination store, the simulation of the whole
-service). v1 builds none of that service: it is at the git tags `v0.2.0-alpha.1` and
-`journal-design-a`, and the parosd plan (#1409 (build the layered parosd)) decides each point
-when its part is built again.
-
-### 12.1 The consensus core
-
-- **L1. The matchmaker is the registration matchmaker of the paper.** v1 does not turn the
-  matchmaker into the register of rule 1 (a campaign that reads the configuration in force and
-  registers nothing), and steps 2.3 to 2.5 of §7 are not done. Rule 1 is not planned for v1
-  (§4, "Rule 1: seal the latest configuration"). The registration matchmaker stays for the users
-  of the library (Pierre, 2026-11-20, #1315 (bring docs and models in step with the v1 scope));
-  the register of the journal is an optional role beside it (§2.16). Step 2.3 of §7 decides how
-  steps 2.3 to 2.5 change; it is restated before it starts.
-- **L2. TLC traces are not replayed on the core as a conformance run.** v1 checks the other
-  way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
+- **L1. The membership probe and the effective configuration stay.** A node with no stored
+  configuration probes the matchmakers for the effective configuration before it campaigns,
+  a step that MMP does not have (MMP §4.2: the configuration comes from outside). #1779
+  (remove the probe and the effective configuration) decides it.
+- **L2. TLC traces are not replayed on the core as a conformance run.** The check goes the
+  other way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
   (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before
-  the fix (§6, the proof rule). A replay of every trace that a model accepts on
-  `paros-consensus` is not built; step 1.6 of §7 decides whether it is.
+  the fix.
 - **L17. The size rules of a matchmaker set are rules of the caller, with no check.** "Only a
-  resize record changes the size" and "a resize waits for the handover" (§4.1, rule 2; #1230
-  (rules no check tests)) need a control journal that records the size. The core proposes the
+  resize record changes the size" and "a resize waits for the handover" (`consensus-overview.md`) need a control journal that records the size. The core proposes the
   target that the caller names and does not check a size. The TLA+ check of the resize rule
   (`resize_during` of `specs/tla/handover/`, at commit `6f74c3e` of main) left the tree with
   the register and the size of that model (#1669 (models judge the code)). It comes back with
@@ -69,72 +51,19 @@ when its part is built again.
   land on the same dead pair again. A rule that skips a pair the leader
   knows is dead is a change to the paper and needs a TLA+ check and Pierre's go.
 
-### 12.2 The simulation of the whole service
+## The journal controller
 
-- **L3. No simulation of the whole service.** The simulation of the cell (`paros-sim`) was
-  removed on 2026-11-19 (`docs/archive/v0.2.0-alpha.1/README.md`). So these points of §6 wait
-  for it (#1445 (the whole journal under moonpool-sim)): the bound of the heal check (today
-  `recovery_budget_ms` plus the longest `machine_replace_after`; phase 4 gives one fixed bound),
-  the target sizes of control journals and sets, a double storage fault in the fault policy, the
-  share of seeds that a gate of step 1.4 asks, the oracle mutants of #973 that #1177 tracks, and
-  the step that turns the simulation of the service on in CI again. In v1, `consensus-sim`
-  judges the core: walks with faults on, the trace checks and the coverage gate.
-
-### 12.3 The service above the core
-
-- **L4. Whether the coordinators move onto the coordination store** (§3.3, rule 3) is decided
-  after the store is built.
-- **L5. A leader moves only by an election.** The cooperative handoff left the core on
-  2026-12-02 (`docs/archive/handoff/`). So the balance of leaders (§3.3) and the WPaxos
-  majority-zone policy (§3.4, #581) have no way to move a leader other than an election. Decided with the balance of
-  leaders.
-- **L6. The offline mint does not learn the `u64` of a tenant** (§3.5, §3.8). Decided by #1431
-  (the frontend role, the resolver and the Biscuit adapter).
-- **L7. The cell's own control journal** and its durability (`cell configure`, F16 of §4.6) are
-  decided by #1421 (the placement port) and #1423 (the control crate and its cell module).
-- **L8. The names of the crates to come, and the layer table.** The names in §4.4 and §4.5
-  (`paros-election` for the store, its record header key and its model folder) are placeholders
-  until each crate is created. CI holds the layer table of the crates that exist
-  (`scripts/layers.sh`); the numbers of the crates to come are a proposal until Pierre agrees
-  (open point 1 of #1409).
-- **L9. Where a tenant coordinator runs on a small cell** (hosted by the cell term or not, C6 of
-  §4.5) is decided by #1423 and #1430 (the tenant catalog in the cell).
-- **L10. Where the leader candidates of a journal run** (§4.5): the answer of §4.5 puts them with
-  the stateless roles; #1421 confirms it.
-- **L11. The protobuf types** of the moonpool adapter are written by hand or generated from the
-  Rust types (§4.4). Decided by #1330 (the moonpool adapter).
-- **L12. The fields of the info table** of each control level (§4.4). The tenant and cell tables
-  are built before the universe table. No step decides the fields yet.
-- **L13. The birth nonce of `Assign`** (§3.8, §4.4). The first build has none; the form of the
-  key, and whether a control journal that recovery rebuilds needs a nonce or tombstones rebuilt
-  from the hosts, are decided by #1419 (the tenancy wrapper and paros-names) and with recovery
-  (§3.10).
-- **L14. The open points of the coordination store** (§4.4): how to drop old tombstones, a
-  checkpoint that tolerates records between the read and the checkpoint, who sends expiries and
-  checkpoints, the heartbeat and timeout values, the size limit of a checkpoint, and whether
-  `TTL` and `CONTAINER` nodes are in the first version. Decided when the store is built again on
-  the new journal (#1420 (paros-election)).
-
-### 12.4 The journal controller
-
-- **L15. No walk makes the thresholds of the controller matter** (§4.8). The walk of the
+- **L15. No walk makes the thresholds of the controller matter** (`journal-controller.md`). The walk of the
   controller reads every party at each tick, so `max_age` and `silent_windows` heal every seed
   whatever their values; v1 uses `max_age: 4` and `silent_windows: 2`, and the caller chooses
   its `Policy`. A walk where feedback arrives late in the quiet phase is not built. #1421 (the
   cell runs the controller of each journal) decides it.
 
-### 12.5 The grid in the service
-
-- **L18. How a person asks for a grid** (§3.4). The acceptor partitions and their `partitions`
-  word left on 2026-12-07 (#1662 (keep only the full-column grid)). The core builds the
-  full-column grid of SRSM §3.2; the `configure` word that sizes its rows and columns from the
-  survive number is decided when the service is built again above the core.
-
-### 12.6 The journal library
+## The journal library
 
 - **L21. Two packets of the journal have no byte limit** (#1708 (packet above the frame
   limit)). The data path is bounded since 2026-12-12: write limits, a `TooLarge` refusal, pages
-  of one write and a frame sized from them (§2.7). Two packets still carry data that only the
+  of one write and a frame sized from them. Two packets still carry data that only the
   garbage collection bounds: the registry that a handover of the matchmakers hands over
   (`ReconfigureOutcome::Stopped`, `ReconfigurePurpose::Bootstrap`), and the earlier
   configurations of the leader feedback (`LeaderFeedback::prior`). Both hold every
@@ -160,7 +89,7 @@ when its part is built again.
   `pending_ticks`, as long as it keeps a call that waits, and a restart forgets it. A copy that
   comes after that time changes no record: a `Write` names its position (paros-journal is
   single-writer), a `SetLeader` is a compare-and-set, and a `Truncate` never trims past the end
-  its caller saw (§2.6, decided by Pierre on 2026-12-12). But the copy can apply after the node answered the first one with a
+  its caller saw. But the copy can apply after the node answered the first one with a
   refusal such as "not the leader", so the caller can see a refusal of a call that took effect.
   The network of paros-journal-moonpool sends the two copies of a repeated packet one after the
   other, as two frames, so a cut that falls between them and lasts longer than `pending_ticks`
@@ -176,7 +105,7 @@ when its part is built again.
 - **L26. A matchmaker of an old set may never learn its successor** (found by the quiet-tail
   judge of journal-sim, C1 of the stage 1 close-out, 2026-12-12). **Closed** on 2026-12-14
   (#1769 (the controller runs the handover)): a handover publishes the chosen set to a quorum
-  of the old set and a quorum of the new one (quorum everywhere), and item M3 of
+  of the old set and a quorum of the new one, and item M3 of
   `paros-controller` tells each other party that missed it: a member of the old set that
   froze with no known successor, a member of the set in force that reports an older set, and a
   node that believes one. A member of the set in force that lost its store cannot activate on

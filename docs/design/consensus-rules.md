@@ -32,7 +32,7 @@ these rules updates this page.
   node whose retirement was checked never campaigns. An order is bound to no ballot, and the
   next configuration the node hears (a beat, a probe) replaces it, so the owner sends it again
   until it is in force. An order that no matchmaker quorum can take is probed again and falls
-  back (#1692). Decision: `docs/architecture/04-8-journal-controller.md`, "Who chooses the
+  back (#1692). Decision: `journal-controller.md`, "Who chooses the
   acceptor configuration".
 - **Membership probe** (`MembershipProbe`): an incarnation with no stored configuration boots
   believing the bootstrap configuration and asks a matchmaker quorum for the effective one,
@@ -102,7 +102,7 @@ these rules updates this page.
   journal-sim books it to prove that it is a usable spare, as a party that does not know
   would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"`, with the control
   `spare_again_no_tomb`)
-  (`docs/architecture/04-8-journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
+  (`journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
   reads it stays checked and asks no matchmaker to take it back; a checked node never
   campaigns (#1777 (campaign with the stored configuration)). `specs/tla/retire-fence/` with
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds

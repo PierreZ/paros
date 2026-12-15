@@ -25,7 +25,7 @@
 (*   - The leader refuses a merged batch over its record limit at the edge *)
 (*     (`TooLarge`), before it allocates a slot. The batcher lowers its    *)
 (*     limit (`lower_limits`) and sends each write of the batch again,     *)
-(*     alone (docs/architecture/02-data-plane.md, section 2.4).            *)
+(*     alone (docs/knowledge/concepts/batchers.md).                    *)
 (*   - Else the leader allocates the frontier slot and holds the answer.   *)
 (*     It answers once the slot and every slot below it are chosen, with  *)
 (*     the `seq` that its fold gives the batch, and only when the command *)

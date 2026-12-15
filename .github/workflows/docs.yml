@@ -1,0 +1,30 @@
+name: Docs
+
+# Every Markdown file names only paths that exist (scripts/check-doc-paths.py).
+# No path filter: a rename or a delete of any file can break a path that a
+# document names, so every change is an input of this check. It needs only
+# git and the Python of the runner, and runs in seconds.
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+# A new push cancels a pull request's older run, never a run on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: The check finds a dead path in its fixture
+        run: python3 scripts/check-doc-paths.py --self-test
+      - name: Every path that a document names exists
+        run: python3 scripts/check-doc-paths.py

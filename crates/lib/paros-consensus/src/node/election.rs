@@ -13,7 +13,7 @@ use super::{
     NodeRole, Slot, WriteOp,
 };
 use crate::contract::limits::RECOVERY_BATCH;
-use crate::matchmaker::RegistrationKind;
+use crate::matchmaker::{Bound, RegistrationKind};
 use crate::matchmaking::Matchmaking;
 use crate::membership::AcceptorConfig;
 use crate::proposer::{Campaign, PromiseFold, RecoveryStep};
@@ -166,6 +166,13 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, reconfiguration = kind.is_reconfiguration())))]
     pub(super) fn open_campaign(&mut self, kind: RegistrationKind, config: AcceptorConfig) {
         let me = self.config.id;
+        // What binds the configuration, read before the campaign moves
+        // anything: an operator's reconfiguration is in force now.
+        let bound = if kind.is_reconfiguration() {
+            Bound::Order
+        } else {
+            self.campaign_bound()
+        };
         let Some(round) = self.next_campaign_round() else {
             // The wire/domain round space is exhausted. There is no strictly
             // higher valid ballot to campaign at, so remain a follower rather
@@ -185,6 +192,15 @@ impl ColocatedNode {
         self.ballot = Ballot { round, node: me };
         self.acceptor
             .set_promise(self.ballot, &mut self.pending_writes);
+        // An owner's order is in force for the first campaign that
+        // registers it, as `Assign` of `specs/tla/owner-config` binds it to
+        // its own ballot. From then on it is bound to that campaign, so a
+        // later campaign that reuses it is a belief that a GC floor can
+        // release (`MatchRefusal::Released`). The write is in this batch,
+        // before the registration leaves.
+        if self.config.has_matchmakers() {
+            self.bind_order(&config);
+        }
         // A campaign opens at a ballot this node itself just promised: the
         // fresh round is strictly above every round in the max above, so the
         // promise landed exactly on the campaign ballot.
@@ -221,6 +237,7 @@ impl ColocatedNode {
             // every member of the set from the start of its history.
             self.matchmaking = Some(
                 Matchmaking::new(self.ballot, config, kind)
+                    .bound_at(bound)
                     .skipping(self.retired_heard.clone(), matchmakers),
             );
             self.queue_match_requests(false);

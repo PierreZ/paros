@@ -14,7 +14,7 @@
 //! persist-before-reply ordering is structural rather than remembered. It is a
 //! **separate handle the caller drives**: [`crate::ColocatedNode`] never steps a
 //! matchmaker message, and a cluster deployed without matchmakers never
-//! constructs one (see AGENTS.md, *Plain Multi-Paxos is first-class*).
+//! constructs one (see the crate's `AGENTS.md`, *Plain Multi-Paxos is the `None` arm*).
 //!
 //! # Keying: one ballot, one proposer
 //!
@@ -124,7 +124,7 @@ use std::collections::BTreeMap;
 /// The handover's decree: the successor set, over the matchmakers of `M_g`.
 pub(crate) type SuccessorDecree = crate::decree::Decree<MatchmakerId, Vec<MatchmakerId>>;
 pub use self::message::{
-    FromMatchmaker, GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
+    Bound, FromMatchmaker, GcAck, GcRequest, MatchOutcome, MatchPurpose, MatchRefusal, MatchReply,
     MatchRequest, ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
     ToMatchmaker,
 };
@@ -486,6 +486,7 @@ impl Matchmaker {
             active: self.phase() == MatchmakerPhase::Active,
             stopped: self.phase() == MatchmakerPhase::Stopped
                 && self.hard_state.successor.is_none(),
+            successor: self.successor().cloned(),
             lost: !self.hard_state.formatted,
             effective: self.effective().cloned(),
             retired: self.hard_state.journal.retired.iter().copied().collect(),
@@ -589,12 +590,33 @@ impl Matchmaker {
         self.assert_invariants();
     }
 
+    /// Whether `registration` is a belief bound below the GC floor whose
+    /// configuration this matchmaker keeps no registration of (Pierre,
+    /// 2026-12-15, `specs/tla/owner-config/`, `Stale = "refuse"`, control
+    /// `stale_none`). Every registration this matchmaker keeps is at or
+    /// above its floor, so a kept registration of the same configuration
+    /// shows that the configuration is still in use above the floor.
+    fn released(&self, registration: &Registration, bound: Bound) -> bool {
+        let Bound::Heard(since) = bound else {
+            return false;
+        };
+        if registration.kind.is_reconfiguration() || since >= self.hard_state.gc_watermark() {
+            return false;
+        }
+        !self
+            .registry()
+            .values()
+            .any(|kept| kept.config == registration.config)
+    }
+
     /// Answer one matchmaking request (the paper's `MatchA` handler, §3.2):
     ///
     /// - not active for the request's generation → [`MatchRefusal::Stopped`]
     ///   (frozen, with the successor if learned), [`MatchRefusal::Generation`]
     ///   (active elsewhere) or [`MatchRefusal::Inactive`];
     /// - below the watermark → [`MatchRefusal::BelowWatermark`];
+    /// - a belief bound below the watermark whose configuration no kept
+    ///   registration repeats → [`MatchRefusal::Released`];
     /// - not strictly above the highest registered ballot → the same request
     ///   again (the ballot is registered with exactly this configuration) is
     ///   answered idempotently from the currently retained history, with no
@@ -629,6 +651,7 @@ impl Matchmaker {
             purpose,
             generation,
             from_ballot,
+            bound,
         } = request;
         let kind = match purpose {
             MatchPurpose::Register(kind) => kind,
@@ -653,6 +676,19 @@ impl Matchmaker {
         } else if ballot < self.hard_state.gc_watermark() {
             MatchOutcome::Refused(MatchRefusal::BelowWatermark {
                 watermark: self.hard_state.gc_watermark(),
+            })
+        } else if self.released(&registration, bound) {
+            probe!(
+                reachable,
+                "matchmaker: a belief bound below the gc floor is refused"
+            );
+            MatchOutcome::Refused(MatchRefusal::Released {
+                watermark: self.hard_state.gc_watermark(),
+                newest: self
+                    .registry()
+                    .iter()
+                    .next_back()
+                    .map(|(ballot, newest)| (*ballot, newest.config.clone())),
             })
         } else if let Some(highest) = self.highest().filter(|highest| ballot <= *highest) {
             match self.registry().get(&ballot) {

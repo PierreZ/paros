@@ -2,11 +2,17 @@
 
 Design, research and notes behind paros. No code here.
 
-- `design/`: the design of the code on `main` that spans many modules or crates.
-  `design/consensus-rules.md` holds the rules of matchmaking, reconfiguration, GC,
-  retirement and the matchmaker set generations.
-- `architecture/`: the target design of the journal service. It is being cut to what the
-  code and the current goal need; its live parts move to `design/`.
+- `design/`: the design of the code on `main`, for what spans many modules or crates.
+  - `goals.md`: the long-term goals of paros (the website reads its table).
+  - `layers.md`: the layers of the crates and how CI holds them.
+  - `consensus-overview.md`: how the roles of the core fit, and the matchmaker set handover.
+  - `consensus-rules.md`: matchmaking, reconfiguration, GC, retirement, generations.
+  - `journal-calls.md`: the calls of `paros-journal` and what each one promises.
+  - `journal-controller.md`: the rules and decisions of `paros-controller`.
+  - `known-limits.md`: what the code does not do, as numbered entries.
+
+  The design of the parked service (cells, tenants, machines, coordinators, the frontend, the
+  universe) is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture).
 - `knowledge/`: the Paxos knowledge base. One card per concept that paros uses, each backed
   by a paper or a real implementation and mapped onto the code. Start here for a protocol
   question: `knowledge/CLAUDE.md` is its map and `knowledge/concepts.md` its index.

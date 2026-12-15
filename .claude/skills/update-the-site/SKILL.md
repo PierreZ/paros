@@ -13,8 +13,8 @@ teases the journal service being rewritten (the version before is at the tag `v0
 | Changed | Page (`website/site/src/pages/`) |
 |---|---|
 | what paros is now | `index.astro` |
-| parosd, the eleven goals (`docs/architecture/01-goal.md` §1.1), the version at the tag `v0.2.0-alpha.1` | `parosd/index.astro` |
-| the design of parosd (§3, §4.4): no page until its code is built; `parosd/index.astro` links `docs/architecture/` | `parosd/index.astro` |
+| parosd, the eleven goals (`docs/design/goals.md`, "The goals"), the version at the tag `v0.2.0-alpha.1` | `parosd/index.astro` |
+| the design of parosd (§3, §4.4): no page until its code is built; `parosd/index.astro` links [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) | `parosd/index.astro` |
 | single decree | `paxos/single-decree.md` |
 | slots, the leader, persist-before-send, reads | `paxos/multi-paxos.md` |
 | matchmakers, reconfiguration, GC | `paxos/matchmaker.md` |

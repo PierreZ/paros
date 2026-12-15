@@ -127,7 +127,7 @@ lightweight. Both presentations are deliberately naïve and optimisable (at the 
   but adds the commit-an-entry-from-your-own-term rule. paros's v1 (single leader, fixed membership) can
   start with whichever is simpler to reason about and revisit later.
 - **Pairs directly with the etcd-raft analysis.** The repo already has
-  [`../../analysis/go-raft/etcd-raft-sans-io-patterns.md`](../../analysis/go-raft/etcd-raft-sans-io-patterns.md);
+  [`../../../analysis/go-raft/etcd-raft-sans-io-patterns.md`](../../../analysis/go-raft/etcd-raft-sans-io-patterns.md);
   this paper is the precise dictionary between that Raft mental model and the Paxos lineage paros
   targets — e.g. `AppendEntries`↔phase-2, `RequestVote`↔phase-1, term↔ballot.
 - **Persistent vs volatile state, spelled out.** Appendix A's state list (persistent: `currentTerm`,

@@ -119,8 +119,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 - `min(rows, cols) - 1` failures anywhere leave a live row and a live column
   (`tolerated_failures`, `specs/tla/grid/GridCheck.tla`). One acceptor down in **every** column
   leaves no Phase-2 quorum (`NoColumnSurvivesOneDownEach`). A Phase 2 that waits for a whole
-  column is the paper's write-all inside a column: it is the one exception to the journal's rule
-  that every step waits for a quorum only (#1257 (quorum everywhere)).
+  column is the paper's write-all inside a column.
 
 ## 8. Costs
 
@@ -162,7 +161,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
   lowest open slot the same down column at every round (`grid-recover/`, control `live_counter`).
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
   express zone survival. The core has no zones now (removed on 2026-12-02,
-  `docs/architecture/05-failure-model-and-zones.md` §5).
+  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md) §5).
 
 ## 10. Pitfalls
 

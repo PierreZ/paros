@@ -45,13 +45,29 @@
 (*            such choice is also an owner choice, so "read" can only      *)
 (*            pass where "owner" passes; it shows that the paper's own     *)
 (*            choice already meets the trace of the shutdown rule.         *)
+(*                                                                         *)
+(* Stale selects the rule for a node that campaigns with an old stored     *)
+(* configuration (Pierre, 2026-12-15). A stored configuration is bound to  *)
+(* the ballot `since` of the leadership that ran it (`Belief`). Faults may *)
+(* take an acceptor for good (`Lose`, a wiped disk) while every            *)
+(* configuration that a matchmaker keeps, and every stored configuration   *)
+(* bound at or above the floor of every matchmaker, keeps a live Phase-1   *)
+(* quorum. So the faults may take the members of a stored configuration    *)
+(* that every GC floor passed.                                             *)
+(*   "off":    no belief and no loss (the checks of #1776).                *)
+(*   "refuse": the rule under test. A matchmaker refuses a belief whose    *)
+(*             `since` is below its GC floor, unless it keeps a            *)
+(*             registration of the same configuration.                     *)
+(*   "none":   control. A matchmaker registers every belief above its      *)
+(*             floor.                                                      *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Acceptors, Configs, C0, Matchmakers, Values, NB, Retire, Source
+CONSTANTS Acceptors, Configs, C0, Matchmakers, Values, NB, Retire, Source, Stale
 
 ASSUME Retire \in {"all", "paper", "all_notomb", "quorum"}
 ASSUME Source \in {"owner", "read"}
+ASSUME Stale \in {"off", "refuse", "none"}
 ASSUME C0 \in Configs
 ASSUME \A c \in Configs : c # {} /\ c \subseteq Acceptors
 
@@ -75,9 +91,13 @@ VARIABLES cfg,      \* ballot: its configuration, {} before it has one
           retired,  \* the acceptors that shut down
           tomb,     \* matchmaker: the acceptors it recorded as retired
           chk,      \* matchmaker: the acceptors it checked
-          msgs
+          msgs,
+          kind,     \* ballot: "order" (an owner's order) or "belief" (stored)
+          since,    \* ballot: the ballot that bound its configuration
+          lost      \* the acceptors that faults took for good
 
-vars == <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs>>
+vars == <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs, kind, since, lost>>
+Rest == <<kind, since, lost>>
 
 Entry == (0..NB) \X Configs
 
@@ -94,6 +114,9 @@ TypeOK ==
   /\ retired \subseteq Acceptors
   /\ tomb \in [Matchmakers -> SUBSET Acceptors]
   /\ chk \in [Matchmakers -> SUBSET Acceptors]
+  /\ kind \in [Ballots -> {"order", "belief"}]
+  /\ since \in [Ballots -> 0..NB]
+  /\ lost \subseteq Acceptors
 
 Init ==
   /\ cfg = [b \in Ballots |-> {}]
@@ -110,6 +133,9 @@ Init ==
   /\ tomb = [m \in Matchmakers |-> {}]
   /\ chk = [m \in Matchmakers |-> {}]
   /\ msgs = {}
+  /\ kind = [b \in Ballots |-> "order"]
+  /\ since = [b \in Ballots |-> 0]
+  /\ lost = {}
 
 Send(m) == msgs' = msgs \cup {m}
 
@@ -146,15 +172,42 @@ Assign(b, c) ==
   /\ cfg[b] = {}
   /\ Source = "read" => \/ \E Q \in MQuorums : c = Newest(Q)
                         \/ c \cap retired = {}
+  /\ Stale # "off" => \E P \in Maj(c) : P \cap lost = {}
   /\ cfg' = [cfg EXCEPT ![b] = c]
-  /\ UNCHANGED <<reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs>>
+  /\ kind' = [kind EXCEPT ![b] = "order"]
+  /\ since' = [since EXCEPT ![b] = b]
+  /\ UNCHANGED <<reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs, lost>>
+
+\* The campaign at b takes the configuration that its node stores: the
+\* configuration of an earlier ballot s that it heard from a leader's beat,
+\* or the bootstrap (s = 0). The configuration stays bound to s.
+Belief(b, s) ==
+  /\ Stale # "off"
+  /\ cfg[b] = {}
+  /\ s < b
+  /\ s > 0 => cfg[s] # {}
+  /\ cfg' = [cfg EXCEPT ![b] = IF s = 0 THEN C0 ELSE cfg[s]]
+  /\ kind' = [kind EXCEPT ![b] = "belief"]
+  /\ since' = [since EXCEPT ![b] = s]
+  /\ UNCHANGED <<reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs, lost>>
 
 (***************************************************************************)
 (* Matchmaking (MMP §3.2, Algorithm 1)                                     *)
 (***************************************************************************)
 
+\* The rule of `Stale = "refuse"`: m refuses the belief b when every GC
+\* floor of m passed the ballot that bound its configuration, and m keeps no
+\* registration of that configuration (each one is at or above its floor).
+\* The refusal names the configuration in force; the node stores it.
+StaleAt(m, b) ==
+  /\ Stale = "refuse"
+  /\ kind[b] = "belief"
+  /\ since[b] < wm[m]
+  /\ cfg[b] \notin {e[2] : e \in reg[m]}
+
 Register(m, b) ==
   /\ cfg[b] # {}
+  /\ ~StaleAt(m, b)
   /\ b >= wm[m]
   /\ ~\E e \in reg[m] : e[1] >= b
   /\ cfg[b] \cap tomb[m] = {}
@@ -162,6 +215,7 @@ Register(m, b) ==
   /\ answers' = [answers EXCEPT ![b] = @ \cup
                    {[mm |-> m, hist |-> {e \in reg[m] : e[1] < b}, w |-> wm[m]]}]
   /\ UNCHANGED <<cfg, wm, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs>>
+  /\ UNCHANGED Rest
 
 CloseMatch(b) ==
   /\ ~matched[b]
@@ -171,19 +225,21 @@ CloseMatch(b) ==
   /\ matched' = [matched EXCEPT ![b] = TRUE]
   /\ Send([type |-> "1a", bal |-> b])
   /\ UNCHANGED <<cfg, reg, wm, answers, p1, prom, vbal, vval, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 (***************************************************************************)
 (* Phase 1 and Phase 2                                                     *)
 (***************************************************************************)
 
 Promise(a, b) ==
-  /\ a \notin retired
+  /\ a \notin retired \cup lost
   /\ matched[b]
   /\ a \in UNION hist[b]
   /\ prom[a] < b
   /\ prom' = [prom EXCEPT ![a] = b]
   /\ Send([type |-> "1b", acc |-> a, bal |-> b, vbal |-> vbal[a], vval |-> vval[a]])
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, vbal, vval, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 Selectable(S) ==
   LET rep == {m \in S : m.vbal > 0}
@@ -201,9 +257,10 @@ Propose(b) ==
        /\ \E v \in Selectable(S) :
             Send([type |-> "2a", bal |-> b, val |-> v, cfg |-> cfg[b]])
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, prom, vbal, vval, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 Accept(a, b) ==
-  /\ a \notin retired
+  /\ a \notin retired \cup lost
   /\ prom[a] <= b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ a \in m.cfg
@@ -212,6 +269,7 @@ Accept(a, b) ==
        /\ vval' = [vval EXCEPT ![a] = m.val]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, val |-> m.val])
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 (***************************************************************************)
 (* GC and retirement (MMP §3.4)                                            *)
@@ -221,6 +279,7 @@ GcAsk(b) ==
   /\ p1[b] = "empty" \/ \E v \in Values : ChosenAt(b, v)
   /\ Send([type |-> "ga", bal |-> b])
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 GcAck(m, b) ==
   /\ [type |-> "ga", bal |-> b] \in msgs
@@ -229,6 +288,7 @@ GcAck(m, b) ==
         /\ reg' = [reg EXCEPT ![m] = {e \in @ : e[1] >= w}]
   /\ Send([type |-> "gb", mm |-> m, bal |-> b])
   /\ UNCHANGED <<cfg, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk>>
+  /\ UNCHANGED Rest
 
 \* f + 1 matchmakers acked GarbageB<f>.
 Effective(f) ==
@@ -253,6 +313,7 @@ RetireCheck(m, a) ==
   /\ chk' = [chk EXCEPT ![m] = @ \cup {a}]
   /\ tomb' = IF Tombs THEN [tomb EXCEPT ![m] = @ \cup {a}] ELSE tomb
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, msgs>>
+  /\ UNCHANGED Rest
 
 Shutdown(a) ==
   /\ a \notin retired
@@ -261,9 +322,35 @@ Shutdown(a) ==
   /\ Retire = "quorum" => \E Q \in MQuorums : \A m \in Q : a \in chk[m]
   /\ retired' = retired \cup {a}
   /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, tomb, chk, msgs>>
+  /\ UNCHANGED Rest
+
+(***************************************************************************)
+(* Faults: an acceptor lost for good                                       *)
+(***************************************************************************)
+
+\* A stored configuration is released once the GC floor of every matchmaker
+\* passed the ballot that bound it: no matchmaker takes it any more.
+Released(b) == kind[b] = "belief" /\ \A m \in Matchmakers : wm[m] > since[b]
+
+\* What the faults keep: every configuration that a matchmaker keeps, and
+\* the configuration of each ballot that is not released.
+Kept_ ==
+  {e[2] : e \in UNION {reg[m] : m \in Matchmakers}}
+    \cup {cfg[b] : b \in {x \in Ballots : cfg[x] # {} /\ ~Released(x)}}
+
+\* A wipe takes a for good when each kept configuration keeps a live
+\* Phase-1 quorum without a.
+Lose(a) ==
+  /\ Stale # "off"
+  /\ a \notin lost \cup retired
+  /\ \A c \in Kept_ : \E P \in Maj(c) : P \cap (lost \cup retired \cup {a}) = {}
+  /\ lost' = lost \cup {a}
+  /\ UNCHANGED <<cfg, reg, wm, answers, matched, hist, p1, prom, vbal, vval, retired, tomb, chk, msgs, kind, since>>
 
 Next ==
   \/ \E b \in Ballots, c \in Configs : Assign(b, c)
+  \/ \E b \in Ballots, s \in 0..NB : Belief(b, s)
+  \/ \E a \in Acceptors : Lose(a)
   \/ \E m \in Matchmakers, b \in Ballots : Register(m, b) \/ GcAck(m, b)
   \/ \E b \in Ballots : CloseMatch(b) \/ Propose(b) \/ GcAsk(b)
   \/ \E a \in Acceptors, b \in Ballots : Promise(a, b) \/ Accept(a, b)
@@ -281,10 +368,10 @@ Agreement == \A v, w \in Values : Chosen(v) /\ Chosen(w) => v = w
 ReadAnswers(Q) == {[mm |-> m, hist |-> reg[m], w |-> wm[m]] : m \in Q}
 HistoryOf(Q) == Union(ReadAnswers(Q))
 
-\* No retirement strands a new ballot: whatever matchmaker quorum a new
+\* No retirement and no loss strands a new ballot: whatever matchmaker quorum a new
 \* campaign hears, each configuration of its history keeps a live Phase-1
-\* quorum.
-Live(c) == \E P \in Maj(c) : P \cap retired = {}
+\* quorum: no retirement and no loss strands it.
+Live(c) == \E P \in Maj(c) : P \cap (retired \cup lost) = {}
 Electable == \A Q \in MQuorums : \A c \in HistoryOf(Q) : Live(c)
 
 \* An owner can always order a configuration that can win: some

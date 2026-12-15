@@ -47,7 +47,8 @@
 //! moves on, so a wipe can land during a move that the operator started.
 //! It never names a lost node: it asks the system before each move
 //! ([`System::may_book`]), which also knows a wipe that has not reached
-//! its next boot yet. The journal must heal with nobody watching: the judge of the
+//! its next boot yet, and a disk that the record rot ruined before its
+//! node read the damage. The journal must heal with nobody watching: the judge of the
 //! quiet tail ([`Settle`]) turns red when a wiped node stays a member while
 //! a fresh spare is free.
 //!
@@ -714,7 +715,7 @@ impl Client<'_> {
     ///
     /// A leader that led before is never drawn again as `new`: the journal
     /// trusts its clients to draw fresh uuids, and a uuid that leads again
-    /// wins again (`docs/architecture/02-data-plane.md` §2.3).
+    /// wins again (`docs/knowledge/concepts/writer-fence.md`).
     fn odd_set_leader(&mut self) -> Option<Operation> {
         Some(match self.turn(Edge::OddSetLeader, 3) {
             0 => Operation::SetLeader {

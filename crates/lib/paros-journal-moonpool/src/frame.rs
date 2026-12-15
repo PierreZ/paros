@@ -26,7 +26,7 @@
 //! the earlier configurations of the leader feedback
 //! (`LeaderFeedback::prior`). Both hold the registrations above the
 //! garbage-collection watermark, so only the garbage collection bounds
-//! them (L21 of `docs/architecture/12-known-limits-v1.md`). A packet
+//! them (L21 of `docs/design/known-limits.md`). A packet
 //! larger than the frame of the runtime is refused with
 //! [`crate::PacketTooLarge`], never sent to be lost.
 

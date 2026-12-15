@@ -7,10 +7,6 @@
 //!   randomness).
 //! - [`controller`]: the journal controller, a pure function over the
 //!   feedback of the consensus deployments of one journal.
-//!
-//! The journal is designed again on the consensus core. The journal layers
-//! of the earlier designs are at the git tags `v0.2.0-alpha.1` and
-//! `journal-design-a`, and `docs/archive/` has one recap per removed crate.
 
 pub use paros_consensus as consensus;
 pub use paros_controller as controller;

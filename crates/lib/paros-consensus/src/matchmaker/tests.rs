@@ -1024,15 +1024,23 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
 
 /// A matchmaker reports a set stopped with no successor, so that the owner
 /// of the set finishes that handover toward a target of its own. A serving
-/// matchmaker and a set whose successor is chosen report none.
+/// matchmaker and a set whose successor is chosen report none; a set whose
+/// successor is chosen reports that successor.
 #[test]
 fn the_feedback_reports_a_set_stopped_with_no_successor() {
     assert!(!fresh(0).feedback().stopped, "a serving set");
     let open = stopped(None).feedback();
     assert!(open.stopped);
     assert!(!open.active);
+    assert_eq!(open.successor, None, "no successor is recorded");
     let done = stopped(Some(set(3, &[0, 1, 2]))).feedback();
     assert!(!done.stopped, "the successor is chosen");
+    assert_eq!(
+        done.successor,
+        Some(set(3, &[0, 1, 2])),
+        "the feedback names the recorded successor, so the owner can publish it"
+    );
+    assert_eq!(fresh(0).feedback().successor, None, "a serving set");
 }
 
 /// A matchmaker whose store holds no identity mark reports it lost, so that
@@ -1624,4 +1632,88 @@ fn a_store_with_no_identity_mark_never_takes_a_bootstrap() {
             assert_ne!(mm.set(), &next);
         }
     }
+}
+
+/// A matchmaker with registrations at ballots 1 ({0, 1, 2}) and 3
+/// ({0, 1, 3}), and its GC floor raised to ballot 3: only ballot 3 stays.
+fn floor_at_three() -> Matchmaker {
+    let mut mm = fresh(0);
+    mm.step(request(1, ballot(1, 1), &[0, 1, 2]));
+    drain(&mut mm);
+    mm.step(request(1, ballot(3, 1), &[0, 1, 3]));
+    drain(&mut mm);
+    assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 1)), GcOutcome::Raised);
+    mm.ready().advance();
+    assert_eq!(
+        mm.registry().len(),
+        1,
+        "only ballot 3 stays above the floor"
+    );
+    mm
+}
+
+/// The rule of `specs/tla/owner-config/` (`Stale = "refuse"`, control
+/// `stale_none`): a belief bound below the GC floor, whose configuration no
+/// kept registration repeats, is refused, and the refusal names the
+/// highest kept registration. Nothing is written.
+#[test]
+fn a_belief_bound_below_the_floor_is_refused_with_the_newest_registration() {
+    let mut mm = floor_at_three();
+    mm.step(request(2, ballot(5, 2), &[0, 1, 2]).bound_at(Bound::Heard(ballot(1, 1))));
+    let (writes, replies) = drain(&mut mm);
+    assert!(writes.is_empty(), "a refusal writes nothing");
+    assert_eq!(
+        replies[0].outcome,
+        MatchOutcome::Refused(MatchRefusal::Released {
+            watermark: ballot(3, 1),
+            newest: Some((ballot(3, 1), config(&[0, 1, 3]))),
+        })
+    );
+    assert!(!mm.registry().contains_key(&ballot(5, 2)));
+    // The bootstrap belief, bound at ballot zero, is refused the same way.
+    mm.step(request(2, ballot(6, 2), &[0, 1, 2]).bound_at(Bound::Heard(Ballot::zero())));
+    let (_, replies) = drain(&mut mm);
+    assert!(matches!(
+        replies[0].outcome,
+        MatchOutcome::Refused(MatchRefusal::Released { .. })
+    ));
+}
+
+/// Negative space of the rule: a belief whose configuration a kept
+/// registration repeats, a belief bound at the floor, and an owner's order
+/// all register.
+#[test]
+fn a_kept_configuration_a_fresh_binding_and_an_order_all_register() {
+    let mut mm = floor_at_three();
+    mm.step(request(2, ballot(5, 2), &[0, 1, 3]).bound_at(Bound::Heard(ballot(1, 1))));
+    let (_, replies) = drain(&mut mm);
+    assert!(
+        matches!(replies[0].outcome, MatchOutcome::Registered { .. }),
+        "a kept configuration is in use above the floor"
+    );
+    mm.step(request(2, ballot(6, 2), &[0, 1, 2]).bound_at(Bound::Heard(ballot(3, 1))));
+    let (_, replies) = drain(&mut mm);
+    assert!(
+        matches!(replies[0].outcome, MatchOutcome::Registered { .. }),
+        "a belief bound at the floor is not released"
+    );
+    mm.step(request(2, ballot(7, 2), &[0, 2, 4]));
+    let (_, replies) = drain(&mut mm);
+    assert!(
+        matches!(replies[0].outcome, MatchOutcome::Registered { .. }),
+        "an owner's order is never released"
+    );
+}
+
+/// With no GC floor raised, no belief is released: ballot zero is the
+/// floor, and nothing is bound below it.
+#[test]
+fn no_belief_is_released_below_a_zero_floor() {
+    let mut mm = fresh(0);
+    mm.step(request(2, ballot(2, 2), &[0, 1, 2]).bound_at(Bound::Heard(Ballot::zero())));
+    let (_, replies) = drain(&mut mm);
+    assert!(matches!(
+        replies[0].outcome,
+        MatchOutcome::Registered { .. }
+    ));
 }

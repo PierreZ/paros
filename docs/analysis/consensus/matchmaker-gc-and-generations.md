@@ -7,11 +7,11 @@ Reconfigurable Consensus Protocol" (Whittaker et al., 2021), §3.4–§3.5, §4.
 Appendices A, B and D. It says what the paper says, what paros has, and the rule that survives
 the translation.
 
-Code: `crates/lib/paros-core/src/node/gc.rs` (the leader's GC decision),
-`crates/lib/paros-core/src/matchmaker.rs` (generations, fencing, the durable decree
-acceptor), `crates/lib/paros-core/src/matchmaker/reconfigurer.rs` (the handover state
-machine), `crates/lib/paros-core/src/decree.rs` (the decree it decides with, generic since #277), and the
-harness's wipe / retire model in `crates/sim/paros-sim/src/world.rs`.
+Code: `crates/lib/paros-consensus/src/node/gc.rs` (the leader's GC decision),
+`crates/lib/paros-consensus/src/matchmaker.rs` (generations, fencing, the durable decree
+acceptor), `crates/lib/paros-consensus/src/matchmaker/reconfigurer.rs` (the handover state
+machine), `crates/lib/paros-consensus/src/decree.rs` (the decree it decides with, generic since #277), and the
+harness's wipe / retire model in [`crates/sim/paros-sim/src/world.rs` at 6376854](https://github.com/PierreZ/paros/blob/6376854d99b49bcd88ec4893f27ede09a9e76155/crates/sim/paros-sim/src/world.rs).
 
 ## 1. Garbage collection: when may a configuration be forgotten?
 
@@ -224,8 +224,8 @@ the proven core around a kernel it never had. So the decree was, for a while, a 
 own copy of the value-selection rule.
 
 That reason stopped holding once the core was decomposed into roles (`acceptor.rs`,
-`proposer.rs`, `replica.rs`, with `membership.rs` as the quorum boundary; AGENTS.md, *The core
-is composable*), leaving `ColocatedNode` as the wiring that colocates them. A single decree is
+`proposer.rs`, `replica.rs`, with `membership.rs` as the quorum boundary; the *Doctrine* of
+`crates/lib/paros-consensus/AGENTS.md`), leaving `ColocatedNode` as the wiring that colocates them. A single decree is
 then **the same `Proposer` + `Acceptor` over a one-slot log**, and that is what it now is:
 `decree.rs` opens Phase 1 at slot zero over `M_g` as an `AcceptorConfig<MatchmakerId>`,
 closes it into the P2c-selected value, and runs one Phase-2 round; each matchmaker answers
@@ -350,4 +350,4 @@ All of this is one dimension of the registered campaign, never a scenario of its
 
 The red→green results for the two bug classes — the wrong GC rule and the decree-less
 handover — are recorded in the commit messages that landed them, with the witness seeds
-cited there and nowhere else (AGENTS.md, *Pinned seeds are not a regression mechanism*).
+cited there and nowhere else.

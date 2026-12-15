@@ -29,7 +29,7 @@ const tricky = {
 // The pages of the old parosd docs: the service before the rewrite is at the tag
 // v0.2.0-alpha.1, and /parosd/ says how to run it. The five design pages of
 // parosd (layers, control, machines, names and tokens, universe) left on
-// 2026-12-03: the design is in docs/architecture/, and /parosd/ links it.
+// 2026-12-03: /parosd/ links the parked design.
 const parosd = {
   "admin-views": "", bench: "", "journal-api": "", metrics: "", tls: "",
   cells: "", roles: "", tokens: "",
