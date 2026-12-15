@@ -48,7 +48,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   prior configuration in force in a shard of its own (`older`), the
   others empty. A node that starts a move declares `members` the
   configuration it leaves and `next` the target, before the registration
-  leaves. Only the owner of the matchmaker set (a journal controller)
+  leaves, and the target alone in a shard of its own (`started_move`, one
+  for each move), which it ends once a garbage-collection floor above the
+  ballot of the move is effective (`passed`): a later leader that never
+  heard the move replaces the shard of the nodes. Only the owner of the matchmaker set (a journal controller)
   declares the matchmaker shard, once its decree chose a set: the members
   of the new set that hold the bootstrap, then every member (Pierre,
   2026-12-14, #1764 (adopt the fault engine): the leader alone declares the
