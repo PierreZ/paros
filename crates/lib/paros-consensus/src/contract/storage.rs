@@ -25,7 +25,7 @@ use crate::types::{Ballot, Slot};
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
 ///
-/// Six methods are required. The last four serve only a deployment with
+/// Six methods are required. Four more serve only a deployment with
 /// matchmakers, and their defaults fit a deployment without them: no
 /// registration fence, the retire mark of a node that never retired, no
 /// stored configuration and no won ballot. A deployment with matchmakers

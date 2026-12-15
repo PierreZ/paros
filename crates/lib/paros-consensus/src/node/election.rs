@@ -423,11 +423,6 @@ impl ColocatedNode {
             .proposer
             .fold_promise(from, ballot, from_slot, accepted, faulty, next_from_slot)
         {
-            // A promise the tally ignores (an owner of an abandoned ballot
-            // outside every configuration of `H_b`) may still have dropped a
-            // configuration with its testimony, and that alone can win.
-            PromiseFold::Ignored if won.is_some() => {}
-            PromiseFold::Ignored => return,
             PromiseFold::Continue(next) => {
                 // A continuation only ever moves forward through the suffix.
                 assert!(next > from_slot, "a promise page's cursor advances");
@@ -441,7 +436,11 @@ impl ColocatedNode {
                 self.request_promise_page(from, ballot, next);
                 return;
             }
-            PromiseFold::Answered => {}
+            // A promise the tally ignores (an owner of an abandoned ballot
+            // outside every configuration of `H_b`) may still have dropped a
+            // configuration with its testimony, and that alone can win; the
+            // win gate refuses every other case.
+            PromiseFold::Answered | PromiseFold::Ignored => {}
         }
         self.try_become_leader();
     }

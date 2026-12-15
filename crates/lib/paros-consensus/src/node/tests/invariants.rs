@@ -689,6 +689,42 @@ fn an_own_write_of_the_chosen_command_at_a_chosen_slot_lands() {
     assert_eq!(nodes[1].chosen_at(Slot(0)), Some(&chosen));
 }
 
+#[test]
+#[should_panic(expected = "the owner testimony is at or below the promise")]
+fn an_owner_testimony_above_the_promise_fails_the_invariants() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    n.phase2_opened = ballot(5, 1);
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "a plain deployment holds no owner testimony")]
+fn a_plain_owner_testimony_fails_the_invariants() {
+    let mut n = node(1, &[0, 1, 2]);
+    n.step(prepare(2, ballot(5, 2)));
+    n.phase2_opened = ballot(5, 2);
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "a leader's owner testimony is the ballot it won")]
+fn a_leader_without_its_owner_testimony_fails_the_invariants() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    campaign(&mut n);
+    let own = n.ballot();
+    drain_match_requests(&mut n);
+    let _ = n.on_match_reply(super::matchmaking::registered(
+        0,
+        own,
+        &[(Ballot::zero(), cfg(&[0, 1, 2]))],
+        Ballot::zero(),
+    ));
+    n.step(promise(0, own));
+    assert!(n.is_leader());
+    n.phase2_opened = Ballot::zero();
+    n.assert_invariants();
+}
+
 /// The read half of the owner testimony pair: a plain store holds none.
 #[test]
 #[should_panic(expected = "a plain deployment holds no won ballot")]

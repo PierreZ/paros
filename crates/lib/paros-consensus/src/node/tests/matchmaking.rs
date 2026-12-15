@@ -2041,16 +2041,45 @@ fn a_candidate_asks_the_owner_of_an_abandoned_ballot() {
     let step = n.on_match_reply(registered(0, b, &[(floor, new), (stale, old)], floor));
     assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
     let msgs = drain(&mut n);
-    assert!(
-        sent_to(&msgs, "Prepare").contains(&NodeId(4)),
-        "the owner of the abandoned ballot is asked"
+    let asked = sent_to(&msgs, "Prepare");
+    assert_eq!(
+        asked.iter().filter(|to| **to == NodeId(4)).count(),
+        1,
+        "the owner of the abandoned ballot is asked once: {asked:?}"
     );
+    assert!(!asked.contains(&NodeId(2)), "a candidate never asks itself");
     // Nodes 0 and 1 are gone: {0,1,2,3} has no quorum without the skip.
     n.step(testifying_promise(3, b, None));
     n.step(testifying_promise(5, b, None));
     assert!(!n.is_leader(), "ballot 13 may hold a vote");
     n.step(testifying_promise(4, b, Some(ballot(11, 4))));
     assert!(n.is_leader(), "the owner's testimony drops {{0,1,2,3}}");
+}
+
+/// An owner outside the pool is never asked: no message leaves the pool.
+#[test]
+fn a_candidate_never_asks_an_owner_outside_its_pool() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3]);
+    let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 5], 1);
+    let floor = ballot(12, 0);
+    let stale = ballot(13, 4);
+    n.step(prepare(3, ballot(13, 3)));
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    let b = n.ballot();
+    drain_match_requests(&mut n);
+    let step = n.on_match_reply(registered(0, b, &[(floor, new), (stale, old)], floor));
+    assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+    let asked = sent_to(&drain(&mut n), "Prepare");
+    assert!(
+        !asked.contains(&NodeId(4)),
+        "node 4 is outside the pool: {asked:?}"
+    );
+    assert!(
+        asked.contains(&NodeId(3)),
+        "the members are asked: {asked:?}"
+    );
 }
 
 /// The control: a testimony that does not rule out ballot 13 (node 3 won
