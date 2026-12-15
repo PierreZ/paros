@@ -46,6 +46,8 @@ pub struct MemStorage {
     pub(crate) sealed: JournalState,
     /// The registration fence (#1002 (retire fence gaps)).
     pub(crate) registration_fence: Ballot,
+    /// The owner testimony (the gone-node gap, PR #1064).
+    pub(crate) phase2_opened: Ballot,
     /// The retire mark (#1002 (retire fence gaps)).
     pub(crate) retire_mark: RetireMark,
     /// The stored configuration (#1777 (campaign with the stored
@@ -66,6 +68,7 @@ impl MemStorage {
             faulty: Vec::new(),
             sealed: JournalState::default(),
             registration_fence: Ballot::zero(),
+            phase2_opened: Ballot::zero(),
             retire_mark: RetireMark::default(),
             stored_config: None,
         }
@@ -125,6 +128,14 @@ impl MemStorage {
                     "a persisted registration fence only rises"
                 );
                 self.registration_fence = *ballot;
+            }
+            WriteOp::Phase2Opened(ballot) => {
+                // Write half of the testimony pair: the core only ever raises it.
+                assert!(
+                    *ballot > self.phase2_opened,
+                    "a persisted won ballot only rises"
+                );
+                self.phase2_opened = *ballot;
             }
             WriteOp::RetireMark(mark) => {
                 // Write half of the mark pair: a check is final.
@@ -212,6 +223,9 @@ impl Storage for MemStorage {
     }
     fn registration_fence(&self) -> Ballot {
         self.registration_fence
+    }
+    fn phase2_opened(&self) -> Ballot {
+        self.phase2_opened
     }
     fn retire_mark(&self) -> RetireMark {
         self.retire_mark

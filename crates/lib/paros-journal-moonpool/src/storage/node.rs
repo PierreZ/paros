@@ -31,6 +31,8 @@ struct NodeMeta {
     sealed: JournalState,
     /// The registration fence.
     fence: Ballot,
+    /// The owner testimony: the highest ballot the node won.
+    won: Ballot,
     /// The retire mark.
     retire: RetireMark,
     /// The stored configuration.
@@ -46,6 +48,7 @@ impl NodeMeta {
             first: Slot(0),
             sealed: JournalState::default(),
             fence: Ballot::zero(),
+            won: Ballot::zero(),
             retire: RetireMark::default(),
             stored: None,
         }
@@ -142,6 +145,10 @@ impl CoreStorage for NodeImage {
 
     fn registration_fence(&self) -> Ballot {
         self.meta.fence
+    }
+
+    fn phase2_opened(&self) -> Ballot {
+        self.meta.won
     }
 
     fn retire_mark(&self) -> RetireMark {
@@ -299,6 +306,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                     puts = puts.split_off(&next.first);
                 }
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
+                WriteOp::Phase2Opened(ballot) => next.won = *ballot,
                 WriteOp::RetireMark(mark) => next.retire = *mark,
                 WriteOp::StoredConfig(stored) => next.stored = Some(stored.clone()),
             }

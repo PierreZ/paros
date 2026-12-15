@@ -2000,13 +2000,15 @@ fn campaign_over_an_abandoned_registration() -> (ColocatedNode, Ballot, Ballot) 
     (n, b, stale)
 }
 
-/// A promise of `b` from `from` that carries the owner testimony `prepared`.
-fn testifying_promise(from: u64, b: Ballot, prepared: Option<Ballot>) -> Message {
-    promise(from, b).prepared(prepared)
+/// A promise of `b` from `from` that carries the owner testimony `won`.
+fn testifying_promise(from: u64, b: Ballot, won: Option<Ballot>) -> Message {
+    promise(from, b).won(won)
 }
 
-/// The fix: node 3 testifies that it never opened Phase 1 at 13, so ballot 13
-/// holds no vote and `{0,1,2,3,4}` leaves `H_b`. Nodes 2, 3 and 5 elect a
+/// The fix: node 3 sent its `Prepare` at 13 but testifies that it never won
+/// Phase 1 there, so ballot 13 holds no vote and `{0,1,2,3,4}` leaves `H_b`
+/// (the shape of a node that restarts on a stale stored configuration whose
+/// members are gone, campaigns on it and loses). Nodes 2, 3 and 5 elect a
 /// leader under the configuration in force.
 #[test]
 fn an_abandoned_registration_testified_by_its_owner_needs_no_quorum() {
@@ -2020,17 +2022,77 @@ fn an_abandoned_registration_testified_by_its_owner_needs_no_quorum() {
     assert!(n.is_leader(), "the abandoned configuration leaves H_b");
 }
 
-/// The control: a testimony that does not rule out ballot 13 (node 3
-/// prepared at 13 or above, or sent none) keeps `{0,1,2,3,4}` in `H_b`, and
-/// with nodes 0, 1 and 4 gone no campaign wins: the gap as it was.
+/// The owner of an abandoned ballot is asked even when no configuration of
+/// `H_b` names it: its testimony comes only in a promise of the candidate's
+/// ballot. Node 4 owns `(13, {0,1,2,3})`; the candidate's configurations are
+/// `{0,1,2,3,5}` and `{0,1,2,3}`, so without the ask node 4 never answers.
+#[test]
+fn a_candidate_asks_the_owner_of_an_abandoned_ballot() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3]);
+    let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 4, 5], 1);
+    let floor = ballot(12, 0);
+    let stale = ballot(13, 4);
+    n.step(prepare(4, stale));
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    let b = n.ballot();
+    drain_match_requests(&mut n);
+    let step = n.on_match_reply(registered(0, b, &[(floor, new), (stale, old)], floor));
+    assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+    let msgs = drain(&mut n);
+    let asked = sent_to(&msgs, "Prepare");
+    assert_eq!(
+        asked.iter().filter(|to| **to == NodeId(4)).count(),
+        1,
+        "the owner of the abandoned ballot is asked once: {asked:?}"
+    );
+    assert!(!asked.contains(&NodeId(2)), "a candidate never asks itself");
+    // Nodes 0 and 1 are gone: {0,1,2,3} has no quorum without the skip.
+    n.step(testifying_promise(3, b, None));
+    n.step(testifying_promise(5, b, None));
+    assert!(!n.is_leader(), "ballot 13 may hold a vote");
+    n.step(testifying_promise(4, b, Some(ballot(11, 4))));
+    assert!(n.is_leader(), "the owner's testimony drops {{0,1,2,3}}");
+}
+
+/// An owner outside the pool is never asked: no message leaves the pool.
+#[test]
+fn a_candidate_never_asks_an_owner_outside_its_pool() {
+    let new = cfg(&[0, 1, 2, 3, 5]);
+    let old = cfg(&[0, 1, 2, 3]);
+    let mut n = deployed_node(2, &[0, 1, 2, 3, 5], &[0, 1, 2, 3, 5], 1);
+    let floor = ballot(12, 0);
+    let stale = ballot(13, 4);
+    n.step(prepare(3, ballot(13, 3)));
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    let b = n.ballot();
+    drain_match_requests(&mut n);
+    let step = n.on_match_reply(registered(0, b, &[(floor, new), (stale, old)], floor));
+    assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+    let asked = sent_to(&drain(&mut n), "Prepare");
+    assert!(
+        !asked.contains(&NodeId(4)),
+        "node 4 is outside the pool: {asked:?}"
+    );
+    assert!(
+        asked.contains(&NodeId(3)),
+        "the members are asked: {asked:?}"
+    );
+}
+
+/// The control: a testimony that does not rule out ballot 13 (node 3 won
+/// at 13 or above, or sent none) keeps `{0,1,2,3,4}` in `H_b`, and with
+/// nodes 0, 1 and 4 gone no campaign wins: the gap as it was.
 #[test]
 fn an_abandoned_registration_without_testimony_still_needs_its_quorum() {
-    for prepared in [None, Some(ballot(13, 3))] {
+    for won in [None, Some(ballot(13, 3))] {
         let (mut n, b, stale) = campaign_over_an_abandoned_registration();
-        assert!(prepared.is_none_or(|p| p >= stale));
-        n.step(testifying_promise(3, b, prepared));
+        assert!(won.is_none_or(|p| p >= stale));
+        n.step(testifying_promise(3, b, won));
         n.step(testifying_promise(5, b, None));
-        assert!(!n.is_leader(), "{prepared:?}: ballot 13 may hold a vote");
+        assert!(!n.is_leader(), "{won:?}: ballot 13 may hold a vote");
     }
 }
 
@@ -2087,4 +2149,107 @@ fn a_campaign_completes_on_the_quorum_that_did_not_refuse() {
         "matchmakers 1 and 2 complete the campaign: {steps:?}"
     );
     assert!(!n.matchmaking_pending());
+}
+
+/// The `won` testimony of a node's promise to `to` at `b`, as it sent it.
+fn testimony_to(msgs: &[(NodeId, Message)], to: u64, b: Ballot) -> Option<Ballot> {
+    msgs.iter()
+        .find_map(|(dest, m)| match m {
+            Message::Promise { ballot, won, .. } if *dest == NodeId(to) && *ballot == b => {
+                Some(*won)
+            }
+            _ => None,
+        })
+        .expect("the node promised the ballot")
+}
+
+/// A campaign that sent its `Prepare` but never won testifies below its own
+/// ballot: the ballot opened no Phase 2, and the node now promised a higher
+/// one, so it never will. A candidate may skip a configuration that only such
+/// ballots registered (`specs/tla/abandoned-ballot/`, `Skip = "phase2"`).
+#[test]
+fn a_campaign_that_never_won_testifies_below_its_ballot() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    campaign(&mut n);
+    let own = n.ballot();
+    drain_match_requests(&mut n);
+    let step = n.on_match_reply(registered(
+        0,
+        own,
+        &[(Ballot::zero(), cfg(&[0, 1, 2]))],
+        Ballot::zero(),
+    ));
+    assert!(matches!(step, MatchStep::Completed { .. }), "{step:?}");
+    let msgs = drain(&mut n);
+    assert!(sends(&msgs, "Prepare"), "the campaign opened Phase 1");
+    let higher = Ballot {
+        round: own.round + 1,
+        node: NodeId(2),
+    };
+    n.step(prepare(2, higher));
+    let msgs = drain(&mut n);
+    assert_eq!(
+        testimony_to(&msgs, 2, higher),
+        Some(Ballot::zero()),
+        "a ballot that only prepared is no win"
+    );
+}
+
+/// A win writes the testimony in its own batch, before anything it sends,
+/// and a restart reads it back: the restarted node never testifies below a
+/// ballot it won, whatever its promise.
+#[test]
+fn a_win_writes_its_testimony_and_a_restart_reads_it_back() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    let mut storage = MemStorage::from_node(&n);
+    campaign(&mut n);
+    let own = n.ballot();
+    storage.apply(&drain_writes(&mut n));
+    drain_match_requests(&mut n);
+    let _ = n.on_match_reply(registered(
+        0,
+        own,
+        &[(Ballot::zero(), cfg(&[0, 1, 2]))],
+        Ballot::zero(),
+    ));
+    storage.apply(&drain_writes(&mut n));
+    n.step(promise(0, own));
+    assert!(n.is_leader(), "two of three elect");
+    let writes = drain_writes(&mut n);
+    assert!(
+        writes.contains(&WriteOp::Phase2Opened(own)),
+        "the win writes its testimony: {writes:?}"
+    );
+    storage.apply(&writes);
+    assert_eq!(n.phase2_opened(), own);
+
+    let mut back = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(
+        back.phase2_opened(),
+        own,
+        "the boot reads the testimony back"
+    );
+    let higher = Ballot {
+        round: own.round + 1,
+        node: NodeId(2),
+    };
+    back.step(prepare(2, higher));
+    let msgs = drain(&mut back);
+    assert_eq!(testimony_to(&msgs, 2, higher), Some(own));
+}
+
+/// A plain deployment never wins a matchmaker testimony: no write, and no
+/// testimony on its promises.
+#[test]
+fn a_plain_win_writes_no_testimony() {
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    assert_eq!(nodes[0].phase2_opened(), Ballot::zero());
+    let higher = Ballot {
+        round: nodes[0].ballot().round + 1,
+        node: NodeId(1),
+    };
+    nodes[2].step(prepare(1, higher));
+    let msgs = drain(&mut nodes[2]);
+    assert_eq!(testimony_to(&msgs, 1, higher), None);
 }

@@ -46,7 +46,7 @@ pub(super) fn promise(from: u64, ballot: Ballot) -> Message {
         accepted: BTreeMap::new(),
         faulty: BTreeMap::new(),
         next_from_slot: None,
-        prepared: None,
+        won: None,
     }
 }
 
@@ -104,7 +104,7 @@ pub(super) trait Fields {
     /// The cursor of the next page of a `Promise` (`None` on the last page).
     fn next(self, cursor: Option<Slot>) -> Self;
     /// The owner testimony of a `Promise`.
-    fn prepared(self, testimony: Option<Ballot>) -> Self;
+    fn won(self, testimony: Option<Ballot>) -> Self;
 }
 
 impl Fields for Message {
@@ -176,9 +176,9 @@ impl Fields for Message {
         self
     }
 
-    fn prepared(mut self, testimony: Option<Ballot>) -> Self {
+    fn won(mut self, testimony: Option<Ballot>) -> Self {
         match &mut self {
-            Message::Promise { prepared, .. } => *prepared = testimony,
+            Message::Promise { won, .. } => *won = testimony,
             other => panic!("a {} has no owner testimony", other.kind()),
         }
         self

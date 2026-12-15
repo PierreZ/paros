@@ -15,16 +15,17 @@
 (* behaviour already holds, so the model has no stop action.                 *)
 (*                                                                           *)
 (* Skip : "none"   = Phase 1 needs a quorum of each configuration in H_b.   *)
-(*        "owner"  = the owner of ballot j promised the candidate, and its   *)
-(*                   promise reports the highest ballot at which it sent a   *)
-(*                   Prepare, durable before that Prepare: below j. A node   *)
-(*                   never opens Phase 1 at a ballot below its own promise,  *)
-(*                   so j never will.                                        *)
-(*        "ownerNoGuard" = a control: the same without that guard.           *)
+(*        "phase2" = the owner of ballot j promised the candidate, and its   *)
+(*                   promise reports the highest ballot at which it opened   *)
+(*                   Phase 2 (won Phase 1), durable before its first        *)
+(*                   Accept: below j. A node never opens Phase 2 at a        *)
+(*                   ballot below its own promise, so j never will. A       *)
+(*                   ballot that sent Prepares but never won is skipped.    *)
+(*        "phase2NoGuard" = a control: the same without that guard.          *)
 (*        "acceptor" = a candidate skips j when a set Ask of the acceptors  *)
 (*                   of the configuration Anchor promised the candidate and  *)
 (*                   none of them ever promised or accepted at j.            *)
-(*        "both"   = "owner" or "acceptor".                                  *)
+(*        "both"   = "phase2" or "acceptor".                                 *)
 (* Ask  : "blocking" = a set that meets each Phase-1 quorum (a column of a   *)
 (*                   grid whose Phase-1 quorums are rows). "quorum" = a      *)
 (*                   Phase-1 quorum (a control on a grid).                   *)
@@ -154,7 +155,7 @@ MatchDone(b) ==
 
 StartPrepare(b) ==
     /\ status[b] = "matched"
-    /\ Skip # "ownerNoGuard" => ap[Owner[b]] <= b
+    /\ ap[Owner[b]] <= b
     /\ status' = [status EXCEPT ![b] = "preparing"]
     /\ prepd' = prepd \cup {b}
     /\ UNCHANGED <<cfgOf, kind, reg, wm, wcfg, replied, hist, hwm, hanc, ap, seen, votes,
@@ -179,19 +180,21 @@ Newest(b) ==
 AnchorOf(b) == IF Anchor = "floor" THEN hanc[b] ELSE Newest(b)
 
 \* Candidate b may skip the registration x (never the one at the floor).
-BySelf(b, x) ==
-    /\ Skip \in {"owner", "ownerNoGuard", "both"}
+ByPhase2(b, x) ==
+    /\ Skip \in {"phase2", "phase2NoGuard", "both"}
     /\ Owner[x[1]] \in pmd[b]
-    /\ x[1] \notin prepd
+    /\ status[x[1]] # "leading"
 ByAcceptors(b, x) ==
     /\ Skip \in {"acceptor", "both"}
     /\ \E B \in AskSets(AnchorOf(b)) :
           /\ B \subseteq pmd[b]
           /\ \A a \in B : x[1] \notin seen[a]
-MaySkip(b, x) == x[1] > hwm[b] /\ (BySelf(b, x) \/ ByAcceptors(b, x))
+MaySkip(b, x) ==
+    x[1] > hwm[b] /\ (ByPhase2(b, x) \/ ByAcceptors(b, x))
 
 Phase1Done(b) ==
     /\ status[b] = "preparing"
+    /\ Skip \in {"phase2", "both"} => ap[Owner[b]] <= b
     /\ LET X == {x \in hist[b] : x[1] >= hwm[b] /\ x[1] < b}
            S == {x \in X : MaySkip(b, x)}
        IN  /\ \A x \in X \ S : \E Q \in Q1s[x[2]] : Q \subseteq pmd[b]
@@ -307,10 +310,12 @@ Steps ==
     /\ \A b \in Ballots : status'[b] = status[b] \/ Rank(status'[b]) > Rank(status[b])
 Monotone == [][Steps]_vars
 
-\* Not real invariants: TLC must find a skip, a chosen value, and an answer
-\* that leaves a record out.
+\* Not real invariants: TLC must find a skip, a chosen value, a skip of a
+\* ballot that prepared, and an answer that leaves a record out.
 NoSkip == skipped = {}
 NoChoice == Chosen = {}
+\* Under Skip = "phase2", a candidate skips a ballot that sent Prepares.
+NoPreparedSkip == skipped \cap prepd = {}
 NoElide ==
     \A c \in Ballots : \A m \in replied[c] : \A r \in reg[m] : r[1] < c => r \in hist[c]
 =============================================================================

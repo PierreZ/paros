@@ -643,7 +643,11 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   A candidate drops from `H_b` a configuration that only abandoned ballots registered
   (decided on 2026-11-14, PR #1064 (gone-node gap)): every registration naming it lies strictly
   between the watermark and the ballot, and each ballot's owner promised the candidate with an
-  owner testimony (`Promise::prepared`, the highest ballot it sent a `Prepare` at) below it.
+  owner testimony (`Promise::won`, the highest ballot it won Phase 1 at, durable as
+  `WriteOp::Phase2Opened` before its first `Accept`) below it: a ballot that never won holds no
+  vote, a stale campaign that prepared and lost included (`specs/tla/abandoned-ballot/`). The
+  candidate sends its `Prepare` to each such owner too, since an owner is often outside every
+  configuration of `H_b`, and a promise that only testifies can complete the win.
   A history page keeps each owner's lowest registration of each configuration, so the
   candidate sees every owner (a page that hid one chose two values on the canary).
   **A retirement is final** (Pierre, 2026-12-08, bundle M: "no rebooking"; it replaced the

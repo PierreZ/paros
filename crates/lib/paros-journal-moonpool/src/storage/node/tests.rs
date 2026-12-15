@@ -90,6 +90,7 @@ fn same_as(image: &NodeImage, reference: &MemStorage) {
     assert_eq!(image.sealed_state(), reference.sealed_state());
     assert_eq!(image.faulty_entries(), reference.faulty_entries());
     assert_eq!(image.registration_fence(), reference.registration_fence());
+    assert_eq!(image.phase2_opened(), reference.phase2_opened());
     assert_eq!(image.retire_mark(), reference.retire_mark());
     if let Some(last) = reference.last_slot() {
         for slot in 0..=last.0 + 1 {
@@ -171,11 +172,12 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             accept(1, ballot(1, 2), Command::Control(Control::Noop)),
             WriteOp::SetChosenIndex(Slot(1)),
         ],
-        // An overwrite of a slot, and a fence.
+        // An overwrite of a slot, a fence and a won ballot.
         vec![
             WriteOp::Acceptor(AcceptorWrite::SetPromise(ballot(2, 3))),
             accept(2, ballot(2, 3), write(2, b"two again")),
             WriteOp::RegistrationFence(ballot(2, 3)),
+            WriteOp::Phase2Opened(ballot(2, 3)),
         ],
         // A floor that drops a record of its own batch.
         vec![
