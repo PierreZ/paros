@@ -36,15 +36,13 @@ is the **subject** of a card, never its only source.
 
 1. Kernel: single-decree Paxos, the Multi-Paxos log, persist before send, pipelining, catch-up.
 2. Leader: [election](concepts/election.md), [paging a campaign](concepts/paging-a-campaign.md),
-   [CheckQuorum](concepts/check-quorum.md). (The leader handoff left the core on 2026-12-02;
-   its card is `../archive/handoff/card.md`.)
+   [CheckQuorum](concepts/check-quorum.md).
 3. Quorums: grid quorums, the zone rule.
 4. Compartmentalization: proxy leaders, batchers, the replica tier.
 5. Reads: leaderless quorum reads.
 6. Reconfiguration: matchmaking, reconfiguration as a round change, GC, matchmaker generations.
 7. Storage: corrupted storage recovery, truncation and the trim point, boot safety.
-8. On the log: the writer fence, then [a state on a journal](concepts/state-on-a-journal.md). (Segments left the core on 2026-12-02; their card is
-   `../archive/segments/card.md`.)
+8. On the log: the writer fence, then [a state on a journal](concepts/state-on-a-journal.md).
 9. Operations: the [journal controller](concepts/journal-controller.md).
 
 `concepts.md` marks each card verified or planned, group by group. A card that waits for a source
@@ -87,8 +85,8 @@ reviewer checked it, then `verified <date>`).
 - **Verification**: a second reviewer (not the author) checks each claim against its source and
   each symbol against the code, then the status line says `verified <date>`.
 - **Keep it current**: a PR that adds or changes a concept updates its card (AGENTS.md).
-- **Point to the tree, and mark the tag.** §9 names the code and the judges in the tree today
-  (the core probes, the `consensus-sim` oracles, the TLA+ models). Code that only a git tag
-  holds (`v0.2.0-alpha.1`, `journal-design-a`) is marked so, with its recap in `../archive/`.
+- **Point to the tree.** §9 names the code and the judges in the tree (the core probes, the
+  `consensus-sim` and `journal-sim` oracles, the TLA+ models). A path in a card exists on
+  `main`.
 - **Writing**: ASD-STE100 Simplified Technical English, most of the time. Say "cell", never
   "cluster" (a source's own word stays in a quote).

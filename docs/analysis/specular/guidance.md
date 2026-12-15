@@ -23,8 +23,7 @@ found. They are a floor, not a limit.
   the boot path in `node/boot.rs`, the driver contract in `contract/`), and
   `crates/lib/paros-controller` where it reads the feedback of the core.
 - Boundaries/exclusions: the website and `paros-wasm`; `paros-authz-biscuit`;
-  the designs at git tags (`v0.2.0-alpha.1`, `journal-design-a`) and the
-  removed segments and leader handoff (`docs/archive/`). The core is
+  the designs at the git tag `v0.2.0-alpha.1`. The core is
   sans-IO: the network, the disk and the clock belong to the driver, and the
   contract of `Ready` and `Storage` is the boundary.
 

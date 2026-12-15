@@ -15,11 +15,6 @@ cover it); the wasm bundle is built with `--no-default-features --features paxos
   the automation flags are gone. Every decision of a run is `paros-consensus`'s own; a script only
   delivers, drops, copies, ticks, crashes and proposes. Add no level. The design of the game is
   `docs/analysis/play/game-plan.md`, a record.
-- `playground` was removed on 2026-11-19 with the journal layers. It is at the tag
-  `v0.2.0-alpha.1` (`docs/archive/v0.2.0-alpha.1/paros-wasm-playground.md`).
-- `journal` (the labs, the seal step-through and the live journal of the Journal pages) was
-  removed on 2026-11-24 with the journal of design A. It is at the tag `journal-design-a`
-  (`docs/archive/journal-design-a/README.md`).
 
 No wasm-only protocol path: the tool runs the code paros ships.
 

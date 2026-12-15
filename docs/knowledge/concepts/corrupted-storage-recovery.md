@@ -158,8 +158,6 @@ for every other slot.
 | The record scrub | `paros-storage/src/journal/node.rs`: `JournalStorage::scrub`, `judge` |
 | The design | `docs/analysis/storage/ctrl-multipaxos-restatement.md`, `docs/analysis/storage/clstore-record-contract.md` |
 
-The rows that name `paros-roles`, `paros-storage` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - `consensus-sim`'s `Action::Rot` (`cluster/faults.rs`): a disk loses the value of one record and
@@ -172,24 +170,6 @@ The rows that name `paros-roles`, `paros-storage` point to code at the git tag `
 - The models: the faulty entries of CTRL and the repair probe in `specs/tla/truncation/`, CTRL on
   a grid in `specs/tla/ctrl-grid/`, and the copies of a sealed segment in
   `specs/tla/ctrl-segments/` (at the git tag `journal-design-a`).
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- The ledgered injector rots entries, persist records, headers and metainfo
-  (`paros-sim/src/world/injector.rs`): `"journal store: an injected entry rot is reported faulty"`.
-- `"a faulty record is repaired in place from the cluster"`, `"a blocked slot resolves as Case 1
-  from a straggler's clean copy"` (`audit/node.rs`).
-- `"storage: an outage's loss keeps a slot's clean quorum"` (`world/injector.rs`): the outage
-  loses at most the copies a quorum of clean copies can spare.
-- `"storage: a recovered log omits a persisted record only after a detected corruption crash"`
-  (`audit/node.rs`).
-- `"storage: an unrecoverable slot is never accepted again"` (`audit/losses.rs`).
-- `"journal: an idle journal witnesses its last batch"`, `"journal: a scrub reads a damaged
-  persist record"`, `"journal: a rolled-back promise quarantines its journal"` (the stores and
-  the node's boot, #991, #992).
-- The copy budget: a run may lose at most `n − max(q1, q2)` copies of a record
-  (`tolerated_loss`, `paros-sim/src/shape/quorum.rs`): ⌊(n−1)/2⌋ under a majority, none under a
-  grid. So a Phase-1 quorum of clean answers stays possible.
 
 **Divergences from the sources:**
 

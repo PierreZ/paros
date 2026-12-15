@@ -154,18 +154,6 @@ length) and of `Authority::holds` (why Phase 2).
   (`paros-consensus/src/node/tests/replication.rs`).
 - The TLA+ model `specs/tla/check-quorum/` (the checks `safety`, `never`, `double`).
 
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/state.rs`):
-
-- `"a leader deposed by a promise-majority stops beating within an election timeout
-  (CheckQuorum)"` (`assert_always!`): the budget is `2 × timeout + DEPOSED_TICK_SLACK` ticks
-  of beats after a promise majority moves past the leader's ballot, or after its last ack at
-  that ballot, whichever is later.
-- `"a leader without an ack quorum steps down (CheckQuorum)"` (`assert_sometimes!`): some seed
-  really makes the step-down happen.
-- Unit tests: `a_leader_without_an_ack_quorum_steps_down_after_its_window` and
-  `a_leader_hearing_acks_keeps_leadership_across_windows`
-  (`paros-consensus/src/node/tests/replication.rs`).
-
 **Divergences from the sources:**
 
 - etcd-raft counts "recently active" voters against the voters' quorum

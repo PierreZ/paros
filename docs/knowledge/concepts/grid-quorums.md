@@ -144,8 +144,6 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
 | The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-move/`: the column move |
 
-The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The model `specs/tla/grid/`, run by most other folders of `specs/tla/`.
@@ -159,23 +157,6 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   stuck round to another column", "phase2: a moved round is chosen", "phase2: an Accepted from
   outside the round's column or configuration is not counted".
 - The trace rule "a ballot wins on half of its grid" (`cluster/trace/rules.rs`).
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- Draws (`shape/quorum.rs`): `"a run draws an acceptor grid"`, `"a run draws acceptor
-  partitions"`, `"a run draws the wide-grid scenario"`. The harness runs only layouts with
-  `rows >= 2` and `cols >= 2` (`grid_layouts`): a `1 × n` or `n × 1` grid is a permanent
-  partition under attrition.
-- Outcomes (`audit/state.rs`): `"grid: a slot is decided on a column"`, `"grid: an election is
-  covered by a row"`, `"grid: an election is covered by a row across a reconfiguration"`,
-  `"grid: a reconfiguration moves between a grid and a majority"`.
-- Driver sites (`paros-roles/src/node/grid.rs`): `"grid: the driver moves a stuck round"`,
-  `"grid: the driver backs off a moved round"`, `"grid: the driver skips a column when it moves
-  a round"`, `"grid: the driver overrides a round's column"`.
-- `"grid: a slot is decided on a column other than its own"` is in `gates::RARE`
-  (`paros-sim-runner/src/gates.rs`).
-- `"gc: a leader never runs a grid configuration naming a retired identity"`
-  (`audit/node.rs`): a grid tolerates no member lost for good.
 
 **Divergences from the sources:**
 

@@ -91,9 +91,7 @@ driver transmits a send only once that batch is durable. The driver may then pip
 commit. A reply that writes nothing (a second copy of a `Prepare` at the promised ballot) waits
 on the **last** batch the role emitted, not on a batch of its own step. etcd-raft states the same
 rule: no message is sent until "all Entries written by any previous Ready batch" are persisted
-([etcd-raft replication §1], `doc.go:79`). The model `specs/tla/flight-rule/` checked the rule,
-and its `own_batch` control showed the bug when a reply waits only on its own step's batch; it
-was removed with `paros-host` on 2026-11-25 (`docs/archive/paros-host/README.md`).
+([etcd-raft replication §1], `doc.go:79`).
 
 ## 5. Recovery flow
 
@@ -141,10 +139,6 @@ crash. paros quarantines a journal on a storage fault and re-opens it later
 | The batch and its order | `paros-consensus/src/node/ready.rs`: `Ready`, `writes`, `messages`, `committed`, `read_states`, `advance` |
 | The durable scalars and their contract | `paros-consensus/src/contract/hard_state.rs`: `HardState` |
 | The write ops and the fsync rule | `paros-consensus/src/contract/write.rs`: `WriteOp`, `AcceptorWrite`, `MustSync::for_batch`, `WriteOp::needs_sync` |
-| The leader's early send | `paros-roles/src/node/ready.rs`: `split_early`, `send_early` |
-| The journal's flight rule (not built) | `docs/journal/04-roles.md` §J4.2 (tag `journal-design-a`); the model `specs/tla/flight-rule/` (removed, `docs/archive/paros-host/README.md`) |
-
-The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
 
 The rule is stated in the `Ready` doc (the five steps) and the `HardState` doc (the durability
 contract). `docs/analysis/go-raft/etcd-raft-sans-io-patterns.md` §2 compares the shape with
@@ -168,15 +162,6 @@ etcd-raft's.
 - The journal state
   model treats the acceptor's state as memory, a queue of writes and a disk
   (`specs/tla/journal-state/`, #1309 (the state is the disk) (at the git tag `journal-design-a`)).
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- `"a sent Promise carries a durably promised ballot"` (`paros-sim/src/audit/node.rs`).
-- `"an outgoing Accepted names a durably accepted record"` (`paros-sim/src/audit.rs`).
-- `"an applied slot was decided by a durable accept quorum before any node applied it"`
-  (`audit/node.rs`).
-- The crash gate `"the driver crashes with its Accepts out before its own vote is durable"`
-  (an inline `reachable!` in `send_early`).
 
 **Divergences from the sources:**
 

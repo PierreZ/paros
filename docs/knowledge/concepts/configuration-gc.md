@@ -208,8 +208,6 @@ A node that stopped at the release instead left every later campaign short of a 
 | The analysis | `docs/analysis/consensus/matchmaker-gc-and-generations.md` |
 | The TLA+ model | `specs/tla/matchmaker/` (#1200): scenarios 1 and 2, the effective floor and the retirement above it, with the controls `gc_early`, `retire_one_ack` and `retire_removed` |
 
-The rows that name `paros-client`, `paros-coordinator`, `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The models `specs/tla/matchmaker/` (GC and retirement), `specs/tla/retire-fence/`,
@@ -224,21 +222,6 @@ The rows that name `paros-client`, `paros-coordinator`, `paros-roles` point to c
   names a set outside the pool"; the second is reached by the late matchmaker of
   `Flavor::handover`, `Flavor::late_matchmakers`) and
   `node/matchmaking.rs` ("gc: every matchmaker agreed the node may retire").
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/matchmaking.rs` unless named):
-
-- `"gc: a GC request is licensed by a quorum holding the fence"`.
-- `"gc: a floor is effective only once a quorum of the generation's matchmakers acked"`.
-- `"gc: a node retires only after an effective floor named it retirable"`.
-- `"gc: the effective configuration survives the watermark"` (`audit/matchmaker.rs`).
-- The rare gates `"gc: a retired acceptor is genuinely shut down"` and `"gc: a retirement is
-  withheld while a reconfiguration naming the node may be registered above its floor"`
-  (`paros-sim-runner/src/gates.rs`).
-- A driver site drops a `GcAck` reply (`paros-roles/src/node/reply.rs`).
-- `"gc: a retirement waits for the matchmakers' check"` and `"gc: a node retires once the
-  matchmakers were asked"` (#1002 (retire fence gaps)).
-- `"machine: a released journal keeps answering until its floor is effective"` and
-  `"machine: a lingering journal stops once its floor is effective"` (`paros-roles/src/node/control.rs`).
 
 **Divergences from the sources:**
 

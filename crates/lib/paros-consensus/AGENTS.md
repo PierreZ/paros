@@ -2,9 +2,52 @@
 
 The sans-IO Paxos roles and `ColocatedNode`, the node that wires them: `step`/`tick` in, one
 `Ready` out, `advance()`; no I/O, clock, RNG or deps. Bottom of the stack (`paros-consensus` ←
-`paros`; `paros-wasm`'s `paxos` feature drives it directly). The driver and the simulation
-that ran it were removed on 2026-11-19 (tag `v0.2.0-alpha.1`, `docs/archive/v0.2.0-alpha.1/`). Never
-buggified: perturbed only through its public API. Doctrine lives in the root `AGENTS.md`.
+`paros`; `paros-journal`, the examples, the model checkers, `consensus-sim` and `paros-wasm`
+drive it). The doctrine below is the one copy; the root `AGENTS.md` only sums it up. The rules
+that span many modules (matchmaking, GC, retirement, generations) are in
+`docs/design/consensus-rules.md`.
+
+## Doctrine
+
+- **Sans-IO core, driver outside** (etcd-raft's `RawNode`/`Node` split). `ColocatedNode` is a
+  pure synchronous state machine: `step`/`tick` in, one `Ready` out, `advance()`; no I/O,
+  clock, RNG or runtime. `ready(&mut self) -> Ready<'_>` holds the unique borrow, so a second
+  `ready()` before `advance()` is a compile error. Persist before send: the order is
+  documented on `Ready` and `HardState`.
+- **One file per role; a deployment is wiring.** `ColocatedNode` holds timers, messages and
+  the persist-before-send batch, and no protocol tally of its own.
+- **No knowledge by colocation.** A component does not learn a fact because the current
+  deployment puts it beside another: the proposer builds no message, the acceptor never reads
+  the chosen prefix, the replica never sees a ballot tally. The caller hands each the data it
+  needs.
+- **Every quorum question crosses `membership/`.** The predicates are phase-split
+  (`has_phase1_quorum`, `has_phase2_quorum`), and no tally compares a count against a
+  threshold. A new quorum system is a `QuorumSystem` variant. Policies are types, never flags.
+- **Plain Multi-Paxos is the `None` arm.** Multi-Paxos with a fixed membership read from
+  storage is a permanent shape of the crate, never a cargo feature. No matchmaker message,
+  `HardState` field or round trip enters the plain path, and a reconfiguration request on a
+  deployment with no matchmakers is refused. Grids, matchmakers, proxies and replicas are
+  configuration data.
+- **A library for everyone.** The crate stays usable alone for plain Multi-Paxos,
+  single-decree Paxos and every flavor it builds. It knows no tenant, cell or service: a
+  `Config` names one `JournalId`. A paros need comes from composition or an optional
+  behaviour, with the plain arm unchanged.
+- **No dependency.** With no feature on, the crate depends on nothing. Its features
+  (`serde`, `tracing`, `assertions`) only observe (`scripts/check-core-deps.sh`).
+- **Never buggified.** No RNG, knob or conditional compilation. A rare but valid decision is
+  a method with an honest contract (`step_down`, `campaign`) that a caller perturbs.
+- **Hard `assert!` only**, on in release, never `debug_assert!`. Assert preconditions,
+  postconditions and invariants; pair them (where data is written and where it is read back);
+  assert the negative space; split compound conditions. An assertion must be able to fail.
+  Never assert on what a correct peer (late, duplicated, restarted) or a client can send:
+  answer it with a result and bound each size. A message that breaks a Paxos rule (two
+  commands at one slot and ballot) is a detected safety violation and keeps its assertion,
+  with a comment that names the rule. Reference: TigerBeetle's `TIGER_STYLE.md`.
+- **Probes only observe.** A rare branch that a test or a walk must reach is a
+  `probe!(reachable, "..")` or `probe!(sometimes, cond, "..")`. A probe is not an invariant.
+- **Spans are for humans.** `#[cfg_attr(feature = "tracing", tracing::instrument(..))]` with
+  `skip_all` and a few cheap `fields`; entry points at `debug`, per message and per tick at
+  `trace`; no `ret` or `err`.
 
 ## Layers
 
@@ -179,8 +222,6 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   promise allows, so the allocator frontier is durable by construction; never skip it.
 - No application and no snapshot (#186): a below-floor node jumps to a peer's trim point
   (`Message::TrimmedTo`, `WriteOp::TrimmedTo`) and never moves its promise.
-- Spans are `#[cfg_attr(feature = "tracing", tracing::instrument(..))]`; `serde` and `tracing`
-  are observation-only (root *Tracing spans*, *Where each kind of turbulence lives*).
 
 ## Tests & gates
 
@@ -196,8 +237,7 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   this crate or of `consensus-sim` (add `-f <file>` to cut the set). CI runs the mutants of the lines a pull
   request changes (the `mutants` job of `.github/workflows/rust.yml`), and no other.
 - Every change needs unit tests here, and a change to a protocol rule needs its TLA+ model in
-  `specs/tla/` first (root `AGENTS.md`). The `ub-mode` skill measures coverage (crapper,
-  mutator).
+  `specs/tla/` first (root `AGENTS.md`).
 
 ## Deps & constants
 
@@ -208,5 +248,6 @@ is a doc test), then `examples/grow.rs`. Keep the three in step with the API.
   reword a probe's message (the slot is its hash).
 - Constants: the page ceilings and the read-window floor are in `contract::limits`;
   `HEARTBEAT_TICKS` and `REPAIR_TIMEOUT_ELECTIONS` are in `node`.
-- The crate is public, published with `paros` at one version (root `AGENTS.md`, "Releases").
+- The crate is public, published with `paros` and `paros-controller` at one version
+  (`release-plz.toml`).
   release-plz creates and writes its `CHANGELOG.md`; never edit a changelog by hand.
