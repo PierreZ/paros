@@ -50,10 +50,10 @@
 //! nothing is recorded.
 //!
 //! A deposed leader that does not know it yet can declare its view for up
-//! to [`RENEW_BEATS`] beats, the shard of a registration that a restarted
-//! node made stays declared, and a floor can end the shard of a move while
-//! a matchmaker still holds its target as the effective configuration:
-//! these are entries of
+//! to [`RENEW_BEATS`] beats, the shard of a registration that a node
+//! restarted, retired or lost its disk after stays declared, and a floor
+//! can end the shard of a move while a matchmaker still holds its target
+//! as the effective configuration: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
 use std::collections::BTreeMap;

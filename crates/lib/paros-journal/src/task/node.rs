@@ -279,9 +279,10 @@ where
 
     /// Declares to a simulation the configurations in force, when this
     /// node leads and they changed since its last declaration, or every
-    /// [`shard::RENEW_BEATS`] beats ([`crate::shard`]). A node that does
-    /// not lead declares nothing. It forgets what it declared, so that it
-    /// declares again when it leads again.
+    /// [`shard::RENEW_BEATS`] beats ([`crate::shard`]); and the
+    /// configuration of its campaign, if it has one, leader or not. A node
+    /// that does not lead declares no view: it forgets the view it
+    /// declared, so that it declares again when it leads again.
     fn declare(&mut self) {
         self.declare_view(false);
         self.declare_campaign();
@@ -342,7 +343,7 @@ where
     /// has not left yet: once it reaches a matchmaker quorum, `target` is
     /// the effective configuration, and every later leader needs a majority
     /// of it, so the simulation must hold on `target` from now on, while
-    /// this node is a candidate and declares nothing. It forgets what it
+    /// this node is a candidate and declares no view. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
     /// The target also gets the shard of a registration
@@ -371,6 +372,11 @@ where
             return;
         };
         let (ballot, members) = (campaign.ballot(), campaign.config().members().to_vec());
+        if self.floor().is_some_and(|floor| ballot < floor) {
+            // A floor above the campaign hides its registration from every
+            // later campaign already (MMP §3.4).
+            return;
+        }
         self.declare_registration(ballot, &members);
     }
 
@@ -400,16 +406,21 @@ where
         self.registered.insert(members.to_vec(), ballot);
     }
 
+    /// The highest garbage-collection floor this node knows is effective:
+    /// the one it made effective as the leader, or the highest one a
+    /// leader's beat carried.
+    fn floor(&self) -> Option<Ballot> {
+        self.core
+            .gc_effective()
+            .map(|(floor, _)| floor)
+            .max(self.core.gc_floor_heard())
+    }
+
     /// Ends the shard of each configuration that this node registered and
     /// that a garbage-collection floor passed: the one this node made
     /// effective as the leader, or the highest one a leader's beat carried.
     fn end_passed_registrations(&mut self) {
-        let floor = self
-            .core
-            .gc_effective()
-            .map(|(floor, _)| floor)
-            .max(self.core.gc_floor_heard());
-        for members in shard::passed(&self.registered, floor) {
+        for members in shard::passed(&self.registered, self.floor()) {
             probe!(
                 reachable,
                 "paros-journal: a floor ends the shard of a registration"
@@ -753,8 +764,9 @@ where
                 hint!("paros-journal: a node batch is durable, not sent").await;
             }
             self.core.durable(flight);
-            // A move that this batch started or ended is declared before
-            // any message of the batch leaves.
+            // A move or a campaign that this batch started, and a view
+            // that it changed, are declared before any message of the
+            // batch leaves.
             self.declare();
             // 2. Send.
             for (audience, message) in messages {
