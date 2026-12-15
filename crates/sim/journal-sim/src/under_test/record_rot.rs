@@ -21,7 +21,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use moonpool_sim::{FaultContext, FaultInjector, RandomProvider, SimulationResult};
 
-use super::disks::node_dir;
+use super::disks::{Disks, node_dir};
 use super::{JOURNAL, NODE, SPARE};
 use crate::topology::Topology;
 
@@ -84,23 +84,34 @@ fn strike(ctx: &FaultContext) -> SimulationResult<()> {
             })
             .collect();
         if !records.is_empty() {
-            targets.push((ip.clone(), records));
+            targets.push((task.id, ip.clone(), records));
         }
     }
     if targets.is_empty() {
         return Ok(());
     }
-    let (ip, records) = &targets[ctx.random().random_range(0..targets.len())];
+    let (task, ip, records) = &targets[ctx.random().random_range(0..targets.len())];
     let record = &records[ctx.random().random_range(0..records.len())];
+    let mut ruined = true;
     for (path, bytes) in &record.locations {
         // Gated: where this copy may not be lost, the fault engine
         // refuses the damage and leaves the bytes as they are. An error
         // says that the file is gone (a merge removed it) or that the
         // bytes are past its durable end: the record moved, and the
         // strike ends.
+        let before = ctx.durable_bytes(ip, path).ok();
         if ctx.corrupt_bytes(ip, path, bytes.clone()).is_err() {
+            ruined = false;
             break;
         }
+        let after = ctx.durable_bytes(ip, path).ok();
+        ruined &= before.is_some() && before != after;
+    }
+    // Every location of the record changed: the node refuses at its next
+    // load. The disk is gone from now on, not only once the node reads
+    // it, so that no move books the node in between ([`Disks::ruin`]).
+    if ruined {
+        Disks::of(ctx.state()).ruin(*task);
     }
     // The node loads its store again, and reads the damage.
     let short = ctx.random().random_range(50..1_000u64);

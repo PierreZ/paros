@@ -702,8 +702,9 @@ fn task_stopped(error: TaskError) -> Stop {
 }
 
 /// The nodes lost for good in this run: wiped (also before the wipe
-/// reaches their next boot), blank, or with a store that refused on
-/// damage. Empty before the topology is drawn.
+/// reaches their next boot), blank, with a store that refused on damage,
+/// or ruined by the record rot (also before the node reads the damage).
+/// Empty before the topology is drawn.
 fn lost_nodes(ctx: &SimContext) -> BTreeSet<TaskId> {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return BTreeSet::new();
@@ -1062,7 +1063,9 @@ impl System for ParosJournal {
     /// moonpool counts each machine that a declaration adds as a whole
     /// copy: a lost node in a target would count as one, and a later fault
     /// could take the real majority of the target. A wipe that has not
-    /// reached its next boot yet counts. Yes in a seed that loses no node.
+    /// reached its next boot yet counts, and so does a disk that the record
+    /// rot ruined before its node read the damage. Yes in a seed that loses
+    /// no node.
     fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         let lost = lost_nodes(ctx);
         !nodes.iter().any(|node| lost.contains(node))
