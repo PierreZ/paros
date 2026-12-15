@@ -283,7 +283,7 @@ fn a_tally_says_when_the_core_has_a_quorum() {
 }
 
 #[test]
-fn the_grid_counts_every_column_for_phase_1_and_lights_the_column_of_phase_2() {
+fn the_grid_lights_the_row_of_phase_1_and_the_column_of_phase_2() {
     let trace = page("quorums");
     let grid = trace.grid.expect("the quorums page runs a grid");
     assert_eq!((grid.rows, grid.cols), (2, 3));
@@ -294,16 +294,18 @@ fn the_grid_counts_every_column_for_phase_1_and_lights_the_column_of_phase_2() {
         .iter()
         .find(|tally| tally.quorum && tally.what == "promises")
         .expect("an election");
-    // One acceptor of each of the three columns: no single line.
-    assert_eq!(elected.need, "one acceptor of every column");
-    assert_eq!(elected.line, None);
+    // Row 0 holds nodes 0, 1 and 2.
+    assert_eq!(elected.need, "a full row");
     assert_eq!(elected.members, ["n0", "n1", "n2"]);
+    let row = elected.line.as_ref().expect("a full row");
+    assert_eq!((row.axis.as_str(), row.index), ("row", 0));
     let slot0 = tallies
         .iter()
         .find(|tally| tally.quorum && tally.slot == Some(0))
         .expect("slot 0 is chosen");
+    // At ballot 1.0, slot 0 runs in column (0 + 1) mod 3.
     let line = slot0.line.as_ref().expect("a full column");
-    assert_eq!((line.axis.as_str(), line.index), ("column", 0));
+    assert_eq!((line.axis.as_str(), line.index), ("column", 1));
 }
 
 #[test]
@@ -331,9 +333,9 @@ fn touched(run: &paros_wasm::paxos::trace::Scenario) -> std::collections::BTreeS
 #[test]
 fn the_compartmentalized_page_moves_the_work_off_the_leader() {
     let trace = page("compartmentalized");
-    // Proxy leaders send the Accepts, by slot: slot 0 to proxy 0, slot 1 to proxy 1.
+    // Proxy leaders send the Accepts, by slot: slot 0 to proxy 1, slot 1 to proxy 0.
     let base = run(&trace, "base");
-    for (proxy, slot) in [("p0", 0), ("p1", 1)] {
+    for (proxy, slot) in [("p1", 0), ("p0", 1)] {
         assert!(base.steps.iter().any(|step| {
             step.from.as_deref() == Some(proxy)
                 && step.label.starts_with("Accept ")
@@ -344,8 +346,8 @@ fn the_compartmentalized_page_moves_the_work_off_the_leader() {
     assert!(!base.steps.iter().any(|step| {
         step.from.as_deref() == Some("n0")
             && step.label.starts_with("Accept ")
-            && step.to.as_deref() != Some("p0")
             && step.to.as_deref() != Some("p1")
+            && step.to.as_deref() != Some("p0")
     }));
     assert!(base.steps.iter().all(|step| {
         step.tally
@@ -402,7 +404,7 @@ fn the_compartmentalized_page_moves_the_work_off_the_leader() {
         crash
             .steps
             .iter()
-            .any(|step| step.kind == "drop" && step.to.as_deref() == Some("p1"))
+            .any(|step| step.kind == "drop" && step.to.as_deref() == Some("p0"))
     );
     assert!(
         crash
@@ -426,7 +428,7 @@ fn a_proxy_sends_its_accepts_again_when_the_votes_are_lost() {
     let beat = run
         .steps
         .iter()
-        .position(|step| step.label == "proxy leader 0 beats")
+        .position(|step| step.label == "proxy leader 1 beats")
         .expect("the proxy beats");
     assert!(
         run.steps[..beat]
@@ -438,7 +440,7 @@ fn a_proxy_sends_its_accepts_again_when_the_votes_are_lost() {
     assert!(
         run.steps[beat..]
             .iter()
-            .any(|step| step.from.as_deref() == Some("p0") && step.label.starts_with("Accept ")),
+            .any(|step| step.from.as_deref() == Some("p1") && step.label.starts_with("Accept ")),
         "the proxy sends its Accepts again"
     );
     assert_eq!(run.steps.last().unwrap().chosen, ["slot 0 = alpha"]);
@@ -453,7 +455,7 @@ fn a_proxy_relays_a_nack_and_the_leader_steps_down() {
         .iter()
         .find(|step| {
             step.label.starts_with("Nack")
-                && step.from.as_deref() == Some("p0")
+                && step.from.as_deref() == Some("p1")
                 && step.to.as_deref() == Some("n0")
         })
         .expect("the proxy relays the Nack");
@@ -543,15 +545,15 @@ fn a_broadcast_leaves_as_one_and_arrives_one_by_one() {
         .find(|step| {
             step.wire
                 .iter()
-                .filter(|flight| flight.from == "p0" && flight.label.starts_with("Accept "))
+                .filter(|flight| flight.from == "p1" && flight.label.starts_with("Accept "))
                 .count()
                 == 3
         })
-        .expect("proxy leader 0 sends three Accepts");
+        .expect("proxy leader 1 sends three Accepts");
     let fans: std::collections::BTreeSet<u64> = to_acceptors
         .wire
         .iter()
-        .filter(|flight| flight.from == "p0")
+        .filter(|flight| flight.from == "p1")
         .map(|flight| flight.fan)
         .collect();
     assert_eq!(fans.len(), 1, "one broadcast");
@@ -835,7 +837,7 @@ fn the_quorums_page_has_no_flexible_run() {
 }
 
 #[test]
-fn a_grid_elects_with_one_node_of_each_column() {
+fn a_grid_elects_with_a_full_row() {
     let trace = page("quorums");
     let run = run(&trace, "election");
     let tally = run
@@ -844,25 +846,25 @@ fn a_grid_elects_with_one_node_of_each_column() {
         .rev()
         .find_map(|step| step.tally.as_ref())
         .expect("a tally");
-    assert_eq!(tally.members, ["n0", "n4", "n5"], "no full row");
+    assert_eq!(tally.members, ["n0", "n1", "n2"], "row 0, with row 1 down");
     assert!(tally.quorum, "paros-consensus says the election is done");
 }
 
 #[test]
-fn a_stuck_slot_moves_to_another_column_with_its_ballot_and_value() {
+fn a_stuck_slot_moves_to_another_column_by_a_new_round() {
     let trace = page("quorums");
     let run = run(&trace, "stuck-column");
-    let moved = run
+    let asked = run
         .steps
         .iter()
-        .rposition(|step| step.label == "the leader sends its open Accepts again")
-        .expect("the re-send that moves the round");
-    let accepts: Vec<_> = run.steps[moved..]
+        .position(|step| step.label == "a learner asks the leader for a new round")
+        .expect("the Recover that opens a new round");
+    let accepts: Vec<_> = run.steps[asked..]
         .iter()
-        .filter(|step| step.label == "Accept 1.0 · slot 0" && step.kind == "deliver")
+        .filter(|step| step.label == "Accept 2.0 · slot 0" && step.kind == "deliver")
         .filter_map(|step| step.to.as_deref())
         .collect();
-    assert_eq!(accepts, ["n1", "n4"], "the round runs in column 1");
+    assert_eq!(accepts, ["n2", "n5"], "round 2 runs slot 0 in column 2");
     assert!(run.outcome.contains("slot 0 = alpha"), "{}", run.outcome);
 }
 
@@ -873,14 +875,14 @@ fn the_next_leader_finds_a_value_that_one_column_holds() {
     let again = run
         .steps
         .iter()
-        .find(|step| step.label == "Accept 2.1 · slot 0" && step.kind == "deliver")
-        .expect("node 1 proposes slot 0 again");
+        .find(|step| step.label == "Accept 2.3 · slot 0" && step.kind == "deliver")
+        .expect("node 3 proposes slot 0 again");
     assert!(
         again
             .fields
             .iter()
             .any(|field| field.name == "value" && field.value == "alpha"),
-        "the value node 3 reported"
+        "the value that column 1 holds"
     );
     assert!(run.outcome.contains("slot 0 = alpha"), "{}", run.outcome);
 }

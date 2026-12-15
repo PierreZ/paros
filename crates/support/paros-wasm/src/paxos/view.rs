@@ -279,8 +279,8 @@ pub struct NodeView {
 pub enum QuorumKindView {
     /// Any group of more than half the acceptors, in both phases.
     Majority,
-    /// A grid: one acceptor of every column answers Phase 1 and a full
-    /// column votes in Phase 2.
+    /// A grid: a full row answers Phase 1 and a full column votes in
+    /// Phase 2.
     Grid,
 }
 
@@ -404,7 +404,9 @@ pub struct MessageView {
     pub slot: Option<u64>,
     /// The column an `Accept` (or the `Accepted` that answers it) was
     /// addressed to, when the sender runs a grid. Every full column is a
-    /// Phase-2 quorum, and a slot's column is `slot % cols`.
+    /// Phase-2 quorum, and the column of a slot at a ballot is
+    /// `(slot + round) % cols` (the worlds that draw columns run no proxy
+    /// leader).
     pub column: Option<u64>,
     /// A one-line description for the wire list.
     pub summary: String,
@@ -862,7 +864,9 @@ pub fn message_view(
     // one, and only under a grid: `QuorumSystem::column_of` answers `None`
     // for every other system, which is exactly "the whole membership".
     let column = match message {
-        M::Accept { slot, .. } | M::Accepted { slot, .. } => system.column_of(*slot),
+        M::Accept { slot, ballot, .. } | M::Accepted { slot, ballot, .. } => {
+            system.column_of(slot.0.wrapping_add(ballot.round))
+        }
         _ => None,
     };
     MessageView {

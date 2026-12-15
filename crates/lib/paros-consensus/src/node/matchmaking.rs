@@ -299,8 +299,8 @@ impl ColocatedNode {
     /// or reply the transport lost does not stall the campaign until the
     /// election timeout asks again (the timeout never abandons it).
     ///
-    /// **Skipping a call is always safe.** Re-sending is pure optimization,
-    /// exactly like [`ColocatedNode::resend_pending`]: the matchmaker answers a
+    /// **Skipping a call is always safe.** Re-sending is pure optimization:
+    /// the matchmaker answers a
     /// repeated request idempotently from its retained history (it registers
     /// nothing twice), and a campaign that never completes its matchmaking is
     /// simply abandoned at the next election timeout and retried at a higher

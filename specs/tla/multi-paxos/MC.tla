@@ -15,10 +15,10 @@ MajQ2 == [s \in Slots |-> Majorities]
 SlotQ2(M, cols) == [s \in Slots |-> GridQ2At(M, cols, s % cols)]
 
 \* A slot's Phase-2 quorums when the round may move: any one whole column
-\* (the move of a stalled round to the next column in `resend_pending`, and
-\* `propose_in`; the decision is judged in the round's current column,
-\* `proposer/rounds.rs`). It holds the home column. `grid-move/` checks
-\* that the move of the code reaches a whole column.
+\* (a new round gives the slot another column, `column_of`, and
+\* `propose_in` names one; the decision is judged in the round's column,
+\* `proposer/rounds.rs`). It holds the home column. `grid-recover/` checks
+\* that new rounds reach a whole column.
 AnyQ2(M, cols) == [s \in Slots |-> GridQ2(M, cols)]
 
 \* A control: a Phase-1 quorum is one acceptor of one column only, not of

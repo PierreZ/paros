@@ -3,7 +3,6 @@
 //! set, which a journal controller owns ([`handover`]).
 
 mod handover;
-mod resend;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -21,7 +20,6 @@ use crate::ports::{Clock, Network, Random, Storage};
 use crate::race::{First, first};
 use crate::shard;
 use crate::task::TaskError;
-use resend::Resend;
 
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Packet, RetireWait};
 
@@ -29,11 +27,6 @@ use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Members, Pa
 /// configurations (oldest first), of its last prior configuration, and of
 /// the configuration it leads with.
 type Declared = (Vec<Vec<String>>, Option<Vec<String>>, Vec<String>);
-
-/// The re-sends of a slot that a proxy leader did not answer, before the
-/// leader runs the slot itself. A journal of this version has no proxy
-/// leader, so the call takes back nothing; the beat still makes it.
-const TAKE_BACK_AFTER: u64 = 3;
 
 /// A call that waits for its slot or for its read.
 struct Waiting {
@@ -67,8 +60,6 @@ struct Node<'a, S, N> {
     core: ColocatedNode,
     storage: S,
     network: N,
-    /// The wait between two re-sends of the open rounds.
-    resend: Resend,
     /// The calls proposed in a slot, by slot.
     proposed: BTreeMap<Slot, Proposed>,
     /// The client calls that this node took, by sender and call id, with
@@ -179,7 +170,6 @@ where
         core,
         storage,
         network,
-        resend: Resend::new(config.tunables.resend_max_ticks),
         proposed: BTreeMap::new(),
         taken: BTreeMap::new(),
         reading: BTreeMap::new(),
@@ -480,13 +470,6 @@ where
         ClientAnswer::SteppedDown
     }
 
-    /// Re-sends the open rounds when their wait ([`Resend`]) is over.
-    fn resend(&mut self) {
-        if self.resend.beat(self.core.has_pending_accepts()) {
-            self.core.resend_pending();
-        }
-    }
-
     /// The beat: one tick of the core, with the re-sends around it (the
     /// contract of a driver in paros-consensus), and the end of the calls
     /// that waited too long.
@@ -495,8 +478,6 @@ where
         self.core.resend_matchmaking();
         self.core.resend_gc();
         self.core.tick();
-        self.resend();
-        let _ = self.core.take_back_delegated(TAKE_BACK_AFTER);
         let now = self.core.ticks();
         let keep = self.config.tunables.pending_ticks;
         let fresh = |call: &Waiting| now.saturating_sub(call.since) <= keep;
@@ -704,9 +685,6 @@ where
             // 3. Learn: the slots that this batch decided, and the reads
             //    that it served.
             let mut answers = Vec::new();
-            if !committed.is_empty() {
-                self.resend.decided();
-            }
             for committed in committed {
                 if let Some(proposed) = self.proposed.remove(&committed.slot) {
                     let answer = if committed.command == proposed.command {

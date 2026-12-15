@@ -27,7 +27,7 @@ TargetsMaj == [c \in ConfigsRead |-> {c}]
 \* H, where a5 replaces a1. The layout is row-major over the sorted members:
 \* G has the rows {a1, a2} and {a3, a4} and the columns {a1, a3} and
 \* {a2, a4}; H has the rows {a2, a3} and {a4, a5}. Phase 2 takes a whole
-\* column, any column; Phase 1 one acceptor of every column; a reader asks
+\* column, any column; Phase 1 one whole row; a reader asks
 \* one row.
 SeqG == <<"a1", "a2", "a3", "a4">>
 SeqH == <<"a2", "a3", "a4", "a5">>

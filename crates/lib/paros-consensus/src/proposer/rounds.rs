@@ -27,22 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::RESEND_BATCH;
-use crate::contract::limits::COLUMN_MOVE_BACKOFF_CAP;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, Fingerprint, Slot};
-
-/// The re-sends a colocated grid round waits in its column before the
-/// leader moves it, after `moves` earlier moves: `base * 2^moves`, the
-/// exponent capped at [`COLUMN_MOVE_BACKOFF_CAP`] and the product saturated.
-#[must_use]
-pub(crate) fn column_move_budget(base: u64, moves: u64) -> u64 {
-    let exponent = u32::try_from(moves)
-        .unwrap_or(u32::MAX)
-        .min(COLUMN_MOVE_BACKOFF_CAP);
-    let budget = base.saturating_mul(1u64 << exponent);
-    assert!(budget >= base, "the budget never shrinks below its base");
-    budget
-}
 
 /// **Who folds a round's `Accepted`s**: the opener itself, or a proxy leader
 /// it delegated the round to (#142). An explicit state beside the counted
@@ -88,19 +74,13 @@ pub struct Round<Id, V> {
     custody: Custody<Id>,
     /// The **column** this round was opened against
     /// ([`AcceptorConfig::column_of`] for the slot): the grid column its
-    /// `Accept` was addressed to, the column a re-send addresses again, and
-    /// the column its decision is judged by. `None` under a majority, which names no column.
+    /// `Accept` was addressed to, the column a proxy's re-send addresses
+    /// again, and the column its decision is judged by. `None` under a majority, which names no column.
     column: Option<usize>,
     /// How many re-send pages ([`Rounds::resend_page`]) this round has been
-    /// on without closing: a re-send of a colocated round, a re-delegation
-    /// of a delegated one. The count a policy is judged on — the leader's
-    /// take-back of a delegated round ([`Rounds::stalled_delegations`]) and
-    /// a proxy's eviction of a round nobody answers ([`Rounds::stalled`]).
-    /// A move to another column ([`Rounds::move_to`]) starts it again.
+    /// on without closing: the count a proxy's eviction of a round nobody
+    /// answers is judged on ([`Rounds::stalled`]).
     resends: u64,
-    /// How many times this round moved to another column (#533 (move a
-    /// stuck round)): what a decision reports when a moved round is chosen.
-    moves: u64,
 }
 
 impl<Id, V> Round<Id, V> {
@@ -133,12 +113,6 @@ impl<Id, V> Round<Id, V> {
     #[must_use]
     pub fn resends(&self) -> u64 {
         self.resends
-    }
-
-    /// How many times this round moved to another column.
-    #[must_use]
-    pub fn moves(&self) -> u64 {
-        self.moves
     }
 
     /// The proxy this round is delegated to, if it is.
@@ -268,68 +242,6 @@ impl<Id, V> Rounds<Id, V> {
     #[must_use]
     pub(crate) fn is_open_at(&self, slot: Slot, ballot: Ballot) -> bool {
         self.by_slot.get(&slot).is_some_and(|r| r.ballot == ballot)
-    }
-
-    /// The delegated rounds re-delegated at least `after` times without a
-    /// decision: what a leader **takes back** and runs colocated
-    /// ([`Rounds::take_back`]). Liveness under a dead proxy is the opener's,
-    /// and this is how it notices; the threshold is the caller's policy.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn stalled_delegations(&self, after: u64) -> Vec<Slot> {
-        let stalled: Vec<Slot> = self
-            .by_slot
-            .iter()
-            .filter(|(_, r)| r.resends >= after && r.proxy().is_some())
-            .map(|(s, _)| *s)
-            .collect();
-        assert!(
-            stalled.iter().all(|s| self
-                .by_slot
-                .get(s)
-                .is_some_and(|r| r.accepted_by().is_none())),
-            "a stalled delegation holds no colocated tally"
-        );
-        stalled
-    }
-
-    /// The colocated rounds of a grid that waited for their column too long:
-    /// re-sent at least `base * 2^moves` times since they opened or last
-    /// moved, the exponent capped at [`COLUMN_MOVE_BACKOFF_CAP`]. What a
-    /// leader moves to the next column ([`Rounds::move_to`]). The budget
-    /// doubles with each move of the round, so a round whose columns are
-    /// all slow, not dead, waits longer at each column and stops moving
-    /// once the budget outlasts the delay, while a round whose column holds
-    /// a dead acceptor reaches a live column after at most `cols - 1` moves.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn stalled_in_column(&self, base: u64) -> Vec<Slot> {
-        let stalled: Vec<Slot> = self
-            .by_slot
-            .iter()
-            .filter(|(_, r)| {
-                r.column.is_some()
-                    && r.proxy().is_none()
-                    && r.resends >= column_move_budget(base, r.moves)
-            })
-            .map(|(s, _)| *s)
-            .collect();
-        assert!(
-            stalled.iter().all(|s| self
-                .by_slot
-                .get(s)
-                .is_some_and(|r| r.accepted_by().is_some())),
-            "a round that moves holds a colocated tally"
-        );
-        stalled
     }
 
     /// Every round re-sent at least `after` times without closing, whatever
@@ -472,7 +384,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
                 custody,
                 column,
                 resends: 0,
-                moves: 0,
             },
         );
         assert!(
@@ -483,88 +394,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             self.by_slot.get(&slot).is_some_and(|r| r.ballot == ballot),
             "an opened round runs at its ballot"
         );
-    }
-
-    /// **Take a delegated round back**: the proxy did not decide it, so the
-    /// opener folds it itself from here on, seeded with `own_vote` when the
-    /// opener already accepted the round's command (its own acceptor record
-    /// says so). Whether the round was delegated — a colocated round is left
-    /// as it is. Always safe: a second fan-out of one `(slot, ballot,
-    /// command)` is P2b-idempotent, so nothing the proxy may still do behind
-    /// this can disagree with what the opener decides.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub(crate) fn take_back(&mut self, slot: Slot, own_vote: Option<Id>) -> bool {
-        let Some(round) = self.by_slot.get_mut(&slot) else {
-            return false;
-        };
-        if !matches!(round.custody, Custody::Delegated { .. }) {
-            return false;
-        }
-        round.custody = Custody::colocated(own_vote);
-        // The re-sends so far counted re-delegations to a proxy that did not
-        // answer, not waits on the column: the round waits its whole column
-        // budget before a move (`stalled_in_column`).
-        round.resends = 0;
-        assert!(round.proxy().is_none(), "a round taken back is colocated");
-        true
-    }
-
-    /// **Move the colocated round at `slot` to `column`** (#533 (move a
-    /// stuck round)): the same slot, ballot and command, addressed from here
-    /// on to another column, its tally started again with `own_vote` (the
-    /// opener's own accept, when it is an addressee of `column` and its
-    /// record backs it). The votes of the old column are dropped: acks from
-    /// two columns never add up. The re-send count starts again, so a policy
-    /// judged on it waits a full budget before it moves the round again.
-    /// Whether the round moved: `false` when no round is open at `slot`, the
-    /// round is delegated (its votes are the proxy's), or it already runs in
-    /// `column`.
-    ///
-    /// Always safe: inside one ballot a slot has one value, so votes left in
-    /// the old column are for the same value, and every Phase-1 quorum
-    /// meets every column's Phase-2 quorum, so a later election finds the
-    /// value or proves it was not chosen.
-    ///
-    /// # Panics
-    ///
-    /// If `own_vote` is not an addressee of `column` under `config`, or an
-    /// assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub(crate) fn move_to(
-        &mut self,
-        config: &AcceptorConfig<Id>,
-        slot: Slot,
-        column: Option<usize>,
-        own_vote: Option<Id>,
-    ) -> bool {
-        let Some(round) = self.by_slot.get_mut(&slot) else {
-            return false;
-        };
-        if round.column == column || !matches!(round.custody, Custody::Colocated { .. }) {
-            return false;
-        }
-        assert!(
-            own_vote.is_none_or(|me| config.is_phase2_addressee(me, column)),
-            "a moved round's own vote is in its new column"
-        );
-        let before = round.moves;
-        round.column = column;
-        round.custody = Custody::colocated(own_vote);
-        round.resends = 0;
-        round.moves = round.moves.saturating_add(1);
-        assert!(round.moves > before, "a move is counted");
-        // Postcondition: no vote of the old column survives the move.
-        assert!(
-            round.accepted_by().is_some_and(|accepted_by| accepted_by
-                .iter()
-                .all(|n| config.is_phase2_addressee(*n, column))),
-            "a moved round counts only its new column"
-        );
-        true
     }
 
     /// Fold an `Accepted` from `from` into the round at `slot`: counted only
@@ -685,11 +514,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             !accepted_by.is_empty(),
             "a decision rests on at least one vote"
         );
-        probe!(
-            sometimes,
-            round.moves > 0,
-            "phase2: a moved round is chosen"
-        );
         Some((round.ballot, round.command.clone()))
     }
 
@@ -701,7 +525,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// proxy a delegated round goes through. Every round on the page counts
     /// one more re-send ([`Round::resends`]) — a delegated round's is a
     /// **re-delegation** — so a stall is visible to the policies that
-    /// judge it ([`Rounds::stalled_delegations`], [`Rounds::stalled`]).
+    /// judge it ([`Rounds::stalled`]).
     ///
     /// # Panics
     ///

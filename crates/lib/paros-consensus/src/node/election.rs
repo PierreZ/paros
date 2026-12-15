@@ -589,6 +589,12 @@ impl ColocatedNode {
             self.role == NodeRole::Leader,
             "only a leader resolves blocked repairs"
         );
+        // A leadership that a higher ballot passed opens no round, a repair
+        // round neither (`pump_leader_recovery`): its probe stays open
+        // until the deposing beat or nack ends the leadership.
+        if self.ballot < self.acceptor.promised() {
+            return;
+        }
         let decisions = self.proposer.resolve_probe();
         assert!(
             decisions.iter().all(|d| self
@@ -874,6 +880,13 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn pump_leader_recovery(&mut self) {
         if self.role != NodeRole::Leader || self.pending_recovery_batch.is_some() {
+            return;
+        }
+        // A leadership that a higher ballot passed (its promise moved on a
+        // learned `Commit`) opens no round: none could be chosen, and its
+        // allocator may sit inside the chosen prefix. The deposing beat or
+        // nack demotes it, and the next leader recovers the slots.
+        if self.ballot < self.acceptor.promised() {
             return;
         }
         // An election's recovery — the P2c re-proposals and the gap fills —

@@ -41,8 +41,8 @@ gap_skip              violation  ci
 # A 2 x 2 grid. A Phase-1 quorum in one column breaks `Agreement`. One
 # acceptor down: its column cannot decide (`Ends` breaks). With a slot chosen in
 # any column, the other column decides (`Ends` passes): the move of a stalled
-# round to the next column restores this (`resend_pending`; `grid-move/`
-# checks that the move reaches a whole column).
+# round on another column restores this (`node/recover.rs`; `grid-recover/`
+# checks that new rounds reach a whole column).
 full_grid_one_column  violation  ci
 full_grid_down        violation  ci
 full_grid_down_move   pass       ci

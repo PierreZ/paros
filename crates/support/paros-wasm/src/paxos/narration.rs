@@ -164,8 +164,8 @@ pub(crate) fn phase1_note(system: QuorumSystem, members: usize) -> String {
             system.phase1_quorum_size(members)
         ),
         QuorumSystem::Grid { rows, cols } => format!(
-            "A Phase-1 quorum here is one acceptor of every column of the {rows} by {cols} \
-             grid. Any whole row is one, but not any {cols} acceptors."
+            "A Phase-1 quorum here is one whole row of the {rows} by {cols} grid. A row \
+             holds {cols} named acceptors, not any {cols} acceptors."
         ),
     }
 }
@@ -729,7 +729,7 @@ fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<Nar
             command,
             Command::Control(paros_consensus::journal::Control::Noop)
         );
-        if let Some(column) = system.column_of(slot) {
+        if let Some(column) = system.column_of(slot.0.wrapping_add(ballot.round)) {
             let voters: Vec<NodeId> = sent
                 .iter()
                 .filter(|(_, m)| matches!(m, Message::Accept { slot: at, .. } if *at == slot))

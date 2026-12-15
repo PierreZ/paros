@@ -860,15 +860,15 @@ fn a_grid_addresses_each_slot_to_its_own_column() {
     world
         .propose(NodeId(0), CLIENT, "alpha", None)
         .expect("admitted");
-    // Slot 0 goes to column 0 = {0, 3}; the leader is in it, so exactly one
-    // Accept leaves.
+    // At ballot 1.0 the column of slot s is (s + 1) mod 3: slot 0 goes to
+    // column 1 = {1, 4}.
     let accepts: Vec<u64> = world
         .wire()
         .iter()
         .filter(|entry| matches!(entry.message(), Some(Message::Accept { slot: Slot(0), .. })))
         .filter_map(|entry| entry.to_node().map(|id| id.0))
         .collect();
-    assert_eq!(accepts, vec![3], "slot 0 is addressed to column 0 alone");
+    assert_eq!(accepts, vec![1, 4], "slot 0 is addressed to column 1");
     deliver_all(&mut world);
     world
         .propose(NodeId(0), CLIENT, "bravo", None)
@@ -879,7 +879,7 @@ fn a_grid_addresses_each_slot_to_its_own_column() {
         .filter(|entry| matches!(entry.message(), Some(Message::Accept { slot: Slot(1), .. })))
         .filter_map(|entry| entry.to_node().map(|id| id.0))
         .collect();
-    assert_eq!(accepts, vec![1, 4], "slot 1 is addressed to column 1");
+    assert_eq!(accepts, vec![2, 5], "slot 1 is addressed to column 2");
     deliver_all(&mut world);
     assert_eq!(
         applied_text(&world, 5),
@@ -896,7 +896,7 @@ fn a_grid_addresses_each_slot_to_its_own_column() {
         .into_iter()
         .find(|message| message.kind == "Accept" && message.slot == Some(2))
         .and_then(|message| message.column);
-    assert_eq!(column, Some(2), "slot 2 is column 2");
+    assert_eq!(column, Some(0), "slot 2 is column 0");
 }
 
 #[test]
@@ -906,9 +906,9 @@ fn a_vote_from_outside_the_column_does_not_count() {
     world
         .propose(NodeId(0), CLIENT, "alpha", None)
         .expect("admitted");
-    // Slot 0 belongs to column 0 = {0, 3}. Misroute a copy of its Accept to
-    // node 4, which is in row 1 and column 1: a member of the configuration,
-    // and not one of this slot's acceptors.
+    // At ballot 1.0, slot 0 belongs to column 1 = {1, 4}. Misroute a copy of
+    // its Accept to node 5, which is in row 1 and column 2: a member of the
+    // configuration, and not one of this slot's acceptors.
     let accept = world
         .wire()
         .iter()
@@ -916,19 +916,19 @@ fn a_vote_from_outside_the_column_does_not_count() {
         .map(|entry| entry.id)
         .expect("slot 0's Accept");
     world
-        .duplicate(accept, Some(4))
+        .duplicate(accept, Some(5))
         .expect("a misrouted copy is legal");
     let stray = world
         .wire()
         .iter()
         .find(|entry| {
-            entry.to_node() == Some(NodeId(4))
+            entry.to_node() == Some(NodeId(5))
                 && matches!(entry.message(), Some(Message::Accept { slot: Slot(0), .. }))
         })
         .map(|entry| entry.id)
         .expect("the misrouted copy");
     world.deliver(stray).expect("in flight");
-    // Node 4 votes: it is an acceptor, and the ballot is not below its
+    // Node 5 votes: it is an acceptor, and the ballot is not below its
     // promise. Its Accepted goes back to the leader.
     let vote = world
         .wire()
@@ -937,14 +937,14 @@ fn a_vote_from_outside_the_column_does_not_count() {
             matches!(
                 entry.message(),
                 Some(Message::Accepted {
-                    from: NodeId(4),
+                    from: NodeId(5),
                     slot: Slot(0),
                     ..
                 })
             )
         })
         .map(|entry| entry.id)
-        .expect("node 4 answered the copy it was handed");
+        .expect("node 5 answered the copy it was handed");
     world.deliver(vote).expect("in flight");
     assert!(
         world
@@ -961,7 +961,7 @@ fn a_vote_from_outside_the_column_does_not_count() {
             .any(|event| event.text.contains("does not count that vote")),
         "and the game says why"
     );
-    // Node 3 — the other half of column 0 — is what the slot waits for.
+    // Nodes 1 and 4, column 1, are what the slot waits for.
     deliver_all(&mut world);
     assert!(
         world
@@ -1052,8 +1052,10 @@ fn a_quorum_read_waits_until_the_replica_covers_the_watermark() {
         "the prefix is behind the row"
     );
     assert_eq!(world.unserved_reads(), 1, "the read is still waiting");
-    // Let the slot decide, and the read fires on its own.
-    world.resend_pending(NodeId(0)).expect("a leader re-sends");
+    // A new round decides the slot, and the read fires on its own.
+    world
+        .recover(NodeId(0))
+        .expect("a leader opens a new round");
     deliver_all(&mut world);
     assert_eq!(world.served_reads().len(), 1, "covered, and served");
 }
@@ -1070,12 +1072,6 @@ fn a_rotted_record_is_reported_faulty_and_repaired_in_place() {
     // Node 2 alone votes, and nothing comes back: accepted at one node, chosen
     // nowhere. Node 1 never hears of the slot at all, which is what leaves the
     // election with nothing to go on later.
-    drop_where(&mut world, |message| {
-        matches!(message, Message::Accept { .. })
-    });
-    world
-        .resend_pending(NodeId(0))
-        .expect("a leader re-sends its pending accepts");
     let to_two = world
         .wire()
         .iter()

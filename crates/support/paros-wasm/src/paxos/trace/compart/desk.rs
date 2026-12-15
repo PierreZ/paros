@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use paros_consensus::Slot;
 use paros_consensus::membership::QuorumSystem;
 
-use super::{Layout, REPLICAS, Run, TAKE_BACK_AFTER, Who, lanes, parties, says, waiting};
+use super::{Layout, REPLICAS, Run, Who, lanes, parties, says, waiting};
 use crate::paxos::lab::WireMessage;
 use crate::paxos::trace::{Lane, message_label};
 use crate::paxos::view::message_view;
@@ -28,9 +28,9 @@ use crate::steps::story::NodeState;
 pub enum Verb {
     /// A client writes this value to node 0.
     Write(&'static str),
-    /// Node 0 beats: it sends its open slots again, and takes back a slot
-    /// whose proxy leader did not answer.
-    LeaderBeats,
+    /// Replica 0's log stalled: it asks node 0 for a new round
+    /// (`Message::Recover`).
+    Recover,
     /// Proxy leader `id` beats: it sends the Accepts of its open slots again.
     ProxyBeats(u64),
     /// Proxy leader `id` crashes. It holds nothing on disk.
@@ -46,8 +46,9 @@ pub struct Desk {
     /// The messages that a lose move lost, as (kind, receiver's lane, slot).
     /// A message delivered to a party that is down is not counted.
     lost: Vec<(String, String, Option<u64>)>,
-    /// The slots that node 0 took back from a proxy leader.
-    taken: BTreeSet<u64>,
+    /// The slots at which node 0 opened a new round on a replica's
+    /// `Recover`.
+    recovered: BTreeSet<u64>,
     /// What the last move did, one sentence per step it took.
     said: Vec<String>,
 }
@@ -67,7 +68,7 @@ impl Desk {
             run: Run::new(Layout::Compartmentalized),
             held: vec![BTreeSet::new(); REPLICAS],
             lost: Vec::new(),
-            taken: BTreeSet::new(),
+            recovered: BTreeSet::new(),
             said: Vec::new(),
         }
     }
@@ -209,10 +210,11 @@ impl Desk {
             .is_some_and(|proxy| proxy.delegator(Slot(slot)).is_some())
     }
 
-    /// Whether node 0 took `slot` back from its proxy leader.
+    /// Whether node 0 opened a new round at `slot` on a replica's
+    /// `Recover`.
     #[must_use]
-    pub fn taken_back(&self, slot: u64) -> bool {
-        self.taken.contains(&slot)
+    pub fn recovered(&self, slot: u64) -> bool {
+        self.recovered.contains(&slot)
     }
 
     /// How many `kind` messages of `slot` to `lane` a lose move lost.
@@ -293,33 +295,37 @@ impl Desk {
                     .try_client_writes(value)
                     .map_err(|result| format!("Node 0 does not take the write: {result:?}."))?;
             }
-            Verb::LeaderBeats => {
+            Verb::Recover => {
                 if !self.leads() {
-                    return Err("Node 0 does not lead now, so it does not beat.".to_string());
+                    // Node 0's last round lost a Prepare or a promise. Its
+                    // election timer fires and it campaigns again, as the
+                    // core does on a tick.
+                    self.run.campaign_again();
+                    self.run.event(
+                        "node 0 campaigns again",
+                        "Node 0 is still a candidate: its round lost a message. Its election \
+                         timer fires, and it campaigns again at a new ballot."
+                            .to_string(),
+                    );
+                    return Ok(());
                 }
-                let open: Vec<String> = self.run.nodes[0]
-                    .delegated_rounds()
-                    .iter()
-                    .map(|(slot, _)| slot.0.to_string())
-                    .collect();
-                let taken = self.run.leader_beats();
-                self.taken.extend(taken.iter().map(|(slot, _)| slot.0));
-                let says = if let Some((slot, proxy)) = taken.first() {
+                let slot = self.run.recover();
+                let says = if self.leads() {
                     format!(
-                        "Node 0 beats. Proxy leader {} did not answer {TAKE_BACK_AFTER} times, \
-                         so node 0 takes slot {} back and sends the Accepts itself.",
-                        proxy.0, slot.0
+                        "Replica 0 asks node 0 for a new round at slot {}. Node 0 knows that slot \
+                         chosen, so it opens none: the replica learns the slot from a peer.",
+                        slot.0
                     )
-                } else if open.is_empty() {
-                    "Node 0 beats. It holds no open slot.".to_string()
                 } else {
+                    self.recovered.insert(slot.0);
                     format!(
-                        "Node 0 beats. Slot {} is not chosen yet, so node 0 sends it to its \
-                         proxy leader again.",
-                        open.join(" and ")
+                        "Replica 0's log stalled at slot {}. It sends Recover to node 0, which \
+                         campaigns at a new ballot. Its Phase 1 finds every vote and its own \
+                         record of the slot.",
+                        slot.0
                     )
                 };
-                self.run.event("node 0 beats", says);
+                self.run.event("replica 0 asks for a new round", says);
             }
             Verb::ProxyBeats(id) => {
                 let index = usize::try_from(*id).expect("a small id");

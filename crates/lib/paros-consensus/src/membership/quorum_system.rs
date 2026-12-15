@@ -12,7 +12,7 @@ use crate::types::Slot;
 /// a rewrite of the election/decide logic. Paxos safety rests on every
 /// Phase-1 quorum intersecting every Phase-2 quorum; a simple majority and a
 /// grid satisfy it by construction: two majorities meet, and a column meets
-/// every set that holds one acceptor of each column.
+/// every row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum QuorumSystem {
@@ -25,21 +25,21 @@ pub enum QuorumSystem {
     /// *Compartmentalization 2*): the sorted membership laid out row-major in
     /// `rows × cols`, member `i` at `(i / cols, i % cols)`, so the layout is a
     /// pure function of the configuration and every node derives the same
-    /// one. **A Phase-2 quorum is a whole column; a Phase-1 quorum is one
-    /// acceptor of every column** (any whole row is one). A column and a set
-    /// that holds one acceptor of every column always meet, so every Phase-1
-    /// quorum meets every Phase-2 quorum by construction. Votes from two
-    /// columns never add up.
+    /// one. **A Phase-2 quorum is a whole column; a Phase-1 quorum is a whole
+    /// row** (§3.2: "every row is a read quorum, every column is a write
+    /// quorum"). A row and a column always meet, so every Phase-1 quorum
+    /// meets every Phase-2 quorum by construction. Votes from two columns
+    /// never add up, and neither do promises from two rows.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
-    /// ([`QuorumSystem::column_of`], `slot % cols`), so every acceptor sees
+    /// ([`QuorumSystem::column_of`], `(slot + round) % cols`), so every acceptor sees
     /// `1 / cols` of the commands and the acceptor tier's throughput scales
     /// with `cols`; each quorum read is addressed to one row
     /// (`QuorumSystem::row_of`), so the read load scales with `rows`. What
-    /// it costs: an election needs an answer from every column, and one dead
-    /// acceptor freezes its column until the leader moves the round to the
-    /// next column ([`crate::ColocatedNode::resend_pending`]). Two rows do not
-    /// meet, so an election seals each row (`QuorumSystem::is_phase1_seal`).
+    /// it costs: an election needs a whole row, and one dead
+    /// acceptor freezes its column until a new round gives the slot the next
+    /// column ([`QuorumSystem::column_of`]). Two rows do not meet, so an
+    /// election seals each row (`QuorumSystem::is_phase1_seal`).
     ///
     /// Well-formed over `n` members when `rows >= 2`, `cols >= 2` and
     /// `rows * cols == n` ([`QuorumSystem::admits`]): the paper's
@@ -167,12 +167,14 @@ impl QuorumSystem {
     /// let members = (0..6).map(NodeId).collect();
     /// let grid = AcceptorConfig::new(members, QuorumSystem::grid(2, 3));
     ///
-    /// // Phase 2: slot 4 belongs to column 1, and that whole column decides.
-    /// assert_eq!(grid.column_of(Slot(4)), Some(1));
+    /// // Phase 2: slot 4 at round 0 goes to column 1, and that whole column
+    /// // decides. At round 1 the same slot goes to column 2.
+    /// assert_eq!(grid.column_of(Slot(4), 0), Some(1));
+    /// assert_eq!(grid.column_of(Slot(4), 1), Some(2));
     /// let column: BTreeSet<NodeId> = [NodeId(1), NodeId(4)].into();
     /// assert!(grid.has_phase2_quorum_in(&column, Some(1)));
     ///
-    /// // Phase 1: one acceptor of each column elects, for example one row.
+    /// // Phase 1: a whole row elects; a column does not.
     /// let row: BTreeSet<NodeId> = [NodeId(3), NodeId(4), NodeId(5)].into();
     /// assert!(grid.has_phase1_quorum(&row));
     /// assert!(!grid.has_phase1_quorum(&column));
@@ -196,7 +198,7 @@ impl QuorumSystem {
     pub fn phase1_quorum_size(self, members: usize) -> usize {
         let size = match self {
             QuorumSystem::Majority => majority_of(members),
-            // One acceptor of each column.
+            // One whole row.
             QuorumSystem::Grid { cols, .. } => cols,
         };
         // The guard is part of the assertion: a tiled grid only.
@@ -250,8 +252,8 @@ impl QuorumSystem {
         }
         let tolerated = match self {
             QuorumSystem::Majority => members.saturating_sub(majority_of(members)),
-            // Phase 1 dies once one column loses all its `rows` acceptors;
-            // Phase 2 once every column loses one.
+            // Phase 1 dies once every row loses one acceptor, Phase 2 once
+            // every column does: `min(rows, cols)` failures on a diagonal.
             QuorumSystem::Grid { rows, cols } => (rows - 1).min(cols - 1),
         };
         assert!(
@@ -264,7 +266,7 @@ impl QuorumSystem {
     /// Whether this quorum system can be run over a membership of `members`
     /// at all: each phase's quorum is at least one acceptor and at most the
     /// membership. Every admitted system cross-intersects by construction
-    /// (two majorities meet; a column meets one acceptor of every column),
+    /// (two majorities meet; a column meets every row),
     /// so admission checks only the shape. This is the
     /// well-formedness arm [`AcceptorConfig::new`] asserts once; it is public
     /// so a wire boundary can *refuse* a malformed configuration before
@@ -287,30 +289,21 @@ impl QuorumSystem {
         }
     }
 
-    /// The **column** a slot's Phase 2 is addressed to under this quorum
-    /// system: `slot % cols` on a [`QuorumSystem::Grid`], `None` — the whole
-    /// membership — under a majority, which names no column.
-    ///
-    /// A **pure function of the slot**, deliberately: the core has no RNG,
-    /// and the column must be derivable by every incarnation of a leadership
-    /// without carrying it — a new leader re-proposing a reported round and
-    /// a leader's re-send both land on the same column
-    /// the round was opened against. (frankenpaxos draws
-    /// `grid.randomWriteQuorum()`; paros replaces the draw by the modulus,
-    /// and a driver that wants to perturb the choice does so through its own
-    /// hook, never inside the core.) Consecutive slots walk the columns
-    /// round-robin, so a leader streaming commands spreads them evenly:
-    /// Compartmentalized Paxos's `1 / w` per acceptor.
+    /// The **column** of the pair index `pair` under this quorum system:
+    /// `pair % cols` on a [`QuorumSystem::Grid`], `None` (the whole
+    /// membership) under a majority, which names no column. The pair index
+    /// of a `Phase2a` is derived from its slot and ballot by
+    /// [`AcceptorConfig::column_of`], which also counts the proxies.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn column_of(self, slot: Slot) -> Option<usize> {
+    pub fn column_of(self, pair: u64) -> Option<usize> {
         let column = match self {
             QuorumSystem::Majority => None,
-            QuorumSystem::Grid { cols, .. } => Some(residue(slot.0, cols)),
+            QuorumSystem::Grid { cols, .. } => Some(residue(pair, cols)),
         };
         if let (QuorumSystem::Grid { cols, .. }, Some(column)) = (self, column) {
             assert!(column < cols.max(1), "a slot's column lies inside the grid");
@@ -423,9 +416,9 @@ impl QuorumSystem {
     /// conclude anything about what an earlier ballot could have chosen.
     /// Identical to [`QuorumSystem::is_phase2_quorum`] under
     /// [`QuorumSystem::Majority`]. A voter outside `members` never counts.
-    /// Under a grid this is one acceptor of every column — the
-    /// row-less form an election asks; a quorum read addressed to one row is
-    /// judged by [`QuorumSystem::is_phase1_quorum_in`] with that row.
+    /// Under a grid this is any whole row — the form an election asks; a
+    /// quorum read addressed to one row is judged by
+    /// [`QuorumSystem::is_phase1_quorum_in`] with that row.
     ///
     /// # Panics
     ///
@@ -447,8 +440,8 @@ impl QuorumSystem {
     /// Whether `voters` form a **Phase-1** quorum over `members` **in
     /// `row`**: the form a quorum read asks (#143), judged by the row it
     /// was addressed to. `None` names no row — the whole membership under a
-    /// majority, one acceptor of every column under a grid. A named row is a
-    /// quorum when it is whole.
+    /// majority, any whole row under a grid. A named row is a quorum when it
+    /// is whole.
     ///
     /// # Panics
     ///
@@ -472,17 +465,14 @@ impl QuorumSystem {
                 );
                 Self::is_majority(members, voters)
             }
-            // The named row lies wholly in `voters`, or every column holds
-            // one of them.
-            QuorumSystem::Grid { rows, cols } => {
-                if let Some(row) = row {
-                    row < rows && all_voted(grid_row(members, cols, row), voters)
-                } else {
-                    cols >= 1
-                        && (0..cols)
-                            .all(|c| grid_column(members, cols, c).any(|m| voters.contains(m)))
+            // The named row lies wholly in `voters`, or some row does
+            // (SRSM §3.2).
+            QuorumSystem::Grid { rows, cols } => match row {
+                Some(row) => row < rows && all_voted(grid_row(members, cols, row), voters),
+                None => {
+                    cols >= 1 && (0..rows).any(|r| all_voted(grid_row(members, cols, r), voters))
                 }
-            }
+            },
         };
         // A quorum is never assembled out of strangers alone.
         assert!(

@@ -347,6 +347,26 @@ pub enum Message {
         command: Command,
     },
 
+    // ---- Recovery (the `Recover` of frankenpaxos's Compartmentalized MultiPaxos) ----
+    /// A learner → the leader it follows: "my log has stalled at `slot`;
+    /// run a new round." A learner sends it when its first unchosen slot
+    /// stays put for one election timeout while it knows a chosen slot
+    /// above it (a hole). The leader at `ballot` answers with a fresh
+    /// ballot: its Phase 1 reports what any acceptor voted at `slot` and
+    /// its gap fill proposes a `Noop` where nothing was voted, so the hole
+    /// closes with no `Accept` re-send. The leader ignores a `Recover`
+    /// below its own first unchosen slot: the learner pulls that range
+    /// from a peer instead (`specs/tla/grid-recover/`, rule 2).
+    Recover {
+        /// Sender: the stalled learner.
+        from: NodeId,
+        /// The leader ballot the learner follows. A `Recover` at any other
+        /// ballot is stale and ignored.
+        ballot: Ballot,
+        /// The learner's first unchosen slot.
+        slot: Slot,
+    },
+
     // ---- Catch-up (commit replay) ----
     /// Lagging node → an up-to-date peer: "I am behind; send me every decided slot
     /// at or after `from_slot`." A follower emits this when a `Heartbeat.commit`
@@ -535,6 +555,7 @@ impl Message {
             Message::Promise { from, .. }
             | Message::Accepted { from, .. }
             | Message::Nack { from, .. }
+            | Message::Recover { from, .. }
             | Message::CatchUpRequest { from, .. }
             | Message::CatchUpResponse { from, .. }
             | Message::TrimmedTo { from, .. }
@@ -563,6 +584,7 @@ impl Message {
             Message::Accepted { .. } => "Accepted",
             Message::Nack { .. } => "Nack",
             Message::Commit { .. } => "Commit",
+            Message::Recover { .. } => "Recover",
             Message::CatchUpRequest { .. } => "CatchUpRequest",
             Message::CatchUpResponse { .. } => "CatchUpResponse",
             Message::TrimmedTo { .. } => "TrimmedTo",

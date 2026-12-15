@@ -43,10 +43,10 @@ fn a_grid_admits_exactly_what_it_tiles_from_two_by_two() {
     }
 }
 
-/// A Phase-2 quorum is one whole column, a Phase-1 quorum one acceptor of
-/// every column, and votes from two columns never add up.
+/// A Phase-2 quorum is one whole column, a Phase-1 quorum one whole row
+/// (SRSM §3.2), and votes from two columns never add up.
 #[test]
-fn a_column_decides_and_one_acceptor_of_each_column_elects() {
+fn a_column_decides_and_a_row_elects() {
     // Three rows of two: columns {0, 2, 4} and {1, 3, 5}.
     let grid = QuorumSystem::grid(3, 2);
     let members: Vec<u8> = (0..6).collect();
@@ -66,10 +66,14 @@ fn a_column_decides_and_one_acceptor_of_each_column_elects() {
         !grid.is_phase2_quorum(&members, &set(&[0, 2, 3, 5])),
         "votes from two columns never add up"
     );
-    assert!(grid.is_phase1_quorum(&members, &set(&[0, 3])));
+    assert!(grid.is_phase1_quorum(&members, &set(&[2, 3])));
+    assert!(
+        !grid.is_phase1_quorum(&members, &set(&[0, 3])),
+        "one acceptor of every column is no row"
+    );
     assert!(
         !grid.is_phase1_quorum(&members, &set(&[0, 2, 4])),
-        "a Phase-1 quorum holds an acceptor of every column"
+        "a column is no row"
     );
     assert_eq!(grid.row_of(7), Some(1));
     assert!(grid.is_phase1_quorum_in(&members, &set(&[2, 3]), Some(1)));
@@ -171,10 +175,10 @@ fn a_seal_asks_one_voter_in_each_row_of_a_grid() {
         !grid.is_phase1_seal(&members, &set(&[0, 2, 3])),
         "the row {{4, 5}} heard nothing"
     );
-    assert!(grid.is_phase1_seal(&members, &set(&[0, 3, 4])));
+    assert!(grid.is_phase1_seal(&members, &set(&[0, 2, 3, 4])));
     assert!(
-        !grid.is_phase1_seal(&members, &set(&[0, 2, 4])),
-        "one voter in each row is no seal without a Phase-1 quorum"
+        !grid.is_phase1_seal(&members, &set(&[0, 3, 4])),
+        "one voter in each row is no seal without a whole row"
     );
     assert!(
         !grid.is_phase1_seal(&members, &set(&[0, 7, 9])),

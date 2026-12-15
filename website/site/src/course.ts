@@ -96,7 +96,7 @@ export const LESSONS: Lesson[] = [
     page: "quorums",
     runs: ["base", "election", "column-down", "stuck-column", "two-shapes"],
     labs: ["grid-column"],
-    tlc: { model: "grid-move", config: "move", states: 710, checks: "a round that a down acceptor stalls is chosen in the end, on a 2 x 3 grid, once the leader moves it column by column with a doubling wait" },
+    tlc: { model: "grid-recover", config: "live", states: 2570, checks: "every replica learns every slot on a 2 x 2 grid with one acceptor and one proxy leader down and one lost message, once each new round gives a slot the next proxy leader and the next column", date: "2026-12-15" },
   },
   {
     id: "compartments",

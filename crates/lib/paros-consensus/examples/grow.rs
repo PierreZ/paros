@@ -367,8 +367,8 @@ fn grow_to_five(cluster: &mut Cluster, leader: NodeId) {
     check(cluster, 4);
 }
 
-/// Stage 4: a grid. A full column decides a slot, one acceptor of each
-/// column elects, and a full row reads.
+/// Stage 4: a grid. A full column decides a slot, a full row elects, and a
+/// full row reads.
 fn grow_to_a_grid(cluster: &mut Cluster, leader: NodeId) {
     println!("\n== 4. the journal grows to a grid of six");
     let grid = AcceptorConfig::new(NODES.to_vec(), GRID);
@@ -378,9 +378,10 @@ fn grow_to_a_grid(cluster: &mut Cluster, leader: NodeId) {
     cluster.take_delivered();
     let slot = write(cluster, leader, 4);
     let delivered = cluster.take_delivered();
-    // The slot picks the column that votes on it. The `Accept` goes to the
-    // two acceptors of that column only, never to the six.
-    let column = grid.column_of(slot).expect("a grid");
+    // The slot and the ballot pick the column that votes on it. The
+    // `Accept` goes to the two acceptors of that column only, never to the
+    // six.
+    let column = grid.column_of(slot, ballot.round).expect("a grid");
     let voters = grid.phase2_addressees(Some(column));
     assert_eq!(voters.len(), 2, "a column of a 2x3 grid");
     assert_eq!(
@@ -442,7 +443,7 @@ fn add_proxies_and_replicas(cluster: &mut Cluster, leader: NodeId) {
     let slot = write(cluster, leader, 5);
     let delivered = cluster.take_delivered();
     // The slot picks the proxy leader, and that one alone decided a slot.
-    let proxy_id = ProxyId::of(slot, 2).expect("two proxies");
+    let proxy_id = counted.proxy_of(slot, ballot.round).expect("two proxies");
     for (id, before) in proxies.into_iter().zip(decided) {
         let more = usize::from(id == proxy_id);
         assert_eq!(
@@ -457,7 +458,8 @@ fn add_proxies_and_replicas(cluster: &mut Cluster, leader: NodeId) {
         [Party::Proxy(proxy_id)],
         "the leader sends one Accept, to the proxy leader, and none to an acceptor"
     );
-    let voters = counted.phase2_addressees(counted.column_of(slot));
+    let round = cluster.node(leader).ballot().round;
+    let voters = counted.phase2_addressees(counted.column_of(slot, round));
     assert_eq!(
         recipients(&delivered, Party::Proxy(proxy_id), "Accept"),
         parties(&voters),

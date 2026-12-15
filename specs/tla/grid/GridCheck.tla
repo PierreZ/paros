@@ -7,8 +7,8 @@
 (* Constants:                                                              *)
 (*   MinN   the smallest membership.                                       *)
 (*   MaxN   the largest membership.                                        *)
-(*   Slack  0: the Phase-1 count of the code. 1: a control, Phase 1 asks   *)
-(*          for no acceptor of a column.                                   *)
+(*   Slack  0: the Phase-1 quorum of the code. 1: a control, a row may     *)
+(*          miss one acceptor.                                             *)
 (***************************************************************************)
 EXTENDS Grid
 
@@ -36,8 +36,8 @@ Spec == Init /\ [][Next]_vars
 \* Every layout of the check is admitted (`QuorumSystem::admits`).
 Admits == GridAdmits(M, cols)
 
-\* The Phase-1 count is tight: a set that misses one column misses that
-\* column's Phase-2 quorum, on every layout.
+\* The Phase-1 quorum is tight: a row that misses one acceptor misses that
+\* acceptor's column, on every layout.
 Tight == \E P \in GridQ1(M, cols, 1), C \in Q2 : P \cap C = {}
 
 \* Paxos safety: every Phase-1 quorum meets every Phase-2 quorum
@@ -57,15 +57,12 @@ Survives(f) ==
 Tolerated == IF Rows <= cols THEN Rows - 1 ELSE cols - 1
 ToleratedIsExact == Survives(Tolerated) /\ ~Survives(Tolerated + 1)
 
-\* One acceptor down in every column leaves a Phase-1 quorum and no Phase-2
-\* quorum: a write needs a whole column, so the grid survives no member down
-\* in every column (#1257 (quorum everywhere) counts the full column as the
-\* paper's write quorum).
+\* One acceptor down in every column leaves no Phase-2 quorum: a write
+\* needs a whole column (the paper's write quorum).
 NoColumnSurvivesOneDownEach ==
   \A D \in {S \in SUBSET GridMembers(M) :
             \A j \in 0..(cols - 1) : Cardinality(S \cap GridColumn(M, cols, j)) = 1} :
-    /\ \E P \in Q1 : P \cap D = {}
-    /\ ~\E C \in Q2 : C \cap D = {}
+    ~\E C \in Q2 : C \cap D = {}
 
 \* Not true of the grid: two rows do not meet. This is why an election
 \* seals each row (`is_phase1_seal`, `reads/`). TLC must find two rows that

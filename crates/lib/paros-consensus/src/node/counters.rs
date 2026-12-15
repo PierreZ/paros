@@ -74,6 +74,12 @@ pub struct NodeCounters {
     /// driver that forgets the timeout sees this count grow; a test that
     /// elects by hand with no clock may ignore it.
     pub ticks_without_election_timeout: u64,
+    /// `Recover`s this node sent as a learner whose log stalled under a
+    /// leader it follows (`node/recover.rs`).
+    pub recovers_sent: u64,
+    /// New rounds this node opened as a leader on a stalled log: its own,
+    /// or a learner's `Recover` (`node/recover.rs`).
+    pub recover_rounds: u64,
 }
 
 impl ColocatedNode {

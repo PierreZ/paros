@@ -13,12 +13,12 @@
 # Phase-1 quorum. `ToleratedIsExact`, `tolerated_failures`
 # (`min(rows - 1, cols - 1)`) is the largest number of failures, wherever they
 # are, that leaves a Phase-1 and a Phase-2 quorum.
-# `NoColumnSurvivesOneDownEach` (#1257 (quorum everywhere)): one acceptor down
-# in every column leaves a Phase-1 quorum and no Phase-2 quorum. Also `Tight`
+# `NoColumnSurvivesOneDownEach`: one acceptor down in every column leaves no
+# Phase-2 quorum. Also `Tight`
 # and `Admits`.
 grid            pass       ci
-# Control: Phase 1 asks for no acceptor of a column, on layouts of four
-# members or more. `CrossIntersect` fails.
+# Control: a Phase-1 quorum may miss one acceptor of its row, on layouts of
+# four members or more. `CrossIntersect` fails.
 grid_slack      violation  ci
 # `Phase1Meets`: two Phase-1 quorums meet. It fails: two rows of a 2 x 2 grid
 # do not meet.

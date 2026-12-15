@@ -35,12 +35,11 @@
 //!   `C_b`'s addressees in the slot's column, `reply_to` still naming
 //!   itself and `config` stripped (an acceptor-bound `Accept` carries
 //!   none; the acceptors' wire is what it was). A duplicate at an **open**
-//!   round re-fans-out — P2b-idempotent, and what a leader's re-send relies
-//!   on. A delegation at a round this proxy
+//!   round re-fans-out — P2b-idempotent. A delegation at a round this proxy
 //!   remembers **closed** at that ballot is ignored: the leader learns the
-//!   decision from the `Commit`, or takes the round back
-//!   ([`crate::ColocatedNode::take_back_delegated`]) if the `Commit` was
-//!   lost — liveness is the leader's, never a proxy's re-`Commit`.
+//!   decision from the `Commit`, or opens a new round when its log stalls
+//!   (`node/recover.rs`) — liveness is the leader's, never a proxy's
+//!   re-`Commit`.
 //! - **In: an `Accepted`** — folded only from an addressee of the round's
 //!   column, at the round's ballot and command (the same guard the leader's
 //!   own `on_accepted` draws). A Phase-2 quorum in the column decides the
@@ -359,7 +358,7 @@ impl ProxyLeader {
             self.counters.ignored += 1;
             return;
         }
-        let column = self.belief.config().column_of(slot);
+        let column = self.belief.config().column_of(slot, ballot.round);
         if let Some(round) = self.rounds.by_slot().get(&slot) {
             // Every open round runs at the ballot this proxy works for,
             // and this delegation is at that ballot.

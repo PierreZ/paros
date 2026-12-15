@@ -34,10 +34,6 @@ use paros_consensus::{
     Value,
 };
 
-/// How many times a leader gives one slot again to a proxy leader that does
-/// not answer, before it runs the slot itself. A driver chooses this number.
-const TAKE_BACK_AFTER: u64 = 3;
-
 /// How many batches one process may drain in one pump, and how many packets
 /// one [`Cluster::settle`] may deliver. A healthy example is far below
 /// both; a run that reaches one has a loop.
@@ -477,20 +473,17 @@ impl Cluster {
     /// misses.
     ///
     /// `tick` is not the whole beat of a node. The core sends each message
-    /// one time, and the driver asks for each re-send:
+    /// one time, and the driver asks for each re-send to the matchmakers:
     ///
-    /// - `resend_pending`: the `Accept`s of the open rounds, so a member
-    ///   that lost one votes without an election;
-    /// - `take_back_delegated`: the leader runs a slot itself when its
-    ///   proxy leader did not answer [`TAKE_BACK_AFTER`] re-sends;
     /// - `resend_matchmaking`: the open request of a campaign or of a
     ///   membership probe to the matchmakers that did not answer;
     /// - `resend_gc`: the open garbage-collection request, the same way.
     ///
     /// Each call does nothing when nothing is open, and a call that a
     /// driver skips costs time only, never safety. A driver that makes none
-    /// of them waits for an election timeout after a lost `Accept` or a
-    /// lost request to a matchmaker.
+    /// of them waits for an election timeout after a lost request to a
+    /// matchmaker. A lost `Accept` is never re-sent: one election timeout
+    /// later the leader opens a new round (`tick` runs the clock).
     ///
     /// The two requests to the matchmakers are asked again before `tick`:
     /// a request that this `tick` opens is in the batch already, and a
@@ -501,8 +494,6 @@ impl Cluster {
             node.resend_matchmaking();
             node.resend_gc();
             node.tick();
-            node.resend_pending();
-            node.take_back_delegated(TAKE_BACK_AFTER);
         }
         for replica in self.replicas.values_mut() {
             replica.tick();

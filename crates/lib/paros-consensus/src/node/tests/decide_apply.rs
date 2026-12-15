@@ -1,5 +1,4 @@
 use super::*;
-use crate::contract::limits::COLUMN_MOVE_RESENDS;
 
 #[test]
 fn leader_streams_multiple_slots_and_all_nodes_agree() {
@@ -238,12 +237,7 @@ fn a_driver_named_column_is_the_round_s_column() {
             .is_empty(),
         "the leader is outside the named column and casts no vote"
     );
-    nodes[0].resend_pending();
-    assert_eq!(
-        sent_to(&drain(&mut nodes[0]), "Accept"),
-        vec![NodeId(2), NodeId(5)]
-    );
-    // The slot's own column {0, 3} decides nothing for this round.
+    // A vote from outside the named column decides nothing for this round.
     let ballot = nodes[0].ballot();
     nodes[0].step(accepted(3, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
     assert_eq!(chosen_at(&nodes[0], 0), None);
@@ -251,108 +245,147 @@ fn a_driver_named_column_is_the_round_s_column() {
     for n in &nodes {
         assert_eq!(chosen_at(n, 0), Some(val(10)));
     }
-    // `None` is exactly `propose`: slot 1 -> column 1 = {1, 4}.
+    // `None` is exactly `propose`: slot 1 goes to column c of its ballot,
+    // {c, 3 + c}, the leader (node 0) not sending to itself.
+    let c = nodes[0]
+        .acceptors()
+        .column_of(Slot(1), ballot.round)
+        .expect("a grid names a column");
     assert!(matches!(
         nodes[0].propose_in(entry(1, 2, 20), None, Delegation::Auto),
         ProposeResult::Accepted(Slot(1))
     ));
-    assert_eq!(
-        sent_to(&drain(&mut nodes[0]), "Accept"),
-        vec![NodeId(1), NodeId(4)]
-    );
+    let column: Vec<NodeId> = [c, 3 + c]
+        .into_iter()
+        .map(|n| NodeId(u64::try_from(n).expect("a small id")))
+        .filter(|n| *n != NodeId(0))
+        .collect();
+    assert_eq!(sent_to(&drain(&mut nodes[0]), "Accept"), column);
 }
 
-/// Re-send the leader's open rounds `times` times and return what it sent
-/// on the last call.
-fn resend(node: &mut ColocatedNode, times: u64) -> Vec<(NodeId, Message)> {
-    let mut sent = Vec::new();
-    for _ in 0..times {
-        node.resend_pending();
-        sent = drain(node);
-    }
-    sent
-}
-
-/// A stuck round moves to the next column (#1663 (the leader picks a live
-/// column)): after `COLUMN_MOVE_RESENDS` re-sends with no decision the same
-/// slot, ballot and command go to column `c + 1`, the old column's votes
-/// stop counting, and the new column decides it.
+/// A stuck round heals by a new round (`node/recover.rs`): with one
+/// acceptor of its column silent, the leader re-sends nothing; after one
+/// election timeout with the round open it campaigns at a fresh ballot,
+/// whose Phase 1 reports the vote and re-proposes the command in the next
+/// column, which decides it.
 #[test]
-fn a_stuck_round_moves_to_the_next_column() {
+fn a_stuck_round_heals_by_a_new_round() {
     let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
     make_leader(&mut nodes, 0);
-    // Slot 0 goes to column 0 = {0, 3}; node 3 never answers.
+    let first_ballot = nodes[0].ballot();
+    let c = nodes[0]
+        .acceptors()
+        .column_of(Slot(0), first_ballot.round)
+        .expect("a grid names a column");
+    let silent = NodeId(u64::try_from(c + 3).expect("a small id"));
     assert!(matches!(
         nodes[0].propose(entry(1, 1, 10)),
         ProposeResult::Accepted(Slot(0))
     ));
     let first = drain(&mut nodes[0]);
-    assert_eq!(sent_to(&first, "Accept"), vec![NodeId(3)]);
-    let waited = resend(&mut nodes[0], COLUMN_MOVE_RESENDS - 1);
-    assert_eq!(sent_to(&waited, "Accept"), vec![NodeId(3)], "it waits");
-    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(0)));
-    let moved = resend(&mut nodes[0], 1);
-    assert_eq!(nodes[0].proposer.rounds().column(Slot(0)), Some(Some(1)));
-    assert_eq!(nodes[0].proposer.rounds().by_slot()[&Slot(0)].moves(), 1);
-    assert!(
-        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
-            .accepted_by()
-            .expect("colocated")
-            .is_empty(),
-        "the leader's own vote was column 0's and does not count in column 1"
-    );
-    assert!(
-        sent_to(&moved, "Accept").ends_with(&[NodeId(1), NodeId(4)]),
-        "the move sends the Accept to the new column"
-    );
-    // A late vote from the old column counts for nothing.
-    let ballot = nodes[0].ballot();
-    nodes[0].step(accepted(3, ballot, 0, command_fingerprint(&ucmd(1, 1, 10))));
-    assert_eq!(chosen_at(&nodes[0], 0), None);
-    deliver_filtered(&mut nodes, moved, |to, _| to != NodeId(3));
-    for n in nodes.iter().filter(|n| n.config().id != NodeId(3)) {
-        assert_eq!(chosen_at(n, 0), Some(val(10)));
+    deliver_filtered(&mut nodes, first, |to, _| to != silent);
+    assert_eq!(chosen_at(&nodes[0], 0), None, "the column lacks one vote");
+    // The beats reach every node but the silent one, and their acks keep
+    // the leader's `CheckQuorum` window.
+    let beat = |nodes: &mut Vec<ColocatedNode>| {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        assert!(
+            sent.iter().all(|(_, m)| m.kind() != "Accept"),
+            "the leader never re-sends an Accept"
+        );
+        deliver_filtered(nodes, sent, |to, _| to != silent);
+    };
+    nodes[0].set_election_timeout(3);
+    for _ in 0..2 {
+        beat(&mut nodes);
     }
-    assert!(
-        nodes[0].proposer.rounds().by_slot().is_empty(),
-        "a decided round is closed"
-    );
+    assert!(nodes[0].is_leader(), "it waits one election timeout");
+    nodes[0].tick();
+    assert!(!nodes[0].is_leader(), "the stalled log opens a new round");
+    assert!(nodes[0].ballot() > first_ballot);
+    assert_eq!(nodes[0].counters().recover_rounds, 1);
+    // The new campaign wins with the silent node still silent; the slot
+    // goes to another column at the new round and is chosen there.
+    let campaign = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, campaign, |to, _| to != silent);
+    assert!(nodes[0].is_leader());
+    nodes[0].advance_recovery();
+    let recovery = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, recovery, |to, _| to != silent);
+    assert_eq!(chosen_at(&nodes[0], 0), Some(val(10)));
 }
 
-/// Each move of a round doubles its wait, and the move wraps from the last
-/// column to the first: a round with two dead columns of three reaches the
-/// live one, and a round whose columns are all slow stops moving.
+/// A follower with a hole under a chosen slot asks its leader for a new
+/// round after one election timeout, at the slot of the hole and the
+/// ballot it follows; the leader ignores a `Recover` at another ballot or
+/// below its own first unchosen slot.
 #[test]
-fn each_move_doubles_the_wait_and_wraps_around() {
-    let mut nodes: Vec<ColocatedNode> = (0..6).map(grid_node).collect();
+fn a_hole_sends_recover_and_the_leader_judges_it() {
+    let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    // Slot 2 goes to column 2 = {2, 5}.
-    for i in 0..3 {
-        let _ = nodes[0].propose(entry(1, i + 1, 10 + u8::try_from(i).expect("small")));
-    }
-    let _ = drain(&mut nodes[0]);
-    let column = |n: &ColocatedNode| n.proposer.rounds().column(Slot(2));
-    let _ = resend(&mut nodes[0], COLUMN_MOVE_RESENDS);
-    assert_eq!(column(&nodes[0]), Some(Some(0)), "column 2 wraps to 0");
-    let _ = resend(&mut nodes[0], 2 * COLUMN_MOVE_RESENDS - 1);
-    assert_eq!(column(&nodes[0]), Some(Some(0)), "the second wait is twice");
-    let _ = resend(&mut nodes[0], 1);
-    assert_eq!(column(&nodes[0]), Some(Some(1)));
-    let _ = resend(&mut nodes[0], 4 * COLUMN_MOVE_RESENDS - 1);
-    assert_eq!(
-        column(&nodes[0]),
-        Some(Some(1)),
-        "the third wait is four times"
+    let leading = nodes[0].ballot();
+    // Slot 0 is lost on its way to node 2; slot 1 reaches it.
+    let _ = nodes[0].propose(entry(1, 1, 10));
+    let lost = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, lost, |to, _| to != NodeId(2));
+    let _ = nodes[0].propose(entry(1, 2, 20));
+    pump(&mut nodes, 0);
+    assert_eq!(chosen_at(&nodes[2], 0), None);
+    assert_eq!(chosen_at(&nodes[2], 1), Some(val(20)));
+    // Node 2 hears the leader's beats (so it does not campaign) but its
+    // pulls are lost, so the hole stays.
+    nodes[2].set_election_timeout(2);
+    let beat = |nodes: &mut [ColocatedNode; 3]| {
+        nodes[0].tick();
+        let sent = drain(&mut nodes[0]);
+        deliver_filtered(nodes, sent, |_, m| m.kind() != "CatchUpRequest");
+        nodes[2].tick();
+        drain(&mut nodes[2])
+    };
+    assert!(beat(&mut nodes).iter().all(|(_, m)| m.kind() != "Recover"));
+    let sent = beat(&mut nodes);
+    assert!(
+        sent.iter().any(|(to, m)| *to == NodeId(0)
+            && *m
+                == Message::Recover {
+                    from: NodeId(2),
+                    ballot: leading,
+                    slot: Slot(0),
+                }),
+        "the hole asks the leader for a new round: {sent:?}"
     );
-    let _ = resend(&mut nodes[0], 1);
-    assert_eq!(column(&nodes[0]), Some(Some(2)));
-    assert_eq!(nodes[0].proposer.rounds().by_slot()[&Slot(2)].moves(), 3);
+    assert_eq!(nodes[2].counters().recovers_sent, 1);
+    // The leader knows slot 0 chosen: the learner pulls it instead.
+    nodes[0].step(Message::Recover {
+        from: NodeId(2),
+        ballot: leading,
+        slot: Slot(0),
+    });
+    assert!(nodes[0].is_leader(), "a chosen slot opens no new round");
+    // A stale ballot opens none either.
+    nodes[0].step(Message::Recover {
+        from: NodeId(2),
+        ballot: ballot(leading.round - 1, 1),
+        slot: Slot(5),
+    });
+    assert!(nodes[0].is_leader(), "a stale Recover opens no new round");
+    // At its ballot and above its prefix, a new round opens.
+    nodes[0].step(Message::Recover {
+        from: NodeId(2),
+        ballot: leading,
+        slot: Slot(2),
+    });
+    assert!(!nodes[0].is_leader(), "the Recover opens a new round");
+    assert!(nodes[0].ballot() > leading);
+    assert_eq!(nodes[0].counters().recover_rounds, 1);
 }
 
-/// A delegated round is its proxy's: it never moves while it stays
-/// delegated, and the re-sends write nothing.
+/// A proxy deployment picks the proxy and the column of each slot by the
+/// pair rule (`AcceptorConfig::column_of`): a new round moves a slot whose
+/// proxy is silent to the next proxy.
 #[test]
-fn a_delegated_round_does_not_move() {
+fn a_new_round_moves_a_slot_to_the_next_proxy() {
     let mut nodes: Vec<ColocatedNode> = (0..6)
         .map(|id| {
             let mut storage = MemStorage::for_node(id, &[0, 1, 2, 3, 4, 5]);
@@ -362,43 +395,24 @@ fn a_delegated_round_does_not_move() {
         })
         .collect();
     make_leader(&mut nodes, 0);
+    let round = nodes[0].ballot().round;
     assert!(matches!(
         nodes[0].propose(entry(1, 1, 10)),
         ProposeResult::Accepted(Slot(0))
     ));
     let _ = drain(&mut nodes[0]);
-    assert!(
-        nodes[0].proposer.rounds().by_slot()[&Slot(0)]
-            .proxy()
-            .is_some()
-    );
-    for _ in 0..4 * COLUMN_MOVE_RESENDS {
-        nodes[0].resend_pending();
-        let ready = nodes[0].ready();
-        assert!(ready.writes().is_empty(), "a re-delegation writes nothing");
-        ready.advance();
-    }
-    let round = &nodes[0].proposer.rounds().by_slot()[&Slot(0)];
-    assert_eq!(round.column(), Some(0));
-    assert_eq!(round.moves(), 0);
-    assert!(round.proxy().is_some());
-    // Taken back after many re-delegations, the round waits its whole budget
-    // in its own column before it moves: the proxy was the dead party.
-    let taken = nodes[0].take_back_delegated(1);
-    assert_eq!(taken.len(), 1, "the stalled delegated round is taken back");
-    let _ = drain(&mut nodes[0]);
-    for _ in 0..COLUMN_MOVE_RESENDS - 1 {
-        nodes[0].resend_pending();
-        let _ = drain(&mut nodes[0]);
-    }
-    let round = &nodes[0].proposer.rounds().by_slot()[&Slot(0)];
-    assert!(round.proxy().is_none(), "the round is colocated now");
-    assert_eq!(round.column(), Some(0), "a taken-back round waits first");
-    nodes[0].resend_pending();
-    let _ = drain(&mut nodes[0]);
+    let proxy = nodes[0].proposer.rounds().by_slot()[&Slot(0)]
+        .proxy()
+        .expect("a proxy deployment delegates");
+    assert_eq!(Some(proxy), nodes[0].acceptors().proxy_of(Slot(0), round));
     assert_eq!(
-        nodes[0].proposer.rounds().by_slot()[&Slot(0)].column(),
-        Some(1),
-        "then it moves like any colocated round"
+        nodes[0].acceptors().proxy_of(Slot(0), round + 1),
+        nodes[0].acceptors().proxy_of(Slot(1), round),
+        "one more round is one more pair"
+    );
+    assert_ne!(
+        nodes[0].acceptors().proxy_of(Slot(0), round + 1),
+        Some(proxy),
+        "the next round picks the other proxy"
     );
 }

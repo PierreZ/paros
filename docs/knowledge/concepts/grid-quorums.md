@@ -1,9 +1,9 @@
 # Grid quorums
 
-Group: Quorums. Status: verified 2026-12-08.
+Group: Quorums. Status: written 2026-12-15.
 
-Lay the acceptors out in a grid. A whole **column** decides a slot; a Phase 1 needs one acceptor
-of **every** column. Each slot's Phase 2 goes to one column only, so each acceptor sees `1 / cols`
+Lay the acceptors out in a grid. A whole **column** decides a slot; a Phase 1 needs a whole
+**row**. Each slot's Phase 2 goes to one column only, so each acceptor sees `1 / cols`
 of the commands and the acceptor tier's throughput grows with `cols` ([SRSM §3.2]). paros builds
 only this full-column grid of the paper (Pierre, 2026-12-07, #1662 (keep only the full-column
 grid)). The acceptor partitions of #532 (a majority of one column decides) and the free `acks`
@@ -26,19 +26,22 @@ a quorum system where **position**, not count, decides membership in a quorum ([
 |---|---|---|
 | The layout `rows × cols` | `QuorumSystem::Grid { rows, cols }` in the configuration | yes, bound to the ballot |
 | A member's place | member `i` of the sorted membership sits at `(i / cols, i % cols)` | derived |
-| A slot's column | `slot % cols` (`QuorumSystem::column_of`) | derived |
-| A round's column | recorded in the open `Round` (`Round::column`), with a move count | no |
+| A slot's column at a round | `(slot + round) / p mod cols`, `p` the proxy count or 1 (`AcceptorConfig::column_of`) | derived |
+| A round's column | recorded in the open `Round` (`Round::column`) | no |
 
 The layout is a pure function of the configuration, so every node derives the same grid. The
-core has no RNG, so a slot's column is the modulus, not a draw (the `column_of` doc; frankenpaxos
-draws `grid.randomWriteQuorum()`).
+core has no RNG, so a slot's column is a function of the slot and the leader's round, not a draw
+(the `column_of` doc; frankenpaxos moves a round-robin counter on each `Phase2a`). A new round
+gives the slot the next pair of proxy and column, so a slot meets every column in `p * cols`
+rounds (`specs/tla/grid-recover/`).
 
 **The quorums** (the `QuorumSystem::Grid` doc):
 
 - **Phase 2:** every acceptor of one column.
-- **Phase 1:** one acceptor of every column (any full row is one) ([SRSM §3.2]; [FPaxos §4]).
-- A Phase-1 quorum holds an acceptor of each column, so it meets every Phase-2 quorum by
-  construction. Acks from two columns never add up.
+- **Phase 1:** every acceptor of one row ([SRSM §3.2]: "every row = a read quorum";
+  [FPaxos §4]).
+- A row and a column share exactly one acceptor, so every Phase-1 quorum meets every Phase-2
+  quorum. Acks from two columns never add up, and promises from two rows never add up.
 - **A read:** one row (`row_of`).
 
 `QuorumSystem::admits` takes a grid of two rows and two columns at least (the paper's
@@ -64,28 +67,25 @@ flowchart LR
 
 A `3 × 2` grid: six acceptors, two columns of three.
 
-1. The leader opens slot `s` in column `s % cols` and sends its `Accept` to that column only
+1. The leader at round `n` opens slot `s` in the column of the pair `s + n` and sends its `Accept`
+   to that column only
    (`phase2_addressees`).
 2. The accepts of the whole column decide the slot (`has_phase2_quorum_in`). An `Accepted` from
    outside the round's column is not counted (`is_phase2_addressee`).
-3. An election sends `Prepare` to everyone (which column will answer is not known ahead) and
-   needs one promise in every column.
+3. An election sends `Prepare` to everyone (which row will answer is not known ahead) and needs
+   the promises of one whole row.
 4. A quorum read addressed to a row is answered by that row (`row_of`;
    [leaderless reads](leaderless-reads.md)).
 
 ## 5. Recovery flow
 
 - **A stuck column.** A column with one acceptor down holds its slots, and the apply walk stalls
-  behind the first. The core moves a round that stayed open for its budget of re-sends to the
-  next column, `(c + 1) % cols`, with the same slot, ballot and command
-  (`ColocatedNode::resend_pending`, `move_stalled_rounds`, #1663 (move a stalled round in the
-  core)). The budget is `COLUMN_MOVE_RESENDS` = 3 re-sends, and it doubles with each move of the
-  round, up to `COLUMN_MOVE_BACKOFF_CAP` = 6 doublings (`contract/limits.rs`,
-  `Rounds::stalled_in_column`). A delegated round does not move: its proxy leader owns it.
-  `specs/tla/grid-move/` checks that the round is chosen once a live column exists, with three
-  controls: no move, a move among two columns only, and no doubling.
-- **A leader change.** Phase 1 holds one acceptor of every column, so it meets the Phase-2
-  quorum of every column at every lower ballot. The P2c merge works unchanged.
+  behind the first. The leader never sends the `Accept` again. One election timeout later a new
+  round opens (`node/recover.rs`, frankenpaxos's `Recover`), and its ballot gives the slot the
+  next column. Its Phase 1 finds the slot's vote in the old column, so the new column proposes the
+  same value ([pipelining and recovery](pipelining-and-resend.md)).
+- **A leader change.** Phase 1 holds a whole row, so it meets the Phase-2 quorum of every
+  column at every lower ballot. The P2c merge works unchanged.
 - **A reconfiguration between grids, or between a grid and a majority.** Phase 1 needs a
   Phase-1 quorum of every configuration in the history, so a row of the old grid too
   ([matchmaking](matchmaking.md)). On an old full-column grid it also needs one promise in each
@@ -95,13 +95,11 @@ A `3 × 2` grid: six acceptors, two columns of three.
 ## 6. Why it is safe
 
 The FPaxos argument ([FPaxos §3]) needs only Phase-1 ∩ Phase-2 ≠ ∅. In a grid that intersection
-is inside one column, true for any `rows` and `cols`: a Phase-1 quorum holds one acceptor of every
-column. `CrossIntersect` of `specs/tla/grid/GridCheck.tla` checks it on every layout up to nine members.
+is one acceptor, true for any `rows` and `cols`: a row holds one acceptor of every column. `CrossIntersect` of `specs/tla/grid/GridCheck.tla` checks it on every layout up to nine members.
 
-Moving a round is safe for the same reason (the doc of `move_round_to`, `node/phase2.rs`): inside one ballot a slot has one
-value, so votes left in the old column are harmless; every column is a Phase-2 quorum group and
-every Phase-1 quorum meets each of them, so a later election finds the value or proves it was not
-chosen. Slots are independent, so the new column needs no backfill.
+A new round on another column is safe for the same reason: it is an ordinary ballot, and its
+Phase 1 (a row) meets the column that may have chosen the slot, so it finds the value or proves it
+was not chosen.
 
 `QuorumSystem::admits` refuses a layout that does not tile the membership (`rows * cols == n`),
 because a short row or column would let a predicate answer for a cell that does not exist. It
@@ -111,14 +109,14 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 ## 7. Liveness
 
 - Steady state survives no failure **in a column**: one dead acceptor freezes its column until
-  the leader moves the round to a live column.
-- An election needs one live acceptor in every column. A dead column stops elections, and so
+  a new round moves the slot to the next column.
+- An election needs one whole live row. One dead acceptor in each row stops elections, and so
   stops every later reconfiguration; the leader refuses one (`ReconfigureRefusal::Unproven`,
   `specs/tla/reconfig-guards/`) and keeps writing on the live columns.
 - During a change of members, an election also needs one live acceptor in each row of every
   old grid in its history (the seal, #1209).
 - Which acceptors fail matters, not only how many ([WPaxos §3.1]: `Fmin` and `Fmax`).
-- `min(rows, cols) - 1` failures anywhere leave a live column and a live member of each column
+- `min(rows, cols) - 1` failures anywhere leave a live row and a live column
   (`tolerated_failures`, `specs/tla/grid/GridCheck.tla`). One acceptor down in **every** column
   leaves no Phase-2 quorum (`NoColumnSurvivesOneDownEach`). A Phase 2 that waits for a whole
   column is the paper's write-all inside a column: it is the one exception to the journal's rule
@@ -127,7 +125,7 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 ## 8. Costs
 
 - Each acceptor processes `1 / cols` of the commands ([SRSM §3.2]).
-- An election and a quorum read need answers from every column: a larger Phase 1. [SRSM §3.2]
+- An election and a quorum read need a whole row: `cols` answers. [SRSM §3.2]
   calls it an acceptable trade, "since Phase 1 only runs on leader failure".
 - The `paros-bench` load generator's `--topology 3x1,3x2,3x3` compared a majority with grids on
   one seed (added as a `parosctl bench` flag in commit `eb75cbf`; both tools are at the tag
@@ -139,10 +137,10 @@ stops at its first fault, and an `n × 1` grid is a write-all.
 |---|---|
 | The quorum system | `paros-consensus/src/membership/quorum_system.rs`: `QuorumSystem::Grid`, `grid`, `column_of`, `row_of`, `is_phase1_quorum_in`, `is_phase2_quorum_in`, `phase2_addressees` |
 | The configuration's view | `paros-consensus/src/membership/acceptor_config.rs`: `has_phase1_quorum_in`, `has_phase2_quorum_in`, `column_of` |
-| Moving a stuck round | `paros-consensus/src/node/policy.rs`: `ColocatedNode::resend_pending`, `move_stalled_rounds`; `proposer/rounds.rs`: `Rounds::stalled_in_column`, `column_move_budget`; `contract/limits.rs`: `COLUMN_MOVE_RESENDS`, `COLUMN_MOVE_BACKOFF_CAP` |
+| Moving a stuck slot | `paros-consensus/src/node/recover.rs`: a new round on a stalled log; `membership/acceptor_config.rs`: `column_of(slot, round)` |
 | The column choice | `ColocatedNode::propose_in` (a column away from slow members, #361 (slow machines)) |
 | The sim's draw | `paros-sim/src/shape/quorum.rs`: `QuorumPolicy::Grid`, `grid_layouts` (at the tag `v0.2.0-alpha.1`) |
-| The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-move/`: the column move |
+| The TLA+ models | `specs/tla/grid/Grid.tla`: the quorums as sets, shared by `reads/`, `multi-paxos/` and the other models of the core; `grid/GridCheck.tla`: `CrossIntersect` and `tolerated_failures` on every layout up to nine members (#1102 (rework 1.13)); `grid-recover/`: every slot meets a live column by new rounds |
 
 The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
 
@@ -154,10 +152,9 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   The Phase-2 rule of the oracles is written again from the papers (`oracle/quorum.rs`,
   `Phase2Rule`), and a test agrees with `AcceptorConfig::has_phase2_quorum` on every subset of
   small systems.
-- Walk sites "cluster: a round ran on a column the driver named" and "cluster: a leader moved a
-  stuck round to another column" (a tick whose `resend_pending` moved a round); core probes "phase2: a leader moves a
-  stuck round to another column", "phase2: a moved round is chosen", "phase2: an Accepted from
-  outside the round's column or configuration is not counted".
+- Walk sites "cluster: a round ran on a column the driver named" and "cluster: a leader opened
+  a new round on a stalled log"; core probes "recover: a stalled log opens a new round" and
+  "phase2: an Accepted from outside the round's column or configuration is not counted".
 - The trace rule "a ballot wins on half of its grid" (`cluster/trace/rules.rs`).
 
 **Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
@@ -179,19 +176,15 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 **Divergences from the sources:**
 
-- frankenpaxos, in its flexible mode, picks a random grid write quorum; paros uses `slot % cols`, so a successor or a
-  restarted leader re-derives the same column.
+- frankenpaxos moves a round-robin counter for each `Phase2a`. paros keys the column on
+  `slot + round`, so each new round gives a stalled slot the next column; the counter can give the
+  lowest open slot the same down column at every round (`grid-recover/`, control `live_counter`).
 - [WPaxos §3.1] builds its grid on zones. paros's grid is positional over sorted ids and cannot
   express zone survival. The core has no zones now (removed on 2026-12-02,
   `docs/architecture/05-failure-model-and-zones.md` §5).
 
 ## 10. Pitfalls
 
-- **A round that flips forever.** A move resets the round's tally, so the new column must collect
-  all its acks inside the budget. Under load, a budget of one to three re-sends was shorter than a
-  round trip: a `Grid { rows: 3, cols: 2 }` leader moved its rounds 9,844 times and the apply
-  walk stalled at slot 14 of 19 decided (CI run 38823114601 at `629aa62`). The doubling budget
-  fixed it; `grid-move/` check `move_flat` is its control.
 - **Two column-mates that duel.** An unbounded `contest_overwrite` let two acceptors of one
   column of a `Grid{2,2}` contest a slot until the deadline. Each contest now runs once per
   acceptor (#396, commit `e5dfd6a`, witness 256737527381630171).

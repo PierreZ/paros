@@ -1,211 +1,11 @@
 //! The node's **driver-policy** methods: the moves a driver makes on its
-//! own clock or judgement (re-send, take back a delegated round, step down,
-//! campaign above a ballot, the election timeout, a grown pool). Each one has
+//! own clock or judgement (advance a recovery, step down, campaign above a
+//! ballot, the election timeout, a grown pool). Each one has
 //! an honest contract and decides nothing the protocol needs.
 
-use super::{
-    Ballot, ColocatedNode, MatchmakerId, NodeId, NodeRole, ProxyId, QuorumSystem, Round, Slot,
-};
-use crate::contract::limits::COLUMN_MOVE_RESENDS;
+use super::{Ballot, ColocatedNode, MatchmakerId, NodeId, NodeRole};
 
 impl ColocatedNode {
-    /// Re-broadcast a fair bounded page of this leader's in-flight `Accept`
-    /// rounds. A no-op on a node that is not the leader, and on a leader with
-    /// nothing pending.
-    ///
-    /// **The driver is expected to call this on each heartbeat beat**, right after
-    /// [`ColocatedNode::tick`] — that is what lets a peer that lost the original
-    /// `Accept` (or was down when it went out) catch up without waiting for an
-    /// election.
-    ///
-    /// **Skipping a call is always safe.** Re-sending is pure optimization:
-    /// nothing in Paxos safety depends on it, because the round's first broadcast
-    /// already went out and a round that never gathers a quorum is simply
-    /// *undecided*, which is a state the protocol is built to survive. A skipped
-    /// round stalls until a later call re-sends it, or until an election recovers
-    /// it. That is precisely why this is a *method* rather than something `tick`
-    /// does implicitly: the decision to skip is the one whose rare omission makes
-    /// the #54 election hole reachable — an undecided slot sitting *below* a
-    /// decided one, which no environmental fault can produce on its own (a
-    /// partition takes slots away in contiguous runs, never one here and one
-    /// there) and which the `Control::Noop` gap fill exists to close. The
-    /// deterministic simulation drives exactly that by skipping calls; production
-    /// never skips.
-    ///
-    /// **A delegated round is re-delegated** (#142): its re-send goes to
-    /// the proxy it was handed to, whose re-fan-out is P2b-idempotent, and
-    /// the round counts the re-delegation so a proxy that never answers
-    /// becomes visible ([`ColocatedNode::take_back_delegated`]).
-    ///
-    /// **A round that waits too long for its column moves to the next one**
-    /// (Compartmentalized Paxos §3.2: Phase 2 goes to "an arbitrary column").
-    /// On a grid one dead acceptor stops its column, so a colocated round
-    /// re-sent [`COLUMN_MOVE_RESENDS`] times without a decision moves to
-    /// column `(c + 1) % cols`: the same slot, ballot and command, its tally
-    /// started again in the new column. Each move doubles the wait before
-    /// the next one ([`COLUMN_MOVE_BACKOFF_CAP`]), so a round whose columns
-    /// are all slow stops moving once the wait outlasts the delay. The move
-    /// is always safe: inside one ballot a slot has one value, so the votes
-    /// left in the old column are harmless; every Phase-1 quorum meets every
-    /// column, so a later election finds the value or proves it was not
-    /// chosen. Slots are independent, so the new column needs no backfill.
-    /// A delegated round does not move: its votes are the proxy's, and the
-    /// leader takes it back first ([`ColocatedNode::take_back_delegated`]).
-    /// `specs/tla/grid-move/` checks that the rule ends a slot with any one
-    /// acceptor down, and its controls that a rule that skips a column does
-    /// not.
-    ///
-    /// [`COLUMN_MOVE_RESENDS`]: crate::contract::limits::COLUMN_MOVE_RESENDS
-    /// [`COLUMN_MOVE_BACKOFF_CAP`]: crate::contract::limits::COLUMN_MOVE_BACKOFF_CAP
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0)))]
-    pub fn resend_pending(&mut self) {
-        self.assert_landed();
-        if self.role != NodeRole::Leader {
-            return;
-        }
-        let marks = self.durable_marks();
-        let pending = self
-            .proposer
-            .rounds_mut()
-            .resend_page(self.limits.resend_page);
-        // A re-send carries the leadership's own rounds, nothing else.
-        assert!(
-            pending.iter().all(|accept| accept.ballot == self.ballot),
-            "a re-sent Accept runs at the leader's ballot"
-        );
-        for accept in pending {
-            // The same column the round was opened against: a re-send never
-            // widens a grid round to another column — and the same proxy.
-            self.send_accept(
-                accept.slot,
-                accept.ballot,
-                accept.command,
-                accept.column,
-                accept.proxy,
-            );
-        }
-        self.move_stalled_rounds();
-        self.assert_marks_monotone(marks);
-        self.assert_invariants();
-    }
-
-    /// Move each colocated grid round that waited out its budget in its
-    /// column to the next column (see [`ColocatedNode::resend_pending`]).
-    fn move_stalled_rounds(&mut self) {
-        let QuorumSystem::Grid { cols, .. } = self.belief.config().quorum_system() else {
-            return;
-        };
-        for slot in self
-            .proposer
-            .rounds()
-            .stalled_in_column(COLUMN_MOVE_RESENDS)
-        {
-            let Some(column) = self
-                .proposer
-                .rounds()
-                .by_slot()
-                .get(&slot)
-                .and_then(Round::column)
-            else {
-                continue;
-            };
-            assert!(column < cols, "a round runs in a column of the grid");
-            let next = (column + 1) % cols;
-            let moved = self.move_round_to(slot, next);
-            // A grid has two columns or more, so the next one is another.
-            assert!(moved, "a stalled colocated round moves to the next column");
-            if let Some(round) = self.proposer.rounds().by_slot().get(&slot) {
-                assert!(
-                    round.column() == Some(next),
-                    "a moved round runs in its new column"
-                );
-            }
-        }
-    }
-
-    /// **Take back** every delegated round re-delegated at least
-    /// `after_resends` times without the proxy's `Commit` arriving, and run
-    /// each colocated from here on (#142). A no-op on a node that is not
-    /// the leader, on a deployment without proxies, and while every
-    /// delegated round is young.
-    ///
-    /// **The driver is expected to call this each beat**, right after
-    /// [`ColocatedNode::resend_pending`], with its own budget: how many
-    /// re-delegations a proxy may swallow is driver policy (a tunable, born
-    /// buggified), not a constant of the state machine, exactly as the
-    /// repair budget is. Liveness under a dead proxy is the leader's, and
-    /// this is the whole of it: the fallback is always today's colocated
-    /// Phase 2. **Skipping a call is always safe** — a delegated round
-    /// nobody takes back is simply undecided until its proxy answers or the
-    /// next leadership recovers it — and so is taking a round back early:
-    /// the proxy may still decide it behind this call, and two fan-outs of
-    /// one `(slot, ballot, command)` are P2b-idempotent, so the two
-    /// verdicts can only agree.
-    ///
-    /// Returns the rounds it took back, each with the proxy it was
-    /// delegated to — what a driver reports and an oracle counts; empty
-    /// whenever the call was a no-op.
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, after_resends)))]
-    pub fn take_back_delegated(&mut self, after_resends: u64) -> Vec<(Slot, ProxyId)> {
-        self.assert_landed();
-        if self.role != NodeRole::Leader {
-            return Vec::new();
-        }
-        let marks = self.durable_marks();
-        let mut taken = Vec::new();
-        for slot in self.proposer.rounds().stalled_delegations(after_resends) {
-            if let Some(proxy) = self
-                .proposer
-                .rounds()
-                .by_slot()
-                .get(&slot)
-                .and_then(Round::proxy)
-            {
-                self.take_back(slot);
-                taken.push((slot, proxy));
-            }
-        }
-        // A round taken back is colocated (or already decided and closed).
-        assert!(
-            taken.iter().all(|(slot, _)| self
-                .proposer
-                .rounds()
-                .by_slot()
-                .get(slot)
-                .is_none_or(|r| r.proxy().is_none())),
-            "a round taken back runs colocated"
-        );
-        assert!(
-            taken
-                .iter()
-                .all(|(_, proxy)| proxy.is_in(self.belief.config().proxy_count())),
-            "a round was delegated only to a deployed proxy"
-        );
-        // Read from the rounds, apart from `stalled_delegations` (#269): no
-        // delegation past the budget stays with its proxy.
-        assert!(
-            self.proposer
-                .rounds()
-                .by_slot()
-                .values()
-                .all(|r| r.proxy().is_none() || r.resends() < after_resends),
-            "no delegation past the take-back budget stays delegated"
-        );
-        self.assert_marks_monotone(marks);
-        self.assert_invariants();
-        taken
-    }
-
     /// Advance the next bounded page of deferred chosen-prefix application or
     /// inherited leader-recovery rounds after the caller has fully processed
     /// the previous [`crate::Ready`] batch. A no-op when neither continuation exists.
@@ -249,10 +49,10 @@ impl ColocatedNode {
     /// [`crate::journal::Control::Noop`].
     ///
     /// In the deterministic simulation this is the decision that makes an
-    /// undecided slot **permanent**: the hole a skipped
-    /// [`resend_pending`](ColocatedNode::resend_pending) leaves behind heals for as long
-    /// as its holder keeps re-proposing it, and stops healing the moment that node
-    /// stops being leader (#54) — and the leadership churn it creates is what
+    /// undecided slot wait for the next leader: the hole a lost `Accept`
+    /// leaves behind heals by a new round of the leader that holds it
+    /// (`node/recover.rs`), and after a step-down by the next leader's
+    /// Phase 1 and gap fill (#54); the leadership churn it creates is what
     /// #67's arc needs.
     ///
     /// # Panics

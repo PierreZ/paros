@@ -43,11 +43,11 @@ acceptor, and two values are chosen.
 | Shape | Phase 1 (election, read) | Phase 2 (write) |
 |---|---|---|
 | majority, 3 acceptors | 2 of 3 | 2 of 3 |
-| grid, rows × columns, each at least 2 | one acceptor of every column | one full column |
+| grid, rows × columns, each at least 2 | one full row | one full column |
 
 <aside class="callout" data-tag="What it does not do">
 <ul>
-<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots. After a few re-sends with no answer, the leader moves the slot to the next column, and it waits twice as long before each later move of that slot (<code>ColocatedNode::resend_pending</code>).</li>
+<li>In a grid a write needs the full column, so a column with a dead node chooses none of its slots at that ballot. The leader never sends an Accept again: when the log stalls, a new round gives the slot the next column (the column of slot s is (s + round) mod columns), so a dead node costs one round.</li>
 <li>No other shape: a quorum system is a majority or the grid of Compartmentalized Paxos.</li>
 </ul>
 </aside>

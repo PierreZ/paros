@@ -1,0 +1,163 @@
+//! The node's **recovery by a new round** (the `Recover` of frankenpaxos's
+//! Compartmentalized MultiPaxos): a log that stalls asks the leader for a
+//! fresh ballot, and the leader never re-sends an `Accept`.
+//!
+//! A log **stalls** when its first unchosen slot stays put while the node
+//! knows a chosen slot above it (a hole), or, on the leader, while one of
+//! its rounds is still open. After one election timeout at the same slot,
+//! a follower sends `Recover` to the leader it follows, and the leader (on
+//! its own stall, or on a `Recover` at or above its own first unchosen
+//! slot) opens a campaign at a fresh ballot with the configuration it
+//! leads. The new ballot's Phase 1 reports every vote at the stalled slot,
+//! and its gap fill proposes a `Noop` where nothing was voted, so the hole
+//! closes whatever Phase-2 message was lost or whichever acceptor died.
+//! A slot below the leader's first unchosen slot is chosen already: the
+//! learner pulls it from a peer on the leader's beat (`node/replication.rs`)
+//! and the leader ignores the `Recover`.
+//!
+//! `specs/tla/grid-recover/` checks that these two rules end every slot
+//! with up to f acceptors and one proxy down, and its controls that a
+//! leader that serves every `Recover` without the watermark rule, or a
+//! learner that never pulls from a peer, does not.
+
+use super::{Ballot, ColocatedNode, Message, NodeRole, Slot};
+use crate::matchmaker::RegistrationKind;
+
+/// The stall a node watches: the first unchosen slot it saw stalled and the
+/// ticks it stayed there. Volatile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RecoverClock {
+    at: Option<Slot>,
+    ticks: u64,
+}
+
+impl RecoverClock {
+    /// One more tick stalled at `at`; returns the ticks stalled there. A
+    /// stall at another slot starts the count again.
+    fn advance(&mut self, at: Slot) -> u64 {
+        if self.at != Some(at) {
+            self.at = Some(at);
+            self.ticks = 0;
+        }
+        self.ticks = self.ticks.saturating_add(1);
+        self.ticks
+    }
+
+    /// The log moved or does not stall: nothing to watch.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The stall at the watched slot was acted on: wait a full timeout
+    /// again before the next act.
+    fn restart(&mut self) {
+        self.ticks = 0;
+    }
+}
+
+impl ColocatedNode {
+    /// Whether this node's log stalls: a hole under a chosen slot, or, on
+    /// the leader, a round still open.
+    fn log_stalls(&self) -> bool {
+        self.replica.chosen_gap().is_some()
+            || (self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty())
+    }
+
+    /// Per-tick recover clock. A node without an election clock never
+    /// recovers by itself: a test that elects by hand drives it.
+    pub(super) fn tick_recover(&mut self) {
+        if self.election_timeout == 0 || !self.log_stalls() {
+            self.recover.clear();
+            return;
+        }
+        let at = self.first_unchosen();
+        if self.recover.advance(at) < self.election_timeout {
+            return;
+        }
+        self.recover.restart();
+        match self.role {
+            NodeRole::Leader => self.recover_by_new_round(),
+            NodeRole::Follower => {
+                let Some(leader) = self.leader.filter(|leader| *leader != self.config.id) else {
+                    // No leader to ask: the election clock heals it.
+                    return;
+                };
+                probe!(
+                    reachable,
+                    "recover: a learner whose log stalled asks its leader for a new round"
+                );
+                self.counters.recovers_sent = self.counters.recovers_sent.saturating_add(1);
+                let recover = Message::Recover {
+                    from: self.config.id,
+                    ballot: self.ballot,
+                    slot: at,
+                };
+                self.send(leader, recover);
+            }
+            // A campaign is a new round already.
+            NodeRole::Candidate => {}
+        }
+    }
+
+    /// A learner's `Recover`: a new round when this node leads at `ballot`
+    /// and does not know `slot` chosen. Anything else is stale or served by
+    /// the learner's pull.
+    pub(super) fn on_recover(&mut self, ballot: Ballot, slot: Slot) {
+        if self.role != NodeRole::Leader || ballot != self.ballot {
+            probe!(
+                reachable,
+                "recover: a Recover that names no leadership of this node is ignored"
+            );
+            return;
+        }
+        if slot < self.first_unchosen() {
+            // The slot is chosen here: the learner pulls it from a peer on
+            // the next beat, whose `commit` names it.
+            probe!(
+                reachable,
+                "recover: the leader ignores a Recover below its first unchosen slot"
+            );
+            return;
+        }
+        self.recover_by_new_round();
+    }
+
+    /// Open a campaign at a fresh ballot with the configuration this leader
+    /// leads. A leader that its own reconfiguration removed resigns
+    /// instead: a node campaigns only as a member, and the next leader's
+    /// Phase 1 recovers the slot.
+    fn recover_by_new_round(&mut self) {
+        assert!(
+            self.role == NodeRole::Leader,
+            "only a leader opens a recovery round"
+        );
+        self.counters.recover_rounds = self.counters.recover_rounds.saturating_add(1);
+        if !self.is_acceptor() {
+            probe!(
+                reachable,
+                "recover: a leader outside its configuration resigns on a stalled log"
+            );
+            self.become_follower(None);
+            return;
+        }
+        if self.next_campaign_round().is_none() {
+            // The round space is exhausted: no fresh ballot exists.
+            return;
+        }
+        probe!(reachable, "recover: a stalled log opens a new round");
+        let previous = self.ballot;
+        self.open_campaign(RegistrationKind::Belief, self.belief.config().clone());
+        assert!(
+            self.role == NodeRole::Candidate,
+            "a recovery round reopens the campaign"
+        );
+        assert!(
+            self.ballot > previous,
+            "a recovery round campaigns strictly above the leadership it replaces"
+        );
+        assert!(
+            self.proposer.rounds().by_slot().is_empty(),
+            "a recovery round abandons the old ballot's rounds"
+        );
+    }
+}

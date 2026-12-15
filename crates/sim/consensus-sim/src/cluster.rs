@@ -36,7 +36,6 @@ use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
 use paros_consensus::Limits;
-use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -45,7 +44,9 @@ use paros_consensus::journal::{
 use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest, ToMatchmaker,
 };
-use paros_consensus::membership::{AcceptorConfig, MatchmakerId, ProxyId, QuorumSystem};
+use paros_consensus::membership::{
+    AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem,
+};
 use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
@@ -103,8 +104,6 @@ pub mod reach {
     pub const TRIM_JUMP: &str = "cluster: a node jumped to a trim point";
     /// A proxy leader committed a slot.
     pub const PROXY_COMMIT: &str = "cluster: a proxy leader committed a slot";
-    /// A leader took back a round it delegated to a proxy.
-    pub const TAKE_BACK: &str = "cluster: a leader took back a delegated round";
     /// A proxy leader relayed a `Nack` to the leader that delegated the
     /// round.
     pub const PROXY_NACK: &str = "cluster: a proxy leader relayed a Nack";
@@ -156,8 +155,8 @@ pub mod reach {
     pub const DEAF_LEADER: &str = "cluster: a leader missed a message that would depose it";
     /// A leader move met a leadership that a higher ballot passed.
     pub const PASSED_LEADER: &str = "cluster: a move met a leader that a higher ballot passed";
-    /// A leader moved a stuck round to another column.
-    pub const MOVED_ROUND: &str = "cluster: a leader moved a stuck round to another column";
+    /// A leader opened a new round on a stalled log (`node/recover.rs`).
+    pub const RECOVER_ROUND: &str = "cluster: a leader opened a new round on a stalled log";
     /// A client sent a write again at a position it wrote before.
     pub const RETRY: &str = "cluster: a client retried a write";
     /// A disk lost the value of a chosen record.
@@ -330,10 +329,6 @@ pub enum Action {
     StepDown,
     /// A leader moves the journal to another acceptor configuration.
     Reconfigure,
-    /// A leader's re-send timer fires a few times in a row, as a fast timer
-    /// does (`ColocatedNode::resend_pending`): a stalled round of a grid
-    /// moves to the next column.
-    Resend,
     /// A disk loses the value of one record and keeps its identity; a
     /// scrub may find it while the node runs.
     Rot,
@@ -356,7 +351,6 @@ const ACTIONS: &[Action] = &[
     Action::Truncate,
     Action::Read,
     Action::StepDown,
-    Action::Resend,
     Action::Rot,
     Action::Retire,
     Action::Admit,
@@ -389,8 +383,6 @@ pub struct Cluster {
     wiped: BTreeSet<MatchmakerId>,
     /// The highest leader uuid a client used.
     next_uuid: u128,
-    /// The rounds a proxy may swallow before its leader takes them back.
-    take_back_after: u64,
     /// The re-sends a proxy gives a round before it evicts it.
     expire_after: u64,
     /// One crash before a persist in this many drains: drawn per seed.
@@ -426,6 +418,12 @@ pub struct Cluster {
     /// retirement check runs, and the node that asked the check
     /// (`Cluster::release_held_check`).
     held_for_check: Option<(MatchmakerId, NodeId)>,
+    /// A steer: the member that an owner starved of its bootstrap before it
+    /// crashed, and the generation of the set it lacks. Until that set is
+    /// no longer in force, or the member serves it, the walk does not crash
+    /// that member, so the owners heal it by a handover of the set to
+    /// itself (`reach::OWNER_SELF_HANDOVER`) and not by a spare.
+    starved_member: Option<(MatchmakerId, MatchmakerGeneration)>,
     /// The late nodes each node and each replica admitted to its pool. The deployment's
     /// registry is durable: a node that boots admits them again.
     admitted: BTreeMap<NodeId, BTreeSet<NodeId>>,
@@ -467,7 +465,6 @@ impl Model for Cluster {
             Action::Claim
             | Action::Truncate
             | Action::Reconfigure
-            | Action::Resend
             | Action::Retire
             | Action::Handover => [2, 1, 0],
             Action::StepDown | Action::Rot | Action::Usurp => [2, 0, 0],
@@ -504,7 +501,6 @@ impl Model for Cluster {
             Action::Claim => self.claim(cx),
             Action::StepDown => self.step_down(cx),
             Action::Usurp => self.usurp(cx),
-            Action::Resend => self.resend_burst(cx),
             Action::Truncate => self.truncate(cx),
             Action::Read => self.read(cx),
             Action::Reconfigure => self.reconfigure(cx),
@@ -614,6 +610,12 @@ impl Model for Cluster {
     fn node_weight(&self, party: &Party) -> u32 {
         match *party {
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
+            Party::Matchmaker(id)
+                if self.matchmaker(id).live.is_some()
+                    && self.starved_member.is_some_and(|(m, _)| m == id) =>
+            {
+                0
+            }
             _ => 1,
         }
     }
@@ -647,13 +649,13 @@ impl Model for Cluster {
             Party::Replica(id) => self.replica_mut(id).live = None,
             Party::Owner(index) => self.crash_owner(index),
             Party::Matchmaker(id) => {
-                if self.may_wipe(id) && cx.rng().chance(1, 3) {
-                    sometimes!(
-                        self.matchmaker(id).generation().0 > 0,
-                        reach::MATCHMAKER_WIPED_LATER
-                    );
-                    self.wiped.insert(id);
-                    self.matchmaker_mut(id).wipe();
+                // The last spare is kept for a matchmaker that a handover
+                // brought into a later generation: a crash at generation 0
+                // seldom leaves room for a wipe there.
+                let last_spare = self.wiped.len() as u64 + 1 >= self.flavor.matchmaker_spares;
+                let keep = last_spare && self.matchmaker(id).generation().0 == 0;
+                if !keep && self.may_wipe(id) && cx.rng().chance(1, 3) {
+                    self.wipe_matchmaker(id);
                 } else {
                     self.matchmaker_mut(id).live = None;
                 }
@@ -715,10 +717,10 @@ impl Model for Cluster {
     fn calm(&mut self, cx: &mut Cx<'_, Self>) {
         // The last loss of the chaos: every `Accept`
         // and `Accepted` in flight. The network may lose any message, and a
-        // round whose messages are lost decides by the driver's re-send, a
-        // take-back or a new election; with no crash or election after the
-        // loss, only the re-send is left (`Mutant::NoResend`, which the
-        // liveness judge must see).
+        // round whose messages are lost decides only by a new round: the
+        // leader's own, one election timeout later, or one a learner's
+        // `Recover` asks for (`Mutant::NoRecover`, which the liveness judge
+        // must see).
         cx.drop_where(|envelope| {
             matches!(
                 envelope.msg,
@@ -902,7 +904,6 @@ impl Cluster {
         let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares).map(NodeId).collect();
         let config = AcceptorConfig::new(members.clone(), flavor.quorum);
         let rule = Phase2Rule::new(&members, flavor.quorum);
-        let take_back_after = 1 + cx.rng().below(3);
         let expire_after = 1 + cx.rng().below(BUDGET_SPREAD);
         let crash_odds = if cx.rng().chance(1, 2) {
             CRASH_ODDS
@@ -933,7 +934,6 @@ impl Cluster {
             calmed: false,
             wiped: BTreeSet::new(),
             next_uuid: 0,
-            take_back_after,
             expire_after,
             crash_odds,
             proxy_answers,
@@ -946,6 +946,7 @@ impl Cluster {
             removed: BTreeSet::new(),
             checking: None,
             held_for_check: None,
+            starved_member: None,
             admitted: BTreeMap::new(),
             proxy_admitted: BTreeMap::new(),
             matchmakers_admitted: BTreeMap::new(),
@@ -1885,9 +1886,8 @@ impl Cluster {
                 self.drain_proxy(id, cx);
             }
         }
-        let resend = self.flavor.mutant != Some(Mutant::NoResend);
+        let no_recover = self.flavor.mutant == Some(Mutant::NoRecover);
         let matchmaking = self.flavor.matchmakers > 0;
-        let after = self.take_back_after;
         for id in self.pool.clone() {
             if self.skips_tick(id, cx) {
                 continue;
@@ -1895,37 +1895,23 @@ impl Cluster {
             let Some(node) = self.node_mut(id).live.as_mut() else {
                 continue;
             };
+            if no_recover && node.is_leader() {
+                // The planted bug: a leader with no election clock.
+                node.set_election_timeout(0);
+            }
+            let recovered = node.counters().recover_rounds;
             node.tick();
+            sometimes!(
+                node.counters().recover_rounds > recovered,
+                reach::RECOVER_ROUND
+            );
             if node.needs_election_timeout() {
                 node.set_election_timeout(TIMEOUT_MIN + cx.rng().below(TIMEOUT_SPREAD));
             }
-            if resend {
-                // Per slot, so a round that closes in the same call does not
-                // hide another one's move.
-                let moves = |node: &ColocatedNode| -> Vec<(u64, u64)> {
-                    node.proposer()
-                        .rounds()
-                        .by_slot()
-                        .iter()
-                        .map(|(slot, round)| (slot.0, round.moves()))
-                        .collect()
-                };
-                let before = moves(node);
-                node.resend_pending();
-                let shifted = moves(node).iter().any(|(slot, after)| {
-                    before
-                        .iter()
-                        .find(|(s, _)| s == slot)
-                        .is_some_and(|(_, was)| after > was)
-                });
-                sometimes!(shifted, reach::MOVED_ROUND);
-                if matchmaking {
-                    node.resend_matchmaking();
-                    node.resend_gc();
-                }
+            if matchmaking {
+                node.resend_matchmaking();
+                node.resend_gc();
             }
-            let taken = node.take_back_delegated(after);
-            sometimes!(!taken.is_empty(), reach::TAKE_BACK);
             self.drain_node(id, cx);
         }
         self.tick_owners(cx);
@@ -2213,29 +2199,6 @@ impl Cluster {
                 self.drain_replica(id, cx);
             }
             Party::Proxy(_) | Party::Matchmaker(_) | Party::Owner(_) => {}
-        }
-    }
-
-    /// A leader's re-send timer fires up to `2 * COLUMN_MOVE_RESENDS` times
-    /// in a row, each beat as a driver makes it: `resend_pending`, then
-    /// `take_back_delegated`. The leader is a passed one first
-    /// ([`Cluster::pick_leader`]): a passed leader that moves a stalled
-    /// round, or takes a delegated one back, cannot record it.
-    fn resend_burst(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some(leader) = self.pick_leader(cx) else {
-            return;
-        };
-        let after = self.take_back_after;
-        let times = 1 + cx.rng().below(2 * COLUMN_MOVE_RESENDS);
-        for _ in 0..times {
-            // A drain can crash the node (a fault of the disk).
-            let Some(node) = self.node_mut(leader).live.as_mut() else {
-                return;
-            };
-            node.resend_pending();
-            let taken = node.take_back_delegated(after);
-            sometimes!(!taken.is_empty(), reach::TAKE_BACK);
-            self.drain_node(leader, cx);
         }
     }
 
@@ -2658,11 +2621,12 @@ impl Traced<'_> {
 }
 
 /// The bugs of `mutant` that rewrite the messages of a node's batch.
-fn plant(mutant: Option<Mutant>, batch: &mut [(Audience, Message)]) {
+fn plant(mutant: Option<Mutant>, batch: &mut Vec<(Audience, Message)>) {
     match mutant {
         Some(Mutant::HideVotes) => hide_votes(batch),
         Some(Mutant::HideWatermark) => hide_watermarks(batch),
         Some(Mutant::HideFaulty) => hide_faulty(batch),
+        Some(Mutant::NoRecover) => batch.retain(|(_, m)| !matches!(m, Message::Recover { .. })),
         _ => {}
     }
 }

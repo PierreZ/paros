@@ -110,17 +110,15 @@ impl Cluster {
         }
     }
 
-    /// One beat of the clock on every running node: `tick`, then the
-    /// re-send of the open rounds. The core sends each `Accept` one time,
-    /// so a driver that does not call `resend_pending` waits for an
-    /// election after each lost message. A deployment with matchmakers or
-    /// proxy leaders has three more calls on its beat
+    /// One beat of the clock on every running node: `tick`. The core sends
+    /// each `Accept` one time: a slot that a lost message stalls heals by a
+    /// new round, which the leader opens one election timeout later. A
+    /// deployment with matchmakers has two more calls on its beat
     /// (`paros-consensus/examples/common/cluster.rs`, `Cluster::tick`).
     fn tick(&mut self) {
         for id in NODES {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.tick();
-                node.resend_pending();
             }
         }
         self.settle();

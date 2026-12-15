@@ -24,6 +24,7 @@ mod query;
 mod quorum_reads;
 pub mod ready;
 mod reconfigure;
+mod recover;
 mod replication;
 mod view;
 
@@ -34,6 +35,7 @@ pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};
 pub use self::reconfigure::{OrderResult, ReconfigureRefusal, ReconfigureResult};
+use self::recover::RecoverClock;
 pub use self::replication::HEARTBEAT_TICKS;
 use crate::acceptor::Acceptor;
 use crate::belief::Belief;
@@ -48,8 +50,8 @@ use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::RetiredHeard;
 use crate::matchmaking::{Matchmaking, MembershipProbe};
-use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId, QuorumSystem};
-use crate::proposer::{Proposer, Round};
+use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
+use crate::proposer::Proposer;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
 use crate::replica::Replica;
 use crate::replica::catch_up::CatchUp;
@@ -389,6 +391,10 @@ pub struct ColocatedNode {
     /// ([`PULL_FALLBACK_BEATS`]). `0` beats is a fresh pull.
     pull_index: Option<Slot>,
     pull_beats: u64,
+    /// The recover clock (`node/recover.rs`): the first unchosen slot of
+    /// the stall this node watches, and the ticks it has stalled there.
+    /// Volatile: a restart watches afresh.
+    recover: RecoverClock,
     /// The open pull of this node's learner: a `TrimmedTo` is taken only
     /// when it answers a request below its point (#1100 (contract and
     /// assertions)). Volatile.
@@ -545,6 +551,7 @@ impl ColocatedNode {
                 slot,
                 command,
             } => self.on_commit(from, ballot, slot, &command),
+            Message::Recover { ballot, slot, .. } => self.on_recover(ballot, slot),
             Message::CatchUpRequest { from, from_slot } => self.on_catchup_request(from, from_slot),
             Message::CatchUpResponse { from, entries } => self.on_catchup_response(from, entries),
             Message::TrimmedTo { from, point, state } => self.on_trimmed_to(from, point, state),
@@ -693,7 +700,7 @@ impl ColocatedNode {
             slot >= self.acceptor.first_slot(),
             "a proposal never lands below the floor"
         );
-        let column = column.or_else(|| self.belief.config().column_of(slot));
+        let column = column.or_else(|| self.belief.config().column_of(slot, self.ballot.round));
         // A fresh leadership's recovery depends on no proxy: only a settled
         // leadership delegates.
         let delegation = if self.leadership_settled() {
@@ -837,9 +844,10 @@ impl ColocatedNode {
     /// checks on its leader when the heartbeat / election counters cross their
     /// thresholds.
     ///
-    /// Re-sending a leader's still-pending `Accept`s is deliberately *not* part of
-    /// this: it is a separate decision on the same cadence, so the driver can skip
-    /// it (see [`ColocatedNode::resend_pending`]).
+    /// A leader never sends an `Accept` again. When the log stalls for an
+    /// election timeout at the same first unchosen slot, a leader opens a new
+    /// round and a follower sends [`Message::Recover`] to its leader
+    /// (`node/recover.rs`).
     ///
     /// # Panics
     ///
@@ -853,9 +861,8 @@ impl ColocatedNode {
         self.tick_count += 1;
         if self.role == NodeRole::Leader {
             // A leader beats on every tick ([`HEARTBEAT_TICKS`] is the
-            // cadence the audit's oracle assumes, not a tunable). Re-sending
-            // the un-acked `Accept`s is a *separate* decision the driver
-            // makes on the same cadence — see [`ColocatedNode::resend_pending`].
+            // cadence the audit's oracle assumes, not a tunable). The beat
+            // carries no `Accept`: a stalled slot heals by a new round.
             self.broadcast_heartbeat();
             self.assert_invariants();
             self.tick_check_quorum();
@@ -959,6 +966,8 @@ impl ColocatedNode {
             self.tick_probe();
         }
         self.tick_repair();
+        // A log stalled for an election timeout asks for a new round.
+        self.tick_recover();
         // Quorum reads: expire what outlived the window, serve the rest.
         self.tick_quorum_reads();
         // The GC preconditions can become true without a message (the last
@@ -1192,6 +1201,7 @@ impl ColocatedNode {
                 Message::Promise { from, .. }
                 | Message::Accepted { from, .. }
                 | Message::Nack { from, .. }
+                | Message::Recover { from, .. }
                 | Message::CatchUpRequest { from, .. }
                 | Message::CatchUpResponse { from, .. }
                 | Message::TrimmedTo { from, .. }

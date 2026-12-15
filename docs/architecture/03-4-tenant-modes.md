@@ -77,14 +77,14 @@ question 2 (a), and #532). The core has two acceptor layouts:
 - **The majority**: `2F+1` acceptors, any F of them may fail.
 - **The grid** `QuorumSystem::Grid { rows, cols }` of SRSM §3.2, two rows and two columns at
   least (#1664 (refuse grids below 2 x 2)). A write goes to one column and is done when the
-  whole column accepted it; an election needs one acceptor of every column; a tail read asks one
-  row. It survives `min(rows, cols) - 1` failures. A Phase 2 that waits for a whole column is
+  whole column accepted it; an election and a tail read need one whole row. It survives `min(rows, cols) - 1` failures. A Phase 2 that waits for a whole column is
   the paper's rule and the one exception to quorum everywhere (section 2.11, #1257 (quorum
   everywhere)).
-- **A stuck round moves** (#1663 (move a stalled round in the core)): the core moves a Phase-2
-  round that stays open for `COLUMN_MOVE_RESENDS` re-sends, doubled at each move, to the next
-  column, with the same slot, ballot and value (`specs/tla/grid-move/`). Inside one ballot a
-  slot has one value, and every Phase-1 quorum meets every column, so a later election finds the
+- **A stuck slot moves by a new round** (#1787 (grid and recover), 2026-12-15): the leader
+  never sends an `Accept` again. A log that stalls for an election timeout opens a new round
+  (frankenpaxos's `Recover`), and at round `n` slot `s` goes to the pair `s + n`: proxy
+  `(s + n) mod p` and column `((s + n) / p) mod cols`, so in `p * cols` rounds a slot meets every
+  pair (`specs/tla/grid-recover/`). The new round's Phase 1 meets every column, so it finds the
   value or proves it was not chosen.
 - **The word that asks for a grid** in `configure` is not designed yet (§12, L18). The
   `partitions` word left with the acceptor partitions.

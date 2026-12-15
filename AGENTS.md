@@ -760,7 +760,7 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   feature off it compiles to nothing. A probe is not an invariant: an impossible state is still
   a hard `assert!`.
 - **`paros-consensus` is never buggified**: no RNG, knob or conditional compilation. A rare-but-valid
-  decision is exposed as a method with an honest contract (`resend_pending`, `step_down`) and
+  decision is exposed as a method with an honest contract (`step_down`, `campaign`) and
   perturbed only by a caller that stops calling.
 - **Spans**: in `paros-consensus` write `#[cfg_attr(feature = "tracing", tracing::instrument(..))]`.
   Use `skip_all` plus a few cheap `fields` (node id, `from`, `round`, `slot`); entry points at

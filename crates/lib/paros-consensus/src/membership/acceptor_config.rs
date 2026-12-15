@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 #[cfg(doc)]
 use super::MatchmakerSet;
 use super::quorum_system::counted;
-use super::{MAX_ROLE_COUNT, QuorumSystem, ShapeError};
+use super::{MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 /// An acceptor configuration as registered with a matchmaker: a membership
@@ -57,6 +57,14 @@ pub struct AcceptorConfig<Id = NodeId> {
     /// read replica: it executes no command and owns no client reply (the
     /// `replica_node` module doc).
     replicas: usize,
+    /// `f`, the failures this configuration is built to survive
+    /// (Compartmentalized Paxos §2.3, §3.1, §3.2): a grid has
+    /// `rows, cols >= f + 1`, a majority `2f + 1` members or more, and a
+    /// proxy or replica tier `f + 1` members or more (or none). Bound to the
+    /// ballot like the counts. By default the smaller of one and what the
+    /// quorum system tolerates ([`AcceptorConfig::try_with_failures`] sets
+    /// another).
+    failures: usize,
 }
 
 /// The wire shape [`AcceptorConfig`] deserialises through, so a serialized
@@ -71,6 +79,22 @@ struct SerdeAcceptorConfig<Id> {
     proxies: usize,
     #[serde(default)]
     replicas: usize,
+    /// The same `usize` that the derived `Serialize` writes, so a binary
+    /// format (postcard) reads back what it wrote. A text input without
+    /// the field gets [`NO_FAILURES_FIELD`] and the default `f`.
+    #[serde(default = "no_failures_field")]
+    failures: usize,
+}
+
+/// What a serialized configuration with no `failures` field reads as: no
+/// constructed configuration has this `f`, since `f` is below the member
+/// count.
+#[cfg(feature = "serde")]
+const NO_FAILURES_FIELD: usize = usize::MAX;
+
+#[cfg(feature = "serde")]
+fn no_failures_field() -> usize {
+    NO_FAILURES_FIELD
 }
 
 #[cfg(feature = "serde")]
@@ -80,8 +104,13 @@ impl<Id: Copy + Ord> TryFrom<SerdeAcceptorConfig<Id>> for AcceptorConfig<Id> {
     /// A configuration off the wire is an input: a malformed one is refused
     /// with a decode error, never a panic.
     fn try_from(wire: SerdeAcceptorConfig<Id>) -> Result<Self, ShapeError> {
-        Self::try_new(wire.members, wire.quorum_system)?
-            .try_with_counts(wire.proxies, wire.replicas)
+        let config = Self::try_new(wire.members, wire.quorum_system)?;
+        let config = if wire.failures == NO_FAILURES_FIELD {
+            config
+        } else {
+            config.try_with_failures(wire.failures)?
+        };
+        config.try_with_counts(wire.proxies, wire.replicas)
     }
 }
 
@@ -126,11 +155,13 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         if members.is_empty() {
             return Err(ShapeError::NoMember);
         }
+        let tolerated = quorum_system.tolerated_failures(members.len());
         let config = Self {
             members,
             quorum_system,
             proxies: 0,
             replicas: 0,
+            failures: tolerated.min(1),
         };
         if !config.is_well_formed() {
             return Err(ShapeError::QuorumNotAdmitted);
@@ -172,10 +203,12 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         let n = self.members.len();
+        let tier_ok = |count: usize| count == 0 || (count >= 2 && count > self.failures);
         self.quorum_system.admits(n)
             && self.members.windows(2).all(|w| w[0] < w[1])
-            && self.proxies != 1
-            && self.replicas != 1
+            && self.failures <= self.quorum_system.tolerated_failures(n)
+            && tier_ok(self.proxies)
+            && tier_ok(self.replicas)
     }
 
     /// Whether `voters` hold a **Phase-1** quorum of this configuration —
@@ -348,17 +381,37 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         quorum
     }
 
-    /// The column `slot`'s Phase 2 is addressed to under this configuration
-    /// — [`QuorumSystem::column_of`]: `slot % cols` on a grid, `None`
-    /// otherwise.
+    /// The column the `Phase2a` of `slot` at a ballot of round `round` is
+    /// addressed to under this configuration: on a grid, column
+    /// `(k / p) % cols` of the pair index `k = slot + round`, with `p` the
+    /// proxy count (1 without proxies); `None` under a majority. The proxy
+    /// of the same `Phase2a` is `k % p` ([`AcceptorConfig::proxy_of`]).
+    ///
+    /// The paper draws the proxy and the column at random for each
+    /// `Phase2a` (SRSM §3.2); the core has no random source, so it derives
+    /// both from the slot and the ballot. Consecutive slots of one ballot
+    /// walk the pairs round robin, which spreads a stream of commands evenly
+    /// (the paper's `1 / w` per acceptor). A new round of the leader moves
+    /// each slot to the next pair, so in `p * cols` rounds a slot meets
+    /// every proxy with every column: a slot that a down proxy or a down
+    /// acceptor holds reaches a live pair at a later round (`Recover`,
+    /// `node/recover.rs`). Every party that sees the ballot (the leader, a
+    /// proxy, a reader of a trace) derives the same pair without carrying
+    /// it. `specs/tla/grid-recover/` checks the rule, and its controls that
+    /// a counter that moves on each `Phase2a`, as frankenpaxos counts its
+    /// proxies, a pair that moves the proxy and the column in lock step, or
+    /// a pair fixed by the slot, can keep one slot on a dead pair.
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn column_of(&self, slot: Slot) -> Option<usize> {
-        let column = self.quorum_system.column_of(slot);
+    pub fn column_of(&self, slot: Slot, round: u64) -> Option<usize> {
+        let proxies = u64::try_from(self.proxy_count().max(1)).unwrap_or(u64::MAX);
+        let column = self
+            .quorum_system
+            .column_of(slot.0.wrapping_add(round) / proxies);
         // A slot's column is one of this configuration's, and it holds a
         // whole Phase-2 quorum.
         if let Some(column) = column {
@@ -368,6 +421,15 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             );
         }
         column
+    }
+
+    /// The proxy the `Phase2a` of `slot` at a ballot of round `round` is
+    /// delegated to under this configuration: `(slot + round) % p`, `None`
+    /// on a deployment without proxies ([`AcceptorConfig::column_of`] has
+    /// the rule).
+    #[must_use]
+    pub fn proxy_of(&self, slot: Slot, round: u64) -> Option<ProxyId> {
+        ProxyId::of(slot, round, self.proxy_count())
     }
 
     /// Whether `node` is an acceptor a Phase-2 message in `column` is
@@ -444,10 +506,11 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// # Errors
     ///
     /// [`ShapeError::RoleCountOverCap`] if a count is above
-    /// [`MAX_ROLE_COUNT`]; [`ShapeError::RoleCountOfOne`] if a count is one:
+    /// [`MAX_ROLE_COUNT`]; [`ShapeError::RoleCountOfOne`] if a count is one;
+    /// [`ShapeError::RoleCountBelowFailures`] if a count is `f` or less:
     /// Compartmentalized Paxos deploys at least `f + 1` proxy leaders (§3.1)
-    /// and at least `f + 1` replicas (§2.3), `f >= 1`. Zero stays legal: the
-    /// role is then colocated with the node, or absent.
+    /// and at least `f + 1` replicas (§2.3). Zero stays legal: the role is
+    /// then colocated with the node, or absent.
     ///
     /// # Panics
     ///
@@ -460,6 +523,12 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
         if proxies == 1 || replicas == 1 {
             return Err(ShapeError::RoleCountOfOne);
         }
+        if [proxies, replicas]
+            .iter()
+            .any(|&count| count != 0 && count <= self.failures)
+        {
+            return Err(ShapeError::RoleCountBelowFailures);
+        }
         self.proxies = proxies;
         self.replicas = replicas;
         assert!(
@@ -467,6 +536,56 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
             "naming the counts keeps a configuration well formed"
         );
         Ok(self)
+    }
+
+    /// This configuration built to survive `f` failures, every other field
+    /// unchanged. Two configurations that differ only in `f` are two
+    /// configurations, so a change of `f` is a round change.
+    ///
+    /// # Panics
+    ///
+    /// If [`AcceptorConfig::try_with_failures`] refuses it.
+    #[must_use]
+    pub fn with_failures(self, f: usize) -> Self {
+        self.try_with_failures(f).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`AcceptorConfig::with_failures`] for an input.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeError::FailuresNotTolerated`] if the quorum system does not
+    /// survive `f` failures ([`QuorumSystem::tolerated_failures`]: a grid
+    /// needs `rows, cols >= f + 1`, a majority `2f + 1` members);
+    /// [`ShapeError::RoleCountBelowFailures`] if a proxy or replica tier has
+    /// `f` members or fewer.
+    ///
+    /// # Panics
+    ///
+    /// If the configuration is not well formed afterwards (a programmer
+    /// error).
+    pub fn try_with_failures(mut self, f: usize) -> Result<Self, ShapeError> {
+        if f > self.quorum_system.tolerated_failures(self.members.len()) {
+            return Err(ShapeError::FailuresNotTolerated);
+        }
+        if [self.proxies, self.replicas]
+            .iter()
+            .any(|&count| count != 0 && count <= f)
+        {
+            return Err(ShapeError::RoleCountBelowFailures);
+        }
+        self.failures = f;
+        assert!(
+            self.is_well_formed(),
+            "naming f keeps a configuration well formed"
+        );
+        Ok(self)
+    }
+
+    /// `f`, the failures this configuration is built to survive.
+    #[must_use]
+    pub fn failures(&self) -> usize {
+        self.failures
     }
 
     /// How many proxy leaders this configuration's leader delegates to

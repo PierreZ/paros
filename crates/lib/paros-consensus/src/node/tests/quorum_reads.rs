@@ -85,53 +85,70 @@ fn a_quorum_read_completes_on_a_row_that_is_not_a_column() {
 #[test]
 fn a_quorum_read_waits_for_the_replica_to_cover_the_watermark() {
     let mut nodes = grid_with_three_chosen();
-    // Slot 3 -> column 0 = {0, 3}. The leader self-votes; node 3 accepts but
-    // its `Accepted` is lost, so the column is not whole at the leader.
+    // Slot 3 goes to column c at the leader's ballot: {c, 3 + c}. Node
+    // `voter` = 3 + c, of row 1, accepts but its `Accepted` is lost, so the
+    // column is not whole at the leader. Node `reader`, also of row 1, reads.
+    let c = nodes[0]
+        .acceptors()
+        .column_of(Slot(3), nodes[0].ballot().round)
+        .expect("a grid names a column");
+    let voter = 3 + c;
+    let reader = 3 + (c + 1) % 3;
     assert!(matches!(
         nodes[0].propose(entry(1, 4, 40)),
         ProposeResult::Accepted(Slot(3))
     ));
     let q = drain(&mut nodes[0]);
-    deliver_filtered(&mut nodes, q, |_, m| !matches!(m, Message::Accepted { .. }));
+    let late = std::cell::RefCell::new(Vec::new());
+    deliver_filtered(&mut nodes, q, |to, m| {
+        if matches!(m, Message::Accepted { .. }) {
+            late.borrow_mut().push((to, m.clone()));
+            return false;
+        }
+        true
+    });
     assert_eq!(chosen_at(&nodes[0], 3), None);
-    assert_eq!(nodes[3].acceptor().vote_watermark(), Some(Slot(3)));
-    assert_eq!(nodes[4].acceptor().vote_watermark(), Some(Slot(2)));
+    assert_eq!(nodes[voter].acceptor().vote_watermark(), Some(Slot(3)));
+    assert_eq!(nodes[reader].acceptor().vote_watermark(), Some(Slot(2)));
 
-    // ctx 3 -> row 1 = {3, 4, 5}: node 3's watermark points past the prefix.
-    nodes[4].quorum_read(3);
-    pump(&mut nodes, 4);
+    // ctx 3 -> row 1 = {3, 4, 5}: the voter's watermark points past the prefix.
+    nodes[reader].quorum_read(3);
+    pump(&mut nodes, reader);
     assert_eq!(
-        nodes[4].quorum_reads().pending()[0].confirmed_index(),
+        nodes[reader].quorum_reads().pending()[0].confirmed_index(),
         Some(Some(Slot(3))),
-        "the row answered whole and settled on node 3's watermark"
+        "the row answered whole and settled on the voter's watermark"
     );
     assert!(
-        nodes[4].pending_read_states().is_empty(),
+        nodes[reader].pending_read_states().is_empty(),
         "slot 3 is not chosen here yet: the read waits"
     );
-    // The leader's re-send brings node 3's vote back; the decision reaches
-    // node 4 as a `Commit`, its prefix covers slot 3, and the read is served.
-    // Node 4's inbound traffic is held and stepped by hand so its buckets
-    // stay observable (a drain would consume the served read state).
-    nodes[0].resend_pending();
+    // The voter's late `Accepted` reaches the leader; the decision reaches
+    // the reader as a `Commit`, its prefix covers slot 3, and the read is
+    // served. The reader's inbound traffic is held and stepped by hand so its
+    // buckets stay observable (a drain would consume the served read state).
+    for (to, m) in late.into_inner() {
+        assert_eq!(to, NodeId(0), "an Accepted goes to the leader");
+        nodes[0].step(m);
+    }
     let q = drain(&mut nodes[0]);
     let held = std::cell::RefCell::new(Vec::new());
     deliver_filtered(&mut nodes, q, |to, m| {
-        if to == NodeId(4) {
+        if to == NodeId(u64::try_from(reader).expect("a small id")) {
             held.borrow_mut().push((to, m.clone()));
             return false;
         }
         true
     });
     assert!(
-        nodes[4].pending_read_states().is_empty(),
-        "node 4 serves no read before its held traffic arrives"
+        nodes[reader].pending_read_states().is_empty(),
+        "the reader serves no read before its held traffic arrives"
     );
     for (to, m) in held.into_inner() {
         step_at(&mut nodes, to, m);
     }
-    assert_eq!(chosen_at(&nodes[4], 3), Some(val(40)));
-    let ready = nodes[4].ready();
+    assert_eq!(chosen_at(&nodes[reader], 3), Some(val(40)));
+    let ready = nodes[reader].ready();
     assert_eq!(
         ready.read_states(),
         &[ReadState {
@@ -1169,10 +1186,11 @@ fn a_phase1_seals_each_row_of_an_old_full_grid() {
     assert_eq!(nodes[2].ballot(), b2);
     assert_eq!(*nodes[2].acceptors(), h);
 
-    // `W` is chosen under `H` without nodes 0 and 1.
+    // `W` is chosen under `H` without node 0. Its column depends on the
+    // ballot, so node 1 may vote; node 1 already promised b2 above.
     let _ = nodes[2].propose(entry(1, 2, 2));
     let q = drain(&mut nodes[2]);
-    deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0) && to != NodeId(1));
+    deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
     let w_slot = nodes[2]
         .hard_state()
         .chosen_index

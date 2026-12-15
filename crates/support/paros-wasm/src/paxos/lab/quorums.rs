@@ -13,6 +13,7 @@ use crate::paxos::level::common::open;
 use crate::paxos::level::common::propose;
 use crate::paxos::level::common::start_election as elect;
 use crate::paxos::view::AttemptView;
+use crate::paxos::view::RoleView;
 
 // ---- two of three -----------------------------------------------------------
 
@@ -163,7 +164,8 @@ pub(super) const MAJORITY: Exercise = Exercise {
 /// The extra moves of `grid-column`, by their index in its list.
 const ALPHA: usize = 0;
 const BRAVO: usize = 1;
-const RESEND: usize = 2;
+const RECOVER: usize = 2;
+const ELECT: usize = 3;
 
 /// The client's writes, in order, by the index of their extra move. Node 0
 /// leads for the whole exercise (no other node can campaign), so the n-th
@@ -176,6 +178,24 @@ fn writes(lab: &Lab) -> Vec<usize> {
             _ => None,
         })
         .collect()
+}
+
+/// Node 0 leads. A new round whose Prepares or promises were lost leaves it
+/// a candidate, and no write reaches it then.
+fn node_0_leads(lab: &Lab) -> bool {
+    lab.view_of_world()
+        .nodes
+        .iter()
+        .any(|node| node.id == 0 && node.role == Some(RoleView::Leader))
+}
+
+/// The move that makes node 0 lead again: deliver a Prepare or a promise
+/// of its round that is still in flight, else start its election again.
+fn lead_again(lab: &Lab) -> Option<Move> {
+    deliver_first(lab, |m| {
+        (m.kind == "Prepare" || m.kind == "Promise") && m.to != "n4" && m.from != "n4"
+    })
+    .or(Some(Move::Extra { index: ELECT }))
 }
 
 /// A live node holds bravo chosen at slot 1.
@@ -191,32 +211,37 @@ fn bravo_chosen_at_1(lab: &Lab) -> bool {
 
 const GRID_INTRO: &[Step] = &[
     Step {
-        says: "Node 0 starts an election. The promises cover every column, so node 0 leads.",
+        says: "Node 0 starts an election. Its promises fill a whole row, so node 0 leads.",
         play: |lab| {
             lab.act(&elect(0));
             lab.settle(|_| true);
         },
     },
     Step {
-        says: "Node 3 crashes. It is one of the two nodes of column 0.",
-        play: |lab| lab.act(&crash(3)),
+        says: "Node 4 crashes. It is one of the two nodes of column 1.",
+        play: |lab| lab.act(&crash(4)),
     },
 ];
 
-/// Slot 0 belongs to column 0 and slot 1 to column 1. The writes take the
-/// slots in order, so a write in the wrong order cannot be taken back. A lost
-/// message of slot 1 is no dead end: the leader can send its open Accepts
-/// again.
+/// At node 0's ballot 1.0, slot 0 goes to column 1 and slot 1 to column 2
+/// (the column of slot s is (s + round) mod 3). The writes take the slots in
+/// order, so a write in the wrong order cannot be taken back. A lost message
+/// of slot 1 is no dead end: a new round of node 0 proposes it again.
 const GRID_PARTS: &[Part] = &[
     Part {
-        label: "alpha is written at slot 0, in column 0",
+        label: "alpha is written at slot 0, in column 1",
         holds: |lab| writes(lab).first() == Some(&ALPHA),
-        idea: "Each slot belongs to one column. Slot 0 belongs to column 0: nodes 0 and 3.",
+        idea: "Each slot goes to one column. At ballot 1.0, slot 0 goes to column 1: nodes 1 \
+               and 4.",
         plan: "Write alpha first. It takes slot 0.",
         next: |lab| {
-            writes(lab)
-                .is_empty()
-                .then_some(Move::Extra { index: ALPHA })
+            if !writes(lab).is_empty() {
+                return None;
+            }
+            if !node_0_leads(lab) {
+                return lead_again(lab);
+            }
+            Some(Move::Extra { index: ALPHA })
         },
         dead: |lab| {
             (writes(lab).first() == Some(&BRAVO)).then_some(
@@ -226,17 +251,20 @@ const GRID_PARTS: &[Part] = &[
         },
     },
     Part {
-        label: "bravo is chosen at slot 1, in column 1",
+        label: "bravo is chosen at slot 1, in column 2",
         holds: bravo_chosen_at_1,
-        idea: "Node 3 stops only the slots of column 0. Slot 1 belongs to column 1, nodes 1 \
-               and 4, and both are up.",
-        plan: "Write bravo. Deliver its Accepts to nodes 1 and 4, then their votes.",
+        idea: "Node 4 stops only the slots of column 1. Slot 1 goes to column 2, nodes 2 \
+               and 5, and both are up.",
+        plan: "Write bravo. Deliver its Accepts to nodes 2 and 5, then their votes.",
         next: |lab| {
+            if !node_0_leads(lab) {
+                return lead_again(lab);
+            }
             if writes(lab).len() < 2 {
                 return Some(Move::Extra { index: BRAVO });
             }
-            deliver_first(lab, |m| m.slot == Some(1) && m.to != "n3")
-                .or(Some(Move::Extra { index: RESEND }))
+            deliver_first(lab, |m| m.slot == Some(1) && m.to != "n4")
+                .or(Some(Move::Extra { index: RECOVER }))
         },
         dead: |lab| {
             (writes(lab).get(1) == Some(&ALPHA)).then_some(
@@ -249,24 +277,24 @@ const GRID_PARTS: &[Part] = &[
 
 const GRID_GUIDE: &[Step] = &[
     Step {
-        says: "Write alpha. Slot 0 belongs to column 0, and node 3 is down, so alpha waits.",
+        says: "Write alpha. Slot 0 goes to column 1, and node 4 is down, so alpha waits.",
         play: |lab| lab.extra("The client writes alpha"),
     },
     Step {
-        says: "Write bravo. Slot 1 belongs to column 1: nodes 1 and 4, and both are up.",
+        says: "Write bravo. Slot 1 goes to column 2: nodes 2 and 5, and both are up.",
         play: |lab| lab.extra("The client writes bravo"),
     },
     Step {
         says: "Deliver the Accepts of slot 1 and the votes. The full column voted, so bravo is \
                chosen while slot 0 waits.",
-        play: |lab| lab.settle(|m| m.slot == Some(1) && m.to != "n3"),
+        play: |lab| lab.settle(|m| m.slot == Some(1) && m.to != "n4"),
     },
 ];
 
 pub(super) const GRID_COLUMN: Exercise = Exercise {
     id: "grid-column",
     title: "A column down",
-    task: "Node 0 leads a grid of 2 rows and 3 columns, and node 3 is down. Write alpha at \
+    task: "Node 0 leads a grid of 2 rows and 3 columns, and node 4 is down. Write alpha at \
            slot 0, then get bravo chosen at slot 1.",
     rule_off: None,
     done: "Each slot goes to one column, and a Phase 2 quorum is a full column. A node \
@@ -281,14 +309,16 @@ pub(super) const GRID_COLUMN: Exercise = Exercise {
             ("The client writes alpha", Extra::Act(propose(0, "alpha"))),
             ("The client writes bravo", Extra::Act(propose(0, "bravo"))),
             (
-                "Node 0 sends its open Accepts again",
-                Extra::Act(Action::ResendPending { node: 0 }),
+                "A replica asks node 0 for a new round",
+                Extra::Act(Action::Recover { node: 0 }),
             ),
+            ("Node 0 starts an election again", Extra::Act(elect(0))),
         ];
         // The indexes that the parts name.
         assert_eq!(extras[ALPHA].0, "The client writes alpha");
         assert_eq!(extras[BRAVO].0, "The client writes bravo");
-        assert_eq!(extras[RESEND].0, "Node 0 sends its open Accepts again");
+        assert_eq!(extras[RECOVER].0, "A replica asks node 0 for a new round");
+        assert_eq!(extras[ELECT].0, "Node 0 starts an election again");
         extras
     },
     goal: |lab| GRID_PARTS.iter().all(|part| (part.holds)(lab)),

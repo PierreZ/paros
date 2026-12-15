@@ -8,7 +8,6 @@
 //! run: step 0.12 of the rework deleted `QuorumSystem::Flexible` (decision 27).
 
 use super::{any, decree_outcome, kind, log_outcome, touches, voted};
-use paros_consensus::contract::limits::COLUMN_MOVE_RESENDS;
 
 use crate::paxos::action::{Action, Phase};
 use crate::paxos::level::common::{crash, open, propose, start_election as elect};
@@ -73,20 +72,18 @@ fn lead(run: &mut Recorder) {
         .settle(any);
 }
 
-/// End a run: a screen that goes back to the list of runs.
-/// The leader `node` re-sends its open `Accept`s until its stuck round
-/// moves to the next column (`COLUMN_MOVE_RESENDS` re-sends), with `down`
-/// silent all along.
-fn wait_out_the_column(run: &mut Recorder, node: u64, down: u64) {
-    for _ in 0..COLUMN_MOVE_RESENDS {
-        run.play(
-            Action::ResendPending { node },
-            "the leader sends its open Accepts again",
-        )
-        .settle_dropping(touches(down));
-    }
+/// A learner whose log stalled asks the leader `node` for a new round,
+/// with `down` silent all along: the leader campaigns at a fresh ballot,
+/// and its re-proposals go to the next column.
+fn new_round(run: &mut Recorder, node: u64, down: u64) {
+    run.play(
+        Action::Recover { node },
+        "a learner asks the leader for a new round",
+    )
+    .settle_dropping(touches(down));
 }
 
+/// End a run: a screen that goes back to the list of runs.
 fn back(run: &mut Recorder, says: &str) {
     run.beat(says).choice("Choose another case", "base", TURN);
 }
@@ -165,13 +162,16 @@ fn tour_majority() -> Scenario {
         .play(propose(4, "charlie"), "the client writes charlie")
         .settle_dropping(touches_any(&[0, 1, 3]))
         .holds(open_slot(2), "slot 2 waits for a third vote");
-    run.beat("No vote is lost. Node 3 restarts, and node 4 sends its open Accepts again.")
+    run.beat("No vote is lost. Node 3 restarts, and a learner asks node 4 for a new round.")
         .play(Action::Restart { node: 3 }, "node 3 restarts")
         .play(
-            Action::ResendPending { node: 4 },
-            "node 4 sends its open Accepts again",
+            Action::Recover { node: 4 },
+            "a learner asks node 4 for a new round",
         )
-        .beat("Node 3 votes, and charlie is chosen. A majority of 5 nodes survives 2 failures.")
+        .beat(
+            "Nodes 2, 3 and 4 promise, and Phase 1 reports charlie. They vote, and charlie is \
+             chosen. A majority of 5 nodes survives 2 failures.",
+        )
         .more("majority")
         .settle_dropping(touches_any(&[0, 1]))
         .holds(chosen_at(2, "charlie"), "charlie is chosen at slot 2");
@@ -179,81 +179,86 @@ fn tour_majority() -> Scenario {
 }
 
 /// The tour run of chapter 5, "Grids": the same six acceptors as a grid of
-/// 2 rows and 3 columns. One node of every column elects; one full column
-/// writes; a node down stops its column only, and the leader moves the slot.
+/// 2 rows and 3 columns. One full row elects; one full column writes; a
+/// node down stops its column only, and a new round moves the slot.
 fn tour_grids() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     run.tour("grids", "Grids");
     run.beat("Six acceptors stand in a grid of 2 rows and 3 columns. A majority would be 4 of 6.")
-        .beat("The grid has two shapes. To elect: one node of every column. To write: one full column.")
+        .beat("The grid has two shapes. To elect: one full row. To write: one full column.")
         .beat("Node 0 starts an election. Its Prepares to nodes 3, 4 and 5 are lost.")
         .play(elect(0), "node 0 starts an election")
         .drop_all(kind_to("Prepare", &[3, 4, 5]))
-        .beat("Nodes 1 and 2 promise. With node 0, that is one node of each column, so node 0 leads.")
+        .beat("Nodes 1 and 2 promise. With node 0, that is row 0, so node 0 leads.")
         .more("election")
         .settle(any)
-        .holds(leads(0), "node 0 leads with one node of each column");
-    run.beat("Slot 0 belongs to column 0: nodes 0 and 3. A client writes alpha, and node 3 votes.")
-        .play(propose(0, "alpha"), "the client writes alpha")
-        .settle(kind("Accept"))
-        .beat("The full column voted, so alpha is chosen. Two acceptors of six did the work.")
-        .settle(any)
-        .holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0");
-    run.beat("Why is it safe? A full column holds one node of every election quorum.")
-        .beat("So a later leader always hears from a node of the column that chose alpha.")
+        .holds(leads(0), "node 0 leads with one full row");
+    run.beat(
+        "At ballot 1.0, slot 0 goes to column 1: nodes 1 and 4. A client writes alpha, and \
+         both vote.",
+    )
+    .play(propose(0, "alpha"), "the client writes alpha")
+    .settle(kind("Accept"))
+    .beat("The full column voted, so alpha is chosen. Two acceptors of six did the work.")
+    .settle(any)
+    .holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0");
+    run.beat("Why is it safe? A full column holds one node of every row.")
+        .beat("So a later leader, which needs a full row, always hears from a node of the column that chose alpha.")
         .more("two-shapes");
-    run.beat("Now node 4 crashes. It is one of the two nodes of column 1.")
-        .play(crash(4), "node 4 crashes");
-    run.beat("Slot 1 belongs to column 1. A client writes bravo, but node 4 cannot vote, so bravo waits.")
-        .more("column-down")
-        .play(propose(0, "bravo"), "the client writes bravo")
-        .settle_dropping(touches(4))
-        .holds(open_slot(1), "slot 1 waits for node 4");
-    run.beat("After three re-sends with no answer, the leader moves slot 1 to the next column: nodes 2 and 5.")
-        .more("stuck-column");
-    wait_out_the_column(&mut run, 0, 4);
+    run.beat("Now node 5 crashes. It is one of the two nodes of column 2.")
+        .play(crash(5), "node 5 crashes");
+    run.beat(
+        "Slot 1 goes to column 2. A client writes bravo, but node 5 cannot vote, so bravo waits.",
+    )
+    .more("column-down")
+    .play(propose(0, "bravo"), "the client writes bravo")
+    .settle_dropping(touches(5))
+    .holds(open_slot(1), "slot 1 waits for node 5");
+    run.beat(
+        "No Accept is sent again. A learner whose log stalls asks the leader for a new round. \
+         At ballot 2.0, slot 1 goes to column 0: nodes 0 and 3.",
+    )
+    .more("stuck-column");
+    new_round(&mut run, 0, 5);
     run.holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1");
     run.beat("A node down stops the slots of its column only. The other columns go on.")
-        .beat("A grid writes to few acceptors. The price: each election must ask every column.");
+        .beat("A grid writes to few acceptors. The price: each election must ask a full row.");
     run.finish("tour-grids", "Grids", log_outcome)
 }
 
-/// The base run: node 0 is elected by one node of each column, then each
-/// write goes to one column.
+/// The base run: node 0 is elected by one full row, then each write goes to
+/// one column.
 fn base() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     run.beat(
         "Six acceptors stand in a grid of 2 rows and 3 columns. A majority would need 4 of 6 \
          for each write. The grid uses one shape to elect and another shape to write.",
     )
-    .beat("Node 0 starts an election. Phase 1 needs a promise from one acceptor of every column.")
+    .beat("Node 0 starts an election. Phase 1 needs a promise from every acceptor of one row.")
     .play(elect(0), "node 0 starts an election")
     .settle(kind("Prepare"))
-    .beat("The promises cover the three columns, so node 0 is the leader.")
+    .beat("The promises fill a whole row, so node 0 is the leader.")
     .settle(any)
     .beat(
-        "Slot 0 belongs to column 0: nodes 0 and 3. Node 0 votes for itself and sends the \
-         Accept to node 3 only.",
+        "At ballot 1.0, slot 0 goes to column 1: nodes 1 and 4. The column of slot s is \
+         (s + round) mod 3. Node 0 is not in that column, so it sends the Accept to nodes 1 \
+         and 4.",
     )
     .play(propose(0, "alpha"), "the client writes alpha")
     .settle(kind("Accept"))
     .beat("The full column voted, so alpha is chosen. Two acceptors of six did the work.")
     .settle(any)
-    .beat("Slot 1 belongs to column 1: nodes 1 and 4. A second write touches two other nodes.")
+    .beat("Slot 1 goes to column 2: nodes 2 and 5. A second write touches two other nodes.")
     .play(propose(0, "bravo"), "the client writes bravo")
     .settle(any)
     .beat("Now choose a case.")
     .choice("Compare: a majority of 5", "majority", 0)
     .choice("Two quorums that do not meet", "break-the-rule", 0)
-    .choice("Elect with half the nodes down", "election", 0)
+    .choice("Elect with one full row", "election", 0)
     .choice("A node of a column is down", "column-down", 0)
-    .choice("Move a stuck slot to another column", "stuck-column", 0)
+    .choice("Heal a stuck slot by a new round", "stuck-column", 0)
     .choice("The leader dies after a write", "two-shapes", 0);
-    run.finish(
-        "base",
-        "Grid: one of each column, then a column",
-        log_outcome,
-    )
+    run.finish("base", "Grid: a full row, then a full column", log_outcome)
 }
 
 /// A majority of five: the one shape for both phases.
@@ -364,90 +369,74 @@ fn break_the_rule() -> Scenario {
     )
 }
 
-/// An election on the grid is not a full row: one node of each column is
-/// enough, so it finishes with three of six nodes down.
+/// An election on the grid needs one full row: it finishes with the
+/// other row down.
 fn election() -> Scenario {
     let mut run = Recorder::new(LEVEL);
-    let down = |message: &MessageView| [1, 2, 3].into_iter().any(|node| touches(node)(message));
-    run.beat("Nodes 1, 2 and 3 crash. Half of the grid is down.")
-        .play(crash(1), "node 1 crashes")
-        .play(crash(2), "node 2 crashes")
-        .play(crash(3), "node 3 crashes");
-    run.beat(
-        "Node 0 starts an election. Its Prepare reaches nodes 4 and 5 only. No row is complete.",
-    )
-    .play(elect(0), "node 0 starts an election")
-    .drop_all(down)
-    .settle(|message| message.kind != "Promise")
-    .beat(
-        "Node 0 holds column 0, node 4 column 1 and node 5 column 2. One node of each column is \
-         a Phase 1 quorum, so node 0 is the leader.",
-    )
-    .ask(
-        "Nodes 1, 2 and 3 are down. Nodes 0, 4 and 5 promise: one node of each column, and no \
-         full row. Is node 0 elected?",
-        &[
-            "No: Phase 1 needs a full row",
-            "Yes: one node of each column is enough",
-        ],
-        1,
-        "A write needs a full column. Every full column holds one node of the election \
-         quorum, so one node of each column is enough to see every write.",
-    )
-    .settle(any)
-    .holds(leads(0), "node 0 is elected with half of the grid down");
+    let down = |message: &MessageView| [3, 4, 5].into_iter().any(|node| touches(node)(message));
+    run.beat("Nodes 3, 4 and 5 crash. Half of the grid is down: all of row 1.")
+        .play(crash(3), "node 3 crashes")
+        .play(crash(4), "node 4 crashes")
+        .play(crash(5), "node 5 crashes");
+    run.beat("Node 0 starts an election. Its Prepare reaches nodes 1 and 2 only.")
+        .play(elect(0), "node 0 starts an election")
+        .drop_all(down)
+        .settle(|message| message.kind != "Promise")
+        .beat(
+            "Nodes 0, 1 and 2 are row 0. One full row is a Phase 1 quorum, so node 0 is the \
+             leader.",
+        )
+        .ask(
+            "Nodes 3, 4 and 5 are down. Nodes 0, 1 and 2 promise: one full row. Is node 0 \
+             elected?",
+            &[
+                "No: Phase 1 needs a majority, 4 of 6",
+                "Yes: one full row is enough",
+            ],
+            1,
+            "A write needs a full column, and every column has one node in each row. So a full \
+             row holds a node of every column, and it sees every write.",
+        )
+        .settle(any)
+        .holds(leads(0), "node 0 is elected with half of the grid down");
     back(
         &mut run,
         "The election finished with 3 of 6 nodes down. A write still needs a full column, and \
          each column has a node down now.",
     );
-    run.finish(
-        "election",
-        "Elect with one node of each column",
-        log_outcome,
-    )
+    run.finish("election", "Elect with one full row", log_outcome)
 }
 
-/// Node 3 is down: column 0 cannot choose slot 0, and the other columns go
-/// on. Slot 0 waits until node 3 is back.
+/// Node 4 is down: column 1 cannot choose slot 0, and the other columns go
+/// on. Slot 0 waits.
 fn column_down() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     lead(&mut run);
-    run.beat("Node 3 crashes. It is one of the two nodes of column 0.")
-        .play(crash(3), "node 3 crashes");
-    run.beat("Slot 0 goes to column 0. Node 3 cannot vote, so alpha is not chosen.")
+    run.beat("Node 4 crashes. It is one of the two nodes of column 1.")
+        .play(crash(4), "node 4 crashes");
+    run.beat("At ballot 1.0, slot 0 goes to column 1. Node 4 cannot vote, so alpha is not chosen.")
         .play(propose(0, "alpha"), "the client writes alpha")
-        .settle_dropping(touches(3));
-    run.beat("Slot 1 goes to column 1. Its column is complete, so bravo is chosen.")
+        .settle_dropping(touches(4));
+    run.beat("Slot 1 goes to column 2. Its column is complete, so bravo is chosen.")
         .ask(
-            "Node 3 of column 0 is down, so slot 0 is not chosen. Slot 1 goes to column 1. Is \
+            "Node 4 of column 1 is down, so slot 0 is not chosen. Slot 1 goes to column 2. Is \
              bravo chosen?",
             &[
                 "No: slot 0 must be chosen first",
-                "Yes: column 1 is complete",
+                "Yes: column 2 is complete",
             ],
             1,
             "Each slot has its own vote. The log applies in order, so slot 1 waits to be \
              applied, but it is chosen.",
         )
         .play(propose(0, "bravo"), "the client writes bravo")
-        .settle_dropping(touches(3))
+        .settle_dropping(touches(4))
         .holds(chosen_at(1, "bravo"), "bravo is chosen at slot 1")
         .holds(open_slot(0), "slot 0 is still open");
-    run.beat(
-        "Node 3 restarts, and the leader sends its open Accept again. Column 0 votes, and alpha \
-         is chosen.",
-    )
-    .play(Action::Restart { node: 3 }, "node 3 restarts")
-    .play(
-        Action::ResendPending { node: 0 },
-        "the leader sends its open Accepts again",
-    )
-    .settle(any);
     back(
         &mut run,
         "One node down stops the slots of its column only. The log applies in order, so slot \
-         1 waited for slot 0.",
+         1 waits for slot 0, until a new round moves slot 0 to another column.",
     );
     run.finish(
         "column-down",
@@ -456,80 +445,77 @@ fn column_down() -> Scenario {
     )
 }
 
-/// Node 3 stays down: the leader moves slot 0 to column 1, with the same
-/// ballot and the same value.
+/// Node 4 stays down: a learner asks the leader for a new round, and the
+/// new ballot moves slot 0 to column 2.
 fn stuck_column() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     lead(&mut run);
-    run.beat("Node 3 crashes, and it does not come back.")
-        .play(crash(3), "node 3 crashes");
-    run.beat("Slot 0 goes to column 0. Without node 3, alpha is not chosen.")
+    run.beat("Node 4 crashes, and it does not come back.")
+        .play(crash(4), "node 4 crashes");
+    run.beat("At ballot 1.0, slot 0 goes to column 1. Without node 4, alpha is not chosen.")
         .play(propose(0, "alpha"), "the client writes alpha")
-        .settle_dropping(touches(3));
+        .settle_dropping(touches(4));
     run.beat(
-        "The leader sends its Accept again. After three re-sends with no answer, it moves \
-         slot 0 to the next column: the same ballot and the same value, now sent to nodes 1 \
-         and 4.",
-    );
-    wait_out_the_column(&mut run, 0, 3);
+        "The leader never sends the Accept again. A learner whose log stalls asks it for a new \
+         round. Node 0 campaigns at ballot 2.0, and row 0 reports node 1's vote for alpha.",
+    )
+    .beat("At ballot 2.0, slot 0 goes to column 2: nodes 2 and 5. They vote, and alpha is chosen.");
+    new_round(&mut run, 0, 4);
+    run.holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0");
     back(
         &mut run,
-        "This is safe. A slot has one value in one ballot, so the old votes do no harm, and \
-         every Phase 1 quorum meets column 1 too.",
+        "This is safe. The new ballot's Phase 1 reports every vote at slot 0, so the new round \
+         proposes alpha again, in another column.",
     );
     run.finish(
         "stuck-column",
-        "Move a stuck slot to another column",
+        "Heal a stuck slot by a new round",
         log_outcome,
     )
 }
 
-/// The price of two shapes: the value is on column 0 only. The leader dies,
-/// and the next leader finds the value because its Phase 1 needs a node of
-/// column 0.
+/// The price of two shapes: the value is on column 1 only. The leader dies,
+/// and the next leader finds the value because its Phase 1 needs a full
+/// row, and every row holds a node of column 1.
 fn two_shapes() -> Scenario {
     let mut run = Recorder::new(LEVEL);
     lead(&mut run);
-    run.beat("Column 0, nodes 0 and 3, votes for alpha at slot 0.")
+    run.beat("At ballot 1.0, column 1, nodes 1 and 4, votes for alpha at slot 0.")
         .play(propose(0, "alpha"), "the client writes alpha")
         .settle(|message| message.kind != "Commit")
         .drop_all(kind("Commit"));
     run.beat(
-        "Node 0 crashes before it tells the others. Only node 3 still holds the vote for alpha.",
+        "Node 0 crashes before it tells the others. Only nodes 1 and 4 hold the vote for alpha.",
     )
     .play(crash(0), "node 0 crashes");
     run.beat(
-        "Node 1 starts an election. Its Phase 1 needs a node of column 0, and node 3 is the \
-         only one left.",
+        "Node 3 starts an election. Row 0 lost node 0, so its Phase 1 needs row 1: nodes 3, 4 \
+         and 5.",
     )
     .ask(
-        "Only node 3 still holds the vote for alpha. Node 1 starts an election. Must its \
-         Phase 1 hear from node 3?",
+        "Only nodes 1 and 4 hold the vote for alpha. Node 3 starts an election. Must its Phase \
+         1 hear from node 4?",
         &[
             "No: any three nodes are enough",
-            "Yes: it needs a node of column 0, and node 3 is the only one left",
+            "Yes: it needs a full row, and row 1 holds node 4 of column 1",
         ],
         1,
-        "An election needs one node of every column. A full column may have chosen a value, \
-         so the election must ask that column.",
+        "An election needs one full row. A full column may have chosen a value, and every row \
+         holds a node of that column, so the election hears of the value.",
     )
-    .play(elect(1), "node 1 starts an election")
+    .play(elect(3), "node 3 starts an election")
     .drop_all(touches(0))
     .settle(|message| message.kind != "Accept");
     run.beat(
-        "Node 3 reports its vote, so node 1 proposes alpha again at slot 0. Node 3 votes, but \
-         column 0 is not complete: node 0 is down.",
+        "Node 4 reports its vote, so node 3 proposes alpha again at slot 0. At ballot 2.3, slot \
+         0 goes to column 2: nodes 2 and 5. They vote, and alpha is chosen again, not lost.",
     )
-    .settle_dropping(touches(0));
-    run.beat(
-        "Node 1 sends its Accept again. After three re-sends it moves slot 0 to column 1, and \
-         alpha is chosen again, not lost.",
-    );
-    wait_out_the_column(&mut run, 1, 0);
+    .settle_dropping(touches(0))
+    .holds(chosen_at(0, "alpha"), "alpha is chosen at slot 0");
     back(
         &mut run,
-        "This is the price of two shapes. A write touches one column, so an election must ask \
-         every column.",
+        "This is the price of two shapes. A write touches one column, so an election must ask a \
+         full row, which meets every column.",
     );
     run.finish("two-shapes", "The leader dies after a write", log_outcome)
 }

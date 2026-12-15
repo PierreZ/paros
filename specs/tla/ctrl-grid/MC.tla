@@ -7,7 +7,7 @@ EXTENDS CtrlGrid, Grid, TLC
 CONSTANTS a1, a2, a3, a4, a5, a6, c1, c2
 
 \* The grid of 2 x 3: three columns of two acceptors, a write on a whole
-\* column, Phase 1 on one acceptor of every column. Row-major: column 0 is
+\* column, Phase 1 on one whole row. Row-major: column 0 is
 \* a1, a4; column 1 is a2, a5; column 2 is a3, a6. A majority of the six
 \* (four) can miss column 0 whole.
 G6 == <<a1, a2, a3, a4, a5, a6>>

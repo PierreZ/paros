@@ -101,24 +101,21 @@ mod tests {
     fn one_down_stops_its_column_only() {
         // Column 1 holds acceptors 1 and 4 (row-major).
         let view = ask(2, 3, &[4]);
-        assert!(view.phase1, "one acceptor of each column still answers");
+        assert!(view.phase1, "row 0 is still full");
         assert_eq!(view.phase2, vec![true, false, true]);
     }
 
     #[test]
     fn a_whole_column_down_stops_every_election() {
         let view = ask(2, 3, &[1, 4]);
-        assert!(
-            !view.phase1,
-            "an election needs an acceptor of every column"
-        );
+        assert!(!view.phase1, "an election needs a full row");
         assert_eq!(view.phase2, vec![true, false, true]);
     }
 
     #[test]
     fn one_down_in_each_column_stops_every_write() {
         let view = ask(2, 3, &[0, 4, 2]);
-        assert!(view.phase1);
+        assert!(!view.phase1, "no row is full");
         assert_eq!(view.phase2, vec![false; 3]);
     }
 

@@ -174,8 +174,10 @@ Test only: `publish = false`, never a dependency of another crate.
     flight are lost, and an owner starves one member of the bootstrap after the first write
     closed, then crashes at the chosen set.
   - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
-    written before). The core moves a stuck round to the next column by itself on a re-send
-    (`ColocatedNode::resend_pending`); the tick marks `reach::MOVED_ROUND` when a round moved.
+    written before). The core heals a stalled log by a new round on its own clock (`tick`, the
+    `Recover` of frankenpaxos); the tick marks `reach::RECOVER_ROUND` when a leader opened one,
+    and the `NoRecover` mutant (no recovery: the leader's timer off, every `Recover` dropped)
+    must leave a walk with a slot that never heals.
   - `cluster.rs` → `Action::Usurp` (a node that does not lead campaigns while a leader stands,
     `ColocatedNode::campaign`) and two steers for the leadership that a higher ballot passed:
     before the faults stop, a leader misses every message that would depose it (`deafens`) but

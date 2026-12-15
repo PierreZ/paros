@@ -26,7 +26,7 @@ crash at any time and reboots **empty**.
 
 | Role | State | Durable? |
 |---|---|---|
-| Leader | a **delegated** `Round` per slot it handed out: the proxy, a re-delegation count, no votes | no |
+| Leader | a **delegated** `Round` per slot it handed out: the proxy, no votes | no |
 | Proxy (`ProxyLeader`) | the highest ballot it was handed, that ballot's configuration, one open `Round` per delegated slot, the rounds it closed | no: no `HardState`, no `WriteOp`, no storage seam |
 | Acceptor | unchanged: it accepts a proxy's `Accept` as a leader's | yes |
 
@@ -36,8 +36,8 @@ predicate, `AcceptorConfig::has_phase2_quorum_in`: there is no second Phase-2 ke
 
 ## 4. Normal flow
 
-1. The leader allocates slot `s` and picks the proxy: `ProxyId(s % proxy_count)`
-   (`ProxyId::of`), unless the driver names one (`Delegation::To`) or keeps the round on the
+1. The leader at round `n` allocates slot `s` and picks the proxy of the pair `s + n`:
+   `ProxyId((s + n) % proxy_count)` (`AcceptorConfig::proxy_of`), unless the driver names one (`Delegation::To`) or keeps the round on the
    leader (`Delegation::Colocated`).
 2. It sends the proxy one `Accept` whose `reply_to` names the proxy and whose `leader` names
    itself. On a matchmaker deployment the delegation also carries `C_b`, because a proxy takes
@@ -74,11 +74,11 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
   what a refusal means.
 - **A lost vote.** On each beat the proxy re-fans-out its open rounds
   (`ProxyLeader::tick`). Skipping a beat is safe.
-- **A proxy that crashed.** The leader re-delegates its open rounds on its own re-send
-  (pipelining card). A duplicate delegation at an open round re-fans-out (P2b-idempotent).
-- **A proxy that never answers.** After the driver's budget of re-delegations without a
-  `Commit`, the leader takes the round back and runs it colocated
-  (`ColocatedNode::take_back_delegated`). Liveness is the leader's, never a proxy's.
+- **A proxy that crashed or never answers.** The leader never delegates a round again. When
+  the log stalls for an election timeout, a new round opens (`node/recover.rs`, frankenpaxos's
+  `Recover`), and its ballot gives the slot the next proxy ([pipelining and
+  recovery](pipelining-and-resend.md)). Liveness is the leader's, never a proxy's. A duplicate
+  delegation at an open round re-fans-out (P2b-idempotent).
 - **A round no acceptor answers** (a slot every acceptor compacted past). The proxy evicts it
   after `Limits::proxy_retention` re-fan-outs (`ProxyLeader::tick` evicts it).
   Eviction is not a decision: no `Commit`.
@@ -127,7 +127,7 @@ open, commits a value that no quorum chose (`specs/tla/node/`, control `proxy_be
 | What | Where |
 |---|---|
 | The proxy's state machine | `paros-consensus/src/proxy_leader.rs`: `ProxyLeader`, `step`, `tick`, `ready`, `delegator` |
-| The leader's delegation | `paros-consensus/src/node.rs`: `Delegation`, `ColocatedNode::propose_in`; `paros-consensus/src/node/policy.rs`: `take_back_delegated` |
+| The leader's delegation | `paros-consensus/src/node.rs`: `Delegation`, `ColocatedNode::propose_in`; `membership/acceptor_config.rs`: `proxy_of`; `node/recover.rs`: the new round on a stalled log |
 | The proxy for a slot | `paros-consensus/src/membership/ids.rs`: `ProxyId`, `ProxyId::of` |
 | The walk | `consensus-sim`: the flavor `proxy-leaders`, the oracles `ONE_VALUE` and `COMMIT_BACKED`, the trace check `specs/tla/node/ProxyLeaderTrace.tla` |
 | The TLA+ model | `specs/tla/proxy-leader/` (#1188 (rework 2.9)): a `Commit` only on a Phase-2 quorum of the round's own configuration |
@@ -160,8 +160,10 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 **Divergences from the sources:**
 
-- [SRSM §3.1] sends each `Phase2a` to a randomly selected proxy. paros uses `slot % proxy_count`,
-  because the core has no RNG; the driver may override it.
+- [SRSM §3.1] sends each `Phase2a` to a randomly selected proxy, and frankenpaxos moves a
+  round-robin counter. paros uses `(slot + round) % proxy_count`, because the core has no RNG
+  and each new round must give a stalled slot the next proxy (`specs/tla/grid-recover/`); the
+  driver may override it.
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership.
 - On plain Multi-Paxos the proxy count is zero, and the wire carries exactly the plain
@@ -182,7 +184,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 ## 11. Relatives
 
-- [Pipelining and resend](pipelining-and-resend.md): re-delegation and take-back.
+- [Pipelining and recovery](pipelining-and-resend.md): the new round that moves a slot to the next proxy.
 - [Grid quorums](grid-quorums.md): a proxy fans out to one column.
 - [Batchers and unbatchers](batchers.md): the other leader bottleneck.
 

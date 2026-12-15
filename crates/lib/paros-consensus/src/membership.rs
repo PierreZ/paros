@@ -39,7 +39,7 @@
 //! **one row** (`QuorumSystem::row_of` — `ctx % rows`,
 //! `QuorumSystem::phase1_addressees`) and judged by that row alone
 //! (`QuorumSystem::is_phase1_quorum_in`). An election's `Prepare` goes to the
-//! whole membership, and any Phase-1 quorum (one acceptor of every column)
+//! whole membership, and any Phase-1 quorum (one full row)
 //! completes it for its own configuration `C_b`. Every other
 //! configuration of `H_b` must be **sealed**
 //! (`QuorumSystem::is_phase1_seal`, decision 31, #1209): on a full-column

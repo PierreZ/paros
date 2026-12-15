@@ -1,5 +1,6 @@
 //! Why a membership was refused: the result of the fallible constructors
 //! ([`AcceptorConfig::try_new`], [`AcceptorConfig::try_with_counts`],
+//! [`AcceptorConfig::try_with_failures`],
 //! [`MatchmakerSet::try_new`]).
 //!
 //! A configuration can come from a peer's message or from an operator. Both
@@ -27,6 +28,12 @@ pub enum ShapeError {
     /// survives no failure (Compartmentalized Paxos §3.1, §2.3: at least
     /// `f + 1` of each).
     RoleCountOfOne,
+    /// A proxy or replica tier has `f` members or fewer: it does not
+    /// survive `f` failures (Compartmentalized Paxos §3.1, §2.3).
+    RoleCountBelowFailures,
+    /// The quorum system does not survive `f` failures: a grid needs
+    /// `rows, cols >= f + 1` (§3.2), a majority `2f + 1` members.
+    FailuresNotTolerated,
 }
 
 impl ShapeError {
@@ -38,6 +45,10 @@ impl ShapeError {
             Self::QuorumNotAdmitted => "an acceptor configuration admits its quorum system",
             Self::RoleCountOverCap => "a configuration's role counts are at most the cap",
             Self::RoleCountOfOne => "a configuration deploys no role alone: zero, or two or more",
+            Self::RoleCountBelowFailures => {
+                "a proxy or replica tier has zero or f + 1 members or more"
+            }
+            Self::FailuresNotTolerated => "an acceptor configuration survives its f failures",
         }
     }
 }
@@ -62,6 +73,8 @@ mod tests {
             ShapeError::QuorumNotAdmitted,
             ShapeError::RoleCountOverCap,
             ShapeError::RoleCountOfOne,
+            ShapeError::RoleCountBelowFailures,
+            ShapeError::FailuresNotTolerated,
         ];
         for (i, a) in all.iter().enumerate() {
             assert_eq!(a.to_string(), a.rule());
