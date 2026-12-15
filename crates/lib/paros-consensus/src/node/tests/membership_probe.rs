@@ -43,11 +43,6 @@ fn a_node_outside_its_bootstrap_belief_probes_instead_of_skipping() {
     let promised = n.hard_state().max_promised_ballot;
     fire_election(&mut n);
     assert_eq!(n.role(), NodeRole::Follower, "a probe is not a campaign");
-    assert_eq!(
-        n.counters().membership.campaigns_skipped,
-        0,
-        "nothing was skipped"
-    );
     let (msgs, (requests, writes)) = drain_with(&mut n, |ready| {
         (ready.match_requests().to_vec(), ready.writes().to_vec())
     });
@@ -129,9 +124,9 @@ fn a_probe_that_finds_its_node_inside_opens_a_campaign() {
 
 /// A spare on a cluster that never reconfigured: the quorum names no
 /// reconfiguration, the bootstrap stands as a heard belief, and the node
-/// skips its campaigns from then on, re-probing on each election timeout so
-/// a reconfiguration naming it is heard even if no campaign registers it
-/// (#270).
+/// stores it (#1777 (campaign with the stored configuration)). A node
+/// outside its stored configuration campaigns with it after two election
+/// timeouts with no leader, a member after one, and it probes no more.
 #[test]
 fn a_probe_that_finds_no_reconfiguration_settles_a_spare() {
     let mut mms = registries(3);
@@ -146,41 +141,36 @@ fn a_probe_that_finds_no_reconfiguration_settles_a_spare() {
     }));
     assert_eq!(n.belief_source(), BeliefSource::Heard);
     assert_eq!(n.role(), NodeRole::Follower);
+    assert_eq!(
+        n.stored_config().map(|s| s.config.clone()),
+        Some(cfg(&[0, 1, 2])),
+        "the confirmed bootstrap is stored"
+    );
+    let writes = drain_with(&mut n, |ready| ready.writes().to_vec()).1;
+    assert!(
+        writes.iter().any(|w| matches!(w, WriteOp::StoredConfig(_))),
+        "the stored configuration is written"
+    );
+    fire_election(&mut n);
+    assert_eq!(n.role(), NodeRole::Follower, "one timeout opens nothing");
+    assert!(n.membership_probe().is_none(), "and no probe");
+    assert!(
+        drain_match_requests(&mut n).is_empty(),
+        "nothing is asked yet"
+    );
     fire_election(&mut n);
     assert_eq!(
-        n.counters().membership.campaigns_skipped,
-        1,
-        "the settled spare skips"
+        n.role(),
+        NodeRole::Candidate,
+        "the second timeout campaigns"
     );
-    assert_eq!(n.role(), NodeRole::Follower, "and never campaigns");
+    let requests = drain_match_requests(&mut n);
     assert!(
-        n.membership_probe().is_some(),
-        "but re-probes from outside its belief"
+        requests
+            .iter()
+            .all(|(_, r)| !r.purpose.is_probe() && r.config == cfg(&[0, 1, 2])),
+        "the campaign registers the stored configuration"
     );
-    assert!(
-        !drain_match_requests(&mut n).is_empty(),
-        "the re-probe sends match requests"
-    );
-}
-
-/// A node outside a heard reconfiguration re-probes, and a quorum that
-/// misses the one matchmaker holding it never moves its belief backwards
-/// (#270).
-#[test]
-fn a_re_probe_never_moves_a_belief_backwards() {
-    let mut n = rebooted_member();
-    n.step(beat(4, ballot(3, 4)).config(cfg(&[0, 1, 4])));
-    assert_eq!(n.belief_source(), BeliefSource::Heard);
-    let mut mms = registries(3);
-    fire_election(&mut n);
-    let replies = matchmake(&mut mms, drain_match_requests(&mut n));
-    let steps: Vec<MatchStep> = replies.into_iter().map(|r| n.on_match_reply(r)).collect();
-    assert!(steps.contains(&MatchStep::ProbeClosed {
-        effective: Some(ballot(3, 4)),
-        member: false,
-        answered_by: 2,
-    }));
-    assert_eq!(n.acceptors(), &cfg(&[0, 1, 4]), "the newer belief stands");
 }
 
 /// A belief heard on the wire answers the probe itself: the node adopts it
@@ -321,62 +311,6 @@ fn a_late_probe_answer_after_a_campaign_is_ignored() {
         .collect();
     assert_eq!(steps, [MatchStep::Ignored]);
     assert_eq!(n.role(), NodeRole::Candidate);
-}
-
-/// The #278 wedge, shape B: a node that promised an ordinary campaign at
-/// round 4 learned its `C_b`, which leaves it outside. The reconfiguration
-/// at round 2 that names it is an older ballot but a fact, and the campaign
-/// was only promised, never known to win: the probe adopts the fact, and
-/// keeps the belief bound at round 4 so no `Prepare` at or below it flips
-/// it back.
-#[test]
-fn a_probe_prefers_a_fact_to_a_campaign_heard_belief() {
-    let mut mms = rotated_registries();
-    let mut n = rebooted_member();
-    n.step(prepare(1, ballot(4, 1)).config(cfg(&[0, 1, 2])));
-    let _ = drain(&mut n);
-    assert_eq!(n.belief_source(), BeliefSource::Heard);
-    assert_eq!(n.acceptors_since(), ballot(4, 1));
-    fire_election(&mut n);
-    let steps: Vec<MatchStep> = matchmake(&mut mms, drain_match_requests(&mut n))
-        .into_iter()
-        .map(|r| n.on_match_reply(r))
-        .collect();
-    assert!(steps.contains(&MatchStep::ProbeClosed {
-        effective: Some(ballot(4, 1)),
-        member: true,
-        answered_by: 2,
-    }));
-    assert_eq!(*n.acceptors(), cfg(&[3, 4, 5]));
-    assert_eq!(n.acceptors_since(), ballot(4, 1));
-    assert_eq!(n.role(), NodeRole::Candidate);
-}
-
-/// A leadership this node knows won outranks an older reconfiguration a
-/// matchmaker still holds (#278): the rotation at round 2 was never in
-/// effect if a leader won round 4 under `{0, 1, 2}`, and a spare that
-/// adopted it would finish a rotation nobody was told of.
-#[test]
-fn a_won_leadership_outranks_an_older_reconfiguration() {
-    let mut mms = rotated_registries();
-    let mut n = rebooted_member();
-    n.step(beat(1, ballot(4, 1)).config(cfg(&[0, 1, 2])));
-    fire_election(&mut n);
-    let steps: Vec<MatchStep> = matchmake(&mut mms, drain_match_requests(&mut n))
-        .into_iter()
-        .map(|r| n.on_match_reply(r))
-        .collect();
-    assert!(steps.contains(&MatchStep::ProbeClosed {
-        effective: Some(ballot(4, 1)),
-        member: false,
-        answered_by: 2,
-    }));
-    assert_eq!(
-        *n.acceptors(),
-        cfg(&[0, 1, 2]),
-        "the won configuration stands"
-    );
-    assert_eq!(n.role(), NodeRole::Follower);
 }
 
 /// #858 (boot from the cached registry): every matchmaker of the bootstrap

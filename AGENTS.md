@@ -577,10 +577,17 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   holds can become effective. A campaign whose histories name another abandons, adopts it and re-campaigns
   (`MatchStep::StaleConfiguration`), unless it sits at or below a leadership the node knows won
   (the probe floor, #278: a minority held it); beliefs never trigger that.
-- **Membership probe** (`MembershipProbe`): every incarnation boots believing the bootstrap
-  configuration and asks a matchmaker quorum for the effective one, registering nothing, before
-  its first campaign or skip. A node only registers a belief it heard. A node whose heard belief
-  leaves it outside re-probes on every election timeout (#270). A probe adopts a
+- **The stored configuration** (#1777 (campaign with the stored configuration), MMP §4.2: the
+  configuration of a campaign comes from outside). A node stores the last configuration it
+  heard or that the operator ordered (`WriteOp::StoredConfig`, `Storage::stored_config`,
+  `ColocatedNode::order_configuration`), and a boot campaigns with it: no probe, and its
+  members join the pool again. Any node of the pool campaigns with its stored configuration,
+  a member or not; a node outside it waits two election timeouts, so a member wins first. A
+  node whose retirement was checked never campaigns.
+- **Membership probe** (`MembershipProbe`): an incarnation with no stored configuration boots
+  believing the bootstrap configuration and asks a matchmaker quorum for the effective one,
+  registering nothing, before its first campaign. A node only registers a belief it heard
+  or stored. A probe adopts a
   reconfiguration only above what the node knows is in force, the fact its belief matches or
   a leadership it knows won, never a campaign it only promised; a probe that closed with its
   node outside still folds its late answers (#278). A re-ask also asks the matchmaker pool

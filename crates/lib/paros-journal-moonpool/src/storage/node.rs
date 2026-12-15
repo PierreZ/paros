@@ -6,7 +6,7 @@ use std::io;
 
 use moonpool_core::LocalStorageProvider;
 use moonpool_journal::{Batch, ID_SIZE, Id, Journal, JournalConfig, JournalId, ReadError};
-use paros_consensus::contract::{AcceptorWrite, RetireMark};
+use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::Command;
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreStorage, WriteOp};
@@ -32,6 +32,8 @@ struct NodeMeta {
     fence: Ballot,
     /// The retire mark.
     retire: RetireMark,
+    /// The stored configuration.
+    stored: Option<StoredConfig>,
 }
 
 impl NodeMeta {
@@ -44,6 +46,7 @@ impl NodeMeta {
             sealed: JournalState::default(),
             fence: Ballot::zero(),
             retire: RetireMark::default(),
+            stored: None,
         }
     }
 
@@ -142,6 +145,10 @@ impl CoreStorage for NodeImage {
 
     fn retire_mark(&self) -> RetireMark {
         self.meta.retire
+    }
+
+    fn stored_config(&self) -> Option<StoredConfig> {
+        self.meta.stored.clone()
     }
 }
 
@@ -280,6 +287,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 }
                 WriteOp::RegistrationFence(ballot) => next.fence = *ballot,
                 WriteOp::RetireMark(mark) => next.retire = *mark,
+                WriteOp::StoredConfig(stored) => next.stored = Some(stored.clone()),
             }
         }
         let mut batch = Batch::new();

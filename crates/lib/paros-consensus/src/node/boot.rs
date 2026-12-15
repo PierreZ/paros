@@ -14,7 +14,7 @@ use super::{
 };
 use crate::belief::Belief;
 use crate::contract::limits::Limits;
-use crate::contract::write::RetireMark;
+use crate::contract::write::{RetireMark, StoredConfig};
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{MatchmakerGeneration, MatchmakerSet};
 use crate::quorum_read::QuorumReads;
@@ -80,6 +80,7 @@ impl ColocatedNode {
         let ballot = hard_state.max_promised_ballot;
         let registration_fence = read_registration_fence(storage, &config);
         let retire_mark = read_retire_mark(storage, &config);
+        let stored = read_stored_config(storage, &config);
 
         let (first_slot, accepted, faulty) =
             read_back_log(storage, config.id, hard_state.max_promised_ballot);
@@ -117,7 +118,6 @@ impl ColocatedNode {
             belief: Belief::new(acceptors, matchmakers.is_some()),
             belief_source: BeliefSource::Bootstrap,
             belief_fact: Ballot::zero(),
-            refuted_fact: Ballot::zero(),
             retired_heard: RetiredHeard::default(),
             // The bootstrap configuration is bound to `Ballot::zero()`, so a
             // node that boots inside it was a member at exactly that ballot —
@@ -133,6 +133,7 @@ impl ColocatedNode {
             phase1_opened: hard_state.max_promised_ballot,
             registrations_checked: None,
             retire_mark,
+            stored: None,
             gc_floor_heard: None,
             pool,
             acceptor: Acceptor::new(hard_state.max_promised_ballot, accepted, first_slot, faulty),
@@ -172,6 +173,9 @@ impl ColocatedNode {
             flight: None,
             flights: 0,
         };
+        if let Some(stored) = stored {
+            node.restore_stored(stored);
+        }
         node.finish_boot();
         node
     }
@@ -189,6 +193,20 @@ impl ColocatedNode {
         }
         self.assert_invariants();
     }
+}
+
+/// Read the stored configuration (#1777 (campaign with the stored
+/// configuration)): a plain deployment never wrote one. The write half is
+/// `ColocatedNode::store_config`, which stores only a configuration drawn
+/// from the pool of that incarnation; `ColocatedNode::restore_stored`
+/// admits its members to the pool again, because the driver's admission
+/// (`ColocatedNode::extend_pool`) is not durable and a configuration this
+/// node stored must stay one it can run.
+fn read_stored_config<S: Storage>(storage: &S, config: &Config) -> Option<StoredConfig> {
+    if !config.has_matchmakers() {
+        return None;
+    }
+    storage.stored_config()
 }
 
 /// Read half of the registration fence pair (#1002 (retire fence gaps)): a

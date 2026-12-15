@@ -236,10 +236,6 @@ impl ColocatedNode {
             return;
         }
         assert!(
-            counters.membership.campaigns_skipped == 0,
-            "only a matchmaker deployment skips a campaign"
-        );
-        assert!(
             counters.membership.step_downs == 0,
             "only a matchmaker deployment resigns a non-member"
         );

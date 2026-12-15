@@ -125,6 +125,7 @@
 use super::{Ballot, BeliefSource, ColocatedNode, NodeId, NodeRole};
 use crate::collector::GcStep;
 use crate::contract::WriteOp;
+use crate::contract::write::StoredConfig;
 use crate::matchmaker::{
     FromMatchmaker, MatchOutcome, MatchRefusal, MatchReply, MatchRequest, ReconfigureReply,
     RegistrationKind,
@@ -1062,7 +1063,6 @@ impl ColocatedNode {
                     reachable,
                     "matchmaking: a campaign adopts a reconfiguration its won leadership ran"
                 );
-                self.refute_belief_fact(newest);
             }
             // Stale belief: the quorum's histories name a
             // reconfiguration to a configuration other than the
@@ -1303,26 +1303,6 @@ impl ColocatedNode {
         );
     }
 
-    /// A campaign adopts the reconfiguration at `newest` that its won
-    /// leadership ran: the fact this belief matched, when above it, is one
-    /// that leadership never ran, so no late probe answer revives it (#278).
-    /// The matched fact never sits at `newest` itself: one ballot binds one
-    /// configuration, and the belief is not the adopted one.
-    fn refute_belief_fact(&mut self, newest: Ballot) {
-        let refuted = self.belief_fact;
-        if refuted.cmp(&newest).is_gt() {
-            probe!(
-                reachable,
-                "matchmaking: a campaign refutes a reconfiguration a late probe answer named"
-            );
-            self.refuted_fact = self.refuted_fact.max(refuted);
-        }
-        assert!(
-            self.refuted_fact >= refuted || refuted <= newest,
-            "a refuted fact is kept"
-        );
-    }
-
     /// A probe answer named `named`, the highest registration at that
     /// matchmaker, at or above its watermark, whose configuration names this
     /// node (#1002 (retire fence gaps)): every later Phase 1 needs this
@@ -1454,17 +1434,6 @@ impl ColocatedNode {
         let newer = effective
             .as_ref()
             .is_some_and(|(ballot, _)| *ballot > floor);
-        // A reconfiguration a campaign of this node refuted is never
-        // revived by a late answer (see `refuted_fact`).
-        let refuted = effective
-            .as_ref()
-            .is_some_and(|(ballot, _)| *ballot <= self.refuted_fact);
-        probe!(
-            sometimes,
-            newer && refuted,
-            "matchmaking: a late probe answer names a refuted reconfiguration"
-        );
-        let newer = newer && !refuted;
         // The closing probe's #189 guard: a configuration naming a node this
         // pool has not admitted yet is not adopted.
         let drawn = effective
@@ -1587,8 +1556,13 @@ impl ColocatedNode {
         );
         // No newer fact: the belief stands — the bootstrap is the
         // configuration in force as far as any campaign could learn — and
-        // this node heard so.
+        // this node heard so, and stores it (#1777 (campaign with the
+        // stored configuration)): a restart campaigns with it.
         self.belief_source = BeliefSource::Heard;
+        self.store_config(StoredConfig {
+            since: self.belief.since(),
+            config: self.belief.config().clone(),
+        });
         assert!(
             self.belief.since() >= since,
             "a probe never moves a belief backwards"

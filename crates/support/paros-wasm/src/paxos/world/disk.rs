@@ -43,7 +43,7 @@
 
 use std::collections::BTreeMap;
 
-use paros_consensus::contract::{AcceptorWrite, RetireMark};
+use paros_consensus::contract::{AcceptorWrite, RetireMark, StoredConfig};
 use paros_consensus::journal::{Command, JournalState};
 use paros_consensus::{Ballot, Config, HardState, Slot, Storage, WriteOp};
 
@@ -72,6 +72,7 @@ pub struct Disk {
     /// The registration fence (#1002 (retire fence gaps)), read back at boot.
     registration_fence: Ballot,
     retire_mark: RetireMark,
+    stored_config: Option<StoredConfig>,
 }
 
 impl Disk {
@@ -90,6 +91,7 @@ impl Disk {
             provisioned: true,
             registration_fence: Ballot::zero(),
             retire_mark: RetireMark::default(),
+            stored_config: None,
         }
     }
 
@@ -181,6 +183,7 @@ impl Disk {
         self.formatted = false;
         self.registration_fence = Ballot::zero();
         self.retire_mark = RetireMark::default();
+        self.stored_config = None;
     }
 
     /// The compaction floor: the first slot still retained.
@@ -245,6 +248,7 @@ impl Disk {
                 self.registration_fence = self.registration_fence.max(*ballot);
             }
             WriteOp::RetireMark(mark) => self.retire_mark = *mark,
+            WriteOp::StoredConfig(stored) => self.stored_config = Some(stored.clone()),
         }
     }
 
@@ -318,5 +322,9 @@ impl Storage for Disk {
 
     fn retire_mark(&self) -> RetireMark {
         self.retire_mark
+    }
+
+    fn stored_config(&self) -> Option<StoredConfig> {
+        self.stored_config.clone()
     }
 }

@@ -2,6 +2,7 @@ use super::{
     Audience, Ballot, BeliefSource, ColocatedNode, Command, Message, NodeId, NodeRole, Party, Slot,
 };
 use crate::belief::Judgement;
+use crate::contract::write::{StoredConfig, WriteOp};
 use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT};
 
 impl ColocatedNode {
@@ -230,10 +231,73 @@ impl ColocatedNode {
         self.belief_source = BeliefSource::Heard;
         self.query.forget();
         self.record_membership();
+        self.store_config(StoredConfig {
+            since,
+            config: self.belief.config().clone(),
+        });
         assert!(
             self.belief.since() == since,
             "the configuration binds its ballot"
         );
+    }
+
+    /// **The write half of the stored configuration** (#1777 (campaign with
+    /// the stored configuration)): keep `stored` as the configuration of
+    /// this node's next campaign, durably, in this batch. A repeat writes
+    /// nothing. Only a matchmaker deployment stores a configuration.
+    pub(super) fn store_config(&mut self, stored: StoredConfig) {
+        assert!(
+            self.config.has_matchmakers(),
+            "only a matchmaker deployment stores a configuration"
+        );
+        if self.stored.as_ref() == Some(&stored) {
+            return;
+        }
+        self.pending_writes
+            .push(WriteOp::StoredConfig(stored.clone()));
+        self.stored = Some(stored);
+    }
+
+    /// **The read half of the stored configuration**, at boot: the
+    /// configuration this node stored before the restart becomes its belief,
+    /// a heard one, so the node campaigns with it and does not probe the
+    /// matchmakers (#1777 (campaign with the stored configuration)). Nothing
+    /// is written: the store already holds it.
+    pub(super) fn restore_stored(&mut self, stored: StoredConfig) {
+        assert!(
+            self.config.has_matchmakers(),
+            "only a matchmaker deployment reads a stored configuration"
+        );
+        assert!(
+            self.stored.is_none() && self.belief_source == BeliefSource::Bootstrap,
+            "a stored configuration is restored once, at boot"
+        );
+        let before = self.pool.len();
+        self.pool.extend_from_slice(stored.config.members());
+        self.pool.sort_unstable();
+        self.pool.dedup();
+        probe!(
+            sometimes,
+            self.pool.len() > before,
+            "boot: a stored configuration admits a late node to the pool"
+        );
+        self.belief.bind(stored.config.clone(), stored.since);
+        self.belief_source = BeliefSource::Heard;
+        self.record_membership();
+        self.stored = Some(stored);
+        assert!(
+            self.pending_writes.is_empty(),
+            "a boot that restores its stored configuration writes nothing"
+        );
+    }
+
+    /// The configuration the next campaign of this node registers: the one
+    /// it stores, else its belief (#1777 (campaign with the stored
+    /// configuration)).
+    pub(super) fn campaign_config(&self) -> AcceptorConfig {
+        self.stored
+            .as_ref()
+            .map_or_else(|| self.belief.config().clone(), |s| s.config.clone())
     }
 
     /// Name the reconfiguration fact the belief now matches (#278): the
