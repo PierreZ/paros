@@ -48,7 +48,7 @@ floor**. A node whose catch-up asks below a peer's floor gets a **trim-point jum
    `up_to_seq`, clamped to `seen` and to `next_seq`, and never goes down (`Outcome::Trimmed`).
    The clamp to `seen` makes a copy of the call harmless: a network may deliver it two times,
    and a copy decided after more writes trims none of them (#1731 (repeated client call),
-   decided by Pierre on 2026-12-12; `docs/architecture/02-data-plane.md` §2.6).
+   decided by Pierre on 2026-12-12; [`docs/architecture/02-data-plane.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md) §2.6).
 4. After the walk, the node compacts: it drops every record up to the compaction target and
    emits `WriteOp::Truncate` with the sealed journal state, ordered after the walk's
    `SetChosenIndex` writes (`ColocatedNode::advance_chosen_index`).
@@ -129,7 +129,7 @@ The compaction floor and the GC watermark never wait on each other: one is per n
 | The floor ops | `paros-consensus/src/acceptor/retention.rs`: `Acceptor::truncate`, `Acceptor::trim_to` |
 | The jump | `paros-consensus/src/node/catch_up.rs`: `serve_catchup`, `on_trimmed_to` |
 | The client | `paros-client/src/lib.rs`: `truncate`; `paros-client/src/checkpoint.rs`: `Checkpointer`, `truncate_to` |
-| The decision | `docs/journal/02-data-plane.md` §J2 (tag `journal-design-a`) |
+| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2 |
 
 **Judges today:**
 

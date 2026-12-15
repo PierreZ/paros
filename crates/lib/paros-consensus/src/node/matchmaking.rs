@@ -28,7 +28,7 @@
 //! skips this module entirely: `on_check_leader` goes straight from the ballot
 //! bump to `Prepare` against its one static configuration, `H_b` is
 //! implicitly `{C}`, and no matchmaker message or extra round trip exists
-//! (AGENTS.md, *Plain Multi-Paxos is first-class*). Only a configuration that
+//! (the crate's `AGENTS.md`, *Plain Multi-Paxos is the `None` arm*). Only a configuration that
 //! names matchmakers ever constructs a [`Matchmaking`].
 //!
 //! # The effective configuration is a registration fact, not a chosen value

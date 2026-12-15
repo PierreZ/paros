@@ -68,26 +68,26 @@ export function examples() {
 }
 
 /**
- * The goals of paros: the table of §1.1 of `docs/architecture/01-goal.md`
- * (`| n | **Goal** | In short |`), the one source of the list.
+ * The goals of paros: the table of the section "The goals" of
+ * `docs/design/goals.md` (`| n | **Goal** | In short |`), the one source of the list.
  * @returns {{ n: number, goal: string, short: string }[]}
  */
-export function goals(text = repoFile("docs/architecture/01-goal.md")) {
-  const start = text.indexOf("### 1.1 ");
-  if (start < 0) throw new Error("01-goal.md has no section 1.1");
+export function goals(text = repoFile("docs/design/goals.md")) {
+  const start = text.indexOf("## The goals\n");
+  if (start < 0) throw new Error("goals.md has no section The goals");
   const end = text.indexOf("\n#", start + 1);
   const lines = text.slice(start, end < 0 ? undefined : end).split("\n");
   // The first table of the section: every line of it is the header, the rule or a goal.
   const first = lines.findIndex((l) => l.startsWith("|"));
-  if (first < 0) throw new Error("section 1.1 of 01-goal.md has no table of goals");
+  if (first < 0) throw new Error("goals.md: the section The goals has no table");
   const after = lines.findIndex((l, i) => i > first && !l.startsWith("|"));
   const table = lines.slice(first, after < 0 ? lines.length : after);
   const rows = table.slice(2).map((l) => {
     const m = /^\| (\d+) \| \*\*([^*]+)\*\* \| ([^|*[\]]+?) \|$/.exec(l);
-    if (!m) throw new Error(`01-goal.md §1.1: a row of the table of goals that the site cannot read: ${l}`);
+    if (!m) throw new Error(`goals.md: a row of the table of goals that the site cannot read: ${l}`);
     return m;
   });
-  if (!rows.length) throw new Error("section 1.1 of 01-goal.md has no goal");
+  if (!rows.length) throw new Error("goals.md: the section The goals has no goal");
   return rows.map((m, i) => {
     if (Number(m[1]) !== i + 1) throw new Error(`goal ${m[1]} is at row ${i + 1}`);
     return { n: Number(m[1]), goal: m[2], short: m[3] };

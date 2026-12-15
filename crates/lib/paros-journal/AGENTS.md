@@ -17,7 +17,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   storage, a write applied across a move. journal-sim's must-reach list
   names each one, and its night fails when no seed reached one: a new
   probe goes on that list in the same pull request (the test
-  `tests/must_reach.rs` of journal-sim fails without it). An answer that
+  `crates/sim/journal-sim/tests/must_reach.rs` fails without it). An answer that
   no run can reach gets no probe, and its match arm says why.
 
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the
@@ -74,7 +74,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   id, remembered for `pending_ticks`, `Node::take_once`): the network may
   repeat a packet. A later copy changes no record (a truncate names the
   end its caller saw, `seen`), but it can apply after a refusal of the
-  first one (L25 of `docs/architecture/12-known-limits-v1.md`).
+  first one (L25 of `docs/design/known-limits.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   The beat re-sends the open rounds with a wait that doubles at each

@@ -2,7 +2,7 @@
 
 The guidance file of a Specular run on paros (`--guidance`, see
 [README.md](README.md)). It follows Specular's
-`docs/modeling-guidance-template.md`. It says what to verify, not how to
+modeling guidance template. It says what to verify, not how to
 model it. The priority questions come from the goal "stabilize one version
 of paros-consensus" (Pierre, 2026-12-02) and from the gap that the first run
 found. They are a floor, not a limit.
@@ -34,7 +34,7 @@ found. They are a floor, not a limit.
    a second value for a slot, or leave the journal or its controller stuck
    once the faults stop?
    Expected behavior: every prefix of a batch boots, and the journal heals
-   (goal 2 of `docs/architecture/01-goal.md`). If a batch must be atomic,
+   (goal 2 of `docs/design/goals.md`). If a batch must be atomic,
    the contract of `Ready` says so.
 2. When a node outside the configuration in force holds a promise above
    the ballot of the leader (its own campaign that never reached the

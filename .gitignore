@@ -16,10 +16,6 @@ target
 # Nix / direnv
 .direnv/
 
-# The site's build output and the theme copied in at build time (website/zola/build.sh)
-/website/zola/public/
-/website/zola/themes/
-
 # Claude Code local settings
 .claude/settings.local.json
 
@@ -30,11 +26,6 @@ target
 mutants.out/
 mutants.out.old/
 survivors.txt
-# The negative hunt's output (`cargo xtask negative`, #742)
-negative.out/
-
-# ub-mode tool output (crapper, dryer, mutator)
-.metrics/
 
 # TLC writes its state files here when it runs without -metadir.
 specs/tla/*/states/

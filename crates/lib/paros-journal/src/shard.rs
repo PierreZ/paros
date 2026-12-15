@@ -62,9 +62,9 @@
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a node
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
-//! as the effective configuration, and a booking stays until a later fence passes it, or for the rest
-//! of the run when its caller never calls again or restarts: these are entries of
-//! `docs/architecture/12-known-limits-v1.md`.
+//! as the effective configuration, and a booking stays until a later fence
+//! passes it, or for the rest of the run when its caller never calls again or
+//! restarts: these are entries of `docs/design/known-limits.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -189,7 +189,7 @@ impl Bookings {
 /// left. A refusal settles nothing: it tells the state of one node, and a
 /// copy of the call that the network repeated or that an earlier hop left
 /// at another node can still start the move there (L25 of
-/// `docs/architecture/12-known-limits-v1.md`), so the booking stands until
+/// `docs/design/known-limits.md`), so the booking stands until
 /// a later fence passes it.
 pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
     matches!(answer, ClientAnswer::Reconfiguring(_))

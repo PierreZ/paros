@@ -23,7 +23,7 @@ on:
       # core, and the model folders that /consensus/proof/ names.
       - "crates/lib/*/examples/**"
       - "crates/*/*/Cargo.toml"
-      - "docs/architecture/01-goal.md"
+      - "docs/design/goals.md"
       - "crates/sim/consensus-sim/src/oracle/**"
       - "crates/sim/consensus-sim/src/cluster/flavor.rs"
       - "scripts/layers.sh"
@@ -62,10 +62,15 @@ jobs:
       - name: Build the site (Astro, #810 (website redo 1/4))
         id: site
         run: nix develop --command bash -c 'cd website/site && npm ci --no-audit --no-fund && npm run build'
-      # The site links files at other refs than main (the tag v0.2.0-alpha.1):
-      # fetch every tag, so the link check can read them.
-      - name: Fetch the tags that the site links
-        run: git fetch --depth 1 origin 'refs/tags/*:refs/tags/*'
+      # The site links files at other refs than main (the tag v0.2.0-alpha.1,
+      # and old files at a full commit hash): fetch every tag and each commit
+      # that a built page names, so the link check can read them.
+      - name: Fetch the tags and commits that the site links
+        run: |
+          git fetch --depth 1 origin 'refs/tags/*:refs/tags/*'
+          grep -rhoE 'github\.com/PierreZ/paros/(tree|blob)/[0-9a-f]{40}/' website/site/dist \
+            | grep -oE '[0-9a-f]{40}' | sort -u \
+            | xargs -r -n1 git fetch --depth 1 origin
       - name: Check every link of the built site (#1362)
         run: nix develop --command bash -c 'cd website/site && npm run check-links'
       # It runs after a red link check too, so one run reports both.

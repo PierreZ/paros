@@ -129,7 +129,7 @@ sequenceDiagram
 | The node check | `paros-roles/src/node/boot.rs`: `check_format_marker` |
 | The matchmaker check | `paros-roles/src/matchmaker.rs`: `check_format_marker` |
 | The marker in the store | `paros-storage/src/journal.rs`: the metainfo (two local copies) |
-| The machine identity | `paros-machine/src/lifecycle.rs` (the machine record); `docs/architecture/03-2-machines.md` |
+| The machine identity | `paros-machine/src/lifecycle.rs` (the machine record); [`docs/architecture/03-2-machines.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-2-machines.md) |
 
 **Judges today:**
 
@@ -139,7 +139,7 @@ sequenceDiagram
   rejoins: a removed node id is never booked again. The
   walks restart nodes from their disks ("cluster: a node restarted from a disk with a promise").
 - The on-disk format of the journal of design A refused a damaged entry
-  (`paros-journal-io/src/layout.rs`, `Damage`, at the git tag `journal-design-a`).
+  (`paros-journal-io/src/layout.rs`, `Damage`, at commit `1c225fd`).
 - The matchmaker's format marker is built again: the init of a deployment writes
   `MatchmakerHardState::formatted` in the store of each bootstrap member
   (`MemRegistry::formatted`), and a

@@ -26,8 +26,9 @@ Read this file first. The index of every concept, its card and its sources is
 | A paper | `../references/papers/<name>/transcript.md` |
 | How a real system implements it | `../references/<repo>/` (etcd-raft, frankenpaxos, ceph, foundationdb) |
 | paros's own design note for a rule | `../analysis/` |
-| The target design of the journal service | `../architecture/` |
-| The journal v1 of design A and its rules | `docs/journal/` at the git tag `journal-design-a` (a card never copies a journal rule) |
+| The design of the code that spans many modules | `../design/` |
+
+A card never copies a journal rule: it points to the file that holds it.
 
 A design note in `../analysis/` is paros's own text. A card may point to it, but a design note
 is the **subject** of a card, never its only source.

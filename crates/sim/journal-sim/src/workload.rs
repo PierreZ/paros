@@ -714,7 +714,7 @@ impl Client<'_> {
     ///
     /// A leader that led before is never drawn again as `new`: the journal
     /// trusts its clients to draw fresh uuids, and a uuid that leads again
-    /// wins again (`docs/architecture/02-data-plane.md` §2.3).
+    /// wins again (`docs/knowledge/concepts/writer-fence.md`).
     fn odd_set_leader(&mut self) -> Option<Operation> {
         Some(match self.turn(Edge::OddSetLeader, 3) {
             0 => Operation::SetLeader {

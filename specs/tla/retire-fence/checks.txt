@@ -30,7 +30,7 @@ two_controllers_operator  pass       long
 two_controllers_livelock  violation  ci
 two_controllers_live      pass       long
 # A removed node id is never booked again (`Rebook = FALSE`, bundle M,
-# 2026-12-08; docs/architecture/04-roles.md rule 5): a retirement is final,
+# 2026-12-08; docs/design/consensus-rules.md, "A retirement is final"): a retirement is final,
 # and no reconfiguration that opens names a node that a matchmaker holds
 # retired (`NoTombNamed`). `rebook_refused` is the control (a booked-back node
 # is named), and `no_rebook_live` checks that no reconfiguration stays blocked

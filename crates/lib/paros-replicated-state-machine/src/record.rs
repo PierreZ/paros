@@ -1,7 +1,7 @@
 //! The records that a member writes to its journal, and their bytes.
 //!
 //! Every record of the journal of a state machine is one [`Record`]: a
-//! command, or a record of a checkpoint run (`docs/architecture/` §3.9). A
+//! command, or a record of a checkpoint run (`docs/knowledge/concepts/state-on-a-journal.md`). A
 //! checkpoint is a run of records in the journal that it checkpoints, never
 //! one large record:
 //!

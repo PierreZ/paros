@@ -1,6 +1,4 @@
-[← 04-6-parity.md](04-6-parity.md) · [Index](README.md) · [05-failure-model-and-zones.md →](05-failure-model-and-zones.md)
-
-### 4.8 The journal controller, version 1
+# The journal controller
 
 **The journal controller heals one journal with no person (goal 11).** Pierre agreed version 1 on
 2026-11-26 (#1564 (journal controller, version 1)). Version 1 is small on purpose:
@@ -15,21 +13,21 @@
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
 - **Five orders.** Three are calls of today to a node. `Configure` replaces a silent acceptor
-  with a spare: the owner's order (`ColocatedNode::order_configuration`, §4.8.6). `Retire` retires a node outside each
+  with a spare: the owner's order (`ColocatedNode::order_configuration`, "Who chooses the acceptor configuration" below). `Retire` retires a node outside each
   configuration in force, once the GC floor is effective (`check_retirement`, `may_retire`).
   `StepDown` deposes a leader that a stranded node keeps from retiring
-  (`ColocatedNode::step_down`; §4.8.4, "A stranded node"). Two are acts of the controller
+  (`ColocatedNode::step_down`; "A stranded node" below). Two are acts of the controller
   itself, the one owner of the matchmaker set (Pierre, 2026-12-13, #1766 (matchmaker failure:
   one owner)): `RunHandover` runs a matchmaker handover with the `MatchmakerReconfigurer` that
   the controller holds in memory, and `Publish` tells a matchmaker or a node the set in force
-  (§4.8.4, "The matchmaker rule").
+  ("The matchmaker rule" below).
 - **One controller at a time is the duty of who starts it** (the cell, #1421 (the cell runs the
   controller of each journal)). The Paxos leader never runs the controller.
 
 The steps are the checklist of #1564. This section records the decisions of the open points
 as each step takes them.
 
-#### 4.8.1 Two controllers: a retire and a reconfiguration that names the node
+## Two controllers: a retire and a reconfiguration that names the node
 
 Open point 1 of #1564. Two controllers can act on two views of different ages. One orders the
 retirement of node `n`; the other orders a reconfiguration whose configuration names `n` (for
@@ -111,13 +109,13 @@ it is a member of it, as a campaign does. The rule not taken, `Fix = "release"` 
 check at each matchmaker; it needs a new message, a durable marker at the matchmaker and a rule
 for the handover.
 
-#### 4.8.2 Zones: none in version 1
+## Zones: none in version 1
 
 Open point 3 of #1564. Decided on 2026-11-26 (step 0): a spare carried an optional failure
 domain, and on a zoned configuration the controller replaced a silent member only with a spare
 of its domain and held (`ZoneRuleLost`) when no new configuration kept the zone rule.
 **Overturned (Pierre, 2026-12-02, the shrink of `paros-consensus`):** the zones left the core
-(§5), because no walk, no oracle and no driver used them. A spare is a `NodeId`, and rules 10 and
+because no walk, no oracle and no driver used them. A spare is a `NodeId`, and rules 10 and
 13 read no domain. The zones come back in `paros-controller`, with a walk and a model, when
 parosd needs them.
 
@@ -155,7 +153,7 @@ then never healed. journal-sim proves the restarts and two controllers on its wi
 whose move came from a controller run that started after the last wipe (a restart), and two
 controllers that order a move in the same beat, are must-reach marks of the level test.
 
-#### 4.8.3 A crate of its own
+## A crate of its own
 
 Open point 4 of #1564. Decided on 2026-11-26 (step 0): the controller was a module of
 `paros-consensus`. **Overturned (Pierre, 2026-12-02, step F1 of the shrink of
@@ -170,7 +168,7 @@ The feedback holds only the fields that a rule reads; a count that no rule reads
 `counters()` of its deployment. Goal 7 holds: a program that is not paros uses the controller
 with `paros-consensus` alone.
 
-#### 4.8.4 What the steps built
+## What the steps built
 
 Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item says the rule of the code now.
 
@@ -310,7 +308,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   retirement. A node that left, restarted and knows of no configuration that names it any more
   (each one was collected, and it reports `named` zero) is a spare again, as a fresh machine is:
   journal-sim does not ask it to retire; its quiet tail books such a node again, and the move must end, so a spare that no configuration can take turns the run red. This narrows "a removed node id is never booked again"
-  (§4.4, bundle M) to the nodes that some party knows were named: the journal-sim operator books
+  (a retirement is final) to the nodes that some party knows were named: the journal-sim operator books
   no node that it saw as a member or that voted, and a controller offers no node that reported
   `named` above zero. Rule 6 may still retire such a node, since it hears the floor from the
   beats. `specs/tla/retire-fence/` checks the exception (`Spare = "rule"`): each campaign stays
@@ -327,19 +325,10 @@ walk measured `max_age` in {0, 1, 2, 4, 16} with `silent_windows` in {1, 2, 3, 5
 each: every policy heals every seed. The heal takes 9 to 82 control rounds after the faults stop
 (p50 24, p99 59; the doc of `POLICY` in `cluster/control.rs`). The walk reads every party at each tick, so it cannot tell the thresholds apart, and no
 source gives them. The caller chooses its `Policy`; the walk uses `max_age: 4` and
-`silent_windows: 2`. A known limit of v1 (§12, L15): a walk where feedback arrives late in the quiet phase, which would
+`silent_windows: 2`. A known limit (`known-limits.md`, L15): a walk where feedback arrives late in the quiet phase, which would
 make the thresholds matter; #1421 (the cell runs the controller of each journal) decides it.
 
-#### 4.8.5 The heal of a segment: the core repairs, the controller changes the set
-
-**Removed (Pierre, 2026-11-30, D11 of §4.7, `docs/archive/segments/04-7-segments.md`; segments left the core on 2026-12-02).** A sealed segment stays on the machines that wrote
-it, so no replica of a segment is repaired or replaced: the pull from a peer of the same set and
-the heal of a sealed segment at the matchmakers are removed from the core (R8 of §4.7). The
-decision of 2026-11-26 was that the core repairs the copies of the set that a segment names and
-that the controller changes the set. What stays of it: the controller is for autoscaling, not
-for each repair. What a holder that lost its disk does was Open in §4.7.5.
-
-#### 4.8.6 Who chooses the acceptor configuration
+## Who chooses the acceptor configuration
 
 Decided by Pierre on 2026-12-15 ("Want the full MMP paper implemented", plan of #1776 to
 #1781). In Matchmaker Paxos the configuration of a round comes from outside the protocol: "config
