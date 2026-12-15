@@ -72,7 +72,7 @@
 (*   Judge   "carried": a proxy judges a round over the configuration its  *)
 (*           delegation carried (the code). "belief": a control, it judges *)
 (*           over a belief of its own, the configuration of the first      *)
-(*           delegation it took, as a proxy with a pool did before #1788.  *)
+(*           delegation it took.                                           *)
 (*   Gate    "forgot": a delegation below the watermark at the ballot that *)
 (*           moved it, or below, is ignored (the code). "none": a control, *)
 (*           only a ballot below the highest is ignored. "stale": a        *)
@@ -240,7 +240,8 @@ Win(b) ==
 \* round to the proxy of the pair rule. The delegation carries the
 \* configuration of b and the leader's watermark. A re-send of the same
 \* delegation is the same message: the leader re-sends no `Accept`. The
-\* leader proposes no slot it knows committed.
+\* leader proposes no slot it knows committed: the code runs a round below
+\* its own watermark colocated (`proxy_for`), so no delegation goes below it.
 Propose(b, s, v) ==
   /\ phase[b] = "p2"
   /\ prop[b][s] = None
@@ -360,7 +361,7 @@ Counted(k, b, s, v) ==
 \* Proxy p decides its pending round (s, b): it sends `Commit` to the
 \* learners and marks the round done. It judges the round over the
 \* configuration its delegation carried, or, with `Judge = "belief"`, over
-\* the configuration of the highest ballot it was handed.
+\* the configuration of the first delegation it took.
 Decide(p, s, b) ==
   LET r == round[p][s][b]
       k == IF Judge = "carried" THEN r.cfg ELSE CHOOSE c \in pfirst[p] : TRUE

@@ -80,8 +80,8 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
 - **A lost vote, a lost `Accept` or a lost `Commit`.** The proxy has no timer and sends nothing
   again ([SRSM §3.1], frankenpaxos). A follower node whose log stalls sends `Recover` to the
   leader, and the leader whose own log stalls does the same for itself: it opens a new round
-  (`node/recover.rs`). The new round gives the slot another proxy by
-  the pair rule ([pipelining and recovery](pipelining-and-resend.md)).
+  (`node/recover.rs`). The new round gives the slot the proxy of the pair rule
+  for its ballot ([pipelining and recovery](pipelining-and-resend.md)).
 - **A proxy that crashed or never answers.** The same: the leader never sends a round again,
   and a stalled log asks for a new round. Liveness is the leader's, never a proxy's.
 - **A round that never decides.** It stays pending until a delegation or a beat carries a
@@ -92,7 +92,8 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
   could still choose. A delegation or a beat below the highest ballot is ignored, so only the
   leader of the highest ballot moves the watermark, with what it knows chosen. A proxy holds the rounds
   of one ballot only. A recovery round and a CTRL repair round are delegated like any other
-  round.
+  round, except a round inside the leader's own chosen prefix (a repair of its own rotted copy):
+  that one runs colocated, because a proxy that holds the leader's watermark would ignore it.
 
 ## 6. Why it is safe
 
@@ -118,7 +119,7 @@ The TLA+ model `specs/tla/proxy-leader/` (#1188 (rework 2.9), #1788) checks the 
 every state of a small deployment, with a reconfiguration, a new leader, rounds of several
 ballots side by side, the watermark that forgets rounds and a proxy crash: each `Commit` is
 backed by a Phase-2 quorum of the configuration that the delegation carried. A proxy that
-counts a round over the configuration of a later ballot that it heard commits a value that no
+counts a round over the configuration of the first delegation it took commits a value that no
 quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `specs/tla/node/`).
 
 ## 7. Liveness
@@ -127,7 +128,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 - A dead proxy costs a new round, never a stuck slot, while at least one proxy lives (the paper
   deploys `f + 1` proxies, [SRSM §3.1]).
 - More machines shorten the expected time to `f` failures ([SRSM §3.1]); a proxy's failure costs
-  only latency, because a stalled node's `Recover` opens a new round that names another proxy.
+  only latency, because a stalled node's `Recover` opens a new round, which goes to the proxy of the pair rule for its ballot.
 - The watermark gate costs no round: a proxy takes a watermark only from the leader of its
   highest ballot, so a delegation that the gate ignores is a copy of a round that its own leader
   knows chosen (`specs/tla/proxy-leader/`, `Learned`, with the control `live_stale`).
@@ -153,10 +154,11 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 **Judges today:**
 
 - The model `specs/tla/proxy-leader/` and the trace spec `specs/tla/node/ProxyLeaderTrace.tla`.
-- `consensus-sim`'s flavors `Flavor::proxies` and `Flavor::compartments` (proxies on a grid), with the walk sites
-  "cluster: a proxy leader committed a slot", "cluster: a proxy leader ignored a duplicate
-  delegation", "cluster: a proxy leader ignored a delegation", "cluster: a proxy leader forgot
-  rounds below a watermark" and "cluster: a proxy crashed with rounds open".
+- `consensus-sim`'s flavors `proxy-leaders` (`Flavor::proxies`, the proxy's own judge),
+  `compartments` (proxies on a grid) and `disk-faults-proxies` (the colocated repair), with the
+  walk sites "cluster: a proxy leader committed a slot", "cluster: a proxy leader ignored a
+  duplicate delegation", "cluster: a proxy leader ignored a delegation", "cluster: a proxy
+  forgot rounds below a watermark or a ballot" and "cluster: a proxy crashed with rounds open".
 - `COMMIT_BACKED` and `ONE_PROPOSAL` (`oracle/ledger.rs`). `Mutant::KeepProxyRounds` (a crashed
   proxy kept running with its rounds) passes the oracles and is refused by the trace check.
 - Core probes of `proxy_leader.rs` ("proxy: a duplicate delegation of a pending round is
@@ -168,7 +170,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 
 - [SRSM §3.1] sends each `Phase2a` to a randomly selected proxy, and frankenpaxos moves a
   round-robin counter. paros uses `(slot + round) % proxy_count`, because the core has no RNG
-  and each new round must give a stalled slot another proxy (`specs/tla/grid-recover/`); the
+  and each new round moves a stalled slot to the next pair, so it meets every pair (`specs/tla/grid-recover/`); the
   driver may override it.
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership.
@@ -200,7 +202,7 @@ quorum chose (controls `code_belief` in `proxy-leader/` and `proxy_belief` in `s
 
 ## 11. Relatives
 
-- [Pipelining and recovery](pipelining-and-resend.md): the new round that moves a slot another proxy.
+- [Pipelining and recovery](pipelining-and-resend.md): the new round that moves a slot to the next pair.
 - [Grid quorums](grid-quorums.md): a proxy fans out to one column.
 - [Batchers and unbatchers](batchers.md): the other leader bottleneck.
 

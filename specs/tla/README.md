@@ -1286,15 +1286,14 @@ the model), and the GC of `H_b`. One command for each ballot and slot is assumed
 The configuration that a delegation carries is a rule that the paper does not state: the paper
 has one fixed configuration. frankenpaxos sends the `Phase2a` to the acceptors of a round's own
 group. The check `code_belief` is its control: a proxy that judges a round over the
-configuration of the highest ballot it was handed (a belief, as the proxy did before #1788)
-counts the one vote of `a1` at ballot 1 as a quorum of configuration 1, and `CommitBacked`
-breaks.
+configuration of the first delegation it took (a belief of its own) counts the one vote of `a1`
+as a quorum of configuration 1, and `CommitBacked` breaks.
 
 | Constant | Values |
 |---|---|
 | `ProxyOf` | The proxy of each pair (slot, ballot). `MC.tla` gives `Pair` (proxy `(s + b) % 2`, the pair rule with two proxies) and `ToP1` (every round to `p1`). |
 | `Count` | `"quorum"`: a decision needs a Phase-2 quorum of votes. `"short"`: a control, one vote less is enough. |
-| `Judge` | `"carried"`: a proxy judges a round over the configuration its delegation carried (the code). `"belief"`: a control, over the configuration of the highest ballot it was handed. |
+| `Judge` | `"carried"`: a proxy judges a round over the configuration its delegation carried (the code). `"belief"`: a control, over the configuration of the first delegation it took. |
 | `Crashes` | How many proxy crashes can happen in the run. |
 | `Down` | The proxies that never take a step (the liveness checks). |
 

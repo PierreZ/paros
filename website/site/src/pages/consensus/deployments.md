@@ -50,7 +50,7 @@ and [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consens
 
 The leader picks the slot, and the proxy sends the `Accept`s, counts the answers and sends the
 `Commit` (stage 5). It keeps nothing on disk and sends nothing again: a stalled slot gets a
-new round, which gives it another proxy.
+new round.
 
 <div class="arch" role="img" aria-label="The leader gives each slot to a proxy leader. The proxy leader sends Accept to the acceptors of the slot's column, counts the Accepted answers and sends Commit to the learners.">
   <div class="box lead">leader <small>picks the slot</small></div>

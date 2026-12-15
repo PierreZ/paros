@@ -84,7 +84,7 @@
 //! the `C_b` its ballot registered, and over no other: the proxy keeps no
 //! configuration of its own (`specs/tla/proxy-leader/`, `Judge`, with the
 //! control `code_belief` where the proxy judges a round over the
-//! configuration of the highest ballot it was handed). One ballot has one
+//! configuration of the first delegation it took). One ballot has one
 //! configuration, so every round of one ballot shares it. On plain
 //! Multi-Paxos every delegation carries `None`, and the bootstrap
 //! configuration is the configuration for the proxy's whole life.
@@ -139,7 +139,7 @@ pub struct ProxyCounters {
     /// Delegations ignored: a round this proxy holds done, a ballot below
     /// its highest, a round the watermark may have forgotten, a
     /// configuration the deployment does not carry, a misrouted reply
-    /// party.
+    /// party; and beats below its highest ballot.
     pub ignored: u64,
     /// Rounds decided and committed here.
     pub decided: u64,
