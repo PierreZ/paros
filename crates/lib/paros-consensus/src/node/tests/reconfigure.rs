@@ -442,8 +442,7 @@ fn a_constructed_configuration_is_well_formed() {
 /// configuration it stores: a retirement is final, and any node of the pool
 /// may campaign (#1777 (campaign with the stored configuration)), so the
 /// retired node is held back by its mark. A retirement check asked of it is
-/// no panic. Witness of the panic: consensus-sim, flavor `retirement`, seed
-/// 68.
+/// no panic.
 #[test]
 fn a_retired_node_never_campaigns() {
     use crate::contract::write::RetireMark;

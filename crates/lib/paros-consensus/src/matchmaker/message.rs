@@ -399,9 +399,9 @@ pub enum MatchOutcome {
         retiring: Option<Ballot>,
         /// The nodes this matchmaker holds retired that the probe's
         /// configuration (the prober's belief), `effective` or `latest`
-        /// names, in order. A node outside its belief never campaigns on
-        /// it, so no `MatchRefusal::Retired` ever teaches it that no
-        /// matchmaker quorum can take that belief: this list does (#1692
+        /// names, in order. A node that only probes registers nothing, so no
+        /// `MatchRefusal::Retired` teaches it that no matchmaker quorum can
+        /// take that belief: this list does (#1692
         /// (no leader after a check of a named node)). A matchmaker never
         /// drops a node it holds retired, so each entry stays true.
         retired: Vec<NodeId>,

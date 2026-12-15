@@ -82,12 +82,11 @@ impl ColocatedNode {
         // member of it or not (MMP §4.2: the proposer of a round need not be
         // one of its acceptors; #1777 (campaign with the stored
         // configuration)).
-        if self.config.has_matchmakers() && !config.contains(self.config.id) {
-            probe!(
-                reachable,
-                "reconfiguration: a node outside its stored configuration campaigns"
-            );
-        }
+        probe!(
+            sometimes,
+            self.config.has_matchmakers() && !config.contains(self.config.id),
+            "reconfiguration: a node outside its stored configuration campaigns"
+        );
         self.open_campaign(RegistrationKind::Belief, config);
         // A campaign only ever ratchets forward: a fresh ballot above
         // everything this node promised or led — or, with the round space

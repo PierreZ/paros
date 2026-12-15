@@ -272,6 +272,10 @@ impl ColocatedNode {
             self.stored.is_none() && self.belief_source == BeliefSource::Bootstrap,
             "a stored configuration is restored once, at boot"
         );
+        // The driver's admission is not durable: the members of the stored
+        // configuration join the pool again, a node the matchmakers hold
+        // retired too (`retired_heard` starts empty at boot). That node never
+        // leads again: the matchmakers refuse each registration that names it.
         let before = self.pool.len();
         self.pool.extend_from_slice(stored.config.members());
         self.pool.sort_unstable();

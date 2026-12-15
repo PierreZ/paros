@@ -130,8 +130,11 @@ pub enum ReconfigureResult {
 /// The outcome of [`ColocatedNode::order_configuration`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrderResult {
-    /// The node stores the configuration; its next campaign registers it.
-    /// A leader answers this when the configuration is already in force.
+    /// The node stores the configuration; its next campaign registers it,
+    /// unless the node hears a configuration first (a leadership's beat, a
+    /// probe, a reconfiguration it leads), which replaces the order: the
+    /// owner sends the order again until it is in force. A leader answers
+    /// this when the configuration is already in force.
     Stored,
     /// The node stores the configuration, and leads: its reconfiguration
     /// is under way at this ballot ([`ReconfigureResult::Started`]).
@@ -151,7 +154,11 @@ impl ColocatedNode {
     /// "admin or external service" of MMP §4.2) gives this node the
     /// acceptor configuration of its next round. The node stores it
     /// durably, so every later campaign of this node registers it, after a
-    /// restart too. A leader also moves to it now, as frankenpaxos's
+    /// restart too, until the node hears another configuration
+    /// ([`OrderResult::Stored`]). The order is bound to no ballot
+    /// (`Ballot::zero()`): no round ran it yet, and a ballot binds the one
+    /// configuration its round ran, so a restart on an order takes the
+    /// first leadership it hears as newer. A leader also moves to it now, as frankenpaxos's
     /// `ForceReconfiguration` does: a reconfiguration
     /// ([`ColocatedNode::reconfigure`]). The node need not be a member of
     /// the configuration.
@@ -177,7 +184,7 @@ impl ColocatedNode {
             return OrderResult::Refused(ReconfigureRefusal::Retired);
         }
         self.store_config(StoredConfig {
-            since: self.belief.since(),
+            since: Ballot::zero(),
             config: config.clone(),
         });
         let result = if self.role == NodeRole::Leader && config != self.belief.config() {

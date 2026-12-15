@@ -184,18 +184,96 @@ fn a_leader_moves_to_an_order() {
 /// owner sends it again, and the node's next campaign registers it.
 #[test]
 fn a_leader_that_cannot_move_now_still_stores_the_order() {
-    let (mut nodes, _) = deployed_cluster();
-    // No acks since the election's window: the leadership is not proven.
-    let ordered = cfg(&[0, 1, 4]);
-    let result = nodes[0].order_configuration(&ordered);
-    if let OrderResult::Refused(refusal) = result {
-        assert_eq!(refusal, ReconfigureRefusal::Unproven);
-        assert!(nodes[0].is_leader(), "a refused move keeps the leadership");
+    let (mut nodes, mut mms) = deployed_cluster();
+    close_window(&mut nodes, 0);
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
     }
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader());
+    // {0, 3} is a majority of {0, 1, 3}, not of {0, 1, 2}, still in force.
+    close_window_alone(&mut nodes[0], &[3]);
+    let ordered = cfg(&[0, 1, 4]);
     assert_eq!(
-        nodes[0].stored_config().map(|s| s.config.clone()),
-        Some(ordered)
+        nodes[0].order_configuration(&ordered),
+        OrderResult::Refused(ReconfigureRefusal::Unproven)
     );
+    assert!(nodes[0].is_leader(), "a refused move keeps the leadership");
+    assert_eq!(
+        nodes[0].stored_config(),
+        Some(&StoredConfig {
+            since: Ballot::zero(),
+            config: ordered,
+        })
+    );
+}
+
+/// The order holds on a follower with no restart: its next campaign, two
+/// election timeouts later, registers it.
+#[test]
+fn a_follower_campaigns_with_an_order_without_a_restart() {
+    let (mut nodes, _) = deployed_cluster();
+    let follower = &mut nodes[3];
+    assert!(!follower.is_leader());
+    let ordered = cfg(&[0, 1, 4]);
+    assert_eq!(follower.order_configuration(&ordered), OrderResult::Stored);
+    follower.ready().advance();
+    fire_election(follower);
+    assert_eq!(follower.role(), NodeRole::Follower, "an outsider waits");
+    fire_election(follower);
+    assert_eq!(follower.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(follower);
+    assert!(
+        !requests.is_empty()
+            && requests
+                .iter()
+                .all(|(_, q)| !q.purpose.is_probe() && q.config == ordered),
+        "the campaign registers the order: {requests:?}"
+    );
+}
+
+/// An order that the matchmakers refuse after it was stored (one of them
+/// holds node 4 retired, so no quorum can take it) is no panic: the next
+/// election timeout probes again, and the probe falls back.
+#[test]
+fn an_order_the_matchmakers_refuse_later_is_probed_again() {
+    let (mut nodes, _) = deployed_cluster();
+    assert_eq!(
+        nodes[1].order_configuration(&cfg(&[0, 1, 4])),
+        OrderResult::Stored
+    );
+    nodes[1].ready().advance();
+    nodes[1].retired_heard.hear(MatchmakerId(0), NodeId(4));
+    nodes[1].retired_heard.hear(MatchmakerId(1), NodeId(4));
+    fire_election(&mut nodes[1]);
+    assert!(
+        nodes[1].membership_probe().is_some(),
+        "the order is probed again"
+    );
+    assert_eq!(nodes[1].role(), NodeRole::Follower);
+}
+
+/// An outsider whose campaign waits on its matchmakers keeps one election
+/// timeout, its retry cadence; with no campaign open it waits two.
+#[test]
+fn an_outsider_with_an_open_campaign_keeps_one_timeout() {
+    let (mut nodes, _) = deployed_cluster();
+    let follower = &mut nodes[3];
+    assert_eq!(
+        follower.order_configuration(&cfg(&[0, 1, 4])),
+        OrderResult::Stored
+    );
+    follower.ready().advance();
+    let timeout = follower.election_timeout;
+    assert_eq!(follower.election_window(), 2 * timeout);
+    follower.campaign();
+    assert!(follower.matchmaking.is_some());
+    assert_eq!(follower.election_window(), timeout);
 }
 
 /// An order that no matchmaker quorum can register (a majority holds node 4

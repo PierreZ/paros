@@ -583,7 +583,11 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   `ColocatedNode::order_configuration`), and a boot campaigns with it: no probe, and its
   members join the pool again. Any node of the pool campaigns with its stored configuration,
   a member or not; a node outside it waits two election timeouts, so a member wins first. A
-  node whose retirement was checked never campaigns.
+  node whose retirement was checked never campaigns. An order is bound to no ballot, and the
+  next configuration the node hears (a beat, a probe) replaces it, so the owner sends it again
+  until it is in force. An order that no matchmaker quorum can take is probed again and falls
+  back (#1692). Decision: `docs/architecture/04-8-journal-controller.md`, "Who chooses the
+  acceptor configuration".
 - **Membership probe** (`MembershipProbe`): an incarnation with no stored configuration boots
   believing the bootstrap configuration and asks a matchmaker quorum for the effective one,
   registering nothing, before its first campaign. A node only registers a belief it heard
@@ -652,8 +656,8 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   would; `specs/tla/retire-fence/` checks the exception, `Spare = "rule"`, with the control
   `spare_again_no_tomb`)
   (`docs/architecture/04-8-journal-controller.md`, "What a controller and a node remember"). A check writes a durable `RetireMark { checked }`, and a boot that
-  reads it stays checked and asks no matchmaker to take it back (it still probes its
-  membership, and a campaign on a stale belief that names it is refused). `specs/tla/retire-fence/` with
+  reads it stays checked and asks no matchmaker to take it back; a checked node never
+  campaigns (#1777 (campaign with the stored configuration)). `specs/tla/retire-fence/` with
   `Rebook = FALSE` checks that no reconfiguration then names a node that a matchmaker holds
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
@@ -665,7 +669,7 @@ sideways, on the identifier of a higher crate in `src/`, and on a fault switch i
   which matchmaker holds which node retired, from each `Retired` refusal and from each probe
   answer, which names the retired nodes of the prober's belief, of the effective configuration
   and of the highest registration (`RetiredHeard`, `MatchOutcome::Probed::retired`: a node
-  outside its belief never campaigns on it, so only the probe teaches it); it
+  that only probes registers nothing, so only the probe teaches it); it
   never adopts a configuration that those matchmakers leave with no quorum, and a belief that
   no quorum can take is probed again and falls back, never below a leadership it knows won: to
   an effective configuration a probe answer names, else to the won leadership's configuration,

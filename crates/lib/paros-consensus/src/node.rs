@@ -863,7 +863,8 @@ impl ColocatedNode {
             // (#122): it drives the change to completion — its inherited
             // rounds decided, its recovery and repair closed — and then
             // resigns, so an ordinary election lands leadership inside the
-            // new configuration (a node campaigns only as a member).
+            // new configuration (a node outside its configuration waits two
+            // election timeouts, so a member campaigns first).
             if self.role == NodeRole::Leader
                 && !self.is_acceptor()
                 && self.leadership_settled()

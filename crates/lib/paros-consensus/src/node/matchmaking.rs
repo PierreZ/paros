@@ -219,7 +219,7 @@ pub enum MatchStep {
     ProbeClosed {
         /// The ballot the node's belief is bound to once the probe closed:
         /// the effective configuration adopted, or the newer one it already
-        /// held (#270); `None` while the belief is the bootstrap.
+        /// held; `None` while the belief is the bootstrap.
         effective: Option<Ballot>,
         /// Whether the belief now names this node (and a campaign opened).
         member: bool,
@@ -460,8 +460,9 @@ impl ColocatedNode {
     }
 
     /// Open a membership probe (#173), or re-ask an open one: the election
-    /// clock of a node whose belief is only the bootstrap default, or a
-    /// heard belief that leaves it outside (#270; see `on_check_leader`). The probe's tag is a round this node never
+    /// clock of a node whose belief is only the bootstrap default and that
+    /// stores no configuration, or whose stored configuration no
+    /// matchmaker quorum can take (#1692; see `on_check_leader`). The probe's tag is a round this node never
     /// campaigns at: it sits at the next campaign round and raises the round
     /// floor over it, so a late answer can never be mistaken for a later
     /// campaign's. Nothing is promised and nothing registered.
@@ -476,8 +477,10 @@ impl ColocatedNode {
         );
         if self.belief_source == BeliefSource::Heard {
             assert!(
-                !self.belief.config().contains(me) || self.quorum_refuses(self.belief.config()),
-                "a node re-probes a heard belief only from outside it, or when no matchmaker quorum can take it"
+                !self.belief.config().contains(me)
+                    || self.quorum_refuses(self.belief.config())
+                    || self.quorum_refuses(&self.campaign_config()),
+                "a node re-probes a heard belief only from outside it, or when no matchmaker quorum can take it or the configuration it stores"
             );
         }
         assert!(
@@ -1196,8 +1199,10 @@ impl ColocatedNode {
         // on, the bootstrap default or a heard one leaving this node outside.
         if self.belief_source == BeliefSource::Heard {
             assert!(
-                !self.belief.config().contains(me) || self.quorum_refuses(self.belief.config()),
-                "a probe closes on a heard belief only from outside it, or when no matchmaker quorum can take it"
+                !self.belief.config().contains(me)
+                    || self.quorum_refuses(self.belief.config())
+                    || self.quorum_refuses(&self.campaign_config()),
+                "a probe closes on a heard belief only from outside it, or when no matchmaker quorum can take it or the configuration it stores"
             );
         } else {
             assert!(

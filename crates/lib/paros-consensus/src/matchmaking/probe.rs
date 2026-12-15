@@ -10,12 +10,14 @@ use crate::types::Ballot;
 /// matchmakers which acceptor configuration is in force, without
 /// campaigning and without registering anything.
 ///
-/// Who probes: a node on a matchmaker deployment whose belief about the
-/// configuration in force is only the bootstrap default — it has heard
-/// nothing since it booted — at its first election timeout, before it
-/// either campaigns or skips; and a node whose **heard** belief leaves it
-/// outside, at every election timeout (#270). Three wedges came from acting
-/// on a belief unasked:
+/// Who probes: a node on a matchmaker deployment that stores no
+/// configuration and whose belief is only the bootstrap default (it has
+/// heard nothing since it booted, `WriteOp::StoredConfig`), at its first
+/// election timeout, before it campaigns; and a node whose stored
+/// configuration no matchmaker quorum can take (#1692). A node with a stored
+/// configuration campaigns with it, a member or not (#1777 (campaign with
+/// the stored configuration)). The wedges below came from acting on a belief
+/// unasked, when a node outside its belief never campaigned:
 ///
 /// - **Outside it**, a node never campaigns (leadership belongs inside the
 ///   acceptor set), so it could never learn that a reconfiguration moved it
