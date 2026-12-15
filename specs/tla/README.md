@@ -328,7 +328,7 @@ check the operator's half of the retirement contract.
 No rebooking (added on 2026-12-08 for bundle M, after #1675 and #1676 were closed as not shown
 safe). The `Rebook` constant says whether a reconfiguration may name again a node id that an
 earlier configuration named and a later one removed. `FALSE` is rule 5 of
-`docs/architecture/04-roles.md`: a machine that left a configuration comes back only under a new
+[`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md): a machine that left a configuration comes back only under a new
 id, with a new store. The guard reads the rule strictly: an id counts as removed once any
 reconfiguration that opened left it out, not only one in force. A retirement is final: no node
 comes back, and no matchmaker drops a retirement it recorded (the rejoin of #1037 and its
@@ -389,7 +389,7 @@ other campaign. With the rule, the campaign ends, and `Electable` still holds: a
 campaign only leaves its registrations where they are, as a slow campaign does.
 
 Two journal controllers (added on 2026-11-26 for open point 1 of #1564 (journal controller,
-version 1), `docs/architecture/04-8-journal-controller.md` §4.8.1). Two controllers with views of
+version 1), `docs/design/journal-controller.md` §4.8.1). Two controllers with views of
 different ages can give two orders at once: one retires a node, and the other orders a
 reconfiguration that names it. No single party then keeps the operator's half of the contract,
 so these checks set `OperatorRule = FALSE`, with `allTomb`, the abandon of #1065, two
@@ -1034,8 +1034,8 @@ The two uses of a decree are two sets of constants:
 | `Phase1` | `"quorum"`: Phase 2 opens at a Phase-1 quorum of promises. `"every"`: Phase 2 opens only when every acceptor promised. |
 | `Pick` | `"highest"`: the proposer takes the value of the highest vote that the promises report, else any value (P2c). `"ignore"`: a control, the proposer takes any value. |
 | `Wipes` | How many acceptors can lose their disk, each one time. A wiped acceptor answers Phase 1 as a new acceptor, with no promise and no vote. |
-| `Refuse` | `TRUE`: a wiped acceptor is refused at boot as amnesia (`docs/architecture/05-failure-model-and-zones.md`), and it takes no step: the rule of the matchmaker handover. `FALSE`: it answers as `Identity` says. |
-| `Identity` | `TRUE`: a wiped acceptor never votes again. It answers with a new node id, and the plan names the old one (`not_a_member`, `docs/architecture/03-1-cell-tenant-and-bootstrap.md`). `FALSE`: it votes again as the old acceptor. This is all that `decree.rs` alone can see. |
+| `Refuse` | `TRUE`: a wiped acceptor is refused at boot as amnesia ([`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md)), and it takes no step: the rule of the matchmaker handover. `FALSE`: it answers as `Identity` says. |
+| `Identity` | `TRUE`: a wiped acceptor never votes again. It answers with a new node id, and the plan names the old one (`not_a_member`, [`docs/architecture/03-1-cell-tenant-and-bootstrap.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-1-cell-tenant-and-bootstrap.md)). `FALSE`: it votes again as the old acceptor. This is all that `decree.rs` alone can see. |
 | `Down` | The acceptors that never take a step (the liveness checks). |
 
 The safety invariant is `Agreement`: one value is chosen, one time. A value is chosen when a

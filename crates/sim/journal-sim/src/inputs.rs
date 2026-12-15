@@ -364,7 +364,7 @@ pub const CLASSES: &[&str] = &[
 ///
 /// - A `SetLeader` to a uuid that led before: the journal trusts its
 ///   clients to draw fresh uuids, and such a uuid wins again
-///   (`docs/architecture/02-data-plane.md` §2.3). A retry of a call sends
+///   (`docs/knowledge/concepts/writer-fence.md`). A retry of a call sends
 ///   the same uuid again, under the same call: it is "a call sent again".
 /// - A move that names a node that left: the journal never books such an
 ///   id again, and the journal controller may retire it at any time; a

@@ -68,7 +68,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   id, remembered for `pending_ticks`, `Node::take_once`): the network may
   repeat a packet. A later copy changes no record (a truncate names the
   end its caller saw, `seen`), but it can apply after a refusal of the
-  first one (L25 of `docs/architecture/12-known-limits-v1.md`).
+  first one (L25 of `docs/design/known-limits.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
   The beat re-sends the open rounds with a wait that doubles at each

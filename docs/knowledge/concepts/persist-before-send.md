@@ -177,7 +177,7 @@ etcd-raft's.
 - **A storage fault that lies.** A failed writeback can leave the kernel's page clean with the
   bytes not on disk, so a retried fsync "succeeds" (fsyncgate). paros drops the cached pages of a
   store's files at every open, so the open reads what the device holds (#720, commit `f21c0a7`,
-  `docs/architecture/05-failure-model-and-zones.md`). Persist before send is only as strong as
+  [`docs/architecture/05-failure-model-and-zones.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/05-failure-model-and-zones.md)). Persist before send is only as strong as
   the fsync.
 - **Async drivers.** The `Ready` accessors borrow node buffers, so a guard must not be held
   across an `.await`. The driver copies the buckets, calls `advance()`, awaits its I/O, then

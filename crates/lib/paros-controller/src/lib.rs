@@ -1,5 +1,5 @@
 //! The **journal controller** of version 1 (#1564 (journal controller,
-//! version 1), `docs/architecture/04-8-journal-controller.md` §4.8): a
+//! version 1), `docs/design/journal-controller.md`): a
 //! pure function that reads the feedback of the deployments of one journal
 //! of `paros-consensus` and decides at most one order.
 //!

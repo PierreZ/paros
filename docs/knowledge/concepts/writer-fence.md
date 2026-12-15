@@ -190,7 +190,7 @@ sequenceDiagram
 - [PML] Chandra, Griesemer, Redstone, *Paxos Made Live*:
   `docs/references/papers/paxos-made-live/transcript.md` §5.3 (epoch numbers).
 - Brooker, "MemoryDB: Speed, Durability, and Composition", and Bowes, "The Adjudicator", listed in
-  `docs/architecture/10-sources.md`.
+  [`docs/architecture/10-sources.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/10-sources.md).
 
 [MemoryDB]: ../../references/papers/amazon-memorydb/transcript.md
 [MemoryDB §4.1]: ../../references/papers/amazon-memorydb/transcript.md

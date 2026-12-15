@@ -18,8 +18,8 @@ state, which:
 This is the base engine of Delos (`propose`, then play the log to that
 entry; `sync`, play the log to the tail; an entry with the header of its
 layer: `docs/references/papers/delos-log-structured-protocols/`, §3). The
-checkpoint is the run of `docs/architecture/` §3.9, with the rule of
-"The coordination store" in `docs/architecture/04-roles.md`: the fold takes
+checkpoint is the run of [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9, with the rule of
+"The coordination store" in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md): the fold takes
 a run only when it lands at the position it covers.
 
 The library reaches the journal only through the trait of

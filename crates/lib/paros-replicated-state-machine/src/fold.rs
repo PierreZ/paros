@@ -4,7 +4,7 @@
 //! A [`Fold`] takes each record at its position, once, in order. A command
 //! goes to [`StateMachine::apply`]. A checkpoint run (`crate::record`)
 //! replaces the state at its [`Record::End`], under four rules
-//! (`docs/architecture/` §3.9 and "The coordination store" of §4):
+//! (`docs/knowledge/concepts/state-on-a-journal.md` and "The coordination store" of §4):
 //!
 //! 1. The run counts only when its `Begin` lands at `covers_up_to`: a run
 //!    behind other records would skip them.

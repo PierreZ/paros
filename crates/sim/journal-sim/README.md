@@ -28,7 +28,7 @@ rule.
 - **votes**: an acceptor never takes back what it promised or voted, and
   never sends a vote that it wrote below its promise. Known limit: a stale
   accept below the promise that the acceptor writes and never sends stays
-  green (L24 of `docs/architecture/12-known-limits-v1.md`).
+  green (L24 of `docs/design/known-limits.md`).
 - **settle**, the judge of the quiet tail: after the faults stop, the
   journal converges to one stable state. Each move, retirement, handover of
   the matchmakers and heal of a wiped node that started ends; one live node

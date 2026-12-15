@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fails when a library crate of paros gains a runtime, I/O or storage dependency
-# (Pierre, 2026-11-21; docs/architecture/04-roles.md §4.4).
+# (Pierre, 2026-11-21; docs/design/layers.md).
 #
 # paros is a library: a program uses it by implementing its traits (storage,
 # transport, clock) and driving its pure state machines. The pure crates below
@@ -24,7 +24,7 @@
 # facade, off by default, and lives in its own crate.
 #
 # The pure crates are the crates of layers 0 to 5 of the layer table,
-# `scripts/layers.sh` (docs/architecture/04-roles.md §4.4): a new crate of
+# `scripts/layers.sh` (docs/design/layers.md): a new crate of
 # those layers is checked here as soon as it has its row. A crate that does
 # I/O (an adapter, such as a moonpool host) is in layer 6 or above.
 set -euo pipefail
@@ -122,6 +122,6 @@ done
 check_observation_only "$FACADE (default features)" "$FACADE" -p "$FACADE"
 
 if [ "$status" -ne 0 ]; then
-  echo "check-core-deps: a pure crate must not depend on a runtime, I/O or storage crate (docs/architecture/04-roles.md §4.4)" >&2
+  echo "check-core-deps: a pure crate must not depend on a runtime, I/O or storage crate (docs/design/layers.md)" >&2
 fi
 exit "$status"

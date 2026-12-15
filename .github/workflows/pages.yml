@@ -23,7 +23,7 @@ on:
       # core, and the model folders that /consensus/proof/ names.
       - "crates/lib/*/examples/**"
       - "crates/*/*/Cargo.toml"
-      - "docs/architecture/01-goal.md"
+      - "docs/design/goals.md"
       - "crates/sim/consensus-sim/src/oracle/**"
       - "crates/sim/consensus-sim/src/cluster/flavor.rs"
       - "scripts/layers.sh"

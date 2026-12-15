@@ -54,7 +54,7 @@
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
 //! as the effective configuration: these are entries of
-//! `docs/architecture/12-known-limits-v1.md`.
+//! `docs/design/known-limits.md`.
 
 use std::collections::BTreeMap;
 

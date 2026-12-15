@@ -26,10 +26,10 @@ The handle implements the trait of the four calls,
 (`paros-replicated-state-machine`, and later `paros-election`) depend on that trait, not on the
 handle, so a client of parosd can take the place of the handle later.
 
-`docs/architecture/02-2-journal-calls.md` (§2.17) says what each call
+`docs/design/journal-calls.md` says what each call
 promises, each refusal, and what "no answer" means for the caller. The
 limits of this version are in §12.6 of
-`docs/architecture/12-known-limits-v1.md`: one writer, majorities only, a
+`docs/design/known-limits.md`: one writer, majorities only, a
 lost matchmaker store that is not healed under its id, one journal for each
 set of tasks, formats of version 0, and the simulation only (L29), with the
 bounds of L21, L25 and L27.

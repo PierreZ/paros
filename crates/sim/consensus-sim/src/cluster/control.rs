@@ -9,7 +9,7 @@
 //!   In the chaos a feedback is lost on its way one time in four.
 //! - The **stale** controller sees every feedback [`LAG`] control rounds
 //!   late: a second controller with an older view, which two controllers at
-//!   the same time make safe (§4.8.1 of `docs/architecture/`).
+//!   the same time make safe (`docs/design/journal-controller.md`, "Two controllers").
 //!
 //! When the faults stop, one member of the configuration in force stops for
 //! good ([`Cluster::calm`](moonpool_walk::Model::calm)). In half the seeds a

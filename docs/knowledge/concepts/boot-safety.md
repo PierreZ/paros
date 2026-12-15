@@ -129,7 +129,7 @@ sequenceDiagram
 | The node check | `paros-roles/src/node/boot.rs`: `check_format_marker` |
 | The matchmaker check | `paros-roles/src/matchmaker.rs`: `check_format_marker` |
 | The marker in the store | `paros-storage/src/journal.rs`: the metainfo (two local copies) |
-| The machine identity | `paros-machine/src/lifecycle.rs` (the machine record); `docs/architecture/03-2-machines.md` |
+| The machine identity | `paros-machine/src/lifecycle.rs` (the machine record); [`docs/architecture/03-2-machines.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-2-machines.md) |
 
 **Judges today:**
 

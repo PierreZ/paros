@@ -105,10 +105,10 @@ jobs:
       # #730 (paros-consensus rework): foundations <- roles <- deployments.
       - name: Check the paros-consensus layers
         run: scripts/check-core-layers.sh && scripts/check-core-layers.sh --self-test
-      # docs/architecture/04-roles.md §4.4: no runtime, I/O or storage dependency in the pure crates.
+      # docs/design/layers.md: no runtime, I/O or storage dependency in the pure crates.
       - name: Check the pure crates' dependencies
         run: nix develop --command scripts/check-core-deps.sh
-      # docs/architecture/04-roles.md §4.4: the layer table (scripts/layers.sh), no dependency
+      # docs/design/layers.md: the layer table (scripts/layers.sh), no dependency
       # up or sideways, no name of a higher crate, no fault switch in a pure crate. `cargo metadata --no-deps`, no build.
       - name: Check the layers of the crates
         run: nix develop --command scripts/check-layers.sh

@@ -27,13 +27,13 @@ test("examples lists each example file of the library crates, never examples/com
   for (const e of all) assert.ok(repoFile(e.path).length > 0, e.path);
 });
 
-test("goals reads the table of §1.1, in order", () => {
+test("goals reads the table of The goals, in order", () => {
   const g = goals();
   assert.ok(g.length >= 1);
   g.forEach((row, i) => assert.equal(row.n, i + 1));
   assert.equal(g[0].goal, "A journal service for tenants");
-  assert.throws(() => goals("# no section"), /no section 1.1/);
-  const head = "### 1.1 Goals\n\n| # | Goal | In short |\n|---|---|---|\n";
+  assert.throws(() => goals("# no section"), /no section The goals/);
+  const head = "## The goals\n\n| # | Goal | In short |\n|---|---|---|\n";
   assert.throws(() => goals(head + "| 2 | **B** | b |\n"), /goal 2 is at row 1/);
   assert.throws(() => goals(head + "| 1 | **A** | a |\n| 2 | **B** | b | \n"), /cannot read/);
   assert.throws(() => goals(head + "| 1 | **A** | a [link](x) |\n"), /cannot read/);

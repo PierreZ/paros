@@ -3,7 +3,7 @@
 Biscuit tokens for paros (#245 (Biscuit tokens), #400 (keygen and offline tokens)): root keys,
 offline minting and derivation, and the verifier of each request. `publish = false`: not released
 yet. The design is
-`docs/architecture/03-5-frontend-and-resolver.md` §3.5 "Tokens are Biscuits".
+[`docs/architecture/03-5-frontend-and-resolver.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/03-5-frontend-and-resolver.md) §3.5 "Tokens are Biscuits".
 
 The crate stands alone. It depends on no other paros crate, it uses no runtime, and no crate of
 the workspace depends on it yet. It is in layer 6 of `scripts/layers.sh`, with the adapters:

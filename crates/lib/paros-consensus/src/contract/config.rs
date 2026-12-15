@@ -83,10 +83,10 @@ pub struct Config {
     /// — the driver routes a message to its journal before the core sees it,
     /// and a client call naming any other journal is refused at the wire.
     /// A deployment draws one for every journal it serves (no id is fixed
-    /// and none has a default, `docs/architecture/03-8-identifiers-checkpoints-recovery-security.md` §3.8); a node alone
-    /// that routes nothing is given [`JournalId::UNSET`].
+    /// and none has a default); a node alone that routes nothing is given
+    /// [`JournalId::UNSET`].
     pub journal: JournalId,
-    /// Who may write the journal (#241, `docs/architecture/02-data-plane.md` §2): fixed
+    /// Who may write the journal (#241, `docs/knowledge/concepts/writer-fence.md`): fixed
     /// when the journal is created and recorded with the rest of this
     /// configuration in the format marker, so a restart never changes it.
     /// [`WriterMode::Single`] is the default: a fresh configuration is the
@@ -99,8 +99,8 @@ pub struct Config {
 impl Config {
     /// Node `id` serving the journal `journal`, alone: no peers, a
     /// majority, nothing opt-in. There is no `Config::default`: a node and
-    /// its journal id are always named (no id has a default,
-    /// `docs/architecture/03-8-identifiers-checkpoints-recovery-security.md` §3.8); a sans-IO caller that routes nothing
+    /// its journal id are always named (no id has a default); a sans-IO
+    /// caller that routes nothing
     /// names [`JournalId::UNSET`] outright.
     ///
     /// # Panics

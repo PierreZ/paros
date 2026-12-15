@@ -1,9 +1,9 @@
 # paros-controller
 
 The journal controller of version 1 (#1564 (journal controller, version 1),
-`docs/architecture/04-8-journal-controller.md` §4.8): a pure function over the feedback of the
+`docs/design/journal-controller.md`): a pure function over the feedback of the
 deployments of one journal. Layer 1 of `scripts/layers.sh`, above `paros-consensus`. It became a
-crate on 2026-12-02 (step F1 of the shrink of `paros-consensus`, §4.8.3): a change of a rule does
+crate on 2026-12-02 (step F1 of the shrink of `paros-consensus`): a change of a rule does
 not change the consensus core.
 
 ## Map
@@ -27,7 +27,7 @@ not change the consensus core.
   data. An assertion checks only what the controller computed itself.
 - A new field of a feedback is added in `paros-consensus` only when a rule here reads it.
 - A rule that changes updates the table in the doc of `rules.rs`, a test in `rules/tests.rs`,
-  the card `docs/knowledge/concepts/journal-controller.md` and §4.8.
+  the card `docs/knowledge/concepts/journal-controller.md` and `docs/design/journal-controller.md`.
 - The walk that judges the controller is the `healing` flavor of `consensus-sim`
   (`src/cluster/control.rs`, the oracles of `src/oracle/healed.rs`).
 

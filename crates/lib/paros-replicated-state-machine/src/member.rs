@@ -22,11 +22,11 @@
 //!
 //! **The mode with many writers.** Every member writes, with no leader. A
 //! write takes the next position, whatever position the member saw, and the
-//! journal deduplicates nothing (`docs/architecture/02-2-journal-calls.md`,
+//! journal deduplicates nothing (`docs/design/journal-calls.md`,
 //! the mode with many writers): a write sent again after no answer can land
 //! two times, so the member does not send it again. A state machine that
 //! needs each command once carries its own id in the command (the sessions
-//! of the coordination store, `docs/architecture/04-roles.md`).
+//! of the coordination store, `docs/knowledge/concepts/state-on-a-journal.md`).
 
 use paros_consensus::Value;
 use paros_consensus::journal::{JournalView, LeaderUuid, Seq, WriterMode};
@@ -42,7 +42,7 @@ pub struct Tunables {
     /// The most records one read asks for. Floor: above zero.
     pub read_max: usize,
     /// The most bytes of state in one chunk of a checkpoint run. Floor:
-    /// above zero. The default is the 8 KiB of `docs/architecture/` §3.9.
+    /// above zero. The default is the 8 KiB of `docs/knowledge/concepts/state-on-a-journal.md`.
     pub chunk_bytes: usize,
 }
 
@@ -233,7 +233,7 @@ impl<J: Journal, S: StateMachine> Member<J, S> {
     /// wrote. Call it again with the same `new` after an
     /// [`Error::Journal`]`(`[`CallError::Unknown`]`)`: a win whose answer was
     /// lost shows as the journal held by `new`. The program draws `new`
-    /// fresh, as every leader uuid (`docs/architecture/02-2-journal-calls.md`).
+    /// fresh, as every leader uuid (`docs/design/journal-calls.md`).
     ///
     /// # Errors
     ///

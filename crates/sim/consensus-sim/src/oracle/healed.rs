@@ -1,4 +1,4 @@
-//! Goal 2 of `docs/architecture/01-goal.md` for the journal controller
+//! Goal 2 of `docs/design/goals.md` for the journal controller
 //! (#1564 (journal controller, version 1)): after the faults stop, the
 //! journal is whole again within one bound, or it reports a true reason.
 //!

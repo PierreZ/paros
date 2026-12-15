@@ -34,7 +34,7 @@ found. They are a floor, not a limit.
    a second value for a slot, or leave the journal or its controller stuck
    once the faults stop?
    Expected behavior: every prefix of a batch boots, and the journal heals
-   (goal 2 of `docs/architecture/01-goal.md`). If a batch must be atomic,
+   (goal 2 of `docs/design/goals.md`). If a batch must be atomic,
    the contract of `Ready` says so.
 2. When a node outside the configuration in force holds a promise above
    the ballot of the leader (its own campaign that never reached the

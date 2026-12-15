@@ -15,7 +15,7 @@ A Multi-Paxos leader linearizes reads too, so reads load the leader and every re
 ([SRSM §3.4]: "the remaining bottlenecks after 1–3"). The usual ways out cost something:
 
 - a read through the log costs a full Phase 2;
-- a lease read on the leader trusts clocks (paros enforces no lease, `docs/architecture/02-data-plane.md`
+- a lease read on the leader trusts clocks (paros enforces no lease, [`docs/architecture/02-data-plane.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)
   §2.3);
 - a plain read from any replica can be stale, and so can a plain read from a majority: a follower
   knows what it accepted, not what was chosen [PQR §1].
