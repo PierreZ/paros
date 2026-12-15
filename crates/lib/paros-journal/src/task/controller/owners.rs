@@ -456,8 +456,10 @@ fn an_owner_that_meets_a_chosen_set_tells_its_members() {
 }
 
 /// [`an_owner_that_meets_a_chosen_set_tells_its_members`], with the
-/// `Chosen` requests of the second owner lost too: the owner tells the
-/// members again on its beats, until each one serves the set.
+/// `Chosen` requests of the second owner lost too: the second owner takes
+/// the chosen set as its target, so its run stays busy and sends the
+/// bootstrap and the `Chosen` again on its beats, until each member serves
+/// the set.
 #[test]
 fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
     let config = journal();
@@ -488,8 +490,8 @@ fn an_owner_tells_a_chosen_set_again_when_its_publish_is_lost() {
         );
     }
     assert!(
-        world.controllers[&NodeId(101)].superseded.is_some(),
-        "the owner keeps the set to tell it again"
+        world.controllers[&NodeId(101)].handover.is_busy(),
+        "the owner keeps its run on the chosen set to tell it again"
     );
     world.lose = |_, _| false;
     world.settle(0);
