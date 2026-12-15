@@ -54,8 +54,8 @@ pub struct Trace {
 pub struct Grid {
     /// How many rows: the acceptors of one column.
     pub rows: u64,
-    /// How many columns. A full column votes in Phase 2, and one acceptor
-    /// of every column answers Phase 1.
+    /// How many columns. A full column votes in Phase 2, and a full row
+    /// answers Phase 1.
     pub cols: u64,
 }
 
@@ -84,7 +84,7 @@ pub struct Tally {
     pub slot: Option<u64>,
     /// The lanes that answered, in lane order. A node counts its own answer.
     pub members: Vec<String>,
-    /// What the phase needs, in words: `2 of 3`, `one acceptor of every column`.
+    /// What the phase needs, in words: `2 of 3`, `a full row`.
     pub need: String,
     /// Whether the core says the phase is done: the node leads at this
     /// ballot (Phase 1), or the value is chosen (Phase 2).

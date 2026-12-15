@@ -8,7 +8,7 @@
 use paros_consensus::journal::{Control, Entry, Seq};
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::node::ProposeResult;
-use paros_consensus::{ColocatedNode, NodeId, Slot, Value};
+use paros_consensus::{ColocatedNode, Message, NodeId, Slot, Value};
 
 use crate::paxos::action::{ActionError, ActionErrorCode};
 use crate::paxos::narration::{NarrationKind, say, who};
@@ -298,25 +298,48 @@ impl World {
         Ok(())
     }
 
-    /// Re-broadcast a leader's still-pending `Accept`s.
+    /// A learner whose log stalled asks the leader `id` for a new round: a
+    /// `Recover` from the lowest other live node, at the leader's ballot and
+    /// its first unchosen slot, as one election timeout of a stalled log
+    /// sends it. The leader opens a campaign at a fresh ballot, whose Phase
+    /// 1 reports every vote and whose re-proposals go to the next column.
     ///
     /// # Errors
     ///
     /// An [`ActionError`] naming why the move was not available; see
     /// [`ActionErrorCode`].
-    pub fn resend_pending(&mut self, id: NodeId) -> Result<(), ActionError> {
+    pub fn recover(&mut self, id: NodeId) -> Result<(), ActionError> {
         let index = self.require_live(id)?;
+        let Some(leader) = self.nodes[index].as_ref() else {
+            unreachable!("require_live checked the node is up");
+        };
+        let ballot = leader.ballot();
+        let slot = leader
+            .hard_state()
+            .chosen_index
+            .map_or(Slot(0), |chosen| Slot(chosen.0 + 1));
+        let from = self
+            .pool
+            .iter()
+            .copied()
+            .filter(|peer| *peer != id)
+            .find(|peer| {
+                self.index_of(*peer)
+                    .is_some_and(|i| self.nodes[i].is_some())
+            })
+            .unwrap_or(id);
         self.narrate(
-            NarrationKind::Info,
+            NarrationKind::Election,
             format!(
-                "{} re-sends the Accepts it is still waiting for. A re-send is always safe, and \
-                 it is never required. An acceptor that already voted answers the same way \
-                 twice.",
+                "{}'s log has stalled at slot {}, so it asks {} for a new round. A leader never \
+                 sends an Accept again: a new ballot heals the slot.",
+                who(from),
+                slot.0,
                 who(id)
             ),
         );
         self.drive(id, index, move |node| {
-            node.resend_pending();
+            node.step(Message::Recover { from, ballot, slot });
         });
         Ok(())
     }

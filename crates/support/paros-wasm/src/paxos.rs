@@ -162,7 +162,7 @@ impl Game {
             Action::Compact { node, up_to } => {
                 self.log_world()?.compact(NodeId(*node), *up_to)?;
             }
-            Action::ResendPending { node } => self.log_world()?.resend_pending(NodeId(*node))?,
+            Action::Recover { node } => self.log_world()?.recover(NodeId(*node))?,
             Action::StepDown { node } => self.log_world()?.step_down(NodeId(*node))?,
             Action::OpenBallot { proposer, value } => {
                 self.decree_world()?.open_ballot(*proposer, value)?;

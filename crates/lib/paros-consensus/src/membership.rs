@@ -12,8 +12,8 @@
 //! predicates coincide; and [`QuorumSystem::Grid`], where they differ and
 //! that is not a cardinality at all — the membership laid out in
 //! rows and columns (a column is an acceptor partition, #532), a Phase-2
-//! quorum being any `acks` acceptors of one column and a Phase-1 quorum any
-//! `rows - acks + 1` acceptors of every column, answered by set membership. The compartmentalized
+//! quorum being a whole column and a Phase-1 quorum a whole row (SRSM §3.2),
+//! answered by set membership. The compartmentalized
 //! deployments are further variants of [`QuorumSystem`] and new data in a
 //! configuration — never a rewrite of the tallies. The predicates are
 //! **phase-split** precisely so such a variant is expressible: Paxos safety
@@ -26,9 +26,10 @@
 //!
 //! **Addressing crosses the same boundary.** A grid does not only *judge*
 //! Phase 2 by column, it *addresses* it by column: every slot's `Accept`
-//! goes to one column ([`QuorumSystem::column_of`] — `slot % cols`, a pure
-//! function of the slot so every incarnation of a leadership derives the
-//! same column without carrying it), and the round is decided by that
+//! goes to one column ([`QuorumSystem::column_of`], under the pair rule of
+//! `AcceptorConfig::column_of`, a pure function of the slot and the round so
+//! every party that sees the ballot derives the same column without
+//! carrying it), and the round is decided by that
 //! column alone (`QuorumSystem::is_phase2_quorum_in`). That is
 //! Compartmentalized Paxos's §3.2: every acceptor sees `1 / cols` of the
 //! commands. A majority names no column and addresses
@@ -39,7 +40,7 @@
 //! **one row** (`QuorumSystem::row_of` — `ctx % rows`,
 //! `QuorumSystem::phase1_addressees`) and judged by that row alone
 //! (`QuorumSystem::is_phase1_quorum_in`). An election's `Prepare` goes to the
-//! whole membership, and any Phase-1 quorum (one acceptor of every column)
+//! whole membership, and any Phase-1 quorum (one full row)
 //! completes it for its own configuration `C_b`. Every other
 //! configuration of `H_b` must be **sealed**
 //! (`QuorumSystem::is_phase1_seal`, decision 31, #1209): on a full-column

@@ -1138,3 +1138,39 @@ fn a_node_without_an_election_timeout_counts_its_silent_ticks() {
         "the clock opens a campaign"
     );
 }
+
+/// A leadership that a higher ballot passed pumps no more recovery: its
+/// promise moved on a learned `Commit` above its ballot, so a round it
+/// opened could not be recorded and could not be chosen. The pages left
+/// wait for the next leader.
+#[test]
+fn a_leadership_a_higher_ballot_passed_pumps_no_recovery() {
+    let mut n = recovering_leader(1);
+    let _ = drain(&mut n);
+    assert!(n.proposer().recovery().is_some(), "pages are left");
+    let higher = ballot(n.ballot().round + 1, 1);
+    n.step(Message::Commit {
+        from: Party::Node(NodeId(1)),
+        ballot: higher,
+        slot: Slot(0),
+        command: ucmd(9, 0, 0),
+    });
+    let _ = drain(&mut n);
+    assert!(n.is_leader(), "a Commit does not demote the leader");
+    assert!(
+        n.ballot() < n.acceptor().promised(),
+        "the promise passed the ballot"
+    );
+    let opened = n.proposer().rounds().by_slot().len();
+    n.advance_recovery();
+    let out = drain(&mut n);
+    assert_eq!(
+        n.proposer().rounds().by_slot().len(),
+        opened,
+        "a passed leadership opens no recovery round"
+    );
+    assert!(
+        !out.iter().any(|(_, m)| matches!(m, Message::Accept { .. })),
+        "a passed leadership sends no Accept"
+    );
+}

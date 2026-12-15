@@ -543,13 +543,14 @@ fn two_commands_at_one_ballot_and_slot_stop_the_proxy() {
 /// from another column is not the round's, and the full column decides.
 #[test]
 fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
-    // A 2 x 2 grid, members in row order: slot 7 is column 1, nodes 1 and 3.
+    // A 2 x 2 grid, members in row order: slot 7 at round 4 is column
+    // (7 + 4) % 2 = 1, nodes 1 and 3.
     let grid = AcceptorConfig::new(
         vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         QuorumSystem::grid(2, 2),
     );
     let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&grid), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 7, cmd(7)));
+    proxy.step(delegation(0, 0, ballot(4, 0), 7, cmd(7)));
     let out = drain(&mut proxy);
     assert_eq!(out.len(), 1);
     assert_eq!(
@@ -560,18 +561,18 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
         },
         "a grid round goes to its slot's column"
     );
-    proxy.step(accepted(0, ballot(3, 0), 7, &cmd(7)));
-    proxy.step(accepted(2, ballot(3, 0), 7, &cmd(7)));
+    proxy.step(accepted(0, ballot(4, 0), 7, &cmd(7)));
+    proxy.step(accepted(2, ballot(4, 0), 7, &cmd(7)));
     assert!(
         drain(&mut proxy).is_empty(),
         "the votes of another column never decide the round"
     );
-    proxy.step(accepted(1, ballot(3, 0), 7, &cmd(7)));
+    proxy.step(accepted(1, ballot(4, 0), 7, &cmd(7)));
     assert!(
         drain(&mut proxy).is_empty(),
         "half a column does not decide"
     );
-    proxy.step(accepted(3, ballot(3, 0), 7, &cmd(7)));
+    proxy.step(accepted(3, ballot(4, 0), 7, &cmd(7)));
     let out = drain(&mut proxy);
     assert!(
         matches!(out.as_slice(), [(Audience::Learners, Message::Commit { slot, .. })] if *slot == Slot(7)),

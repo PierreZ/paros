@@ -88,10 +88,10 @@ fn a_local_read_is_caught_by_the_read_oracle() {
 }
 
 #[test]
-fn no_resend_is_caught_by_the_liveness_judge() {
+fn no_recover_is_caught_by_the_liveness_judge() {
     caught(
         Flavor::multi_paxos(),
-        Mutant::NoResend,
+        Mutant::NoRecover,
         "the model did not converge",
     );
 }

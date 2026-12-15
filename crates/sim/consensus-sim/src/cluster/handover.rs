@@ -157,6 +157,22 @@ impl Cluster {
         })
     }
 
+    /// Whether matchmaker `id` runs and holds no bootstrap of the successor
+    /// of `set` with the members `target`. A matchmaker that is down may
+    /// hold one on its disk.
+    fn lacks_bootstrap(
+        &self,
+        id: MatchmakerId,
+        set: &MatchmakerSet,
+        target: &[MatchmakerId],
+    ) -> bool {
+        self.matchmaker(id).live.as_ref().is_some_and(|matchmaker| {
+            !matchmaker.hard_state().pending.iter().any(|pending| {
+                pending.set.generation.0 == set.generation.0 + 1 && pending.set.members() == target
+            })
+        })
+    }
+
     /// The matchmakers that an owner may name in a target: every matchmaker
     /// of the pool but the wiped ones, which come back under no id of the
     /// pool, and the one a retirement check holds down
@@ -258,11 +274,35 @@ impl Cluster {
         let Some(owner) = self.owners[Self::index(index)].live.as_mut() else {
             return false;
         };
+        let mut target_members = target.clone();
+        target_members.sort_unstable();
         if owner.reconfigurer.start(set, target).is_err() {
             return false;
         }
         owner.stuck_for = 0;
         sometimes!(busy_elsewhere, reach::OWNERS_AT_ONCE);
+        // A steer (`Steer::StarvedMember`): in the chaos, the network loses
+        // every bootstrap to one member of the target that runs and holds
+        // none, until the decree chooses the set, and then the owner
+        // crashes before its `Publishing` hands that member the bootstrap.
+        // Only a new handover of the set to itself brings it in. Every
+        // handover of a `StarvedMember` walk does so from its start; the
+        // other walks starve a member later, at the first write
+        // (`Cluster::owner_reply`).
+        let lacking: Vec<MatchmakerId> = target_members
+            .iter()
+            .copied()
+            .filter(|&id| self.lacks_bootstrap(id, set, &target_members))
+            .collect();
+        let starve = cx.phase() == Phase::Chaos && self.flavor.steer == super::Steer::StarvedMember;
+        if starve {
+            let starved = cx.rng().pick(&lacking).copied();
+            self.owners[Self::index(index)]
+                .live
+                .as_mut()
+                .expect("a running owner")
+                .starved = starved;
+        }
         self.flush_owner(index, cx);
         true
     }
@@ -316,8 +356,37 @@ impl Cluster {
     /// The beat of every owner that runs: give up a stalled handover,
     /// re-send what is unanswered, and follow the owner rules when idle.
     pub(super) fn tick_owners(&mut self, cx: &mut Cx<'_, Self>) {
+        self.wipe_a_later_member(cx);
         for index in 0..OWNERS {
             self.tick_owner(index, cx);
+        }
+    }
+
+    /// A steer of a [`Steer::LaterWipe`] walk: in the chaos, on every
+    /// beat, a member of the set in force of a later generation that may
+    /// lose its disk crashes with a wipe (`Cluster::may_wipe` keeps a spare
+    /// for each wipe and a majority of state in each held set). The crashes
+    /// of the chaos come mostly before the first handover finishes, so a
+    /// crash alone seldom wipes a matchmaker of a later generation.
+    fn wipe_a_later_member(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.flavor.steer != super::Steer::LaterWipe || cx.phase() != Phase::Chaos {
+            return;
+        }
+        let Some(set) = self.set_in_force() else {
+            return;
+        };
+        if set.generation.0 == 0 {
+            return;
+        }
+        let wipeable: Vec<MatchmakerId> = set
+            .members()
+            .iter()
+            .copied()
+            .filter(|&id| self.matchmaker(id).live.is_some() && self.may_wipe(id))
+            .collect();
+        if let Some(&id) = cx.rng().pick(&wipeable) {
+            self.wipe_matchmaker(id);
+            cx.crashed(&Party::Matchmaker(id));
         }
     }
 
@@ -377,6 +446,14 @@ impl Cluster {
                     .as_ref()
                     .is_some_and(|m| m.phase() != MatchmakerPhase::Active || m.set() != &set)
         });
+        // The starved member steer ends once the set it lacks is no longer
+        // in force, or the member serves it.
+        if self
+            .starved_member
+            .is_some_and(|(_, generation)| !out || set.generation != generation)
+        {
+            self.starved_member = None;
+        }
         let owner = self.owners[Self::index(index)]
             .live
             .as_mut()
@@ -492,13 +569,15 @@ impl Cluster {
             reach::OWNER_SUPERSEDED
         );
         // A steer: once the first write closed at a majority, one time in
-        // two in the chaos, the network loses every bootstrap to one member
+        // two in the chaos (every time in a `StarvedAtDecree` walk), the network loses every bootstrap to one member
         // that lacks it until the decree chooses the set, and then the owner
         // crashes, before its `Publishing` hands that member the bootstrap.
-        // Only a new handover of the set to itself brings it in.
-        if matches!(step, ReconfigurerStep::Deciding { .. })
+        // Only a new handover of the set to itself brings it in. A
+        // `StarvedMember` walk starved a member from the handover's start.
+        if self.flavor.steer != super::Steer::StarvedMember
+            && matches!(step, ReconfigurerStep::Deciding { .. })
             && cx.phase() == Phase::Chaos
-            && cx.rng().chance(1, 2)
+            && (self.flavor.steer == super::Steer::StarvedAtDecree || cx.rng().chance(1, 2))
         {
             let owner = self.owners[Self::index(index)]
                 .live
@@ -518,10 +597,11 @@ impl Cluster {
                 _ => None,
             };
         }
-        let starved = self.owners[Self::index(index)]
+        let starved_id = self.owners[Self::index(index)]
             .live
             .as_ref()
-            .is_some_and(|owner| owner.starved.is_some());
+            .and_then(|owner| owner.starved);
+        let starved = starved_id.is_some();
         // A steer: an owner that has just learned the chosen set crashes one
         // time in three in the chaos, and every time after it starved a
         // member, and the network loses the bootstraps it still had in
@@ -531,6 +611,11 @@ impl Cluster {
             && (starved || cx.rng().chance(1, 3))
         {
             sometimes!(starved, reach::OWNER_CRASH_STARVED);
+            if let (Some(id), ReconfigurerStep::Chosen { successor }, super::Steer::StarvedMember) =
+                (starved_id, &step, self.flavor.steer)
+            {
+                self.starved_member = Some((id, successor.generation));
+            }
             let from = Self::owner_id(index);
             cx.drop_where(|envelope| {
                 matches!(
@@ -573,6 +658,17 @@ impl Cluster {
             }
             _ => {}
         }
+    }
+
+    /// Matchmaker `id` crashes and loses its disk: it never serves under its
+    /// id again, and the owners offer it as no spare.
+    pub(super) fn wipe_matchmaker(&mut self, id: MatchmakerId) {
+        sometimes!(
+            self.matchmaker(id).generation().0 > 0,
+            reach::MATCHMAKER_WIPED_LATER
+        );
+        self.wiped.insert(id);
+        self.matchmaker_mut(id).wipe();
     }
 
     /// Whether a crash of matchmaker `id` may wipe its disk: the flavor

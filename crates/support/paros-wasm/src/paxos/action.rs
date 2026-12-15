@@ -70,8 +70,8 @@ impl BallotSpec {
 pub enum QuorumSpec {
     /// More than half the acceptors, in both phases.
     Majority,
-    /// A grid: one acceptor of every column answers Phase 1 and a full
-    /// column votes in Phase 2.
+    /// A grid: a full row answers Phase 1 and a full column votes in
+    /// Phase 2.
     Grid {
         /// The rows.
         rows: u64,
@@ -109,7 +109,7 @@ pub enum Phase {
 ///
 /// The player is the network (`Deliver`, `Drop`, `Duplicate`), the clock
 /// (`Tick`, `TickAll`, `SetElectionTimeout`, `StartElection`), the operator
-/// (`Crash`, `CrashAt`, `Restart`, `StepDown`, `ResendPending`) and the client
+/// (`Crash`, `CrashAt`, `Restart`, `StepDown`, `Recover`) and the client
 /// (`Propose`, `QuorumRead`, `Compact`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -293,8 +293,9 @@ pub enum Action {
         /// The first position the client still needs.
         up_to: u64,
     },
-    /// Re-broadcast a leader's still-pending `Accept`s.
-    ResendPending {
+    /// A learner whose log stalled asks the leader `node` for a new round
+    /// (`Message::Recover`).
+    Recover {
         /// The node's id.
         node: u64,
     },
@@ -392,8 +393,8 @@ impl Action {
                 format!("tell node {node} to send its handover step again")
             }
             Action::Compact { node, up_to } => format!("compact node {node} before seq {up_to}"),
-            Action::ResendPending { node } => {
-                format!("tell node {node} to re-send its pending Accepts")
+            Action::Recover { node } => {
+                format!("ask node {node} for a new round")
             }
             Action::StepDown { node } => format!("make node {node} resign"),
             Action::OpenBallot { proposer, value } => {
@@ -573,10 +574,7 @@ mod tests {
                 Action::Compact { node: 1, up_to: 6 },
                 "compact node 1 before seq 6",
             ),
-            (
-                Action::ResendPending { node: 1 },
-                "tell node 1 to re-send its pending Accepts",
-            ),
+            (Action::Recover { node: 1 }, "ask node 1 for a new round"),
             (Action::StepDown { node: 1 }, "make node 1 resign"),
         ]
     }

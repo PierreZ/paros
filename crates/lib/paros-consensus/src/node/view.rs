@@ -21,9 +21,9 @@ impl ColocatedNode {
             .collect()
     }
 
-    /// Whether this leader has Phase-2 rounds whose `Accept`s can be re-sent.
-    /// Drivers use this to avoid consulting optional policy hooks when skipping
-    /// a re-send would have no observable effect.
+    /// Whether this leader has open Phase-2 rounds: slots it proposed that it
+    /// does not know chosen yet. The leader never sends their `Accept`s
+    /// again; a stalled one heals by a new round (`node/recover.rs`).
     #[must_use]
     pub fn has_pending_accepts(&self) -> bool {
         self.role == NodeRole::Leader && !self.proposer.rounds().by_slot().is_empty()

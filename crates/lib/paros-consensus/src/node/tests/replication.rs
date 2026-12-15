@@ -209,12 +209,12 @@ fn voluntary_step_down_resigns_and_drops_the_volatile_leadership_state() {
 }
 
 #[test]
-fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
-    // The [`ColocatedNode::resend_pending`] contract, both halves. A driver that beats
-    // but never calls it leaves a round whose first `Accept` was lost pending
-    // forever — the cluster is *safe* (the slot is simply undecided) but the
-    // contiguous chosen prefix is frozen below it. A single call decides it, which
-    // is what proves the stall was the skipped re-send and nothing else.
+fn a_lost_accept_heals_by_a_new_round_not_a_re_send() {
+    // The leader never re-sends an `Accept` (`node/recover.rs`): a round
+    // whose `Accept`s were all lost stays pending while the leader's
+    // election clock has not run out, and one election timeout later the
+    // leader opens a new round, whose Phase 1 reports its own vote and
+    // re-proposes the command, which decides it.
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
 
@@ -229,8 +229,8 @@ fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
         !matches!(msg, Message::Accept { .. })
     });
 
-    // Beat for a while, and never re-send. The beats keep the followers from
-    // campaigning, so nothing else can heal the slot either.
+    // Beat for a while under the test's long election timeout. The beats
+    // keep the followers from campaigning, so nothing else heals the slot.
     for _ in 0..5 {
         nodes[0].tick();
         pump(&mut nodes, 0);
@@ -246,23 +246,28 @@ fn a_round_the_driver_never_re_sends_stalls_until_one_call_heals_it() {
         "and the leader's own prefix is frozen one below the pending slot"
     );
 
-    // One call, and the round completes on the very next exchange.
-    nodes[0].resend_pending();
+    // One election timeout with the round open, and the leader opens a
+    // new round that decides it.
+    nodes[0].set_election_timeout(2);
+    for _ in 0..2 {
+        nodes[0].tick();
+        pump(&mut nodes, 0);
+    }
+    assert_eq!(nodes[0].counters().recover_rounds, 1);
+    assert!(nodes[0].is_leader(), "the new round won");
+    nodes[0].advance_recovery();
     pump(&mut nodes, 0);
     assert_eq!(
         chosen_at(&nodes[1], 1),
         Some(val(20)),
-        "a single re-send is enough: skipping was the only thing holding it"
+        "the new round re-proposed the leader's own vote"
     );
     assert_eq!(
         nodes[0].hard_state().chosen_index,
         Some(Slot(1)),
         "the prefix walks past it"
     );
-    assert!(
-        !nodes[0].has_pending_accepts(),
-        "the hook is no longer consulted once the round decides"
-    );
+    assert!(!nodes[0].has_pending_accepts());
 }
 
 #[test]

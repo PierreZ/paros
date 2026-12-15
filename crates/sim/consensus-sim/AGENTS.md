@@ -149,7 +149,10 @@ Test only: `publish = false`, never a dependency of another crate.
     stops and stays down, and a handover starts toward a set without it, so only the rest of
     the pool can name the new set to the check (#1734 (retire check stalls on an inactive
     matchmaker)); it comes back once the node believes a set without it, or at the settle
-    rounds.
+    rounds. In the `Steer::Retiring` and `Steer::HeldCheck` walks the operator comes back on
+    each beat to the node whose check it asked (`follow_check`), as rule 6 of
+    `paros-controller` asks `may_retire` at each tick: once the check passed, the retirement
+    follows.
   - `cluster/control.rs` → the two journal controllers of a flavor with `controllers` (#1564):
     each tick the driver gathers the `feedback()` of every party that runs (in the chaos, one
     feedback in four is lost), the fresh controller observes each round at once and the stale
@@ -172,10 +175,16 @@ Test only: `publish = false`, never a dependency of another crate.
     its state, and no more wipes than spares); a wiped one never serves under its id again
     (`judge_wiped`). Two steers: an owner crashes at the chosen set and its bootstraps in
     flight are lost, and an owner starves one member of the bootstrap after the first write
-    closed, then crashes at the chosen set.
+    closed, then crashes at the chosen set. Flavor `owner-heal` (`Steer::StarvedMember`)
+    starves a member from the start of every handover and does not crash it until the set it
+    lacks is healed, so only a handover of the set to itself brings it in. Flavor `later-wipe`
+    (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
+    of the chaos, wipes a wipeable member of a later set in force.
   - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
-    written before). The core moves a stuck round to the next column by itself on a re-send
-    (`ColocatedNode::resend_pending`); the tick marks `reach::MOVED_ROUND` when a round moved.
+    written before). The core heals a stalled log by a new round on its own clock (`tick`, the
+    `Recover` of frankenpaxos); the tick marks `reach::RECOVER_ROUND` when a leader opened one,
+    and the `NoRecover` mutant (no recovery: the leader's timer off, every `Recover` dropped)
+    must leave a walk with a slot that never heals.
   - `cluster.rs` → `Action::Usurp` (a node that does not lead campaigns while a leader stands,
     `ColocatedNode::campaign`) and two steers for the leadership that a higher ballot passed:
     before the faults stop, a leader misses every message that would depose it (`deafens`) but
@@ -219,7 +228,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `Flavor::chaos_steps` chaos steps each (600; `proxy-leaders` and `retiring-handover`
   take 4,800), plus the single decree
   and the batcher. The `proxy-leaders` walk is the judge of the proxy leader: besides its
-  commits, take-backs and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
+  commits, new rounds and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
   again, ignore a delegation, close a superseded round and evict an unanswered one
   (`reach::PROXY_*`, read from `ProxyLeader::counters`). The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
   grid of `2 × 3` with every Phase 2 colocated (`grid`: a column with a node down holds its
@@ -241,7 +250,9 @@ Test only: `publish = false`, never a dependency of another crate.
   whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
   handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
-  replace it and retire the spare that leaves; the operator makes no move). The `lagging_reads`
+  replace it and retire the spare that leaves; the operator makes no move; `Steer::OrderedRestart`:
+  before the settle rounds, half the controller orders that start a move reboot the leader at once, so it
+  boots with the order stored and campaigns with it). The `lagging_reads`
   walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
   its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the

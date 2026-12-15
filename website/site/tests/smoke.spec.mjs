@@ -468,9 +468,7 @@ const EXERCISES = [
     moves: [
       ["extra", "The client writes bravo"],
       ["settle", {}],
-      ["extra", "Node 0 beats"],
-      ["settle", {}],
-      ["extra", "Node 0 beats"],
+      ["extra", "Replica 0 asks for a new round"],
       ["settle", {}],
     ],
   },

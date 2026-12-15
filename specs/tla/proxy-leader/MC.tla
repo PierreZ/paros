@@ -30,7 +30,7 @@ ShrinkCfg == [b \in 0..NB |-> IF b = 2 THEN 1 ELSE 0]
 
 \* Grid: configuration 0 is a majority of {a1, a2, a3}, configuration 1 is
 \* the full 2 x 2 grid of a1..a4 (a whole column writes slot
-\* s, column s % 2, and one acceptor of each column elects).
+\* s, column s % 2, and one whole row elects).
 Layout4 == <<a1, a2, a3, a4>>
 GridMembers2 == [k \in 0..1 |-> IF k = 0 THEN {a1, a2, a3} ELSE GridMembers(Layout4)]
 GridQ1s == [k \in 0..1 |-> IF k = 0 THEN MajQ1({a1, a2, a3}) ELSE GridQ1(Layout4, 2, 0)]

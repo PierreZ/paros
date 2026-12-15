@@ -433,7 +433,7 @@ impl Recorder {
             })
             .map(|lane| lane.id.clone())
             .collect();
-        let line = self.line(phase, message.to, slot, &heard);
+        let line = self.line(phase, message.to, message.column, &heard);
         let tally = Some(Tally {
             line,
             what: what.to_string(),
@@ -448,13 +448,14 @@ impl Recorder {
     }
 
     /// The grid line that `heard` fills, asked of the counter's own
-    /// configuration: the slot's column for Phase 2; a Phase-1 quorum of a
-    /// grid is no one line, so Phase 1 draws none.
+    /// configuration: the column the vote's message names for Phase 2 (the
+    /// pair of its slot and ballot); a Phase-1 quorum of a grid is one whole
+    /// row, which the stage does not draw.
     fn line(
         &self,
         phase: &str,
         counter: u64,
-        slot: Option<u64>,
+        column: Option<u64>,
         heard: &BTreeSet<u64>,
     ) -> Option<Line> {
         let WorldKind::Log(world) = self.game.world() else {
@@ -468,13 +469,22 @@ impl Recorder {
             .iter()
             .map(|id| paros_consensus::NodeId(*id))
             .collect();
-        let _ = rows;
         if phase == "phase1" {
-            // A Phase-1 quorum of a grid takes acceptors from every column;
-            // it is no one line.
-            return None;
+            // A Phase-1 quorum of a grid is one whole row: the stage lights
+            // the first row whose every acceptor answered.
+            return (0..rows)
+                .find(|row| {
+                    config
+                        .phase1_addressees(Some(*row))
+                        .iter()
+                        .all(|member| voters.contains(member))
+                })
+                .map(|row| Line {
+                    axis: "row".to_string(),
+                    index: u64::try_from(row).unwrap_or(u64::MAX),
+                });
         }
-        let column = config.column_of(paros_consensus::Slot(slot?))?;
+        let column = usize::try_from(column?).ok()?;
         config
             .has_phase2_quorum_in(&voters, Some(column))
             .then(|| Line {
@@ -502,9 +512,7 @@ impl Recorder {
             return "a quorum of every older configuration".to_string();
         }
         match system {
-            QuorumSystem::Grid { .. } if phase == "phase1" => {
-                "one acceptor of every column".to_string()
-            }
+            QuorumSystem::Grid { .. } if phase == "phase1" => "a full row".to_string(),
             QuorumSystem::Grid { .. } => "the full column of the slot".to_string(),
             _ if phase == "phase1" => {
                 format!("{} of {members}", system.phase1_quorum_size(members))

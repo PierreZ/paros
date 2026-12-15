@@ -85,11 +85,15 @@ fn a_plain_deployment_never_delegates() {
 fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
     let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
+    let p = nodes[0]
+        .acceptors()
+        .proxy_of(Slot(0), ballot.round)
+        .expect("a proxy deployment");
     assert!(matches!(
         nodes[0].propose(entry(1, 1, 1)),
         ProposeResult::Accepted(Slot(0))
     ));
-    assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), ProxyId(0))]);
+    assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), p)]);
     assert_eq!(
         nodes[0].acceptor().record(Slot(0)),
         Some(&(ballot, ucmd(1, 1, 1))),
@@ -99,9 +103,9 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
     assert_eq!(
         out,
         vec![(
-            Audience::Proxy(ProxyId(0)),
+            Audience::Proxy(p),
             Message::Accept {
-                reply_to: Party::Proxy(ProxyId(0)),
+                reply_to: Party::Proxy(p),
                 leader: NodeId(0),
                 ballot,
                 slot: Slot(0),
@@ -121,7 +125,7 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
     );
     // The proxy's Commit closes it.
     nodes[0].step(Message::Commit {
-        from: Party::Proxy(ProxyId(0)),
+        from: Party::Proxy(p),
         ballot,
         slot: Slot(0),
         command: ucmd(1, 1, 1),
@@ -166,82 +170,6 @@ fn naming_a_proxy_the_deployment_lacks_is_a_programmer_error() {
     let _ = nodes[0].propose_in(entry(1, 1, 1), None, Delegation::To(ProxyId(2)));
 }
 
-/// A re-send re-delegates; after the budget the leader takes the round
-/// back and runs it colocated, deciding it from the acceptors' own
-/// `Accepted`s — the liveness under a dead proxy.
-#[test]
-fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
-    let mut nodes = proxied_cluster(2);
-    let ballot = nodes[0].ballot();
-    let _ = nodes[0].propose(entry(1, 1, 1));
-    let _ = raw(&mut nodes[0]); // the delegation, lost with the dead proxy
-    for _ in 0..2 {
-        nodes[0].resend_pending();
-        let out = raw(&mut nodes[0]);
-        assert!(
-            out.iter()
-                .all(|(a, m)| matches!(a, Audience::Proxy(ProxyId(0)))
-                    && matches!(
-                        m,
-                        Message::Accept {
-                            reply_to: Party::Proxy(ProxyId(0)),
-                            ..
-                        }
-                    )),
-            "a re-send of a delegated round is a re-delegation"
-        );
-    }
-    nodes[0].take_back_delegated(3);
-    assert_eq!(
-        nodes[0].delegated_rounds(),
-        vec![(Slot(0), ProxyId(0))],
-        "under budget: still delegated"
-    );
-    nodes[0].take_back_delegated(2);
-    assert!(nodes[0].delegated_rounds().is_empty(), "taken back");
-    assert!(
-        nodes[0]
-            .proposer()
-            .rounds()
-            .by_slot()
-            .contains_key(&Slot(0))
-    );
-    let ready = nodes[0].ready();
-    assert!(
-        ready.writes().is_empty(),
-        "the round's record is held already: a take-back writes it no second time"
-    );
-    let out = ready.messages().to_vec();
-    ready.advance();
-    assert!(
-        matches!(
-            out.as_slice(),
-            [(
-                Audience::AcceptorsOf { .. },
-                Message::Accept {
-                    reply_to: Party::Node(NodeId(0)),
-                    leader: NodeId(0),
-                    ..
-                }
-            )]
-        ),
-        "the taken-back round fans out colocated"
-    );
-    let to_send: Vec<(NodeId, Message)> = out
-        .into_iter()
-        .flat_map(|(a, m)| {
-            a.resolve(&[NodeId(0), NodeId(1), NodeId(2)], NodeId(0))
-                .into_iter()
-                .map(move |to| (to, m.clone()))
-        })
-        .collect();
-    deliver_all(&mut nodes, to_send);
-    for n in &nodes {
-        assert_eq!(n.chosen_at(Slot(0)), Some(&ucmd(1, 1, 1)));
-    }
-    assert_eq!(nodes[0].ballot(), ballot, "no election was needed");
-}
-
 /// An election's recovery and its gap fills are never proxied: the
 /// successor holds the delegated round's record from the proxy's fan-out,
 /// its Phase 1 reports it, and the P2c re-proposal runs colocated.
@@ -249,9 +177,13 @@ fn a_stalled_delegation_is_taken_back_and_decided_colocated() {
 fn a_fresh_leaderships_recovery_is_never_delegated() {
     let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
+    let p = nodes[0]
+        .acceptors()
+        .proxy_of(Slot(0), ballot.round)
+        .expect("a proxy deployment");
     let _ = nodes[0].propose(entry(1, 1, 1));
     let delegation = raw(&mut nodes[0]);
-    let mut proxy = ProxyLeader::new(ProxyId(0), nodes[0].config(), Limits::DEFAULT);
+    let mut proxy = ProxyLeader::new(p, nodes[0].config(), Limits::DEFAULT);
     for (_, m) in delegation {
         proxy.step(m);
     }
@@ -388,32 +320,6 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
         panic!("the leader admits the proposal");
     };
     assert_eq!(nodes[0].delegated_rounds(), vec![(next, ProxyId(0))]);
-}
-
-/// A leader whose promise a higher-ballot `Commit` passed still takes a
-/// stalled delegation back, but cannot record it in its own log: its promise
-/// stays where the `Commit` raised it.
-#[test]
-fn a_passed_leader_takes_a_round_back_without_recording_it() {
-    let mut nodes = proxied_cluster(2);
-    let mine = nodes[0].ballot();
-    let _ = nodes[0].propose(entry(1, 1, 1));
-    let _ = raw(&mut nodes[0]);
-    let higher = ballot(mine.round + 5, 1);
-    nodes[0].step(commit(1, higher, 40, ucmd(1, 9, 9)));
-    let _ = raw(&mut nodes[0]);
-    assert!(nodes[0].is_leader(), "a Commit does not depose the leader");
-    assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), ProxyId(0))]);
-    let taken = nodes[0].take_back_delegated(0);
-    assert_eq!(taken, vec![(Slot(0), ProxyId(0))]);
-    assert!(nodes[0].delegated_rounds().is_empty(), "taken back");
-    assert_eq!(nodes[0].hard_state().max_promised_ballot, higher);
-    let ready = nodes[0].ready();
-    assert!(
-        ready.writes().is_empty(),
-        "a round taken back under a passed promise writes nothing"
-    );
-    ready.advance();
 }
 
 /// A slot learned chosen at a ballot below the leader's own ends the round

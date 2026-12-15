@@ -89,15 +89,18 @@ impl World {
     /// (`is_phase2_addressee` over the slot's own column), so the line is only
     /// ever printed when the tally really is about to ignore the vote.
     fn note_stray_vote(&mut self, id: NodeId, message: &Message) {
-        let Message::Accepted { from, slot, .. } = message else {
+        let Message::Accepted {
+            from, slot, ballot, ..
+        } = message
+        else {
             return;
         };
-        let (from, slot) = (*from, *slot);
+        let (from, slot, round) = (*from, *slot, ballot.round);
         let Some(node) = self.node(id) else {
             return;
         };
         let config = node.acceptors();
-        let Some(column) = config.column_of(slot) else {
+        let Some(column) = config.column_of(slot, round) else {
             return;
         };
         if config.is_phase2_addressee(from, Some(column)) {

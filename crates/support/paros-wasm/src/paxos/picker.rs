@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 pub enum Shape {
     /// Five acceptors, a majority in both phases.
     Majority,
-    /// Six acceptors in 2 rows of 3: one acceptor of every column answers
-    /// Phase 1, and a full column votes in Phase 2.
+    /// Six acceptors in 2 rows of 3: a full row answers Phase 1, and a
+    /// full column votes in Phase 2.
     Grid,
 }
 
@@ -120,17 +120,18 @@ mod tests {
     }
 
     #[test]
-    fn a_grid_elects_with_one_acceptor_per_column_and_writes_with_a_full_column() {
-        // Columns {0,3}, {1,4}, {2,5}.
+    fn a_grid_elects_with_a_full_row_and_writes_with_a_full_column() {
+        // Rows {0,1,2}, {3,4,5}; columns {0,3}, {1,4}, {2,5}.
         let answer = check(Shape::Grid, &[3]);
         assert_eq!(answer.columns, [false, true, true]);
-        assert!(answer.phase1 && answer.phase2);
-        // No full row is left, but every column keeps one acceptor.
+        assert!(answer.phase1, "row {{0, 1, 2}} is full");
+        assert!(answer.phase2);
+        // No full row is left, but column {2, 5} is full.
         let answer = check(Shape::Grid, &[0, 4]);
-        assert!(answer.phase1, "one acceptor of every column");
+        assert!(!answer.phase1, "no full row");
         assert_eq!(answer.columns, [false, false, true]);
         assert!(answer.phase2, "column {{2, 5}} is full");
-        // A whole column down: no Phase-1 quorum.
+        // A whole column down: row 0 and row 1 each lose one acceptor.
         let answer = check(Shape::Grid, &[1, 4]);
         assert!(!answer.phase1);
         assert_eq!(answer.columns, [true, false, true]);

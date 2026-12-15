@@ -31,7 +31,7 @@ use paros_consensus::node::OrderResult;
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
 
-use super::{Cluster, ClusterEvent, Mutant, reach};
+use super::{Cluster, ClusterEvent, Mutant, Party, Steer, reach};
 use crate::oracle::healed::{Facts, HEALED, judge, judge_hand_over, judge_order};
 
 /// The control rounds by which the stale controller lags the fresh one.
@@ -258,14 +258,27 @@ impl Cluster {
                     return;
                 }
                 let result = node.order_configuration(&config);
-                sometimes!(
-                    matches!(result, OrderResult::Started(_)),
-                    reach::CONTROL_STARTED
-                );
-                if let OrderResult::Started(started) = result {
-                    self.asked.push((started, config.members().to_vec()));
+                let started = matches!(result, OrderResult::Started(_));
+                sometimes!(started, reach::CONTROL_STARTED);
+                if let OrderResult::Started(ballot) = result {
+                    self.asked.push((ballot, config.members().to_vec()));
                 }
                 self.drain_node(leader, cx);
+                // `Steer::OrderedRestart`: the leader reboots in the move it
+                // was ordered, and campaigns with the order it stored. Like
+                // the operator's moves (`Steer::Reconfiguring` reboots a
+                // voter), it may come in the quiet phase, which still heals;
+                // never in the settle rounds, which judge convergence.
+                if started
+                    && self.flavor.steer == Steer::OrderedRestart
+                    && cx.phase() != Phase::Settle
+                    && cx.rng().chance(1, 2)
+                {
+                    sometimes!(true, reach::ORDERED_RESTART);
+                    self.crash_node(leader, cx);
+                    cx.crashed(&Party::Node(leader));
+                    self.boot_node(leader, true, cx);
+                }
             }
             Order::Retire {
                 node: id,

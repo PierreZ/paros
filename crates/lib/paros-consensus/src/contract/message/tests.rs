@@ -45,6 +45,16 @@ fn a_message_names_its_variant() {
         from_slot: Slot(4),
     };
     assert_eq!(pull.kind(), "CatchUpRequest");
+    let recover = Message::Recover {
+        from: NodeId(1),
+        ballot: Ballot {
+            round: 3,
+            node: NodeId(2),
+        },
+        slot: Slot(4),
+    };
+    assert_eq!(recover.kind(), "Recover");
+    assert_eq!(recover.sender(), crate::contract::Party::Node(NodeId(1)));
     let read = Message::PreRead {
         reply_to: NodeId(1),
         ctx: 7,

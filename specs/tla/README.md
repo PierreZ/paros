@@ -183,8 +183,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
-| The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
-| Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | to be built in #1787 (Compartmentalized C1), which removes `grid-move/` | `grid-recover/` | #1787, model done |
+| Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | `node/recover.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | `grid-recover/` | #1787 (Compartmentalized C1), done |
 | The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
@@ -895,7 +894,7 @@ a completed successor"):
 
 1. Ballot 1 leads in `G`. Ballot 2 registers `H`, and its history holds `G` and `H`.
 2. `a3` and `a4` promise ballot 2. That is the row `{a3, a4}` of `G`, a Phase-1 quorum of `G`
-   (one acceptor of each column), and a Phase-1 quorum of `H` too. Ballot 2 leads.
+   (a whole row), and a Phase-1 quorum of `H` too. Ballot 2 leads.
 3. `a3` and `a5`, the column `{a3, a5}` of `H`, accept slot 1 at ballot 2. The leader acks it.
 4. The reader `a1` hears a late beat of ballot 1 and takes `G` as its read basis.
 5. It asks the row `{a1, a2}` of `G`. Neither heard of ballot 2: their ballot is 1 and their
@@ -1171,9 +1170,11 @@ the code, and a preempted ballot only stops. The model has:
   be any prefix. Every ballot of the node dies with it.
 - **The quorum system as a constant** (`membership/quorum_system.rs`): `Q1`, and `Q2` for each
   slot. `MC.tla` builds the majority and takes the grid from `grid/Grid.tla` (linked): a slot's
-  Phase 2 goes to column `slot % cols` (`GridQ2At`), and `GridQ1` elects. The checks whose name
-  has `any` or `move` let a slot be chosen in any column (`AnyQ2`): the code can move an open
-  round to another column (the column move of `resend_pending`) or name its column (`propose_in`).
+  Phase 2 goes to column `slot % cols` (`GridQ2At`; the code's pair rule moves the column with the
+  round, which the `any` checks cover), and `GridQ1` (the rows) elects. The checks
+  whose name has `any` or `move` let a slot be chosen in any column (`AnyQ2`): a new round gives
+  the slot another column (`AcceptorConfig::column_of`), and the code can name its column
+  (`propose_in`).
 
 | Constant | Values |
 |---|---|
@@ -1422,7 +1423,7 @@ members in sorted order, laid out row-major: member `i` sits at row `(i - 1) \di
 column `(i - 1) % cols`.
 
 - Phase 2: every acceptor of one column.
-- Phase 1: one acceptor of every column.
+- Phase 1: every acceptor of one row.
 - A read: one row (`row_of`). It completes on the whole row.
 
 The grid is the only one (Pierre, 2026-12-07, #1662 (keep only the full-column grid)): the
@@ -1443,26 +1444,6 @@ that does not tile (five members on two columns) is refused before TLC runs.
 `Phase1Meets` is not a rule of Paxos. It is the fact that the read of `reads/grid_full` needs,
 and it fails on the grid: two rows do not meet (`grid_rows`). That is why an election seals each
 row of an old grid (#1209).
-
-### `grid-move/`: the move of a stalled round, for #1663 (move a stalled round in the core)
-
-A Phase-2 quorum of the grid is a whole column, so one acceptor down stalls each round sent to
-its column. `ColocatedNode::resend_pending` moves a colocated round that waited
-`COLUMN_MOVE_RESENDS * 2^min(moves, COLUMN_MOVE_BACKOFF_CAP)` re-sends to column
-`(c + 1) % cols`; the move starts a new tally. `GridMove.tla` has one leader, one slot, a grid
-of 2 x 3 and a set of down acceptors chosen at the start (at most one in each column, and one
-column whole). The network is partly synchronous: a live acceptor votes within `Delay`
-re-sends, a bound that the leader does not know. `Ends`: the slot is chosen.
-
-| Check | Rule | Result |
-|---|---|---|
-| `move` | the code: the next column, with the doubling wait | pass |
-| `move_none` | no move | violation: a down acceptor of column 0 holds the slot |
-| `move_two` | moves between columns 0 and 1 only | violation: down acceptors in both hold it |
-| `move_flat` | no doubling: the wait stays below `Delay` | violation: the round moves before a live column votes |
-
-The safety of a move is the safety of a Phase 2 in any column: `multi-paxos/` (`AnyQ2`, the
-checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen in any column.
 
 ### `grid-recover/`: recovery by a new round, for #1787 (Compartmentalized C1)
 
@@ -1590,8 +1571,9 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   its own dense range.
 - **An ambiguous batch**: a batch with no answer in time is answered unanswered, write by
   write, and the batcher never sends it again (§2.4). A late answer is dropped.
-- **The `Accept`s sent again** (`resend_pending`): the `Accept`s of an open slot can be lost,
-  and the leader sends them again.
+- **The `Accept`s sent again**: the `Accept`s of an open slot can be sent again. The code sends
+  no `Accept` again (a new round heals a stall, `node/recover.rs`), so the step is a superset of
+  the code, as a duplicate of the network.
 - **The replica walk** (`Replica::advance`): a replica learns a chosen slot from a `Commit` or a
   catch-up, folds its chosen prefix in slot order, and the journal state gives a write
   `[next_seq, next_seq + n)` at apply.

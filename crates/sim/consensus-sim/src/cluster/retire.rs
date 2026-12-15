@@ -129,14 +129,68 @@ impl Cluster {
         // operator never names it again.
         self.removed.insert(id);
         if may || unchecked {
-            sometimes!(true, reach::RETIRED);
-            cx.record(ClusterEvent::Retire { node: id });
-            self.retired.insert(id);
-            self.crash_node(id, cx);
-            cx.crashed(&super::Party::Node(id));
+            self.retire_checked(id, cx);
             return;
         }
         self.drain_node(id, cx);
+    }
+
+    /// A walk move of the [`Steer::Retiring`] and [`Steer::HeldCheck`]
+    /// walks: the operator that asked a retirement check comes back on each
+    /// beat, as rule 6 of `paros-controller` asks `may_retire` at each tick
+    /// (`Cluster::finish_retirements`). Once the check of the node it waits
+    /// for has passed, under the floor the node heard or under a leader's
+    /// effective floor, the node retires on that evidence at once. It plays
+    /// the first operator only: when a reconfiguration that the operator
+    /// asked above the floor names the node, it drops the check, and the
+    /// second controller of a `Steer::Retiring` walk retires such a node
+    /// only by a random retire move. A leadership that
+    /// a stalled slot replaces (`node/recover.rs`) seldom lasts until a
+    /// random retire move comes back.
+    pub(super) fn follow_check(&mut self, cx: &mut Cx<'_, Self>) {
+        if !matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
+            || cx.phase() == moonpool_walk::Phase::Settle
+        {
+            return;
+        }
+        let Some(id) = self.checking else {
+            return;
+        };
+        let Some(node) = self.node(id).live.as_ref() else {
+            return;
+        };
+        // The evidence of the check that passed: the floor the node heard,
+        // or a leader's effective floor.
+        let heard = node.gc_floor_heard().filter(|_| node.may_retire_heard());
+        let floor = heard.or_else(|| {
+            self.leaders()
+                .iter()
+                .filter_map(|&leader| self.node(leader).live.as_ref()?.gc_effective())
+                .map(|(floor, _)| floor)
+                .find(|&floor| node.may_retire(floor))
+        });
+        let Some(floor) = floor else {
+            return;
+        };
+        // The operator's half holds here as in the retire move: it retires
+        // no node that a reconfiguration it asked for above the floor names.
+        if self.asked_names(id, floor) {
+            self.checking = None;
+            return;
+        }
+        self.retire_checked(id, cx);
+    }
+
+    /// Node `id` retires on a check that passed: a matchmaker that agreed
+    /// holds it retired for good, so the operator never names it again.
+    fn retire_checked(&mut self, id: NodeId, cx: &mut Cx<'_, Self>) {
+        self.checking = None;
+        self.removed.insert(id);
+        sometimes!(true, reach::RETIRED);
+        cx.record(ClusterEvent::Retire { node: id });
+        self.retired.insert(id);
+        self.crash_node(id, cx);
+        cx.crashed(&super::Party::Node(id));
     }
 
     /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its

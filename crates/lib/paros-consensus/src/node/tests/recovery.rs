@@ -752,3 +752,39 @@ fn a_trim_point_jump_resolves_a_blocked_repair_below_it() {
         "the promise did not move"
     );
 }
+
+/// A leadership that a higher ballot passed decides no blocked repair: the
+/// straggler's answer folds into the probe, and no repair round opens.
+#[test]
+fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
+    let mut n = node(0, &[0, 1, 2]);
+    campaign(&mut n);
+    let _ = drain(&mut n);
+    let won = n.ballot();
+    let mut faulty = BTreeMap::new();
+    faulty.insert(Slot(0), ballot(0, 2));
+    n.step(promise_page(2, won, BTreeMap::new(), faulty, None));
+    assert!(n.is_leader());
+    assert_eq!(n.counters().blocked_repairs, 1, "slot 0 waits for node 1");
+    let _ = drain(&mut n);
+    n.step(Message::Commit {
+        from: Party::Node(NodeId(1)),
+        ballot: ballot(won.round + 1, 1),
+        slot: Slot(5),
+        command: ucmd(9, 5, 5),
+    });
+    let _ = drain(&mut n);
+    assert!(
+        n.ballot() < n.acceptor().promised(),
+        "the promise passed the ballot"
+    );
+    let repairs = n.counters().repair;
+    n.step(promise_page(1, won, BTreeMap::new(), BTreeMap::new(), None));
+    let out = drain(&mut n);
+    assert_eq!(n.counters().repair, repairs, "no repair is decided");
+    assert!(
+        !out.iter()
+            .any(|(_, m)| matches!(m, Message::Accept { slot: Slot(0), .. })),
+        "a passed leadership sends no repair Accept"
+    );
+}

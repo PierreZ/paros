@@ -25,14 +25,14 @@ named. Each flavor of `for_each_flavor!` has its row, or the build fails.
 | Flavor | Model | Trace spec | Walks |
 |---|---|---|---|
 | Single decree | `decree/` | `decree/DecreeTrace.tla` | the decree walk (`src/decree.rs`) |
-| Multi-Paxos on a majority and a grid | `multi-paxos/`, `grid-move/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `grid` |
+| Multi-Paxos on a majority and a grid | `multi-paxos/`, `grid-recover/`, `node/` | `node/MultiPaxosTrace.tla` | `multi_paxos`, `compaction`, `grid` |
 | Proxy leaders | `proxy-leader/`, `node/` | `node/ProxyLeaderTrace.tla` | `proxies`, `compartments` |
 | Batchers | `batcher/` | `batcher/BatcherTrace.tla` | the batcher walk (`src/batcher.rs`) |
 | Replicas and the read replica | `compartments/`, `node/` | `node/CompartmentsTrace.tla` | `compartments_compacting` |
 | Leaderless reads | `reads/`, `node/` | `node/ReadsTrace.tla` | `lagging_reads` |
 | Matchmaker Paxos | `matchmaker/`, `node/` | `node/MatchmakerTrace.tla`, `node/MatchmakerGridTrace.tla` | `matchmakers`, `reconfiguring`; `reconfigured_compartments` (oracles and the early GC control only) |
 | Retirement | `node/` | `node/RetireTrace.tla` | `retiring`; `retirement` (oracles only) |
-| Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover`; `retiring_handover` (retirements across handovers, oracles only) |
+| Matchmaker set handover | `handover/`, `handover-chain/`, `generations/` | `generations/HandoverTrace.tla` | `handover`; `owner_heal` (a starved member healed by a handover of the set to itself); `later_wipe` (a lost disk at a later generation); `retiring_handover` (retirements across handovers, oracles only) |
 | Truncation | `truncation/`, `truncation-reconfig/`, `node/` | `node/TruncationTrace.tla` | `compaction` |
 | Healing by the journal controller | `retire-fence/`, `node/` | `node/MatchmakerTrace.tla` | `healing` |
 | Disk faults (CTRL) | `node/` | `node/FaultsTrace.tla` | `disk_faults`, `disk_faults_three` |

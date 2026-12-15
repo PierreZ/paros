@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::{AcceptorConfig, MAX_ROLE_COUNT, QuorumSystem, ShapeError};
+use super::{AcceptorConfig, MAX_ROLE_COUNT, ProxyId, QuorumSystem, ShapeError};
 use crate::types::{NodeId, Slot};
 
 fn nodes(ids: impl IntoIterator<Item = u64>) -> Vec<NodeId> {
@@ -57,17 +57,49 @@ fn a_row_does_not_decide_and_a_column_does_not_elect() {
     assert!(!grid.has_phase1_quorum(&voters([1, 2, 9])));
 }
 
-/// Column addressing: `slot % cols` is the column, the addressees are
+/// The pair rule with proxies: pair `k = slot + round`, proxy `k % p`,
+/// column `(k / p) % cols`, so `p * cols` rounds of one slot meet every
+/// pair of a proxy and a column once.
+#[test]
+fn proxies_and_columns_walk_every_pair() {
+    let proxied = grid().with_counts(2, 0);
+    assert_eq!(proxied.proxy_of(Slot(0), 0), Some(ProxyId(0)));
+    assert_eq!(proxied.column_of(Slot(0), 0), Some(0));
+    assert_eq!(proxied.proxy_of(Slot(0), 1), Some(ProxyId(1)));
+    assert_eq!(proxied.column_of(Slot(0), 1), Some(0));
+    assert_eq!(proxied.proxy_of(Slot(0), 2), Some(ProxyId(0)));
+    assert_eq!(proxied.column_of(Slot(0), 2), Some(1));
+    let pairs: BTreeSet<_> = (0..6)
+        .map(|round| {
+            (
+                proxied.proxy_of(Slot(7), round),
+                proxied.column_of(Slot(7), round),
+            )
+        })
+        .collect();
+    assert_eq!(pairs.len(), 6, "six rounds meet the six pairs");
+    assert_eq!(
+        grid().proxy_of(Slot(0), 0),
+        None,
+        "no proxy without proxies"
+    );
+}
+
+/// Column addressing: `(slot + round) % cols` is the column, the addressees are
 /// exactly that column in membership order, and an acceptor outside it
 /// is not an addressee even though it is a member.
 #[test]
 fn a_slot_is_addressed_to_its_column() {
     let grid = grid();
-    assert_eq!(grid.column_of(Slot(0)), Some(0));
-    assert_eq!(grid.column_of(Slot(1)), Some(1));
-    assert_eq!(grid.column_of(Slot(2)), Some(2));
-    assert_eq!(grid.column_of(Slot(3)), Some(0));
-    assert_eq!(grid.column_of(Slot(u64::MAX)), Some(0));
+    assert_eq!(grid.column_of(Slot(0), 0), Some(0));
+    assert_eq!(grid.column_of(Slot(1), 0), Some(1));
+    assert_eq!(grid.column_of(Slot(2), 0), Some(2));
+    assert_eq!(grid.column_of(Slot(3), 0), Some(0));
+    assert_eq!(grid.column_of(Slot(u64::MAX), 0), Some(0));
+    // A new round moves each slot to the next column.
+    assert_eq!(grid.column_of(Slot(0), 1), Some(1));
+    assert_eq!(grid.column_of(Slot(2), 1), Some(0));
+    assert_eq!(grid.column_of(Slot(2), 5), Some(1));
     assert_eq!(grid.phase2_addressees(Some(0)), nodes([1, 4]));
     assert_eq!(grid.phase2_addressees(Some(2)), nodes([3, 6]));
     assert_eq!(grid.phase2_addressees(None), nodes(1..=6));
@@ -203,6 +235,43 @@ fn a_role_count_of_one_is_refused() {
     assert!(plain.try_with_counts(2, 2).is_ok());
 }
 
+/// `f` (Compartmentalized Paxos §3.1, §3.2): by default the smaller of one
+/// and what the quorum system tolerates; a grid needs `rows, cols >= f + 1`,
+/// a majority `2f + 1` members, and each tier `f + 1` members or none. Two
+/// configurations that differ only in `f` are two configurations.
+#[test]
+fn f_bounds_the_grid_the_majority_and_the_tiers() {
+    let one = AcceptorConfig::new(nodes(1..=1), QuorumSystem::Majority);
+    assert_eq!(one.failures(), 0, "one acceptor survives no failure");
+    let five = AcceptorConfig::new(nodes(1..=5), QuorumSystem::Majority);
+    assert_eq!(five.failures(), 1, "the default is one");
+    let two = five.clone().with_failures(2);
+    assert_eq!(two.failures(), 2);
+    assert_ne!(two, five);
+    assert_eq!(
+        five.clone().try_with_failures(3),
+        Err(ShapeError::FailuresNotTolerated),
+        "five acceptors survive two failures, not three"
+    );
+    // A 3 x 3 grid survives two failures, a 2 x 3 grid one.
+    let wide = AcceptorConfig::new(nodes(1..=9), QuorumSystem::grid(3, 3));
+    assert!(wide.clone().try_with_failures(2).is_ok());
+    assert_eq!(
+        AcceptorConfig::new(nodes(1..=6), QuorumSystem::grid(2, 3)).try_with_failures(2),
+        Err(ShapeError::FailuresNotTolerated)
+    );
+    // A tier of f members is refused, in either order of the calls.
+    assert_eq!(
+        two.clone().try_with_counts(2, 0),
+        Err(ShapeError::RoleCountBelowFailures)
+    );
+    assert_eq!(
+        five.clone().with_counts(2, 2).try_with_failures(2),
+        Err(ShapeError::RoleCountBelowFailures)
+    );
+    assert!(two.try_with_counts(3, 0).is_ok());
+}
+
 /// The panicking form names the rule.
 #[test]
 #[should_panic(expected = "a configuration deploys no role alone")]
@@ -230,6 +299,7 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
         quorum_system: QuorumSystem::Majority,
         proxies: 2,
         replicas: 3,
+        failures: super::NO_FAILURES_FIELD,
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
@@ -242,6 +312,7 @@ fn a_wire_configuration_is_normalized_like_a_built_one() {
         quorum_system: QuorumSystem::Majority,
         proxies: 0,
         replicas: 0,
+        failures: super::NO_FAILURES_FIELD,
     })
     .expect("a well-formed wire configuration decodes");
     assert_eq!(
@@ -260,11 +331,60 @@ fn only_a_normalized_configuration_is_well_formed() {
         quorum_system: QuorumSystem::Majority,
         proxies: 0,
         replicas: 0,
+        failures: 0,
     };
     assert!(raw(&[1, 2, 3]).is_well_formed());
     assert!(!raw(&[1, 1, 2]).is_well_formed(), "duplicated");
     assert!(!raw(&[2, 1, 3]).is_well_formed(), "unsorted");
     assert!(!raw(&[]).is_well_formed(), "empty");
+}
+
+/// A proxy or replica tier is well formed only with zero members, or with
+/// at least two and more than `f` (Compartmentalized Paxos §2.3). The
+/// setters refuse the other shapes, so they are built by hand here.
+#[test]
+fn a_tier_needs_two_members_and_more_than_f() {
+    let raw = |members: u64, proxies: usize, replicas: usize, failures: usize| AcceptorConfig {
+        members: nodes(1..=members),
+        quorum_system: QuorumSystem::Majority,
+        proxies,
+        replicas,
+        failures,
+    };
+    assert!(raw(3, 0, 0, 0).is_well_formed(), "no tier");
+    assert!(
+        !raw(3, 1, 0, 0).is_well_formed(),
+        "a proxy tier of one, f = 0"
+    );
+    assert!(
+        !raw(3, 0, 1, 0).is_well_formed(),
+        "a replica tier of one, f = 0"
+    );
+    assert!(raw(5, 3, 3, 2).is_well_formed(), "f + 1 in each tier");
+    assert!(!raw(5, 2, 0, 2).is_well_formed(), "a proxy tier of f");
+    assert!(!raw(5, 0, 2, 2).is_well_formed(), "a replica tier of f");
+}
+
+/// A wire configuration with no `failures` field gets the default `f`, the
+/// smaller of one and what the quorum system tolerates: one for five
+/// members, zero for one member.
+#[cfg(feature = "serde")]
+#[test]
+fn a_wire_configuration_with_no_f_gets_the_default_f() {
+    use super::SerdeAcceptorConfig;
+
+    let wire = |members: u64| {
+        AcceptorConfig::try_from(SerdeAcceptorConfig {
+            members: nodes(1..=members),
+            quorum_system: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 0,
+            failures: super::no_failures_field(),
+        })
+        .map(|config| config.failures())
+    };
+    assert_eq!(wire(5), Ok(1));
+    assert_eq!(wire(1), Ok(0));
 }
 
 /// A malformed configuration from the wire is refused with the rule it
@@ -280,6 +400,7 @@ fn a_malformed_wire_configuration_is_refused() {
             quorum_system,
             proxies,
             replicas: 0,
+            failures: super::NO_FAILURES_FIELD,
         })
     };
     assert_eq!(

@@ -42,6 +42,15 @@ answers back out.
           (opt-in)        (journal state machine: leader uuid, expected_seq, first_seq)
 ```
 
+**A stalled slot gets a new round.** No role sends an `Accept` again (#1787 (grid and recover)).
+A lost `Accept` or `Accepted` heals by a new round: the leader's own election clock, or a
+learner's `Recover` (frankenpaxos), one election timeout later (`node/recover.rs`). At round `n`,
+slot `s` goes to the pair `s + n`: proxy `(s + n) mod p` and column `((s + n) / p) mod cols`, so in
+`p * cols` rounds a slot meets every pair (`specs/tla/grid-recover/`). The new round's Phase 1
+meets every column, so it finds the value or proves that none was chosen. On plain Multi-Paxos a
+lost `Accept` costs a campaign; frankenpaxos's plain MultiPaxos keeps a re-send timer, the core
+does not.
+
 **The read path.** A read never touches the leader (Compartmentalized Paxos §3.4, paros's
 `QuorumRead`). The server holding the journal's replica state asks one Phase-1 quorum (a row) for
 the highest slot each acceptor has voted in. Any chosen slot was voted by some acceptor in every

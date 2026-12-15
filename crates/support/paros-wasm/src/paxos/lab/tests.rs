@@ -110,22 +110,16 @@ fn the_old_set_needs_node_2() {
 }
 
 #[test]
-fn a_slot_of_a_dead_proxy_needs_the_leader_beats() {
+fn a_slot_of_a_dead_proxy_needs_a_new_round() {
     let mut lab = Lab::new("proxy-down").expect("an exercise");
     lab.extra("The client writes bravo");
     lab.settle(|_| true);
-    assert!(!lab.solved(), "with no beat, slot 1 stays open");
-    lab.extra("Node 0 beats");
-    lab.settle(|_| true);
-    assert!(
-        !lab.solved(),
-        "one beat sends the slot to the dead proxy again"
-    );
-    lab.extra("Node 0 beats");
+    assert!(!lab.solved(), "with no new round, slot 1 stays open");
+    lab.extra("Replica 0 asks for a new round");
     lab.settle(|_| true);
     assert!(
         lab.solved(),
-        "the second beat takes the slot back: {:?}",
+        "the new round proposes slot 1 again: {:?}",
         lab.view().said
     );
 }
@@ -196,9 +190,9 @@ fn a_compartments_move_to_a_dead_proxy_is_refused() {
     let p1 = view
         .lanes
         .iter()
-        .position(|lane| lane.id == "p1")
+        .position(|lane| lane.id == "p0")
         .expect("lane p1");
-    assert!(!view.alive[p1], "proxy leader 1 is down");
+    assert!(!view.alive[p1], "proxy leader 0 is down");
     assert!(
         view.lanes.iter().all(|lane| lane.id != "b0"),
         "no batcher lane"
@@ -726,8 +720,8 @@ fn a_vote_above_slot_2_keeps_slot_2_alive() {
 }
 
 /// In the grid, a write in the wrong order is a dead end that undo leaves,
-/// and a lost vote of slot 1 is not one: the leader sends its open Accepts
-/// again.
+/// and a lost vote of slot 1 is not one: a new round of the leader proposes
+/// it again, in another column.
 #[test]
 fn a_grid_write_out_of_order_is_a_dead_end_and_a_lost_vote_is_not() {
     let mut lab = Lab::new("grid-column").expect("grid-column exists");
@@ -739,15 +733,15 @@ fn a_grid_write_out_of_order_is_a_dead_end_and_a_lost_vote_is_not() {
 
     lab.extra("The client writes alpha");
     lab.extra("The client writes bravo");
-    lab.drop_all(|m| m.kind == "Accept" && m.slot == Some(1) && m.to == "n1");
-    lab.settle(|m| m.slot == Some(1) && m.to != "n3");
+    lab.drop_all(|m| m.kind == "Accept" && m.slot == Some(1) && m.to == "n2");
+    lab.settle(|m| m.slot == Some(1) && m.to != "n4");
     let view = lab.view();
     assert!(view.stuck.is_none(), "a lost Accept is no dead end");
-    assert!(!view.parts[1].holds, "column 1 misses the vote of node 1");
+    assert!(!view.parts[1].holds, "column 2 misses the vote of node 2");
     let hint = view.hint.expect("a hint");
-    assert_eq!(hint.next, Some(Move::Extra { index: 2 }), "send again");
+    assert_eq!(hint.next, Some(Move::Extra { index: 2 }), "a new round");
     lab.play(&Move::Extra { index: 2 });
-    lab.settle(|m| m.slot == Some(1) && m.to != "n3");
+    lab.settle(|m| m.to != "n4");
     assert!(lab.view().solved);
 }
 
@@ -794,7 +788,7 @@ fn a_majority_of_votes_is_chosen_before_a_proposer_learns_it() {
     assert!(!lab.goal());
 }
 
-/// Alpha is chosen before a vote is lost: proxy leader 0 closes slot 0, so
+/// Alpha is chosen before a vote is lost: proxy leader 1 closes slot 0, so
 /// no vote for it comes again, and the first line is a dead end.
 #[test]
 fn votes_that_choose_alpha_first_are_a_dead_end() {
@@ -804,7 +798,7 @@ fn votes_that_choose_alpha_first_are_a_dead_end() {
     let stuck = lab.view().stuck.expect("no vote for slot 0 comes again");
     assert_eq!(stuck.part, 0);
     assert!(
-        stuck.says.starts_with("Proxy leader 0 heard a majority"),
+        stuck.says.starts_with("Proxy leader 1 heard a majority"),
         "{}",
         stuck.says
     );
@@ -816,7 +810,7 @@ fn votes_that_choose_alpha_first_are_a_dead_end() {
 fn a_lost_hand_off_of_slot_0_is_a_dead_end() {
     let mut lab = Lab::new("lost-votes").expect("lost-votes exists");
     lab.extra("The client writes alpha");
-    lab.drop_all(|m| m.kind == "Accept" && m.to == "p0");
+    lab.drop_all(|m| m.kind == "Accept" && m.to == "p1");
     let stuck = lab.view().stuck.expect("slot 0 is never chosen");
     assert_eq!(stuck.part, 0);
     assert!(

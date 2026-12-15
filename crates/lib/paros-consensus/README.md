@@ -61,25 +61,27 @@ it with a network, crashes, matchmakers, proxy leaders and replicas.
 ## The beat
 
 The core sends each message one time. On each beat of its clock, a driver asks for the
-re-sends around `tick`, and drains the batch as above:
+re-sends to the matchmakers before `tick`, and drains the batch as above:
 
 ```rust
 node.resend_matchmaking();            // the open campaign or probe request to the matchmakers
 node.resend_gc();                     // the open garbage-collection request
-node.tick();                          // the heartbeat, the election clock, CheckQuorum
-node.resend_pending();                // the `Accept`s of the open rounds
-node.take_back_delegated(budget);     // a slot that a proxy leader did not answer
+node.tick();                          // the heartbeat, the election clock, CheckQuorum, recovery
 ```
+
+A leader never sends an `Accept` again (Compartmentalized Paxos). When the log stalls for one
+election timeout at the same first unchosen slot, `tick` heals it by a **new round**: a leader
+opens one, and a follower sends `Message::Recover` to its leader. The new ballot gives each slot
+the next column of a grid and the next proxy leader, so a dead acceptor or a dead proxy costs one
+round.
 
 The two requests to the matchmakers come before `tick`, so that a request that this `tick`
 opens does not leave two times. The other order is safe too: a matchmaker answers a request
-that it gets again from its registry.
-
-Each call does nothing when nothing is open. A call that a driver skips costs time only, never
-safety: a simulation skips calls to reach the rare paths. A driver that makes none of them waits
-for an election timeout after a lost `Accept` or a lost request to a matchmaker. Plain
-Multi-Paxos with no proxy leaders needs `tick` and `resend_pending` only. The election timeout
-is a call of its own, `set_election_timeout` (below, "Time is the driver's"). `Cluster::tick` in `examples/common/cluster.rs` is this beat.
+that it gets again from its registry. Each call does nothing when nothing is open. A call that
+a driver skips costs time only, never safety: a simulation skips calls to reach the rare paths.
+Plain Multi-Paxos needs `tick` only. The election timeout is a call of its own,
+`set_election_timeout` (below, "Time is the driver's"). `Cluster::tick` in
+`examples/common/cluster.rs` is this beat.
 
 Three things surprise a new user:
 

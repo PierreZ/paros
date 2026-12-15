@@ -25,27 +25,33 @@ pub const MAX_ROLE_COUNT: usize = 64;
 ///
 /// The core holds only the proxy **count** of the configuration bound to
 /// the ballot (`AcceptorConfig::proxy_count`, #754) and
-/// derives a slot's proxy as `ProxyId(slot % proxy_count)`
-/// ([`ProxyId::of`]): a pure function of the slot, so a new leader
-/// re-delegating a reported round and a leader's re-send name
-/// the same proxy without carrying it. The driver's deployment map resolves
+/// derives a slot's proxy at a ballot of round `n` as
+/// `ProxyId((slot + n) % proxy_count)` ([`ProxyId::of`]): a pure function
+/// of the slot and the round, so every party that sees the ballot names the
+/// same proxy without carrying it. The driver's deployment map resolves
 /// the id to a process, as it resolves `Learners` from the pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProxyId(pub u64);
 
 impl ProxyId {
-    /// The proxy `slot`'s Phase 2 is delegated to under a deployment of
-    /// `proxy_count` proxies: `slot % proxy_count`. `None` when the count is
-    /// zero — the plain deployment, whose Phase 2 stays colocated.
+    /// The proxy the `Phase2a` of `slot` at a ballot of round `round` is
+    /// delegated to under a deployment of `proxy_count` proxies:
+    /// `(slot + round) % proxy_count`. `None` when the count is zero, the
+    /// plain deployment, whose Phase 2 stays colocated. A new round of the
+    /// leader moves each slot to the next proxy, so a slot whose proxy is
+    /// down reaches another one at the next round
+    /// ([`AcceptorConfig::column_of`] has the whole rule).
+    ///
+    /// [`AcceptorConfig::column_of`]: crate::membership::AcceptorConfig::column_of
     ///
     /// # Panics
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
     #[must_use]
-    pub fn of(slot: Slot, proxy_count: usize) -> Option<Self> {
-        let proxy = slot_rank(slot, proxy_count).map(Self);
+    pub fn of(slot: Slot, round: u64, proxy_count: usize) -> Option<Self> {
+        let proxy = slot_rank(Slot(slot.0.wrapping_add(round)), proxy_count).map(Self);
         assert!(
             proxy.is_some() == (proxy_count > 0),
             "a slot has a proxy iff proxies exist"

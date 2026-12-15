@@ -17,11 +17,11 @@
 //! re-proposals, its gap fills, a repair probe's decisions — so a fresh
 //! leadership's recovery depends on no proxy (Compartmentalized Paxos §3.1
 //! moves Phase 2b only; frankenpaxos's proxy adopts no round). Liveness
-//! under a dead proxy is the leader's: a round re-delegated too often
-//! without a decision is **taken back** and run colocated
-//! ([`ColocatedNode::take_back_delegated`]); the fallback is always today's
-//! colocated Phase 2, and safety never rests on it because two fan-outs of
-//! one `(slot, ballot, command)` are P2b-idempotent.
+//! under a dead proxy is the leader's: a stalled log opens a new round
+//! (`node/recover.rs`), and its ballot gives each slot the next proxy
+//! leader and the next column (`AcceptorConfig::proxy_of`,
+//! `AcceptorConfig::column_of`). Safety never rests on a proxy: a new
+//! round's Phase 1 finds every vote.
 
 use super::{
     Audience, Ballot, ColocatedNode, Command, Delegation, Message, NodeId, NodeRole, Party, Slot,
@@ -78,7 +78,8 @@ impl ColocatedNode {
     }
 
     /// The proxy `slot`'s round goes to under `delegation`: the driver's
-    /// explicit choice, or the core's own `ProxyId(slot % proxy_count)`;
+    /// explicit choice, or the core's own pick for this ballot
+    /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
     /// `None` runs the round colocated (always the answer on a deployment
     /// without proxies — the `None` arm).
     ///
@@ -90,7 +91,7 @@ impl ColocatedNode {
         match delegation {
             Delegation::Colocated => None,
             Delegation::Auto => {
-                let proxy = ProxyId::of(slot, count);
+                let proxy = self.belief.config().proxy_of(slot, self.ballot.round);
                 // A proxy deployment delegates every automatic round; a
                 // deployment without proxies runs it colocated (#269).
                 assert!(
@@ -119,11 +120,11 @@ impl ColocatedNode {
         delegation: Delegation,
     ) {
         // The column this slot's Phase 2 is addressed to: a pure function of
-        // the slot under the active configuration (a grid's `slot % cols`,
-        // nothing under a majority), so a new leader re-proposing this slot and
-        // a leader's re-send
-        // derive the same column without carrying it.
-        let column = self.belief.config().column_of(slot);
+        // the slot and the ballot under the active configuration (nothing
+        // under a majority), so a proxy derives the same column without
+        // carrying it, and a new round moves the slot to another pair of
+        // proxy and column.
+        let column = self.belief.config().column_of(slot, self.ballot.round);
         // A grid addresses every slot to one column; a majority to the whole membership (#269).
         assert!(
             column.is_some()
@@ -189,7 +190,7 @@ impl ColocatedNode {
         // in this node's own log before its `Accept` leaves, whoever folds
         // it and whether or not this node's vote counts (see
         // [`ColocatedNode::record_own_round`]).
-        let recorded = self.record_own_round(slot, ballot, &command);
+        self.record_own_round(slot, ballot, &command);
         if let Some(proxy) = self.proxy_for(slot, delegation) {
             // Delegated: the proxy fans out and folds, and this node casts
             // its vote as one acceptor among the proxy's addressees — it
@@ -198,8 +199,8 @@ impl ColocatedNode {
             self.proposer
                 .rounds_mut()
                 .open_delegated(slot, ballot, command.clone(), column, proxy);
-            // The opener tracks the delegated round: its re-send and its
-            // take-back from a dead proxy both read it there (#269).
+            // The opener tracks the delegated round until its slot is
+            // chosen (#269).
             assert!(
                 self.proposer.rounds().is_open_at(slot, ballot),
                 "a delegated round is tracked by its opener"
@@ -207,7 +208,7 @@ impl ColocatedNode {
             self.send_accept(slot, ballot, command, column, Some(proxy));
             return;
         }
-        let own_vote = self.own_vote(recorded, column);
+        let own_vote = self.own_vote(column);
         // One round per slot per leadership (asserted by the component).
         self.proposer
             .rounds_mut()
@@ -228,7 +229,7 @@ impl ColocatedNode {
     }
 
     /// Record the round this leader opens at `slot` in its **own** log,
-    /// durably, whenever its promise allows; whether it did.
+    /// durably.
     ///
     /// **The allocator frontier is durable by construction.** A leader's
     /// `next_slot` is rederived from its accepted log at every boot, so every
@@ -241,22 +242,19 @@ impl ColocatedNode {
     /// not count, and an honest answer to the next Phase 1 (only this
     /// ballot's proposer proposed there).
     ///
-    /// Never lower our promise: if a competing higher `Prepare` raised it
-    /// since we became leader, nothing is recorded (the round relies on
-    /// peers, cannot be chosen — every Phase-2 quorum meets the promise
-    /// quorum that deposed us — and we step down on the `Nack`).
-    fn record_own_round(&mut self, slot: Slot, ballot: Ballot, command: &Command) -> bool {
-        if ballot < self.acceptor.promised() {
-            probe!(
-                reachable,
-                "phase2: a leader whose promise moved past its ballot opens a round it cannot record"
-            );
-            return false;
-        }
+    /// The promise never moves below the ballot: a leadership that a higher
+    /// ballot passed opens no round (`propose_command`,
+    /// `pump_leader_recovery` and `resolve_blocked_repairs` refuse first),
+    /// so every round a leader opens is recorded.
+    fn record_own_round(&mut self, slot: Slot, ballot: Ballot, command: &Command) {
+        assert!(
+            ballot >= self.acceptor.promised(),
+            "a leadership that a higher ballot passed opens no round"
+        );
         self.acceptor.set_promise(ballot, &mut self.pending_writes);
-        // A round taken back from a proxy or moved to another column is
-        // recorded already: the same record is not written again (each
-        // write is a `MustSync` the driver would fsync for nothing).
+        // A slot that recovery re-proposes may hold this very record
+        // already: the same record is not written again (each write is a
+        // `MustSync` the driver would fsync for nothing).
         let held = self
             .acceptor
             .record(slot)
@@ -276,21 +274,22 @@ impl ColocatedNode {
                 .is_some_and(|(_, c)| c == command),
             "an own round is recorded with its command"
         );
-        true
     }
 
-    /// This node's own vote on a colocated round it `recorded`: counted
+    /// This node's own vote on a colocated round it recorded: counted
     /// only when it is an addressee of `column`. A leader that is not —
     /// outside its own configuration (a reconfiguration that removed it,
     /// #122), or under a grid outside the slot's column — is a proposer
     /// and a learner but not one of the round's acceptors: its record is a
     /// stray copy and its vote does not count.
-    fn own_vote(&self, recorded: bool, column: Option<usize>) -> Option<NodeId> {
+    fn own_vote(&self, column: Option<usize>) -> Option<NodeId> {
         let me = self.config.id;
-        let vote = (recorded && self.belief.config().is_phase2_addressee(me, column)).then_some(me);
-        // A vote counts only where this node's own record backs it.
+        let vote = self
+            .belief
+            .config()
+            .is_phase2_addressee(me, column)
+            .then_some(me);
         if vote.is_some() {
-            assert!(recorded, "an own vote is backed by an own record");
             assert!(self.is_acceptor(), "an own vote is a member's");
             // Read from the addressee list, apart from the predicate above.
             assert!(
@@ -308,10 +307,10 @@ impl ColocatedNode {
     /// never from iterating the membership here — or, with `proxy`, to that
     /// proxy alone as the **delegation** (#142): the same message, with
     /// `reply_to` naming the proxy that will fold the `Accepted`s and, on a
-    /// matchmaker deployment, the configuration the proxy fans out to. Both
-    /// the first send ([`ColocatedNode::start_accept_round`]) and the
-    /// re-send ([`ColocatedNode::resend_pending`]) come through here with
-    /// the column the round recorded, so the two always agree.
+    /// matchmaker deployment, the configuration the proxy fans out to. The
+    /// first send ([`ColocatedNode::start_accept_round`]) and the
+    /// re-proposals of an election come through here with the column the
+    /// round recorded.
     pub(super) fn send_accept(
         &mut self,
         slot: Slot,
@@ -408,91 +407,5 @@ impl ColocatedNode {
             !self.proposer.rounds().by_slot().contains_key(&slot),
             "a decided round is closed by the learn"
         );
-    }
-
-    /// Take the delegated round at `slot` back and run it colocated: seed
-    /// the tally with this node's own vote (its record was made when the
-    /// round opened; re-recording is idempotent), fan the `Accept` out to
-    /// the round's column with `reply_to` naming this node, and decide if
-    /// that already completes a quorum.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, slot = slot.0)))]
-    pub(super) fn take_back(&mut self, slot: Slot) {
-        assert!(
-            self.role == NodeRole::Leader,
-            "only a leader takes a delegated round back"
-        );
-        let Some(round) = self.proposer.rounds().by_slot().get(&slot) else {
-            return;
-        };
-        let (ballot, command, column) = (round.ballot(), round.command().clone(), round.column());
-        assert!(
-            ballot == self.ballot,
-            "a leader's in-flight rounds all run at its own ballot"
-        );
-        let recorded = self.record_own_round(slot, ballot, &command);
-        let own_vote = self.own_vote(recorded, column);
-        if !self.proposer.rounds_mut().take_back(slot, own_vote) {
-            return;
-        }
-        if column.is_some() {
-            // The take-back whose re-send must stay on the round's column
-            // (#341): only a grid names one.
-            probe!(
-                reachable,
-                "proxy: a leader takes a delegated round back on a grid column"
-            );
-        }
-        self.send_accept(slot, ballot, command, column, None);
-        self.try_decide(slot);
-    }
-
-    /// Move the leader's colocated round at `slot` to `column` (#1663 (the
-    /// leader picks a live column)) and fan its `Accept` out there: the same ballot and
-    /// command, the tally started again in the new column with this node's
-    /// own accept when it is a member of that column. Whether it moved.
-    pub(super) fn move_round_to(&mut self, slot: Slot, column: usize) -> bool {
-        assert!(self.role == NodeRole::Leader, "only a leader moves a round");
-        let Some(round) = self.proposer.rounds().by_slot().get(&slot) else {
-            return false;
-        };
-        // A delegated round, or one that runs in `column` already, does not
-        // move: `Rounds::move_to` refuses it. The record and the vote below
-        // change nothing for it: `record_own_round` writes no second copy of
-        // a round recorded at its opening, and writes nothing once the
-        // promise moved past the ballot; `own_vote` is pure.
-        let (ballot, command) = (round.ballot(), round.command().clone());
-        assert!(
-            ballot == self.ballot,
-            "a leader's in-flight rounds all run at its own ballot"
-        );
-        // Slots are independent: no acceptor needs slot N before it accepts
-        // slot N + 1, so the new column needs no backfill below the slot.
-        // The round itself is still open and above the floor.
-        assert!(
-            slot >= self.acceptor.first_slot(),
-            "a moved round lies above the compaction floor"
-        );
-        // A learn closes the round of the slot it teaches
-        // (`close_chosen_round`), so an open round's slot is never chosen.
-        assert!(
-            !self.replica.is_chosen(slot),
-            "an open round's slot is not chosen yet"
-        );
-        let recorded = self.record_own_round(slot, ballot, &command);
-        let own_vote = self.own_vote(recorded, Some(column));
-        if !self
-            .proposer
-            .rounds_mut()
-            .move_to(self.belief.config(), slot, Some(column), own_vote)
-        {
-            return false;
-        }
-        probe!(
-            reachable,
-            "phase2: a leader moves a stuck round to another column"
-        );
-        self.send_accept(slot, ballot, command, Some(column), None);
-        self.try_decide(slot);
-        true
     }
 }

@@ -33,15 +33,13 @@ use crate::paxos::view::{RoleView, message_view, show_ballot, show_role, value_t
 
 /// The acceptors. Node 0 leads.
 const NODES: [u64; 3] = [0, 1, 2];
-/// The proxy leaders: a slot goes to proxy `slot % 2`.
+/// The proxy leaders: a slot goes to proxy `(slot + round) % 2`.
 const PROXIES: usize = 2;
 /// The replicas.
 const REPLICAS: usize = 2;
 /// A replica's node id is this plus its rank: replicas and acceptors share
 /// one id space on the wire.
 const REPLICA_BASE: u64 = 10;
-/// The leader's take-back budget: re-delegations a dead proxy may swallow.
-const TAKE_BACK_AFTER: u64 = 2;
 /// A large `CheckQuorum` window: the driver delivers by hand.
 const NO_CHECK_QUORUM: u64 = 1_000_000;
 /// The most messages one run may move before it is called a loop.
@@ -52,7 +50,6 @@ const TURN: usize = 5;
 const SLOTS: u64 = 16;
 
 const _: () = assert!(REPLICA_BASE > NODES.len() as u64);
-const _: () = assert!(TAKE_BACK_AFTER >= 1);
 
 /// One party of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -906,10 +903,10 @@ impl Run {
         };
         let slot = self.try_write(&[value], delegation)?;
         let says = if self.split() {
-            let proxy = ProxyId::of(slot, PROXIES).expect("proxies");
+            let proxy = self.proxy_of(slot);
             format!(
                 "A client writes {value}. Node 0 gives it slot {}. Slot {} goes to proxy leader {} \
-                 (slot mod {PROXIES}).",
+                 (slot plus the ballot's round, mod {PROXIES}).",
                 slot.0, slot.0, proxy.0
             )
         } else {
@@ -960,7 +957,7 @@ impl Run {
             .collect();
         let refs: Vec<&str> = records.iter().map(String::as_str).collect();
         let slot = self.write(&refs, Delegation::Auto);
-        let proxy = ProxyId::of(slot, PROXIES).expect("proxies");
+        let proxy = self.proxy_of(slot);
         let (wire, nodes) = self.story_state();
         self.push(Step {
             message: None,
@@ -1154,15 +1151,44 @@ impl Run {
         self.drain(Who::Proxy(id));
     }
 
-    /// The leader's beat: tick, re-send the open rounds, take back a round
-    /// whose proxy swallowed too many re-sends.
-    fn leader_beats(&mut self) -> Vec<(Slot, ProxyId)> {
-        let leader = &mut self.nodes[0];
-        leader.tick();
-        leader.resend_pending();
-        let taken = leader.take_back_delegated(TAKE_BACK_AFTER);
+    /// The leader's beat: one tick. A leader sends no `Accept` again.
+    fn leader_beats(&mut self) {
+        self.nodes[0].tick();
         self.drain(Who::Node(0));
-        taken
+    }
+
+    /// Replica 0's log stalled: its `Recover` reaches node 0 at node 0's
+    /// ballot and first unchosen slot, and node 0 opens a new round.
+    fn recover(&mut self) -> Slot {
+        let leader = &mut self.nodes[0];
+        let ballot = leader.ballot();
+        let slot = leader
+            .hard_state()
+            .chosen_index
+            .map_or(Slot(0), |chosen| Slot(chosen.0 + 1));
+        leader.step(Message::Recover {
+            from: NodeId(REPLICA_BASE),
+            ballot,
+            slot,
+        });
+        self.drain(Who::Node(0));
+        slot
+    }
+
+    /// Node 0 campaigns again at a new ballot: its election timer fired
+    /// while its round still waited for promises.
+    fn campaign_again(&mut self) {
+        self.nodes[0].campaign();
+        self.drain(Who::Node(0));
+    }
+
+    /// The proxy leader that node 0's current ballot gives `slot`.
+    fn proxy_of(&self, slot: Slot) -> ProxyId {
+        let leader = &self.nodes[0];
+        leader
+            .acceptors()
+            .proxy_of(slot, leader.ballot().round)
+            .expect("proxies")
     }
 
     fn finish(mut self, id: &str, label: &str) -> Scenario {
@@ -1341,12 +1367,12 @@ fn base() -> Scenario {
     );
     run.story(
         "The client writes alpha. Node 0 only gives it a slot and hands it to a proxy leader: \
-         slot 0 goes to proxy leader 0.",
+         slot 0 goes to proxy leader 1.",
     );
     run.client_writes("alpha");
     run.settle(|_, _, _| false);
     run.story(
-        "Proxy leader 1 takes slot 1. It sends the Accepts to the whole majority, counts the \
+        "Proxy leader 0 takes slot 1. It sends the Accepts to the whole majority, counts the \
          votes and tells every learner. The replicas learn the log and vote on nothing.",
     );
     run.client_writes("bravo");
@@ -1438,83 +1464,74 @@ fn read() -> Scenario {
     run.finish("read", "A read with no leader")
 }
 
-/// A proxy leader crashes holding a slot; the leader takes it back.
+/// A proxy leader crashes holding a slot; a new round of the leader heals
+/// it.
 fn proxy_crash() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story("alpha is chosen at slot 0, as in the first story.");
     run.client_writes("alpha");
     run.settle(|_, _, _| false);
     run.story(
-        "Proxy leader 1 crashes. It holds nothing on disk, so nothing is lost with it. Slot 1 \
+        "Proxy leader 0 crashes. It holds nothing on disk, so nothing is lost with it. Slot 1 \
          goes to it, and the write is lost.",
     );
-    run.proxies[1] = None;
+    run.proxies[0] = None;
     run.event(
-        "proxy leader 1 crashes",
-        "Proxy leader 1 crashes. It holds nothing on disk, so nothing is lost with it.".to_string(),
+        "proxy leader 0 crashes",
+        "Proxy leader 0 crashes. It holds nothing on disk, so nothing is lost with it.".to_string(),
     );
     let slot = run.client_writes("bravo");
     run.settle(|_, _, _| false);
     run.story(&format!(
-        "Node 0 sends slot {} to proxy leader 1 again on each beat. After {TAKE_BACK_AFTER} \
-         beats with no answer, it takes the slot back and sends the Accepts itself.",
+        "Node 0 sends slot {} to no proxy leader again. A replica sees the slot stall and asks \
+         node 0 for a new round.",
         slot.0
     ))
     .ask(
-        "Proxy leader 1 is dead and holds slot 1. What happens to bravo?",
+        "Proxy leader 0 is dead and held slot 1. What happens to bravo?",
         &[
             "bravo is lost for good",
-            "Node 0 takes slot 1 back after a few beats",
+            "A new round of node 0 proposes slot 1 again",
             "An acceptor sends the Accepts in place of the proxy",
         ],
         1,
-        "Node 0 counts the beats with no answer, then takes the slot back. An acceptor only votes.",
+        "A stalled log asks the leader for a new round. Its Phase 1 finds the slot, and the \
+         new round proposes it again. An acceptor only votes.",
     );
-    let mut beats = 0;
-    while !run.nodes[0].delegated_rounds().is_empty() {
-        beats += 1;
-        assert!(beats <= TAKE_BACK_AFTER + 1, "the take-back budget holds");
-        let taken = run.leader_beats();
-        let says = if taken.is_empty() {
-            format!(
-                "Node 0 beats. Slot {} is not chosen yet, so it sends the slot to proxy leader \
-                 1 again.",
-                slot.0
-            )
-        } else {
-            format!(
-                "Node 0 beats. Proxy leader 1 did not answer {TAKE_BACK_AFTER} times, so node 0 \
-                 takes slot {} back and sends the Accepts itself.",
-                slot.0
-            )
-        };
-        run.event("node 0 beats", says);
-        run.settle(|_, _, _| false);
-    }
+    let stalled = run.recover();
+    run.event(
+        "replica 0 asks for a new round",
+        format!(
+            "Replica 0's log stalled at slot {}. It sends Recover to node 0, which campaigns at a \
+             new ballot.",
+            stalled.0
+        ),
+    );
+    run.settle(|_, _, _| false);
     run.holds(
         |run| run.chosen().iter().any(|line| line == "slot 1 = bravo"),
-        "bravo is chosen at slot 1 after the take-back",
+        "bravo is chosen at slot 1 after the new round",
     );
-    run.back("A dead proxy costs a few beats, never a value: the slot comes back to the leader.");
+    run.back("A dead proxy costs one new round, never a value.");
     run.finish("proxy-crash", "What if a proxy leader crashes?")
 }
 
-/// The votes for slot 0 are lost on their way to proxy leader 0; the proxy
+/// The votes for slot 0 are lost on their way to proxy leader 1; the proxy
 /// sends its Accepts again on its next beat.
 fn lost_vote() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story(
-        "The client writes alpha, and proxy leader 0 sends the Accepts. Every vote is lost on \
+        "The client writes alpha, and proxy leader 1 sends the Accepts. Every vote is lost on \
          its way back.",
     );
     run.client_writes("alpha");
-    run.settle(|_, to, message| matches!(message, Message::Accepted { .. }) && to == Who::Proxy(0));
+    run.settle(|_, to, message| matches!(message, Message::Accepted { .. }) && to == Who::Proxy(1));
     run.story(
-        "On its next beat, proxy leader 0 sends the same Accepts again. Each acceptor answers \
+        "On its next beat, proxy leader 1 sends the same Accepts again. Each acceptor answers \
          with the vote it already wrote.",
     )
     .ask(
-        "No vote reached proxy leader 0. What does it do on its next beat?",
+        "No vote reached proxy leader 1. What does it do on its next beat?",
         &[
             "It gives the slot back to node 0",
             "It sends the same Accepts again",
@@ -1523,10 +1540,10 @@ fn lost_vote() -> Scenario {
         1,
         "A re-send is safe: each acceptor answers with the vote it already wrote.",
     );
-    run.proxy_beats(0);
+    run.proxy_beats(1);
     run.event(
-        "proxy leader 0 beats",
-        "Proxy leader 0 beats. Slot 0 is not chosen yet, so it sends its Accepts again."
+        "proxy leader 1 beats",
+        "Proxy leader 1 beats. Slot 0 is not chosen yet, so it sends its Accepts again."
             .to_string(),
     );
     run.settle(|_, _, _| false);
@@ -1556,7 +1573,7 @@ fn proxy_nack() -> Scenario {
     );
     run.settle(|from, to, _| from == Who::Node(0) || to == Who::Node(0));
     run.story(
-        "Node 0 still thinks it leads. The client writes alpha, and proxy leader 0 sends the \
+        "Node 0 still thinks it leads. The client writes alpha, and proxy leader 1 sends the \
          Accepts at the old ballot.",
     );
     run.client_writes("alpha");
@@ -1590,17 +1607,17 @@ fn proxy_nack() -> Scenario {
     run.finish("proxy-nack", "What if a proxy meets a newer ballot?")
 }
 
-/// Break the rule: proxy leader 0 sends a `Commit` after one vote of three.
+/// Break the rule: proxy leader 1 sends a `Commit` after one vote of three.
 /// The replicas learn alpha, and the acceptors later choose bravo for the
 /// same slot.
 fn break_the_rule() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story(
         "The rule: a proxy leader sends a Commit only when a majority of the acceptors voted. \
-         Here proxy leader 0 breaks it.",
+         Here proxy leader 1 breaks it.",
     );
     run.story(
-        "The client writes alpha at slot 0. Proxy leader 0 sends the Accepts, and only node 0 \
+        "The client writes alpha at slot 0. Proxy leader 1 sends the Accepts, and only node 0 \
          gets one.",
     );
     run.client_writes("alpha");
@@ -1611,7 +1628,7 @@ fn break_the_rule() -> Scenario {
         |run| run.chosen().is_empty(),
         "one vote of three chooses nothing",
     );
-    run.story("Proxy leader 0 sends a Commit for alpha to the replicas after one vote.");
+    run.story("Proxy leader 1 sends a Commit for alpha to the replicas after one vote.");
     run.forge_commit(0, Slot(0), "alpha");
     run.settle(|_, _, _| false);
     run.holds(
@@ -1646,7 +1663,7 @@ fn break_the_rule() -> Scenario {
              Paxos?",
             &[
                 "Node 2 did not wait for node 0",
-                "Proxy leader 0 sent a Commit after one vote of three",
+                "Proxy leader 1 sent a Commit after one vote of three",
                 "Node 2 gave bravo a slot that alpha held",
             ],
             1,
@@ -1705,7 +1722,7 @@ fn tour() -> Scenario {
 /// and takes its work.
 fn tour_split(run: &mut Run) {
     let replicas = [Who::Replica(0), Who::Replica(1)];
-    let proxies = [Who::Proxy(0), Who::Proxy(1)];
+    let proxies = [Who::Proxy(1), Who::Proxy(0)];
     run.tour("compartments", "Split the leader");
     run.replicas_started = false;
     run.story("Node 0 leads three acceptors. It won its election, as in Multi-Paxos.");
@@ -1744,15 +1761,18 @@ fn tour_split(run: &mut Run) {
         "both replicas learn alpha",
     );
     run.story("The replicas learn the log and vote on nothing. Reads can go to them.");
-    run.story("Two proxy leaders enter. Slot s goes to proxy leader s mod 2.")
-        .enter(&proxies);
-    run.story("A client writes bravo. Node 0 gives it slot 1 and hands it to proxy leader 1.");
+    run.story(
+        "Two proxy leaders enter. At node 0's ballot 1.0, slot s goes to proxy leader (s + 1) \
+         mod 2: the slot plus the ballot's round.",
+    )
+    .enter(&proxies);
+    run.story("A client writes bravo. Node 0 gives it slot 1 and hands it to proxy leader 0.");
     run.client_writes("bravo");
     run.settle_before(
         |_, _, _| false,
         |message| matches!(message, Message::Accepted { .. }),
     );
-    run.story("Proxy leader 1 counts the votes. A majority voted, so it tells every learner.")
+    run.story("Proxy leader 0 counts the votes. A majority voted, so it tells every learner.")
         .more("base");
     run.settle(|_, _, _| false);
     run.holds(
@@ -1776,48 +1796,34 @@ fn tour_split(run: &mut Run) {
 /// The second half of the tour run: a proxy leader crashes, and a replica
 /// reads with no leader.
 fn tour_faults(run: &mut Run) {
-    run.story("Now proxy leader 1 crashes. It holds nothing on disk, so nothing is lost.")
+    run.story("Now proxy leader 0 crashes. It holds nothing on disk, so nothing is lost.")
         .more("proxy-crash");
-    run.proxies[1] = None;
+    run.proxies[0] = None;
     run.event(
-        "proxy leader 1 crashes",
-        "Proxy leader 1 crashes. It holds nothing on disk, so nothing is lost with it.".to_string(),
+        "proxy leader 0 crashes",
+        "Proxy leader 0 crashes. It holds nothing on disk, so nothing is lost with it.".to_string(),
     );
-    run.story("A client writes echo. Slot 3 goes to proxy leader 1, and the hand-off is lost.");
+    run.story("A client writes echo. Slot 3 goes to proxy leader 0, and the hand-off is lost.");
     let slot = run.client_writes("echo");
-    assert_eq!(slot, Slot(3), "echo takes slot 3, proxy leader 1's");
+    assert_eq!(slot, Slot(3), "echo takes slot 3, proxy leader 0's");
     run.settle(|_, _, _| false);
-    run.story(&format!(
-        "Node 0 sends slot 3 again on each beat. After {TAKE_BACK_AFTER} beats with no answer, \
-         it takes the slot back."
-    ));
-    let mut beats = 0;
-    while !run.nodes[0].delegated_rounds().is_empty() {
-        beats += 1;
-        assert!(beats <= TAKE_BACK_AFTER + 1, "the take-back budget holds");
-        let taken = run.leader_beats();
-        let says = if taken.is_empty() {
-            "Node 0 beats. Slot 3 is not chosen yet, so it sends the slot to proxy leader 1 \
-             again."
-                .to_string()
-        } else {
-            format!(
-                "Node 0 beats. Proxy leader 1 did not answer {TAKE_BACK_AFTER} times, so node 0 \
-                 takes slot 3 back and sends the Accepts itself."
-            )
-        };
-        run.event("node 0 beats", says);
-        if taken.is_empty() {
-            run.settle(|_, _, _| false);
-        }
-    }
-    run.story("Node 0 sends the Accepts of slot 3 itself, and echo is chosen.");
+    run.story("A replica sees slot 3 stall and asks node 0 for a new round.");
+    let stalled = run.recover();
+    run.event(
+        "replica 0 asks for a new round",
+        format!(
+            "Replica 0's log stalled at slot {}. It sends Recover to node 0, which campaigns at a \
+             new ballot.",
+            stalled.0
+        ),
+    );
+    run.story("Node 0's Phase 1 finds slot 3, and the new round proposes echo again.");
     run.settle(|_, _, _| false);
     run.holds(
         |run| run.chosen().iter().any(|line| line == "slot 3 = echo"),
-        "echo is chosen after the take-back",
+        "echo is chosen after the new round",
     );
-    run.story("A dead proxy leader costs a few beats, never a value.");
+    run.story("A dead proxy leader costs one new round, never a value.");
     run.story(
         "A client reads from replica 1. It asks each acceptor for the highest slot it voted in.",
     )

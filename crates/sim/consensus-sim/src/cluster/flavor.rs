@@ -132,6 +132,31 @@ pub enum Steer {
     /// `proxy_answers`). A proxy round otherwise closes within a few beats by
     /// its `Commit`, so a new leadership's delegation seldom meets one.
     SupersededRounds,
+    /// Steered toward a handover of the set in force to itself
+    /// (`specs/tla/handover-heal/`, the control `noself`): at each handover
+    /// that an owner starts in the chaos, the network loses every bootstrap
+    /// to one member of the target that holds none, until the decree
+    /// chooses the set; then the owner crashes, before its `Publishing`
+    /// hands that member the bootstrap. In the other walks with handovers
+    /// half the handovers starve a member later, at the first write.
+    StarvedMember,
+    /// Steered toward an owner that crashes at the choice after it starved
+    /// a member: every handover that reaches its decree in the chaos starves
+    /// a member that lacks the bootstrap from there on (the other walks with
+    /// handovers starve one handover in two). The owner then crashes at the
+    /// choice, before its `Publishing` hands that member the bootstrap.
+    StarvedAtDecree,
+    /// Steered toward a wipe of a matchmaker of a later generation: a crash
+    /// of a matchmaker at generation 0 does not take the last spare, so a
+    /// set that a handover brought in can still lose a disk. The other
+    /// walks with wipes spend their spares as the crashes come.
+    LaterWipe,
+    /// Steered toward a leader that reboots in the move a controller
+    /// ordered: before the settle rounds, half the orders that start a move
+    /// reboot the leader at once, so it boots with the order as its stored
+    /// configuration and campaigns with it. The crash keeps what an fsync
+    /// covered, and the node boots again at once.
+    OrderedRestart,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -164,6 +189,8 @@ macro_rules! for_each_flavor {
             retiring,
             lagging_reads,
             handover,
+            later_wipe,
+            owner_heal,
             retiring_handover,
             healing,
         }
@@ -210,27 +237,26 @@ impl Flavor {
 
     /// The grid of Compartmentalized Paxos with every Phase 2 colocated: two
     /// rows, three columns, a whole column decides. A column with a node
-    /// down holds its rounds until the leader moves them to the next column
-    /// (`ColocatedNode::resend_pending`).
+    /// down holds its rounds until the leader opens a new round, which moves
+    /// each slot to the next column (`node/recover.rs`).
     #[must_use]
     pub fn grid() -> Self {
         Self {
             name: "grid",
             acceptors: 6,
             quorum: QuorumSystem::grid(2, 3),
-            options: &[Action::Resend],
             reach: &[
                 reach::NAMED_COLUMN,
-                reach::MOVED_ROUND,
+                reach::RECOVER_ROUND,
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
         }
     }
 
-    /// Two proxy leaders over a majority of three. A burst of re-sends
-    /// ([`Action::Resend`]) takes stalled delegated rounds back, at a passed
-    /// leader first.
+    /// Two proxy leaders over a majority of three. A round whose proxy is
+    /// down heals by a new round of the leader, which moves the slot to the
+    /// next proxy (`node/recover.rs`).
     #[must_use]
     pub fn proxies() -> Self {
         Self {
@@ -243,10 +269,9 @@ impl Flavor {
             // Eight times the chaos gives each seed more of those stretches
             // (about one seed in five).
             chaos_steps: 8 * CHAOS_STEPS,
-            options: &[Action::Resend],
             reach: &[
                 reach::PROXY_COMMIT,
-                reach::TAKE_BACK,
+                reach::RECOVER_ROUND,
                 reach::PROXY_CRASH,
                 reach::PROXY_NACK,
                 reach::PROXY_REFAN,
@@ -273,7 +298,6 @@ impl Flavor {
             options: &[Action::Read, Action::Truncate],
             reach: &[
                 reach::PROXY_COMMIT,
-                reach::TAKE_BACK,
                 reach::NAMED_COLUMN,
                 reach::REPLICA_APPLIED,
                 reach::REPLICA_READ,
@@ -405,7 +429,6 @@ impl Flavor {
                 Action::Read,
                 Action::Truncate,
                 Action::Reconfigure,
-                Action::Resend,
                 Action::Admit,
             ],
             reach: &[
@@ -531,7 +554,6 @@ impl Flavor {
                 reach::HANDED_OVER,
                 reach::MATCHMAKER_ADMITTED,
                 reach::MATCHMAKER_WIPED,
-                reach::MATCHMAKER_WIPED_LATER,
                 reach::OWNERS_AT_ONCE,
                 reach::OWNER_SUPERSEDED,
                 reach::OWNER_FINISH_WITH_SPARE,
@@ -542,6 +564,58 @@ impl Flavor {
                 reach::OWNER_CRASH_PUBLISHING,
                 reach::OWNER_CRASH_STARVED,
             ],
+            steer: Steer::StarvedAtDecree,
+            ..Self::matchmakers()
+        }
+    }
+
+    /// The handovers of [`Flavor::handover`], steered by
+    /// [`Steer::LaterWipe`]: the crashes of the chaos come mostly before
+    /// the first handover finishes and spend the spares there, so this walk
+    /// keeps the last spare for a matchmaker of a later generation, and on
+    /// every beat of the chaos wipes a wipeable member of a later set in
+    /// force.
+    #[must_use]
+    pub fn later_wipe() -> Self {
+        Self {
+            name: "later-wipe",
+            steer: Steer::LaterWipe,
+            // The crashes of the chaos leave few handovers that finish in
+            // it, and a matchmaker of a later generation can lose its disk
+            // only after one. Eight times the chaos gives it more of them.
+            chaos_steps: 8 * CHAOS_STEPS,
+            reach: &[
+                reach::HANDED_OVER,
+                reach::MATCHMAKER_WIPED,
+                reach::MATCHMAKER_WIPED_LATER,
+            ],
+            ..Self::handover()
+        }
+    }
+
+    /// The owners heal the set in force (`specs/tla/handover-heal/`):
+    /// matchmakers, two spare matchmakers and handovers, no wiped disk and
+    /// no retirement. Steered by [`Steer::StarvedMember`]: each handover
+    /// starves one member of its bootstrap and its owner crashes at the
+    /// choice, so the set in force has a member that runs outside it, and
+    /// only a handover of the set to itself brings it in.
+    #[must_use]
+    pub fn owner_heal() -> Self {
+        Self {
+            name: "owner-heal",
+            steer: Steer::StarvedMember,
+            matchmaker_spares: 2,
+            options: &[Action::Handover],
+            reach: &[
+                reach::HANDED_OVER,
+                reach::OWNER_CRASH_STARVED,
+                reach::OWNER_SELF_HANDOVER,
+            ],
+            // A self-handover needs a starved member that no crash wiped
+            // and an idle owner that sees it outside the set: about one
+            // handover in a few. Four times the chaos gives each seed
+            // several handovers.
+            chaos_steps: 4 * CHAOS_STEPS,
             ..Self::matchmakers()
         }
     }
@@ -571,7 +645,6 @@ impl Flavor {
                 reach::RETIRED,
                 reach::HANDED_OVER,
                 reach::CHECK_HELD,
-                reach::OWNER_SELF_HANDOVER,
             ],
             // A check that ends, then the retirement it allows, comes in
             // about one seed in eighteen at the default length: the held
@@ -593,6 +666,8 @@ impl Flavor {
     /// stops at the calm too, until the member is replaced, so no
     /// retirement check ends before the replacement (#1589). The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
+    /// Steered ([`Steer::OrderedRestart`]): before the settle rounds, half
+    /// the orders that start a move reboot the leader at once.
     #[must_use]
     pub fn healing() -> Self {
         Self {
@@ -600,9 +675,11 @@ impl Flavor {
             spares: 3,
             options: &[],
             controllers: true,
+            steer: Steer::OrderedRestart,
             reach: &[
                 reach::CONTROL_RECONFIGURE,
                 reach::CONTROL_STARTED,
+                reach::ORDERED_RESTART,
                 reach::CONTROL_STALE_ORDER,
                 reach::CONTROL_RETIRE,
                 reach::CONTROL_RETIRED,
@@ -658,7 +735,6 @@ impl Flavor {
             Action::Read
             | Action::Truncate
             | Action::Reconfigure
-            | Action::Resend
             | Action::Rot
             | Action::Retire
             | Action::Admit
@@ -715,9 +791,10 @@ pub enum Mutant {
     /// only when a second value is chosen; the trace check refuses the
     /// first promise that hid a vote (`tests/traces.rs`).
     HideVotes,
-    /// The driver never re-sends a leader's pending `Accept`s. Caught by the
-    /// liveness judge ([`Cluster::converged`](super::Cluster)).
-    NoResend,
+    /// The driver gives a leader no election clock and never sends a
+    /// `Recover`, so no new round heals a round whose messages were lost.
+    /// Caught by the liveness judge ([`Cluster::converged`](super::Cluster)).
+    NoRecover,
     /// A proxy leader crashes and the driver keeps it running with its
     /// rounds. Its later `Commit`s are backed, so the oracles pass; the
     /// trace check refuses the `Commit` of a round the crash lost

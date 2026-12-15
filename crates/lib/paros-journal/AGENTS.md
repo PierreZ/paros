@@ -77,11 +77,9 @@ data; both do nothing outside a simulation. With the `assertions` feature
   first one (L25 of `docs/design/known-limits.md`).
   The node and matchmaker loops: take one input, step, persist the batch,
   `hint!`, send, answer, advance. Inputs wait while a batch is in flight.
-  The beat re-sends the open rounds with a wait that doubles at each
-  re-send and halves at each decision (`task/node/resend.rs`,
-  `Tunables::resend_max_ticks` beats at most): a re-send on every beat
-  costs each acceptor a durable vote per round, and on a slow disk the
-  votes come slower than the re-sends, so no round ends. A
+  The beat re-sends no `Accept`: a round that stalls for an election
+  timeout heals by a new round of the leader (`node/recover.rs` of
+  paros-consensus). A
   controller's `Publish` tells a node the matchmaker set in force (item M3).
   `task/controller.rs` → the journal controller (it persists nothing),
   at an address of `JournalConfig::controllers`, with an id that is no node

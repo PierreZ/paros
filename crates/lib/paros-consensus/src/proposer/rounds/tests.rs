@@ -93,10 +93,9 @@ fn the_resend_page_is_fair_and_dies_with_the_tally() {
 }
 
 /// A delegated round is remembered, never counted and never decided
-/// here; its re-send is a counted re-delegation, and a take-back turns
-/// it into an ordinary colocated round seeded with the opener's own vote.
+/// here; its re-send is a counted re-delegation.
 #[test]
-fn a_delegated_round_is_the_proxys_until_taken_back() {
+fn a_delegated_round_is_the_proxys() {
     let config = AcceptorConfig::new(
         vec![NodeId(0), NodeId(1), NodeId(2)],
         QuorumSystem::Majority,
@@ -117,46 +116,15 @@ fn a_delegated_round_is_the_proxys_until_taken_back() {
     );
     assert!(rounds.decided(Slot(3), &config).is_none());
     assert!(rounds.is_open_at(Slot(3), ballot(1, 0)));
-    assert!(
-        rounds.stalled_delegations(1).is_empty(),
-        "a fresh delegation is not stalled"
-    );
     assert!(rounds.stalled(1).is_empty(), "a fresh round is not stalled");
     let page = rounds.resend_page(RESEND_BATCH);
     assert_eq!(page[0].proxy, Some(ProxyId(1)));
     assert_eq!(rounds.by_slot()[&Slot(3)].resends(), 1);
-    assert_eq!(rounds.stalled_delegations(1), vec![Slot(3)]);
+    assert_eq!(rounds.stalled(1), vec![Slot(3)]);
     assert!(
-        rounds.stalled_delegations(2).is_empty(),
+        rounds.stalled(2).is_empty(),
         "one resend is below a stall of two"
     );
-    assert_eq!(rounds.stalled(1), vec![Slot(3)]);
-    assert!(rounds.take_back(Slot(3), Some(NodeId(0))));
-    assert!(
-        !rounds.take_back(Slot(3), None),
-        "a colocated round is not taken back"
-    );
-    assert!(
-        rounds.stalled_delegations(0).is_empty(),
-        "a taken-back round is no delegation"
-    );
-    assert!(
-        rounds.stalled(1).is_empty(),
-        "a taken-back round starts its re-send count again"
-    );
-    assert_eq!(rounds.by_slot()[&Slot(3)].resends(), 0);
-    assert!(rounds.fold_accepted(
-        NodeId(1),
-        ballot(1, 0),
-        Slot(3),
-        command_fingerprint(&cmd(3))
-    ));
-    assert_eq!(
-        rounds.decided(Slot(3), &config),
-        Some((ballot(1, 0), cmd(3))),
-        "the opener's own vote plus one is the majority"
-    );
-    assert_eq!(rounds.resend_page(RESEND_BATCH)[0].proxy, None);
 }
 
 /// A short page wraps around from the lowest round, and never past its
@@ -191,24 +159,6 @@ fn rounds_below_a_ballot_close_and_rounds_at_it_stay() {
     assert_eq!(rounds.close_below(ballot(2, 0)), vec![Slot(1)]);
     assert!(rounds.all_at(ballot(2, 0)));
     assert!(rounds.is_open_at(Slot(2), ballot(2, 0)));
-}
-
-/// A move to the column a round already runs against is no move; a move to
-/// another column is counted once.
-#[test]
-fn a_move_to_the_same_column_is_refused() {
-    let grid = AcceptorConfig::new(
-        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        QuorumSystem::grid(2, 2),
-    );
-    let mut rounds: Rounds<NodeId, Command> = Rounds::new();
-    rounds.open(Slot(1), ballot(1, 0), cmd(1), None, Some(0));
-    assert_eq!(rounds.by_slot()[&Slot(1)].moves(), 0);
-    assert!(!rounds.move_to(&grid, Slot(1), Some(0), None));
-    assert_eq!(rounds.by_slot()[&Slot(1)].moves(), 0);
-    assert!(rounds.move_to(&grid, Slot(1), Some(1), None));
-    assert!(rounds.move_to(&grid, Slot(1), Some(0), None));
-    assert_eq!(rounds.by_slot()[&Slot(1)].moves(), 2);
 }
 
 /// `fold_accepted_in` at the role (#907 (core unit tests)): the addressee

@@ -1050,7 +1050,18 @@ fn tlc_refuses_the_edited_handover_traces() {
 fn learn_needs_its_record(spec: Spec, flavor: &Flavor) {
     let check = spec.check();
     require_tlc(&check);
-    let dropped = recorded(spec, flavor).iter().find_map(|trace| {
+    // The walks of `flavor` from seed 1 on, encoded for `spec`: the first
+    // one with a learn that needs its record is the control. The traces
+    // that [`recorded`] keeps are picked by the rules of `spec` and need not
+    // hold such a learn next to its record.
+    let traces = (1..301).filter_map(|seed| {
+        let run = cluster_walk_of(flavor.clone(), 150)
+            .replay(seed)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let events = kept(spec, &run);
+        (events.len() <= 200).then(|| spec.trace(flavor, &events))
+    });
+    let dropped = traces.into_iter().find_map(|trace| {
         let events = trace.events();
         let field = |e: &moonpool_tla::Value, f: &str| match e {
             moonpool_tla::Value::Record(r) => r.get(f).cloned(),

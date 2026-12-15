@@ -146,9 +146,9 @@
 
 use std::collections::BTreeSet;
 
+use paros_consensus::NodeId;
 use paros_consensus::contract::feedback::{LeaderFeedback, MatchmakerFeedback, NodeFeedback};
 use paros_consensus::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet};
-use paros_consensus::{NodeId, Slot};
 
 use super::{Decision, HoldReason, Learner, Order, Policy, Spares, View};
 
@@ -922,10 +922,10 @@ fn replaced(config: &AcceptorConfig, silent: NodeId, spare: NodeId) -> AcceptorC
 /// Rule 13: whether the `fresh` nodes are a Phase-1 quorum of `config`
 /// and hold a Phase-2 quorum of each of its columns.
 fn is_live(config: &AcceptorConfig, fresh: &BTreeSet<NodeId>) -> bool {
-    // Each column is the column of some slot below the size of the
+    // Each column is the column of some pair index below the size of the
     // membership: a grid has at most as many columns as members.
     let columns: BTreeSet<Option<usize>> = (0..config.members().len() as u64)
-        .map(|slot| config.column_of(Slot(slot)))
+        .map(|pair| config.quorum_system().column_of(pair))
         .collect();
     assert!(!columns.is_empty(), "a configuration has a column");
     assert!(
