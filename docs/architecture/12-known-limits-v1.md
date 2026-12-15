@@ -225,18 +225,25 @@ when its part is built again.
 - **L30. What the journal declares to the simulation** (#1764 (adopt the fault engine); Pierre
   chose on 2026-12-14 that the leader alone declares the nodes). The fault engine of moonpool
   protects only what the journal declares with `shard!` (`paros_journal::shard`). The node
-  that starts a move declares its target in a shard of its own, and ends it once a
-  garbage-collection floor above the ballot of the move is effective: the registration of the
-  target can reach only some matchmakers, and a later leader whose campaign met none of them
-  never declares it, while every later campaign that meets one of them needs a majority of
-  it (#1803 (keep a started move protected)). Four gaps stay:
+  that starts a move also declares its target in a shard of its own (#1803 (keep a started
+  move protected)). The registration of the target can reach only some matchmakers. A later
+  leader whose campaign met none of them never declares the target. But each later campaign
+  that meets one of them needs a majority of the target, or adopts it as the effective
+  configuration. Five gaps stay:
   - A configuration that only the registry of a matchmaker holds as a belief (of a stale
     campaign that no leader adopted) is not declared. A later leader needs a quorum of it only
     when its campaign meets it in `H_b`, and then declares it as a prior configuration.
-  - Only the node that started a move ends its shard, from what it remembers. A node that
-    restarts forgets its moves, so their shards stay declared for the rest of the run: the
-    simulation keeps a majority of each target, also once a floor passed it. This protects
-    more than the journal needs, never less.
+  - The shard of a started move is never ended. A garbage-collection floor above the move
+    does not end the need: the effective configuration of a matchmaker survives the garbage
+    collection, so a campaign can still adopt the target. Only a later reconfiguration that
+    a matchmaker quorum holds ends it, and no node knows that. So the simulation keeps a
+    majority of each target until the run ends, also of hosts that left every configuration.
+    This protects more than the journal needs, never less. When the effective configuration
+    leaves the core (#1779 (remove the effective configuration)), the node can end the shard
+    once a floor above the move is effective (MMP §3.4).
+  - Each move shard counts every host of its target as a copy at its first call (it has no
+    records). A target names only hosts that the operator or the controller could book. A host
+    that the engine wipes between the booking and the call still counts as a copy.
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.

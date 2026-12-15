@@ -22,12 +22,12 @@
 //!   leaves: the registration can make the target effective while the
 //!   node is still a candidate, and a candidate declares nothing else. The
 //!   node also declares the target in a shard of its own
-//!   ([`started_move`]), which it ends only once a garbage-collection floor
-//!   above the ballot of the move is effective: the registration of the
-//!   target can reach only some matchmakers, and a later leader whose
-//!   campaign met none of them declares its own view in the shard of the
-//!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the target (MMP §3.2). A leader declares again when its view changes, and every
+//!   (`started_move`), for the rest of the run. The registration of the
+//!   target can reach only some matchmakers. A later leader whose campaign
+//!   met none of them declares its own view in the shard of the nodes.
+//!   But each later campaign that meets one of them needs a majority of
+//!   the target (MMP §3.2), or adopts it as the effective configuration,
+//!   which no garbage collection takes. A leader declares again when its view changes, and every
 //!   [`RENEW_BEATS`] beats, so that a late call of a deposed leader stands
 //!   only for a short time.
 //!
@@ -52,11 +52,9 @@
 //! The configurations that only the registry of a matchmaker holds as a
 //! belief (of a stale campaign that no leader adopted) are not declared, a
 //! deposed leader that does not know it yet can declare its view for up
-//! to [`RENEW_BEATS`] beats, and the shard of a move that a restarted node
-//! started stays declared: these are entries of
+//! to [`RENEW_BEATS`] beats, and the shard of a started move is never
+//! ended: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
-
-use std::collections::BTreeSet;
 
 use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
@@ -100,7 +98,7 @@ pub fn matchmakers(journal: JournalId) -> String {
 /// The name of the shard of the target of the move that `node` of
 /// `journal` started at `ballot`.
 #[must_use]
-pub fn started_move(journal: JournalId, node: NodeId, ballot: Ballot) -> String {
+pub(crate) fn started_move(journal: JournalId, node: NodeId, ballot: Ballot) -> String {
     format!(
         "journal {} move of node {} at round {}",
         journal.0, node.0, ballot.round
@@ -120,23 +118,6 @@ pub(crate) fn declare_move(
         keep = Keep::Majority,
         members = target
     );
-}
-
-/// Ends the shard of the move that `node` started at `ballot`.
-pub(crate) fn end_move(config: &JournalConfig, node: NodeId, ballot: Ballot) {
-    shard!(started_move(config.journal, node, ballot), gone);
-}
-
-/// The moves of `started` that the garbage-collection floor `floor`
-/// passed: each one started below it. A floor that a matchmaker quorum
-/// took durably hides every registration below it from each later
-/// campaign (MMP §3.4), also one that reaches a matchmaker after the
-/// floor: the campaign takes the highest watermark of its quorum.
-pub(crate) fn passed(started: &BTreeSet<Ballot>, floor: Option<Ballot>) -> Vec<Ballot> {
-    let Some(floor) = floor else {
-        return Vec::new();
-    };
-    started.range(..floor).copied().collect()
 }
 
 /// Declares the nodes of the journal of `config`: the hosts `members`, and
@@ -221,21 +202,6 @@ mod tests {
             round,
             node: NodeId(node),
         }
-    }
-
-    #[test]
-    fn a_floor_passes_only_the_moves_started_below_it() {
-        let started: BTreeSet<Ballot> = [ballot(3, 5), ballot(7, 5), ballot(9, 5)].into();
-        let none: [Ballot; 0] = [];
-        assert_eq!(passed(&started, None), none, "no floor passes nothing");
-        assert_eq!(passed(&started, Some(ballot(3, 1))), none);
-        // A registration at the floor stays in the registry: only a move
-        // below it is passed.
-        assert_eq!(passed(&started, Some(ballot(7, 5))), [ballot(3, 5)]);
-        assert_eq!(
-            passed(&started, Some(ballot(8, 3))),
-            [ballot(3, 5), ballot(7, 5)]
-        );
     }
 
     #[test]
