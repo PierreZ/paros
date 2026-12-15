@@ -26,4 +26,7 @@ SplitKinds == <<"belief", "reconf">>
 \* The same with one node on each side, small enough for a CI job.
 Solo == {"n0"}
 SoloSplit == {{"n0"}, {"n1"}}
+\* #1760 (overtaken reconfiguration): a campaign, a reconfiguration at one
+\* matchmaker below a later campaign that wins, then a restart.
+OvertakenKinds == <<"belief", "reconf", "belief">>
 =============================================================================
