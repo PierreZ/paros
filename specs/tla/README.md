@@ -184,6 +184,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
+| The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
@@ -225,6 +226,49 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
+
+### `owner-config/`: the retirement guard when an owner chooses each configuration, for #1776
+
+Matchmaker Paxos lets "an admin or external service" choose the configuration C_i of a round
+(MMP §4.2). In full Matchmaker Paxos in paros, that owner is the journal controller, and a node
+campaigns with the last configuration that it stores (from an owner order or a leader's beat). No
+node learns a configuration from the matchmakers. The paper's retirement rule (shut down an
+acceptor that the configuration of an effective GC floor does not name) is not live: a campaign
+can register a configuration above a move, and the leader of the move then retires the members
+of that configuration. Every later campaign that hears that registration needs a Phase-1 quorum
+of a configuration with too few live members (the trace of 2026-12-08). paros keeps one guard for
+this, and the model selects it.
+
+The model is single-decree Matchmaker Paxos with values and votes, the matchmaking of MMP §3.2,
+GC as MMP §3.4, and a retirement. `Assign` gives each ballot any configuration: two owners, an
+owner that restarted and a node with an old stored configuration can each name any
+configuration. Constants:
+
+| Constant | Values |
+|---|---|
+| `Retire` | `all`: every matchmaker checks that it keeps no registration at or above the floor that names the acceptor, records it as retired (a tombstone) and refuses later registrations that name it. `paper`: the effective floor alone. `all_notomb`: the check at every matchmaker, no tombstone. `quorum`: the check and the tombstone at a matchmaker quorum. |
+| `Source` | `owner`: any configuration. `read`: the paper's choice, the newest registration of a matchmaker quorum (an operator's move names no retired acceptor). |
+
+The invariants are `Agreement`, `Electable` (each configuration that a matchmaker quorum gives a
+new campaign keeps a live Phase-1 quorum) and `Orderable` (some configuration keeps a live
+Phase-1 quorum and a matchmaker quorum holds none of its acceptors retired, so an owner can always
+order a configuration that wins).
+
+Results (`owner-config/checks.txt`): only `all` passes; `paper`, `all_notomb`, `quorum` and
+`read_paper` break `Electable`. So the guard of the code today (leg 6 of `may_retire`, the check
+at every matchmaker with tombstones) stays, and nothing else that came from learned
+configurations is needed for these properties:
+
+- No effective configuration and no stale-belief abort: the model has neither. `NoRevert` of the
+  2026-12-08 model does not apply, because the owner may choose an older configuration.
+- No abandoned-ballot skip (PR #1064 (gone-node gap)): the model has none and `Electable` holds.
+  A registration of an abandoned campaign only holds a retirement back until a higher GC floor
+  removes it.
+- A check may use any effective floor, also one below the matchmaker's own watermark: the model
+  allows it and passes, so the stricter check passes too.
+
+The stall of #1760 (overtaken reconfiguration) needs the membership probe and the rule that only
+a member campaigns. Its control is `retire-takeover/overtaken`, on the model of the code today.
 
 ### `retire-fence/`: when a removed node may shut down, for #1002 (retire fence gaps)
 

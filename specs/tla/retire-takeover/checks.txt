@@ -44,3 +44,11 @@ split0_report             pass       long 60
 report_crash_small        pass       ci
 report_no_rebook_small    pass       ci
 takeover_report           pass       long
+# #1760 (overtaken reconfiguration): with three ballots and one restart, a
+# reconfiguration that reached one matchmaker below a campaign that won is
+# adopted by the nodes that did not hear the win, and the others keep the
+# won configuration; each side is outside what it believes, so no node takes
+# over (`Takeover` breaks, with no retirement). The owner design of
+# `../owner-config/` removes the probe and the rule that only a member
+# campaigns, which this trace needs.
+overtaken                 violation  ci
