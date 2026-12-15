@@ -47,7 +47,7 @@ use paros_consensus::matchmaker::{
 use paros_consensus::membership::{
     AcceptorConfig, MatchmakerGeneration, MatchmakerId, ProxyId, QuorumSystem,
 };
-use paros_consensus::node::{BeliefSource, Delegation, ProposeResult, ReconfigureResult};
+use paros_consensus::node::{Delegation, ProposeResult, ReconfigureResult};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::Committed;
 use paros_consensus::{
@@ -1054,9 +1054,8 @@ impl Cluster {
     }
 
     /// Whether a lagging-reader walk skips the tick of node `id` before
-    /// the settle rounds. Node 2's clock stands still once its membership
-    /// probe heard what is in force, so it never campaigns and its read
-    /// fence stays on the old configuration. The clock of any other node
+    /// the settle rounds. Node 2's clock stands still, so it never
+    /// campaigns and its read fence stays on the old configuration. The clock of any other node
     /// whose pool lags runs at a quarter of the rate, so it campaigns seldom
     /// and a leader that moved onto a late node keeps its leadership long
     /// enough to choose writes.
@@ -1064,12 +1063,7 @@ impl Cluster {
         if self.flavor.steer != Steer::LaggingReader || cx.phase() == Phase::Settle {
             return false;
         }
-        let heard = self
-            .node(id)
-            .live
-            .as_ref()
-            .is_some_and(|n| n.belief_source() != BeliefSource::Bootstrap);
-        (id == NodeId(2) && heard) || (self.lags(id) && !cx.rng().chance(1, 4))
+        id == NodeId(2) || (self.lags(id) && !cx.rng().chance(1, 4))
     }
 
     /// Whether a lagging-reader walk loses `envelope`, sent by `from`, until
