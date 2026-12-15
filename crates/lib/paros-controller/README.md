@@ -15,8 +15,11 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 2. At each tick of the controller, call `View::tick`, then `evaluate(&view, &spares, &policy)`;
    `spares` names the spare nodes and the spare matchmakers, in the order of preference.
 3. Carry the `Decision`:
-   - `Order::Reconfigure { leader, ballot, since, config }`: when the node `leader` still leads
-     at `ballot` with its configuration bound to `since`, call `ColocatedNode::reconfigure`.
+   - `Order::Configure { leader, ballot, since, config }`: when the node `leader` still leads
+     at `ballot` with its configuration bound to `since`, call
+     `ColocatedNode::order_configuration`: the leader stores `config` durably and moves to it. The
+     controller is the owner of acceptor configurations (MMP §4.2) and keeps nothing on disk, so it
+     gives the order again in each round until the leader's configuration is `config`.
    - `Order::Retire { node, watermark }`: call `ColocatedNode::check_retirement`, then
      `may_retire`, on that node. Keep the order at the node: once the matchmakers checked it,
      the rules order no more, and the node retires when `may_retire(watermark)` holds.

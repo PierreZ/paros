@@ -14,7 +14,7 @@
 //! | M2 | A member of the set in force `S` of rule 3 sends a fresh feedback that it does not serve `S`, or sent no feedback for more than [`Policy::install_ticks`] ticks (silent), and `S` served for at least [`Policy::install_ticks`] ticks ([`View::serving_for`]); read after rules 7 to 14, before rule 6 | Order: [`Order::RunHandover`] of `S` to `S` with the first spare matchmaker outside `S` that answers in place of the lowest such member; else, when a member that does not serve `S` sends a fresh feedback and its store is not lost ([`MatchmakerFeedback::lost`]), [`Order::RunHandover`] of `S` to `S` itself; else the order of rule 6, if any; else the hold of rules 7 to 13, if any; else hold: [`HoldReason::NoSpareMatchmaker`] |
 //! | 4 | The fresh members of `C` are not a Phase-1 quorum of `C` | Hold: [`HoldReason::Phase1Lost`] |
 //! | 5 | A column of `C` has no Phase-2 quorum of fresh members | No hold by itself: a lost column is a hold only when Phase 1 is lost too, which is rule 4 (Pierre, 2026-11-26) |
-//! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Reconfigure`] | Order: [`Order::Retire`] |
+//! | 6 | `L` made the GC floor `w` effective, a fresh node outside `C` that is not a spare of the caller may retire at `w` and the matchmakers have not checked it at `w`, and rules 7 to 14 give no [`Order::Configure`] | Order: [`Order::Retire`] |
 //! | 7 | No member of `C` is both silent for the leader and without fresh feedback | [`Decision::Steady`] |
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
@@ -22,7 +22,7 @@
 //! | 11 | No spare of rule 10 is in the pool of `L`, of each fresh member of `C` and of each fresh proxy leader, with `L` and each member of `C` in its own pool | Hold: [`HoldReason::SpareNotAdmitted`] |
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
-//! | 14 | Else | Order: [`Order::Reconfigure`] to the first `C'` that rule 13 keeps |
+//! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
 //! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::serving_for`] `S` modulo their count; the lowest when `S` is not the latest generation served), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
@@ -91,7 +91,7 @@
 //!
 //! Rule 6 is read after rules 7 to 14 (#1589 (a retirement check that
 //! never ends hides a silent member)): a `Retire` takes the place of a
-//! `Steady` or of a hold of rules 7 to 13, never of the `Reconfigure` of
+//! `Steady` or of a hold of rules 7 to 13, never of the `Configure` of
 //! rule 14. A retirement check needs each matchmaker of the set in force,
 //! so while one of them does not answer, the node reports the same
 //! unchecked floor in each round: a rule 6 read first would order the same
@@ -689,9 +689,9 @@ fn rules_3_to_14(
         return Decision::Hold(HoldReason::Phase1Lost);
     }
     // Rules 7 to 14, then item M2, then rule 6: a handover or a `Retire`
-    // never takes the place of a `Reconfigure`.
+    // never takes the place of a `Configure`.
     let healing = heal(view, policy, leader, leading, &fresh, &spares.nodes);
-    if matches!(healing, Decision::Order(Order::Reconfigure { .. })) {
+    if matches!(healing, Decision::Order(Order::Configure { .. })) {
         return healing;
     }
     let stuck = stuck_matchmaker(view, policy, set, &spares.matchmakers);
@@ -744,7 +744,7 @@ fn heal(
                     next != *config,
                     "a reconfiguration changes the configuration"
                 );
-                return Decision::Order(Order::Reconfigure {
+                return Decision::Order(Order::Configure {
                     leader: leader.id,
                     ballot: leader.ballot,
                     since: leader.since,

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use moonpool_walk::{Cx, Phase, sometimes};
 use paros_consensus::contract::feedback::{MatchmakerFeedback, NodeFeedback, ProxyFeedback};
 use paros_consensus::membership::MatchmakerId;
-use paros_consensus::node::ReconfigureResult;
+use paros_consensus::node::OrderResult;
 use paros_consensus::{Ballot, NodeId};
 use paros_controller::{Decision, Learner, Order, Policy, Spares, View, evaluate};
 
@@ -125,7 +125,7 @@ impl Cluster {
         let fresh = evaluate(&self.control.fresh, &spares, &POLICY);
         let stale = evaluate(&self.control.stale, &spares, &POLICY);
         sometimes!(
-            matches!(fresh, Decision::Order(Order::Reconfigure { .. })),
+            matches!(fresh, Decision::Order(Order::Configure { .. })),
             reach::CONTROL_RECONFIGURE
         );
         sometimes!(
@@ -137,11 +137,11 @@ impl Cluster {
             reach::CONTROL_STALE_ORDER
         );
         sometimes!(
-            matches!(fresh, Decision::Order(Order::Reconfigure { .. }))
+            matches!(fresh, Decision::Order(Order::Configure { .. }))
                 && round_waits(&self.control.behind, &spares.nodes),
             reach::CONTROL_HEAL_PAST_RETIRE
         );
-        if !chaos && let Decision::Order(order @ Order::Reconfigure { leader, .. }) = &fresh {
+        if !chaos && let Decision::Order(order @ Order::Configure { leader, .. }) = &fresh {
             let members = self.members_of(*leader);
             judge_order(order, &members, |id| self.node(id).live.is_some());
         }
@@ -237,13 +237,15 @@ impl Cluster {
     }
 
     /// Carry `order` as a driver does: to the node it names, with the calls
-    /// of today. An order for another leadership is dropped.
+    /// of the core (a `Configure` is the owner's order,
+    /// `ColocatedNode::order_configuration`). An order for another leadership
+    /// is dropped.
     fn carry(&mut self, order: Order, cx: &mut Cx<'_, Self>) {
         if self.flavor.mutant == Some(Mutant::DropOrders) {
             return;
         }
         match order {
-            Order::Reconfigure {
+            Order::Configure {
                 leader,
                 ballot,
                 since,
@@ -255,12 +257,12 @@ impl Cluster {
                 if !node.is_leader() || node.ballot() != ballot || node.acceptors_since() != since {
                     return;
                 }
-                let result = node.reconfigure(&config);
+                let result = node.order_configuration(&config);
                 sometimes!(
-                    matches!(result, ReconfigureResult::Started(_)),
+                    matches!(result, OrderResult::Started(_)),
                     reach::CONTROL_STARTED
                 );
-                if let ReconfigureResult::Started(started) = result {
+                if let OrderResult::Started(started) = result {
                     self.asked.push((started, config.members().to_vec()));
                 }
                 self.drain_node(leader, cx);

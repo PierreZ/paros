@@ -63,8 +63,8 @@ sequenceDiagram
     R->>D: feedback()
     D->>C: observe_*(feedback), tick()
     C->>C: evaluate(view, spares, policy)
-    C-->>D: Order::Reconfigure { leader, ballot, since, config }
-    D->>L: reconfigure(config), if leader, ballot and since match
+    C-->>D: Order::Configure { leader, ballot, since, config }
+    D->>L: order_configuration(config), if leader, ballot and since match
     L->>L: matchmaking and Phase 1 over every configuration of H_b
     R->>D: feedback() (the leader reports the GC floor effective)
     C-->>D: Order::Retire { node, watermark }
@@ -95,7 +95,7 @@ a recovery when a current tlog is excluded, and the recovery opens above every g
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is
 read after rules 7 to 14: a `Retire` takes the place of their `Steady` or hold, never of the
-`Reconfigure` of rule 14, so a retirement check that waits for a matchmaker never hides a silent
+`Configure` of rule 14, so a retirement check that waits for a matchmaker never hides a silent
 member (#1589 (a retirement check that never ends hides a silent member)). Rule 7 is
 `Steady` when no member is silent. Rule 5 gives no hold by itself. Rules 8 to 11 and 13 hold
 when no replacement can start now: the leadership is not settled (8), a configuration other than
@@ -107,8 +107,13 @@ orders the replacement.
 
 - A controller that restarts has an empty view, and rule 1 holds until feedback arrives.
 - A leader that changes drops each order for the old leadership: the driver compares the
-  leader, the ballot and `since` of a `Reconfigure` with the node before it calls `reconfigure`.
-- A leader refuses a `Reconfigure` unless a recent proof of its leadership is a Phase-1 seal of
+  leader, the ballot and `since` of a `Configure` with the node before it calls
+  `order_configuration`.
+- A `Configure` is the owner's order of MMP §4.2: the leader stores the configuration durably
+  before it moves, so a leader that restarts campaigns with it. The controller keeps nothing on
+  disk and gives the order again in each round until the leader's configuration is the ordered
+  one.
+- A leader stores a `Configure` but does not move to it unless a recent proof of its leadership is a Phase-1 seal of
   each configuration in force (`ReconfigureRefusal::Unproven`). The proof is the acks of the open
   `CheckQuorum` window, the acks of the last window that closed, or the promises of the election
   it won. The caller asks again after the next window.
@@ -121,7 +126,7 @@ orders the replacement.
 The controller adds nothing that safety rests on. Each order is a call that the protocol already
 judges:
 
-- A `Reconfigure` is a round change of Matchmaker Paxos [MMP §3.1–§3.3, §4.2, §4.3]: the new leader
+- A `Configure` is a round change of Matchmaker Paxos [MMP §3.1–§3.3, §4.2, §4.3]: the new leader
   registers `(b, C_new)` at the matchmakers and runs Phase 1 over every configuration of `H_b`.
   Any `C_new` is safe [MMP §3.3]. A `C_new` with no live Phase-1 quorum can stall the journal,
   so rules 13 and 14 give an order only for a `C'` whose fresh nodes can run both phases.
@@ -138,7 +143,7 @@ judges:
 ## 7. Liveness
 
 - Each order needs fresh feedback from a matchmaker majority and from a Phase-1 quorum of the
-  configuration in force (rules 3, 4). A `Reconfigure` also needs the fresh nodes to be a
+  configuration in force (rules 3, 4). A `Configure` also needs the fresh nodes to be a
   Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` (rule 13). So an
   order that the controller gives can finish with the nodes that run.
 - A member is replaced only on two witnesses: the leader missed it for at least
@@ -213,7 +218,7 @@ judges:
 
 ## 11. Relatives
 
-- [reconfiguration](reconfiguration.md): the `Reconfigure` order is a round change.
+- [reconfiguration](reconfiguration.md): the `Configure` order is a round change.
 - [configuration-gc](configuration-gc.md): the `Retire` order and the effective floor.
 - [check-quorum](check-quorum.md): the windows that give the silent members and the proof of
   leadership.

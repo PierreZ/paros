@@ -100,7 +100,7 @@ pub fn judge(decision: &Decision, facts: &Facts<'_>) -> Result<(), String> {
 ///
 /// With [`NO_FALSE_SILENCE`], when the order removes a member that runs.
 pub fn judge_order(order: &Order, members: &[NodeId], runs: impl Fn(NodeId) -> bool) {
-    if let Order::Reconfigure { config, .. } = order {
+    if let Order::Configure { config, .. } = order {
         for &member in members {
             assert!(
                 config.contains(member) || !runs(member),

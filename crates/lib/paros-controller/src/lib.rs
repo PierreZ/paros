@@ -14,7 +14,7 @@
 //! The controller adds nothing to the protocol: no term, no fence, no
 //! message. Each order is a call that a driver already makes:
 //! [`Order::Retire`] is `ColocatedNode::check_retirement` and
-//! `may_retire`, [`Order::Reconfigure`] is `ColocatedNode::reconfigure`,
+//! `may_retire`, [`Order::Configure`] is `ColocatedNode::order_configuration`,
 //! [`Order::StepDown`] is `ColocatedNode::step_down`. Two orders are acts
 //! of the controller itself, the one owner of the matchmaker set (#1766
 //! (matchmaker failure: one owner)): [`Order::RunHandover`] runs a
@@ -115,11 +115,19 @@ pub enum Decision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Order {
-    /// The leader `leader`, at `ballot` and with its configuration bound to
-    /// `since`, reconfigures to `config` (`ColocatedNode::reconfigure`). The
-    /// driver first compares the three with the node: an order for another
-    /// leadership is dropped.
-    Reconfigure {
+    /// **The owner's order** (#1778 (the controller orders acceptor
+    /// configurations)): the leader `leader`, at `ballot` and with its
+    /// configuration bound to `since`, takes `config` as the configuration
+    /// of its next rounds (`ColocatedNode::order_configuration`, MMP §4.2:
+    /// the configuration comes from "an admin or external service"). The
+    /// leader stores the order durably and moves to it now, as
+    /// frankenpaxos's `ForceReconfiguration` does; a leader that cannot move
+    /// now keeps the order, and a restart campaigns with it. The controller
+    /// keeps nothing on disk: it gives the order again in each round while
+    /// the leader's configuration is not `config`. The driver first compares
+    /// the three with the node: an order for another leadership is dropped,
+    /// so a late order never moves a leadership that the view did not see.
+    Configure {
         /// The leader that the view saw.
         leader: NodeId,
         /// Its ballot.
