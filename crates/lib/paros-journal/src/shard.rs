@@ -27,9 +27,9 @@
 //!   target can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the target (MMP §3.2). A leader declares again when its view changes, and every
-//!   [`RENEW_BEATS`] beats, so that a late call of a deposed leader stands
-//!   only for a short time.
+//!   majority of the target (MMP §3.2). A leader declares again when its
+//!   view changes, and every [`RENEW_BEATS`] beats, so that a late call
+//!   of a deposed leader stands only for a short time.
 //!
 //!   A declaration names the host of every member of each configuration.
 //!   A member that holds nothing yet (a spare whose disk was wiped before
@@ -53,7 +53,9 @@
 //! belief (of a stale campaign that no leader adopted) are not declared, a
 //! deposed leader that does not know it yet can declare its view for up
 //! to [`RENEW_BEATS`] beats, and the shard of a move that a restarted node
-//! started stays declared: these are entries of
+//! started stays declared, and a floor can end the shard of a move while
+//! a matchmaker still holds its target as the effective configuration:
+//! these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
 use std::collections::BTreeSet;

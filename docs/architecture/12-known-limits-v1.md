@@ -229,7 +229,7 @@ when its part is built again.
   garbage-collection floor above the ballot of the move is effective: the registration of the
   target can reach only some matchmakers, and a later leader whose campaign met none of them
   never declares it, while every later campaign that meets one of them needs a majority of
-  it (#1803 (keep a started move protected)). Four gaps stay:
+  it (#1803 (keep a started move protected)). Six gaps stay:
   - A configuration that only the registry of a matchmaker holds as a belief (of a stale
     campaign that no leader adopted) is not declared. A later leader needs a quorum of it only
     when its campaign meets it in `H_b`, and then declares it as a prior configuration.
@@ -237,6 +237,15 @@ when its part is built again.
     restarts forgets its moves, so their shards stay declared for the rest of the run: the
     simulation keeps a majority of each target, also once a floor passed it. This protects
     more than the journal needs, never less.
+  - The floor can end the shard too early. Each matchmaker keeps the highest reconfiguration
+    it took as the effective configuration (`MatchmakerHardState::effective`), and no garbage
+    collection takes it. A campaign that hears it above the floor adopts the target and needs
+    a majority of it, after the shard ended. This gap closes when the effective configuration
+    leaves the core (#1779 (remove the probe and the effective configuration)); the floor is
+    then the rule of the paper (MMP §3.4).
+  - A move shard has no records, so its first call counts each host of the target as a copy.
+    A host that a wipe hit before the call counts as a whole copy. A host whose wipe is
+    decided but not landed at the call counts as lost, and stays lost: no later call adds it.
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.
