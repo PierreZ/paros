@@ -151,6 +151,12 @@ pub enum Steer {
     /// set that a handover brought in can still lose a disk. The other
     /// walks with wipes spend their spares as the crashes come.
     LaterWipe,
+    /// Steered toward a leader that reboots in the move a controller
+    /// ordered: before the settle rounds, half the orders that start a move
+    /// reboot the leader at once, so it boots with the order as its stored
+    /// configuration and campaigns with it. The crash keeps what an fsync
+    /// covered, and the node boots again at once.
+    OrderedRestart,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -660,6 +666,8 @@ impl Flavor {
     /// stops at the calm too, until the member is replaced, so no
     /// retirement check ends before the replacement (#1589). The operator makes no move:
     /// each reconfiguration and each retirement is a controller's order.
+    /// Steered ([`Steer::OrderedRestart`]): before the settle rounds, half
+    /// the orders that start a move reboot the leader at once.
     #[must_use]
     pub fn healing() -> Self {
         Self {
@@ -667,9 +675,11 @@ impl Flavor {
             spares: 3,
             options: &[],
             controllers: true,
+            steer: Steer::OrderedRestart,
             reach: &[
                 reach::CONTROL_RECONFIGURE,
                 reach::CONTROL_STARTED,
+                reach::ORDERED_RESTART,
                 reach::CONTROL_STALE_ORDER,
                 reach::CONTROL_RETIRE,
                 reach::CONTROL_RETIRED,

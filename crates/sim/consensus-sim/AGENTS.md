@@ -250,7 +250,9 @@ Test only: `publish = false`, never a dependency of another crate.
   whose pools lag (`lagging_reads`, #1228 (stale read by a lagging reader)), the matchmaker set
   handover, and the journal controller (`healing`: matchmakers,
   three spares and two controllers; a member stops for good at the calm, and the controllers
-  replace it and retire the spare that leaves; the operator makes no move). The `lagging_reads`
+  replace it and retire the spare that leaves; the operator makes no move; `Steer::OrderedRestart`:
+  before the settle rounds, half the controller orders that start a move reboot the leader at once, so it
+  boots with the order stored and campaigns with it). The `lagging_reads`
   walk is steered (`Steer::LaggingReader`) and is the control of #1228: with the reader gated on
   its belief ballot, seeds 67, 71 and 99 serve a stale read that `READ_SEES_WRITES` catches.
 - `tests/mutants.rs` → each oracle catches its mutant (`Mutant::DropOrders`: the driver drops every order of the controllers, caught by `HEALED`; `Mutant::DropRetires`: the driver drops every `Retire` order, so the

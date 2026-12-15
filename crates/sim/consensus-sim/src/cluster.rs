@@ -73,6 +73,8 @@ pub mod reach {
     pub const CONTROL_STALE_ORDER: &str = "cluster: the stale controller gave an order";
     /// A leader started a reconfiguration that a controller ordered.
     pub const CONTROL_STARTED: &str = "cluster: a leader started a controller's reconfiguration";
+    /// A leader rebooted in the move a controller ordered.
+    pub const ORDERED_RESTART: &str = "cluster: a leader rebooted in the move it was ordered";
     /// A node retired on a controller's order.
     pub const CONTROL_RETIRED: &str = "cluster: a node retired on a controller's order";
     /// A node retired at its driver once the matchmakers checked it, with no
