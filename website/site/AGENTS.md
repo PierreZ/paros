@@ -21,11 +21,9 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/paxos/concepts/` | `src/pages/paxos/concepts.astro` | one entry per verified card of `docs/knowledge/concepts/`, built from the card at build time (#950): a new card needs its page in `SHOWN`, or the build fails |
 | `/consensus/` | `src/pages/consensus/*` | the `paros-consensus` library (#1349 (Consensus, Journal and parosd page groups)): what the crate is and each flavor with its type and example (`index.astro`), the driver loop with the `Ready` widget (`driver.md`, the former Engineering page "The sans-IO core"), the three deployments and the matchmaker (`deployments.md`), how it is checked (`proof.md`). Each Paxos page's "In paros" section links its Consensus page, and back |
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe (#1361 (safety case)): the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (#1444 (Engineering pages), part 1: each model of #1409 adds its row in the pull request that merges the model), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for TLA+ models (`tla.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
-| `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/architecture/01-goal.md` §1.1), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in `docs/architecture/`, and the page links it and copies no rule. The five design pages (layers, control, machines, names and tokens, universe) left on 2026-12-03 and redirect to `/parosd/`. A page comes back when its code is built |
+| `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. The five design pages (layers, control, machines, names and tokens, universe) left on 2026-12-03 and redirect to `/parosd/`. A page comes back when its code is built |
 
-The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349). The Journal
-pages left with the journal of design A on 2026-11-24 (at the tag `journal-design-a`); the
-journal is designed again in a new plan, after the shrink of the core.
+The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349).
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in
@@ -69,7 +67,7 @@ build fails:
 - `examples()`: the examples of the library crates (`crates/lib/*/examples/*.rs`). The count on
   the home page and on `/consensus/` is counted, and each example that a row of `/consensus/`
   names must exist.
-- `goals()`: the table of goals of `docs/architecture/01-goal.md` §1.1, the list of `/parosd/`.
+- `goals()`: the table of goals of `docs/design/goals.md`, "The goals", the list of `/parosd/`.
 - `crates()`: the crates of the table of layers of `scripts/layers.sh`, with the `description`
   of each `Cargo.toml`: the table "The crates" of the home page.
 - `coreLayers()`: the modules of `paros-consensus` in each layer of

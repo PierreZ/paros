@@ -229,7 +229,7 @@ A node that stopped at the release instead left every later campaign short of a 
   use it, even with a replica tier (#144): counting replicas would let a configuration be
   forgotten while a Phase-2 quorum of `C_b` has not learned the prefix. paros keeps the stronger
   rule. Known limit L20 of
-  `docs/architecture/12-known-limits-v1.md`.
+  `docs/design/known-limits.md`.
 - [MMP §3.4] sends `GarbageA` and shuts acceptors down. paros adds the operator's `Retire`, judged
   by the node against the evidence, because a node's belief is volatile.
 

@@ -131,7 +131,7 @@ Two facts paros asserts make this hold:
 
 - [MMP §3.6] "Phase 1 bypassing" and [MMP §4.4] stall avoidance are not implemented: a leader
   stops issuing commands during a reconfiguration (reconfiguration card; known limit L19 of
-  `docs/architecture/12-known-limits-v1.md`).
+  `docs/design/known-limits.md`).
 - **A node never takes a configuration that the matchmakers refuse for a retired node** (#1692
   (no leader after a check of a named node)). [MMP §3.2] has no retirement record, so a
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What a user of a published crate meets first (AGENTS.md, "A lesson becomes a
-# rule"; the developer-experience review of 2026-12-05):
+# check"):
 #
 # 1. The workspace `rust-version` is the toolchain of `rust-toolchain.toml`
 #    (major.minor), and each crate that release-plz publishes inherits it. A

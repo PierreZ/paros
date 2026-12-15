@@ -154,7 +154,7 @@ configuration-based. It may be shut down only after GC ([configuration GC](confi
 - [MMP §4.4] removes the stall with Phase 1 bypassing; frankenpaxos runs rounds `i` and `i + 1`
   at once. paros accepts the stall: it would need a leader state with two live rounds, and it
   would entangle the first correctness proof with an optimization (the `node/reconfigure.rs`
-  module doc; known limit L19 of `docs/architecture/12-known-limits-v1.md`).
+  module doc; known limit L19 of `docs/design/known-limits.md`).
 - [MMP §4.3] lets a leader select any new configuration. A paros leader refuses a
   reconfiguration onto a configuration that the matchmakers leave with no quorum because they
   hold its nodes retired (`ReconfigureRefusal::Retired`), and a node falls back from a belief

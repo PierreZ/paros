@@ -13,7 +13,7 @@ moonpool line of the workspace, until moonpool publishes it.
   of the runtime and wakes each task that waits (`Fanout`), so no packet
   waits for its own task to poll. A mailbox holds at most
   `MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes (L27 of
-  §12.6); a packet beyond them, for no task, or that does not decode is
+  `docs/design/known-limits.md`); a packet beyond them, for no task, or that does not decode is
   lost, like a lost one. Two `buggify!` fault points: repeat, and
   hold back then send after the next one (or at the next receive, or at
   drop). A replaced network gets an error and never takes the waker of

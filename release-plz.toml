@@ -1,7 +1,7 @@
 # Release-plz configuration.
 #
 # Three crates are public: `paros-consensus` (the sans-IO Paxos core, a library
-# for everyone, docs/architecture/04-roles.md §4.3), `paros-controller` (the
+# for everyone, docs/design/layers.md), `paros-controller` (the
 # journal controller, a pure function over the feedback of the core) and
 # `paros` (the facade a program depends on). They share one version
 # (`version_group`), one tag and one GitHub release, `v{{ version }}`, on the

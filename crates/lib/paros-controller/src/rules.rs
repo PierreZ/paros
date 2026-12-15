@@ -140,8 +140,9 @@
 //! A spare that another controller (with an older view) started to retire
 //! may be recorded as retired at some matchmakers. The campaign of its
 //! reconfiguration is then refused and abandoned: a lost campaign, never a
-//! safety break (§4.8.1). This controller never starts such a check on a
-//! spare: rule 6 skips the spares of the caller.
+//! safety break (`docs/design/journal-controller.md`, "Two
+//! controllers"). This controller never starts such a check on a spare:
+//! rule 6 skips the spares of the caller.
 
 use std::collections::BTreeSet;
 

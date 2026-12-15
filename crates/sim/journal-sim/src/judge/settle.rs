@@ -44,10 +44,10 @@
 //!    force reported after the faults stopped, serves that generation and
 //!    is active. A matchmaker of the set before it that reported after the
 //!    faults stopped knows its successor: a handover tells a quorum of the
-//!    old set (quorum everywhere), and the journal controller tells each
-//!    other member that froze (item M3 of `paros_controller::rules`), so a
-//!    member that stays frozen with no known successor is a publication
-//!    that did not end (L26, closed).
+//!    old set, and the journal controller tells each other member that froze
+//!    (item M3 of `paros_controller::rules`), so a member that stays frozen
+//!    with no known successor is a publication that did not end (L26,
+//!    closed).
 //! 7. Each node that left is retired: a node that a configuration or a
 //!    registration named, or that voted, and that is not a member now and
 //!    not wiped. A node that left and forgot it (it reports that no

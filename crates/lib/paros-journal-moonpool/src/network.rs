@@ -404,7 +404,7 @@ struct Outgoing {
 /// packet of the data path (writes, reads, pages of the core), so only a
 /// packet whose size the core does not bound yet gets it (the registry
 /// that a handover of the matchmakers carries, and the configurations of
-/// the leader feedback; L21 of `docs/architecture/12-known-limits-v1.md`).
+/// the leader feedback; L21 of `docs/design/known-limits.md`).
 /// A simulation treats it as a finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PacketTooLarge {

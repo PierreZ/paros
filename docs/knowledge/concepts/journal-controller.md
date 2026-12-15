@@ -22,7 +22,7 @@ Without such a component a person must watch each journal. A journal that lost a
 still works, so nothing tells the person. Fault tolerance masks a fault and silently lowers the
 tolerance, as Paxos Made Live reports for a misconfigured replica [PML §6.3, "unsolved
 challenge"]. Goal 11 of paros asks that the service
-heal with no person in the loop (`docs/architecture/01-goal.md` §1.1).
+heal with no person in the loop (goal 11 of `docs/design/goals.md`).
 
 ## 2. Model
 
@@ -141,7 +141,7 @@ judges:
   configuration. The matchmakers decide alone: a matchmaker that holds a registration that names
   `n` above the floor refuses the check, and one that agreed refuses each later registration that
   names `n` (`MatchRefusal::Retired`). `specs/tla/retire-fence/` checks this
-  (`two_controllers`, with the control `two_controllers_reach`; §4.8.1 of `docs/architecture/`).
+  (`two_controllers`, with the control `two_controllers_reach`; `docs/design/journal-controller.md`).
 
 ## 7. Liveness
 
@@ -173,7 +173,7 @@ judges:
 - The crate `paros-controller` (`crates/lib/paros-controller`, layer 1 of `scripts/layers.sh`):
   `lib.rs` (`Policy`, `Decision`, `Order`, `HoldReason`), `view.rs` (`View`), `rules.rs`
   (`evaluate`, rules 1 to 14), and the example `heal`. It reads only the feedback types, the
-  membership and the scalars of `paros-consensus` (§4.8.3). The facade re-exports it as
+  membership and the scalars of `paros-consensus`. The facade re-exports it as
   `paros::controller`.
 - `contract/feedback.rs` of `paros-consensus`: `NodeFeedback`, `LeaderFeedback`, `ProxyFeedback`,
   `MatchmakerFeedback`. `ColocatedNode`, `ProxyLeader` and `Matchmaker` each have
@@ -190,7 +190,7 @@ judges:
   liveness guard on `reconfigure` that the paper does not have: it refuses, and it never changes
   what is chosen. The sixth leg of `may_retire` is an older paros rule (§6). The thresholds `max_age` and
   `silent_windows` have no source and no default in the core: the walk heals with every value it
-  tried (§4.8.4).
+  tried.
 
 ## 10. Pitfalls
 
@@ -217,7 +217,7 @@ judges:
   read first fails `HEALED` there, and `CONTROL_HEAL_PAST_RETIRE` is reached.
 - **A grid moves members.** A grid places members by their sorted position, so a spare whose id
   does not sort in the place of the silent member moves other members to other columns. Rule 13
-  judges the new configuration as it is built (§4.8.2).
+  judges the new configuration as it is built.
 
 ## 11. Relatives
 
@@ -244,5 +244,5 @@ judges:
   generation register read before a write).
 - [AWS] Cell-based architecture, `docs/references/papers/aws-cell-based-architecture/transcript.md`
   §6.1 (control plane and data plane, static stability).
-- paros: `docs/architecture/04-8-journal-controller.md` §4.8, `specs/tla/retire-fence/`,
+- paros: `docs/design/journal-controller.md`, `specs/tla/retire-fence/`,
   `crates/lib/paros-controller/src/rules.rs`.

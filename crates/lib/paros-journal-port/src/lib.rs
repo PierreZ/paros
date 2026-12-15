@@ -7,7 +7,7 @@
 //! not change.
 //!
 //! The trait has the four calls of the data plane
-//! (`docs/architecture/02-2-journal-calls.md`): [`Journal::write`],
+//! (`docs/design/journal-calls.md`): [`Journal::write`],
 //! [`Journal::read`], [`Journal::set_leader`] and [`Journal::truncate`].
 //! No call waits for records to come: a library that follows the journal
 //! reads again on the clock of its program.
@@ -91,7 +91,7 @@ pub enum CallError {
 
 /// The four calls of one journal.
 ///
-/// The rules are those of `docs/architecture/02-2-journal-calls.md` and of
+/// The rules are those of `docs/design/journal-calls.md` and of
 /// the journal state of paros-consensus (`journal::JournalState`). In the
 /// mode with one writer, `write` and `truncate` are fenced by the leader
 /// uuid that `set_leader` installed, and a write sent again unchanged at

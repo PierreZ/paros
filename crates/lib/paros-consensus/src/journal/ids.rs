@@ -32,8 +32,8 @@ const _: () = assert!(!JournalId::UNSET.is_set());
 const _: () = assert!(!LeaderUuid::UNSET.is_set());
 const _: () = assert!(JournalId(1).is_set());
 
-/// A single-writer journal's **leader uuid** (#241, `docs/architecture/02-data-plane.md`
-/// §2.3): the one fence a `Write` and a `Truncate` are judged against. A
+/// A single-writer journal's **leader uuid** (#241, `docs/knowledge/concepts/writer-fence.md`):
+/// the one fence a `Write` and a `Truncate` are judged against. A
 /// 128-bit random value the leader draws for one leadership term, never per
 /// process, so a process that wins again fences its own older in-flight
 /// writes. Not a secret. Like every id it has no default: `0` is unset and

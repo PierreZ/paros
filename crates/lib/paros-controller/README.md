@@ -40,4 +40,4 @@ never safety. Two controllers at the same time are safe (`specs/tla/retire-fence
 
 `examples/heal.rs` walks through five rules: `cargo run -p paros-controller --example heal`.
 The rules are one ordered table, in the doc of `src/rules.rs`. The design is
-`docs/architecture/04-8-journal-controller.md` §4.8.
+`docs/design/journal-controller.md`.

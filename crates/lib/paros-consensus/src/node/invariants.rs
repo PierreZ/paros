@@ -271,8 +271,8 @@ impl ColocatedNode {
         );
     }
 
-    /// The `None` arm (root `AGENTS.md`, "Plain Multi-Paxos is a shape of
-    /// the core"): a plain deployment hears no GC floor and queues no
+    /// The `None` arm (the crate's `AGENTS.md`,
+    /// *Plain Multi-Paxos is the `None` arm*): a plain deployment hears no GC floor and queues no
     /// matchmaker or GC request. The `Ready` getters and the floor's getter
     /// check the same, but only when a driver calls them.
     fn assert_plain_arm_invariants(&self) {
@@ -698,9 +698,9 @@ impl ColocatedNode {
     }
 
     /// What a campaign may hold beyond its open phase: on a matchmaker
-    /// deployment a node registers only a belief that it heard (root
-    /// `AGENTS.md`, "Membership probe"). A campaign whose configuration names
-    /// this node raised the retirement fence to its ballot when it opened
+    /// deployment a node registers only a belief that it heard
+    /// (`docs/design/consensus-rules.md`, "Membership probe"). A campaign whose
+    /// configuration names this node raised the retirement fence to its ballot when it opened
     /// (`last_member_ballot`, #1002 (retire fence gaps)): the registration
     /// stays in the matchmakers' histories whether or not the campaign goes
     /// on.
@@ -827,8 +827,8 @@ impl ColocatedNode {
                 .all(|slot| self.acceptor.record(*slot).is_some()),
             "a leader's every open round is recorded in its own log"
         );
-        // Phase 2 addresses `C_b` alone (root `AGENTS.md`, "Matchmaking,
-        // then Phase 1"): on a matchmaker deployment the belief in force is
+        // Phase 2 addresses `C_b` alone (`docs/design/consensus-rules.md`,
+        // "Matchmaking, then Phase 1"): on a matchmaker deployment the belief in force is
         // the configuration the leadership's ballot registered, bound to that
         // ballot. A leader adopts its election's configuration at the win.
         if self.config.has_matchmakers() {

@@ -6,8 +6,8 @@
 //! GC floor that a leader made effective at a matchmaker quorum
 //! (`ColocatedNode::gc_effective`), or the floor a beat carried to a node
 //! whose slot was released (`ColocatedNode::may_retire_heard`). It keeps
-//! its own half of the contract (root `AGENTS.md`, *Retire carries the
-//! evidence*): it never retires a node that a reconfiguration it asked for
+//! its own half of the contract (`docs/design/consensus-rules.md`,
+//! *Retire carries the evidence*): it never retires a node that a reconfiguration it asked for
 //! above the floor names, and never asks the check of one either, as rule 6
 //! of `paros-controller` does not. A [`Steer::Retiring`] walk also plays a
 //! second controller, which does not know the reconfigurations of the

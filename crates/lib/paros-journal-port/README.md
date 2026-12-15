@@ -10,7 +10,7 @@ depends on this trait, never on the type of one client:
 
 The trait has no call that waits for records: a library that follows the
 journal reads again on the clock of its program. The rules of each call
-are those of `docs/architecture/02-2-journal-calls.md` (§2.17).
+are those of `docs/design/journal-calls.md`.
 
 `mem::MemJournal` is a journal in memory, in one process, that keeps the
 rules of the four calls in both writer modes, with write limits. It is for

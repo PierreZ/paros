@@ -21,7 +21,7 @@ paros-replicated-state-machine is that engine over the four calls of a paros jou
 ## 2. Model
 
 - The journal of paros: four calls, a durable, ordered, fenced log
-  (`docs/architecture/02-2-journal-calls.md`). A call can get no answer; it may land later, or
+  (`docs/design/journal-calls.md`). A call can get no answer; it may land later, or
   never.
 - The state machine is deterministic: current state + command → output + new state ([PMS §3]).
   It reads no clock and draws no random value.
@@ -62,7 +62,7 @@ appends and then plays the log until that entry and returns the result" ([LSP §
 
 - **A write with no answer.** With one writer, the member sends the same records again at the
   same position (`Member::settle`). The journal answers a copy of a write it took as a duplicate,
-  under any writer (`docs/architecture/02-2-journal-calls.md`), so the command applies once.
+  under any writer (`docs/design/journal-calls.md`), so the command applies once.
 - **A new member.** It reads from position 0; a journal that was truncated answers `Truncated`
   with its floor, and the member starts again from the floor, where a checkpoint run begins.
 - **A new writer.** `Member::lead` is a compare-and-set on the writer it saw
@@ -74,8 +74,8 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   ([PMS §3]).
 - A checkpoint run counts only when its `Begin` lands at the position it covers. Each `Chunk`
   and `End` names its run by that position, and any other record inside the run (a record of
-  another run too) drops it (`docs/architecture/` §3.9; the rule `ViewTrue` of the
-  coordination store in `docs/architecture/04-roles.md`). So a run never skips a record, with one
+  another run too) drops it ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9; the rule `ViewTrue` of the
+  coordination store in [`docs/architecture/04-roles.md` at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/04-roles.md)). So a run never skips a record, with one
   writer or many.
 - A truncate goes only to a run that the fold took, so the first record above the floor begins a
   whole run, and a new member gets the whole state.
@@ -105,9 +105,9 @@ appends and then plays the log until that entry and returns the result" ([LSP §
   journal comes in step S2 of the journal plan.
 - Divergence from Delos: no LocalStore and no playback cursor on disk. A member keeps its state
   in memory and rebuilds it from the journal, as a stateless coordinator does
-  (`docs/architecture/` §3.9: local copies of a fold are caches only).
+  ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9: local copies of a fold are caches only).
 - Divergence: the checkpoint is a run of records in the journal, not a local snapshot
-  (`docs/architecture/` §3.9, #353 (checkpoints in many slots)).
+  ([`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture) §3.9, #353 (checkpoints in many slots)).
 
 ## 10. Pitfalls
 

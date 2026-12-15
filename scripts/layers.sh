@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034
-# The layer of each crate of the workspace (docs/architecture/04-roles.md §4.4,
+# The layer of each crate of the workspace (docs/design/layers.md,
 # #1409 (build the layered parosd)). Sourced by `scripts/check-layers.sh` and
 # `scripts/check-core-deps.sh`; it runs nothing.
 #

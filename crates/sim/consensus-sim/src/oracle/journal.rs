@@ -5,9 +5,8 @@
 //! slot order (`paros_consensus::journal::state`), and every party runs that
 //! same code. An oracle that only checks that the parties agree passes a
 //! wrong rule. [`JournalSpec`] shares no code with the core's fold: it is
-//! the single-writer contract of `docs/architecture/02-data-plane.md`
-//! (§2.1 positions, §2.2 writes and fencing, §2.3 leadership, §2.6
-//! truncation), folded over the commands that a durable quorum chose (the
+//! the single-writer contract of `docs/knowledge/concepts/writer-fence.md`
+//! (positions, writes and fencing, leadership, truncation), folded over the commands that a durable quorum chose (the
 //! [`Ledger`](super::ledger::Ledger) knows them from the votes, never from
 //! the core). It uses the core's types only as data.
 //!

@@ -88,6 +88,10 @@ changed lines, journal campaigns): read `.github/workflows/rust.yml`, `tla.yml` 
 starts no job of `rust.yml` (its `paths-ignore`); the site and TLA workflows run when their
 paths match. Other browser-side files run only the `wasm` job of `rust.yml`.
 
+A Markdown file names only paths that exist: `scripts/check-doc-paths.py` (the `docs`
+workflow, on every PR) fails on a dead path. Point to a removed file with a link to the commit
+that holds it.
+
 ## Doctrine
 
 Each line points to the file that owns the detail.

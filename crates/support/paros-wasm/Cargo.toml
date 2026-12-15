@@ -15,10 +15,6 @@ crate-type = ["cdylib", "rlib"]
 
 # Each feature is one wasm tool and one `.wasm` bundle, built alone
 # (`scripts/build-wasm.sh` builds with `--no-default-features --features <tool>`).
-# The `playground` tool (paros + moonpool-sim) was removed on 2026-11-19; it is
-# at the tag `v0.2.0-alpha.1` (docs/archive/v0.2.0-alpha.1/paros-wasm-playground.md).
-# The `journal` tool was removed on 2026-11-24; it is at the tag
-# `journal-design-a` (docs/archive/journal-design-a/README.md).
 [features]
 default = ["paxos"]
 # The Paxos step-through engine (#308, #811): `paros-consensus` driven by hand, and

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fails when a crate of paros breaks the layering of the service
-# (docs/architecture/04-roles.md §4.4, #1411 (CI checks that hold the layering)).
+# (docs/design/layers.md, #1411 (CI checks that hold the layering)).
 #
 # The table of the layer of each crate is `scripts/layers.sh`. With no argument,
 # the script reads the manifests through `cargo metadata --no-deps` (no build,
@@ -133,6 +133,6 @@ while IFS= read -r crate; do
 done < <(crates_in_layers 0 "$PURE_TOP")
 
 if [ "$status" -ne 0 ]; then
-  echo "check-layers: the layering of docs/architecture/04-roles.md §4.4 is broken (table: scripts/layers.sh)" >&2
+  echo "check-layers: the layering of docs/design/layers.md is broken (table: scripts/layers.sh)" >&2
 fi
 exit "$status"

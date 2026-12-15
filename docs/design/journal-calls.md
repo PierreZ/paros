@@ -1,14 +1,12 @@
-[← 02-1-journal-register.md](02-1-journal-register.md) · [Index](README.md) · [03-1-cell-tenant-and-bootstrap.md →](03-1-cell-tenant-and-bootstrap.md)
-
-### 2.17 The calls of the journal library
+# The calls of the journal library
 
 This section describes `paros-journal` as it is today (stage 1 of the journal plan), not the
 target of the service. It says what each call of `paros_journal::handle::Handle` promises,
 each refusal, and what "no answer" means for the caller. The rustdoc of `handle.rs` and
 `wire.rs` holds the same facts at each type; the example `crates/lib/paros-journal/examples/journal.rs`
-makes every call and asserts its answer. The limits of this version are in §12.6.
+makes every call and asserts its answer. The limits of this version are in `known-limits.md`, "The journal library".
 
-#### How a call travels
+## How a call travels
 
 A handle sends a call to one node and waits for the answer, up to `Tunables::call_timeout`
 (3 s by default) for the whole call. It first asks the node that applied its last call, the
@@ -39,18 +37,18 @@ later, or never, and only the program knows if a second copy is safe. The handle
 `CallError::Unexpected` is an answer that does not fit the call. A correct journal never sends
 one.
 
-#### A packet that comes two times
+## A packet that comes two times
 
 The network may deliver one packet two times. A node takes only the first copy of a call (by
 the address of the sender and the id of the call), and remembers it for `Tunables::pending_ticks`
 beats (200 beats, 10 s by default). A restart forgets it. A copy that comes later still changes
 no record: a write names its position, a set leader is a compare-and-set, and a truncate never
-trims past the end its caller saw (§2.6). But the copy can apply after the node refused the
-first one, so a caller can see a refusal of a call that took effect (§12.6, L25). A handle draws
+trims past the end its caller saw. But the copy can apply after the node refused the
+first one, so a caller can see a refusal of a call that took effect (`known-limits.md`, L25). A handle draws
 the id of its first call at random, so a handle that restarts at the same address does not reuse
 the ids of its earlier run.
 
-#### The four calls
+## The four calls
 
 An answer or a refusal that carries a `JournalView` (the writer, `first_seq`, `next_seq`) shows
 the journal as it judged the call.
@@ -65,8 +63,8 @@ chosen and applied.
 | `Ok(Written { duplicate: true })` | The journal took this write at `seq` before: the same writer uuid and the same records. Nothing moved. This is the answer to a write sent again after `Unknown`, also after another writer took over. |
 | `Refused(view)` | Below `next_seq`: the write taken at `seq` has another writer uuid or other records. At or above `next_seq`: `leader` is not the writer, `seq` is not `next_seq`, or the write is empty. Nothing moved. |
 | `Truncated(view)` | `seq` is below `first_seq`. Those records are gone, so the journal cannot tell if it took this write. Read the tail to decide. |
-| `WrongMode(view)` | `leader` is the unset uuid, the shape of a call of many writers. The journal has one writer (§12.6, L29). |
-| `TooLarge` | The write has more records than `Tunables::write_records` or more bytes than `Tunables::write_bytes` (§2.7). The handle refuses it before it sends, and every node refuses it too. Split the write. |
+| `WrongMode(view)` | `leader` is the unset uuid, the shape of a call of many writers. The journal has one writer (`known-limits.md`, L29). |
+| `TooLarge` | The write has more records than `Tunables::write_records` or more bytes than `Tunables::write_bytes`. The handle refuses it before it sends, and every node refuses it too. Split the write. |
 | `Unknown` | See above. To find out, send the same write again at the same `seq`. `duplicate: true` says that the first copy was taken. `duplicate: false` says that it was not, and this copy is taken now. `Refused` with `next_seq` above `seq` says that another write took the position; with `next_seq` equal to `seq`, that `leader` is not the writer any more. `Truncated` says that the position is gone: the journal cannot tell. |
 
 **`read(from, max)`** reads at most `max` records from `from`, at a linearizable point: the
@@ -93,7 +91,7 @@ journal with no writer yet). It is a compare-and-set.
 
 **`truncate(leader, up_to, seen)`** lets every record below `up_to` go, under the writer
 `leader`, but none at or above `seen`, the `next_seq` of the latest view that the caller saw.
-At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls (§2.6).
+At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls.
 
 | Answer | What it means |
 |---|---|
@@ -102,7 +100,7 @@ At apply, `first_seq` rises to `min(up_to, seen, next_seq)` and never falls (§2
 | `WrongMode(view)` | `leader` is the unset uuid. |
 | `Unknown` | Read the view: `first_seq` tells how far the journal is trimmed. A copy that applies later trims nothing written after `seen`. |
 
-#### The calls of an operator
+## The calls of an operator
 
 An operator uses the same handle. A move and a handover are each a compare-and-set on what the
 operator read, as the node or the controller that answers knows it, so a call that is repeated
@@ -153,5 +151,5 @@ matchmaker that agrees refuses every later configuration that names the node.
 The journal controller (`task::run_controller`) sends the same changes, and two calls that the
 handle does not offer: `StepDown` to the leader (rule 2), and `Publish` to a node that believes
 an older matchmaker set (item M3). It runs each matchmaker handover itself (items M1 and M2)
-(§4.8). A controller persists nothing, so a restart costs only time: its next run draws a new
+(`journal-controller.md`). A controller persists nothing, so a restart costs only time: its next run draws a new
 run id for its decree ballots.
