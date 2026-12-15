@@ -117,9 +117,9 @@ The handover model checker's knobs are env vars, the only ones in the workspace:
 ## Delegation is opt-in, and the allocator is durable
 
 A `Config::proxy_count` of zero is the plain deployment: no `Audience::Proxy`,
-no `Party::Proxy`, no `Accept.config` on the wire. Only rounds a *settled*
-leadership opens through `propose` / `propose_control` are delegated; an
-election's recovery and gap fills never are. **Every round a leader opens is recorded in its own log**
+no `Party::Proxy`, no `Accept.config` on the wire. On a proxy deployment every
+round is delegated, settled leadership or not, except a round below the
+leader's first unchosen slot (`proxy_for`), which runs colocated. **Every round a leader opens is recorded in its own log**
 whenever its promise allows, whether or not its vote counts — that record is
 what a reboot derives the allocator frontier from (`OwnRecorded` in
 `specs/tla/node/`).

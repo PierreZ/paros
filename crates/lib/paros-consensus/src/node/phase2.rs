@@ -1,9 +1,8 @@
 //! The node's **Phase-2 wiring**: how a leader opens a per-slot round,
 //! fans its `Accept` out (or **delegates** it to a proxy leader, #142),
 //! folds the `Accepted`s that come back to it, decides on the
-//! [`Proposer`](crate::proposer::Proposer)'s quorum, and takes a delegated
-//! round back from a proxy that never answered. The component tallies; this
-//! module builds the messages and keeps the node's probe, allocator and read
+//! [`Proposer`](crate::proposer::Proposer)'s quorum. The component
+//! tallies; this module builds the messages and keeps the node's probe, allocator and read
 //! rounds consistent with what it decided. The learner half — a chosen
 //! value reaching the acceptor's record and the replica's prefix — is
 //! `node/learn.rs`.
@@ -12,11 +11,14 @@
 //! ([`crate::proxy_leader::ProxyLeader`]) is this module's fan-out and
 //! fold running on another process: the leader hands it the very
 //! `Accept` it would have broadcast, with `reply_to` naming the proxy, and
-//! learns the decision from the proxy's `Commit` like any learner. What is
-//! *never* delegated is Phase-1-shaped work — an election's recovery
-//! re-proposals, its gap fills, a repair probe's decisions — so a fresh
-//! leadership's recovery depends on no proxy (Compartmentalized Paxos §3.1
-//! moves Phase 2b only; frankenpaxos's proxy adopts no round). Liveness
+//! learns the decision from the proxy's `Commit` like any learner. On a
+//! proxy deployment every Phase 2 goes through the proxy of the pair rule,
+//! settled leadership or not: a proposal, an election's recovery
+//! re-proposal or gap fill, a repair probe's decision (Compartmentalized
+//! Paxos §3.1). The one round that runs colocated is a round inside the
+//! leader's own chosen prefix (a CTRL repair of its own rotted copy): a
+//! delegation would carry a watermark above its slot, and a proxy that
+//! holds that watermark ignores it (`proxy_for`). Liveness
 //! under a dead proxy is the leader's: a stalled log opens a new round
 //! (`node/recover.rs`), and its ballot gives each slot the next proxy
 //! leader and the next column (`AcceptorConfig::proxy_of`,
@@ -81,7 +83,8 @@ impl ColocatedNode {
     /// explicit choice, or the core's own pick for this ballot
     /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
     /// `None` runs the round colocated (always the answer on a deployment
-    /// without proxies — the `None` arm).
+    /// without proxies — the `None` arm — and for a round below the leader's
+    /// first unchosen slot, whatever the driver named).
     ///
     /// # Panics
     ///

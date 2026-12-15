@@ -188,8 +188,9 @@ lists two of them under "Protocol invariants to remember".
   carries no client id and does nothing at apply (commit `bf28d0f`).
 - [paxos-vs-raft §3.3] re-stamps each adopted entry with the new term; paros does the same
   (the re-proposal runs at the new ballot), and Raft does not.
-- frankenpaxos sends the recovery `Phase2a`s through a proxy leader. paros never delegates an
-  election's recovery: `pump_leader_recovery` uses `Delegation::Colocated`, so a fresh leadership depends on no proxy (`node/phase2.rs` module doc).
+- frankenpaxos sends the recovery `Phase2a`s through a proxy leader, and so does paros. One
+  round runs colocated: a CTRL repair inside the leader's own chosen prefix, which a proxy
+  that holds the leader's watermark would ignore (`node/phase2.rs` module doc).
 - [PMMC §4.1] sends the first unknown slot in `p1a`; paros does the same with `from_slot`, and
   starts it lower when a faulty or folded hole sits below the chosen prefix
   (`start_phase1`, Stage 8).

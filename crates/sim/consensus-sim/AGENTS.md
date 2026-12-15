@@ -139,12 +139,10 @@ Test only: `publish = false`, never a dependency of another crate.
     holds one peer beside the candidate.
   - `cluster/retire.rs` → `Action::Retire` (the operator retires a node on an effective GC floor or
     on the floor a beat carried, and never one that a reconfiguration it asked for above the
-    floor names; the walk never names a removed node id again), `Action::Admit` (a node, a replica or a proxy leader admits a late spare to its pool; until
-    then a configuration that names the spare is outside that party's pool, and a proxy ignores
-    a delegation that carries it; `reconfigured-compartments` has a late spare for this). The
-    pools of the nodes and replicas catch up at the calm, and those of the proxy leaders at the
-    settle rounds, so a reconfiguration onto the late spare in the quiet phase meets a proxy
-    that ignores its delegations. `Steer::HeldCheck` (`retiring-handover`): when the operator
+    floor names; the walk never names a removed node id again), `Action::Admit` (a node or a replica admits a late spare to its pool; until then a
+    configuration that names the spare is outside that party's pool; a proxy leader keeps no
+    pool; `reconfigured-compartments` has a late spare for this). The pools catch up at the
+    calm. `Steer::HeldCheck` (`retiring-handover`): when the operator
     asks a check before the settle rounds, half the time a member of the node's matchmaker set
     stops and stays down, and a handover starts toward a set without it, so only the rest of
     the pool can name the new set to the check (#1734 (retire check stalls on an inactive

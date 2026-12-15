@@ -330,8 +330,8 @@ impl Cluster {
             .any(|(ballot, members)| *ballot > floor && members.contains(&id))
     }
 
-    /// One party admits one late node to its pool: a node, a replica or a
-    /// proxy leader. Each pool lags on its own, as a deployment's registry
+    /// One party admits one late node to its pool: a node or a replica (a
+    /// proxy leader keeps no pool). Each pool lags on its own, as a deployment's registry
     /// reaches each process at its own time.
     pub(super) fn admit(&mut self, cx: &mut Cx<'_, Self>) {
         let late = self.late_ids();

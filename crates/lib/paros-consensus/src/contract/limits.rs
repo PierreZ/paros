@@ -68,9 +68,9 @@ pub const REGISTRY_PAGE: usize = 64;
 // A registry page that carries nothing could never deliver a history.
 const _: () = assert!(REGISTRY_PAGE > 0);
 
-/// The page sizes and the page byte budget one deployment runs under (#330, #338), handed to its constructor and fixed
-/// for the incarnation. [`Limits::DEFAULT`] runs every page at its ceiling,
-/// with no byte budget.
+/// The page sizes and the page byte budget one deployment runs under (#330,
+/// #338), handed to its constructor and fixed for the incarnation.
+/// [`Limits::DEFAULT`] runs every page at its ceiling, with no byte budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most rounds one page of a leader's recovery visits (#330), in

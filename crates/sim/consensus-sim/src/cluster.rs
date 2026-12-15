@@ -234,7 +234,7 @@ const CRASH_ODDS: u64 = 150;
 const CRASH_ODDS_DENSE: u64 = 5;
 /// One past the sparsest odds of a dense seed.
 const CRASH_ODDS_DENSE_MAX: u64 = 40;
-/// What the chaos does to the `Accepted`s and `Nack`s bound for a proxy
+/// What the chaos does to the `Accepted`s bound for a proxy
 /// leader.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProxyAnswers {
@@ -726,11 +726,7 @@ impl Model for Cluster {
         // network is calm. Until then a party refuses a late node's
         // messages: that costs liveness, never safety, and the walk judges
         // safety through the whole lag. The node and replica pools catch up
-        // here, with the other faults. The pools of the proxy leaders lag
-        // through the quiet phase, where leaders stand and reconfigure onto
-        // a late node, so a delegation meets a proxy that ignores it until a
-        // new round of the leader gives the slot another proxy
-        // (`ProxyLeader::admits`). A
+        // here, with the other faults (a proxy leader keeps no pool). A
         // lagging-reader walk keeps every pool lagging through the quiet
         // phase. Every pool catches up when the settle rounds start
         // (`Cluster::tick_all`).
@@ -1739,8 +1735,7 @@ impl Cluster {
             && !self.calmed
             && matches!(
                 msg,
-                Message::Accepted { slot, .. } | Message::Nack { slot, .. }
-                    if slot.0 / 2 % 2 == 1
+                Message::Accepted { slot, .. } if slot.0 / 2 % 2 == 1
             )
     }
 

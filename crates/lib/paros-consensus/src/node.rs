@@ -154,7 +154,8 @@ pub enum Delegation {
     /// Run this round on the leader whatever the deployment's proxy count
     /// — the driver's "skip the delegation" choice.
     Colocated,
-    /// Hand this round to this proxy.
+    /// Hand this round to this proxy (a round inside the leader's own chosen
+    /// prefix still runs colocated).
     To(ProxyId),
 }
 

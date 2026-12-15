@@ -1,5 +1,6 @@
 //! The proxy leader's **feedback** ([`ProxyFeedback`]): the highest
-//! ballot delegated to it (#1564 (journal controller, version 1)).
+//! ballot it heard, from a delegation or a leader's beat (#1564 (journal
+//! controller, version 1)).
 //! Read-only.
 
 use crate::contract::feedback::ProxyFeedback;
