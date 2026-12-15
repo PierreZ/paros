@@ -470,7 +470,6 @@ fn a_retired_node_never_campaigns() {
     fire_election(&mut n);
     n.campaign();
     assert_eq!(n.role(), NodeRole::Follower);
-    assert!(n.membership_probe().is_none(), "no probe either");
     assert!(
         drain_match_requests(&mut n).is_empty(),
         "nothing is asked yet"

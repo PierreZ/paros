@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use super::{
-    BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Control, Delegation, Message, NodeId,
-    NodeRole, Slot, WriteOp,
+    BTreeMap, Ballot, ColocatedNode, Command, Control, Delegation, Message, NodeId, NodeRole, Slot,
+    WriteOp,
 };
 use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::{Bound, RegistrationKind};
@@ -33,12 +33,16 @@ impl ColocatedNode {
     /// from an owner order or a leadership it heard, and it survives a
     /// restart (`WriteOp::StoredConfig`).
     ///
-    /// A node that stores no configuration and whose belief is only the
-    /// **bootstrap default** ([`BeliefSource::Bootstrap`]) probes the
-    /// matchmakers for the configuration in force first (#173), and
-    /// campaigns from there ([`crate::matchmaking::MembershipProbe`]). A
-    /// configuration that no matchmaker quorum can take (a matchmaker holds
-    /// one of its nodes retired) is probed again (#1692).
+    /// A node that stores no configuration campaigns with the bootstrap
+    /// configuration of its deployment. It asks the matchmakers nothing
+    /// first: in Matchmaker Paxos a proposer never learns its configuration
+    /// from them, and any configuration is safe, since Phase 1 covers every
+    /// configuration of `H_b` (MMP §3.3). A configuration that names a node
+    /// the matchmakers hold retired is refused at matchmaking (the
+    /// retirement check, `specs/tla/owner-config/`).
+    ///
+    /// A node whose retirement check is open campaigns not: the clock asks
+    /// the check again.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn on_check_leader(&mut self) {
         if self.role == NodeRole::Leader {
@@ -51,33 +55,27 @@ impl ColocatedNode {
             // a learner and opens nothing.
             return;
         }
-        let ballot = self.ballot;
-        let promised = self.acceptor.promised();
-        if self.config.has_matchmakers() && self.belief_source == BeliefSource::Bootstrap {
-            self.probe_membership();
+        if self.query.retire().is_some() {
+            // A node that checks its retirement is outside the configuration
+            // in force at the floor (legs 1 to 5 of `may_retire`), and a
+            // campaign would end the check: the clock asks the check again
+            // instead, and the pool outside the set (#858 (boot from the
+            // cached registry)). A check that ends lets the clock campaign.
+            probe!(
+                reachable,
+                "election: an open retirement check holds the campaign"
+            );
+            self.queue_check_requests(true);
             return;
         }
+        let ballot = self.ballot;
+        let promised = self.acceptor.promised();
         // Every caller steps a node with no open campaign here.
         assert!(
             self.matchmaking.is_none(),
             "a leader check meets no open matchmaking phase"
         );
         let config = self.campaign_config();
-        if self.config.has_matchmakers()
-            && self.role == NodeRole::Follower
-            && self.quorum_refuses(&config)
-        {
-            // A configuration that no matchmaker quorum can take (the
-            // matchmakers that hold a node of it retired leave no quorum)
-            // takes no campaign: probe again, and fall back (#1692 (no leader
-            // after a check of a named node), `retired_heard`).
-            probe!(
-                reachable,
-                "matchmaking: a belief naming a retired node is probed again"
-            );
-            self.probe_membership();
-            return;
-        }
         // Any node of the pool campaigns with the configuration it stores,
         // member of it or not (MMP §4.2: the proposer of a round need not be
         // one of its acceptors; #1777 (campaign with the stored
@@ -107,14 +105,12 @@ impl ColocatedNode {
     /// (campaign with the stored configuration)), and the members go first,
     /// so a leader that its own reconfiguration removed and that resigned
     /// does not take the leadership back at each timeout. A campaign that
-    /// waits on its matchmakers keeps the one timeout, its retry cadence, and
-    /// so does a node on its bootstrap belief, whose timeout opens a probe.
+    /// waits on its matchmakers keeps the one timeout, its retry cadence.
     /// A driver's [`ColocatedNode::campaign`] campaigns at once.
     pub(super) fn election_window(&self) -> u64 {
         let timeout = self.election_timeout;
         if self.config.has_matchmakers()
             && self.matchmaking.is_none()
-            && self.belief_source == BeliefSource::Heard
             && !self.campaign_config().contains(self.config.id)
         {
             timeout.saturating_mul(2)
@@ -184,8 +180,8 @@ impl ColocatedNode {
         // in-flight rounds exactly as a deposed one does (the accepted stall
         // window of #122: the successor ballot's Phase 1 recovers them).
         self.clear_leadership_state();
-        // A campaign and a membership probe never coexist (#173): the
-        // campaign registers what this node now believes.
+        // A campaign and a retirement check never coexist: a candidate is
+        // no node that retires.
         self.query.forget();
         self.role = NodeRole::Candidate;
         self.leader = None;
@@ -223,8 +219,8 @@ impl ColocatedNode {
             // effective. A configuration that names this node therefore
             // moves its membership fence to `b` now (`may_retire`, leg 4),
             // so a campaign that this node abandons at the matchmaking
-            // boundary (`StaleConfiguration`) never leaves it retirable
-            // below its own registration.
+            // boundary never leaves it retirable below its own
+            // registration.
             // The fence is durable (#1002 (retire fence gaps)): its write is
             // in this batch, before the registration it covers is sent, so a
             // restart keeps it too.

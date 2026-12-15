@@ -73,8 +73,9 @@ sequenceDiagram
   above the refuser's highest round (#1677 (wait for f + 1 MatchB)).
 - **A slow matchmaker.** A slow phase is re-asked on each election timeout and never abandoned by
   the clock (`docs/design/consensus-rules.md`).
-- **A stale belief.** If the histories name a reconfiguration to another configuration, the
-  ordinary campaign is abandoned, adopts it and campaigns again (`MatchStep::StaleConfiguration`;
+- **A stale belief.** The campaign goes on: any configuration is safe, because Phase 1 covers
+  every configuration of `H_b` [MMP §3.3], and the configuration of a round comes from outside
+  [MMP §4.2]. The owner orders the configuration in force (#1779 (remove the membership probe);
   reconfiguration card).
 - **A matchmaker restart.** It recovers every durable registration; an un-synced registration does
   not survive, and so was never answered.
@@ -112,7 +113,7 @@ Two facts paros asserts make this hold:
 
 | What | Where |
 |---|---|
-| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `stale_belief`, `effective`, `fold` |
+| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `effective`, `fold` |
 | The wiring | `paros-consensus/src/node/matchmaking.rs`; `ColocatedNode::step_matchmaker`; `paros-consensus/src/node/election.rs`: `start_phase1` |
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
 | The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |

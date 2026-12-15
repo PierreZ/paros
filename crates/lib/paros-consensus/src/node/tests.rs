@@ -16,6 +16,7 @@ use crate::matchmaker::{
     MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     Registration,
 };
+use crate::matchmaking::RetireCheck;
 use crate::membership::{AcceptorConfig, MatchmakerGeneration, MatchmakerId};
 use crate::node::ready::Ready;
 
@@ -59,45 +60,43 @@ fn deployed_node(id: u64, members: &[u64], pool: &[u64], matchmakers: u64) -> Co
     ColocatedNode::new(&storage, Limits::DEFAULT)
 }
 
-/// Fire the election clock on `n` once: a node on its bootstrap belief
-/// opens a membership probe (#173), any other a campaign.
+/// Fire the election clock on `n` once: a campaign opens with the
+/// configuration the node stores, else its belief.
 fn fire_election(n: &mut ColocatedNode) {
     n.set_election_timeout(1);
     n.tick();
 }
 
-/// Fire the election clock on `n` so a campaign opens: a probe the clock
-/// opened first is answered by every matchmaker of the believed set with
-/// no reconfiguration, which confirms the bootstrap as heard — and a node
-/// the bootstrap names campaigns from that answer.
+/// Fire the election clock on `n` so a campaign opens.
 fn campaign(n: &mut ColocatedNode) {
     fire_election(n);
-    if n.membership_probe().is_some() {
-        answer_probe(n, &probe_answer(None, None));
-    }
 }
 
 /// The matchmakers' check a retirement needs (#1002 (retire fence gaps)):
-/// `check_retirement(w)` opens a membership probe, and every matchmaker of
-/// the set answers its check on `w` with no reconfiguration and `named` as
-/// the highest registration at or above `w` naming the node. Returns the
-/// last step.
+/// `check_retirement(w)` opens a check, and every matchmaker of the set
+/// answers it on `w` with `named` as the highest registration at or above
+/// `w` naming the node. Returns the last step.
 fn check_registrations(n: &mut ColocatedNode, w: Ballot, named: Option<Ballot>) -> MatchStep {
-    assert!(n.check_retirement(w), "a retirement check opens a probe");
-    answer_probe(n, &retire_answer(w, named))
+    assert!(n.check_retirement(w), "a retirement check opens");
+    answer_check(n, &retire_answer(w, named))
 }
 
-/// Every matchmaker of the believed set answers the open membership probe
+/// The tag of the open retirement check of `n`.
+fn check_tag(n: &ColocatedNode) -> Ballot {
+    n.query
+        .retire()
+        .map(RetireCheck::tag)
+        .expect("a check is open")
+}
+
+/// Every matchmaker of the believed set answers the open retirement check
 /// of `n` with `outcome`. Returns the last step.
-fn answer_probe(n: &mut ColocatedNode, outcome: &MatchOutcome) -> MatchStep {
-    let tag = n
-        .membership_probe()
-        .map(crate::matchmaking::MembershipProbe::ballot)
-        .expect("a probe is open");
+fn answer_check(n: &mut ColocatedNode, outcome: &MatchOutcome) -> MatchStep {
+    let tag = check_tag(n);
     let set = n
         .matchmaker_set()
         .cloned()
-        .expect("a probe runs on a matchmaker deployment");
+        .expect("a check runs on a matchmaker deployment");
     let _ = drain_match_requests(n);
     let mut last = MatchStep::Ignored;
     for matchmaker in set.members() {
@@ -357,7 +356,6 @@ mod election;
 mod gc;
 mod invariants;
 mod matchmaking;
-mod membership_probe;
 mod phase2;
 mod pool;
 mod quorum_reads;

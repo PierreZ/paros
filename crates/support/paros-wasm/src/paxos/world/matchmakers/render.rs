@@ -38,16 +38,12 @@ pub(crate) fn plane_view(entry: &InFlight) -> Option<MessageView> {
                     show_ballot(answer.ballot),
                     many(history.len(), "configuration")
                 ),
-                MatchOutcome::Probed { effective, .. } => format!(
+                MatchOutcome::Probed { named, .. } => format!(
                     "Probed {}: {}",
                     show_ballot(answer.ballot),
-                    effective.as_ref().map_or_else(
-                        || "the first configuration is in force".to_string(),
-                        |(at, config)| format!(
-                            "{} is in force since {}",
-                            show_members(config.members()),
-                            show_ballot(*at)
-                        )
+                    named.map_or_else(
+                        || "nothing names the node".to_string(),
+                        |at| format!("named at {}", show_ballot(at))
                     )
                 ),
                 MatchOutcome::Refused(refusal) => {

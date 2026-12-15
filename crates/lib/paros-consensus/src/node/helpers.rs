@@ -206,28 +206,19 @@ impl ColocatedNode {
     /// **The one way the configuration in force moves**: bind `config` to
     /// `since` and record what that does to this node's membership. Every
     /// site that moves it — [`ColocatedNode::learn_config`], a won election,
-    /// the adoption of an effective configuration — comes
+    /// an owner's order — comes
     /// through here, so none can forget the membership record that
     /// [`ColocatedNode::may_retire`] and the quorum reads depend on.
     ///
     /// Whatever moved it, the belief is now one this incarnation **heard**
-    /// ([`BeliefSource::Heard`]), and a membership probe still open is
-    /// answered by it: a probe only ever asks about the bootstrap default
-    /// (#173). A closed probe's late answers stop counting (#278), and a
-    /// *different* configuration (or a binding below the fact) drops the
-    /// reconfiguration fact the old one matched: the caller that adopted a fact names it afterwards
-    /// ([`ColocatedNode::bind_fact`]).
+    /// ([`BeliefSource::Heard`]), and a retirement check still open ends: it
+    /// ran under the belief bound to its floor.
     pub(super) fn adopt_configuration(&mut self, config: AcceptorConfig, since: Ballot) {
         // Plain Multi-Paxos never moves its static membership.
         assert!(
             self.config.has_matchmakers(),
             "only a matchmaker deployment adopts a configuration"
         );
-        // A binding below the fact cannot carry it either: the fact is
-        // always at most the ballot the belief is bound to.
-        if config != *self.belief.config() || since < self.belief_fact {
-            self.belief_fact = Ballot::zero();
-        }
         self.belief.bind(config, since);
         self.belief_source = BeliefSource::Heard;
         self.query.forget();
@@ -310,22 +301,6 @@ impl ColocatedNode {
         self.stored
             .as_ref()
             .map_or_else(|| self.belief.config().clone(), |s| s.config.clone())
-    }
-
-    /// Name the reconfiguration fact the belief now matches (#278): the
-    /// effective configuration a probe or a `StaleConfiguration` just
-    /// adopted, registered under `fact`. Called right after
-    /// [`ColocatedNode::adopt_configuration`] bound that configuration.
-    pub(super) fn bind_fact(&mut self, fact: Ballot) {
-        assert!(
-            fact != Ballot::zero(),
-            "a reconfiguration fact is registered under a ballot"
-        );
-        assert!(
-            fact <= self.belief.since(),
-            "a belief is bound at or above the fact it matches"
-        );
-        self.belief_fact = fact;
     }
 
     /// What binds the configuration of the next belief campaign

@@ -174,15 +174,14 @@ impl World {
                 },
                 many(history.len(), "configuration")
             ),
-            MatchOutcome::Probed { effective, .. } => format!(
-                "{} writes nothing. It only tells the node which configuration is in force: {}.",
+            MatchOutcome::Probed { named, .. } => format!(
+                "{} writes nothing unless it records a retirement. It tells the node {}.",
                 which(to),
-                effective.as_ref().map_or_else(
-                    || "no operator changed it, so the first one is".to_string(),
-                    |(at, config)| format!(
-                        "{}, from the change at ballot {}",
-                        show_members(config.members()),
-                        show_ballot(*at)
+                named.map_or_else(
+                    || "that no registration names it".to_string(),
+                    |at| format!(
+                        "that the registration at ballot {} names it",
+                        show_ballot(at)
                     )
                 )
             ),
@@ -424,11 +423,6 @@ fn match_step_text(id: NodeId, step: &MatchStep) -> Option<String> {
                 show_ballot(*watermark)
             )
         }
-        MatchStep::UnknownMember => format!(
-            "{} abandons its campaign: the matchmakers name a node it has never heard of. It \
-             waits until the node registry tells it about that node, and campaigns again.",
-            who(id)
-        ),
         MatchStep::Refused(refusal) => format!(
             "{} abandons its campaign: a matchmaker refused it, because {}. A refused \
              registration does not become a leadership. The next campaign opens at a higher \
@@ -444,45 +438,10 @@ fn match_step_text(id: NodeId, step: &MatchStep) -> Option<String> {
             set.generation.0,
             show_set(set.members())
         ),
-        MatchStep::ProbeAnswered => format!(
-            "{} counts one answer to its question. It waits for a matchmaker quorum.",
+        MatchStep::CheckAnswered => format!(
+            "{} counts one answer to its retirement check. It needs every matchmaker of the \
+             set.",
             who(id)
-        ),
-        MatchStep::ProbeClosed {
-            effective, member, ..
-        } => format!(
-            "{} knows which configuration is in force now{}. {}",
-            who(id),
-            effective.map_or_else(String::new, |at| format!(
-                ": the change at ballot {}",
-                show_ballot(at)
-            )),
-            if *member {
-                "It is a member, so it starts a campaign."
-            } else {
-                "It is not a member, so it does not campaign."
-            }
-        ),
-        MatchStep::ProbeLate { effective, member } => format!(
-            "{} hears one more answer to a question it had already closed{}. {}",
-            who(id),
-            effective.map_or_else(String::new, |at| format!(
-                ": the change at ballot {}",
-                show_ballot(at)
-            )),
-            if *member {
-                "It is a member after all, so it starts a campaign."
-            } else {
-                "It is still not a member."
-            }
-        ),
-        MatchStep::StaleConfiguration { newest } => format!(
-            "{} abandons its campaign and adopts the configuration registered at {}. Its own \
-             belief was out of date, because an operator changed the acceptor set while this \
-             node was not listening. A candidate elected under a superseded set would undo \
-             that change, and nobody asked for that.",
-            who(id),
-            show_ballot(*newest)
         ),
     };
     Some(text)
@@ -622,8 +581,9 @@ mod tests {
             "node 2 counts one registration. 1 more must answer before the quorum holds."
         );
         assert_eq!(
-            text(&MatchStep::ProbeAnswered),
-            "node 2 counts one answer to its question. It waits for a matchmaker quorum."
+            text(&MatchStep::CheckAnswered),
+            "node 2 counts one answer to its retirement check. It needs every matchmaker of \
+             the set."
         );
     }
 
@@ -658,11 +618,6 @@ mod tests {
     #[test]
     fn an_abandoned_campaign_says_why() {
         assert_eq!(
-            text(&MatchStep::UnknownMember),
-            "node 2 abandons its campaign: the matchmakers name a node it has never heard of. \
-             It waits until the node registry tells it about that node, and campaigns again."
-        );
-        assert_eq!(
             text(&MatchStep::Refused(MatchRefusal::Inactive)),
             "node 2 abandons its campaign: a matchmaker refused it, because it serves no \
              generation: it is a spare. A refused registration does not become a leadership. \
@@ -676,49 +631,6 @@ mod tests {
             text(&MatchStep::Superseded { set }),
             "node 2 learns that the matchmaker set has changed: generation 1 = {0, 3} is \
              authoritative now. It abandons this campaign and asks the new generation next time."
-        );
-        assert!(
-            text(&MatchStep::StaleConfiguration {
-                newest: ballot(4, 1)
-            })
-            .starts_with(
-                "node 2 abandons its campaign and adopts the configuration registered at 4.1."
-            )
-        );
-    }
-
-    #[test]
-    fn a_probe_says_whether_the_node_campaigns() {
-        let closed = |effective, member| MatchStep::ProbeClosed {
-            effective,
-            member,
-            answered_by: 2,
-        };
-        assert_eq!(
-            text(&closed(None, true)),
-            "node 2 knows which configuration is in force now. It is a member, so it starts \
-             a campaign."
-        );
-        assert_eq!(
-            text(&closed(Some(ballot(3, 0)), false)),
-            "node 2 knows which configuration is in force now: the change at ballot 3.0. It \
-             is not a member, so it does not campaign."
-        );
-        assert_eq!(
-            text(&MatchStep::ProbeLate {
-                effective: None,
-                member: false
-            }),
-            "node 2 hears one more answer to a question it had already closed. It is still \
-             not a member."
-        );
-        assert_eq!(
-            text(&MatchStep::ProbeLate {
-                effective: Some(ballot(3, 0)),
-                member: true
-            }),
-            "node 2 hears one more answer to a question it had already closed: the change at \
-             ballot 3.0. It is a member after all, so it starts a campaign."
         );
     }
 

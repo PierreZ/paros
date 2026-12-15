@@ -264,15 +264,6 @@ fn a_registration_fence_above_the_membership_fence_fails_the_invariants() {
 fn a_plain_configuration_bound_to_a_ballot_fails_the_invariants() {
     let mut n = node(0, &[0, 1, 2]);
     *n.belief.tamper().1 = ballot(3, 0);
-    n.belief_fact = Ballot::zero();
-    n.assert_invariants();
-}
-
-#[test]
-#[should_panic(expected = "a plain deployment matches no reconfiguration fact")]
-fn a_plain_reconfiguration_fact_fails_the_invariants() {
-    let mut n = node(0, &[0, 1, 2]);
-    n.belief_fact = ballot(1, 0);
     n.assert_invariants();
 }
 
@@ -304,17 +295,6 @@ fn a_campaign_above_the_retirement_fence_fails_the_invariants() {
     n.assert_invariants();
     n.last_member_ballot = Ballot::zero();
     n.registration_fence = Ballot::zero();
-    n.assert_invariants();
-}
-
-/// A matchmaker deployment campaigns only on a belief it heard.
-#[test]
-#[should_panic(expected = "a matchmaker deployment campaigns only on a heard belief")]
-fn a_campaign_on_the_bootstrap_belief_fails_the_invariants() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
-    campaign(&mut n);
-    assert_eq!(n.role(), NodeRole::Candidate);
-    n.belief_source = BeliefSource::Bootstrap;
     n.assert_invariants();
 }
 
@@ -468,25 +448,6 @@ fn a_read_basis_moves_to_a_new_fence_at_the_same_ballot() {
     assert_eq!(n.read_basis().and_then(|b| b.fence), Some(Slot(4)));
     n.learn_read_basis(&cfg(&[0, 1, 2]), ballot(2, 1), Some(Slot(9)));
     assert_eq!(n.read_basis().and_then(|b| b.fence), Some(Slot(4)));
-}
-
-/// The matched reconfiguration fact survives a binding of the same
-/// configuration at or above it, and goes with any other configuration.
-#[test]
-fn the_matched_fact_follows_its_configuration() {
-    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 1);
-    n.adopt_configuration(cfg(&[0, 1, 2]), ballot(3, 0));
-    n.belief_fact = ballot(3, 0);
-    n.adopt_configuration(cfg(&[0, 1, 2]), ballot(3, 0));
-    assert_eq!(n.belief_fact, ballot(3, 0), "the same binding keeps it");
-    n.adopt_configuration(cfg(&[0, 1, 2]), ballot(5, 0));
-    assert_eq!(n.belief_fact, ballot(3, 0), "a later binding keeps it");
-    n.adopt_configuration(cfg(&[0, 1]), ballot(6, 0));
-    assert_eq!(
-        n.belief_fact,
-        Ballot::zero(),
-        "another configuration drops it"
-    );
 }
 
 // ---- the checks of #907 (core unit tests) and #1100 (contract) -------------

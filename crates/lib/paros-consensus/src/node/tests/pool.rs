@@ -94,59 +94,31 @@ fn a_reconfiguration_names_a_node_only_once_the_pool_admits_it() {
     let requests = drain_match_requests(&mut nodes[0]);
     let _ = matchmake(&mut mms, requests);
 
-    // Node 1 never heard of node 7: every campaign whose matchmakers name
-    // `C_new` is abandoned, never acted on.
-    let mut unknown = false;
-    for _ in 0..4 {
-        campaign(&mut nodes[1]);
-        let requests = drain_match_requests(&mut nodes[1]);
-        for reply in matchmake(&mut mms, requests) {
-            let step = nodes[1].on_match_reply(reply);
-            assert!(
-                !matches!(
-                    step,
-                    MatchStep::Completed { .. } | MatchStep::StaleConfiguration { .. }
-                ),
-                "a campaign never acts on a configuration naming an unknown node: {step:?}"
-            );
-            unknown |= step == MatchStep::UnknownMember;
-        }
-        let _ = drain(&mut nodes[1]);
-        if unknown {
-            break;
-        }
+    // Node 1 never heard of node 7: its campaign still completes, since
+    // `H_b` holds `C_new`, and node 7 joins its pool, because Phase 1 must
+    // ask it (MMP §3.2).
+    assert!(!nodes[1].pool().contains(&NodeId(7)));
+    campaign(&mut nodes[1]);
+    let requests = drain_match_requests(&mut nodes[1]);
+    let mut completed = false;
+    for reply in matchmake(&mut mms, requests) {
+        completed |= matches!(nodes[1].on_match_reply(reply), MatchStep::Completed { .. });
     }
-    assert!(unknown, "the unknown member abandons the campaign");
-    assert!(!nodes[1].matchmaking_pending());
-
-    // Once the pool admits node 7, the next campaign adopts `C_new`.
-    assert!(nodes[1].extend_pool(&[NodeId(7)]));
-    let mut adopted = false;
-    for _ in 0..4 {
-        campaign(&mut nodes[1]);
-        let requests = drain_match_requests(&mut nodes[1]);
-        for reply in matchmake(&mut mms, requests) {
-            let step = nodes[1].on_match_reply(reply);
-            assert_ne!(step, MatchStep::UnknownMember);
-            adopted |= matches!(step, MatchStep::StaleConfiguration { .. });
-        }
-        let _ = drain(&mut nodes[1]);
-        if adopted {
-            break;
-        }
-    }
+    assert!(completed, "the campaign completes");
     assert!(
-        adopted,
-        "the caught-up candidate adopts the effective configuration"
+        nodes[1].pool().contains(&NodeId(7)),
+        "a member of a configuration of H_b joins the pool"
     );
-    assert_eq!(nodes[1].acceptors(), &joined);
+    assert!(
+        sent_to(&drain(&mut nodes[1]), "Prepare").contains(&NodeId(7)),
+        "Phase 1 asks the new member"
+    );
 }
 
-/// A belief that names a node outside the pool abandons a campaign whose
-/// histories hold it, even with no reconfiguration in effect: Phase 1 would
-/// need that node's promise.
+/// A belief that names a node outside the pool, held in a campaign's
+/// histories, admits that node to the pool: Phase 1 needs its promise.
 #[test]
-fn a_prior_belief_naming_an_unknown_node_abandons_the_campaign() {
+fn a_prior_belief_naming_an_unknown_node_joins_the_pool() {
     let mut mms = registries(1);
     let stranger = cfg(&[0, 1, 7]);
     let _ = matchmake(
@@ -157,26 +129,17 @@ fn a_prior_belief_naming_an_unknown_node_abandons_the_campaign() {
         )],
     );
     let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3, 4], 1);
-    let mut steps = Vec::new();
-    for _ in 0..4 {
-        campaign(&mut n);
-        let requests = drain_match_requests(&mut n);
-        for reply in matchmake(&mut mms, requests) {
-            steps.push(n.on_match_reply(reply));
-        }
-        let _ = drain(&mut n);
-        if steps.contains(&MatchStep::UnknownMember) {
-            break;
-        }
-    }
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    let steps: Vec<MatchStep> = matchmake(&mut mms, requests)
+        .into_iter()
+        .map(|reply| n.on_match_reply(reply))
+        .collect();
     assert!(
-        steps.contains(&MatchStep::UnknownMember),
-        "the unknown member abandons the campaign: {steps:?}"
-    );
-    assert!(
-        !steps
+        steps
             .iter()
             .any(|s| matches!(s, MatchStep::Completed { .. })),
         "{steps:?}"
     );
+    assert!(n.pool().contains(&NodeId(7)));
 }

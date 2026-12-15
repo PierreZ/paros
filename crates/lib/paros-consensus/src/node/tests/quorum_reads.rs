@@ -838,26 +838,26 @@ fn a_token_in_use_is_a_result() {
 // ---- #890 (learner above the leader), option (b) ----------------------------
 
 /// Node 3 of `{1, 2, 3}` (pool `0..4`) campaigns on its belief, and the one
-/// matchmaker answers that node 2 reconfigured to `members` at a ballot
-/// below the campaign. The campaign is abandoned before any `Prepare`: the
-/// node keeps its promise of its own ballot, above the leader. Returns the
-/// node, its campaign ballot and the leader's ballot.
-fn stranded_learner(members: &[u64]) -> (ColocatedNode, Ballot, Ballot) {
+/// matchmaker refuses it as stale: the campaign is abandoned before any
+/// `Prepare`, and the node keeps its promise of its own ballot, above the
+/// leader that node 2 runs at a lower ballot. Returns the node, its
+/// campaign ballot and the leader's ballot.
+fn stranded_learner() -> (ColocatedNode, Ballot, Ballot) {
     let mut n = deployed_node(3, &[1, 2, 3], &[0, 1, 2, 3], 1);
     campaign(&mut n);
     let own = n.ballot();
     let lead = ballot(own.round, 2);
     assert!(lead < own, "the leader sits below the campaign");
     let _ = drain_match_requests(&mut n);
-    let history = BTreeMap::from([super::matchmaking::reconfigured(lead, members)]);
+    let refusal = MatchRefusal::Stale { highest: lead };
     assert_eq!(
-        n.on_match_reply(super::matchmaking::registered_with(
+        n.on_match_reply(match_reply(
             0,
+            3,
             own,
-            history,
-            Ballot::zero()
+            MatchOutcome::Refused(refusal.clone())
         )),
-        MatchStep::StaleConfiguration { newest: lead }
+        MatchStep::Refused(refusal)
     );
     let sent = drain(&mut n);
     assert!(
@@ -881,7 +881,7 @@ fn lead_beat(lead: Ballot, members: &[u64]) -> Message {
 /// (b), the node had no basis until a later leader change.
 #[test]
 fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
-    let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
+    let (mut n, own, lead) = stranded_learner();
     n.step(lead_beat(lead, &[0, 1, 2]));
     let sent = drain(&mut n);
     assert!(
@@ -929,7 +929,7 @@ fn a_learner_above_the_leader_by_its_own_unprepared_campaign_reads() {
 /// promise gives it no basis.
 #[test]
 fn a_rebooted_learner_keeps_the_strict_rule() {
-    let (n, own, lead) = stranded_learner(&[0, 1, 2]);
+    let (n, own, lead) = stranded_learner();
     let mut storage = MemStorage::for_node(3, &[1, 2, 3]);
     storage.config.nodes = (0..4).map(NodeId).collect();
     storage.config.matchmakers = vec![MatchmakerId(0)];
@@ -955,7 +955,7 @@ fn a_rebooted_learner_keeps_the_strict_rule() {
 /// is abandoned and the basis no longer counts.
 #[test]
 fn a_foreign_promise_ends_the_learner_exception() {
-    let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
+    let (mut n, own, lead) = stranded_learner();
     n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     n.quorum_read(1);
@@ -980,7 +980,7 @@ fn a_foreign_promise_ends_the_learner_exception() {
 /// member answers its own read with no fence, so its promise gates it.
 #[test]
 fn a_member_above_the_leader_takes_no_basis() {
-    let (mut n, _, lead) = stranded_learner(&[2, 3]);
+    let (mut n, _, lead) = stranded_learner();
     n.step(lead_beat(lead, &[2, 3]));
     let _ = drain(&mut n);
     assert!(
@@ -1035,17 +1035,18 @@ fn an_open_campaign_takes_no_basis() {
 /// the basis's configuration.
 #[test]
 fn a_foreign_promise_under_an_ignored_configuration_ends_the_exception() {
-    let (mut n, own, lead) = stranded_learner(&[0, 1, 2]);
+    let (mut n, own, lead) = stranded_learner();
     n.step(lead_beat(lead, &[0, 1, 2]));
     let _ = drain(&mut n);
     assert!(n.read_basis().is_some());
+    let before = n.acceptors_since();
     let foreign = ballot(own.round + 1, 1);
     n.step(prepare(1, foreign).config(cfg(&[0, 1, 4])));
     let _ = drain(&mut n);
     assert_eq!(n.hard_state().max_promised_ballot, foreign);
     assert_eq!(
         n.acceptors_since(),
-        lead,
+        before,
         "a configuration outside the pool is not adopted"
     );
     assert!(

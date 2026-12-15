@@ -1223,67 +1223,6 @@ fn a_retirement_check_ignores_a_naming_registration_below_its_floor() {
     );
 }
 
-/// A probe answer names the nodes the matchmaker holds retired among the
-/// members of the probe's configuration, of the effective configuration and
-/// of the highest registration, and no other (#1692 (no leader after a
-/// check of a named node)): a prober outside its belief learns from it that
-/// no matchmaker quorum may take that belief.
-#[test]
-fn a_probe_answer_names_the_retired_nodes_of_its_configurations() {
-    let mut mm = fresh(0);
-    mm.step(MatchRequest::reconfigure(
-        NodeId(1),
-        ballot(1, 1),
-        config(&[5, 6, 7]),
-        G0,
-    ));
-    mm.step(request(1, ballot(2, 1), &[6, 7, 8]));
-    drain(&mut mm);
-    let retired = |mm: &mut Matchmaker, members: &[u64]| {
-        mm.step(MatchRequest::probe(
-            NodeId(0),
-            ballot(3, 0),
-            config(members),
-            G0,
-        ));
-        let (writes, replies) = drain(mm);
-        assert!(writes.is_empty(), "a plain probe stages no write");
-        let MatchOutcome::Probed { retired, .. } = &replies[0].outcome else {
-            panic!("a probe is answered with a probe answer");
-        };
-        retired.clone()
-    };
-    assert!(
-        retired(&mut mm, &[4, 5, 6]).is_empty(),
-        "no node is retired yet"
-    );
-    for node in [4, 5, 9] {
-        mm.step(
-            MatchRequest::probe(NodeId(node), ballot(2, node), config(&[6, 7, 8]), G0)
-                .retiring(ballot(2, 1)),
-        );
-    }
-    drain(&mut mm);
-    assert_eq!(mm.feedback().retired, vec![NodeId(4), NodeId(5), NodeId(9)]);
-    assert_eq!(
-        retired(&mut mm, &[0, 1, 2]),
-        vec![NodeId(5)],
-        "the effective configuration names node 5"
-    );
-    assert_eq!(
-        retired(&mut mm, &[3, 4, 6]),
-        vec![NodeId(4), NodeId(5)],
-        "the belief names node 4, each node once, in order"
-    );
-    mm.step(request(2, ballot(5, 2), &[6, 7, 8]));
-    drain(&mut mm);
-    assert_eq!(
-        retired(&mut mm, &[0, 1, 2]),
-        vec![NodeId(5)],
-        "node 9, which no configuration of the answer names, is left out"
-    );
-}
-
 /// The accessors of a request's purpose read only their own variant.
 #[test]
 fn a_purpose_reports_only_its_own_fields() {

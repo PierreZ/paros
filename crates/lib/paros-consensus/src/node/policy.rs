@@ -95,10 +95,11 @@ impl ColocatedNode {
     }
 
     /// Campaign now, strictly above `seen`, as if the election clock had
-    /// just run out: a follower or a candidate opens a fresh campaign (or its
-    /// membership probe, the same path a timeout takes) at a round above
-    /// `seen.round`. A no-op on the leader and on a campaign that still waits
-    /// on its matchmakers (its ballot is already promised).
+    /// just run out: a follower or a candidate opens a fresh campaign (the
+    /// same path a timeout takes) at a round above `seen.round`. A no-op on
+    /// the leader, on a campaign that still waits on its matchmakers (its
+    /// ballot is already promised) and on a node whose retirement check is
+    /// open (the check is asked again).
     ///
     /// Always sound: any node may campaign at any time, at any fresh round,
     /// and a campaign costs availability only. Paxos safety never depends on

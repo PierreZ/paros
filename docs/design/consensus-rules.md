@@ -20,9 +20,9 @@ these rules updates this page.
   reconfiguration; the **effective configuration** is the highest-ballot reconfiguration the
   matchmakers report: a candidate takes the maximum over the answers it heard, and a handover's
   `close_stop` the maximum over its stop quorum, so a reconfiguration that only a minority
-  holds can become effective. A campaign whose histories name another abandons, adopts it and re-campaigns
-  (`MatchStep::StaleConfiguration`), unless it sits at or below a leadership the node knows won
-  (the probe floor, #278: a minority held it); beliefs never trigger that.
+  holds can become effective. A campaign never abandons on it (#1779 (remove the membership
+  probe)): any configuration is safe, since Phase 1 covers every configuration of `H_b` (MMP
+  §3.3), and the configuration of a campaign comes from outside (MMP §4.2).
 - **The stored configuration** (#1777 (campaign with the stored configuration), MMP §4.2: the
   configuration of a campaign comes from outside). A node stores the last configuration it
   heard or that the operator ordered (`WriteOp::StoredConfig`, `Storage::stored_config`,
@@ -30,26 +30,25 @@ these rules updates this page.
   members join the pool again. Any node of the pool campaigns with its stored configuration,
   a member or not; a node outside it waits two election timeouts, so a member wins first. A
   node whose retirement was checked never campaigns. An order is bound to no ballot, and the
-  next configuration the node hears (a beat, a probe) replaces it, so the owner sends it again
-  until it is in force. An order that no matchmaker quorum can take is probed again and falls
-  back (#1692). Decision: `journal-controller.md`, "Who chooses the
+  next configuration the node hears (a beat) replaces it, so the owner sends it again until it
+  is in force. An order that no matchmaker quorum can take is refused (#1692). A node that
+  stores no configuration campaigns with the bootstrap configuration, with no probe first
+  (#1779 (remove the membership probe)). Decision: `journal-controller.md`, "Who chooses the
   acceptor configuration".
-- **Membership probe** (`MembershipProbe`): an incarnation with no stored configuration boots
-  believing the bootstrap configuration and asks a matchmaker quorum for the effective one,
-  registering nothing, before its first campaign. A node only registers a belief it heard
-  or stored. A probe adopts a
-  reconfiguration only above what the node knows is in force, the fact its belief matches or
-  a leadership it knows won, never a campaign it only promised; a probe that closed with its
-  node outside still folds its late answers (#278). A re-ask also asks the matchmaker pool
-  outside the believed set; an outsider's answer counts only as a `Generation` refusal that
-  names a later set (#858 (boot from the cached registry)). A campaign's re-ask on an election
-  timeout does the same, and such a refusal abandons the campaign: a node that heard a belief
-  naming it skips the probe and campaigns on its boot-time set, which may be gone for good.
-  A retirement check's re-ask under a followed leader asks the members that did not agree and
-  every other matchmaker of the pool: a member that never installs (`Inactive` for good) holds
-  the check, and only a matchmaker that a handover moved on can name the set in force. A refusal
-  at the check's tag that names a later set moves the belief and ends the check; an outsider
-  counts only by a `Generation` refusal (#1734 (retire check stalls on an inactive matchmaker)).
+- **No membership probe** (#1779 (remove the membership probe), MMP §4.2): a node never asks
+  the matchmakers which configuration is in force; the only matchmaker round trip that is not
+  a campaign is the retirement check. A campaign's re-ask on an election timeout also asks the
+  matchmaker pool outside the believed set; an outsider's answer counts only as a `Generation`
+  refusal that names a later set (#858 (boot from the cached registry)), and such a refusal
+  abandons the campaign. A retirement check opens on a tag of its own (the next campaign
+  round, under the round floor), and a node whose check is open never campaigns: its election
+  clock asks the check again, the members that did not agree and every other matchmaker of the
+  pool. A member that never installs (`Inactive` for good) holds the check, and only a
+  matchmaker that a handover moved on can name the set in force. A refusal at the check's tag
+  that names a later set moves the belief; the check of the old set ends, and the node asks
+  the new set the same floor at once, on a fresh tag (a set that moves faster than the
+  operator comes back ended every check otherwise). An outsider counts only by a `Generation`
+  refusal (#1734 (retire check stalls on an inactive matchmaker)).
 - **A reconfiguration is a round change** (`ColocatedNode::reconfigure`): a configuration is bound
   to a ballot and never edited; the leader re-campaigns with `C_new`. **Removed is not shut
   down**: a removed node keeps answering Phase 1 for ballots it took part in (acceptor guards are
@@ -113,18 +112,12 @@ these rules updates this page.
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding
   it retired, while that matchmaker reports the reconfiguration as effective. So a node records
-  which matchmaker holds which node retired, from each `Retired` refusal and from each probe
-  answer, which names the retired nodes of the prober's belief, of the effective configuration
-  and of the highest registration (`RetiredHeard`, `MatchOutcome::Probed::retired`: a node
-  that only probes registers nothing, so only the probe teaches it); it
-  never adopts a configuration that those matchmakers leave with no quorum, and a belief that
-  no quorum can take is probed again and falls back, never below a leadership it knows won: to
-  an effective configuration a probe answer names, else to the won leadership's configuration,
-  else (a restarted node knows none) to the highest registration of either kind an answer names
-  (`MatchOutcome::Probed::latest`), else to the bootstrap. A leader refuses a reconfiguration
-  onto such a configuration (`ReconfigureRefusal::Retired`). One
-  refusal proves nothing: the others may still take the configuration (#1692 (no leader after a
-  check of a named node), `retire-takeover/`).
+  which matchmaker holds which node retired, from each `Retired` refusal (`RetiredHeard`). A
+  campaign on a configuration that those matchmakers leave with no quorum ends on their
+  refusals, and the owner orders another configuration (MMP §4.2); a leader refuses a
+  reconfiguration onto such a configuration (`ReconfigureRefusal::Retired`), and a node refuses
+  such an order. One refusal proves nothing: the others may still take the configuration
+  (#1692 (no leader after a check of a named node), `retire-takeover/`).
 - **Matchmaker sets are generations**: every matchmaking message is fenced by generation, the
   coordinator's `ReconfigureMatchmakers` too (#563: the node refuses an ask whose generation is
   no longer in force, so a re-ask the read left stale never starts a second handover);

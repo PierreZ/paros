@@ -123,7 +123,7 @@ Leg 4 makes the other legs mean something; leg 5 makes leg 2 a fact: the belief 
 configuration the floor was computed over. The fence of leg 4 covers every configuration the
 node was a member of *and* every one it registered that names it (`ColocatedNode::campaign`):
 a registration stays in the matchmakers' histories whether or not the campaign went on, so a
-candidate that abandoned at the matchmaking boundary (`StaleConfiguration`) is not retirable
+candidate that abandoned at the matchmaking boundary (a refused campaign) is not retirable
 below its own registration. That fence is durable (`WriteOp::RegistrationFence`, read back
 through `Storage::registration_fence`), so a restart keeps it. Leg 6 covers the registrations
 of *other* nodes: a node that missed a reconfiguration may register its stale belief above the
@@ -197,7 +197,7 @@ A node that stopped at the release instead left every later campaign short of a 
 |---|---|
 | The tally | `paros-consensus/src/collector.rs`: `Collector`, `covered`, `fold_ack`, `effective`, `GcStep` |
 | The wiring and retirement | `paros-consensus/src/node/gc.rs`: `resend_gc`, `gc_effective`, `may_retire`, `may_retire_heard`, `check_retirement`, `fence_registration` |
-| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `RetireCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer`, `tick_probe` |
+| The registration check | `paros-consensus/src/matchmaker.rs`: `highest_naming`, `retire`; `paros-consensus/src/matchmaking/retire_check.rs`: `RetireCheck`; `paros-consensus/src/node/matchmaking.rs`: `hear_named`, `fold_retire_answer` |
 | The retired record and its handover | `paros-consensus/src/matchmaker/state.rs`: `JournalScalars::retired`, `retired_in`; `paros-consensus/src/matchmaker/reconfigurer.rs`: `close_stop`; `paros-consensus/src/matchmaker/generation.rs`: the activation |
 | The floor on the beat, and the fence at a campaign | `paros-consensus/src/node/replication.rs`: `broadcast_heartbeat`; `paros-consensus/src/node/election.rs`: `campaign` |
 | A released slot that keeps answering | `paros-consensus/src/node/feedback.rs`: `retirement_unchecked`; `paros-controller/src/rules.rs`: rule 6; `consensus-sim/src/cluster/retire.rs`: `retire` |

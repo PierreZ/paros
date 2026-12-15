@@ -656,7 +656,7 @@ impl Matchmaker {
         let kind = match purpose {
             MatchPurpose::Register(kind) => kind,
             MatchPurpose::Probe | MatchPurpose::Retire { .. } => {
-                self.answer_probe(from, ballot, &config, generation, purpose);
+                self.answer_probe(from, ballot, generation, purpose);
                 return;
             }
         };
@@ -804,11 +804,11 @@ impl Matchmaker {
         );
     }
 
-    /// Answer a membership probe (#173): the effective configuration this
-    /// matchmaker durably holds, fenced by generation exactly as a
-    /// registration is, and **nothing registered** — no record, no raised
-    /// highest ballot. A probe below the watermark or at a stale ballot is
-    /// answered all the same: it asks for a fact, not a slot in the ledger.
+    /// Answer a probe: the highest registration that names the prober,
+    /// fenced by generation exactly as a registration is, and **nothing
+    /// registered** — no record, no raised highest ballot. A probe below
+    /// the watermark or at a stale ballot is answered all the same: it asks
+    /// for a fact, not a slot in the ledger.
     ///
     /// A retirement check ([`MatchPurpose::Retire`], #1002 (retire fence
     /// gaps)) names only the registrations at or above its floor; when none
@@ -817,17 +817,10 @@ impl Matchmaker {
     /// refused. The answer echoes the check's floor, so that the prober
     /// never takes a plain probe's answer for an agreement. A plain probe
     /// stages no write.
-    ///
-    /// The answer also names each node held retired that the prober's
-    /// belief (`config`), the effective configuration or the highest
-    /// registration names: the prober can then tell a belief that no
-    /// matchmaker quorum takes, even from outside it (#1692 (no leader
-    /// after a check of a named node)).
     fn answer_probe(
         &mut self,
         from: NodeId,
         ballot: Ballot,
-        config: &AcceptorConfig,
         generation: MatchmakerGeneration,
         purpose: MatchPurpose,
     ) {
@@ -849,20 +842,7 @@ impl Matchmaker {
             {
                 self.retire(from, watermark);
             }
-            let effective = self.hard_state.effective().cloned();
-            let latest = self
-                .registry()
-                .iter()
-                .next_back()
-                .map(|(ballot, registration)| (*ballot, registration.config.clone()));
-            let retired = self.retired_named(config, effective.as_ref(), latest.as_ref());
-            MatchOutcome::Probed {
-                effective,
-                latest,
-                named,
-                retiring,
-                retired,
-            }
+            MatchOutcome::Probed { named, retiring }
         };
         // A probe leaves the ledger as it found it; only a retirement check
         // that agreed stages one write, the scalars.
@@ -888,28 +868,6 @@ impl Matchmaker {
             outcome,
         });
         self.assert_invariants();
-    }
-
-    /// The nodes this matchmaker holds retired that `config`, `effective`
-    /// or `latest` names, in order: what a probe answer reports.
-    fn retired_named(
-        &self,
-        config: &AcceptorConfig,
-        effective: Option<&(Ballot, AcceptorConfig)>,
-        latest: Option<&(Ballot, AcceptorConfig)>,
-    ) -> Vec<NodeId> {
-        let named = |node: NodeId| {
-            config.contains(node)
-                || effective.is_some_and(|(_, c)| c.contains(node))
-                || latest.is_some_and(|(_, c)| c.contains(node))
-        };
-        self.hard_state
-            .journal
-            .retired
-            .iter()
-            .copied()
-            .filter(|node| named(*node))
-            .collect()
     }
 
     /// Record `node` as retired from the journal (#1002 (retire fence gaps)):

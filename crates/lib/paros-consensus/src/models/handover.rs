@@ -343,9 +343,6 @@ struct Reach {
     /// a GC raise collected the cursor between two pages, and the fold took
     /// the page (the wedge of the interaction verification, concern 2).
     campaign_page_jumped: u64,
-    /// A closed campaign found its belief stale against the effective
-    /// configuration (what `MatchStep::StaleConfiguration` fires on).
-    campaign_stale_belief: u64,
     /// A campaign was refused by a member of the set it addressed.
     campaign_refused: u64,
     /// A closed campaign judged its completeness against a registration
@@ -389,7 +386,6 @@ impl Reach {
             ("campaign_completed", self.campaign_completed),
             ("campaign_paged", self.campaign_paged),
             ("campaign_page_jumped", self.campaign_page_jumped),
-            ("campaign_stale_belief", self.campaign_stale_belief),
             ("campaign_refused", self.campaign_refused),
             (
                 "completeness_across_handover",
@@ -1399,9 +1395,6 @@ impl World {
             .take()
             .expect("a campaign closes only while open");
         self.reach.campaign_completed += 1;
-        if campaign.tally.stale_belief().is_some() {
-            self.reach.campaign_stale_belief += 1;
-        }
         let ballot = campaign.tally.ballot();
         let watermark = campaign.tally.watermark();
         let history = campaign.tally.history();
@@ -1444,8 +1437,7 @@ impl World {
         // least the highest reconfiguration a majority durably registered
         // below `b` — GC may have collected its record, a handover may have
         // replaced the generation that took it, and the scalar carries it
-        // across both. This is what `MatchStep::StaleConfiguration` fires
-        // on, so a belief can never reinstate a superseded configuration.
+        // across both.
         let effective = campaign.tally.effective().map(|(b, _)| *b);
         assert!(
             effective >= highest_reconfiguration,
@@ -2088,7 +2080,6 @@ fn handover_holds_under_seeded_chaos_and_converges() {
         total.campaign_completed += reach.campaign_completed;
         total.campaign_paged += reach.campaign_paged;
         total.campaign_page_jumped += reach.campaign_page_jumped;
-        total.campaign_stale_belief += reach.campaign_stale_belief;
         total.campaign_refused += reach.campaign_refused;
         total.completeness_across_handover += reach.completeness_across_handover;
         total.effective_outlived_its_record += reach.effective_outlived_its_record;
