@@ -60,7 +60,7 @@ every runtime that carries a task of the journal uses `rpc_config` of that
 journal: a runtime with a smaller frame drops a large packet. A task that
 does not keep up loses packets, never memory: its mailbox holds at most
 `MAILBOX_PACKETS` packets and `MAILBOX_FRAMES` frames of bytes. L27 of
-§12.6 lists these bounds and the bounds of the stores.
+`docs/design/known-limits.md` lists these bounds and the bounds of the stores.
 
 ## Reading order
 

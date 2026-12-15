@@ -28,7 +28,7 @@ handle, so a client of parosd can take the place of the handle later.
 
 `docs/design/journal-calls.md` says what each call
 promises, each refusal, and what "no answer" means for the caller. The
-limits of this version are in §12.6 of
+limits of this version are in "The journal library" of
 `docs/design/known-limits.md`: one writer, majorities only, a
 lost matchmaker store that is not healed under its id, one journal for each
 set of tasks, formats of version 0, and the simulation only (L29), with the

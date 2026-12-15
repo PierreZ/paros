@@ -6,9 +6,10 @@ here. Numbers are never used again: L3 to L14, L16, L18, L22, L23 and L28 are go
 
 ## The consensus core
 
-- **L1. The matchmaker is the registration matchmaker of the paper.** A campaign registers
-  its configuration at a matchmaker quorum, as MMP §3 has it. The full-MMP work (#1776 to
-  #1781) moves the choice of the acceptor configuration to the owner.
+- **L1. The membership probe and the effective configuration stay.** A node with no stored
+  configuration probes the matchmakers for the effective configuration before it campaigns,
+  a step that MMP does not have (MMP §4.2: the configuration comes from outside). #1779
+  (remove the probe and the effective configuration) decides it.
 - **L2. TLC traces are not replayed on the core as a conformance run.** The check goes the
   other way: each walk of `consensus-sim` is checked against its TLA+ model with TLC
   (`tests/traces.rs`), and each trace that TLC finds in a model becomes a red unit test before

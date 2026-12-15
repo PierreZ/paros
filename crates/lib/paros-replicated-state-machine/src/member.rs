@@ -42,7 +42,7 @@ pub struct Tunables {
     /// The most records one read asks for. Floor: above zero.
     pub read_max: usize,
     /// The most bytes of state in one chunk of a checkpoint run. Floor:
-    /// above zero. The default is the 8 KiB of `docs/knowledge/concepts/state-on-a-journal.md`.
+    /// above zero. The default is 8 KiB.
     pub chunk_bytes: usize,
 }
 

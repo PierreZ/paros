@@ -46,7 +46,7 @@ memory of the tests, and a client of parosd later all fit.
   the library.
 - With many writers, a checkpoint can starve: a record that lands between
   the read of the member and its run drops the run (`Error::NotTaken`).
-  This is the open point of the coordination store (§12, L14).
+  It is an open point.
 - Only the state machine truncates its journal. A journal that another
   client truncated to a position that no run covers stops a new member
   (`Error::Fold`).

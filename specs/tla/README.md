@@ -389,7 +389,7 @@ other campaign. With the rule, the campaign ends, and `Electable` still holds: a
 campaign only leaves its registrations where they are, as a slow campaign does.
 
 Two journal controllers (added on 2026-11-26 for open point 1 of #1564 (journal controller,
-version 1), `docs/design/journal-controller.md` §4.8.1). Two controllers with views of
+version 1), `docs/design/journal-controller.md`, "Two controllers"). Two controllers with views of
 different ages can give two orders at once: one retires a node, and the other orders a
 reconfiguration that names it. No single party then keeps the operator's half of the contract,
 so these checks set `OperatorRule = FALSE`, with `allTomb`, the abandon of #1065, two
