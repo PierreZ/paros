@@ -74,6 +74,27 @@ impl ColocatedNode {
         );
     }
 
+    /// The owner testimony (`WriteOp::Phase2Opened`): a node wins only at its
+    /// own promise, which never falls, a plain deployment never wins one, and
+    /// a matchmaker leader's testimony is its own won ballot.
+    fn assert_testimony_invariants(&self) {
+        assert!(
+            self.phase2_opened <= self.acceptor.promised(),
+            "the owner testimony is at or below the promise"
+        );
+        if self.matchmakers.is_none() {
+            assert!(
+                self.phase2_opened == Ballot::zero(),
+                "a plain deployment holds no owner testimony"
+            );
+        } else if self.role == NodeRole::Leader {
+            assert!(
+                self.phase2_opened == self.ballot,
+                "a leader's owner testimony is the ballot it won"
+            );
+        }
+    }
+
     /// Assert every cross-field invariant of the node's volatile state, plus
     /// each role's own. Most checks are O(1) or O(log n) (min-key probes);
     /// the role checkers add bounded structural scans over the retained log,
@@ -102,6 +123,7 @@ impl ColocatedNode {
                 "the believed matchmaker set is drawn from the matchmaker pool"
             );
         }
+        self.assert_testimony_invariants();
         // Ordering chain: only chosen slots are ever dropped, so the compaction
         // floor never passes the first unchosen slot.
         assert!(

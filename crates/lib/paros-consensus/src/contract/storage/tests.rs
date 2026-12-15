@@ -60,6 +60,7 @@ fn a_plain_store_boots_on_the_defaults() {
     assert_eq!(store.registration_fence(), Ballot::zero());
     assert_eq!(store.retire_mark(), RetireMark::default());
     assert_eq!(store.stored_config(), None);
+    assert_eq!(store.phase2_opened(), Ballot::zero());
     let node = ColocatedNode::new(&store, Limits::DEFAULT);
     assert_eq!(node.stored_config(), None);
     assert_eq!(node.registration_fence(), Ballot::zero());
@@ -82,4 +83,10 @@ fn a_matchmaker_store_without_its_retire_mark_is_refused() {
 #[should_panic(expected = "implements Storage::stored_config")]
 fn a_matchmaker_store_without_its_stored_configuration_is_refused() {
     let _ = SixMethods::with_matchmakers().stored_config();
+}
+
+#[test]
+#[should_panic(expected = "implements Storage::phase2_opened")]
+fn a_matchmaker_store_without_its_won_ballot_is_refused() {
+    let _ = SixMethods::with_matchmakers().phase2_opened();
 }

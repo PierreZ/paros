@@ -788,7 +788,7 @@ impl DecreeWorld {
                         faulty: page.faulty,
                         next_from_slot: page.next_from_slot,
                         // A single decree has no matchmakers.
-                        prepared: None,
+                        won: None,
                     }
                 }
                 PrepareOutcome::Refused | PrepareOutcome::BelowFloor => Message::Nack {

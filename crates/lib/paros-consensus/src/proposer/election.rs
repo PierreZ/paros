@@ -69,17 +69,17 @@ pub struct Election<Id, V> {
     /// the ballot of every registration naming it. Empty unless the caller
     /// marks some ([`Proposer::mark_abandonable`]).
     pub(super) abandonable: Abandonable<Id>,
-    /// The owner testimony each promiser gave at this ballot: at least the
-    /// highest ballot it opened Phase 1 at. The lowest report counts.
+    /// The owner testimony each promiser gave at this ballot: the highest
+    /// ballot at which it won Phase 1. The lowest report counts.
     pub(super) testimony: BTreeMap<Id, Ballot>,
 }
 
 impl<Id: Copy + Ord, V> Election<Id, V> {
     /// Drop from `prior` each abandonable configuration whose every ballot
-    /// its owner testified it never prepared: no such ballot opened Phase 1,
-    /// and none ever will (its owner promised this higher ballot first, and
-    /// a node opens Phase 1 only at its own promise), so the configuration
-    /// holds no vote that Phase 1 must find. Returns how many it dropped.
+    /// its owner testified it never won: no such ballot opened Phase 2, and
+    /// none ever will (its owner promised this higher ballot first, and a
+    /// node wins only at its own promise), so the configuration holds no
+    /// vote that Phase 1 must find. Returns how many it dropped.
     fn drop_abandoned(&mut self) -> usize {
         let testimony = &self.testimony;
         let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.abandonable)
@@ -550,7 +550,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     /// Mark the prior configurations that only abandoned ballots may have
     /// registered, each with the owner and the ballot of every registration
     /// naming it (the gone-node gap, PR #1064). Phase 1 drops one from
-    /// `H_b` once every owner testifies it never prepared at its ballot
+    /// `H_b` once every owner testifies it never won at its ballot
     /// ([`Self::note_testimony`]).
     ///
     /// # Panics
@@ -584,10 +584,10 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
         e.drop_abandoned();
     }
 
-    /// Count `from`'s owner testimony at `ballot`: at least the highest
-    /// ballot it opened Phase 1 at. Only a testimony given with a promise of
-    /// this campaign's ballot counts (the promise is what stops the owner
-    /// from preparing a lower ballot later); any other is ignored. A
+    /// Count `from`'s owner testimony at `ballot`: the highest ballot at
+    /// which it won Phase 1. Only a testimony given with a promise of this
+    /// campaign's ballot counts (the promise is what stops the owner from
+    /// winning a lower ballot later); any other is ignored. A
     /// configuration whose every abandonable ballot is now testified leaves
     /// `H_b`.
     ///
@@ -595,7 +595,7 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
     ///
     /// If an assertion on its own invariants, preconditions or postconditions
     /// fails: a programmer error, never an operating condition.
-    pub(crate) fn note_testimony(&mut self, from: Id, ballot: Ballot, prepared: Ballot) {
+    pub(crate) fn note_testimony(&mut self, from: Id, ballot: Ballot, won: Ballot) {
         let Some(e) = self.election.as_mut() else {
             return;
         };
@@ -606,9 +606,9 @@ impl<Id: Copy + Ord, V: Clone + PartialEq> Proposer<Id, V> {
             // ballot (`mark_abandonable`).
             return;
         }
-        let slot = e.testimony.entry(from).or_insert(prepared);
-        *slot = (*slot).min(prepared);
-        assert!(*slot <= prepared, "the lowest testimony counts");
+        let slot = e.testimony.entry(from).or_insert(won);
+        *slot = (*slot).min(won);
+        assert!(*slot <= won, "the lowest testimony counts");
         let dropped = e.drop_abandoned();
         probe!(
             sometimes,

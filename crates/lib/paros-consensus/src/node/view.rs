@@ -136,6 +136,15 @@ impl ColocatedNode {
         self.belief_source
     }
 
+    /// The owner testimony (the gone-node gap, PR #1064): the highest ballot
+    /// at which this node won Phase 1, as the store holds it once the
+    /// pending writes land. A `Promise` carries it on a matchmaker
+    /// deployment. Zero on plain Multi-Paxos and on a node that never won.
+    #[must_use]
+    pub fn phase2_opened(&self) -> Ballot {
+        self.phase2_opened
+    }
+
     /// The configuration this node stores for its next campaign (#1777
     /// (campaign with the stored configuration)), as the store holds it
     /// once the pending writes land. `None` on plain Multi-Paxos and on a

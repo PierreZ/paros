@@ -141,6 +141,15 @@ pub enum WriteOp {
     /// that raises it sends its registration in the same batch, and a crash
     /// must not leave the registration out with the fence lost.
     RegistrationFence(Ballot),
+    /// Write the durable **owner testimony** (the gone-node gap, PR #1064):
+    /// this node won Phase 1 at `ballot`, the highest ballot it ever won. Read
+    /// back through [`crate::Storage::phase2_opened`]. Emitted by the node's
+    /// wiring when a campaign wins, and only on a matchmaker deployment:
+    /// plain Multi-Paxos never writes it. Synced: the win sends its first
+    /// `Accept` in the same batch, and a crash must not leave an `Accept`
+    /// out with the testimony lost, or a candidate could skip a
+    /// configuration that holds its vote.
+    Phase2Opened(Ballot),
     /// Write the durable **retire mark** (#1002 (retire fence gaps)): every
     /// matchmaker agreed that this node may retire. Read back through
     /// [`crate::Storage::retire_mark`]. Only a matchmaker deployment writes
@@ -240,7 +249,7 @@ impl MustSync {
 impl WriteOp {
     /// Whether this op requires an fsync (a promise-raise, an accepted or
     /// learned record, a truncate, a trim-point jump, or a registration
-    /// fence, a retire mark or a stored configuration).
+    /// fence, a won ballot, a retire mark or a stored configuration).
     #[must_use]
     pub fn needs_sync(&self) -> bool {
         matches!(
@@ -250,6 +259,7 @@ impl WriteOp {
                 | WriteOp::Truncate { .. }
                 | WriteOp::TrimmedTo { .. }
                 | WriteOp::RegistrationFence(_)
+                | WriteOp::Phase2Opened(_)
                 | WriteOp::RetireMark(_)
                 | WriteOp::StoredConfig(_)
         )

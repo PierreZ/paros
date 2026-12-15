@@ -702,7 +702,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
         from_slot: Slot(1),
         accepted: reported,
         next_from_slot: None,
-        prepared: None,
+        won: None,
     });
     assert_eq!(x.role, NodeRole::Leader, "the healthy win goes through");
     assert!(

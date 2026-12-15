@@ -163,8 +163,8 @@ use crate::contract::limits::REGISTRY_PAGE;
 /// its effective configuration (the highest reconfiguration) is the same.
 /// The owner's lowest record is what the candidate's owner testimony needs
 /// ([`crate::matchmaking::Matchmaking::abandonable`]): an owner that never
-/// opened Phase 1 at or above its lowest ballot naming a configuration
-/// opened none of its ballots naming it. Without it, a stale campaign that
+/// won Phase 1 at or above its lowest ballot naming a configuration won at
+/// none of its ballots naming it. Without it, a stale campaign that
 /// repeats the floor leader's configuration hid the floor's record, and a
 /// candidate dropped a configuration a decided value lived in (witness
 /// canary seed 302539344398330003 on 02e6c0b: two values chosen at slot 3).

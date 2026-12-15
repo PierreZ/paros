@@ -688,3 +688,72 @@ fn an_own_write_of_the_chosen_command_at_a_chosen_slot_lands() {
     nodes[1].record_accepted(Slot(0), ballot(9, 1), chosen.clone());
     assert_eq!(nodes[1].chosen_at(Slot(0)), Some(&chosen));
 }
+
+#[test]
+#[should_panic(expected = "the owner testimony is at or below the promise")]
+fn an_owner_testimony_above_the_promise_fails_the_invariants() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    n.phase2_opened = ballot(5, 1);
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "a plain deployment holds no owner testimony")]
+fn a_plain_owner_testimony_fails_the_invariants() {
+    let mut n = node(1, &[0, 1, 2]);
+    n.step(prepare(2, ballot(5, 2)));
+    n.phase2_opened = ballot(5, 2);
+    n.assert_invariants();
+}
+
+#[test]
+#[should_panic(expected = "a leader's owner testimony is the ballot it won")]
+fn a_leader_without_its_owner_testimony_fails_the_invariants() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2], 1);
+    campaign(&mut n);
+    let own = n.ballot();
+    drain_match_requests(&mut n);
+    let _ = n.on_match_reply(super::matchmaking::registered(
+        0,
+        own,
+        &[(Ballot::zero(), cfg(&[0, 1, 2]))],
+        Ballot::zero(),
+    ));
+    n.step(promise(0, own));
+    assert!(n.is_leader());
+    n.phase2_opened = Ballot::zero();
+    n.assert_invariants();
+}
+
+/// The read half of the owner testimony pair: a plain store holds none.
+#[test]
+#[should_panic(expected = "a plain deployment holds no won ballot")]
+fn a_plain_store_with_a_won_ballot_refuses_to_boot() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.hard_state.max_promised_ballot = ballot(2, 1);
+    storage.phase2_opened = ballot(2, 1);
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// The read half of the owner testimony pair: a node wins only at its own
+/// promise, so a won ballot above the durable promise is a broken store.
+#[test]
+#[should_panic(expected = "is at or below the durable promise")]
+fn a_won_ballot_above_the_promise_refuses_to_boot() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.nodes = vec![NodeId(0), NodeId(1), NodeId(2)];
+    storage.config.matchmakers = vec![MatchmakerId(0)];
+    storage.hard_state.max_promised_ballot = ballot(2, 1);
+    storage.phase2_opened = ballot(3, 1);
+    let _ = ColocatedNode::new(&storage, Limits::DEFAULT);
+}
+
+/// The write half of the owner testimony pair: a persisted won ballot only
+/// rises.
+#[test]
+#[should_panic(expected = "a persisted won ballot only rises")]
+fn a_won_ballot_never_falls_in_the_store() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
+    storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
+}
