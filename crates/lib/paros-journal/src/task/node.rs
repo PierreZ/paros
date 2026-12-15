@@ -84,10 +84,10 @@ struct Node<'a, S, N> {
     declared: Option<Declared>,
     /// The beats since this node last declared as the leader.
     beats_since_declared: u64,
-    /// The moves that this node started in this run of its task, by the
-    /// ballot of each, whose target shard it declared and did not end yet
-    /// ([`crate::shard`]).
-    started_moves: BTreeSet<Ballot>,
+    /// The configurations that this node registered at the matchmakers in
+    /// this run of its task, each with the highest ballot that registered
+    /// it, whose shard it declared and did not end yet ([`crate::shard`]).
+    registered: BTreeMap<Vec<NodeId>, Ballot>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -190,7 +190,7 @@ where
         next_read: 0,
         declared: None,
         beats_since_declared: 0,
-        started_moves: BTreeSet::new(),
+        registered: BTreeMap::new(),
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -284,7 +284,8 @@ where
     /// declares again when it leads again.
     fn declare(&mut self) {
         self.declare_view(false);
-        self.end_passed_moves();
+        self.declare_campaign();
+        self.end_passed_registrations();
     }
 
     /// [`Self::declare`], also when the view did not change: the feedback
@@ -293,7 +294,8 @@ where
     /// deposed leader declared its view since ([`crate::shard`]).
     fn declare_now(&mut self) {
         self.declare_view(true);
-        self.end_passed_moves();
+        self.declare_campaign();
+        self.end_passed_registrations();
     }
 
     /// Declares the view of this leader: when `always`, or when it changed,
@@ -343,43 +345,77 @@ where
     /// this node is a candidate and declares nothing. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
-    /// The target also gets a shard of its own, which this node ends only
-    /// once a garbage-collection floor above `ballot` is effective
-    /// ([`Self::end_passed_moves`]). Until then, the registration of the
-    /// target can sit at a minority of the matchmakers: a later leader
-    /// whose campaign met none of them declares its own view in place of
-    /// this one, while every later campaign that meets one of them needs a
-    /// majority of the target (MMP §3.2).
+    /// The target also gets the shard of a registration
+    /// ([`Self::declare_registration`]).
     fn declare_reconfiguration(&mut self, ballot: Ballot, from: &[NodeId], target: &[NodeId]) {
         if !moonpool_buggify::shard::is_active() {
             return;
         }
         let host = |address: &Address| self.network.host(address);
         let from = shard::hosts(self.config, from, &host);
-        let target = shard::hosts(self.config, target, &host);
-        shard::declare_nodes(self.config, &from, Some(&target));
-        shard::declare_move(self.config, self.id, ballot, &target);
-        probe!(
-            reachable,
-            "paros-journal: a node declares the shard of its move"
-        );
-        self.started_moves.insert(ballot);
+        let hosts = shard::hosts(self.config, target, &host);
+        shard::declare_nodes(self.config, &from, Some(&hosts));
+        self.declare_registration(ballot, target);
         self.declared = None;
     }
 
-    /// Ends the shard of each move that this node started and that a
-    /// garbage-collection floor passed: the one this node made effective
-    /// as the leader, or the highest one a leader's beat carried.
-    fn end_passed_moves(&mut self) {
+    /// Declares the configuration of the campaign of this node, if it has
+    /// one ([`Self::declare_registration`]). The loop declares after the
+    /// persist of a batch and before its send, so the registration of the
+    /// campaign leaves only once the simulation holds on it.
+    fn declare_campaign(&mut self) {
+        if !moonpool_buggify::shard::is_active() {
+            return;
+        }
+        let Some(campaign) = self.core.matchmaking_role() else {
+            return;
+        };
+        let (ballot, members) = (campaign.ballot(), campaign.config().members().to_vec());
+        self.declare_registration(ballot, &members);
+    }
+
+    /// Declares the configuration `members` that this node registers at
+    /// `ballot`, in a shard of its own, until a garbage-collection floor
+    /// above the highest ballot that registered it is effective
+    /// ([`Self::end_passed_registrations`]). Until then each later campaign
+    /// that meets the registration at one matchmaker needs a majority of
+    /// `members` (MMP §3.2), whoever leads: the shard of the nodes names
+    /// only what the leader knows is in force. A stale campaign (a node
+    /// outside the configuration in force, with an old stored
+    /// configuration) can register an old configuration above the floor of
+    /// the leader, so a configuration is needed again after the leader
+    /// dropped it.
+    fn declare_registration(&mut self, ballot: Ballot, members: &[NodeId]) {
+        if let Some(highest) = self.registered.get_mut(members) {
+            *highest = (*highest).max(ballot);
+            return;
+        }
+        let host = |address: &Address| self.network.host(address);
+        let hosts = shard::hosts(self.config, members, &host);
+        shard::declare_registration(self.config, self.id, members, &hosts);
+        probe!(
+            reachable,
+            "paros-journal: a node declares the shard of its registration"
+        );
+        self.registered.insert(members.to_vec(), ballot);
+    }
+
+    /// Ends the shard of each configuration that this node registered and
+    /// that a garbage-collection floor passed: the one this node made
+    /// effective as the leader, or the highest one a leader's beat carried.
+    fn end_passed_registrations(&mut self) {
         let floor = self
             .core
             .gc_effective()
             .map(|(floor, _)| floor)
             .max(self.core.gc_floor_heard());
-        for ballot in shard::passed(&self.started_moves, floor) {
-            probe!(reachable, "paros-journal: a floor ends the shard of a move");
-            shard::end_move(self.config, self.id, ballot);
-            self.started_moves.remove(&ballot);
+        for members in shard::passed(&self.registered, floor) {
+            probe!(
+                reachable,
+                "paros-journal: a floor ends the shard of a registration"
+            );
+            shard::end_registration(self.config, self.id, &members);
+            self.registered.remove(&members);
         }
     }
 
