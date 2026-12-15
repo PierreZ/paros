@@ -105,7 +105,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         successor: None,
         lost: false,
         retired: Vec::new(),
-        effective: Some((since, config.clone())),
+        reconfigured: Some((since, config.clone())),
     }
 }
 
@@ -224,7 +224,7 @@ fn stuck_matchmaker(view: &mut View, next: &AcceptorConfig, bound: Ballot, spare
     let spare = MatchmakerFeedback {
         id: MatchmakerId(3),
         active: false,
-        effective: None,
+        reconfigured: None,
         ..matchmaker(3, next, bound)
     };
     for _ in 0..POLICY.install_ticks {

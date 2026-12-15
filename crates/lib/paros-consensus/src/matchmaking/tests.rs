@@ -52,7 +52,6 @@ fn page(from: Ballot, history: &[(Ballot, Registration)], watermark: Ballot) -> 
         history: history.iter().cloned().collect(),
         next_from_ballot: None,
         gc_watermark: watermark,
-        effective: None,
     }
 }
 
@@ -73,7 +72,6 @@ fn a_reply_decodes_to_its_sender_and_page() {
             history: BTreeMap::new(),
             next_from_ballot: None,
             gc_watermark: b(1),
-            effective: None,
         },
     };
     let (from, decoded) = RegisteredPage::from_reply(reply);

@@ -372,12 +372,12 @@ fn configurations_in_force_drop_the_prior_ones_once_the_floor_is_effective() {
     let outside = nodes[2].feedback();
     assert_eq!(outside.acceptors, cfg(&[0, 1]));
     assert!(!outside.acceptors.contains(NodeId(2)));
-    // A matchmaker reports the effective configuration of the journal.
+    // A matchmaker reports the newest reconfiguration of the journal.
     let mm = mms[0].feedback();
     assert_eq!(mm.id, mms[0].id());
     assert!(mm.active);
     assert_eq!(mm.set, *mms[0].set());
-    assert_eq!(mm.effective.map(|(_, c)| c), Some(cfg(&[0, 1])));
+    assert_eq!(mm.reconfigured.map(|(_, c)| c), Some(cfg(&[0, 1])));
     let requests = gc_requests(&mut nodes[0]);
     let acks = answer(&mut mms, &requests);
     let _ = nodes[0].on_gc_ack(&acks[0]);

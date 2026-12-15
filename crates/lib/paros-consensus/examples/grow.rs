@@ -602,12 +602,12 @@ fn read_the_feedback(cluster: &mut Cluster) {
     assert!(windows >= 2);
     println!("   node 1 leads, floor {floor}; node 5 missed {windows} windows in a row");
 
-    // The matchmakers report the configuration in force; it is the
-    // leader's.
+    // The matchmakers report the newest reconfiguration they keep; it is
+    // the leader's configuration.
     let reported = cluster.matchmaker(M1).feedback();
     assert!(reported.active);
     assert_eq!(
-        reported.effective.map(|(_, config)| config).as_ref(),
+        reported.reconfigured.map(|(_, config)| config).as_ref(),
         Some(&feedback.acceptors)
     );
     // A proxy leader reports the last leadership it worked for: never one

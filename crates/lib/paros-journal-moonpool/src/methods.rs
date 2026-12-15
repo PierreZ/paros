@@ -375,7 +375,7 @@ mod tests {
             successor: None,
             lost: false,
             retired: Vec::new(),
-            effective: None,
+            reconfigured: None,
         }
     }
 

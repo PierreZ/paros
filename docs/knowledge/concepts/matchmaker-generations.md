@@ -105,8 +105,8 @@ sequenceDiagram
   Phase-2 quorum, so the published successor is always the chosen set, never a proposal.
 - **No ballot reuse.** A rebooted reconfigurer must never reuse a decree ballot of its earlier
   run; each run carries a new run id in its ballots (`specs/tla/decree-restart/`, `run`).
-- **The fact survives.** The effective configuration and the watermark are carried into every
-  successor generation ([configuration GC](configuration-gc.md)).
+- **The facts survive.** The registrations above the watermark, the watermark and the retired
+  nodes are carried into every successor generation ([configuration GC](configuration-gc.md)).
 
 Every matchmaking message is fenced by generation, so a candidate can never mix answers of two
 generations in one quorum.

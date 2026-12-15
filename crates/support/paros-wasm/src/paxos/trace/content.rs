@@ -97,9 +97,7 @@ fn match_reply(answer: &MatchReply) -> Content {
     let ballot = show_ballot(answer.ballot);
     let mut fields = vec![field("ballot", ballot_text(answer.ballot))];
     let voice = match &answer.outcome {
-        MatchOutcome::Registered {
-            history, effective, ..
-        } => {
+        MatchOutcome::Registered { history, .. } => {
             fields.insert(0, field("answer", "registered"));
             let older: Vec<String> = history
                 .iter()
@@ -112,16 +110,6 @@ fn match_reply(answer: &MatchReply) -> Content {
                 })
                 .collect();
             fields.push(field("lower ballots", list_or(&older, "none")));
-            if let Some((at, config)) = effective {
-                fields.push(field(
-                    "in use",
-                    format!(
-                        "{} since {}",
-                        show_members(config.members()),
-                        show_ballot(*at)
-                    ),
-                ));
-            }
             if history.is_empty() {
                 format!("I wrote down ballot {ballot}. I hold no lower ballot.")
             } else {
@@ -1111,17 +1099,16 @@ mod tests {
     }
 
     #[test]
-    fn a_registered_reply_names_the_lower_ballots_and_the_set_in_use() {
-        let registered = |history, effective| {
+    fn a_registered_reply_names_the_lower_ballots() {
+        let registered = |history| {
             match_reply(&reply(MatchOutcome::Registered {
                 from_ballot: ballot(0, 0),
                 history,
                 next_from_ballot: None,
                 gc_watermark: ballot(0, 0),
-                effective,
             }))
         };
-        let first = registered(BTreeMap::new(), None);
+        let first = registered(BTreeMap::new());
         assert_eq!(
             first.fields,
             vec![
@@ -1142,13 +1129,10 @@ mod tests {
                 kind: RegistrationKind::Belief,
             },
         );
-        let later = registered(history, Some((ballot(1, 1), acceptors(&[1, 2, 3]))));
+        let later = registered(history);
         assert_eq!(
             later.fields[2..],
-            [
-                field("lower ballots", "1.1 → {1, 2, 3}"),
-                field("in use", "{1, 2, 3} since 1.1"),
-            ]
+            [field("lower ballots", "1.1 → {1, 2, 3}")]
         );
         assert_eq!(
             later.voice,

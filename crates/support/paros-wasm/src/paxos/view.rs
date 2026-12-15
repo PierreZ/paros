@@ -500,8 +500,7 @@ pub enum MatchmakerPhaseView {
 pub enum RegistrationKindView {
     /// A candidate registered the configuration it believed was in force.
     Belief,
-    /// A leader registered an operator's explicit change. The highest of these
-    /// is the effective configuration.
+    /// A leader registered an operator's explicit change.
     Reconfiguration,
 }
 

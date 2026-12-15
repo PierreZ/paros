@@ -32,7 +32,7 @@ old configuration chose, so it fills the slot with a `Noop`.
 | Role | State | Durable? |
 |---|---|---|
 | Leader (`Collector`) | the fence, the prior configurations `H_b`, the chosen indices reported by `C_b`, the matchmakers that acked the floor | no |
-| Matchmaker | the GC watermark `w`; the effective configuration, which the watermark never touches | yes, before it acks |
+| Matchmaker | the GC watermark `w` | yes, before it acks |
 | Node | `last_member_ballot`, its belief and the ballot it is bound to (`acceptors_since`) | no |
 | Operator (the tenant coordinator in a cell) | the effective watermark it read from the leader's `Inspect` | no |
 
@@ -104,9 +104,10 @@ A floor is effective only once a matchmaker quorum acked it, so every future mat
 meets that quorum, and the **maximum** watermark filters every future `H` ([MMP §3.4]). [MMP
 Appendix A] extends the safety proof to the collected configurations.
 
-**GC never forgets the configuration in force.** The floor routinely rises over the last
-reconfiguration's record. The matchmakers keep the fact as a durable scalar,
-`MatchmakerHardState::effective`, that the watermark never touches (review finding P1).
+**GC collects every record below the floor.** The floor routinely rises over the last
+reconfiguration's record. Nothing needs it: a node campaigns with the configuration it stores,
+never with one the registry names ([MMP §4.2]), and a matchmaker that refuses a stale stored
+configuration names the newest registration it keeps (`MatchRefusal::Released`).
 
 **Retirement carries the evidence.** `may_retire(w)` holds only when all six legs hold:
 
@@ -148,12 +149,12 @@ every configuration below it forgotten, never that no configuration above it nam
 operator retires no node that a reconfiguration it asked for above the floor names, and asks no
 check of one. Two operators can still do it: a check that fails at the one matchmaker that took a
 reconfiguration naming the node leaves the matchmakers that agreed holding the node retired,
-while that matchmaker reports the reconfiguration as effective. A node records which matchmaker
-holds which node retired, from each `Retired` refusal; it never adopts a configuration that those
-matchmakers leave with no quorum, and falls back from such a belief, never below a leadership it
-knows won (#1692 (no leader after a check of a named node),
-`specs/tla/retire-takeover/`). This rule is paros's, not the paper's: [MMP] has no
-retirement record, and its effective configuration is the one a leader chose.
+while that matchmaker still holds the reconfiguration. A node records which matchmaker holds
+which node retired, from each `Retired` refusal; once those matchmakers leave its stored
+configuration with no quorum, it stores the newest registration a refusal names instead (#1692
+(no leader after a check of a named node), `specs/tla/retire-takeover/`). This rule is paros's,
+not the paper's: [MMP] has no retirement record, and its configuration is the one a leader
+chose.
 
 **A released slot is not a retirement.** The leader's beat carries the floor it made effective
 (`Heartbeat::gc_floor`). A node whose slot the coordinator released without a `Retire` keeps
@@ -269,6 +270,7 @@ A node that stopped at the release instead left every later campaign short of a 
 [MMP]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §3.4]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §3.5]: ../../references/papers/matchmaker-paxos/transcript.md
+[MMP §4.2]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §4.5]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP §7.1]: ../../references/papers/matchmaker-paxos/transcript.md
 [MMP Appendix A]: ../../references/papers/matchmaker-paxos/transcript.md

@@ -442,8 +442,8 @@ pub fn matchmakers_in_force(view: &View, policy: &Policy) -> Option<MatchmakerSe
 }
 
 /// Rule 3: no set in force ([`set_in_force`]), or one member of its
-/// majority holds a configuration in force above the one the leader
-/// believes.
+/// majority keeps a reconfiguration registered above the ballot the
+/// leader's configuration is bound to.
 fn matchmakers_hold(
     in_force: Option<&(&MatchmakerSet, Vec<&MatchmakerFeedback>)>,
     leader: &NodeFeedback,
@@ -453,7 +453,7 @@ fn matchmakers_hold(
     };
     voters.iter().any(|feedback| {
         feedback
-            .effective
+            .reconfigured
             .as_ref()
             .is_some_and(|(ballot, _)| *ballot > leader.since)
     })

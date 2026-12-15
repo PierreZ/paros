@@ -181,7 +181,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | Single-decree Paxos | `decree.rs` | `decree/` | #1186 (rework 1.15), done |
 | Plain Multi-Paxos, with the majority and the grid | `node.rs`, `proposer/`, `acceptor.rs`, `replica.rs`, `membership/` | `multi-paxos/` | #1185 (rework 1.14), done |
 | Matchmaker Paxos | `matchmaking.rs`, `matchmaker.rs`, `collector.rs` | `matchmaker/` | #1200 (TLA+ model Matchmaker Paxos), done |
-| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
+| The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | `node/recover.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | `grid-recover/` | #1787 (Compartmentalized C1), done |
 | The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
@@ -585,11 +585,11 @@ A matchmaker serves one journal, like the model. `handover/` (#1766 (matchmaker 
 owner)) carries the floor and the registrations the same way, with owners, targets and lost
 stores.
 
-### `handover-scalars/`: the retirement records and the effective configuration across a handover, for #1230 (rules no check tests)
+### `handover-scalars/`: the retirement records across a handover, for #1230 (rules no check tests)
 
 `handover-gc/` carries the GC floor and the registrations across one handover of a matchmaker
-set. A journal's scalars (`JournalScalars`, `matchmaker/state.rs`) hold two more things that
-cross the handover, and this model checks both. It is the same handover, from `{X, Y, Z}` to
+set. A journal's scalars (`JournalScalars`, `matchmaker/state.rs`) hold one more thing that
+crosses the handover, the retired nodes, and this model checks it. It is the same handover, from `{X, Y, Z}` to
 `{Y, Z, W}`: a member of `M0` freezes and reports, the successor state is built from a majority
 of reports (`close_stop`), and a member of `M1` activates with that state merged into its own.
 
@@ -597,22 +597,16 @@ of reports (`close_stop`), and a member of `M1` activates with that state merged
   retired, for good (a removed node id is never booked again, `retire-fence/`,
   `Rebook = FALSE`). A check completes only when every matchmaker of one generation agreed
   (`RetireCheck`). The close takes the union of the retired nodes of the reports.
-- **The effective configuration**: the highest ballot of a reconfiguration registration that a
-  matchmaker took. The GC floor drops registrations but never this scalar, and the close takes
-  the maximum of the reports. Two ballots; ballot 1 reconfigures.
 
 | Constant | Values |
 |---|---|
 | `Ask` | `all`: a check completes when every matchmaker of its generation agreed (the code). `quorum`: a majority is enough. |
 | `Frozen` | `FALSE`: a frozen member answers no check (`generation_refusal`, the code). `TRUE`: it answers, after its report left. |
 | `Close` | `merge`: the retired nodes of every report of the stop quorum (the code). `one`: the retired nodes of one report. |
-| `Eff` | `scalar`: the successor's effective configuration is the maximum of the reports' scalars (the code). `history`: it is the highest reconfiguration among the registrations carried above the floor. |
 
 The invariants: `RetireHeld` (a completed retirement is held by every member that serves its
-generation or a later one), `RetireCarried` (the same, for the later generation only) and
-`EffCarried` (a reconfiguration registered at a majority is
-the effective configuration, or a later one, at each member of a later generation and at a
-member of each serving majority of its own generation). The `pass` checks also check
+generation or a later one) and `RetireCarried` (the same, for the later generation only). The
+`pass` checks also check
 `RegsAboveFloor`, `ActiveInSet` and `ChosenOnce`, which make each guard of the model necessary
 (#1345 (guards that survive mutation)).
 
@@ -626,9 +620,7 @@ Results (`handover-scalars/checks.txt`):
 | `quorum_merge` | a majority completes a check, the close merges | `RetireCarried` pass |
 | `quorum_one` | a majority completes a check, the close takes one report | `RetireCarried` violation |
 | `reach_retire` | reachability: a retirement completes at generation 0 and every member of `M1` is active | violation (reached) |
-| `effective` | the code | `EffCarried` pass (246 thousand states) |
-| `eff_history` | the successor rebuilds the effective configuration from the registrations | `EffCarried` violation |
-| `reach_eff` | reachability: a report whose floor passed the matched reconfiguration | violation (reached) |
+| `floor` | two ballots, GC floors, no retirement | `RegsAboveFloor`, `FloorMatched`, `NoServeNoChange` pass (212 thousand states) |
 
 What the model finds: no rule of the code is refuted. The record crosses the handover because
 of two rules together: a check needs every matchmaker, and a frozen matchmaker answers none.
@@ -645,10 +637,6 @@ The traces of the controls:
   takes the reports of `Y` and `Z`, and `W` activates with no record of `n`.
 - `quorum_one`: `X` and `Z` agree and the check completes on a majority. `Y` and `Z` freeze, and
   the close takes the report of `Y` only, which holds no record.
-- `eff_history`: ballot 1 (a reconfiguration) is registered at a majority, ballot 2 is matched
-  and its GC raises the floor of the stop quorum to 2, which drops the registration of
-  ballot 1. The close finds no reconfiguration above the floor, and `M1` holds no effective
-  configuration. This is the reason for the scalar (`JournalScalars::effective`).
 
 Not in the model: the registrations that block a retirement (`retire-fence/` checks that rule),
 Phase 1, the decree that chooses the successor, lost matchmaker state and more than one handover.
@@ -1414,9 +1402,8 @@ matchmaker acks, and `a1` and `a2` retire. A new ballot that hears the two other
 
 Not in the model: Multi-Paxos (more than one slot), the matchmaker generations and the handover
 (`handover-gc/`, `handover/`), Phase-1 bypassing (not built), scenario 3 of the GC (the chosen
-value on replicas), the effective configuration and the membership probe, lost durable state,
-how a node learns that it may retire (`retire-fence/`), the owner testimony (`abandoned-ballot/`),
-and liveness.
+value on replicas), lost durable state, how a node learns that it may retire (`retire-fence/`),
+the owner testimony (`abandoned-ballot/`), and liveness.
 
 ### `grid/`: the quorums of a grid, for #1102 (rework 1.13)
 

@@ -41,18 +41,6 @@ pub(super) fn registered_with(
     history: BTreeMap<Ballot, Registration>,
     wm: Ballot,
 ) -> MatchReply {
-    registered_effective(mm, ballot, history, wm, None)
-}
-
-/// A registered reply that also reports the matchmaker's durable effective
-/// configuration — what survives a GC floor raised over its record.
-fn registered_effective(
-    mm: u64,
-    ballot: Ballot,
-    history: BTreeMap<Ballot, Registration>,
-    wm: Ballot,
-    effective: Option<(Ballot, AcceptorConfig)>,
-) -> MatchReply {
     registered_reply(
         mm,
         ballot,
@@ -61,7 +49,6 @@ fn registered_effective(
             history,
             next_from_ballot: None,
             gc_watermark: wm,
-            effective,
         },
     )
 }
@@ -83,7 +70,6 @@ fn registered_page(
             history,
             next_from_ballot: next,
             gc_watermark: Ballot::zero(),
-            effective: None,
         },
     )
 }
@@ -834,23 +820,22 @@ fn a_belief_older_than_the_floor_refuses_to_retire() {
     assert!(!late.may_retire(w));
 }
 
-/// Beliefs are not facts: a candidate never reports an effective
-/// configuration for an ordinary registration, so a matchmaker whose
-/// registry only ever saw beliefs answers `None` and nothing moves.
+/// A matchmaker whose registry only ever saw beliefs reports no
+/// reconfiguration to the owner of the configurations.
 #[test]
-fn an_ordinary_registration_never_raises_the_effective_configuration() {
+fn an_ordinary_registration_is_no_reconfiguration() {
     let mut mms = registries(1);
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 1);
     campaign(&mut n);
     let requests = drain_match_requests(&mut n);
     for reply in matchmake(&mut mms, requests) {
         match reply.outcome {
-            MatchOutcome::Registered { effective, .. } => assert_eq!(effective, None),
+            MatchOutcome::Registered { .. } => {}
             MatchOutcome::Refused(r) => panic!("expected a registration, got {r:?}"),
             MatchOutcome::Probed { .. } => panic!("expected a registration, got a probe answer"),
         }
     }
-    assert_eq!(mms[0].effective(), None);
+    assert_eq!(mms[0].feedback().reconfigured, None);
 }
 
 /// A full page of beliefs at rounds `1..=REGISTRY_PAGE`, all naming
@@ -984,9 +969,10 @@ fn a_registry_larger_than_a_page_answers_a_prefix_and_a_cursor() {
 /// The matchmaker side (#570 (election duel outlasts the recovery tail)):
 /// a belief a later registration repeats is left out of the history, so a
 /// registry that a leaderless cluster filled with failed campaigns of one
-/// configuration answers in one page, even on a one-record page. Every
-/// reconfiguration is kept, and each configuration keeps its highest record,
-/// so the candidate's union and effective configuration are unchanged. Each
+/// configuration answers in one page, even on a one-record page. Each
+/// configuration keeps its highest record, so the candidate's union is
+/// unchanged, and a reconfiguration that repeats a configuration is left out
+/// like a belief. Each
 /// owner's lowest record of a configuration is kept too (PR #1064 (gone-node
 /// gap)): the owner testimony needs it.
 /// Before, the answer took one round trip per earlier campaign: witness
@@ -1067,21 +1053,15 @@ fn a_page_leaves_out_a_belief_a_later_registration_repeats() {
             break;
         }
     }
-    // Four records over four round trips, not forty: the owner's lowest
-    // record of the repeated belief, the reconfiguration, the second belief,
-    // and the highest record of the repeated belief.
+    // Three records over three round trips, not forty: the owner's lowest
+    // record of the repeated configuration, the second belief, and the
+    // highest record of the repeated configuration. The reconfiguration at
+    // 20 repeats it and is left out.
     let kept: Vec<Ballot> = pages.iter().map(|(b, _)| *b).collect();
-    assert_eq!(
-        kept,
-        vec![ballot(1, 1), ballot(20, 1), ballot(30, 2), ballot(40, 1)]
-    );
+    assert_eq!(kept, vec![ballot(1, 1), ballot(30, 2), ballot(40, 1)]);
     assert_eq!(pages[0].1.config, cfg(&[0, 1, 2]));
-    assert!(
-        pages[1].1.kind.is_reconfiguration(),
-        "a reconfiguration is kept"
-    );
-    assert_eq!(pages[2].1.config, cfg(&[1, 2, 3]));
-    assert_eq!(pages[3].1.config, cfg(&[0, 1, 2]));
+    assert_eq!(pages[1].1.config, cfg(&[1, 2, 3]));
+    assert_eq!(pages[2].1.config, cfg(&[0, 1, 2]));
     // A page asked from a cursor inside the repeated run leaves out the same
     // records: both criteria are judged over the whole window.
     let (history, next) = answer(mm, Some(ballot(21, 1)));

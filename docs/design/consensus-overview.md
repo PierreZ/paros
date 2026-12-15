@@ -77,8 +77,7 @@ builds it, run by one owner, the journal controller, as the `Reconfigurer` role 
   (P2c), whatever the owners propose. A node never starts or finishes a handover by itself.
 - **The stop closes at f + 1 answers.** The reconfigurer builds the successor state at the
   `Stopped` that completes a majority of the old set (MMP §5, `StopB`): the maximum GC floor,
-  the union of the registrations at or above it, the maximum effective configuration and the
-  merged retirement records. No driver step is needed for the close.
+  the union of the registrations at or above it and the merged retirement records. No driver step is needed for the close.
 - **The first write to a new set needs a majority.** The decree opens once a majority of the
   target holds the bootstrap. The owner keeps the bootstrap in memory and sends it to the other
   members until each one serves the set. So a stopped set can always finish, toward itself

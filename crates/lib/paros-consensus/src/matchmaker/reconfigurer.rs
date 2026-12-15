@@ -82,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::SuccessorDecree;
 use super::{
     JournalRegistry, MatchmakerId, MatchmakerSet, PendingBootstrap, ReconfigureOutcome,
-    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest, raise_effective,
+    ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
 };
 use crate::decree::{AcceptFold, DecreePromise};
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -729,19 +729,12 @@ impl MatchmakerReconfigurer {
             "a freeze closes on its stop quorum"
         );
         // The reconstruction (§5): the maximum watermark, the union of
-        // every frozen registry at or above it, and the maximum effective
-        // configuration. A ballot reported twice carries one registration
+        // every frozen registry at or above it, and the union of the
+        // retired nodes. A ballot reported twice carries one registration
         // (the write-once ledger); the first seen is kept.
         let mut registry = JournalRegistry::default();
         for frozen in acks.values() {
             registry.gc_watermark = registry.gc_watermark.max(frozen.gc_watermark);
-            // The effective configuration is a monotone scalar, not a
-            // record: the maximum over the frozen members carries the
-            // acceptor set in force into the successor generation even
-            // when its own registration was collected long ago.
-            if let Some((ballot, config)) = &frozen.effective {
-                raise_effective(&mut registry.effective, *ballot, config);
-            }
             // The retired nodes are the union over the frozen members
             // (#1002 (retire fence gaps)). A node retires only once every
             // member of the old set holds it, so every frozen quorum

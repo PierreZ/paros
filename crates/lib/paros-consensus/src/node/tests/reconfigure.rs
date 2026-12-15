@@ -310,7 +310,6 @@ fn a_refusal_ends_when_the_matchmaker_registers() {
         history: std::collections::BTreeMap::new(),
         next_from_ballot: None,
         gc_watermark: Ballot::zero(),
-        effective: None,
     };
     assert_eq!(m.fold(MatchmakerId(1), page), MatchFold::Registered);
     m.assert_invariants();
@@ -337,7 +336,6 @@ fn a_refusal_after_a_registration_is_ignored() {
         history: std::collections::BTreeMap::new(),
         next_from_ballot: None,
         gc_watermark: Ballot::zero(),
-        effective: None,
     };
     assert_eq!(m.fold(MatchmakerId(0), page), MatchFold::Registered);
     m.refuse(MatchmakerId(0));

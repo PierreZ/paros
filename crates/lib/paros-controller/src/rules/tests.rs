@@ -98,7 +98,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         successor: None,
         lost: false,
         retired: Vec::new(),
-        effective: Some((SINCE, config.clone())),
+        reconfigured: Some((SINCE, config.clone())),
     }
 }
 
@@ -347,7 +347,7 @@ fn rule_3_holds_when_a_matchmaker_holds_a_later_configuration() {
     let config = majority(&[1, 2, 3]);
     let mut view = view_of(&config, &[], &[1, 2, 3]);
     view.observe_matchmaker(MatchmakerFeedback {
-        effective: Some((ballot(5, 2), majority(&[1, 2, 4]))),
+        reconfigured: Some((ballot(5, 2), majority(&[1, 2, 4]))),
         ..matchmaker(2, &config)
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::Matchmakers));

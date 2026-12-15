@@ -28,7 +28,7 @@ handover-budget 12
 handover-chain 1.5
 handover-gc 1.5
 handover-heal 6
-handover-scalars 2
+handover-scalars 1
 matchmaker 6.5
 multi-paxos 20
 node 18
