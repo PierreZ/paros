@@ -752,9 +752,22 @@ impl Model for Cluster {
         self.stop_for_good(cx);
         // Some proxies stay dead for the tail: a new round of the leader,
         // which the pair rule gives a live proxy, is the only way their
-        // rounds decide.
+        // rounds decide. At most `f` of them: a configuration survives `f`
+        // failures with `f + 1` proxies (Compartmentalized Paxos §3.1), and
+        // with every proxy gone no slot decides again.
+        let f = AcceptorConfig::new(
+            (0..self.flavor.acceptors).map(NodeId).collect(),
+            self.flavor.quorum,
+        )
+        .failures();
+        let mut dead = self
+            .proxies
+            .iter()
+            .filter(|site| site.dead_for_good)
+            .count();
         for site in &mut self.proxies {
-            if cx.rng().chance(1, 3) {
+            if dead < f && !site.dead_for_good && cx.rng().chance(1, 3) {
+                dead += 1;
                 site.dead_for_good = true;
                 if site.live.take().is_some() {
                     cx.record(self.tracer.proxy_crash(site.id));
