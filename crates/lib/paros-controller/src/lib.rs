@@ -235,10 +235,9 @@ pub enum HoldReason {
         /// The silent member.
         node: NodeId,
     },
-    /// Rule 11: no spare of rule 10 is in the pool of the leader, of each
-    /// fresh member and of each fresh proxy leader, with the leader and each
-    /// member in its own pool, so a role could not address it or it would
-    /// not vote.
+    /// Rule 11: no spare of rule 10 is in the pool of the leader and of each
+    /// fresh member, with the leader and each member in its own pool, so a
+    /// role could not address it or it would not vote.
     SpareNotAdmitted {
         /// The silent member.
         node: NodeId,

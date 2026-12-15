@@ -125,13 +125,14 @@ pub enum Steer {
     /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
     /// ends is followed by the retirement.
     HeldCheck,
-    /// Steered toward a proxy leader that closes the rounds of a superseded
-    /// leadership: the network loses the `Accepted`s and `Nack`s of half
-    /// the slots bound for a proxy during the chaos, and in half of the
-    /// seeds the proxies keep a round for 90 re-fan-outs more ([`Cluster`](super::Cluster)'s
-    /// `proxy_answers`). A proxy round otherwise closes within a few beats by
-    /// its `Commit`, so a new leadership's delegation seldom meets one.
-    SupersededRounds,
+    /// Steered toward the proxy rounds that stall: the network loses the
+    /// `Accepted`s of half the slots bound for a proxy during the chaos
+    /// ([`Cluster`](super::Cluster)'s `proxy_answers`). The leader heals
+    /// each stalled slot by a new round, and the proxies hold the pending
+    /// rounds of old ballots until a later ballot or a watermark forgets
+    /// them. A proxy round otherwise ends within a few beats by its
+    /// `Commit`, so a watermark seldom meets a pending round.
+    StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
     /// (`specs/tla/handover-heal/`, the control `noself`): at each handover
     /// that an owner starts in the chaos, the network loses every bootstrap
@@ -182,6 +183,7 @@ macro_rules! for_each_flavor {
             compartments_compacting,
             disk_faults,
             disk_faults_three,
+            disk_faults_proxies,
             matchmakers,
             reconfigured_compartments,
             reconfiguring,
@@ -262,7 +264,7 @@ impl Flavor {
         Self {
             name: "proxy-leaders",
             proxies: 2,
-            steer: Steer::SupersededRounds,
+            steer: Steer::StalledProxyRounds,
             // A new leadership that meets a proxy's open rounds comes in
             // about one seed in sixteen at the default length: the crashes
             // of the chaos leave a leader standing only for short stretches.
@@ -273,11 +275,9 @@ impl Flavor {
                 reach::PROXY_COMMIT,
                 reach::RECOVER_ROUND,
                 reach::PROXY_CRASH,
-                reach::PROXY_NACK,
-                reach::PROXY_REFAN,
+                reach::PROXY_DUPLICATE,
                 reach::PROXY_IGNORED,
-                reach::PROXY_SUPERSEDED,
-                reach::PROXY_EXPIRED,
+                reach::PROXY_FORGOTTEN,
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
@@ -393,6 +393,25 @@ impl Flavor {
         }
     }
 
+    /// Disk faults on three acceptors with two proxy leaders. A leader whose
+    /// own copy of a chosen slot rotted repairs it inside its own chosen
+    /// prefix, and that round runs colocated: a proxy that holds the
+    /// leader's watermark would ignore it.
+    #[must_use]
+    pub fn disk_faults_proxies() -> Self {
+        Self {
+            name: "disk-faults-proxies",
+            proxies: 2,
+            reach: &[
+                reach::ROT_CHOSEN,
+                reach::ROT_SPLIT_FLOOR,
+                reach::SCRUBBED,
+                reach::COMPACTED,
+            ],
+            ..Self::disk_faults_three()
+        }
+    }
+
     /// Matchmaker Paxos: three matchmakers, three acceptors and two
     /// spares, and online reconfiguration over the pool of five.
     #[must_use]
@@ -413,11 +432,8 @@ impl Flavor {
 
     /// Matchmakers and reconfiguration with every compartment: a grid,
     /// proxies, replicas, reads and truncation. The last spare
-    /// joins the pool late, and each node and each proxy leader admits it
-    /// on its own ([`Action::Admit`]): a proxy whose pool lags ignores a
-    /// delegation whose configuration names it. The proxies' pools lag
-    /// through the quiet phase, where leaders stand and reconfigure onto
-    /// the late spare, and catch up at the settle rounds.
+    /// joins the pool late, and each node and each replica admits it on its
+    /// own ([`Action::Admit`]).
     #[must_use]
     pub fn reconfigured_compartments() -> Self {
         Self {
@@ -439,7 +455,6 @@ impl Flavor {
                 reach::NODE_READ,
                 reach::ADMITTED,
                 reach::REPLICA_ADMITTED,
-                reach::PROXY_ADMITTED,
             ],
             ..Self::compartments()
         }
@@ -692,7 +707,7 @@ impl Flavor {
     }
 
     /// The same flavor with every page at its floor: a `Promise`, a
-    /// recovery, a re-send, an apply walk and a registry answer each carry
+    /// recovery, an apply walk and a registry answer each carry
     /// one item before a continuation (`paros_consensus::contract::limits`).
     /// The paging branches of the core run only when a page is full.
     #[must_use]
@@ -701,7 +716,6 @@ impl Flavor {
             limits: Limits {
                 recovery_page: 1,
                 promise_page: 1,
-                resend_page: 1,
                 apply_page: 1,
                 registry_page: 1,
                 ..Limits::DEFAULT

@@ -32,9 +32,8 @@
 //! 7. `basis`: a read basis the node did not hold before; `readack`: the
 //!    first answer of the node to a read.
 //!
-//! For a batch of a proxy: `fanout`, the proxy opened a round, `commit`,
-//! the proxy decided it, and `close`, the proxy closed it on a `Nack` that
-//! it relays. A round the proxy evicts (`ProxyLeader::tick`) is a `close` too. For a matchmaker: `register`, a
+//! For a batch of a proxy: `fanout`, the proxy opened a round (slot,
+//! ballot), and `commit`, the proxy decided it. For a matchmaker: `register`, a
 //! registration it did not hold before, and `gcack`, a GC request it
 //! applied. `restart` is a node that boots again from its disk, with a
 //! `rot` for each record its boot read faulty, and
@@ -45,9 +44,9 @@
 //! (`compartments.rs`).
 //!
 //! The tracer keeps a mirror of what it recorded (the promise and the vote
-//! of each node, the open rounds of each proxy), so that it records a step
-//! only when it changes a model's state. A message sent again is not a
-//! step.
+//! of each node), so that it records a step only when it changes a model's
+//! state. A message a node sends again is not a step. A proxy sends nothing
+//! again, so each of its fan-outs and `Commit`s is a step.
 //!
 //! Each trace spec reads the events it has and leaves the others out
 //! ([`Spec::keeps`]). Every trace spec extends a model that TLC checks
@@ -210,10 +209,6 @@ pub enum ClusterEvent {
     },
     /// `proxy` crashed and lost its rounds (`Crash`).
     Crash { proxy: ProxyId },
-    /// `proxy` closed its open round of `slot` with no decision: an
-    /// acceptor refused it (the proxy relays the `Nack`), or the round
-    /// reached its retention budget (`ProxyLeader::tick`) (`Close`).
-    Close { proxy: ProxyId, slot: Slot },
     /// `acceptor` durably voted for `cmd` at `ballot` and `slot`
     /// (`Accept`). `own`: the acceptor leads at `ballot` and records the
     /// round it opens (`record_own_round`).
@@ -426,19 +421,6 @@ pub(super) struct Batch<'a> {
     pub(super) basis: Option<(Ballot, Option<Slot>)>,
 }
 
-/// What the tracer recorded of one proxy: the model's `pbal`, `round` and
-/// `done`. A round the code closes on a `Nack` or evicts is closed here
-/// too (`Close`), so the code's next delegation of it opens it again. The
-/// code forgets the oldest rounds it decided (`DONE_MEMORY`) and the model
-/// does not: a delegation of such a round at the ballot it was decided at
-/// is no step here.
-#[derive(Debug, Default)]
-struct ProxyMirror {
-    ballot: Ballot,
-    rounds: BTreeMap<Slot, (Ballot, Cmd)>,
-    done: BTreeMap<Slot, Ballot>,
-}
-
 /// The mirror of what the tracer recorded. See the module documentation.
 #[derive(Debug, Default)]
 pub(super) struct Tracer {
@@ -451,7 +433,6 @@ pub(super) struct Tracer {
     votes: BTreeMap<(NodeId, Slot), (Ballot, Cmd)>,
     /// The ballot each node leads at, as the tracer recorded it.
     leads: BTreeMap<NodeId, Ballot>,
-    proxies: BTreeMap<ProxyId, ProxyMirror>,
     selected: BTreeSet<Ballot>,
     registered: BTreeSet<(MatchmakerId, Ballot)>,
     gc_asked: BTreeSet<Ballot>,
@@ -728,95 +709,45 @@ impl Tracer {
     }
 
     /// The events of one batch that proxy `id` sends: a round it opened,
-    /// and a round it decided.
-    ///
-    /// # Panics
-    ///
-    /// When the proxy commits a round the tracer never saw it open.
-    pub(super) fn proxy_batch(
-        &mut self,
-        id: ProxyId,
-        messages: &[(Audience, Message)],
-    ) -> Vec<ClusterEvent> {
-        let mirror = self.proxies.entry(id).or_default();
-        let mut events = Vec::new();
-        for (_, message) in messages {
-            match message {
+    /// and a round it decided. Each `Accept` and each `Commit` is a step:
+    /// a proxy sends nothing again, so a second fan-out or a second
+    /// `Commit` of one round (a forgotten round opened again, say) reaches
+    /// the model, which refuses it. The code forgets rounds and the model
+    /// keeps them; the code never opens or decides a forgotten round, so
+    /// the model's copy takes no step.
+    pub(super) fn proxy_batch(id: ProxyId, messages: &[(Audience, Message)]) -> Vec<ClusterEvent> {
+        messages
+            .iter()
+            .filter_map(|(_, message)| match message {
                 Message::Accept {
                     ballot,
                     slot,
                     command,
                     ..
-                } => {
-                    let round = (*ballot, Cmd::of(command));
-                    if *ballot < mirror.ballot
-                        || mirror.done.get(slot) == Some(ballot)
-                        || mirror.rounds.get(slot) == Some(&round)
-                    {
-                        continue;
-                    }
-                    if *ballot > mirror.ballot {
-                        mirror.ballot = *ballot;
-                        mirror.rounds.retain(|_, (at, _)| *at >= *ballot);
-                    }
-                    mirror.rounds.insert(*slot, round);
-                    events.push(ClusterEvent::Fanout {
-                        proxy: id,
-                        ballot: *ballot,
-                        slot: *slot,
-                        cmd: round.1,
-                    });
-                }
-                Message::Nack { ballot, slot, .. } => {
-                    // The proxy closed the round and relays the refusal.
-                    if mirror.rounds.get(slot).is_some_and(|(at, _)| at == ballot) {
-                        mirror.rounds.remove(slot);
-                        events.push(ClusterEvent::Close {
-                            proxy: id,
-                            slot: *slot,
-                        });
-                    }
-                }
+                } => Some(ClusterEvent::Fanout {
+                    proxy: id,
+                    ballot: *ballot,
+                    slot: *slot,
+                    cmd: Cmd::of(command),
+                }),
                 Message::Commit {
                     ballot,
                     slot,
                     command,
                     ..
-                } => {
-                    // A `Commit` sent again is no step. Any other is one,
-                    // even of a round the mirror does not hold open: the
-                    // model judges it.
-                    if mirror.done.get(slot) == Some(ballot) {
-                        continue;
-                    }
-                    mirror.rounds.remove(slot);
-                    mirror.done.insert(*slot, *ballot);
-                    events.push(ClusterEvent::Commit {
-                        proxy: id,
-                        ballot: *ballot,
-                        slot: *slot,
-                        cmd: Cmd::of(command),
-                    });
-                }
-                _ => {}
-            }
-        }
-        events
-    }
-
-    /// Proxy `id` evicted its round of `slot` (`ProxyLeader::tick`): a step when
-    /// the tracer holds that round open.
-    pub(super) fn proxy_expired(&mut self, id: ProxyId, slot: Slot) -> Option<ClusterEvent> {
-        let mirror = self.proxies.entry(id).or_default();
-        mirror
-            .rounds
-            .remove(&slot)
-            .map(|_| ClusterEvent::Close { proxy: id, slot })
+                } => Some(ClusterEvent::Commit {
+                    proxy: id,
+                    ballot: *ballot,
+                    slot: *slot,
+                    cmd: Cmd::of(command),
+                }),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Proxy `id` crashed: it boots empty.
-    pub(super) fn proxy_crash(&mut self, id: ProxyId) -> ClusterEvent {
-        self.proxies.insert(id, ProxyMirror::default());
+    pub(super) fn proxy_crash(id: ProxyId) -> ClusterEvent {
         ClusterEvent::Crash { proxy: id }
     }
 
@@ -1065,6 +996,7 @@ mod tests {
                 slot: Slot(slot),
                 command: Command::Control(Control::Noop),
                 config: None,
+                chosen: Slot(0),
             },
         )
     }
@@ -1142,13 +1074,13 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_opens_a_round_once_and_commits_it_once() {
-        let mut tracer = Tracer::default();
+    fn every_fan_out_and_commit_of_a_proxy_is_a_step() {
         let open = [accept(Audience::Learners, 2, 0)];
-        assert_eq!(tracer.proxy_batch(ProxyId(0), &open).len(), 1);
-        assert!(
-            tracer.proxy_batch(ProxyId(0), &open).is_empty(),
-            "a re-fan-out"
+        assert_eq!(Tracer::proxy_batch(ProxyId(0), &open).len(), 1);
+        assert_eq!(
+            Tracer::proxy_batch(ProxyId(0), &open).len(),
+            1,
+            "a second fan-out reaches the model, which refuses it"
         );
         let commit = [(
             Audience::Learners,
@@ -1160,23 +1092,17 @@ mod tests {
             },
         )];
         assert!(matches!(
-            tracer.proxy_batch(ProxyId(0), &commit)[..],
+            Tracer::proxy_batch(ProxyId(0), &commit)[..],
             [ClusterEvent::Commit { .. }]
         ));
-        assert!(
-            tracer.proxy_batch(ProxyId(0), &commit).is_empty(),
-            "sent again"
-        );
-        assert!(
-            tracer.proxy_batch(ProxyId(0), &open).is_empty(),
-            "a done round"
-        );
-        let _ = tracer.proxy_crash(ProxyId(0));
-        assert_eq!(
-            tracer.proxy_batch(ProxyId(0), &open).len(),
-            1,
-            "after a crash"
-        );
+        assert!(matches!(
+            Tracer::proxy_batch(ProxyId(0), &commit)[..],
+            [ClusterEvent::Commit { .. }]
+        ));
+        assert!(matches!(
+            Tracer::proxy_crash(ProxyId(0)),
+            ClusterEvent::Crash { proxy: ProxyId(0) }
+        ));
     }
 
     #[test]

@@ -149,9 +149,9 @@ MaxInflightMsgs int
 window is full, the leader sends only empty appends (`raft.go:639`), so a lost window still
 gets acked or rejected and frees itself.
 
-**(c) maps to paros.** paros bounds pages, not a per-follower window. A re-send page carries at
-most `Limits::resend_page` rounds (`RESEND_BATCH` = 64), a recovery page at most
-`Limits::recovery_page` (both in `paros-consensus/src/contract/limits.rs`), and a catch-up answer at
+**(c) maps to paros.** paros bounds pages, not a per-follower window. No role sends an
+`Accept` again (a stalled slot heals by a new round), a recovery page carries at most
+`Limits::recovery_page` (`paros-consensus/src/contract/limits.rs`), and a catch-up answer at
 most `CATCHUP_BATCH` = 64 slots (`paros-consensus/src/node/catch_up.rs`). How many rounds are open at once is the driver's matter
 (the client's pipeline and the batcher), not the core's.
 

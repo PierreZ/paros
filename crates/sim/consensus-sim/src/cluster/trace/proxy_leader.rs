@@ -5,8 +5,7 @@
 use super::ClusterEvent;
 
 /// The steps of the proxy leaders in `Node.tla`: the leader's own
-/// `Accept` (`Direct`), a delegation, a fan-out, a `Commit`, a close and a
-/// crash.
+/// `Accept` (`Direct`), a delegation, a fan-out, a `Commit` and a crash.
 pub(super) fn keeps(event: &ClusterEvent) -> bool {
     matches!(
         event,
@@ -14,7 +13,6 @@ pub(super) fn keeps(event: &ClusterEvent) -> bool {
             | ClusterEvent::Delegate { .. }
             | ClusterEvent::Fanout { .. }
             | ClusterEvent::Commit { .. }
-            | ClusterEvent::Close { .. }
             | ClusterEvent::Crash { .. }
     )
 }

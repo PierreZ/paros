@@ -681,6 +681,7 @@ mod tests {
             slot: Slot(2),
             command: write("beta"),
             config: None,
+            chosen: Slot(0),
         };
         let content = node_message(&accept, true);
         assert_eq!(
@@ -1249,6 +1250,7 @@ mod tests {
             slot: Slot(2),
             command: write("beta"),
             config: None,
+            chosen: Slot(0),
         };
         let own = node_message(&accept(0), true);
         assert!(own.fields.iter().all(|field| field.name != "leader"));

@@ -290,6 +290,7 @@ mod tests {
                 slot: Slot(u64::MAX),
                 command: command(write.clone()),
                 config: Some(whole.clone()),
+                chosen: Slot(u64::MAX),
             }),
             Packet::Call {
                 reply_to,

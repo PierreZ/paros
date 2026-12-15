@@ -48,7 +48,7 @@ heal with no person in the loop (goal 11 of `docs/design/goals.md`).
 | Caller | the spares it offers (a list of `NodeId`) and the `Policy` | the caller's choice |
 
 Each role reports only what it does itself. The leader reports its quorum window
-(`LeaderFeedback::missed`), a proxy leader the leadership it works for and its pool, a
+(`LeaderFeedback::missed`), a proxy leader the highest ballot it heard, a
 matchmaker its set and the configuration in force, a node its retire mark and the floor at
 which it waits for the check of the matchmakers (`NodeFeedback::retirement_unchecked`).
 

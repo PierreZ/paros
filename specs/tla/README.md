@@ -123,8 +123,7 @@ no checked model takes. The trace specs today are:
   majority or a grid), the compaction floor and the trim jump, the faulty entries of CTRL with
   the pages of a promise, the tri-state tally and the repair probe, the read replica, the
   leaderless reads, the rounds of the proxy leaders (a delegation, the fan-out, the `Commit` on
-  a Phase-2 quorum of the round's configuration, the close of a round on a relayed `Nack` or an
-  eviction, a crash) and the leadership (a state of a node, the frontier read from disk, a step
+  a Phase-2 quorum of the round's configuration, a crash) and the leadership (a state of a node, the frontier read from disk, a step
   down of any cause). `NodeTrace.tla` binds the events of a walk to its actions, and nine
   thin trace specs extend it, one for each family of walks: `MultiPaxosTrace` (every cluster
   flavor without matchmakers), `ProxyLeaderTrace` (the flavors with proxy leaders),
@@ -1246,85 +1245,81 @@ repair probe, truncation and the trim-point jump (all three in `truncation/`), t
 (`proxy-leader/`), and a leader that a restart keeps. Three ballots fit in CI with one slot
 (`three_ballots*`); the long checks keep two ballots and two slots.
 
-### `proxy-leader/`: the proxy leader, for #1188 (rework 2.9)
+### `proxy-leader/`: the proxy leader, for #1188 (rework 2.9) and #1788 (Compartmentalized C2)
 
-The model of the proxy leader of Compartmentalized Paxos as `paros-consensus` builds it
-(`proxy_leader.rs`). The leader sequences the commands, and a proxy runs the Phase 2 of a slot
-for it: it fans the `Accept` out, folds the `Accepted`s and sends the `Commit`. A proxy decides
-nothing. A learner believes a `Commit` with no check of its own (`node/learn.rs`, `on_commit`),
-so the safety of the log rests on one rule of the proxy: **it sends `Commit` only on a Phase-2
-quorum of the configuration that the round's `Accept` carried, at the round's ballot.** This is
-finding 10 of the review of paros-consensus of 2026-11-16.
+The model of the proxy leader of Compartmentalized Paxos (§3.1) as `paros-consensus` builds it
+(`proxy_leader.rs`), after frankenpaxos (`ProxyLeader.scala`). The leader sequences the
+commands, and a proxy runs the Phase 2 of one round for it: it fans the `Accept` out, folds the
+`Accepted`s and sends the `Commit`. A proxy decides nothing. A learner believes a `Commit` with
+no check of its own (`node/learn.rs`, `on_commit`), so the safety of the log rests on one rule
+of the proxy: **it sends `Commit` only on a Phase-2 quorum of the configuration that the
+round's `Accept` carried, at the round's ballot.**
 
 The model has leaders, proxies and acceptors as three sets. A message can arrive late, two
 times or never; a re-send is the same message, so a proxy can read any delegation again. The
 model has:
 
 - **A configuration for each ballot** (`Cfg`): a reconfiguration is a round change
-  (`ColocatedNode::reconfigure`). Configuration 0 is the bootstrap configuration, the one a proxy
-  holds when it boots (`ProxyLeader::new`).
+  (`ColocatedNode::reconfigure`).
 - **Phase 1 over the configuration of every lower ballot** (`H_b` of Matchmaker Paxos, with no
   GC). This Phase 1 is the seal of the older configurations: an acceptor that promised the new
   ballot refuses every lower `Accept`.
-- **The delegation** (`Message::Accept` with `reply_to = Party::Proxy`) to `ProxyOf[s]`
-  (`ProxyId::of`). With `Move`, the same round can reach a second proxy: a driver can name the
-  proxy (`Delegation::To`). The column move refuses a delegated round, so `Move` is a superset of the code for safety.
-- **The take-back** (`take_back_delegated`): the leader takes a stalled delegated round back,
-  sends its `Accept` itself and decides it on a Phase-2 quorum of its ballot's configuration. It
-  is how the code stays live when a proxy is gone (`live`).
-- **The proxy of the code**: it works for the highest ballot it was handed; a higher one closes
-  every lower round (`close_below`), a lower one is ignored. It learns the configuration only
-  from a delegation at a higher ballot (`learn_config`), and decides each open round over the
-  configuration it holds. It ignores the re-delegation of a round it decided (`done`). A crash loses every round: the proxy boots empty with the bootstrap
-  configuration.
+- **The delegation** (`Message::Accept` with `reply_to = Party::Proxy`) of round (s, b) to the
+  proxy of the pair rule (`ProxyOf[s, b]`, `AcceptorConfig::proxy_of`). It carries the
+  configuration of b (`Accept::config`) and the leader's chosen watermark.
+- **The proxy of frankenpaxos**: for each round (s, b) it holds nothing, `pending` or `done`. A
+  delegation of a round it holds changes nothing. It judges a round over the configuration that
+  the round's delegation carried, and keeps no configuration of its own. It forgets every round
+  below the watermark that a delegation carries. It has no timer, re-sends nothing and closes
+  nothing on a `Nack` (an acceptor sends its `Nack` to the leader). A crash loses every round.
+- **The leader's liveness**: a slot that does not end gets a new round at a higher ballot
+  (`node/recover.rs`), which the pair rule sends to another proxy. The leader re-sends no
+  `Accept`.
 - **The quorums as constants** for each configuration: `Members`, `Q1`, and `Q2` for each slot.
   `MC.tla` builds the majority and takes the full grid from `grid/Grid.tla` (linked): the
   `Accept` of a slot goes to its column, and the column decides.
 
-Not in the model: the `Nack` (it only closes a round, and a round that stays open decides
-nothing more), the re-send beat and the retention of `ProxyLeader::tick` (with no lost message they change nothing),
-and the GC of `H_b`. One command for each ballot and slot is assumed here (`prop[b][s]` is
-fixed); `node/` checks it (`OneProposal`).
+Not in the model: the `Nack` (it goes to the leader, which starts a new round: a new ballot of
+the model), and the GC of `H_b`. One command for each ballot and slot is assumed here
+(`prop[b][s]` is fixed); `node/` checks it (`OneProposal`).
+
+The configuration that a delegation carries is a rule that the paper does not state: the paper
+has one fixed configuration. frankenpaxos sends the `Phase2a` to the acceptors of a round's own
+group. The check `code_belief` is its control: a proxy that judges a round over the
+configuration of the first delegation it took (a belief of its own) counts the one vote of `a1`
+as a quorum of configuration 1, and `CommitBacked` breaks.
 
 | Constant | Values |
 |---|---|
+| `ProxyOf` | The proxy of each pair (slot, ballot). `MC.tla` gives `Pair` (proxy `(s + b) % 2`, the pair rule with two proxies) and `ToP1` (every round to `p1`). |
 | `Count` | `"quorum"`: a decision needs a Phase-2 quorum of votes. `"short"`: a control, one vote less is enough. |
-| `Move` | `TRUE`: a round can reach another proxy than `ProxyOf[s]`. `FALSE`: it only goes to `ProxyOf[s]`, as with `Delegation::Auto`. |
-| `TakeBack` | `TRUE`: the leader may take a delegated round back. `FALSE`: a control for liveness. |
-| `CloseBelow` | `TRUE`: a higher delegation closes every lower round of the proxy (`close_below`). `FALSE`: a control, it closes only the round of its own slot. |
+| `Judge` | `"carried"`: a proxy judges a round over the configuration its delegation carried (the code). `"belief"`: a control, over the configuration of the first delegation it took. |
 | `Crashes` | How many proxy crashes can happen in the run. |
 | `Down` | The proxies that never take a step (the liveness checks). |
 
 The safety invariants are `CommitBacked` (each `Commit` is backed by a Phase-2 quorum of its
 ballot's configuration, at that ballot), `CommitAgree` (two `Commit`s of one slot carry one
-value, so two learners never learn two values) and `Agreement` (one value is chosen for each
-slot). The liveness property is `Ends` under `LiveSpec`: the last ballot is the leader that no
-higher ballot preempts, one proxy is gone for good, and every slot gets a `Commit`.
-
-**The code is safe.** A proxy learns a configuration only from a delegation, and that
-delegation closes every lower round, so the configuration it holds is always the configuration
-of its open rounds (`code` and `code_slots` pass). With one slot a higher delegation replaces
-the only round anyway, so the close of the other slots is checked by `code_slots` (two slots),
-and its control `code_slots_noclose` is red. A proxy that learns a configuration from anything
-but a delegation and keeps its rounds open counts over a configuration it did not check:
-`node/proxy_belief` is that control, on the model of the code.
+value, so two learners never learn two values), `Agreement` (one value is chosen for each
+slot) and `RoundCfg` (a round at a proxy holds the configuration of its ballot). The liveness
+property is `Ends` under `LiveSpec`: the last ballot is the leader that no higher ballot
+preempts, one proxy is gone for good, and every slot gets a `Commit` with no re-send of an
+`Accept` and no proxy timer, because the pair rule sends the round of the last ballot to a
+proxy that runs (`live`).
 
 `proxy-leader/checks.txt` lists the checks; a comment above each line says what it shows.
 The checks have three acceptors: configuration 0 is `{a1, a2, a3}` and configuration 1 is
 `{a1}`. Ballot 1 is `l1`'s on configuration 0, ballot 2 is `l2`'s on configuration 1, ballot 3
-is `l1`'s on configuration 0. They have two proxies, and one slot and two commands unless the
-comment says otherwise. The CI set runs in about 2 minutes. The long checks have no proxy crash
-and ran once on 2026-11-19 with 4 workers.
+is `l1`'s on configuration 0. They have two proxies and the pair rule, and one slot and two
+commands unless the comment says otherwise. Every check runs in CI, in less than a minute.
 
 The traces of the controls:
 
 - `short_agree`: ballot 2 wins on `{a1, a2}` and hears no vote. `a3` votes `c1` at ballot 1,
-  and `p1` commits it one vote short of a majority. Ballot 2 then commits `c2`.
-- `code_slots_noclose`: `p1` opens the round of ballot 1 at slot 0, then takes the delegation of
-  ballot 2 at slot 1 and believes configuration `{a1}` while its round of slot 0 stays open.
-  `a1` votes at ballot 1, and `p1` commits slot 0 on that one vote.
-- `live_nomove`: `p1` is gone, the slot only goes to `p1`, the leader never takes it back, and
-  no `Commit` comes.
+  and a proxy commits it one vote short of a majority. Ballot 2 then commits `c2`.
+- `code_belief`: `p1` opens the round of ballot 1, then takes the delegation of ballot 2 and
+  believes configuration `{a1}`. `a1` votes at ballot 1, and `p1` commits ballot 1 on that one
+  vote, which is no quorum of configuration 0.
+- `live_nomove`: `p1` is gone and every round goes to `p1`, so no `Commit` comes.
 
 ### `matchmaker/`: single-decree Matchmaker Paxos, for #1200 (TLA+ model Matchmaker Paxos)
 

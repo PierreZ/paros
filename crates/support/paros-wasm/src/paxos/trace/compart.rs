@@ -226,13 +226,7 @@ impl Run {
                 .collect(),
             proxies: if split {
                 (0..PROXIES as u64)
-                    .map(|p| {
-                        Some(ProxyLeader::new(
-                            ProxyId(p),
-                            &proxy_deployment,
-                            paros_consensus::Limits::DEFAULT,
-                        ))
-                    })
+                    .map(|p| Some(ProxyLeader::new(ProxyId(p), &proxy_deployment)))
                     .collect()
             } else {
                 Vec::new()
@@ -789,13 +783,11 @@ impl Run {
         else {
             return vec![if self.split() { "down" } else { "" }.to_string()];
         };
+        let pending = proxy.pending_rounds();
         let mut lines: Vec<String> = (0..SLOTS)
             .map(Slot)
-            .filter_map(|slot| {
-                proxy
-                    .delegator(slot)
-                    .map(|_| format!("counts slot {}", slot.0))
-            })
+            .filter(|slot| pending.iter().any(|(held, _)| held == slot))
+            .map(|slot| format!("counts slot {}", slot.0))
             .collect();
         if lines.is_empty() {
             lines.push("idle".to_string());
@@ -1140,17 +1132,6 @@ impl Run {
         self.story(says).choice("Choose another case", "base", TURN);
     }
 
-    /// Proxy leader `id` beats: it sends the Accepts of its open rounds
-    /// again.
-    fn proxy_beats(&mut self, id: u64) {
-        let index = usize::try_from(id).expect("a small id");
-        if let Some(proxy) = &mut self.proxies[index] {
-            let evicted = proxy.tick();
-            assert!(evicted.is_empty(), "the default retention evicts nothing");
-        }
-        self.drain(Who::Proxy(id));
-    }
-
     /// The leader's beat: one tick. A leader sends no `Accept` again.
     fn leader_beats(&mut self) {
         self.nodes[0].tick();
@@ -1314,10 +1295,6 @@ fn says(from: Who, to: Who, message: &Message) -> String {
         Message::Accepted { slot, .. } => {
             format!("{sender} votes for slot {} and tells {receiver}.", slot.0)
         }
-        Message::Nack { .. } if matches!(from, Who::Proxy(_)) => format!(
-            "{sender} closes the round and passes the refusal to {receiver}. {} stops leading.",
-            cap(&receiver)
-        ),
         Message::Nack { .. } => format!("{sender} refuses: it promised a higher ballot."),
         Message::Prepare { ballot, .. } => format!(
             "{sender} asks {receiver} to promise ballot {}.",
@@ -1516,8 +1493,9 @@ fn proxy_crash() -> Scenario {
     run.finish("proxy-crash", "What if a proxy leader crashes?")
 }
 
-/// The votes for slot 0 are lost on their way to proxy leader 1; the proxy
-/// sends its Accepts again on its next beat.
+/// The votes for slot 0 are lost on their way to proxy leader 1. The proxy
+/// has no timer and sends nothing again: a replica sees the slot stall, and
+/// a new round of the leader heals it.
 fn lost_vote() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story(
@@ -1527,37 +1505,41 @@ fn lost_vote() -> Scenario {
     run.client_writes("alpha");
     run.settle(|_, to, message| matches!(message, Message::Accepted { .. }) && to == Who::Proxy(1));
     run.story(
-        "On its next beat, proxy leader 1 sends the same Accepts again. Each acceptor answers \
-         with the vote it already wrote.",
+        "Proxy leader 1 has no timer, so it sends nothing again. Replica 0 sees slot 0 stall \
+         and asks node 0 for a new round.",
     )
     .ask(
-        "No vote reached proxy leader 1. What does it do on its next beat?",
+        "No vote reached proxy leader 1. What heals slot 0?",
         &[
-            "It gives the slot back to node 0",
-            "It sends the same Accepts again",
-            "It asks node 0 for a newer ballot",
+            "Proxy leader 1 sends the same Accepts again",
+            "A new round of node 0 proposes slot 0 again",
+            "The acceptors send their votes to the replicas",
         ],
         1,
-        "A re-send is safe: each acceptor answers with the vote it already wrote.",
+        "A proxy leader keeps no timer. A stalled log asks the leader for a new round, and its \
+         Phase 1 finds the votes.",
     );
-    run.proxy_beats(1);
+    let stalled = run.recover();
     run.event(
-        "proxy leader 1 beats",
-        "Proxy leader 1 beats. Slot 0 is not chosen yet, so it sends its Accepts again."
-            .to_string(),
+        "replica 0 asks for a new round",
+        format!(
+            "Replica 0's log stalled at slot {}. It sends Recover to node 0, which campaigns at a \
+             new ballot.",
+            stalled.0
+        ),
     );
     run.settle(|_, _, _| false);
     run.holds(
         |run| run.chosen().iter().any(|line| line == "slot 0 = alpha"),
-        "the re-sent Accepts choose alpha",
+        "the new round chooses alpha",
     );
-    run.back("A re-send is always safe: an acceptor that voted answers the same way twice.");
+    run.back("A lost vote costs one new round. Phase 1 finds the votes, so alpha stays.");
     run.finish("lost-vote", "What if a vote to a proxy is lost?")
 }
 
 /// Node 1 wins a newer ballot behind node 0's back. The proxy's Accepts at
-/// the old ballot are refused: it closes the round and relays the Nack,
-/// and node 0 stops leading.
+/// the old ballot are refused: each acceptor sends its Nack to node 0, and
+/// node 0 stops leading.
 fn proxy_nack() -> Scenario {
     let mut run = Run::new(Layout::Compartmentalized);
     run.story(
@@ -1582,8 +1564,8 @@ fn proxy_nack() -> Scenario {
         |message| matches!(message, Message::Nack { .. }),
     );
     run.story(
-        "Nodes 1 and 2 promised the newer ballot, so they refuse with a Nack. The proxy closes \
-         the round and passes the Nack to node 0, and node 0 stops leading.",
+        "Nodes 1 and 2 promised the newer ballot, so they refuse with a Nack. Each Nack goes \
+         to node 0, the leader that the Accept names, and node 0 stops leading.",
     )
     .ask(
         "Nodes 1 and 2 promised a newer ballot. What happens to the Accepts at the old ballot?",
@@ -1593,16 +1575,17 @@ fn proxy_nack() -> Scenario {
             "The proxy sends the Accepts again at the newer ballot",
         ],
         1,
-        "A promise forbids a vote at a lower ballot. The proxy only passes the Nack on.",
+        "A promise forbids a vote at a lower ballot. The Nack goes to the leader, never to the \
+         proxy.",
     );
     run.settle(|_, _, _| false);
     run.holds(
         |run| !run.nodes[0].is_leader(),
-        "the relayed Nack demotes node 0",
+        "the acceptors' Nack demotes node 0",
     );
     run.back(
-        "The proxy votes on nothing and decides nothing: it closes the round and the leader \
-         learns that it lost.",
+        "The proxy votes on nothing. Its round never decides, and the leader learns from the \
+         acceptors that it lost.",
     );
     run.finish("proxy-nack", "What if a proxy meets a newer ballot?")
 }

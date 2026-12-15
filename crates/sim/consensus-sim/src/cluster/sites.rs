@@ -164,10 +164,10 @@ pub(super) struct ProxySite {
 }
 
 impl ProxySite {
-    pub(super) fn new(id: ProxyId, config: &Config, limits: Limits) -> Self {
+    pub(super) fn new(id: ProxyId, config: &Config) -> Self {
         Self {
             id,
-            live: Some(ProxyLeader::new(id, config, limits)),
+            live: Some(ProxyLeader::new(id, config)),
             dead_for_good: false,
         }
     }

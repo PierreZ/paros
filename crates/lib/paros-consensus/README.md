@@ -73,7 +73,9 @@ A leader never sends an `Accept` again (Compartmentalized Paxos). When the log s
 election timeout at the same first unchosen slot, `tick` heals it by a **new round**: a leader
 opens one, and a follower sends `Message::Recover` to its leader. The new ballot gives each slot
 the next column of a grid and the next proxy leader, so a dead acceptor or a dead proxy costs one
-round.
+round. A proxy leader has no timer and sends nothing again: it fans out what it is handed,
+folds the votes, and forgets every round below the leader's chosen watermark (which each
+delegation and each beat of the leader carries) and every round of a lower ballot.
 
 The two requests to the matchmakers come before `tick`, so that a request that this `tick`
 opens does not leave two times. The other order is safe too: a matchmaker answers a request

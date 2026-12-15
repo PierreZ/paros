@@ -42,7 +42,7 @@ answers back out.
           (opt-in)        (journal state machine: leader uuid, expected_seq, first_seq)
 ```
 
-**A stalled slot gets a new round.** No role sends an `Accept` again (#1787 (grid and recover)).
+**A stalled slot gets a new round.** No role sends an `Accept` again (#1787 (grid and recover)): the proxy leader has no timer either (#1788 (C2 proxy leaders)).
 A lost `Accept` or `Accepted` heals by a new round: the leader's own election clock, or a
 learner's `Recover` (frankenpaxos), one election timeout later (`node/recover.rs`). At round `n`,
 slot `s` goes to the pair `s + n`: proxy `(s + n) mod p` and column `((s + n) / p) mod cols`, so in

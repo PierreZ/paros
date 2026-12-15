@@ -146,15 +146,16 @@ pub enum ProposeResult {
 /// `(slot, ballot, command)` are P2b-idempotent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delegation {
-    /// The core's own rule, the pair rule: `ProxyId((slot + round) %
-    /// proxy_count)` ([`ProxyId::of`]), colocated on a deployment without
-    /// proxies.
+    /// The core's own rule: the proxy of the pair rule for the slot and the
+    /// leader's round ([`AcceptorConfig::proxy_of`]), colocated on a
+    /// deployment without proxies.
     #[default]
     Auto,
     /// Run this round on the leader whatever the deployment's proxy count
     /// — the driver's "skip the delegation" choice.
     Colocated,
-    /// Hand this round to this proxy.
+    /// Hand this round to this proxy (a round inside the leader's own chosen
+    /// prefix still runs colocated).
     To(ProxyId),
 }
 
@@ -597,7 +598,7 @@ impl ColocatedNode {
     /// proposal's Phase 2 is addressed to (#141) and the **proxy** it is
     /// delegated to (#142): `Some(c)` overrides the core's own column of the
     /// pair rule ([`AcceptorConfig::column_of`]) for this one round, and
-    /// `delegation` overrides its proxy ([`ProxyId::of`]); `None` and
+    /// `delegation` overrides its proxy ([`AcceptorConfig::proxy_of`]); `None` and
     /// [`Delegation::Auto`] are exactly [`ColocatedNode::propose`].
     ///
     /// **Always safe, which is why these are methods and not faults.** Every
@@ -613,11 +614,6 @@ impl ColocatedNode {
     /// choice. Production never overrides; the deterministic simulation
     /// does, from the node loop, to reach the column and proxy mixes the
     /// modulus alone never would.
-    ///
-    /// A round is delegated only on a **settled** leadership — no election
-    /// recovery and no repair probe open — whatever `delegation` says;
-    /// before that it runs colocated, so a fresh leadership's recovery
-    /// depends on no proxy.
     ///
     /// # Panics
     ///
@@ -643,7 +639,7 @@ impl ColocatedNode {
     /// that a higher ballot passed, refuses; a leader allocates the next
     /// slot and opens `command`'s Phase-2 round in `column` (the
     /// configuration's own for the slot when `None`), delegated under
-    /// `delegation` only on a settled leadership.
+    /// `delegation`.
     fn propose_command(
         &mut self,
         command: Command,
@@ -685,13 +681,6 @@ impl ColocatedNode {
             "a proposal never lands below the floor"
         );
         let column = column.or_else(|| self.belief.config().column_of(slot, self.ballot.round));
-        // A fresh leadership's recovery depends on no proxy: only a settled
-        // leadership delegates.
-        let delegation = if self.leadership_settled() {
-            delegation
-        } else {
-            Delegation::Colocated
-        };
         self.start_accept_round_in(slot, command, column, delegation);
         assert!(
             self.proposer.next_slot() > slot,

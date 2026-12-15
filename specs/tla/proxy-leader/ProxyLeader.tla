@@ -1,8 +1,9 @@
 ----------------------------- MODULE ProxyLeader -----------------------------
 (***************************************************************************)
-(* The proxy leader of Compartmentalized Paxos as `paros-consensus` builds *)
-(* it (`proxy_leader.rs`): the leader sequences, and a proxy runs the     *)
-(* Phase 2 of a slot for it. Rework 2.9, #1188 (TLA+ model proxy-leader). *)
+(* The proxy leader of Compartmentalized Paxos (§3.1) as `paros-consensus` *)
+(* builds it (`proxy_leader.rs`), after frankenpaxos (`ProxyLeader.scala`): *)
+(* the leader sequences, and a proxy runs the Phase 2 of one round for it. *)
+(* #1188 (rework 2.9), #1788 (Compartmentalized C2).                       *)
 (*                                                                         *)
 (* A proxy decides nothing: it votes on nothing and adopts no ballot. It   *)
 (* only fans the `Accept` out, folds the `Accepted`s and announces the     *)
@@ -12,73 +13,82 @@
 (* configuration that the round's `Accept` carried, at the round's ballot. *)
 (*                                                                         *)
 (* A message is never lost from `msgs`, so a message can arrive late, two  *)
-(* times, or never. A re-send is the same message, so the model needs no   *)
-(* re-send step: a proxy can read again any delegation in `msgs`.          *)
+(* times, or never.                                                        *)
 (*                                                                         *)
 (* What the model has, and the code it follows:                            *)
 (*   - Leaders, proxies and acceptors are three sets, as in the            *)
 (*     compartmentalized deployment.                                       *)
 (*   - Each ballot has one owner and one configuration `Cfg[b]`: a         *)
 (*     reconfiguration is a round change (`ColocatedNode::reconfigure`).   *)
-(*     Configuration 0 is the bootstrap configuration, the one a proxy     *)
-(*     holds when it boots (`ProxyLeader::new`).                           *)
 (*   - Phase 1 of ballot b asks a Phase-1 quorum of the configuration of   *)
 (*     every lower ballot (`H_b` of Matchmaker Paxos, with no GC). This    *)
 (*     Phase 1 is the seal of the older configurations: an acceptor that   *)
 (*     promised b refuses every lower `Accept`.                            *)
 (*   - A slot with no reported vote gets any command; a slot with one gets *)
 (*     the highest reported vote again.                                    *)
-(*   - The leader delegates a slot to a proxy (`Message::Accept` with      *)
-(*     `reply_to = Party::Proxy`). With `Move`, the same round can reach   *)
-(*     a second proxy at any time: a driver can name the proxy             *)
-(*     (`Delegation::To`). The column move refuses a delegated round,      *)
-(*     so `Move` is a superset of the code for safety.                     *)
-(*   - A proxy works for the highest ballot it was handed: a higher one    *)
-(*     closes every lower round (`close_below`), a lower one is ignored.   *)
-(*     It learns the configuration from the delegation (`learn_config`:    *)
-(*     only a higher ballot moves it), and it decides each open round over *)
-(*     the configuration it holds: as a higher delegation closes every     *)
-(*     lower round, that is the configuration of the round's ballot. It    *)
-(*     remembers the rounds it decided (`done`) and ignores their          *)
-(*     re-delegation.                                                      *)
-(*   - A proxy crash loses every round: the proxy boots empty with the     *)
-(*     bootstrap configuration (nothing durable, `ProxyReady`).            *)
-(*   - A `Nack` only closes a round, so the model leaves it out: a round   *)
-(*     that stays open decides nothing more.                               *)
-(*   - The take-back (`take_back_delegated`): the leader takes a stalled   *)
-(*     delegated round back, sends its `Accept` itself and decides it on   *)
-(*     a Phase-2 quorum of its ballot's configuration. It is how the code  *)
-(*     stays live when a proxy is gone.                                    *)
+(*   - The leader delegates round (b, s) to the proxy of the pair rule     *)
+(*     (`ProxyOf[s, b]`, `AcceptorConfig::proxy_of`). The delegation       *)
+(*     carries the configuration of b (`Accept::config`) and the leader's  *)
+(*     chosen watermark `known[b]`, the slots it knows committed. It       *)
+(*     learns the `Commit`s of its own rounds for sure, and any other      *)
+(*     `Commit` maybe (a `Commit` to it can be lost). It proposes no slot  *)
+(*     it knows committed.                                                 *)
+(*   - A proxy keeps, for each round (s, b), nothing, "pending" or "done"  *)
+(*     (frankenpaxos `Pending` and `Done`). A delegation of a round it     *)
+(*     holds is ignored. It has no timer and closes nothing on a `Nack`:   *)
+(*     an acceptor sends its `Nack` to the leader, so the model leaves it  *)
+(*     out.                                                                *)
+(*   - What a proxy forgets (paper-silent: frankenpaxos keeps every round  *)
+(*     for ever). The leader also beats each proxy with its ballot and its *)
+(*     watermark. A delegation or a beat at a higher ballot forgets every  *)
+(*     round of the lower ballots, and a delegation or a beat below the    *)
+(*     highest ballot is ignored. A watermark above the proxy's own        *)
+(*     forgets every round below it and records the ballot it moved at     *)
+(*     (`forgot_at`); a delegation below the watermark at that ballot or   *)
+(*     below is ignored,                                                   *)
+(*     so a proxy never opens a forgotten round again (`NoReopen`, with    *)
+(*     the control `Gate = "none"`). The watermark comes only from the     *)
+(*     leader of the highest ballot, so a gated delegation is a copy of a  *)
+(*     round that its own leader knows committed: the gate costs no round  *)
+(*     (`Learned`, with the control `Gate = "stale"`). A round below the   *)
+(*     watermark at a later ballot opens: its leader may not know the slot *)
+(*     chosen.                                                             *)
+(*   - A proxy crash loses every round (nothing durable, `ProxyReady`).    *)
+(*   - Liveness comes from the leader: a slot that does not end gets a new *)
+(*     round at a higher ballot (`node/recover.rs`), which the pair rule   *)
+(*     sends to another proxy. The leader re-sends no `Accept`.            *)
 (*                                                                         *)
 (* This is the design model of the compartmentalized deployment. The       *)
-(* colocated deployment that `ColocatedNode` runs, and the walks of        *)
-(* `consensus-sim`, are judged by `node/` (`Node.tla`, `ProxyLeaderTrace`), *)
-(* which has the same rules of a proxy as constants.                       *)
+(* walks of `consensus-sim` are judged by `node/` (`Node.tla`,             *)
+(* `ProxyLeaderTrace`).                                                    *)
 (*                                                                         *)
 (* Constants:                                                              *)
-(*   Cfg     the configuration of each ballot, 0..NB (0: the bootstrap).   *)
+(*   Cfg     the configuration of each ballot.                             *)
 (*   Members, Q1, Q2  for each configuration: its acceptors, its Phase-1   *)
 (*           quorums, and its Phase-2 quorums for each slot (`column_of`). *)
+(*   ProxyOf the proxy of each pair (slot, ballot).                        *)
 (*   Count   "quorum": a proxy decides on a Phase-2 quorum of votes.       *)
-(*           "short": a control, it decides one vote short of a quorum,    *)
-(*           and the learners believe the `Commit`.                        *)
-(*   Move    TRUE: a round may reach another proxy than `ProxyOf[s]`.      *)
-(*           FALSE: a slot only goes to `ProxyOf[s]`, as with              *)
-(*           `Delegation::Auto`.                                           *)
-(*   TakeBack TRUE: the leader may take a delegated round back.            *)
-(*           FALSE: a control for liveness, it never does.                 *)
-(*   CloseBelow TRUE: a higher delegation closes every lower round of the  *)
-(*           proxy (`close_below`). FALSE: a control, it closes only the  *)
-(*           round of its own slot. With two slots, the proxy then counts  *)
-(*           an open lower round over the new configuration.               *)
+(*           "short": a control, it decides one vote short of a quorum.    *)
+(*   Judge   "carried": a proxy judges a round over the configuration its  *)
+(*           delegation carried (the code). "belief": a control, it judges *)
+(*           over a belief of its own, the configuration of the first      *)
+(*           delegation it took.                                           *)
+(*   Gate    "forgot": a delegation below the watermark at the ballot that *)
+(*           moved it, or below, is ignored (the code). "none": a control, *)
+(*           only a ballot below the highest is ignored. "stale": a        *)
+(*           control, a beat below the highest ballot still moves the      *)
+(*           watermark, at the highest ballot, so the leader of that       *)
+(*           ballot loses its round of a slot it does not know chosen.     *)
+(*   Beats   whether the leaders beat the proxies. A check of many ballots *)
+(*           or slots leaves the beats out to stay small; the checks with  *)
+(*           beats are named in `checks.txt`.                              *)
 (*   Crashes how many proxy crashes may happen (in the whole run).         *)
 (*   Down    the proxies that never take a step (liveness checks only).    *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS Acceptors, Leaders, Proxies, Commands, NB, NS, Owner, Cfg,
-          Members, Q1, Q2, ProxyOf, Count, Move, TakeBack, CloseBelow,
-          Crashes, Down
+          Members, Q1, Q2, ProxyOf, Count, Judge, Gate, Beats, Crashes, Down
 
 Ballots == 1..NB
 Slots == 0..(NS - 1)
@@ -86,43 +96,50 @@ Configs == DOMAIN Members
 None == "none"
 
 ASSUME Count \in {"quorum", "short"}
-ASSUME Move \in BOOLEAN
-ASSUME TakeBack \in BOOLEAN
-ASSUME CloseBelow \in BOOLEAN
+ASSUME Judge \in {"carried", "belief"}
+ASSUME Gate \in {"forgot", "none", "stale"}
+ASSUME Beats \in BOOLEAN
 ASSUME Down \subseteq Proxies
 ASSUME Owner \in [Ballots -> Leaders]
-ASSUME Cfg \in [0..NB -> Configs]
-ASSUME ProxyOf \in [Slots -> Proxies]
+ASSUME Cfg \in [Ballots -> Configs]
+ASSUME ProxyOf \in [Slots \X Ballots -> Proxies]
 ASSUME \A k \in Configs : Members[k] \subseteq Acceptors
 ASSUME \A k \in Configs : \A Q \in Q1[k] : Q \subseteq Members[k]
 ASSUME \A k \in Configs, s \in Slots : \A Q \in Q2[k][s] : Q \subseteq Members[k]
 
 Vote == [bal : 0..NB, val : Commands \cup {None}]
 NoVote == [bal |-> 0, val |-> None]
-Round == [bal : 0..NB, val : Commands \cup {None}]
-NoRound == [bal |-> 0, val |-> None]
+\* A round at a proxy: nothing, or pending or done with the command and the
+\* configuration its delegation carried. A round of nothing reads no `cfg`.
+Round == [st : {"none", "pending", "done"}, val : Commands \cup {None}, cfg : Configs]
+NoRound == [st |-> "none", val |-> None, cfg |-> CHOOSE k \in Configs : TRUE]
 
 VARIABLES prom,     \* acceptor: its promise
           vote,     \* acceptor: its vote, per slot
           phase,    \* ballot: "idle", "p1" or "p2"
           safe,     \* ballot: per slot, the value its Phase 1 must propose
           prop,     \* ballot: per slot, the value it proposed
-          pbal,     \* proxy: the highest ballot it was handed
-          pcfg,     \* proxy: the ballot whose configuration it believes
-          round,    \* proxy: per slot, its open round
-          done,     \* proxy: per slot, the ballot it decided the slot at
+          known,    \* ballot: its leader's chosen watermark
+          pbal,     \* proxy: the highest ballot a delegation or a beat carried
+          pwm,      \* proxy: its watermark
+          pforgot,  \* proxy: its highest ballot when its watermark last moved
+          pfirst,   \* proxy: {the configuration of its first delegation}, or {} (`Judge = "belief"`)
+          round,    \* proxy: per slot and ballot, its round
           crashes,  \* how many proxy crashes happened
           msgs      \* every message sent
 
-vars == <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes, msgs>>
+proxyVars == <<pbal, pwm, pforgot, pfirst, round, crashes>>
+vars == <<prom, vote, phase, safe, prop, known, proxyVars, msgs>>
 
 Msg ==
   [type : {"1a"}, bal : Ballots]
     \cup [type : {"1b"}, acc : Acceptors, bal : Ballots, rep : [Slots -> Vote]]
-    \cup [type : {"del"}, bal : Ballots, slot : Slots, val : Commands, proxy : Proxies]
+    \cup [type : {"del"}, bal : Ballots, slot : Slots, val : Commands, cfg : Configs,
+          wm : 0..NS, proxy : Proxies]
     \cup [type : {"2a"}, bal : Ballots, slot : Slots, val : Commands]
     \cup [type : {"2b"}, acc : Acceptors, bal : Ballots, slot : Slots, val : Commands]
     \cup [type : {"commit"}, bal : Ballots, slot : Slots, val : Commands]
+    \cup [type : {"beat"}, bal : Ballots, wm : 0..NS]
 
 TypeOK ==
   /\ prom \in [Acceptors -> 0..NB]
@@ -130,12 +147,16 @@ TypeOK ==
   /\ phase \in [Ballots -> {"idle", "p1", "p2"}]
   /\ safe \in [Ballots -> [Slots -> Commands \cup {None}]]
   /\ prop \in [Ballots -> [Slots -> Commands \cup {None}]]
+  /\ known \in [Ballots -> 0..NS]
   /\ pbal \in [Proxies -> 0..NB]
-  /\ pcfg \in [Proxies -> 0..NB]
-  /\ round \in [Proxies -> [Slots -> Round]]
-  /\ done \in [Proxies -> [Slots -> 0..NB]]
+  /\ pwm \in [Proxies -> 0..NS]
+  /\ pforgot \in [Proxies -> 0..NB]
+  /\ pfirst \in [Proxies -> SUBSET Configs]
+  /\ round \in [Proxies -> [Slots -> [Ballots -> Round]]]
   /\ crashes \in Nat
   /\ msgs \subseteq Msg
+
+EmptyRounds == [s \in Slots |-> [b \in Ballots |-> NoRound]]
 
 Init ==
   /\ prom = [a \in Acceptors |-> 0]
@@ -143,10 +164,12 @@ Init ==
   /\ phase = [b \in Ballots |-> "idle"]
   /\ safe = [b \in Ballots |-> [s \in Slots |-> None]]
   /\ prop = [b \in Ballots |-> [s \in Slots |-> None]]
+  /\ known = [b \in Ballots |-> 0]
   /\ pbal = [p \in Proxies |-> 0]
-  /\ pcfg = [p \in Proxies |-> 0]
-  /\ round = [p \in Proxies |-> [s \in Slots |-> NoRound]]
-  /\ done = [p \in Proxies |-> [s \in Slots |-> 0]]
+  /\ pwm = [p \in Proxies |-> 0]
+  /\ pforgot = [p \in Proxies |-> 0]
+  /\ pfirst = [p \in Proxies |-> {}]
+  /\ round = [p \in Proxies |-> EmptyRounds]
   /\ crashes = 0
   /\ msgs = {}
 
@@ -157,13 +180,23 @@ Send(m) == msgs' = msgs \cup {m}
 \* `Commit`s.
 Committed(s) == \E m \in msgs : m.type = "commit" /\ m.slot = s
 
+\* The committed prefix: every slot below it is committed.
+Watermark == CHOOSE w \in 0..NS : /\ \A s \in 0..(w - 1) : Committed(s)
+                                  /\ w < NS => ~Committed(w)
+
+\* The prefix that the rounds of ballot b committed.
+OwnWm(b) ==
+  CHOOSE w \in 0..NS :
+    /\ \A s \in 0..(w - 1) : \E m \in msgs : m.type = "commit" /\ m.bal = b /\ m.slot = s
+    /\ w < NS => ~\E m \in msgs : m.type = "commit" /\ m.bal = b /\ m.slot = w
+
 \* The configurations whose Phase-1 quorums ballot b needs: those of every
 \* lower ballot.
 History(b) == {Cfg[c] : c \in 1..(b - 1)}
 
-\* The acceptors that the `Accept` of ballot b at slot s goes to: the
-\* slot's column on a grid, every member on a majority.
-Addressees(b, s) == UNION Q2[Cfg[b]][s]
+\* The acceptors that the `Accept` of a round at slot s goes to over
+\* configuration k: the slot's column on a grid, every member on a majority.
+Addressees(k, s) == UNION Q2[k][s]
 
 -----------------------------------------------------------------------------
 (* Phase 1, run by the leader *)
@@ -172,17 +205,17 @@ Prepare(b) ==
   /\ phase[b] = "idle"
   /\ phase' = [phase EXCEPT ![b] = "p1"]
   /\ Send([type |-> "1a", bal |-> b])
-  /\ UNCHANGED <<prom, vote, safe, prop, pbal, pcfg, round, done, crashes>>
+  /\ UNCHANGED <<prom, vote, safe, prop, known, proxyVars>>
 
-\* Acceptor a of an earlier configuration promises ballot b and reports
-\* its votes.
+\* Acceptor a of a configuration of the history promises ballot b and
+\* reports its votes.
 Promise(a, b) ==
   /\ [type |-> "1a", bal |-> b] \in msgs
   /\ a \in UNION {Members[k] : k \in History(b)}
   /\ prom[a] < b
   /\ prom' = [prom EXCEPT ![a] = b]
   /\ Send([type |-> "1b", acc |-> a, bal |-> b, rep |-> vote[a]])
-  /\ UNCHANGED <<vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
+  /\ UNCHANGED <<vote, phase, safe, prop, known, proxyVars>>
 
 \* The highest vote that the promises S report at slot s.
 Top(S, s) ==
@@ -195,66 +228,122 @@ Top(S, s) ==
 Win(b) ==
   /\ phase[b] = "p1"
   /\ \E S \in SUBSET {m \in msgs : m.type = "1b" /\ m.bal = b} :
-       \* An acceptor promises b at most once (`prom[a] < b`, and `prom`
-       \* only grows), so S holds one promise of each acceptor.
        /\ \A k \in History(b) : \E Q \in Q1[k] : Q \subseteq {m.acc : m \in S}
        /\ safe' = [safe EXCEPT ![b] = [s \in Slots |-> Top(S, s).val]]
   /\ phase' = [phase EXCEPT ![b] = "p2"]
-  /\ UNCHANGED <<prom, vote, prop, pbal, pcfg, round, done, crashes, msgs>>
+  /\ UNCHANGED <<prom, vote, prop, known, proxyVars, msgs>>
 
 -----------------------------------------------------------------------------
 (* Phase 2: the leader sequences, a proxy fans out and folds *)
 
-\* The leader of ballot b picks the value of slot s.
+\* The leader of ballot b picks the value of slot s, and delegates the
+\* round to the proxy of the pair rule. The delegation carries the
+\* configuration of b and the leader's watermark. A re-send of the same
+\* delegation is the same message: the leader re-sends no `Accept`. The
+\* leader proposes no slot it knows committed: the code runs a round below
+\* its own watermark colocated (`proxy_for`), so no delegation goes below it.
 Propose(b, s, v) ==
   /\ phase[b] = "p2"
   /\ prop[b][s] = None
+  /\ s >= known[b]
   /\ IF safe[b][s] # None THEN v = safe[b][s] ELSE v \in Commands
   /\ prop' = [prop EXCEPT ![b][s] = v]
-  /\ UNCHANGED <<prom, vote, phase, safe, pbal, pcfg, round, done, crashes, msgs>>
+  /\ Send([type |-> "del", bal |-> b, slot |-> s, val |-> v, cfg |-> Cfg[b],
+           wm |-> known[b], proxy |-> ProxyOf[s, b]])
+  /\ UNCHANGED <<prom, vote, phase, safe, known, proxyVars>>
 
-\* The leader of ballot b delegates slot s to proxy p: to `ProxyOf[s]`
-\* (`ProxyId::of`), or with `Move` to any proxy. The leader has no state of
-\* its own here, and a `Commit` can be late, so a second delegation needs no
-\* condition. Only a leader in Phase 2 proposes (`Propose`), and no ballot
-\* leaves Phase 2, so a proposal names a ballot that leads.
-Delegate(b, s, p) ==
-  /\ prop[b][s] # None
-  /\ p = ProxyOf[s] \/ Move
-  /\ Send([type |-> "del", bal |-> b, slot |-> s, val |-> prop[b][s], proxy |-> p])
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
+\* The rounds that proxy p still holds once it heard ballot hi and the
+\* watermark w: no round of a ballot below hi, and, when w moves its
+\* watermark, no round below w.
+Kept(p, hi, w) ==
+  [s \in Slots |-> [b \in Ballots |->
+     IF b < hi \/ (w > pwm[p] /\ s < w) THEN NoRound ELSE round[p][s][b]]]
 
-\* Proxy p reads delegation m (`on_delegated`): a higher ballot closes
-\* every lower round and moves the configuration it believes; it opens the
-\* round and fans the `Accept` out. A lower ballot, an open round at the
-\* same ballot, or a round it decided at that ballot changes nothing. `Next`
-\* takes m from msgs. A delegation of the open round again is a stutter.
+\* The rounds that Kept(p, hi, w) drops, pending or done.
+Dropped(p, hi, w) ==
+  {x \in Slots \X Ballots : round[p][x[1]][x[2]].st # "none"
+                            /\ Kept(p, hi, w)[x[1]][x[2]].st = "none"}
+
+\* Proxy p's watermark and `forgot_at` once it heard ballot hi and w.
+NewWm(p, w) == IF w > pwm[p] THEN w ELSE pwm[p]
+NewForgot(p, hi, w) == IF w > pwm[p] THEN hi ELSE pforgot[p]
+
+\* Proxy p reads delegation m (`on_delegated`). A delegation below its
+\* highest ballot is ignored (no step). Else it forgets the rounds of the
+\* lower ballots and below the delegation's watermark, then opens the round
+\* and fans the `Accept` out, unless it holds the round (pending or done)
+\* or, with `Gate = "forgot"`, the slot is below the watermark at a ballot
+\* no later than the one that moved it.
 Delegated(p, m) ==
   /\ p \notin Down
   /\ m.type = "del" /\ m.proxy = p
   /\ m.bal >= pbal[p]
-  /\ done[p][m.slot] # m.bal
-  /\ pbal' = [pbal EXCEPT ![p] = m.bal]
-  /\ pcfg' = [pcfg EXCEPT ![p] = IF m.bal > @ THEN m.bal ELSE @]
-  /\ round' = [round EXCEPT ![p] =
-                 [s \in Slots |-> IF s = m.slot THEN [bal |-> m.bal, val |-> m.val]
-                                  ELSE IF CloseBelow /\ @[s].bal < m.bal THEN NoRound
-                                  ELSE @[s]]]
-  /\ Send([type |-> "2a", bal |-> m.bal, slot |-> m.slot, val |-> m.val])
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, done, crashes>>
+  /\ LET kept == Kept(p, m.bal, m.wm)
+         wm == NewWm(p, m.wm)
+         fa == NewForgot(p, m.bal, m.wm)
+         gated == Gate # "none" /\ m.slot < wm /\ m.bal <= fa
+         opens == ~gated /\ kept[m.slot][m.bal].st = "none"
+     IN /\ pbal' = [pbal EXCEPT ![p] = m.bal]
+        /\ pwm' = [pwm EXCEPT ![p] = wm]
+        /\ pforgot' = [pforgot EXCEPT ![p] = fa]
+        /\ pfirst' = [pfirst EXCEPT ![p] = IF Judge = "belief" /\ @ = {} THEN {m.cfg} ELSE @]
+        /\ round' = [round EXCEPT ![p] =
+                       IF opens
+                       THEN [kept EXCEPT ![m.slot][m.bal] =
+                               [st |-> "pending", val |-> m.val, cfg |-> m.cfg]]
+                       ELSE kept]
+        /\ IF opens THEN Send([type |-> "2a", bal |-> m.bal, slot |-> m.slot, val |-> m.val])
+                     ELSE UNCHANGED msgs
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, known, crashes>>
+
+\* The leader of ballot b beats: its ballot and its watermark go to every
+\* proxy (`broadcast_heartbeat`).
+Beat(b) ==
+  /\ Beats
+  /\ phase[b] = "p2"
+  /\ Send([type |-> "beat", bal |-> b, wm |-> known[b]])
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, known, proxyVars>>
+
+\* Proxy p reads beat m: a higher ballot forgets the rounds of the lower
+\* ones, and a watermark above its own forgets the rounds below it. A beat
+\* opens nothing. A beat below its highest ballot is ignored (no step),
+\* except with the control `Gate = "stale"`.
+Heard(p, m) ==
+  /\ p \notin Down
+  /\ m.type = "beat"
+  /\ m.bal >= pbal[p] \/ Gate = "stale"
+  /\ LET hi == IF m.bal > pbal[p] THEN m.bal ELSE pbal[p]
+     IN /\ pbal' = [pbal EXCEPT ![p] = hi]
+        /\ pwm' = [pwm EXCEPT ![p] = NewWm(p, m.wm)]
+        /\ pforgot' = [pforgot EXCEPT ![p] = NewForgot(p, hi, m.wm)]
+        /\ round' = [round EXCEPT ![p] = Kept(p, hi, m.wm)]
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, known, pfirst, crashes, msgs>>
+
+\* The leader of ballot b learns the `Commit`s of its own rounds.
+LearnOwn(b) ==
+  /\ phase[b] = "p2"
+  /\ OwnWm(b) > known[b]
+  /\ known' = [known EXCEPT ![b] = OwnWm(b)]
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, proxyVars, msgs>>
+
+\* The leader of ballot b learns every `Commit` sent so far. This step may
+\* never happen: a `Commit` of another ballot's round can be lost on its way.
+Learn(b) ==
+  /\ phase[b] = "p2"
+  /\ Watermark > known[b]
+  /\ known' = [known EXCEPT ![b] = Watermark]
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, proxyVars, msgs>>
 
 \* Acceptor a votes for the value of ballot b at slot s.
 Accept(a, b, s) ==
-  /\ a \in Addressees(b, s)
+  /\ a \in Addressees(Cfg[b], s)
   /\ prom[a] <= b
   /\ \E m \in msgs :
        /\ m.type = "2a" /\ m.bal = b /\ m.slot = s
-       \* No guard on a vote at b already: the acceptor answers a repeated
-       \* `Accept` again, the same vote and the same message.
        /\ prom' = [prom EXCEPT ![a] = b]
        /\ vote' = [vote EXCEPT ![a][s] = [bal |-> b, val |-> m.val]]
        /\ Send([type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> m.val])
-  /\ UNCHANGED <<phase, safe, prop, pbal, pcfg, round, done, crashes>>
+  /\ UNCHANGED <<phase, safe, prop, known, proxyVars>>
 
 Voted(a, b, s, v) == [type |-> "2b", acc |-> a, bal |-> b, slot |-> s, val |-> v] \in msgs
 
@@ -269,62 +358,38 @@ Counted(k, b, s, v) ==
     IF Count = "quorum" THEN \A a \in Q : Voted(a, b, s, v)
     ELSE \E x \in Q : \A a \in Q \ {x} : Voted(a, b, s, v)
 
-\* Proxy p decides its round at slot s: it sends `Commit` to the learners,
-\* closes the round and remembers it decided.
-Decide(p, s) ==
-  LET r == round[p][s]
-      k == Cfg[pcfg[p]]
-  \* No guard on p \notin Down or on an open round: a proxy of Down never
-  \* opens a round (Delegated), and no vote is at the ballot 0 of NoRound,
-  \* so Counted is false on NoRound.
-  IN /\ Counted(k, r.bal, s, r.val)
-     /\ round' = [round EXCEPT ![p][s] = NoRound]
-     /\ done' = [done EXCEPT ![p][s] = r.bal]
-     /\ Send([type |-> "commit", bal |-> r.bal, slot |-> s, val |-> r.val])
-     /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, crashes>>
+\* Proxy p decides its pending round (s, b): it sends `Commit` to the
+\* learners and marks the round done. It judges the round over the
+\* configuration its delegation carried, or, with `Judge = "belief"`, over
+\* the configuration of the first delegation it took.
+Decide(p, s, b) ==
+  LET r == round[p][s][b]
+      k == IF Judge = "carried" THEN r.cfg ELSE CHOOSE c \in pfirst[p] : TRUE
+  IN /\ r.st = "pending"
+     /\ Counted(k, b, s, r.val)
+     /\ round' = [round EXCEPT ![p][s][b] = [r EXCEPT !.st = "done"]]
+     /\ Send([type |-> "commit", bal |-> b, slot |-> s, val |-> r.val])
+     /\ UNCHANGED <<prom, vote, phase, safe, prop, known, pbal, pwm, pforgot, pfirst, crashes>>
 
-\* The leader of ballot b takes the delegated round of slot s back
-\* (`take_back_delegated`): it sends the round's `Accept` itself.
-\* No guard on the phase or on the proposal: a delegation of b at s exists
-\* only once b proposed at s (Delegate), in Phase 2 (Propose).
-TakeBackRound(b, s) ==
-  /\ \E m \in msgs : m.type = "del" /\ m.bal = b /\ m.slot = s
-  /\ Send([type |-> "2a", bal |-> b, slot |-> s, val |-> prop[b][s]])
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
-
-\* The leader of ballot b decides a round it took back, on a Phase-2 quorum
-\* of its ballot's configuration (`Proposer`'s own tally), and commits it.
-\* No guard on the phase, the proposal, the `Accept` or an earlier
-\* `Commit`: a quorum of votes at b for prop[b][s] exists only once an
-\* `Accept` of that round left, so b proposed it in Phase 2; and a second
-\* `Commit` is the same message.
-LeaderDecide(b, s) ==
-  /\ Counted(Cfg[b], b, s, prop[b][s])
-  /\ Send([type |-> "commit", bal |-> b, slot |-> s, val |-> prop[b][s]])
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, pbal, pcfg, round, done, crashes>>
-
-\* Proxy p crashes and boots empty, with the bootstrap configuration.
-\* No guard on p \notin Down: a proxy of Down holds the boot state, so its
-\* crash changes nothing but the count.
+\* Proxy p crashes and boots empty.
 Crash(p) ==
   /\ crashes < Crashes
   /\ crashes' = crashes + 1
   /\ pbal' = [pbal EXCEPT ![p] = 0]
-  /\ pcfg' = [pcfg EXCEPT ![p] = 0]
-  /\ round' = [round EXCEPT ![p] = [s \in Slots |-> NoRound]]
-  /\ done' = [done EXCEPT ![p] = [s \in Slots |-> 0]]
-  /\ UNCHANGED <<prom, vote, phase, safe, prop, msgs>>
+  /\ pwm' = [pwm EXCEPT ![p] = 0]
+  /\ pforgot' = [pforgot EXCEPT ![p] = 0]
+  /\ pfirst' = [pfirst EXCEPT ![p] = {}]
+  /\ round' = [round EXCEPT ![p] = EmptyRounds]
+  /\ UNCHANGED <<prom, vote, phase, safe, prop, known, msgs>>
 
 Next ==
   \/ \E b \in Ballots : Prepare(b) \/ Win(b)
   \/ \E a \in Acceptors, b \in Ballots : Promise(a, b)
   \/ \E b \in Ballots, s \in Slots, v \in Commands : Propose(b, s, v)
-  \/ \E b \in Ballots, s \in Slots, p \in Proxies : Delegate(b, s, p)
-  \/ \E p \in Proxies, m \in msgs : Delegated(p, m)
-  \* The switch TakeBack takes or leaves whole steps here.
+  \/ \E b \in Ballots : Beat(b) \/ LearnOwn(b) \/ Learn(b)
+  \/ \E p \in Proxies, m \in msgs : Delegated(p, m) \/ Heard(p, m)
   \/ \E a \in Acceptors, b \in Ballots, s \in Slots : Accept(a, b, s)
-  \/ \E p \in Proxies, s \in Slots : Decide(p, s)
-  \/ TakeBack /\ \E b \in Ballots, s \in Slots : TakeBackRound(b, s) \/ LeaderDecide(b, s)
+  \/ \E p \in Proxies, s \in Slots, b \in Ballots : Decide(p, s, b)
   \/ \E p \in Proxies : Crash(p)
 
 Spec == Init /\ [][Next]_vars
@@ -332,31 +397,32 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Liveness *)
 
-\* The last ballot NB is the leader that no higher ballot preempts. Its
-\* owner, each acceptor and each proxy that is not down keep taking their
-\* steps. A proxy in Down is gone for good; the leader does not know it, so
-\* it delegates to it too, and then takes the round back.
+\* The last ballot NB is the leader that no higher ballot preempts: the new
+\* round of a slot that did not end. Its owner, each acceptor and each
+\* proxy that is not down keep taking their steps. A proxy in Down is gone
+\* for good; the leader does not know it.
 Fairness ==
   /\ WF_vars(Prepare(NB))
   /\ WF_vars(Win(NB))
-  /\ \A s \in Slots :
-       /\ WF_vars(\E v \in Commands : Propose(NB, s, v))
-       /\ \A p \in Proxies : WF_vars(Delegate(NB, s, p))
-       /\ WF_vars(TakeBack /\ TakeBackRound(NB, s))
-       /\ WF_vars(TakeBack /\ LeaderDecide(NB, s))
+  /\ \A s \in Slots : WF_vars(\E v \in Commands : Propose(NB, s, v))
   /\ \A a \in Acceptors :
        /\ WF_vars(Promise(a, NB))
        /\ \A s \in Slots : WF_vars(Accept(a, NB, s))
   /\ \A p \in Proxies \ Down :
        /\ WF_vars(\E m \in msgs : m.bal = NB /\ Delegated(p, m))
-       /\ \A s \in Slots : WF_vars(Decide(p, s))
+       /\ \A s \in Slots : WF_vars(Decide(p, s, NB))
+  /\ WF_vars(LearnOwn(NB))
 
 LiveSpec == Spec /\ Fairness
 
-\* Every slot gets a `Commit`, so the last leader learns it (`on_commit`):
-\* a round whose proxy is gone is taken back by the leader, or reaches
-\* another proxy, and ends.
+\* Every slot gets a `Commit`: the round of the last ballot goes to the
+\* proxy of its pair, which runs.
 Ends == <>(\A s \in Slots : Committed(s))
+
+\* The leader of the last ballot learns every slot committed, with no
+\* `Commit` of another ballot: a proxy never drops its round for a
+\* watermark that its leader did not teach.
+Learned == <>(known[NB] = NS)
 
 -----------------------------------------------------------------------------
 (* Safety *)
@@ -366,32 +432,23 @@ Chosen(s, v) == \E b \in Ballots : ChosenAt(b, s, v)
 \* One command for each slot.
 Agreement == \A s \in Slots, v, w \in Commands : Chosen(s, v) /\ Chosen(s, w) => v = w
 
-\* An acceptor promises only a ballot that started: its leader sent the
-\* `Prepare`, or the ballot is in Phase 2 (an `Accept` raises the promise).
+\* An acceptor promises only a ballot that started.
 PromiseStarted ==
   [][\A a \in DOMAIN prom : prom'[a] # prom[a] => phase[prom'[a]] # "idle"]_vars
 
 \* A promise never goes down.
 PromGrows == [][\A a \in Acceptors : prom'[a] >= prom[a]]_vars
 
-\* The leader of a ballot computes its safe values once, at its win: they do
-\* not change in Phase 2.
+\* The leader of a ballot computes its safe values once, at its win.
 SafeFixed == [][\A b \in Ballots : phase[b] = "p2" => safe'[b] = safe[b]]_vars
 
-\* A proxy believes the configuration of a ballot that started.
-PcfgStarted == \A p \in Proxies : pcfg[p] # 0 => phase[pcfg[p]] # "idle"
-
-\* The configuration a proxy believes only moves up, except at a crash,
-\* which boots it on the bootstrap configuration.
-PcfgGrows == [][\A p \in Proxies : pcfg'[p] >= pcfg[p] \/ pcfg'[p] = 0]_vars
-
 \* A proxy of Down never takes a step.
-DownStill ==
-  [][\A p \in Down : <<pbal'[p], pcfg'[p], round'[p], done'[p]>> = <<pbal[p], pcfg[p], round[p], done[p]>>]_vars
+DownStill == [][\A p \in Down : round'[p] = round[p]]_vars
 
-\* A proxy decides a round once at its ballot: an open round is not one it
-\* decided at that ballot.
-OpenNotDone == \A p \in Proxies, s \in Slots : round[p][s] # NoRound => done[p][s] # round[p][s].bal
+\* A round at a proxy carries the configuration of its ballot: the proxy
+\* takes it from the delegation alone.
+RoundCfg == \A p \in Proxies, s \in Slots, b \in Ballots :
+              round[p][s][b].st # "none" => round[p][s][b].cfg = Cfg[b]
 
 \* The rule of the proxy: each `Commit` is backed by a Phase-2 quorum of
 \* the configuration that its round's `Accept` carried, at its ballot.
@@ -408,9 +465,26 @@ NoCommit == ~\E m \in msgs : m.type = "commit"
 \* A proxy commits a round of a ballot whose configuration a higher ballot
 \* sealed: its Phase 1 is won.
 NoSealedCommit == ~\E m \in msgs : m.type = "commit" /\ \E c \in Ballots : c > m.bal /\ phase[c] = "p2"
-\* Two proxies decide the same slot: a round reached a second proxy while
-\* the first was slow but alive.
-NoBothCommit == ~\E s \in Slots, p, q \in Proxies : p # q /\ done[p][s] # 0 /\ done[q][s] # 0
-\* A slot moves to a second proxy and that proxy decides it.
-NoMovedCommit == ~\E s \in Slots, p \in Proxies : p # ProxyOf[s] /\ done[p][s] # 0
+\* Two proxies decide the same slot, at two ballots.
+NoBothCommit == ~\E s \in Slots, p, q \in Proxies, b, c \in Ballots :
+                  p # q /\ round[p][s][b].st = "done" /\ round[q][s][c].st = "done"
+\* A proxy forgets a round (below a watermark, or of a lower ballot).
+NoForget == [][\A p \in Proxies, s \in Slots, b \in Ballots :
+                 round[p][s][b].st # "none" /\ round'[p][s][b].st = "none" => crashes' # crashes]_vars
+
+\* A proxy holds the rounds of its highest ballot only.
+OneBallot == \A p \in Proxies, s \in Slots, b \in Ballots :
+               round[p][s][b].st # "none" => b = pbal[p]
+
+\* A proxy holds no round that it may have forgotten: none of a ballot
+\* below its highest, and none below its watermark at the ballot that
+\* moved it or below. So it never opens a forgotten round again, until it
+\* crashes.
+NoReopen == \A p \in Proxies, s \in Slots, b \in Ballots :
+              round[p][s][b].st # "none" => ~(s < pwm[p] /\ b <= pforgot[p])
+
+\* Reachability control: a proxy forgets the rounds of a lower ballot on a
+\* beat of a higher one.
+NoBeatForget == [][\A p \in Proxies, m \in msgs :
+                     Heard(p, m) /\ m.bal > pbal[p] => Dropped(p, m.bal, m.wm) = {}]_vars
 =============================================================================

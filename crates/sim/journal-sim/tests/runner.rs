@@ -23,9 +23,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 use moonpool_sim::{
-    NetworkProvider, OpenOptions, RandomProvider, SECTOR_SIZE, SimContext, SimulationBuilder,
-    SimulationError, SimulationResult, StorageFile, StorageProvider, TcpListenerTrait,
-    TimeProvider, Workload, assert_sometimes, hint,
+    Chaos, ChaosMode, NetworkProvider, OpenOptions, RandomProvider, SECTOR_SIZE, SimContext,
+    SimulationBuilder, SimulationError, SimulationResult, StorageFile, StorageProvider,
+    TcpListenerTrait, TimeProvider, Workload, assert_sometimes, hint,
 };
 
 use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
@@ -626,8 +626,18 @@ fn campaign(tasks: StandIn, level: Level, seeds: usize) -> (Vec<String>, Seen) {
     let seen = Seen::default();
     let builder = runner::processes(SimulationBuilder::new(), &tasks, level);
     let workload_seen = seen.clone();
-    let builder = level
-        .apply_to(false, builder)
+    let mut builder = level.apply_to(false, builder);
+    // The level draws its reboots in swarm mode, so a seed may have none,
+    // and a run of a few seeds may have none at all. A second regime of the
+    // same reboots, in random mode, is on in every seed, so a seed almost
+    // always reboots.
+    if level >= Level::Reboot {
+        builder = builder.enable_chaos([Chaos::Attrition {
+            config: level.reboots(),
+            mode: ChaosMode::Random,
+        }]);
+    }
+    let builder = builder
         .workload_factory(move || {
             Box::new(Proposer {
                 tasks: Arc::clone(&tasks),

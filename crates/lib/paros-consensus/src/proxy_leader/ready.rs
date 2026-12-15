@@ -36,15 +36,15 @@ impl ProxyReady<'_> {
             }),
             "a proxy speaks in its own name"
         );
-        // A proxy works for one leadership at a time: nothing it sends runs
-        // above the highest ballot delegated to it.
+        // Nothing a proxy sends runs above the highest ballot delegated to
+        // it.
         assert!(
             messages.iter().all(|(_, m)| match m {
                 Message::Accept { ballot, .. } | Message::Commit { ballot, .. } =>
-                    *ballot <= self.proxy.ballot,
+                    *ballot <= self.proxy.highest,
                 _ => true,
             }),
-            "a proxy sends nothing above the ballot it works for"
+            "a proxy sends nothing above the highest ballot delegated to it"
         );
         messages
     }

@@ -177,8 +177,10 @@ impl ColocatedNode {
     /// Acceptor: a leader — or the proxy leader it delegated the round to
     /// (#142) — asks us to accept `entry` for `slot` at `ballot`. Accept
     /// (and persist) if we have not promised a higher ballot; else `Nack`.
-    /// Either way the answer goes to `reply_to`, the party that folds it,
-    /// while `leader` is the node this acceptor adopts as its leader hint.
+    /// The `Accepted` goes to `reply_to`, the party that folds it; the
+    /// `Nack` goes to `leader`, the node this acceptor adopts as its leader
+    /// hint, which steps down on it (frankenpaxos: a proxy never sees a
+    /// refusal).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0, from = %reply_to, round = ballot.round, slot = slot.0)))]
     pub(super) fn on_accept(
         &mut self,
@@ -315,7 +317,12 @@ impl ColocatedNode {
                     self.pending_writes.len() == writes_at_entry,
                     "a nacked accept queues no durable write"
                 );
-                self.push_nack(reply_to, ballot, slot);
+                // `leader` can be this node: a proxy fans out the round of a
+                // leader that has since promised a higher ballot, and the
+                // fan-out reaches that leader as one of the acceptors. The
+                // `Nack` then comes back to this node, which ignores it as
+                // the stale answer of a ballot it no longer leads.
+                self.push_nack(Party::Node(leader), ballot, slot);
             }
         }
     }

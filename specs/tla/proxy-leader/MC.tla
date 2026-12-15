@@ -10,9 +10,11 @@ CONSTANTS a1, a2, a3, a4
 CONSTANTS l1, l2
 OwnTwo == [b \in Ballots |-> IF b % 2 = 1 THEN l1 ELSE l2]
 
-\* Every slot goes first to proxy p1.
+\* Every round goes to proxy p1 (a control: one proxy for every pair), or
+\* the pair rule with two proxies: round (s, b) goes to proxy (s + b) % 2.
 CONSTANTS p1, p2
-ToP1 == [s \in Slots |-> p1]
+ToP1 == [x \in Slots \X Ballots |-> p1]
+Pair == [x \in Slots \X Ballots |-> IF (x[1] + x[2]) % 2 = 0 THEN p1 ELSE p2]
 
 \* Majority quorums for every slot.
 MajQ1(M) == MajorityQuorums(M)
@@ -26,7 +28,7 @@ ShrinkMembers == [k \in 0..1 |-> IF k = 0 THEN {a1, a2, a3} ELSE {a1}]
 ShrinkQ1 == [k \in 0..1 |-> MajQ1(ShrinkMembers[k])]
 ShrinkQ2 == [k \in 0..1 |-> MajQ2(ShrinkMembers[k])]
 \* Ballot 2 runs configuration 1; ballots 1 and 3 run configuration 0.
-ShrinkCfg == [b \in 0..NB |-> IF b = 2 THEN 1 ELSE 0]
+ShrinkCfg == [b \in Ballots |-> IF b = 2 THEN 1 ELSE 0]
 
 \* Grid: configuration 0 is a majority of {a1, a2, a3}, configuration 1 is
 \* the full 2 x 2 grid of a1..a4 (a whole column writes slot

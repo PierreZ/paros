@@ -68,32 +68,23 @@ fn a_standalone_tally_decides_on_a_configuration_quorum() {
     assert_eq!(rounds.column(Slot(5)), None);
 }
 
-/// The re-send cursor is the tally's own: a page walks from the cursor
-/// up, wraps around, and `clear` resets it with the rounds.
+/// `retain_from` drops the rounds below a slot, and `clear` drops them
+/// all.
 #[test]
-fn the_resend_page_is_fair_and_dies_with_the_tally() {
+fn a_tally_retains_from_a_slot_and_dies_whole() {
     let mut rounds: Rounds<NodeId, Command> = Rounds::new();
     for slot in 0..3 {
         rounds.open(Slot(slot), ballot(1, 0), cmd(slot), None, None);
     }
-    let first = rounds.resend_page(RESEND_BATCH);
-    assert_eq!(
-        first.iter().map(|p| p.slot).collect::<Vec<_>>(),
-        vec![Slot(0), Slot(1), Slot(2)]
-    );
-    assert_eq!(first[0].column, None);
     rounds.retain_from(Slot(1));
     assert_eq!(rounds.by_slot().len(), 2);
+    assert!(!rounds.by_slot().contains_key(&Slot(0)));
     rounds.clear();
     assert!(rounds.is_empty());
-    assert!(
-        rounds.resend_page(RESEND_BATCH).is_empty(),
-        "a cleared tally resends nothing"
-    );
 }
 
 /// A delegated round is remembered, never counted and never decided
-/// here; its re-send is a counted re-delegation.
+/// here.
 #[test]
 fn a_delegated_round_is_the_proxys() {
     let config = AcceptorConfig::new(
@@ -116,49 +107,18 @@ fn a_delegated_round_is_the_proxys() {
     );
     assert!(rounds.decided(Slot(3), &config).is_none());
     assert!(rounds.is_open_at(Slot(3), ballot(1, 0)));
-    assert!(rounds.stalled(1).is_empty(), "a fresh round is not stalled");
-    let page = rounds.resend_page(RESEND_BATCH);
-    assert_eq!(page[0].proxy, Some(ProxyId(1)));
-    assert_eq!(rounds.by_slot()[&Slot(3)].resends(), 1);
-    assert_eq!(rounds.stalled(1), vec![Slot(3)]);
-    assert!(
-        rounds.stalled(2).is_empty(),
-        "one resend is below a stall of two"
-    );
 }
 
-/// A short page wraps around from the lowest round, and never past its
-/// limit.
+/// `all_at` holds only when every open round runs at the ballot.
 #[test]
-fn a_wrapped_resend_page_keeps_its_limit() {
-    let mut rounds: Rounds<NodeId, Command> = Rounds::new();
-    for slot in 0..4 {
-        rounds.open(Slot(slot), ballot(1, 0), cmd(slot), None, None);
-    }
-    let first = rounds.resend_page(3);
-    assert_eq!(
-        first.iter().map(|p| p.slot).collect::<Vec<_>>(),
-        vec![Slot(0), Slot(1), Slot(2)]
-    );
-    let second = rounds.resend_page(2);
-    assert_eq!(
-        second.iter().map(|p| p.slot).collect::<Vec<_>>(),
-        vec![Slot(3), Slot(0)],
-        "one round from the cursor, one wrapped"
-    );
-}
-
-/// `all_at` holds only when every open round runs at the ballot, and
-/// `close_below` keeps a round at the ballot itself.
-#[test]
-fn rounds_below_a_ballot_close_and_rounds_at_it_stay() {
+fn all_at_holds_only_when_every_round_runs_at_the_ballot() {
     let mut rounds: Rounds<NodeId, Command> = Rounds::new();
     rounds.open(Slot(1), ballot(1, 0), cmd(1), None, None);
+    assert!(rounds.all_at(ballot(1, 0)));
     rounds.open(Slot(2), ballot(2, 0), cmd(2), None, None);
     assert!(!rounds.all_at(ballot(2, 0)));
-    assert_eq!(rounds.close_below(ballot(2, 0)), vec![Slot(1)]);
+    rounds.close(Slot(1));
     assert!(rounds.all_at(ballot(2, 0)));
-    assert!(rounds.is_open_at(Slot(2), ballot(2, 0)));
 }
 
 /// `fold_accepted_in` at the role (#907 (core unit tests)): the addressee

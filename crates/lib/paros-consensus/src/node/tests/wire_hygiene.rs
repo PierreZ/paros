@@ -191,6 +191,7 @@ fn accept_replying_to(reply_to: Party) -> Message {
         slot: Slot(0),
         command: ucmd(1, 1, 1),
         config: None,
+        chosen: Slot(0),
     }
 }
 

@@ -1,9 +1,8 @@
 //! The node's **Phase-2 wiring**: how a leader opens a per-slot round,
 //! fans its `Accept` out (or **delegates** it to a proxy leader, #142),
 //! folds the `Accepted`s that come back to it, decides on the
-//! [`Proposer`](crate::proposer::Proposer)'s quorum, and takes a delegated
-//! round back from a proxy that never answered. The component tallies; this
-//! module builds the messages and keeps the node's probe, allocator and read
+//! [`Proposer`](crate::proposer::Proposer)'s quorum. The component
+//! tallies; this module builds the messages and keeps the node's probe, allocator and read
 //! rounds consistent with what it decided. The learner half — a chosen
 //! value reaching the acceptor's record and the replica's prefix — is
 //! `node/learn.rs`.
@@ -12,11 +11,14 @@
 //! ([`crate::proxy_leader::ProxyLeader`]) is this module's fan-out and
 //! fold running on another process: the leader hands it the very
 //! `Accept` it would have broadcast, with `reply_to` naming the proxy, and
-//! learns the decision from the proxy's `Commit` like any learner. What is
-//! *never* delegated is Phase-1-shaped work — an election's recovery
-//! re-proposals, its gap fills, a repair probe's decisions — so a fresh
-//! leadership's recovery depends on no proxy (Compartmentalized Paxos §3.1
-//! moves Phase 2b only; frankenpaxos's proxy adopts no round). Liveness
+//! learns the decision from the proxy's `Commit` like any learner. On a
+//! proxy deployment every Phase 2 goes through the proxy of the pair rule,
+//! settled leadership or not: a proposal, an election's recovery
+//! re-proposal or gap fill, a repair probe's decision (Compartmentalized
+//! Paxos §3.1). The one round that runs colocated is a round inside the
+//! leader's own chosen prefix (a CTRL repair of its own rotted copy): a
+//! delegation would carry a watermark above its slot, and a proxy that
+//! holds that watermark ignores it (`proxy_for`). Liveness
 //! under a dead proxy is the leader's: a stalled log opens a new round
 //! (`node/recover.rs`), and its ballot gives each slot the next proxy
 //! leader and the next column (`AcceptorConfig::proxy_of`,
@@ -81,32 +83,50 @@ impl ColocatedNode {
     /// explicit choice, or the core's own pick for this ballot
     /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
     /// `None` runs the round colocated (always the answer on a deployment
-    /// without proxies — the `None` arm).
+    /// without proxies — the `None` arm — and for a round below the leader's
+    /// first unchosen slot, whatever proxy of the deployment the driver
+    /// named).
     ///
     /// # Panics
     ///
     /// If an explicit proxy is not one of the deployment's `proxy_count`.
     fn proxy_for(&self, slot: Slot, delegation: Delegation) -> Option<ProxyId> {
         let count = self.belief.config().proxy_count();
+        if let Delegation::To(proxy) = delegation {
+            assert!(
+                proxy.is_in(count),
+                "a delegated round names a proxy of the deployment"
+            );
+        }
+        if count == 0 {
+            // A deployment without proxies runs every round colocated (#269).
+            return None;
+        }
+        if delegation != Delegation::Colocated && slot < self.first_unchosen() {
+            // A round inside the leader's own chosen prefix: the repair of a
+            // copy that a disk lost (CTRL), by the election's recovery or by
+            // the repair probe. The delegation would carry a watermark above
+            // its slot, and a proxy that holds that watermark at this ballot
+            // ignores the round, while the leader's log does not stall and
+            // asks for no new round. So the leader runs it colocated: the one
+            // Phase 2 that does not go through a proxy.
+            probe!(
+                reachable,
+                "phase2: a round inside the leader's chosen prefix runs colocated"
+            );
+            return None;
+        }
         match delegation {
             Delegation::Colocated => None,
             Delegation::Auto => {
                 let proxy = self.belief.config().proxy_of(slot, self.ballot.round);
-                // A proxy deployment delegates every automatic round; a
-                // deployment without proxies runs it colocated (#269).
                 assert!(
-                    proxy.is_some() == (count > 0),
-                    "auto delegation delegates exactly on a proxy deployment"
+                    proxy.is_some(),
+                    "a proxy deployment delegates every automatic round"
                 );
                 proxy
             }
-            Delegation::To(proxy) => {
-                assert!(
-                    proxy.is_in(count),
-                    "a delegated round names a proxy of the deployment"
-                );
-                Some(proxy)
-            }
+            Delegation::To(proxy) => Some(proxy),
         }
     }
 
@@ -336,11 +356,15 @@ impl ColocatedNode {
                 "a delegated Accept names a deployed proxy"
             );
         }
-        let (audience, reply_to, config) = match proxy {
+        // A delegation carries the leader's chosen watermark, so the proxy
+        // forgets its rounds below it; an acceptor-bound `Accept` carries
+        // none.
+        let (audience, reply_to, config, chosen) = match proxy {
             Some(proxy) => (
                 Audience::Proxy(proxy),
                 Party::Proxy(proxy),
                 self.wire_config(),
+                self.first_unchosen(),
             ),
             None => (
                 Audience::AcceptorsOf {
@@ -349,8 +373,15 @@ impl ColocatedNode {
                 },
                 Party::Node(me),
                 None,
+                Slot(0),
             ),
         };
+        // Every slot below the watermark is chosen, and a round opens only
+        // at a slot not chosen.
+        assert!(
+            chosen <= slot,
+            "a delegation's watermark lies at or below its slot"
+        );
         self.pending_messages.push((
             audience,
             Message::Accept {
@@ -360,6 +391,7 @@ impl ColocatedNode {
                 slot,
                 command,
                 config,
+                chosen,
             },
         ));
     }

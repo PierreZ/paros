@@ -63,6 +63,7 @@ impl World {
                     slot: Slot(slot),
                     command: command.clone(),
                     config: None,
+                    chosen: Slot(0),
                 }),
             );
         }

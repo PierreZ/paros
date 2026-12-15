@@ -74,9 +74,9 @@ cheap, and costs throughput. The limits are per process and checked at `Config` 
 one relationship between two of them (a window must hold at least one message).
 
 **(c) maps to paros.** `paros_consensus::contract::Limits` is the same idea, counted in entries,
-not bytes: `promise_page`, `recovery_page`, `resend_page`, `apply_page` and `registry_page`, each
+not bytes: `promise_page`, `recovery_page`, `apply_page` and `registry_page`, each
 under a compile-time ceiling (`PROMISE_BATCH`, `RECOVERY_BATCH`,
-`RESEND_BATCH`, `APPLY_BATCH`, `REGISTRY_PAGE` in `contract/limits.rs`) and checked by
+`APPLY_BATCH`, `REGISTRY_PAGE` in `contract/limits.rs`) and checked by
 `Limits::assert_valid` at construction. Like etcd-raft, a limit is per process and
 never on the wire: "a receiver checks a page against the ceiling, never against the sender's
 size" (`contract/limits.rs` module doc).
@@ -246,8 +246,7 @@ of the log, and a page with no entry while the range is not done is an error, no
 The check a candidate runs before it campaigns is one such scan.
 
 **(c) maps to paros.** The other paged walks of the core follow the same shape: the leader's
-recovery after a win (`Limits::recovery_page`, `RECOVERY_BATCH`), the fair re-send of open rounds
-(`Rounds::resend_page`, `RESEND_BATCH`), the apply walk (`Replica::advance`, `APPLY_BATCH`) and a
+recovery after a win (`Limits::recovery_page`, `RECOVERY_BATCH`), the apply walk (`Replica::advance`, `APPLY_BATCH`) and a
 matchmaker's registry answer (`REGISTRY_PAGE`). Each has a cursor and a ceiling that is greater
 than zero.
 

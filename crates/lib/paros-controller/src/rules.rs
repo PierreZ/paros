@@ -19,7 +19,7 @@
 //! | 8 | `L` is not settled | Hold: [`HoldReason::Unsettled`] |
 //! | 9 | A configuration other than `C` is still in force | Hold: [`HoldReason::GcNotEffective`] |
 //! | 10 | No spare is fresh, outside `C` and not retired | Hold: [`HoldReason::NoSpare`] |
-//! | 11 | No spare of rule 10 is in the pool of `L`, of each fresh member of `C` and of each fresh proxy leader, with `L` and each member of `C` in its own pool | Hold: [`HoldReason::SpareNotAdmitted`] |
+//! | 11 | No spare of rule 10 is in the pool of `L` and of each fresh member of `C`, with `L` and each member of `C` in its own pool | Hold: [`HoldReason::SpareNotAdmitted`] |
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
@@ -840,9 +840,10 @@ fn candidate_spares(
     candidates
 }
 
-/// Rule 11: whether `spare` is in the pool of the leader, of each fresh
-/// member of the leader's configuration and of each fresh proxy leader,
-/// and whether its own pool holds the leader and each member but `silent`.
+/// Rule 11: whether `spare` is in the pool of the leader and of each fresh
+/// member of the leader's configuration, and whether its own pool holds
+/// the leader and each member but `silent`. A proxy leader keeps no pool:
+/// it fans out to the configuration its delegation carries.
 /// A role whose pool does not hold it could not address it, and
 /// `ColocatedNode::order_configuration` refuses a configuration outside
 /// the leader's pool.
@@ -878,13 +879,8 @@ fn admitted(
         .nodes()
         .values()
         .filter(|aged| aged.age <= policy.max_age && config.contains(aged.feedback.id));
-    let proxies = view
-        .proxies()
-        .values()
-        .filter(|aged| aged.age <= policy.max_age);
     members
         .map(|aged| &aged.feedback.pool)
-        .chain(proxies.map(|aged| &aged.feedback.pool))
         .all(|pool| pool.contains(&spare))
 }
 
