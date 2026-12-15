@@ -7,7 +7,7 @@
 //   - a link to this repository on GitHub (`blob/<ref>/<path>` or
 //     `tree/<ref>/<path>`) names a file or folder that exists at that ref:
 //     the working tree for `main` (so a pull request is checked against its
-//     own tree), `git ls-tree` for any other ref (the tag v0.2.0-alpha.1;
+//     own tree), `git ls-tree` for any other ref (the tag v0.2.0-alpha.1 or a full commit hash;
 //     CI fetches it). Its `#anchor` on a Markdown file names a heading of
 //     that file, with the anchor GitHub makes for it (`§J4.2 The journal's
 //     sans-IO contract` is `#j42-the-journals-sans-io-contract`).
