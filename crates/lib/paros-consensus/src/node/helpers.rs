@@ -347,15 +347,16 @@ impl ColocatedNode {
     /// ([`MatchRefusal::Released`](crate::matchmaker::MatchRefusal::Released)) and named `config`, the configuration
     /// of its highest kept registration, at `ballot`: store it, so the next
     /// campaign registers a configuration that is in use above the floor.
-    /// An order, a stored configuration bound at or above `ballot`, and a
-    /// configuration outside the pool leave the store as it is.
+    /// An order, a stored configuration bound at or above `ballot`, a
+    /// configuration outside the pool and one that no matchmaker quorum can
+    /// take (`quorum_refuses`) leave the store as it is.
     pub(super) fn store_released(&mut self, ballot: Ballot, config: AcceptorConfig) {
         let Bound::Heard(since) = self.campaign_bound() else {
             return;
         };
         // A configuration outside the pool is no campaign of this node: the
         // pool is the driver's admission, as for an owner's order.
-        if since >= ballot || !config.is_drawn_from(&self.pool) {
+        if since >= ballot || !config.is_drawn_from(&self.pool) || self.quorum_refuses(&config) {
             return;
         }
         probe!(
@@ -376,11 +377,13 @@ impl ColocatedNode {
     /// `retired`, a node it holds retired for good
     /// ([`MatchRefusal::Retired`](crate::matchmaker::MatchRefusal::Retired)),
     /// and named `config`, the configuration of its highest kept
-    /// registration, at `ballot`. A stored configuration that names
-    /// `retired` can never register again, so the node stores `config`,
-    /// bound to `ballot`, for its next campaign. A stored configuration that
-    /// does not name `retired`, a `config` that names it, and a `config`
-    /// outside the pool leave the store as it is. This is a choice of which
+    /// registration, at `ballot`. A campaign configuration that no
+    /// matchmaker quorum can take, by the refusals heard, never registers
+    /// again, so the node stores `config` bound to `ballot` for its next
+    /// campaign, in place of an owner's order too. A campaign configuration
+    /// that does not name `retired` or that a quorum may still take, and a
+    /// `config` that names `retired`, that no quorum can take or that lies
+    /// outside the pool, leave the store as it is. This is a choice of which
     /// earlier configuration a campaign takes, which MMP leaves free
     /// (`Belief` of `specs/tla/owner-config/`): safety comes from `H_b`.
     pub(super) fn store_replacing_retired(
@@ -389,8 +392,15 @@ impl ColocatedNode {
         ballot: Ballot,
         config: AcceptorConfig,
     ) {
-        if !self.campaign_config().contains(retired)
+        // One refusal proves nothing: the other matchmakers may still take
+        // the configuration. The store moves once no matchmaker quorum can
+        // take it, by the refusals heard (`retired_heard`), and never to a
+        // configuration that no quorum can take either.
+        let current = self.campaign_config();
+        if !current.contains(retired)
+            || !self.quorum_refuses(&current)
             || config.contains(retired)
+            || self.quorum_refuses(&config)
             || !config.is_drawn_from(&self.pool)
         {
             return;

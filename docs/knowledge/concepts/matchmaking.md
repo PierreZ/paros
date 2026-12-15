@@ -138,9 +138,10 @@ Two facts paros asserts make this hold:
   proposer takes the configuration it chose. In paros a matchmaker that holds a node retired
   refuses each registration that names it (`MatchRefusal::Retired`). A node records which
   matchmaker refused for which node (`RetiredHeard`). The refusal also names the newest
-  registration the matchmaker keeps; a node whose stored configuration names the retired
-  node stores that configuration for its next campaign, since its own can never register
-  again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`).
+  registration the matchmaker keeps that names no node it holds retired; once no matchmaker
+  quorum can take the node's campaign configuration, the node stores that configuration for
+  its next campaign, since its own can never register again (a choice of configuration that MMP leaves free: `Belief` of `specs/tla/owner-config`). Sim gate:
+  `"matchmaking: a refusal naming a retired node stores the configuration a matchmaker keeps"`.
   When those matchmakers leave a configuration with no quorum, a campaign skips it when it
   reads the effective configuration (`Matchmaking::skipping`). The rule only changes which configuration a node takes for its
   own ballot: the skipped registration stays in `H_b`,

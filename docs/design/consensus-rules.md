@@ -29,8 +29,9 @@ these rules updates this page.
   members join the pool again. Any node of the pool campaigns with its stored configuration,
   a member or not; a node outside it waits two election timeouts, so a member wins first. A
   node whose retirement was checked never campaigns. An order is bound to no ballot, and the
-  next configuration the node hears (a beat) replaces it, so the owner sends it again until it
-  is in force. An order that no matchmaker quorum can take is refused (#1692). A node that
+  next configuration the node hears (a beat) replaces it, as does the configuration a
+  matchmaker quorum names when it refuses the order for a retired node, so the owner sends it
+  again until it is in force. An order that no matchmaker quorum can take is refused (#1692). A node that
   stores no configuration campaigns with the bootstrap configuration, with no probe first
   (#1779 (remove the membership probe)). Decision: `journal-controller.md`, "Who chooses the
   acceptor configuration".
@@ -107,8 +108,8 @@ these rules updates this page.
   retired (`NoTombNamed`), and `rebook_refused` is the control. A stale belief can still name
   a retired node; each matchmaker's `Retired` refusal counts as no answer (#1677), and the
   campaign ends once no quorum can take it. The refusal names the newest registration the
-  matchmaker keeps, and a node whose stored configuration names the retired node stores it
-  (`store_replacing_retired`). The plain path writes and sends nothing new. The operator's half: retire no node a
+  matchmaker keeps, and a node whose campaign configuration no matchmaker quorum can take
+  stores it (`store_replacing_retired`). The plain path writes and sends nothing new. The operator's half: retire no node a
   reconfiguration it asked for above the floor names, and ask no retirement check of one
   either (rule 6 of `paros-controller`). Two controllers can still do it: a check that fails
   at the one matchmaker that took a reconfiguration naming the node leaves the others holding

@@ -1967,57 +1967,82 @@ fn a_plain_win_writes_no_testimony() {
     assert_eq!(testimony_to(&msgs, 1, higher), None);
 }
 
-/// A campaign whose configuration names a node that the matchmakers hold
-/// retired can never register: the refusal names the highest registration
-/// the matchmaker keeps, and the node stores it for its next campaign. A
-/// refusal for a node the campaign does not name, a kept configuration
-/// that names the retired node, and one outside the pool leave the store as
-/// it is.
+/// A campaign whose configuration names a node that a matchmaker quorum
+/// holds retired can never register: the refusals name the highest
+/// registration each matchmaker keeps, and the node stores it for its next
+/// campaign, which opens above it. One refusal proves nothing, and a
+/// refusal for a node the campaign does not name, a kept configuration that
+/// names the retired node, and one outside the pool leave the store as it
+/// is.
 #[test]
 fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
     campaign(&mut n);
     let _ = drain_match_requests(&mut n);
     let b = n.ballot();
-    let kept = ballot(3, 1);
-    // The negative space: neither refusal changes the store.
-    let other = MatchRefusal::Retired {
-        node: NodeId(7),
-        newest: Some((kept, cfg(&[0, 1]))),
+    let kept = ballot(9, 1);
+    let retired = |node: u64, members: &[u64]| MatchRefusal::Retired {
+        node: NodeId(node),
+        newest: Some((kept, cfg(members))),
     };
-    let _ = n.on_match_reply(refused(0, b, other));
-    let naming = MatchRefusal::Retired {
-        node: NodeId(2),
-        newest: Some((kept, cfg(&[0, 2]))),
-    };
-    let _ = n.on_match_reply(refused(0, b, naming));
-    let outside = MatchRefusal::Retired {
-        node: NodeId(2),
-        newest: Some((kept, cfg(&[0, 9]))),
-    };
-    let _ = n.on_match_reply(refused(0, b, outside));
-    assert_eq!(n.stored_config(), None, "nothing is stored yet");
-    let refusal = MatchRefusal::Retired {
-        node: NodeId(2),
-        newest: Some((kept, cfg(&[0, 1]))),
-    };
-    let _ = n.on_match_reply(refused(1, b, refusal));
+    // The negative space: none of these changes the store.
+    let _ = n.on_match_reply(refused(0, b, retired(7, &[0, 1])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 2])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 9])));
+    let _ = n.on_match_reply(refused(0, b, retired(2, &[0, 1])));
+    assert_eq!(
+        n.stored_config(),
+        None,
+        "one matchmaker's refusal proves nothing"
+    );
+    let _ = n.on_match_reply(refused(1, b, retired(2, &[0, 1])));
     assert_eq!(
         n.stored_config(),
         Some(&StoredConfig {
             bound: Bound::Heard(kept),
             config: cfg(&[0, 1]),
         }),
-        "the node stores the kept configuration"
+        "a matchmaker quorum refuses: the node stores the kept configuration"
     );
-    // The next campaign registers it.
+    // The next campaign registers it, above its registration.
     let _ = drain(&mut n);
     campaign(&mut n);
+    assert!(n.ballot().round > kept.round, "the campaign opens above it");
     let requests = drain_match_requests(&mut n);
     assert_ne!(requests, Vec::new());
     assert!(
         requests.iter().all(|(_, r)| r.config == cfg(&[0, 1])),
         "the next campaign registers the kept configuration"
+    );
+}
+
+/// An owner's order that names a node a matchmaker quorum holds retired is
+/// dead: the refusals replace it with the configuration the matchmakers
+/// keep.
+#[test]
+fn a_refusal_naming_a_retired_node_replaces_an_order() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    let _ = n.order_configuration(&cfg(&[0, 2]));
+    let _ = drain(&mut n);
+    campaign(&mut n);
+    let requests = drain_match_requests(&mut n);
+    assert!(requests.iter().all(|(_, r)| r.config == cfg(&[0, 2])));
+    let b = n.ballot();
+    let kept = ballot(9, 1);
+    for mm in 0..2 {
+        let refusal = MatchRefusal::Retired {
+            node: NodeId(2),
+            newest: Some((kept, cfg(&[0, 1]))),
+        };
+        let _ = n.on_match_reply(refused(mm, b, refusal));
+    }
+    assert_eq!(
+        n.stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1]),
+        }),
+        "the dead order is replaced"
     );
 }
 

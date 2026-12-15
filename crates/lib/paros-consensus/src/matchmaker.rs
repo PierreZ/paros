@@ -590,22 +590,24 @@ impl Matchmaker {
         self.assert_invariants();
     }
 
+    /// The highest registration this matchmaker keeps whose configuration
+    /// names no node it holds retired: what a [`MatchRefusal::Released`] or
+    /// a [`MatchRefusal::Retired`] names, so the refused node campaigns next
+    /// with a configuration in use that this matchmaker still takes.
+    fn newest_registration(&self) -> Option<(Ballot, AcceptorConfig)> {
+        self.registry()
+            .iter()
+            .rev()
+            .find(|(_, kept)| self.hard_state.retired_in(&kept.config).is_none())
+            .map(|(ballot, newest)| (*ballot, newest.config.clone()))
+    }
+
     /// Whether `registration` is a belief bound below the GC floor whose
     /// configuration this matchmaker keeps no registration of (Pierre,
     /// 2026-12-15, `specs/tla/owner-config/`, `Stale = "refuse"`, control
     /// `stale_none`). Every registration this matchmaker keeps is at or
     /// above its floor, so a kept registration of the same configuration
     /// shows that the configuration is still in use above the floor.
-    /// The highest registration this matchmaker keeps: what a
-    /// [`MatchRefusal::Released`] or a [`MatchRefusal::Retired`] names, so
-    /// the refused node campaigns next with a configuration in use.
-    fn newest_registration(&self) -> Option<(Ballot, AcceptorConfig)> {
-        self.registry()
-            .iter()
-            .next_back()
-            .map(|(ballot, newest)| (*ballot, newest.config.clone()))
-    }
-
     fn released(&self, registration: &Registration, bound: Bound) -> bool {
         let Bound::Heard(since) = bound else {
             return false;

@@ -1083,10 +1083,20 @@ impl ColocatedNode {
                     .map_or(Ballot::zero(), |(ballot, _)| *ballot);
                 self.round_floor = self.round_floor.max(watermark.round).max(newest.round);
             }
+            MatchRefusal::Retired {
+                newest: Some((newest, _)),
+                ..
+            } => {
+                // The next campaign may register the kept configuration
+                // (`store_replacing_retired`): it opens above that
+                // registration, as `Belief` of `specs/tla/owner-config`
+                // binds a configuration below the campaign.
+                self.round_floor = self.round_floor.max(newest.round);
+            }
             MatchRefusal::Stopped { .. }
             | MatchRefusal::Generation { .. }
             | MatchRefusal::Inactive
-            | MatchRefusal::Retired { .. } => {}
+            | MatchRefusal::Retired { newest: None, .. } => {}
         }
     }
 
