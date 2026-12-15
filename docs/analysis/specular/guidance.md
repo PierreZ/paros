@@ -2,7 +2,7 @@
 
 The guidance file of a Specular run on paros (`--guidance`, see
 [README.md](README.md)). It follows Specular's
-`docs/modeling-guidance-template.md`. It says what to verify, not how to
+modeling guidance template. It says what to verify, not how to
 model it. The priority questions come from the goal "stabilize one version
 of paros-consensus" (Pierre, 2026-12-02) and from the gap that the first run
 found. They are a floor, not a limit.

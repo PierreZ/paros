@@ -135,7 +135,7 @@ promise fence alone ends a read on the old configuration; on a grid the row that
 meet the Phase-1 quorum of the new grid's first leader, and the fence needs the seal of each row
 (decision 31, #1209). An acceptor of a retired segment that loses its state answers with promise
 0, so the promise alone no longer fences; in design A the belief half of the fence and the
-refusal of an acceptor that did not hear closed that case (`specs/tla/experiments/segments/reads/` (at the git tag `journal-design-a`), #1254
+refusal of an acceptor that did not hear closed that case ([`specs/tla/experiments/segments/reads/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/experiments/segments/reads), #1254
 (leaderless reads across a reshape): `part_fence`, `fence_rows` and `wipe_belief` pass;
 `part_bare`, `fence_only`, `seal_only` and `part_wipe_fence` fail). The journal keeps this fence
 and does not read the segment table at a matchmaker quorum on each read (decided on 2026-11-20).
@@ -175,7 +175,7 @@ and does not read the segment table at a matchmaker quorum on each read (decided
 | The watermark | `paros-consensus/src/acceptor.rs`: `Acceptor::vote_watermark` |
 | The cover check | `paros-consensus/src/replica.rs`: `Replica::covers` |
 | On a replica | `paros-consensus/src/replica_node.rs`: `ReplicaNode::quorum_read_in` |
-| The decision | `docs/journal/02-data-plane.md` §J2.5 (tag `journal-design-a`) |
+| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5 |
 
 **Judges today:**
 
@@ -217,12 +217,12 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   carried only `acceptors_since`. An acceptor whose pool lagged promised a campaign with a new
   configuration, ignored that configuration, and answered with its old belief ballot, so a read
   completed below a write that the new leadership chose. Fixed by PR #1074 (fence a leaderless
-  read on the promise); the TLA+ control is `specs/tla/reads/fence_belief_lag`.
+  read on the promise); the TLA+ control is `specs/tla/reads/fence_belief_lag.cfg`.
 - **A reader gated on its belief ballot (#1228 (stale read by a lagging reader)).** After PR #1074
   the answers of the peers carried the promise, but the reader still gated its own read on its
   belief ballot and counted its own watermark with no fence. A reader whose pool lagged promised
   a newer campaign and served a read below a write that campaign chose. Fixed by the gate on the
-  read fence; the TLA+ control is `specs/tla/reads/reads_lag_reader_belief`, and the unit test is
+  read fence; the TLA+ control is `specs/tla/reads/reads_lag_reader_belief.cfg`, and the unit test is
   `a_lagging_reader_that_promised_above_its_basis_serves_no_read`.
 - **A read over a campaign's configuration (#260).** A leader under `{0,1,3}` with `q2 = 1` chose a
   `SetLeader` with its own vote, campaigned with `{0,2,3}` and died; an acceptor that promised the

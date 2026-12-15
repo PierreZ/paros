@@ -21,7 +21,7 @@ executed a batch of `n` sends `n` replies.
 
 - The Multi-Paxos model. A slot holds one write; a write holds many records.
 - A **multi-writer** journal has no leader uuid and no expected sequence: an accepted write gets
-  `[next_seq, next_seq + n)` at apply (`docs/journal/02-data-plane.md` §J2.4 (tag `journal-design-a`)). Writers own
+  `[next_seq, next_seq + n)` at apply ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.4). Writers own
   duplicates (at-least-once).
 - A batcher is stateless. It may crash and lose what it queued; its writers see no answer.
 
@@ -113,7 +113,7 @@ journal refuse a write it already holds. A single-writer journal merges in its c
 |---|---|
 | The pure roles | `paros-consensus/src/batcher.rs`: `Batcher`, `push`, `tick`, `lower_limits`, `BatchLimits`, `Batch`, `Unbatcher::scatter` |
 | The driver | `paros-roles/src/batcher.rs`: `run_batcher`; every machine serves the endpoint over the cell's address book |
-| The decision | `docs/journal/02-data-plane.md` §J2.4 (tag `journal-design-a`) |
+| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.4 |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): one range for each write, also across a `TooLarge` split and a leader change, with the control `resend_ambiguous` (a batcher that sends an ambiguous batch again applies a write two times) |
 
 **Judges today:**

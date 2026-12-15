@@ -68,7 +68,7 @@
 //! the outcomes a driver acks from — and the truncation it implies for the
 //! log's slots.
 //!
-//! Hard `assert!`s throughout (AGENTS.md, *Assertion doctrine*): the state's
+//! Hard `assert!`s throughout (the *Doctrine* of the crate's `AGENTS.md`): the state's
 //! own ordering (`first_seq <= next_seq`) and its monotonicity are pinned at
 //! every transition.
 

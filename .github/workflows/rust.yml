@@ -112,7 +112,7 @@ jobs:
       # up or sideways, no name of a higher crate, no fault switch in a pure crate. `cargo metadata --no-deps`, no build.
       - name: Check the layers of the crates
         run: nix develop --command scripts/check-layers.sh
-      # AGENTS.md, "Examples": every composing crate has examples, and the examples steps of the `checks` job run each one.
+      # AGENTS.md, "Composing crates have examples": every composing crate has examples, and the examples steps of the `checks` job run each one.
       - name: Check the examples of the composing crates
         run: scripts/check-examples.sh
       # rust-version follows rust-toolchain.toml and the published crates inherit it; the core's

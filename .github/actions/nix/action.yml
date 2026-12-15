@@ -1,8 +1,8 @@
 # Nix for a CI job: the installer, the GitHub Actions cache of the Nix store,
 # and git that is signed in to github.com.
 #
-# Every flake input is a `git+https://github.com/...` URL (AGENTS.md,
-# "Environment & Nix"), so `nix develop` runs `git fetch` on github.com for
+# Every flake input is a `git+https://github.com/...` URL
+# (docs/dev-setup.md), so `nix develop` runs `git fetch` on github.com for
 # each input that is not in the store. GitHub refuses anonymous git fetches
 # with 403 when many jobs fetch at once (a `checks` job of #1405 failed so on
 # 2026-11-22, `numtide/flake-utils`). Here git sends the job's GITHUB_TOKEN

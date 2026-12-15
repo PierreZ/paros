@@ -10,11 +10,10 @@ cover it); the wasm bundle is built with `--no-default-features --features paxos
   (`default-features = false`, `serde`). Bundle `paros_paxos`, staged into
   `website/site/public/paxos/wasm/`. It was the engine of the Paxos game (#308). **The game is
   deleted** (decided by Pierre on 2026-11-11, #966 (delete the game)): the web app
-  `website/play/`, the TypeScript bindings, the `WasmGame` export, the levels no trace runs on,
+  [`website/play/` at 9072cc1](https://github.com/PierreZ/paros/tree/9072cc1f2d9d1cfcc1d99676eecfc4f93a86c723/website/play), the TypeScript bindings, the `WasmGame` export, the levels no trace runs on,
   the goals, hints and reference solutions, the undo stack, the prompts, their judges and
   the automation flags are gone. Every decision of a run is `paros-consensus`'s own; a script only
-  delivers, drops, copies, ticks, crashes and proposes. Add no level. The design of the game is
-  `docs/analysis/play/game-plan.md`, a record.
+  delivers, drops, copies, ticks, crashes and proposes. Add no level.
 
 No wasm-only protocol path: the tool runs the code paros ships.
 

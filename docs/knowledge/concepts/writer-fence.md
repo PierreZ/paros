@@ -17,7 +17,7 @@ place. The Paxos ballot fences machines; the leader uuid fences clients. The two
   before the request updates the database. Chubby aborts a request if mastership changed, with a
   global **epoch number**: "all DB operations are made conditional on it".
 - A lease-based fence ([MemoryDB §4.1.3]) depends on clocks. paros enforces no lease
-  (`docs/journal/02-data-plane.md` §J2.3 (tag `journal-design-a`)).
+  ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.3).
 
 ## 2. Model
 
@@ -26,7 +26,7 @@ place. The Paxos ballot fences machines; the leader uuid fences clients. The two
 - Clients draw a fresh 128-bit uuid per leadership term. The journal trusts them to: a uuid named
   again wins again (decided on 2026-10-09, #241 (leader uuid fence)).
 - Who becomes the leader is decided outside the journal, by an election. The journal gives
-  safety to writers; the election gives liveness (02-data-plane.md §2.3).
+  safety to writers; the election gives liveness ([`02-data-plane.md` §2.3 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 
 ## 3. Roles and state
 
@@ -77,10 +77,10 @@ sequenceDiagram
   proves it not written; a page that holds exactly the batch at its position, ending at the tail,
   while the uuid still leads, at or above `Writer::led_from`, proves it written (#564 (client
   read-back settles a write)). A writer that rolled back behind writes whose fate it never learned
-  settles by an identical re-send instead (02-data-plane.md §2.2).
+  settles by an identical re-send instead ([`02-data-plane.md` §2.2 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 - **A pipelined burst after a claim.** Every write still in flight under the old uuid is refused at
   apply. The design allows a leader to refuse them earlier from its own fold
-  (02-data-plane.md §2.2); paros's driver does not do this, and the apply-time check is the
+  ([`02-data-plane.md` §2.2 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)); paros's driver does not do this, and the apply-time check is the
   safety.
 
 ## 6. Why it is safe
@@ -95,7 +95,7 @@ sequenceDiagram
   write at that position, so a re-send can never write twice, and there is no session ledger to
   expire.
 - **No clock.** The fence holds whatever the clocks do; MemoryDB's lease and self-demotion are
-  not implemented in the journal (02-data-plane.md §2.3).
+  not implemented in the journal ([`02-data-plane.md` §2.3 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 
 ## 7. Liveness
 
@@ -119,41 +119,41 @@ sequenceDiagram
 | The state machine | `paros-consensus/src/journal/state.rs`: `JournalState`, `JournalView`, `Outcome`, `WriterMode` |
 | The fold at apply | `paros-consensus/src/replica.rs` |
 | The writer | `paros-client/src/writer.rs`: `Writer`; `paros-client/src/pipeline.rs`: `Pipeline` |
-| The decision | `docs/journal/02-data-plane.md` §J2.2–§2.4 (tag `journal-design-a`) |
+| The decision | [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.2–§2.4 |
 
 **Judges today:**
 
 - `JOURNAL_FOLD` (`consensus-sim/src/oracle/journal.rs`): every party folds each slot to the
-  outcome the journal rules give, written again from `docs/journal/02-data-plane.md` (tag `journal-design-a`); its control
+  outcome the journal rules give, written again from [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md); its control
   is `Mutant::CorruptTrimJump`. The walk's client writes under a superseded uuid on purpose
   ("cluster: a superseded writer's write was refused") and retries ("cluster: a retried write was
   acknowledged as a duplicate").
-- The models `specs/tla/multi-writer/` and `specs/tla/journal-state/`, and the journal's pure
+- The models [`specs/tla/multi-writer/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/multi-writer) and [`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), and the journal's pure
   fold (`paros-journal`) walked by `journal-sim`, were removed with the journal of design A on
-  2026-11-24; they are at the git tag `journal-design-a`.
+  2026-11-24; they are at commit `1c225fd`.
 
 **Divergences from the sources:**
 
 - [MemoryDB §4.1.1] makes each append name the entry it follows. paros fences by the leader uuid
   and the expected position, judged after Paxos chose the slot, not by the log service before.
 - [MemoryDB §4.1.3] adds leases for leader singularity. paros enforces no lease: a leader serves
-  nothing it did not read back from the journal (02-data-plane.md §2.3).
+  nothing it did not read back from the journal ([`02-data-plane.md` §2.3 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 - [PML §5.3]'s epoch is a database entry checked by every operation's guard. paros's uuid is the
   same idea, drawn by the client instead of a global number held in the database, so a writer can
   fence its own older writes by drawing a new one.
 - A **multi-writer** journal has no fence: an unfenced `Write` lands at apply, at-least-once
-  (02-data-plane.md §2.4). A call shaped for the other mode is `Outcome::WrongMode`.
+  ([`02-data-plane.md` §2.4 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)). A call shaped for the other mode is `Outcome::WrongMode`.
 - The mode is the leader value itself (decided by Pierre on 2026-11-20, #1274 (multi-writer mode
   through SetLeader(None) and expected_seq)): `SetLeader(None, old)` makes the journal
   multi-writer and `SetLeader(new, None)` single-writer again. The fold judges the position of a
   fenced `Write` (below `next_seq`: `Duplicate` if identical, else refused) before its uuid, so
   the resend of a write in flight across a switch still tells its writer whether it landed. TLC
-  checked it, with controls, in `specs/tla/multi-writer/` (02-data-plane.md §2.4.1) (at the git tag `journal-design-a`). The sources
+  checked it, with controls, in [`specs/tla/multi-writer/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/multi-writer) ([`02-data-plane.md` §2.4.1 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)). The sources
   have no such switch: it is paros's own rule.
 - **Each multi-writer mode has its own tag** (#1495 (a late copy of SetLeader reinstates a
   uuid)): the leader value of the mode is `Leader::Multi(tag)`, the caller draws the tag fresh as
   it draws a uuid, and `SetLeader(new, old)` compares `old` with the whole value. A late copy of
-  a call made in an earlier mode then never matches a later one. `specs/tla/multi-writer/` (at the git tag `journal-design-a`) checked
+  a call made in an earlier mode then never matches a later one. [`specs/tla/multi-writer/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/multi-writer) checked
   the rule with copies of `SetLeader` proposed again; its control `setleader_copy` (one value for
   every mode) broke `RefusalFinal`.
 
@@ -162,7 +162,7 @@ sequenceDiagram
 - **Two fields where one fence suffices.** M7's `(generation, owner)` pair let a caller pick an
   owner id another process could share. #204 (journal API) replaced it, and #241 (leader uuid fence,
   PR #281)
-  made the leader uuid the one fence (02-data-plane.md §2).
+  made the leader uuid the one fence ([`02-data-plane.md` §2 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)).
 - **An unfenced truncate.** Anyone holding the tenant could truncate to a position that was not
   the leader's checkpoint (#228 (fenced Truncate)).
 - **A batcher that merges fenced writes.** A re-send is an ack only if identical, so a batcher
@@ -171,7 +171,7 @@ sequenceDiagram
 - **One value for every multi-writer mode.** A request stays in the network, so a late copy of
   `SetLeader(u, old = Multi)` applied again after `u → Multi → … → Multi`: `u` led again with no
   call of its writer, and a fenced write of `u` that was refused (final) landed from a late copy.
-  journal-sim's client walk (at the git tag `journal-design-a`) found it on fresh seeds 100603
+  journal-sim's client walk (at commit `1c225fd`) found it on fresh seeds 100603
   and 100033 (#1495). A tag for each
   mode closes it.
 

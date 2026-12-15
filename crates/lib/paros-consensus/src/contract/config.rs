@@ -14,7 +14,7 @@ use crate::types::NodeId;
 /// is delegated):
 ///
 /// - **Plain Multi-Paxos** (`matchmakers` empty — the default, and permanent:
-///   see AGENTS.md, *Plain Multi-Paxos is first-class*): `peers` is the fixed
+///   see the *Doctrine* of the crate's `AGENTS.md`): `peers` is the fixed
 ///   membership for the node's whole life, `nodes` is `peers` (or empty, which
 ///   means the same), and no matchmaking phase, matchmaker message, or extra
 ///   round trip ever exists.

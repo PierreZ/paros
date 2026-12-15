@@ -85,7 +85,7 @@ message of such a batch waits for the flush ("only from a batch that does not ra
 promise", the `split_early` doc).
 
 **The journal's flight rule** (#1255 (journal sans-IO contract),
-`docs/journal/04-roles.md` §J4.2 (tag `journal-design-a`)). The journal's roles replace the one batch in flight
+[`docs/journal/04-roles.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/04-roles.md) §J4.2). The journal's roles replace the one batch in flight
 with ids: each persist batch has an id, each send names the persist id it waits on, and the
 driver transmits a send only once that batch is durable. The driver may then pipeline and group
 commit. A reply that writes nothing (a second copy of a `Prepare` at the promised ballot) waits
@@ -161,7 +161,7 @@ etcd-raft's.
   `PREFIX_SHRINKS` as the oracle and `Mutant::LoseChosenIndex` as its control.
 - The journal state
   model treats the acceptor's state as memory, a queue of writes and a disk
-  (`specs/tla/journal-state/`, #1309 (the state is the disk) (at the git tag `journal-design-a`)).
+  ([`specs/tla/journal-state/` at 1c225fd](https://github.com/PierreZ/paros/tree/1c225fd1f3b5ac57846a92bba8f8a375225fb071/specs/tla/journal-state), #1309 (the state is the disk)).
 
 **Divergences from the sources:**
 

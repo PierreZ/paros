@@ -38,7 +38,7 @@
 //! cannot silently lose a write by forgetting to push one beside the call.
 //!
 //! Hard `assert!`s throughout: a broken voting invariant is a programmer
-//! error, never an operating condition (AGENTS.md, *Assertion doctrine*).
+//! error, never an operating condition (the *Doctrine* of the crate's `AGENTS.md`).
 
 mod retention;
 

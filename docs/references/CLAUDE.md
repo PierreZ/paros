@@ -146,7 +146,7 @@ See also the sibling sans-IO core model:
   ["The Paxos Algorithm"](https://www.youtube.com/watch?v=d7nAGI_NZPk). A gentle,
   diagram-driven walkthrough of single-decree Paxos (Prepare/Promise/Accept, the dueling
   proposers cured by exponential backoff) and a Megastore-style replicated log. The source
-  of the old book's bank-balance example (`website/zola/content/paxos/replicated-log.md`, removed by #810; see git history).
+  of the old book's bank-balance example ([`website/zola/content/paxos/replicated-log.md` at d187598](https://github.com/PierreZ/paros/blob/d187598ec937efdbbfa5c815d1c0f37b9e6f9edb/website/zola/content/paxos/replicated-log.md), removed by #810; see git history).
 
 ## Suggested reading order (for the sans-IO Multi-Paxos goal)
 

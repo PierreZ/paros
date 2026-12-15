@@ -139,7 +139,7 @@ sequenceDiagram
   rejoins: a removed node id is never booked again. The
   walks restart nodes from their disks ("cluster: a node restarted from a disk with a promise").
 - The on-disk format of the journal of design A refused a damaged entry
-  (`paros-journal-io/src/layout.rs`, `Damage`, at the git tag `journal-design-a`).
+  (`paros-journal-io/src/layout.rs`, `Damage`, at commit `1c225fd`).
 - The matchmaker's format marker is built again: the init of a deployment writes
   `MatchmakerHardState::formatted` in the store of each bootstrap member
   (`MemRegistry::formatted`), and a

@@ -24,7 +24,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. The five design pages (layers, control, machines, names and tokens, universe) left on 2026-12-03 and redirect to `/parosd/`. A page comes back when its code is built |
 
 The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349). The Journal
-pages left with the journal of design A on 2026-11-24 (at the tag `journal-design-a`); the
+pages left with the journal of design A on 2026-11-24 (at commit `1c225fd`); the
 journal is designed again in a new plan, after the shrink of the core.
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,

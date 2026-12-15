@@ -162,7 +162,7 @@ uses it by a symbolic link: `grid/Grid.tla`, the quorums of a grid, is linked in
 
 ## Experiments
 
-`specs/tla/experiments/` holds models that compare candidate designs before a decision. They are
+[`specs/tla/experiments/` at 6f74c3e](https://github.com/PierreZ/paros/tree/6f74c3e7b5a720c6f5aa12593df19657692b63e1/specs/tla/experiments) holds models that compare candidate designs before a decision. They are
 not models of the plan, and no rule of `paros-consensus` comes from them until Pierre decides.
 Each experiment has one folder for each design, with the same layout as a model, and a
 `README.md` with the report. `scripts/check-tla.sh` runs an experiment only when it is named
@@ -866,7 +866,7 @@ ballot. Under a majority two Phase-1 quorums of one configuration always meet, s
 finds that acceptor. On the grid two rows do not meet (`grid/grid_rows`). Two rules close the gap, and each check passes: a full grid that
 refuses a change of members (`grid_full_static`), and a seal that reaches each row
 (`grid_full_seal`). Pierre chose the seal that reaches each row on 2026-11-19 (#1102, decision 31
-in `docs/journal/02-data-plane.md` §J2.5 (tag `journal-design-a`)). The code is #1209 (seal each row of a full grid):
+in [`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.5). The code is #1209 (seal each row of a full grid):
 `Election::covered` asks the seal (`AcceptorConfig::has_phase1_seal`) of each configuration of
 `H_b` other than `C_b`, and the Phase-1 quorum alone of `C_b` (`Seal = "others"`, check
 `grid_full_seal_others`). A column of `C_b` chooses at the new ballot, and each row of `C_b`
@@ -1099,7 +1099,7 @@ sends `Accept(1, v2)`. `m1` and `m2` vote `v1`, then `v2`, and both values are c
 
 `decree-restart/checks.txt` lists the checks; `durable`, the rule of the code before #1768 (a decree round on the node's disk), is a long check. The other candidate of #1229, a nonce of the
 incarnation in `Stop` and `Stopped`, was checked too and not chosen; its model is at commit
-`ee1d8f4` of main (`specs/tla/experiments/stale-stopped/`).
+`ee1d8f4` of main ([`specs/tla/experiments/stale-stopped/` at 6f74c3e](https://github.com/PierreZ/paros/tree/6f74c3e7b5a720c6f5aa12593df19657692b63e1/specs/tla/experiments/stale-stopped)).
 
 ### `multi-paxos/`: plain Multi-Paxos, for #1185 (rework 1.14)
 
@@ -1536,7 +1536,7 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   delivers a request at most one time (with `Copies`, a few more times).
 - **The edge refusal**: the leader refuses a merged batch over its record limit (`TooLarge`)
   before it allocates a slot. The batcher lowers its limit (`lower_limits`) and sends each write
-  of the batch again, alone (`docs/journal/02-data-plane.md` §J2.4 (tag `journal-design-a`)).
+  of the batch again, alone ([`docs/journal/02-data-plane.md` at 1c225fd](https://github.com/PierreZ/paros/blob/1c225fd1f3b5ac57846a92bba8f8a375225fb071/docs/journal/02-data-plane.md) §J2.4).
 - **The held answer**: the leader allocates the frontier slot, and answers once the slot and
   every slot below it are chosen, with the `seq` that its fold gives the batch, and only when the
   slot chose the batch that the leader proposed there. A new leader holds no answer of the old
@@ -1995,7 +1995,7 @@ What is not in the model: a restart (the checks have `Restarts = 0`), two leader
 
 `truncation/` checks CTRL on plain Multi-Paxos on a majority. This model adds grid quorums,
 several configurations in `H_b` (the journal of design A read a sealed segment as an older
-configuration, below its end; at the git tag `journal-design-a`), and a scrub, which finds a damaged record while the acceptor runs
+configuration, below its end; at commit `1c225fd`), and a scrub, which finds a damaged record while the acceptor runs
 (#1263 (CTRL recovery in the journal), items 1, 3 and 5). The model is the log of `truncation/`
 with no floor and no truncation: a campaign asks from slot 0, a ballot is bound to one
 configuration (`Cfg`), the win and the tally need a Phase-1 quorum of every configuration of

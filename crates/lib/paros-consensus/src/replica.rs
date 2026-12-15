@@ -50,7 +50,7 @@
 //! network. Durable changes are emitted as [`WriteOp`]s into the caller's
 //! batch.
 //!
-//! Hard `assert!`s throughout (AGENTS.md, *Assertion doctrine*).
+//! Hard `assert!`s throughout (the *Doctrine* of the crate's `AGENTS.md`).
 
 pub(crate) mod catch_up;
 
