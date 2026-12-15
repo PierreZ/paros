@@ -88,9 +88,6 @@ struct Node<'a, S, N> {
     /// this run of its task, each with the highest ballot that registered
     /// it, whose shard it declared and did not end yet ([`crate::shard`]).
     registered: BTreeMap<Vec<NodeId>, Ballot>,
-    /// The members of the stored configuration that this node last
-    /// declared to a simulation ([`Self::declare_stored`]).
-    stored_declared: Option<Vec<NodeId>>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -164,9 +161,6 @@ where
     config.tunables.assert_valid();
     let Some(image) = storage.load().await.map_err(TaskError::Storage)? else {
         probe!(reachable, "paros-journal: a node refuses a blank storage");
-        // The node never runs again under its id, so it never registers
-        // the configuration that its lost disk stored.
-        shard::end_stored(config, id);
         return Err(TaskError::Blank(id));
     };
     let (holds, of) = {
@@ -197,7 +191,6 @@ where
         declared: None,
         beats_since_declared: 0,
         registered: BTreeMap::new(),
-        stored_declared: None,
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -219,7 +212,6 @@ where
             node.storage.scrub().await.map_err(TaskError::Storage)?;
             next_beat = next_beat_after(next_beat, tick, clock.now());
             if node.retires_on_its_own().await {
-                node.end_stored();
                 return Ok(());
             }
             continue;
@@ -228,7 +220,6 @@ where
             First::Left(packet) => {
                 let packet = packet.map_err(TaskError::Network)?;
                 if node.take(packet).await? == Flow::Retired {
-                    node.end_stored();
                     return Ok(());
                 }
             }
@@ -237,7 +228,6 @@ where
                 node.storage.scrub().await.map_err(TaskError::Storage)?;
                 next_beat = next_beat_after(next_beat, tick, clock.now());
                 if node.retires_on_its_own().await {
-                    node.end_stored();
                     return Ok(());
                 }
             }
@@ -294,7 +284,6 @@ where
     /// declares again when it leads again.
     fn declare(&mut self) {
         self.declare_view(false);
-        self.declare_stored();
         self.declare_campaign();
         self.end_passed_registrations();
     }
@@ -305,7 +294,6 @@ where
     /// deposed leader declared its view since ([`crate::shard`]).
     fn declare_now(&mut self) {
         self.declare_view(true);
-        self.declare_stored();
         self.declare_campaign();
         self.end_passed_registrations();
     }
@@ -371,43 +359,6 @@ where
         self.declared = None;
     }
 
-    /// Declares the stored configuration of this node, when it changed
-    /// since the last declaration. Any node of the pool campaigns with its
-    /// stored configuration (a member or not), also long after a
-    /// garbage-collection floor passed it, and its registration then binds
-    /// every later campaign that meets it (MMP §3.2): so the simulation
-    /// keeps a majority of each configuration that a node may still
-    /// register, from the moment the node stores it. A node stores the
-    /// next configuration it hears in its place, so one shard for each
-    /// node is enough; the last call wins.
-    fn declare_stored(&mut self) {
-        if !moonpool_buggify::shard::is_active() {
-            return;
-        }
-        let Some(stored) = self.core.stored_config() else {
-            return;
-        };
-        let members = stored.config.members().to_vec();
-        if self.stored_declared.as_ref() == Some(&members) {
-            return;
-        }
-        let host = |address: &Address| self.network.host(address);
-        let hosts = shard::hosts(self.config, &members, &host);
-        shard::declare_stored(self.config, self.id, &hosts);
-        probe!(
-            reachable,
-            "paros-journal: a node declares its stored configuration"
-        );
-        self.stored_declared = Some(members);
-    }
-
-    /// Ends the shard of the stored configuration of this node: a retired
-    /// node never campaigns again.
-    fn end_stored(&mut self) {
-        shard::end_stored(self.config, self.id);
-        self.stored_declared = None;
-    }
-
     /// Declares the configuration of the campaign of this node, if it has
     /// one ([`Self::declare_registration`]). The loop declares after the
     /// persist of a batch and before its send, so the registration of the
@@ -435,8 +386,6 @@ where
     /// the leader, so a configuration is needed again after the leader
     /// dropped it.
     fn declare_registration(&mut self, ballot: Ballot, members: &[NodeId]) {
-        // A configuration already declared keeps its hosts: a call again
-        // would change nothing, so only its highest ballot moves.
         if let Some(highest) = self.registered.get_mut(members) {
             *highest = (*highest).max(ballot);
             return;

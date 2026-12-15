@@ -53,10 +53,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   node and configuration), which it ends once a garbage-collection floor
   above the highest ballot that registered it is effective (`passed`): a
   later leader that never heard the registration replaces the shard of
-  the nodes. Each node also declares its stored configuration (`stored`,
-  one for each node, the configuration it campaigns with) from the moment
-  it stores it, and ends it when it retires or refuses its blank disk.
-  Only the owner of the matchmaker set (a journal controller)
+  the nodes. Only the owner of the matchmaker set (a journal controller)
   declares the matchmaker shard, once its decree chose a set: the members
   of the new set that hold the bootstrap, then every member (Pierre,
   2026-12-14, #1764 (adopt the fault engine): the leader alone declares the

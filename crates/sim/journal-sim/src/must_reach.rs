@@ -345,10 +345,6 @@ pub const MUST_REACH: &[Must] = &[
         "each registered configuration keeps a majority, whoever leads next",
     ),
     mark(
-        "paros-journal: a node declares its stored configuration",
-        "each configuration a node may campaign with keeps a majority",
-    ),
-    mark(
         "paros-journal: a floor ends the shard of a registration",
         "the protection of a registration ends once a floor passes its ballot",
     ),

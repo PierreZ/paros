@@ -232,25 +232,21 @@ when its part is built again.
   meets one of them needs a majority of it (#1803 (keep a started move protected)). A stale
   campaign (a node outside the configuration in force, with an old stored configuration) can
   register an old configuration above the floor of the leader, so a configuration that the
-  leader dropped can be needed again. So each node also declares its stored configuration (the
-  one it campaigns with) from the moment it stores it, in one shard for each node, and ends it
-  when it retires or refuses its blank disk. Five gaps stay:
+  leader dropped can be needed again. Five gaps stay:
   - Only the node that registered a configuration ends its shard, from what it remembers. A
     node that restarts forgets its registrations, so their shards stay declared until it
-    registers the same configuration again; a node that retired or lost its disk never ends
-    them. The simulation then keeps a majority of each one, also once a floor passed it: this
-    protects more than the journal needs, never less, and the engine admits fewer faults on
-    those hosts for the rest of the run.
+    registers the same configuration again: the simulation keeps a majority of each one, also
+    once a floor passed it. This protects more than the journal needs, never less.
   - The floor can end the shard too early. Each matchmaker keeps the highest reconfiguration
     it took as the effective configuration (`MatchmakerHardState::effective`), and no garbage
     collection takes it. A campaign that hears it above the floor adopts the target and needs
     a majority of it, after the shard ended. This gap closes when the effective configuration
     leaves the core (#1779 (remove the probe and the effective configuration)); the floor is
     then the rule of the paper (MMP §3.4).
-  - A registration shard and a stored shard have no records, so a first call counts each
-    host as a copy.
+  - A registration shard has no records, so its first call counts each host as a copy.
     A host that a wipe hit before the call counts as a whole copy. A host whose wipe is
-    decided but not landed at the call counts as lost, and stays lost: no later call adds it.
+    decided but not landed at the call counts as lost, and stays lost: no later call adds it
+    (the moonpool engine fix is open).
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.
