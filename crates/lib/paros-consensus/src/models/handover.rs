@@ -43,7 +43,8 @@
 //! 7. **the freeze closes at the `f + 1`-th `Stopped`** (MMP §5), and the
 //!    close proposes the target that its owner started with; a `Stop` names
 //!    no target (#1766 (matchmaker failure: one owner), rule 5), and a
-//!    finish proposes a target of its own owner, so every activated
+//!    finish proposes the target of its own owner or the successor that
+//!    the decree chose, so every activated
 //!    generation is a target that an owner started a handover with;
 //! 8. **a publication finishes only once a majority of the successor is
 //!    durably at its generation**, and a re-sent `Chosen` is answered
@@ -1130,8 +1131,8 @@ impl World {
             );
         }
         // Claim 7: the f + 1-th freeze ack closes the freeze (MMP §5), and
-        // the close proposes the target its `Stop` named; an ack short of
-        // the quorum leaves it open.
+        // the close proposes the run's own target or the chosen successor
+        // (`check_close`); an ack short of the quorum leaves it open.
         if matches!(step, ReconfigurerStep::Stopped { .. }) {
             assert!(
                 matches!(shape_after, PhaseShape::Stopping { .. }),
@@ -1872,8 +1873,8 @@ impl World {
         }
         // Claim 7 at rest: the top generation is a target that an owner
         // started a handover with (MMP §5: the proposer chooses `M_new`). A
-        // finish proposes a target of its own owner, never the members that
-        // answered its own freeze.
+        // finish proposes the target of its own owner or the successor that
+        // the decree chose, never the members that answered its own freeze.
         assert!(
             top.0 == 0 || self.started.contains(top_set.members()),
             "seed {seed}: the top generation {} is a started target; it has {:?}{}",
@@ -2265,7 +2266,7 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     assert_eq!(
         chosen.members(),
         vec![MatchmakerId(3)],
-        "a finish proposes the target of its own owner"
+        "a finish proposes the target of its own owner, or the chosen successor"
     );
     let activated = world.sites[3].disk.registrations();
     assert!(
