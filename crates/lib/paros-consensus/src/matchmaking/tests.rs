@@ -202,6 +202,26 @@ fn a_configuration_named_at_the_ballot_is_not_abandonable() {
     assert_eq!(m.abandonable(), vec![(z, vec![b(5)])]);
 }
 
+/// A registration below the maximum watermark is not in `H_b`, so it does
+/// not keep a configuration from being abandonable: only the registrations
+/// above the watermark count, as for `prior`. A matchmaker whose own floor
+/// lags reports a registration that another's floor collected.
+#[test]
+fn a_registration_below_the_maximum_watermark_does_not_block_the_skip() {
+    let z = majority(&[1, 2, 3]);
+    let mut m = phase();
+    assert_eq!(
+        m.fold(MatchmakerId(0), page(b(1), &[(b(2), belief(&z))], b(1))),
+        MatchFold::Registered
+    );
+    assert_eq!(
+        m.fold(MatchmakerId(1), page(b(3), &[(b(4), belief(&z))], b(3))),
+        MatchFold::Registered
+    );
+    assert_eq!(m.prior(), vec![z.clone()]);
+    assert_eq!(m.abandonable(), vec![(z, vec![b(4)])]);
+}
+
 /// `MembershipProbe::fold` at the role (#907 (core unit tests)): each
 /// matchmaker counts once, the effective configuration is the one at the
 /// highest ballot heard and never moves back, and a matchmaker quorum of

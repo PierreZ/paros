@@ -707,9 +707,12 @@ impl Matchmaking {
         let prior = self.prior();
         let mut out = Vec::new();
         for config in prior {
+            // The registrations of `H_b`: those at or above the maximum
+            // watermark, as `prior` reads them. One below it is collected:
+            // a matchmaker whose own floor lags still reports it.
             let named: Vec<Ballot> = self
                 .history
-                .iter()
+                .range(self.watermark..)
                 .filter(|(_, configs)| configs.contains(&config))
                 .map(|(b, _)| *b)
                 .collect();
