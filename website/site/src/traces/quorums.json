@@ -54542,7 +54542,7 @@
           "more": "column-down"
         },
         {
-          "says": "No Accept is sent again. A learner whose log stalls asks the leader for a new round. At ballot 2.0, slot 1 goes to column 0: nodes 0 and 3.",
+          "says": "A learner whose log stalls asks the leader for a new round. At ballot 2.0, slot 1 goes to column 0: nodes 0 and 3.",
           "from": 28,
           "to": 50,
           "more": "stuck-column"

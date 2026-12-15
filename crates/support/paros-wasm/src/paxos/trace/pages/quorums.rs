@@ -215,8 +215,8 @@ fn tour_grids() -> Scenario {
     .settle_dropping(touches(5))
     .holds(open_slot(1), "slot 1 waits for node 5");
     run.beat(
-        "No Accept is sent again. A learner whose log stalls asks the leader for a new round. \
-         At ballot 2.0, slot 1 goes to column 0: nodes 0 and 3.",
+        "A learner whose log stalls asks the leader for a new round. At ballot 2.0, slot 1 \
+         goes to column 0: nodes 0 and 3.",
     )
     .more("stuck-column");
     new_round(&mut run, 0, 5);
