@@ -254,21 +254,22 @@ new campaign keeps a live Phase-1 quorum) and `Orderable` (some configuration ke
 Phase-1 quorum and a matchmaker quorum holds none of its acceptors retired, so an owner can always
 order a configuration that wins).
 
-Results (`owner-config/checks.txt`): only `all` passes; `paper`, `all_notomb`, `quorum` and
-`read_paper` break `Electable`. So the guard of the code today (leg 6 of `may_retire`, the check
-at every matchmaker with tombstones) stays, and nothing else that came from learned
-configurations is needed for these properties:
+Results (`owner-config/checks.txt`, three matchmakers, two ballots, one-acceptor
+configurations): only `all` passes; `paper`, `all_notomb`, `quorum` and `read_paper` break
+`Electable`. So the guard of the code today (leg 6 of `may_retire`, the check at every matchmaker
+with tombstones) stays. A shutdown in the model needs only leg 6 and the effective floor: the
+model has no effective configuration, no stale-belief abort and no abandoned-ballot skip, and
+`Agreement` and `Electable` hold without them. What the model does not check:
 
-- No effective configuration and no stale-belief abort: the model has neither. `NoRevert` of the
-  2026-12-08 model does not apply, because the owner may choose an older configuration.
-- No abandoned-ballot skip (PR #1064 (gone-node gap)): the model has none and `Electable` holds.
-  A registration of an abandoned campaign only holds a retirement back until a higher GC floor
-  removes it.
-- A check may use any effective floor, also one below the matchmaker's own watermark: the model
-  allows it and passes, so the stricter check passes too.
-
-The stall of #1760 (overtaken reconfiguration) needs the membership probe and the rule that only
-a member campaigns. Its control is `retire-takeover/overtaken`, on the model of the code today.
+- It has no crash of an acceptor and no liveness property. The abandoned-ballot skip (PR #1064
+  (gone-node gap)) is for a registration that names a crashed node, so this model does not decide
+  it; step 4 (#1779) decides it.
+- `NoRevert` of the 2026-12-08 model does not apply: an owner may choose an older configuration.
+- It says nothing on legs 4 and 5 of `may_retire` (the fence `last_member_ballot`, and a belief
+  bound to the watermark).
+- It does not check the stall of #1760 (overtaken reconfiguration), which is a liveness stall of
+  the membership probe and of the rule that only a member campaigns. Its control is
+  `retire-takeover/overtaken`, on the model of the code today. Step 4 removes both rules.
 
 ### `retire-fence/`: when a removed node may shut down, for #1002 (retire fence gaps)
 

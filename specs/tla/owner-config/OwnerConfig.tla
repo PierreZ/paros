@@ -21,6 +21,9 @@
 (* bootstrap: every matchmaker holds <<0, C0>>. GC as in the paper (MMP    *)
 (* §3.4): the proposer of b asks for GC when its value is chosen at b or   *)
 (* when its Phase 1 found no vote, and f + 1 GarbageB<b> make b effective. *)
+(* GC scenario 3 (MMP §3.5, the value stored on f + 1 machines that are    *)
+(* not acceptors) is left out: it adds a reason to ask for GC, not a       *)
+(* retirement rule.                                                        *)
 (*                                                                         *)
 (* Retire selects the rule for the shutdown of an acceptor that the        *)
 (* configuration of an effective floor f does not name:                    *)
@@ -231,8 +234,12 @@ GcAck(m, b) ==
 Effective(f) ==
   \E Q \in MQuorums : \A m \in Q : [type |-> "gb", mm |-> m, bal |-> f] \in msgs
 
-\* An acceptor that the configuration of an effective floor does not name.
-Removed(a) == \E f \in Ballots : Effective(f) /\ cfg[f] # {} /\ a \notin cfg[f]
+\* An acceptor of a round below the effective floor f that the
+\* configuration of f does not name (MMP §3.4: the acceptors of the rounds
+\* below f may shut down).
+Old(a, f) == a \in C0 \/ \E j \in Ballots : j < f /\ a \in cfg[j]
+Leaves(a, f) == Effective(f) /\ cfg[f] # {} /\ Old(a, f) /\ a \notin cfg[f]
+Removed(a) == \E f \in Ballots : Leaves(a, f)
 
 \* The matchmaker m checks the retirement of a on the effective floor f: it
 \* keeps no registration at or above f that names a. With tombstones it
@@ -241,9 +248,7 @@ RetireCheck(m, a) ==
   /\ Checked
   /\ a \notin chk[m]
   /\ \E f \in Ballots :
-       /\ Effective(f)
-       /\ cfg[f] # {}
-       /\ a \notin cfg[f]
+       /\ Leaves(a, f)
        /\ \A e \in reg[m] : e[1] >= f => a \notin e[2]
   /\ chk' = [chk EXCEPT ![m] = @ \cup {a}]
   /\ tomb' = IF Tombs THEN [tomb EXCEPT ![m] = @ \cup {a}] ELSE tomb
