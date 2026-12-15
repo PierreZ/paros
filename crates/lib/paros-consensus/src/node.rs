@@ -146,8 +146,9 @@ pub enum ProposeResult {
 /// `(slot, ballot, command)` are P2b-idempotent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Delegation {
-    /// The core's own rule: `ProxyId(slot % proxy_count)`
-    /// ([`ProxyId::of`]), colocated on a deployment without proxies.
+    /// The core's own rule, the pair rule: `ProxyId((slot + round) %
+    /// proxy_count)` ([`ProxyId::of`]), colocated on a deployment without
+    /// proxies.
     #[default]
     Auto,
     /// Run this round on the leader whatever the deployment's proxy count
@@ -611,9 +612,9 @@ impl ColocatedNode {
 
     /// [`ColocatedNode::propose`] with the driver naming the **column** the
     /// proposal's Phase 2 is addressed to (#141) and the **proxy** it is
-    /// delegated to (#142): `Some(c)` overrides the core's own `slot % cols`
-    /// ([`AcceptorConfig::column_of`]) for this one round, and `delegation`
-    /// overrides its `slot % proxy_count` ([`ProxyId::of`]); `None` and
+    /// delegated to (#142): `Some(c)` overrides the core's own column of the
+    /// pair rule ([`AcceptorConfig::column_of`]) for this one round, and
+    /// `delegation` overrides its proxy ([`ProxyId::of`]); `None` and
     /// [`Delegation::Auto`] are exactly [`ColocatedNode::propose`].
     ///
     /// **Always safe, which is why these are methods and not faults.** Every
@@ -621,8 +622,8 @@ impl ColocatedNode {
     /// quorum (a row) meets every column, so a value chosen through any
     /// column is learned by every later election; which column a slot uses
     /// is a load-spreading choice, never a safety one. The round records
-    /// the column it was opened against, so its re-sends and its decision
-    /// stay on that column; a new leader that re-proposes the slot derives `slot % cols` afresh, and two fan-outs
+    /// the column it was opened against, so its decision stays on that
+    /// column; a new round that re-proposes the slot derives its pair afresh, and two fan-outs
     /// of one `(slot, ballot, command)` to two columns are P2b-idempotent.
     /// A proxy contributes nothing to the decision, so which proxy runs a
     /// round — or whether the leader runs it itself — is the same kind of

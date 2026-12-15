@@ -138,8 +138,13 @@ pub enum Steer {
     /// to one member of the target that holds none, until the decree
     /// chooses the set; then the owner crashes, before its `Publishing`
     /// hands that member the bootstrap. In the other walks with handovers
-    /// half the handovers do so, and none under [`Steer::HeldCheck`].
+    /// half the handovers starve a member later, at the first write.
     StarvedMember,
+    /// Steered toward a wipe of a matchmaker of a later generation: a crash
+    /// of a matchmaker at generation 0 does not take the last spare, so a
+    /// set that a handover brought in can still lose a disk. The other
+    /// walks with wipes spend their spares as the crashes come.
+    LaterWipe,
 }
 
 /// The seeds of a flavor's walk in `tests/flavors.rs`: a seed takes a few
@@ -172,6 +177,7 @@ macro_rules! for_each_flavor {
             retiring,
             lagging_reads,
             handover,
+            later_wipe,
             owner_heal,
             retiring_handover,
             healing,
@@ -536,7 +542,6 @@ impl Flavor {
                 reach::HANDED_OVER,
                 reach::MATCHMAKER_ADMITTED,
                 reach::MATCHMAKER_WIPED,
-                reach::MATCHMAKER_WIPED_LATER,
                 reach::OWNERS_AT_ONCE,
                 reach::OWNER_SUPERSEDED,
                 reach::OWNER_FINISH_WITH_SPARE,
@@ -552,6 +557,24 @@ impl Flavor {
             // only after one. Eight times the chaos gives it more of them.
             chaos_steps: 8 * CHAOS_STEPS,
             ..Self::matchmakers()
+        }
+    }
+
+    /// The handovers of [`Flavor::handover`], steered by
+    /// [`Steer::LaterWipe`]: the crashes of the chaos come mostly before
+    /// the first handover finishes and spend the spares there, so this walk
+    /// keeps the last spare for a matchmaker of a later generation.
+    #[must_use]
+    pub fn later_wipe() -> Self {
+        Self {
+            name: "later-wipe",
+            steer: Steer::LaterWipe,
+            reach: &[
+                reach::HANDED_OVER,
+                reach::MATCHMAKER_WIPED,
+                reach::MATCHMAKER_WIPED_LATER,
+            ],
+            ..Self::handover()
         }
     }
 
@@ -573,6 +596,11 @@ impl Flavor {
                 reach::OWNER_CRASH_STARVED,
                 reach::OWNER_SELF_HANDOVER,
             ],
+            // A self-handover needs a starved member that no crash wiped
+            // and an idle owner that sees it outside the set: about one
+            // handover in a few. Four times the chaos gives each seed
+            // several handovers.
+            chaos_steps: 4 * CHAOS_STEPS,
             ..Self::matchmakers()
         }
     }
@@ -604,10 +632,13 @@ impl Flavor {
                 reach::CHECK_HELD,
             ],
             // A check that ends, then the retirement it allows, comes in
-            // about one seed in eighteen at the default length: the held
-            // matchmaker and the handover take most of the chaos. Eight
-            // times the chaos gives it about one seed in ten.
-            chaos_steps: 8 * CHAOS_STEPS,
+            // few seeds: the held matchmaker and the handover take most of
+            // the chaos, a member that a handover starved holds every check
+            // until a handover brings it in, and each stalled slot costs a
+            // new campaign. Sixteen times the chaos and twice the seeds
+            // give it several seeds in each run.
+            chaos_steps: 16 * CHAOS_STEPS,
+            seeds: 2 * SEEDS,
             ..Self::retirement()
         }
     }

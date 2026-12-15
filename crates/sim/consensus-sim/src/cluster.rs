@@ -419,10 +419,12 @@ pub struct Cluster {
     /// (`Cluster::release_held_check`).
     held_for_check: Option<(MatchmakerId, NodeId)>,
     /// A steer: the member that an owner starved of its bootstrap before it
-    /// crashed, and the generation of the set it lacks. Until that set is
-    /// no longer in force, or the member serves it, the walk does not crash
-    /// that member, so the owners heal it by a handover of the set to
-    /// itself (`reach::OWNER_SELF_HANDOVER`) and not by a spare.
+    /// crashed, and the generation of the set it lacks. In a
+    /// [`Steer::StarvedMember`] walk, until that set is no longer in force
+    /// or the member serves it, the walk does not crash that member, so the
+    /// owners heal it by a handover of the set to itself
+    /// (`reach::OWNER_SELF_HANDOVER`) and not by a spare. Every other walk
+    /// crashes it as any party.
     starved_member: Option<(MatchmakerId, MatchmakerGeneration)>,
     /// The late nodes each node and each replica admitted to its pool. The deployment's
     /// registry is durable: a node that boots admits them again.
@@ -611,7 +613,8 @@ impl Model for Cluster {
         match *party {
             Party::Node(id) if self.node(id).live.is_some() && self.node(id).unsynced() > 0 => 3,
             Party::Matchmaker(id)
-                if self.matchmaker(id).live.is_some()
+                if self.flavor.steer == Steer::StarvedMember
+                    && self.matchmaker(id).live.is_some()
                     && self.starved_member.is_some_and(|(m, _)| m == id) =>
             {
                 0
@@ -649,11 +652,11 @@ impl Model for Cluster {
             Party::Replica(id) => self.replica_mut(id).live = None,
             Party::Owner(index) => self.crash_owner(index),
             Party::Matchmaker(id) => {
-                // The last spare is kept for a matchmaker that a handover
-                // brought into a later generation: a crash at generation 0
-                // seldom leaves room for a wipe there.
-                let last_spare = self.wiped.len() as u64 + 1 >= self.flavor.matchmaker_spares;
-                let keep = last_spare && self.matchmaker(id).generation().0 == 0;
+                // A `LaterWipe` walk keeps the last spare for a matchmaker
+                // that a handover brought into a later generation.
+                let keep = self.flavor.steer == Steer::LaterWipe
+                    && self.wiped.len() as u64 + 1 >= self.flavor.matchmaker_spares
+                    && self.matchmaker(id).generation().0 == 0;
                 if !keep && self.may_wipe(id) && cx.rng().chance(1, 3) {
                     self.wipe_matchmaker(id);
                 } else {

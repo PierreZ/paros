@@ -214,8 +214,8 @@ fn a_replayed_commit_for_a_known_slot_still_advances_the_prefix() {
 }
 
 /// The driver-named column (#141's sim half): `propose_in` addresses the
-/// round to the column the driver named instead of `slot % cols`, the
-/// re-send stays on it, and the decision is judged by it — while a stray
+/// round to the column the driver named instead of the pair rule's, and
+/// the decision is judged by it — while a stray
 /// column is a programmer error.
 #[test]
 fn a_driver_named_column_is_the_round_s_column() {
@@ -379,6 +379,38 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     assert!(!nodes[0].is_leader(), "the Recover opens a new round");
     assert!(nodes[0].ballot() > leading);
     assert_eq!(nodes[0].counters().recover_rounds, 1);
+}
+
+/// A deployment of one acceptor wins each campaign in the call that opens
+/// it. A recovery round on a stalled log (the proxies never answer) leads
+/// again at once, at a higher ballot, and its rounds run at that ballot.
+#[test]
+fn a_one_acceptor_recovery_round_leads_again_at_once() {
+    let mut storage = MemStorage::for_node(0, &[0]);
+    storage.config.proxy_count = 2;
+    let mut node = ColocatedNode::new(&storage, Limits::DEFAULT);
+    node.set_election_timeout(5);
+    for _ in 0..10 {
+        node.tick();
+        let _ = drain(&mut node);
+    }
+    assert!(node.is_leader(), "a lone acceptor elects itself");
+    for n in 0..3u8 {
+        let _ = node.propose(entry(1, u64::from(n) + 1, 10 + n));
+        // Every delegation to a proxy is lost: no proxy runs.
+        let _ = drain(&mut node);
+    }
+    let leading = node.ballot();
+    for _ in 0..40 {
+        node.tick();
+        let _ = drain(&mut node);
+    }
+    assert!(
+        node.counters().recover_rounds > 0,
+        "the stalled log opened a new round"
+    );
+    assert!(node.is_leader(), "the new round won at once");
+    assert!(node.ballot() > leading);
 }
 
 /// A proxy deployment picks the proxy and the column of each slot by the

@@ -61,8 +61,8 @@ const ENTRY_FIXED: usize = 4 * VARINT + UUID + 3 * VARINT;
 
 /// The most bytes of the fixed fields of a configuration (an acceptor
 /// configuration or a matchmaker set): its tags, its generation, its
-/// quorum system with the shape of a grid, its proxy and replica counts,
-/// and its member count.
+/// quorum system with the shape of a grid, its `f`, its proxy and replica
+/// counts, and its member count.
 const CONFIG_FIXED: usize = 8 * VARINT;
 
 /// The most bytes of the fields of a packet that are neither a page nor a

@@ -510,9 +510,9 @@ fn a_leader_whose_promise_was_passed_advances_above_it() {
 }
 
 /// On a full grid of 2 x 2 a `CheckQuorum` window holds on one column, a
-/// Phase-2 quorum, but a Phase-1 quorum needs a member of each column, and
-/// a seal of the grid, which the next campaign asks of it, also needs a
-/// member of each row. A leader whose proof is one column, or one row,
+/// Phase-2 quorum, but a Phase-1 quorum needs a whole row, and a seal of
+/// the grid, which the next campaign asks of it, also needs a member of
+/// each row. A leader whose proof is one column, or one row,
 /// refuses a reconfiguration.
 #[test]
 fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
@@ -549,7 +549,7 @@ fn a_window_held_by_one_column_or_one_row_of_a_grid_proves_nothing() {
         ReconfigureResult::Refused(ReconfigureRefusal::Unproven),
         "one column is no Phase-1 quorum of the grid"
     );
-    // Row 0 is {0, 1}: one member of each column, a Phase-1 quorum, but no
+    // Row 0 is {0, 1}: a whole row, a Phase-1 quorum, but no
     // seal. The next campaign asks the grid of today for a seal, since it is
     // a prior configuration there, so these acks of the open window prove
     // nothing.

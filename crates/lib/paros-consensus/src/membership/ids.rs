@@ -25,10 +25,10 @@ pub const MAX_ROLE_COUNT: usize = 64;
 ///
 /// The core holds only the proxy **count** of the configuration bound to
 /// the ballot (`AcceptorConfig::proxy_count`, #754) and
-/// derives a slot's proxy as `ProxyId(slot % proxy_count)`
-/// ([`ProxyId::of`]): a pure function of the slot, so a new leader
-/// re-delegating a reported round and a leader's re-send name
-/// the same proxy without carrying it. The driver's deployment map resolves
+/// derives a slot's proxy at a ballot of round `n` as
+/// `ProxyId((slot + n) % proxy_count)` ([`ProxyId::of`]): a pure function
+/// of the slot and the round, so every party that sees the ballot names the
+/// same proxy without carrying it. The driver's deployment map resolves
 /// the id to a process, as it resolves `Learners` from the pool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

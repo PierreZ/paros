@@ -55,6 +55,16 @@ when its part is built again.
   is safe where the paper is. The cost: the quorum of the new acceptors must hold the prefix,
   where the paper only informs it. No step plans scenario 3; it is a change of design that
   needs Pierre's go.
+- **L30. The pair rule does not avoid a pair it knows is dead.** The paper draws the proxy and
+  the column of each `Phase2a` at random (SRSM §3.2), and frankenpaxos moves a round-robin
+  counter; neither avoids a dead proxy or a dead column. paros derives the pair from the slot
+  and the round (`AcceptorConfig::column_of`, #1787 (C1 grid and pair rule), Pierre's choice
+  "shift by round", 2026-12-15). With one acceptor or one proxy down for good, within `f`,
+  about one slot in `cols` (or in `p`) of each round lands on it. Each such slot heals only by
+  a new round: a learner's `Recover`, or the leader's own clock, one election timeout later
+  (`node/recover.rs`). Every slot ends (`specs/tla/grid-recover/`), but the leader campaigns
+  again often and refuses writes during each campaign. A rule that skips a pair the leader
+  knows is dead is a change to the paper and needs a TLA+ check and Pierre's go.
 
 ### 12.2 The simulation of the whole service
 

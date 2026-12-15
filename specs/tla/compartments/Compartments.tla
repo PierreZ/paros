@@ -44,8 +44,9 @@
 (*     order: each write gets its own dense range.                         *)
 (*   - A batch with no answer is ambiguous: the batcher answers each write *)
 (*     unanswered and never sends the batch again (section 2.4).           *)
-(*   - The leader sends the `Accept`s of an open slot again when they are  *)
-(*     lost (`resend_pending`).                                            *)
+(*   - The `Accept`s of an open slot can be sent again. The code sends no  *)
+(*     `Accept` again (a new round heals a stall, `node/recover.rs`), so   *)
+(*     this step is a superset of the code, as a duplicate of the network. *)
 (*   - A replica learns a chosen slot from a `Commit` or a catch-up, walks *)
 (*     its chosen prefix in slot order and folds each slot into the        *)
 (*     journal state (`Replica::advance`, `JournalState`): a write gets    *)
@@ -349,8 +350,8 @@ LoseAccepts(s) ==
   /\ UNCHANGED <<lane, pushed, limit, batches, reqs, replies, ranges, ambiguous>>
   /\ Unchanged_replicas
 
-\* The leader sends the Accepts of slot s again (`resend_pending`), also when
-\* some are still on the way.
+\* The Accepts of slot s are sent again, also when some are still on the
+\* way: a superset of the code, which sends no Accept again.
 ResendAccepts(s) ==
   /\ Accepts
   /\ s < frontier

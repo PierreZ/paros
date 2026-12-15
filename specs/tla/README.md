@@ -1125,7 +1125,8 @@ the code, and a preempted ballot only stops. The model has:
   be any prefix. Every ballot of the node dies with it.
 - **The quorum system as a constant** (`membership/quorum_system.rs`): `Q1`, and `Q2` for each
   slot. `MC.tla` builds the majority and takes the grid from `grid/Grid.tla` (linked): a slot's
-  Phase 2 goes to column `slot % cols` (`GridQ2At`), and `GridQ1` (the rows) elects. The checks
+  Phase 2 goes to column `slot % cols` (`GridQ2At`; the code's pair rule moves the column with the
+  round, which the `any` checks cover), and `GridQ1` (the rows) elects. The checks
   whose name has `any` or `move` let a slot be chosen in any column (`AnyQ2`): a new round gives
   the slot another column (`AcceptorConfig::column_of`), and the code can name its column
   (`propose_in`).
@@ -1526,8 +1527,9 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   its own dense range.
 - **An ambiguous batch**: a batch with no answer in time is answered unanswered, write by
   write, and the batcher never sends it again (§2.4). A late answer is dropped.
-- **The `Accept`s sent again** (`resend_pending`): the `Accept`s of an open slot can be lost,
-  and the leader sends them again.
+- **The `Accept`s sent again**: the `Accept`s of an open slot can be sent again. The code sends
+  no `Accept` again (a new round heals a stall, `node/recover.rs`), so the step is a superset of
+  the code, as a duplicate of the network.
 - **The replica walk** (`Replica::advance`): a replica learns a chosen slot from a `Commit` or a
   catch-up, folds its chosen prefix in slot order, and the journal state gives a write
   `[next_seq, next_seq + n)` at apply.

@@ -147,16 +147,19 @@ impl ColocatedNode {
         probe!(reachable, "recover: a stalled log opens a new round");
         let previous = self.ballot;
         self.open_campaign(RegistrationKind::Belief, self.belief.config().clone());
+        // A configuration whose own promise is a Phase-1 quorum (one
+        // acceptor) wins the campaign in the same call: the node leads
+        // again at once, and its recovery opens rounds at the new ballot.
         assert!(
-            self.role == NodeRole::Candidate,
-            "a recovery round reopens the campaign"
+            matches!(self.role, NodeRole::Candidate | NodeRole::Leader),
+            "a recovery round reopens the campaign or wins it at once"
         );
         assert!(
             self.ballot > previous,
             "a recovery round campaigns strictly above the leadership it replaces"
         );
         assert!(
-            self.proposer.rounds().by_slot().is_empty(),
+            self.proposer.rounds().all_at(self.ballot),
             "a recovery round abandons the old ballot's rounds"
         );
     }

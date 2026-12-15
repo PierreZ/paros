@@ -343,8 +343,8 @@ impl QuorumSystem {
     }
 
     /// The **row** a quorum read is addressed to under this quorum system
-    /// (#143): `ctx % rows` on a [`QuorumSystem::Grid`], where one acceptor
-    /// of every column is a Phase-1 quorum and a row is one; `None` — the
+    /// (#143): `ctx % rows` on a [`QuorumSystem::Grid`], where a whole row
+    /// is a Phase-1 quorum; `None` — the
     /// whole membership — under a majority.
     /// The Phase-1 twin of [`QuorumSystem::column_of`]: a pure function of
     /// the read's token, so the core draws nothing (a driver that wants to

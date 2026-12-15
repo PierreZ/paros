@@ -397,7 +397,10 @@ impl<Id: Copy + Ord> AcceptorConfig<Id> {
     /// acceptor holds reaches a live pair at a later round (`Recover`,
     /// `node/recover.rs`). Every party that sees the ballot (the leader, a
     /// proxy, a reader of a trace) derives the same pair without carrying
-    /// it. `specs/tla/grid-recover/` checks the rule, and its controls that
+    /// it. The sum `slot + round` wraps at `u64::MAX`; a log and a round
+    /// counter that both come near `2^63` are out of reach, so the walk
+    /// through the pairs holds for every reachable slot and round.
+    /// `specs/tla/grid-recover/` checks the rule, and its controls that
     /// a counter that moves on each `Phase2a`, as frankenpaxos counts its
     /// proxies, a pair that moves the proxy and the column in lock step, or
     /// a pair fixed by the slot, can keep one slot on a dead pair.
