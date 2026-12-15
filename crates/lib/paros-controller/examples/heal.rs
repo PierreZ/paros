@@ -4,7 +4,7 @@
 //! it to the controller's [`View`]. At each of its ticks the controller ages
 //! the view and calls [`evaluate`], which gives at most one order. The driver
 //! carries the order with the calls of `paros-consensus` that it already
-//! makes (`ColocatedNode::reconfigure`, `check_retirement`, `may_retire`).
+//! makes (`ColocatedNode::order_configuration`, `check_retirement`, `may_retire`).
 //!
 //! Here the feedback is written by hand, as it arrives from the wire, so
 //! that each step shows one rule:
@@ -14,8 +14,9 @@
 //! 2. Node 3 stops. The leader misses it in two `CheckQuorum` windows and
 //!    node 3 sends no feedback, so it is silent. With no spare, the
 //!    controller holds.
-//! 3. The driver offers node 4. The controller orders the leader to
-//!    reconfigure to `{1, 2, 4}`.
+//! 3. The driver offers node 4. The controller, the owner of acceptor
+//!    configurations, orders the leader to take `{1, 2, 4}`: the leader
+//!    stores it and moves to it.
 //! 4. The leader made a GC floor effective on `{1, 2, 4}`. Node 3 runs again
 //!    outside it and waits for the check of the matchmakers: the controller
 //!    orders its retirement.
@@ -148,21 +149,21 @@ fn main() {
         nodes: vec![NodeId(4)],
         matchmakers: Vec::new(),
     };
-    let Decision::Order(Order::Reconfigure {
+    let Decision::Order(Order::Configure {
         leader: who,
         ballot,
         since,
         config,
     }) = evaluate(&view, &spares, &POLICY)
     else {
-        panic!("the controller orders a reconfiguration");
+        panic!("the controller orders a configuration");
     };
     // The driver carries the order only to the leadership that the view
     // saw: it compares the three with the node before it calls
-    // `ColocatedNode::reconfigure(&config)`.
+    // `ColocatedNode::order_configuration(&config)`.
     assert_eq!((who, ballot, since), (NodeId(1), LEADS, SINCE));
     assert_eq!(config, majority(&[1, 2, 4]));
-    println!("   node {who} reconfigures to {:?}", config.members());
+    println!("   node {who} is ordered {:?}", config.members());
 
     println!("== 4. the new configuration is in force, and node 3 is back outside it");
     let next = config;

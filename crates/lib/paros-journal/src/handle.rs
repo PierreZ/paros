@@ -287,9 +287,11 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// leader that the move removes resigns once the move ran, and a node
     /// of the new configuration leads at a new ballot.
     ///
-    /// The leader moves to a new ballot, registered at the matchmakers with
-    /// the new configuration, and runs Phase 1 over the configurations in
-    /// force (Matchmaker Paxos §4). The journal serves no write until it
+    /// This is the owner's order of Matchmaker Paxos §4.2: the leader stores
+    /// `members` durably, so a leader that restarts campaigns with them,
+    /// then moves to a new ballot, registered at the matchmakers with the
+    /// new configuration, and runs Phase 1 over the configurations in force
+    /// (Matchmaker Paxos §4). The journal serves no write until it
     /// leads again. A new member needs no warm-up: it catches up as it
     /// votes.
     ///

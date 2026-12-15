@@ -131,8 +131,9 @@ pub enum ClientCall {
     /// An operator call: the configuration in force, as the leader knows
     /// it.
     Members,
-    /// An operator call: move the journal onto `members`, if the
-    /// configuration in force is still the one bound to `since`.
+    /// An operator or controller call, the owner's order: the leader stores
+    /// `members` and moves the journal onto them, if the configuration in
+    /// force is still the one bound to `since`.
     Reconfigure {
         /// The ballot of the configuration that the caller replaces: a
         /// compare-and-set on the configuration that the node that answers
