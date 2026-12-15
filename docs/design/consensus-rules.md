@@ -67,8 +67,7 @@ these rules updates this page.
   watermark above `last_member_ballot`, belief bound to exactly that watermark, the
   matchmakers' check of the registrations that name the node). The fence
   `last_member_ballot` also covers every campaign the node opened with a configuration naming
-  it: the registration stays in the matchmakers' histories whether or not the campaign went on
- . A leader's beat carries the floor it made effective
+  it: the registration stays in the matchmakers' histories whether or not the campaign went on. A leader's beat carries the floor it made effective
   (`Heartbeat::gc_floor`), and a node whose slot was **released** without a `Retire` keeps
   answering the journal until `may_retire` holds on a floor it heard
   (`ColocatedNode::may_retire_heard`): a released slot is not a retirement. The node reports
@@ -165,13 +164,13 @@ Depth: module docs of `matchmaking.rs`, `node/matchmaking.rs`, `node/reconfigure
   opaque.
 - **The leader uuid is the writer fence** (#241): `SetLeader(new, old)` is a compare-and-set,
   `Write` and `Truncate` carry the uuid, and the core's term counter never reaches a data-plane
-  reply (a client sees `JournalView`; an operator's `Inspect` shows the term). The journal trusts its clients to draw fresh uuids: a reinstated uuid wins .
+  reply (a client sees `JournalView`; an operator's `Inspect` shows the term). The journal trusts its clients to draw fresh uuids: a reinstated uuid wins.
 - **A trim-point jump** (`Message::TrimmedTo`) recovers a below-floor node: it carries a floor
   and the journal state, no bytes and **no ballot**; the promise never moves.
 - **One ballot, one leader**: only the node that a ballot names leads at it, so a leader moves
   only by an election.
 - **Election gap fill**: a new leader re-proposes every reported slot *and* fills every
   unreported slot below its frontier with a `Noop`, because pipelining can strand a slot no one
-  would ever propose again, freezing the chosen prefix cluster-wide.
+  would ever propose again, freezing the chosen prefix for every node.
 - **The allocator frontier is durable by construction**: a leader records every round it opens
   (`record_own_round`).

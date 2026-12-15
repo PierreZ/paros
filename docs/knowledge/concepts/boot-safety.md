@@ -4,8 +4,8 @@ Group: Storage. Status: verified 2026-10-31.
 
 The code this card maps (the format marker, the boot claim and the amnesia refusal) was in
 `paros-storage`, `paros-roles` and `paros-machine`, which were removed on 2026-11-19. It is at
-the git tag `v0.2.0-alpha.1`. The rule stays: the
-journal v1 must build it again on its own storage. The matchmaker's half is built again in
+the git tag `v0.2.0-alpha.1`. The node's half is built
+again in `paros-journal`: a storage with no identity mark never runs under its id. The matchmaker's half is built again in
 `paros-consensus` (#1670 (wiped matchmaker guard), 2026-12-08). §9 says what the tree holds
 today.
 

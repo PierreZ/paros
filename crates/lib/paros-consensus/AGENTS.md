@@ -38,7 +38,8 @@ that span many modules (matchmaking, GC, retirement, generations) are in
   a method with an honest contract (`step_down`, `campaign`) that a caller perturbs.
 - **Hard `assert!` only**, on in release, never `debug_assert!`. Assert preconditions,
   postconditions and invariants; pair them (where data is written and where it is read back);
-  assert the negative space; split compound conditions. An assertion must be able to fail.
+  assert the negative space; assert relations between constants at compile time
+  (`const _: () = assert!(..)`); split compound conditions. An assertion must be able to fail.
   Never assert on what a correct peer (late, duplicated, restarted) or a client can send:
   answer it with a result and bound each size. A message that breaks a Paxos rule (two
   commands at one slot and ballot) is a detected safety violation and keeps its assertion,

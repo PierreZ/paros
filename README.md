@@ -46,6 +46,7 @@ simulation) is at the git tag
 | [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
 | [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |
 | [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
+| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal (parked) |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
 | [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, trace checks and coverage gate of the core |
 | [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |

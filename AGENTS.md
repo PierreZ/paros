@@ -45,10 +45,12 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
 - **Finish the work.** Work through ordinary obstacles (an error, a timeout, a failing tool).
   Stop only when the task needs Pierre, or the blocker is deliberate. Then say what you found.
 - **Never merge on red.** A PR merges on green CI and after an okay review. Fix the red in
-  the PR or in its own PR.
+  the PR or in its own PR. A force-push or a delete on a branch you did not create needs
+  Pierre's go-ahead.
 - **The builder never grades its own code.** An independent reviewer (a fresh agent or a
   person) gets the diff, the PR description and `main`, never the builder's chat. It follows
-  `REVIEW.md`. An automatic reviewer never uses Fable unless Pierre asks.
+  `REVIEW.md`. An automatic reviewer never uses Fable unless Pierre asks. Fix each finding,
+  or answer it in the PR description.
 - **Two equal failures stop the loop.** When a second fix fails in the same way, stop, write
   down what each try printed, and escalate to Pierre. A new approach with a new reason is not
   a second try.
@@ -58,10 +60,14 @@ If you think that a case needs an exception, stop and ask Pierre. Do not add the
   Mark your reading as your reading.
 - **A job runs only when it can find something.** CI shares 40 jobs with moonpool. A path
   filter may skip a job only when it provably runs the job for every change of its inputs
-  (`scripts/ci-plan.py`). A new folder of `specs/tla/` gets its line in
-  `scripts/tla-minutes.txt`. A new crate gets its row in `scripts/layers.sh`.
+  (`scripts/ci-plan.py`); the comment of the job names those inputs. Small checks of one
+  kind are steps of the `checks` job. A new folder of `specs/tla/` gets its line in
+  `scripts/tla-minutes.txt`, and a change that slows a folder measures its line again. A new
+  crate gets its row in `scripts/layers.sh`.
 - **release-plz writes every changelog.** Never edit a `CHANGELOG.md`. Only Pierre merges a
-  release PR (`release-plz.toml`).
+  release PR (`release-plz.toml`). A new public crate gets the crates.io metadata, a
+  `version` on its workspace dependency line and a `[[package]]` entry in the `paros` group of
+  `release-plz.toml`, in the PR that creates it.
 
 ## Build and test
 
@@ -78,9 +84,9 @@ Use the Nix dev shell for every tool (`nix develop --command ...`); never the pr
 
 CI runs more (examples, doc tests, wasm, layers, coverage gate, trace checks, mutants of the
 changed lines, journal campaigns): read `.github/workflows/rust.yml`, `tla.yml` and
-`scripts/ci-plan.py`. A PR that changes only Markdown, `docs/`, `specs/` or the site runs no
-Rust build: only the `wasm` job of `rust.yml`, and the site and TLA workflows when their paths
-match.
+`scripts/ci-plan.py`. A PR that changes only Markdown, `docs/`, `specs/` or `website/site/`
+starts no job of `rust.yml` (its `paths-ignore`); the site and TLA workflows run when their
+paths match. Other browser-side files run only the `wasm` job of `rust.yml`.
 
 ## Doctrine
 
@@ -98,8 +104,9 @@ Each line points to the file that owns the detail.
   its fault points with moonpool's `hint!` and inline `buggify!`.
 - **Pure crates have no runtime dependency.** The layer table `scripts/layers.sh` and
   `scripts/check-layers.sh` hold the layers; I/O lives only in adapter crates.
-- **Composing crates have examples** that a user would write and that CI runs
-  (`scripts/check-examples.sh`).
+- **Composing crates have examples** that a user would write, that assert what they show and
+  that CI runs (`scripts/check-examples.sh`). A PR that reshapes the public API of such a
+  crate updates its examples.
 - **One module style.** `foo.rs` beside `foo/`, never `foo/mod.rs` or `#[path]`
   (`scripts/check-module-style.sh`). A module holds one concern.
 - **Keep the knowledge base in step.** A PR that adds or changes a Paxos concept updates its
