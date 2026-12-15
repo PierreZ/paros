@@ -194,8 +194,8 @@ majorities).
 | mark | `paros-journal: handover: a matchmaker learns the successor` | the successor is published |
 | mark | `paros-journal: handover: the successor is published` | the handover ends |
 | mark | `paros-journal: handover: the owner declares a chosen set` | only the owner declares the matchmaker shard, once a set is chosen |
-| mark | `paros-journal: a node declares the shard of its move` | the target of a started move keeps a majority, whoever leads next |
-| mark | `paros-journal: a floor ends the shard of a move` | the protection of a move ends once a floor passes its ballot |
+| mark | `paros-journal: a node declares the shard of its registration` | each registered configuration keeps a majority, whoever leads next |
+| mark | `paros-journal: a floor ends the shard of a registration` | the protection of a registration ends once a floor passes its ballot |
 | mark | `paros-journal: handover: a node learns the set it is told` | a steady leader learns a set that it never met (#1762) |
 | mark | `paros-journal: handover: a reply of another phase is ignored` | a late reply changes nothing |
 | mark | `paros-journal: handover: a stalled handover is given up` | a handover with no progress is given up |
