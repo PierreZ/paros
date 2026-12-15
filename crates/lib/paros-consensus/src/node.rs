@@ -50,7 +50,6 @@ use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::Matchmaking;
 use crate::matchmaking::RetiredHeard;
-use crate::matchmaking::Matchmaking;
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
 use crate::proposer::Proposer;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};

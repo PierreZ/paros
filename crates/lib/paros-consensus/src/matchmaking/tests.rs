@@ -225,4 +225,3 @@ fn a_registration_below_the_maximum_watermark_blocks_the_skip() {
     assert_eq!(m.prior(), vec![z]);
     assert_eq!(m.abandonable(), vec![]);
 }
-
