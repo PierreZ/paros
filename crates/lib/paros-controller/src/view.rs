@@ -36,6 +36,12 @@ pub struct Aged<F> {
 /// member of a new set activates only when a `Chosen` reaches it, so a
 /// member that does not serve a set that serves for a short time is not
 /// stuck yet.
+///
+/// It also keeps, for the latest generation that a member reported it
+/// serves or that a member of the set before reported as its recorded
+/// successor, the ticks since the first such report ([`View::known_for`]).
+/// Item M3 walks its turns on it: a chosen set that no member serves yet
+/// still gets each member that lags told in turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     nodes: BTreeMap<NodeId, Aged<NodeFeedback>>,
@@ -44,6 +50,10 @@ pub struct View {
     /// The latest generation that a member reported it serves, and the
     /// ticks since the first such report. Empty until one does.
     serving: Option<(MatchmakerGeneration, u64)>,
+    /// The latest generation that a member reported it serves or that a
+    /// member of the set before reported as its successor, and the ticks
+    /// since the first such report. Empty until one does.
+    known: Option<(MatchmakerGeneration, u64)>,
 }
 
 impl View {
@@ -120,6 +130,18 @@ impl View {
         {
             self.serving = Some((generation, 0));
         }
+        let named = (!feedback.lost && feedback.set.contains(id))
+            .then(|| {
+                let served = feedback.active.then_some(generation);
+                let successor = feedback.successor.as_ref().map(|set| set.generation);
+                served.max(successor)
+            })
+            .flatten();
+        if let Some(named) = named
+            && self.known.is_none_or(|(latest, _)| named > latest)
+        {
+            self.known = Some((named, 0));
+        }
         self.matchmakers.insert(id, Aged { feedback, age: 0 });
         assert!(
             self.matchmakers.len() <= before + 1,
@@ -149,6 +171,9 @@ impl View {
             aged.age = aged.age.saturating_add(1);
         }
         if let Some((_, ticks)) = &mut self.serving {
+            *ticks = ticks.saturating_add(1);
+        }
+        if let Some((_, ticks)) = &mut self.known {
             *ticks = ticks.saturating_add(1);
         }
         assert!(
@@ -199,6 +224,17 @@ impl View {
     #[must_use]
     pub fn serving_for(&self, generation: MatchmakerGeneration) -> Option<u64> {
         self.serving
+            .filter(|(latest, _)| *latest == generation)
+            .map(|(_, ticks)| ticks)
+    }
+
+    /// The ticks since a member first reported that it serves
+    /// `generation`, or a member of the set before first reported it as its
+    /// recorded successor, when `generation` is the latest such generation;
+    /// `None` otherwise.
+    #[must_use]
+    pub fn known_for(&self, generation: MatchmakerGeneration) -> Option<u64> {
+        self.known
             .filter(|(latest, _)| *latest == generation)
             .map(|(_, ticks)| ticks)
     }

@@ -102,6 +102,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig, since: Ballot) -> MatchmakerFeed
         set: MatchmakerSet::new(MatchmakerGeneration(0), (0..3).map(MatchmakerId).collect()),
         active: true,
         stopped: false,
+        successor: None,
         lost: false,
         retired: Vec::new(),
         effective: Some((since, config.clone())),

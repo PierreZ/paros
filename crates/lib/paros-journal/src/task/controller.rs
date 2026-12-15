@@ -792,6 +792,7 @@ mod tests {
                     lost: false,
                     effective: None,
                     retired: vec![NodeId(4)],
+                    successor: None,
                 },
             )),
         );

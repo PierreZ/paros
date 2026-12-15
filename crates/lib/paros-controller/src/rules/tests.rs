@@ -95,6 +95,7 @@ fn matchmaker(id: u64, config: &AcceptorConfig) -> MatchmakerFeedback {
         ),
         active: true,
         stopped: false,
+        successor: None,
         lost: false,
         retired: Vec::new(),
         effective: Some((SINCE, config.clone())),
@@ -1850,6 +1851,93 @@ fn item_m3_with_no_leader_tells_a_member_of_the_set_in_force() {
             ..matchmaker(id, &config)
         });
     }
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+}
+
+#[test]
+fn item_m3_publishes_the_successor_that_the_set_before_recorded() {
+    let config = majority(&[1, 2, 3]);
+    // A decree chose the set {3, 4, 5} of generation 1, and the members of
+    // {0, 1, 2} recorded it as their successor. Each member of {3, 4, 5}
+    // then crashed after its `Chosen`, before the activation was durable:
+    // it boots with the bootstrap only, and reports the set it last knew.
+    // The owner that chose the set stopped. No member serves the set, so
+    // only the successor that the set before reports names it: item M3
+    // tells the members in turn, with no leader (a member that holds no
+    // bootstrap never keeps the others from their `Chosen`).
+    let next = set(1, &[3, 4, 5]);
+    let reports: Vec<MatchmakerFeedback> = (0..6)
+        .map(|id| MatchmakerFeedback {
+            active: false,
+            successor: (id < 3).then(|| next.clone()),
+            ..matchmaker(id, &config)
+        })
+        .collect();
+    let mut view = View::new();
+    view.observe_node(follower(2, &config));
+    for report in &reports {
+        view.observe_matchmaker(report.clone());
+    }
+    let told = |id| {
+        Decision::Order(Order::Publish {
+            set: next.clone(),
+            to: Learner::Matchmaker(MatchmakerId(id)),
+        })
+    };
+    assert_eq!(decide(&view), told(3), "the first turn tells the lowest");
+    // The turn walks the matchmakers of the view (0 to 5), one at each
+    // tick since the successor was first reported.
+    let mut seen = BTreeSet::new();
+    for _ in 0..6 {
+        view.tick();
+        view.observe_node(follower(2, &config));
+        for report in &reports {
+            view.observe_matchmaker(report.clone());
+        }
+        let Decision::Order(Order::Publish {
+            set,
+            to: Learner::Matchmaker(to),
+        }) = decide(&view)
+        else {
+            panic!("item M3 publishes to a matchmaker");
+        };
+        assert_eq!(set, next);
+        seen.insert(to.0);
+    }
+    assert_eq!(
+        seen,
+        BTreeSet::from([3, 4, 5]),
+        "each member of the successor is told in turn"
+    );
+    // A lost store reports no successor that counts: it was formatted
+    // again, so what it says is not the record of a chosen set.
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        active: false,
+        lost: true,
+        successor: Some(next.clone()),
+        ..matchmaker(0, &config)
+    });
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(3),
+        active: false,
+        ..matchmaker(3, &config)
+    });
+    assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
+    // A successor that a matchmaker outside its own set reports is data of
+    // another set: it does not count either.
+    let mut view = View::new();
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(7),
+        active: false,
+        successor: Some(next.clone()),
+        ..matchmaker(7, &config)
+    });
+    view.observe_matchmaker(MatchmakerFeedback {
+        id: MatchmakerId(3),
+        active: false,
+        ..matchmaker(3, &config)
+    });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::NoLeader));
 }
 

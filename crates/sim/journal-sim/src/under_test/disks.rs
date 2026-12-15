@@ -19,8 +19,11 @@
 //! damage (`paros_journal_moonpool::storage::is_damage`), the task is
 //! damaged ([`Disks::damage`]): it lost its state as on a wiped disk, and
 //! it never runs again under its id. Its stores are never formatted again.
+//! A node whose every location of one record the record rot damaged is
+//! ruined ([`Disks::ruin`]) from the strike on: it refuses at its next
+//! load, so it is lost for good before it reads the damage.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -56,9 +59,14 @@ enum Disk {
     Damaged,
 }
 
-/// What the program knows of the disks of the tasks of one iteration.
+/// What the program knows of the disks of the tasks of one iteration: the
+/// state of each disk, and the nodes whose disk the record rot ruined
+/// before their store read the damage ([`Disks::ruin`]).
 #[derive(Clone, Default)]
-pub struct Disks(Arc<Mutex<BTreeMap<TaskId, Disk>>>);
+pub struct Disks(
+    Arc<Mutex<BTreeMap<TaskId, Disk>>>,
+    Arc<Mutex<BTreeSet<TaskId>>>,
+);
 
 /// The store of a node on the simulated disk.
 pub type NodeDisk = NodeStore<SimStorageProvider>;
@@ -182,10 +190,33 @@ impl Disks {
     }
 
     /// Is node `task`, on the process at `ip`, lost for good: wiped (the
-    /// wipe may not have reached its next boot yet), blank, or damaged?
+    /// wipe may not have reached its next boot yet), blank, damaged, or
+    /// ruined (the damage may not have reached its next load yet)?
     #[must_use]
     pub fn gone(&self, ctx: &SimContext, task: TaskId, ip: &str) -> bool {
-        self.blank(task) || self.damaged(task) || self.wiped(ctx, task, ip)
+        self.blank(task) || self.damaged(task) || self.ruined(task) || self.wiped(ctx, task, ip)
+    }
+
+    /// Records that the record rot damaged every location of one record of
+    /// node `task`. The node has not read the damage yet: it refuses on it
+    /// at its next load and loses its state ([`Disks::damage`]). Until then
+    /// the node still runs and answers, but its disk is gone for good, so
+    /// [`Disks::gone`] counts it: an operator that books it would move the
+    /// journal onto a copy that the fault engine already counts as lost.
+    pub fn ruin(&self, task: TaskId) {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(task);
+    }
+
+    /// Did the record rot ruin the disk of node `task` ([`Disks::ruin`])?
+    #[must_use]
+    pub fn ruined(&self, task: TaskId) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&task)
     }
 
     /// Records that moonpool wiped the disk of node `task` ([`Disks::wiped`]):
@@ -298,5 +329,22 @@ mod tests {
         );
         assert!(disks.blank(TaskId(2)));
         assert!(!disks.wipe(TaskId(2)), "a blank disk is lost once");
+    }
+
+    #[test]
+    fn a_ruined_disk_is_lost_before_its_node_reads_it() {
+        let disks = Disks::default();
+        disks.lock().insert(TaskId(2), Disk::Formatted { wipes: 0 });
+        assert!(!disks.ruined(TaskId(2)));
+        disks.ruin(TaskId(2));
+        assert!(
+            disks.ruined(TaskId(2)),
+            "a strike that ruins the disk is a loss"
+        );
+        assert!(
+            disks.formatted(TaskId(2)) && !disks.damaged(TaskId(2)),
+            "the node still boots and reads the damage itself"
+        );
+        assert!(!disks.ruined(TaskId(3)), "a ruin names one node");
     }
 }

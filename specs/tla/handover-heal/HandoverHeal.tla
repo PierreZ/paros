@@ -24,9 +24,21 @@
 (* the bootstrap that a member holds, so it waits `Policy::install_ticks`  *)
 (* ticks; the guard here is that wait taken to its limit, and the control   *)
 (* `eager` shows why the code waits.                                         *)
-(* The rule (c) of the code, "publish to a party behind", is the fairness   *)
-(* of `Activate` and of `Bootstrap` here: an owner sends the bootstrap and  *)
-(* the `Chosen` again until each member of the set serves.                  *)
+(* The rule (c) of the code, "publish to a party behind" (item M3), is the  *)
+(* fairness of `Activate` and of `Bootstrap` here: an owner sends the       *)
+(* bootstrap and the `Chosen` again until each member of the set serves. A  *)
+(* `Chosen` comes only from a party that knows the set was chosen         *)
+(* (`Told`): an owner that holds it in memory, a member of the set that     *)
+(* serves it (item M3 publishes the set that a member reports active), a    *)
+(* frozen member of the set before that knows no successor (item M1 runs   *)
+(* the decree again and learns the chosen set), or, with the rule "heal",  *)
+(* a member of the set before that recorded the successor: the feedback of  *)
+(* a matchmaker carries the successor it knows, and item M3 publishes it.   *)
+(* The fault `Forget` is a member that crashes after it activated, before  *)
+(* the activation is durable: it boots again with the bootstrap only. When  *)
+(* every member of the set does so after the owner that chose it stopped,   *)
+(* only the set before knows the set; the control `nosucc` shows that item  *)
+(* M3 must publish the successor that it reports.                           *)
 (*                                                                           *)
 (* The handover (`reconfigurer.rs`, rules 5 and 6 of #1766): the members of *)
 (* the set in force freeze; an owner builds the successor state on a frozen *)
@@ -48,6 +60,7 @@
 (* MaxLost  : the faults: machines that stop for good (silent).            *)
 (* MaxOps   : the handovers of the operator.                                *)
 (* MaxBoots : the reboots of the owners.                                    *)
+(* MaxForget: the activations lost before they were durable.               *)
 (* Rule     : "heal"    = the rule;                                         *)
 (*            "none"    = a control: no owner acts by itself;               *)
 (*            "eager"   = a control: the owner does not wait, it also       *)
@@ -61,12 +74,16 @@
 (*                        not serve gets no handover of the set to itself.  *)
 (*            "nogiveup" = a control: an owner never gives up a handover    *)
 (*                        whose target lost its majority.                   *)
+(*            "nosucc"  = a control: item M3 publishes only the set that a  *)
+(*                        member reports active, never the successor that a *)
+(*                        member of the set before recorded.                *)
 EXTENDS Integers, FiniteSets, Sequences
 
-CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, Rule
+CONSTANTS Pool, First, Owners, MaxGen, MaxLost, MaxOps, MaxBoots, MaxForget, Rule
 
 ASSUME First \subseteq Pool
-ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup"}
+ASSUME Rule \in {"heal", "none", "eager", "nostop", "nopub", "noself", "nogiveup",
+                  "nosucc"}
 ASSUME MaxGen >= 1
 
 \* No bootstrap: generation -1 is never chosen.
@@ -85,9 +102,15 @@ VARIABLES sets,    \* the chosen sets, generation g at sets[g + 1]
           ops,     \* the handovers of the operator so far
           boots,   \* the reboots of the owners so far
           done,    \* TRUE once the registration completed
-          dead     \* the machines that stopped for good
+          dead,    \* the machines that stopped for good
+          succ,    \* machine -> the successor generation it recorded (-1: none)
+          prev,    \* machine -> <<gen, phase, reg, succ>> before its last activation
+          durable, \* machine -> FALSE while its last activation is not durable
+          forgot   \* the activations lost so far
 
-vars == <<sets, gen, phase, reg, boot, ho, pub, lost, ops, boots, done, dead>>
+vars == <<sets, gen, phase, reg, boot, ho, pub, lost, ops, boots, done, dead,
+          succ, prev, durable, forgot>>
+lossVars == <<succ, prev, durable, forgot>>
 
 InForce == Len(sets) - 1
 Set(g) == sets[g + 1]
@@ -125,6 +148,36 @@ Stopped == \E m \in Current : gen[m] = InForce /\ phase[m] = "frozen"
 \* A running target can still end: a majority of it is alive.
 CanEnd(T) == {m \in T : m \notin dead} \in Majorities(T)
 Spares == Pool \ (Current \cup dead)
+\* The members of the set before the set in force that froze it, are alive
+\* and recorded no successor (`succ`), and those that recorded it.
+FrozenOld(rec) ==
+    IF InForce = 0 THEN {}
+    ELSE {n \in Set(InForce - 1) :
+            /\ n \notin dead
+            /\ gen[n] = InForce - 1 /\ phase[n] = "frozen"
+            /\ (succ[n] = InForce) = rec}
+\* The parties that know the set in force on disk: a member that serves it
+\* (item M3 publishes the set that a member reports active); a frozen
+\* majority of the set before with a member that recorded no successor
+\* (item M1 fires on that member and runs the decree again over the frozen
+\* majority, which adopts the chosen set; with no live majority the stop
+\* cannot close); and, with the rule, a member of the set before that
+\* recorded the set as its successor (item M3 publishes the successor that
+\* a matchmaker reports).
+Recorded ==
+    \/ \E n \in Current : Serves(n)
+    \/ /\ FrozenOld(FALSE) # {}
+       /\ (FrozenOld(FALSE) \cup FrozenOld(TRUE)) \in Majorities(Set(InForce - 1))
+    \/ Rule # "nosucc" /\ FrozenOld(TRUE) # {}
+\* A party can send the `Chosen` of the set in force: an owner that holds
+\* it in memory, an owner that runs a handover of it, or a party of
+\* `Recorded`. The running owner over-approximates the code: it tells only
+\* a member of the set that refuses its stop as inactive or behind
+\* (`take_handover_reply`), which is the member that `Freeze` waits for.
+Told ==
+    \/ Published
+    \/ Running # {}
+    \/ Recorded
 
 Init == /\ sets = << First >>
         /\ gen = [m \in Pool |-> IF m \in First THEN 0 ELSE -1]
@@ -138,6 +191,10 @@ Init == /\ sets = << First >>
         /\ boots = 0
         /\ done = FALSE
         /\ dead = {}
+        /\ succ = [m \in Pool |-> -1]
+        /\ prev = [m \in Pool |-> << -1, "none", FALSE, -1 >>]
+        /\ durable = [m \in Pool |-> TRUE]
+        /\ forgot = 0
 
 -----------------------------------------------------------------------------
 (* The client: one registration, at a majority of the set in force where    *)
@@ -145,10 +202,11 @@ Init == /\ sets = << First >>
 Register ==
     /\ ~ done
     /\ \E Q \in Majorities(Current) :
-          /\ \A m \in Q : Serves(m)
+          /\ \A m \in Q : Serves(m) /\ durable[m]
           /\ reg' = [m \in Pool |-> reg[m] \/ m \in Q]
     /\ done' = TRUE
     /\ UNCHANGED <<sets, gen, phase, boot, ho, pub, lost, ops, boots, dead>>
+    /\ UNCHANGED lossVars
 
 -----------------------------------------------------------------------------
 (* The owners. *)
@@ -161,6 +219,7 @@ Start(o, T) ==
     /\ CanEnd(T)
     /\ ho' = [ho EXCEPT ![o] = T]
     /\ UNCHANGED <<sets, gen, phase, reg, boot, pub, lost, boots, done, dead>>
+    /\ UNCHANGED lossVars
 
 \* The operator asks an owner to hand over to any other set of the size.
 Operator(o, T) ==
@@ -217,6 +276,7 @@ GiveUp(o) ==
     /\ ~ CanEnd(ho[o])
     /\ ho' = [ho EXCEPT ![o] = {}]
     /\ UNCHANGED <<sets, gen, phase, reg, boot, pub, lost, done, dead>>
+    /\ UNCHANGED lossVars
 
 Owner(o) ==
     /\ RuleStopped(o) \/ RuleStuck(o) \/ GiveUp(o)
@@ -230,14 +290,17 @@ Reboot(o) ==
     /\ pub' = [pub EXCEPT ![o] = None]
     /\ boots' = boots + 1
     /\ UNCHANGED <<sets, gen, phase, reg, boot, lost, ops, done, dead>>
+    /\ UNCHANGED lossVars
 
 \* A member of the set in force freezes for a running handover.
 Freeze(m) ==
     /\ Running # {}
     /\ m \notin dead
     /\ Serves(m)
+    /\ durable[m]
     /\ phase' = [phase EXCEPT ![m] = "frozen"]
     /\ UNCHANGED <<sets, gen, reg, boot, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
 
 \* The successor state of a frozen majority Q of generation g.
 FrozenQ(g) == {Q \in Majorities(Set(g)) :
@@ -249,11 +312,13 @@ FrozenQ(g) == {Q \in Majorities(Set(g)) :
 \* earlier one does not.
 Bootstrap(m) ==
     /\ m \notin dead
+    /\ durable[m]
     /\ \E T \in Running : m \in T
     /\ boot[m][1] < InForce + 1
     /\ \E Q \in FrozenQ(InForce) :
           boot' = [boot EXCEPT ![m] = << InForce + 1, \E n \in Q : reg[n] >>]
     /\ UNCHANGED <<sets, gen, phase, reg, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
 
 \* After the decree, an owner sends the bootstrap again to a member of the
 \* set in force that holds none (rules 6 and 7 of #1766): the one it holds
@@ -263,12 +328,14 @@ Resend(m) ==
     /\ InForce > 0
     /\ m \in Current /\ m \notin dead
     /\ gen[m] < InForce /\ boot[m][1] < InForce
+    /\ durable[m]
     /\ \/ \E o \in Owners :
             /\ pub[o][1] = InForce
             /\ boot' = [boot EXCEPT ![m] = pub[o]]
        \/ \E Q \in FrozenQ(InForce - 1) :
             boot' = [boot EXCEPT ![m] = << InForce, \E n \in Q : reg[n] >>]
     /\ UNCHANGED <<sets, gen, phase, reg, ho, pub, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
 
 \* A majority of a running target holds the bootstrap: the decree over the
 \* set in force chooses it. Every owner learns the outcome and ends its run;
@@ -286,17 +353,77 @@ Decide ==
                       THEN << InForce + 1, R[o] >> ELSE pub[o]]
     /\ ho' = [o \in Owners |-> {}]
     /\ UNCHANGED <<gen, phase, reg, boot, lost, ops, boots, done, dead>>
+    /\ UNCHANGED lossVars
 
-\* A `Chosen` reaches m: it activates the bootstrap it holds, whole.
+\* A `Chosen` reaches m from a party that knows the set (`Told`): it
+\* activates the bootstrap it holds, whole. The activation is a write that
+\* is not durable yet (`Persist`).
 Activate(m) ==
     /\ m \in Current
     /\ ~ Serves(m)
     /\ boot[m][1] = InForce
+    /\ Told
     /\ gen' = [gen EXCEPT ![m] = InForce]
     /\ phase' = [phase EXCEPT ![m] = "active"]
     /\ reg' = [reg EXCEPT ![m] = boot[m][2]]
     /\ boot' = [boot EXCEPT ![m] = None]
-    /\ UNCHANGED <<sets, ho, pub, lost, ops, boots, done, dead>>
+    \* A member of the set before records the successor in the same write.
+    /\ succ' = IF MaxForget > 0 /\ InForce > 0 /\ m \in Set(InForce - 1)
+               THEN [succ EXCEPT ![m] = InForce] ELSE succ
+    \* With no lost activation to check, nothing tracks durability: the
+    \* checks of the other rules keep their state space.
+    /\ IF MaxForget = 0 THEN UNCHANGED <<prev, durable>>
+       ELSE /\ prev' = [prev EXCEPT ![m] = << gen[m], phase[m], reg[m], succ[m] >>]
+            /\ durable' = [durable EXCEPT ![m] = FALSE]
+    /\ UNCHANGED <<sets, ho, pub, lost, ops, boots, done, dead, forgot>>
+
+\* The activation of m is durable.
+Persist(m) ==
+    /\ ~ durable[m]
+    /\ durable' = [durable EXCEPT ![m] = TRUE]
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, pub, lost, ops, boots, done,
+                   dead, succ, prev, forgot>>
+
+\* A `Chosen` reaches a frozen member of the set before the set in force,
+\* from a party that knows the set: it records the set as its successor.
+\* Only the checks of lost activations (`MaxForget > 0`) track the record:
+\* in the others no member records a successor, so `Recorded` counts fewer
+\* parties and `Crash` stops fewer machines than the code allows. That
+\* keeps those checks small and never makes a heal easier.
+LearnSucc(m) ==
+    /\ MaxForget > 0
+    /\ InForce > 0
+    /\ m \in Set(InForce - 1) /\ m \notin dead
+    /\ gen[m] = InForce - 1 /\ phase[m] = "frozen"
+    /\ succ[m] # InForce
+    /\ Told
+    /\ succ' = [succ EXCEPT ![m] = InForce]
+    /\ UNCHANGED <<sets, gen, phase, reg, boot, ho, pub, lost, ops, boots, done,
+                   dead, prev, durable, forgot>>
+
+\* The fault: a member m of the set in force crashes after it activated,
+\* before the activation is durable. It boots again with what it held before, and with the
+\* bootstrap that it activated: the bootstrap was durable before the
+\* decree counted it. A member of the set before records the successor in
+\* the write that activates it, so the record is lost too. Nothing that m
+\* did since is lost: a registration, a freeze and a bootstrap wait until
+\* the activation is durable.
+Forget(m) ==
+    /\ forgot < MaxForget
+    /\ m \in Current /\ m \notin dead
+    \* While an owner holds the set in memory or runs a handover of it,
+    \* `Told` holds and `Activate` stays enabled whatever was lost, so the
+    \* check leaves those cases out to keep its state space small.
+    /\ ~ Published /\ Running = {}
+    /\ phase[m] = "active" /\ ~ durable[m]
+    /\ gen' = [gen EXCEPT ![m] = prev[m][1]]
+    /\ phase' = [phase EXCEPT ![m] = prev[m][2]]
+    /\ reg' = [reg EXCEPT ![m] = prev[m][3]]
+    /\ succ' = [succ EXCEPT ![m] = prev[m][4]]
+    /\ boot' = [boot EXCEPT ![m] = << gen[m], reg[m] >>]
+    /\ durable' = [durable EXCEPT ![m] = TRUE]
+    /\ forgot' = forgot + 1
+    /\ UNCHANGED <<sets, ho, pub, lost, ops, boots, done, dead, prev>>
 
 -----------------------------------------------------------------------------
 \* The fault: machine m stops for good, whatever it held (crash-stop, MMP
@@ -315,8 +442,19 @@ Crash(m) ==
     /\ phase' = [phase EXCEPT ![m] = "none"]
     /\ reg' = [reg EXCEPT ![m] = FALSE]
     /\ boot' = [boot EXCEPT ![m] = None]
+    /\ succ' = [succ EXCEPT ![m] = -1]
+    /\ durable' = [durable EXCEPT ![m] = TRUE]
     /\ lost' = lost + 1
-    /\ UNCHANGED <<sets, ho, pub, ops, boots, done>>
+    /\ UNCHANGED <<sets, ho, pub, ops, boots, done, prev, forgot>>
+    \* The fault keeps a party that knows the set in force on disk while a
+    \* member does not serve it (`Recorded`): a machine that stops for good
+    \* takes what it knows with it, an owner forgets at a reboot, and when no
+    \* party is left (the frozen majority of the set before stopped, and the
+    \* owner rebooted before any `Chosen`), no rule can tell a bootstrap that
+    \* was chosen from one that was not. This is a duty of the fault engine
+    \* (#1770 (journal-sim matchmaker faults)): the simulations stop no
+    \* matchmaker for good today.
+    /\ Healed' \/ Recorded'
 
 -----------------------------------------------------------------------------
 
@@ -326,7 +464,7 @@ Next ==
                          \/ Owner(o)
                          \/ Reboot(o)
     \/ \E m \in Pool : Freeze(m) \/ Bootstrap(m) \/ Resend(m) \/ Activate(m)
-                       \/ Crash(m)
+                       \/ Persist(m) \/ LearnSucc(m) \/ Crash(m) \/ Forget(m)
     \/ Decide
 
 Spec == Init /\ [][Next]_vars
@@ -339,6 +477,7 @@ LiveSpec ==
     /\ \A o \in Owners : WF_vars(Owner(o))
     /\ \A m \in Pool : WF_vars(Freeze(m)) /\ WF_vars(Bootstrap(m))
                        /\ WF_vars(Resend(m)) /\ WF_vars(Activate(m))
+                       /\ WF_vars(Persist(m)) /\ WF_vars(LearnSucc(m))
     /\ WF_vars(Decide)
 
 -----------------------------------------------------------------------------
@@ -352,6 +491,9 @@ TypeOK ==
     /\ ops \in 0..MaxOps
     /\ boots \in 0..MaxBoots
     /\ dead \subseteq Pool
+    /\ succ \in [Pool -> -1..MaxGen]
+    /\ durable \in [Pool -> BOOLEAN]
+    /\ forgot \in 0..MaxForget
 
 \* A completed registration stays in every serving majority of the set in
 \* force (MMP Appendix B), across each handover.
@@ -380,6 +522,15 @@ Serving == <>[] (\E Q \in Majorities(Current) : \A m \in Q : Serves(m))
 NoStuck == \A m \in Current : ~ Stuck(m)
 \* Not a real invariant: an owner hands the set in force over to itself.
 NoSelfStart == \A o \in Owners : ho[o] # Current
+\* Not a real invariant: every member of the set in force lost its
+\* activation, no owner holds the set, and only a member of the set before
+\* that recorded the successor knows it (the case that the publication of
+\* the successor heals).
+NoForgotten ==
+    ~ /\ InForce > 0
+      /\ \A m \in Current : ~ Serves(m) /\ boot[m][1] = InForce
+      /\ ~ Published
+      /\ \E n \in Set(InForce - 1) : succ[n] = InForce /\ n \notin Current
 \* Not a real invariant: two owners run two targets at one time.
 NoTwoOwners == Cardinality({o \in Owners : ho[o] # {}}) < 2
 =============================================================================

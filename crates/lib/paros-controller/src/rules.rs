@@ -23,7 +23,7 @@
 //! | 12 | For each spare of rule 11, `C'` is `C` with the spare in place of the silent member: the same size, quorum system and counts | An assertion, never a hold: such a `C'` is always well formed |
 //! | 13 | For no spare of rule 12 are the fresh nodes a Phase-1 quorum of `C'` that holds a Phase-2 quorum of each column of `C'` | Hold: [`HoldReason::NewConfigurationLost`] |
 //! | 14 | Else | Order: [`Order::Configure`] to the first `C'` that rule 13 keeps |
-//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::serving_for`] `S` modulo their count; the lowest when `S` is not the latest generation served), else to the lowest node that missed it |
+//! | M3 | `S` is the set of the latest generation (above 0) that a fresh, active member of `S` reports, or that a fresh member of the set before `S` reports as its recorded successor ([`MatchmakerFeedback::successor`]), and a fresh matchmaker or node missed it: a member of `S` that reports an older set, or `S` and inactive and not stopped, or a member of the set before `S` that froze and knows no successor, or a node that believes an older set (with no leader, no node counts; a lost store never counts); and rules 3 to 14 give no order, or rule 1 holds | Order: [`Order::Publish`] of `S` to a matchmaker that missed it, each in turn (the first at or after the matchmaker of the view at position [`View::known_for`] `S` modulo their count; the lowest when `S` is not the latest generation reported), else to the lowest node that missed it |
 //!
 //! A node is **stranded** above `L` when it reports a ballot above the
 //! ballot of `L`, does not lead, and its own belief leaves it outside.
@@ -291,9 +291,15 @@ fn stopped_set(
 }
 
 /// Item M3: `S` and who missed its publication, a matchmaker first, the
-/// matchmakers in turn (one at each tick that `S` serves), then the
-/// lowest node. `S` is the set of the latest generation that a fresh,
-/// active member of it reports. A member of `S` missed it when it reports
+/// matchmakers in turn (one at each tick since `S` was first reported),
+/// then the lowest node. `S` is the set of the latest generation that a
+/// fresh, active member of it reports, or that a fresh member of the set
+/// before reports as its recorded successor: a decree chose it, so it is
+/// safe to publish, and when every member of `S` lost its activation (each
+/// one crashed after its `Chosen`, before the activation was durable) and
+/// the owner that chose it stopped, the set before is the only party that
+/// knows it (`specs/tla/handover-heal/`, the control `nosucc`). A member of
+/// `S` missed it when it reports
 /// an older set, or `S` while it is inactive and not stopped (a stopped set
 /// is the handover of item M1). A member of the set before `S` missed it
 /// when it froze and knows no successor: until it learns `S`, it refuses
@@ -312,11 +318,15 @@ fn lagging(
         .filter(|aged| aged.age <= policy.max_age)
         .map(|aged| &aged.feedback)
         .collect();
-    let set = fresh
+    let served = fresh
         .iter()
         .filter(|feedback| feedback.active && feedback.set.contains(feedback.id))
-        .map(|feedback| &feedback.set)
-        .max_by_key(|set| set.generation)?;
+        .map(|feedback| &feedback.set);
+    let recorded = fresh
+        .iter()
+        .filter(|feedback| !feedback.lost && feedback.set.contains(feedback.id))
+        .filter_map(|feedback| feedback.successor.as_ref());
+    let set = served.chain(recorded).max_by_key(|set| set.generation)?;
     if set.generation.0 == 0 {
         return None;
     }
@@ -339,15 +349,15 @@ fn lagging(
     };
     // A member of `S` that holds no bootstrap of `S` cannot learn it from
     // a `Chosen`, and the feedback does not say which member holds one.
-    // So the matchmakers that lag are told in turn, one at each tick that
-    // `S` serves: a member that cannot learn never keeps the others from
-    // the `Chosen` that would give `S` a majority that serves.
+    // So the matchmakers that lag are told in turn, one at each tick since
+    // `S` was first reported: a member that cannot learn never keeps the
+    // others from the `Chosen` that would give `S` a majority that serves.
     // The turn walks the matchmakers of the view, a list that only grows,
     // so a member that drops out of the lagging ones for a tick (a
     // feedback that ages past `max_age`) is not skipped for good: at its
     // own turn, if it lags, it is told. When `S` is not the latest
-    // generation that a member reported it serves (its reporters aged),
-    // the turn is the first: the lowest lagging member.
+    // generation that a member reported (its reporters aged), the turn is
+    // the first: the lowest lagging member.
     let lags: Vec<MatchmakerId> = fresh
         .iter()
         .filter(|feedback| lags(feedback))
@@ -355,7 +365,7 @@ fn lagging(
         .collect();
     if let Some(&lowest) = lags.first() {
         let known: Vec<MatchmakerId> = view.matchmakers().keys().copied().collect();
-        let tick = view.serving_for(set.generation).unwrap_or(0);
+        let tick = view.known_for(set.generation).unwrap_or(0);
         let turn = usize::try_from(tick % known.len() as u64)
             .expect("a turn is below the count of matchmakers");
         let told = lags

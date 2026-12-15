@@ -296,6 +296,16 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
     that lag in turn, one at each tick that the set serves: after an owner reboot, a set can
     serve at one member, with a second that holds the bootstrap and a third that holds none,
     and only the `Chosen` to the second gives the journal a leader again.
+    The set in force of M3 is the latest set that a fresh member reports active, or that a fresh
+    member of the set before reports as its recorded successor (`MatchmakerFeedback::successor`,
+    2026-12-15). A decree chose that successor, so it is safe to publish. Without it, a set can
+    stay with no member that serves it for good: each member crashes after its `Chosen`, before
+    the activation is durable, and boots again with the bootstrap only, while the owner that
+    chose the set stopped. The members of the set before recorded the successor, so they report
+    no stopped set (M1 does not fire), and no member of the new set reports it active.
+    `specs/tla/handover-heal/` checks it: `forget` passes, and the control `nosucc` (M3 reads
+    only active members) leaves the set with no member that serves. The turns of M3 count the
+    ticks since the set was first reported, active or as a successor (`View::known_for`).
   - **The shard.** Only the owner declares the matchmaker shard to a simulation, once its decree
     chose a set: the members of the new set that hold the bootstrap, then every member.
 - **What a controller and a node remember (decided by Pierre on 2026-12-12).** A controller

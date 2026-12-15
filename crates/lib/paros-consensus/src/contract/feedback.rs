@@ -109,6 +109,12 @@ pub struct MatchmakerFeedback {
     /// the owner of the set brings its own (#1766 (matchmaker failure: one
     /// owner), rule 5).
     pub stopped: bool,
+    /// The successor of its set that a decree chose, once it recorded it
+    /// (the `Chosen` of its generation reached it; MMP §5). A member of a
+    /// set that froze it knows the set in force even when no member of
+    /// that set serves it yet, so the owner of the set publishes the
+    /// successor from this report (item M3 of `paros-controller`).
+    pub successor: Option<MatchmakerSet>,
     /// Whether its store holds no identity mark: the store was lost, so it
     /// refuses every bootstrap and never serves again under its id
     /// (#1766, rule 1). A controller counts it as silent: no handover of
