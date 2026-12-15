@@ -708,7 +708,12 @@ one when:
   more matchmakers than the spares can replace (Pierre, 2026-12-13). The model checks it only
   as a fallback outside that budget (`nospare`).
 - (c) a party is behind: the owner sends the bootstrap and the `Chosen` again. Here that is the
-  fairness of `Bootstrap`, `Resend` and `Activate`.
+  fairness of `Bootstrap`, `Resend` and `Activate`. A `Chosen` comes only from a party that
+  knows the set was chosen (`Told`): an owner that holds it in memory, a member that serves it
+  (item M3), a frozen member of the set before with no successor (item M1 runs the decree
+  again, which adopts the chosen set), or a member of the set before that recorded it as its
+  successor (item M3 publishes the successor that a matchmaker reports). An owner that runs a
+  handover of the set tells a member that refuses its stop as inactive.
 
 A member is stuck when it can never serve the set in force: its machine stopped for good, or
 it holds no bootstrap and no owner holds one in memory, and no frozen majority of the set before
@@ -721,8 +726,19 @@ bootstrap in memory and sends it again after the decree, two owners at one time,
 that forgets the handover and the bootstrap. A member keeps the bootstrap of the highest
 generation that reached it. An owner gives a handover up when its target lost its majority.
 The fault `Crash` stops a machine for good and keeps a majority of whole copies of the set in
-force (`MajorityKept`). An operator hands the set over too, to any set of the same size, and
-one registration completes at a serving majority.
+force (`MajorityKept`). The fault `Forget` is a member of the set in force that crashes after
+it activated, before the activation is durable: it boots again with the bootstrap only. The
+model takes it while no owner holds the set in memory or runs a handover (with one, `Told`
+holds anyway); a member
+of the set before loses the successor record of the same write. A
+registration, a freeze and a bootstrap wait until the activation is durable (`Persist`). A
+`Crash` keeps a party that knows the set in force on disk while a member does not serve it
+(`Recorded`): when the frozen majority of the set before stops for good and the owner reboots
+before any `Chosen`, nothing can tell the chosen bootstrap from another one. That is a duty of
+the fault engine of #1770 (journal-sim matchmaker faults); the simulations stop no matchmaker
+for good today. An
+operator hands the set over too, to any set of the same size, and one registration completes
+at a serving majority.
 
 The properties: `Heals` (after the faults, the reboots and the operator stop, every member of
 the set in force serves it, for good), `Serving` (a majority serves for good: the check with no
@@ -730,9 +746,9 @@ spare), `RegistrationCarried` and `MajorityKept`.
 
 | Constant | Values |
 |---|---|
-| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. |
+| `Rule` | `heal`: the rule. `none`: a control, no owner acts by itself. `eager`: a control, the owner does not wait and also replaces a member that only waits for its bootstrap. `nostop`: a control, rule (a) is left out. `nopub`: a control, an owner keeps no bootstrap in memory. `noself`: a control, no handover of the set to itself. `nogiveup`: a control, an owner never gives up a target that lost its majority. `nosucc`: a control, item M3 publishes only a set that a member reports active, never the successor that the set before recorded. |
 | `Pool`, `First`, `Owners` | every matchmaker of the journal, the set of generation 0, the owners that run at one time. |
-| `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots` | the last generation, the faults, the handovers of the operator, the reboots of the owners. |
+| `MaxGen`, `MaxLost`, `MaxOps`, `MaxBoots`, `MaxForget` | the last generation, the faults, the handovers of the operator, the reboots of the owners, the lost activations. |
 
 `handover-heal/checks.txt` lists the checks. The trace of `nostop`: the operator starts a
 handover, every member freezes, the owner reboots, and the set stays stopped (#1727 (a stopped

@@ -90,7 +90,10 @@ reports `Inactive`, or it is silent past `Policy::install_ticks`) with a spare m
 hands the set over to itself when no spare answers: the set serves one member short, and a
 retirement check needs every member (#1736 (no component replaces a matchmaker that stays
 Inactive in the set in force)); the handover gives the spare the state of the set whole [MMP
-§5]. M3 tells a matchmaker or a node that believes an older set the set in force. FoundationDB has the same answer to a stranded generation: its cluster controller starts
+§5]. M3 tells a matchmaker or a node that believes an older set the set in force: the latest set
+that a member reports active, or that a member of the set before reports as the successor that
+a decree chose (MMP §5: the `Chosen` goes to the old set too, so the old set can name the new
+one when no member of it serves yet). FoundationDB has the same answer to a stranded generation: its cluster controller starts
 a recovery when a current tlog is excluded, and the recovery opens above every generation that a
 coordinator read [FDB]. Rule 6 retires a
 node outside each configuration in force once the leader made a GC floor effective. Rule 6 is

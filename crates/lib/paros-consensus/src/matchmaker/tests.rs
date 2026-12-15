@@ -1024,15 +1024,23 @@ fn stopped(successor: Option<MatchmakerSet>) -> Matchmaker {
 
 /// A matchmaker reports a set stopped with no successor, so that the owner
 /// of the set finishes that handover toward a target of its own. A serving
-/// matchmaker and a set whose successor is chosen report none.
+/// matchmaker and a set whose successor is chosen report none; a set whose
+/// successor is chosen reports that successor.
 #[test]
 fn the_feedback_reports_a_set_stopped_with_no_successor() {
     assert!(!fresh(0).feedback().stopped, "a serving set");
     let open = stopped(None).feedback();
     assert!(open.stopped);
     assert!(!open.active);
+    assert_eq!(open.successor, None, "no successor is recorded");
     let done = stopped(Some(set(3, &[0, 1, 2]))).feedback();
     assert!(!done.stopped, "the successor is chosen");
+    assert_eq!(
+        done.successor,
+        Some(set(3, &[0, 1, 2])),
+        "the feedback names the recorded successor, so the owner can publish it"
+    );
+    assert_eq!(fresh(0).feedback().successor, None, "a serving set");
 }
 
 /// A matchmaker whose store holds no identity mark reports it lost, so that

@@ -38,3 +38,13 @@ nostop       violation  ci
 nopub        violation  ci
 noself       violation  ci
 nogiveup     violation  ci
+# Lost activations: every member of the set in force crashes after it
+# activated, before the activation is durable, once the owner that chose the
+# set rebooted. `reach_forget`: TLC finds the state where only a member of
+# the set before knows the set, as its recorded successor. `forget`: the
+# rule heals it, since item M3 publishes the successor that a matchmaker
+# reports. `nosucc`: the control that publishes only a set that a member
+# reports active leaves the set with no member that serves, for good.
+reach_forget violation  ci
+forget       pass       ci
+nosucc       violation  ci
