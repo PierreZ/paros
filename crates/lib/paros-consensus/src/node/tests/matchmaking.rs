@@ -1970,8 +1970,9 @@ fn a_plain_win_writes_no_testimony() {
 /// A campaign whose configuration names a node that the matchmakers hold
 /// retired can never register: the refusal names the highest registration
 /// the matchmaker keeps, and the node stores it for its next campaign. A
-/// refusal for a node the campaign does not name, and a kept configuration
-/// that names the retired node, leave the store as it is.
+/// refusal for a node the campaign does not name, a kept configuration
+/// that names the retired node, and one outside the pool leave the store as
+/// it is.
 #[test]
 fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps() {
     let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
@@ -1990,6 +1991,11 @@ fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps()
         newest: Some((kept, cfg(&[0, 2]))),
     };
     let _ = n.on_match_reply(refused(0, b, naming));
+    let outside = MatchRefusal::Retired {
+        node: NodeId(2),
+        newest: Some((kept, cfg(&[0, 9]))),
+    };
+    let _ = n.on_match_reply(refused(0, b, outside));
     assert_eq!(n.stored_config(), None, "nothing is stored yet");
     let refusal = MatchRefusal::Retired {
         node: NodeId(2),

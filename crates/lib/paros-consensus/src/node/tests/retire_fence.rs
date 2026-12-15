@@ -705,6 +705,35 @@ fn checking_outsider() -> (
     (n3, mms, w, requests)
 }
 
+/// A retirement check counts only the answers of the members of the set in
+/// force, at its generation: an answer from outside the set, and an answer
+/// of a member for another generation, agree to nothing. The control: the
+/// same answers at the set's generation complete the check.
+#[test]
+fn a_check_counts_only_the_answers_of_the_set_in_force() {
+    let (mut n3, mut mms, w, requests) = checking_outsider();
+    let replies = matchmake(&mut mms, requests);
+    assert_eq!(replies.len(), 3, "every matchmaker answers the check");
+    let generation = replies[0].generation;
+    // An outsider at the set's generation.
+    let mut outsider = replies[0].clone();
+    outsider.matchmaker = MatchmakerId(9);
+    assert_eq!(n3.on_match_reply(outsider), MatchStep::Ignored);
+    // Each member, but for another generation.
+    for reply in &replies {
+        let mut other = reply.clone();
+        other.generation = MatchmakerGeneration(generation.0 + 1);
+        let _ = n3.on_match_reply(other);
+        n3.ready().advance();
+    }
+    assert!(!n3.may_retire(w), "no answer of another generation agrees");
+    for reply in replies {
+        let _ = n3.on_match_reply(reply);
+        n3.ready().advance();
+    }
+    assert!(n3.may_retire(w), "the set's answers complete the check");
+}
+
 /// A refusal of matchmaker `mm` to the check open on `n`.
 fn refuse_check(n: &mut ColocatedNode, mm: u64, refusal: MatchRefusal) -> MatchStep {
     let tag = check_tag(n);
