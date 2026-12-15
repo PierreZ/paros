@@ -1058,9 +1058,9 @@ impl MatchmakerReconfigurer {
     fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
         let ReconfigurerPhase::Stopping {
             old,
+            target,
             acks,
             decree_floor,
-            ..
         } = &mut self.phase
         else {
             unreachable!("fold_stopping runs in the Stopping phase");
@@ -1078,9 +1078,34 @@ impl MatchmakerReconfigurer {
         if generation != old.generation || !old.contains(from) {
             return ReconfigurerStep::Ignored;
         }
+        let mut retargeted = false;
         if let Some(successor) = successor {
-            self.abort();
-            return ReconfigurerStep::Superseded { successor };
+            if successor.generation != old.generation.next() {
+                self.abort();
+                return ReconfigurerStep::Superseded { successor };
+            }
+            // The decree of this generation chose (or a majority accepted)
+            // `successor`: the owner finishes it, whatever target it brought
+            // (`specs/tla/handover/`, `Start`: after the decree chose, an
+            // owner starts only on the chosen set). An owner that chose and
+            // then stopped, before every member held the bootstrap, left
+            // the set frozen with a successor that no member serves; only a
+            // run that bootstraps the successor's members again finishes
+            // it. The decree adopts the value it finds, so this run chooses
+            // the same set. A member that already serves the successor
+            // answers a later generation, which supersedes this run.
+            if target.as_slice() != successor.members() {
+                probe!(
+                    reachable,
+                    "reconfigurer: a run finishes the successor that the decree chose"
+                );
+                *target = successor.members().to_vec();
+                retargeted = true;
+            }
+            assert!(
+                target.as_slice() == successor.members(),
+                "a run that learns the chosen successor proposes it"
+            );
         }
         if acks.contains_key(&from) {
             // A member that already answered: the freeze is
@@ -1088,12 +1113,21 @@ impl MatchmakerReconfigurer {
             // the second copy moves nothing. Reporting it as
             // progress reset the stall clock, which is how a phase
             // whose remaining members were all dead stayed alive
-            // for the rest of a run.
+            // for the rest of a run. A repeat that taught the chosen
+            // successor moved the target: that is progress.
+            if retargeted {
+                let remaining = old.remaining(&acks.keys().copied().collect());
+                return ReconfigurerStep::Stopped { remaining };
+            }
             return ReconfigurerStep::Ignored;
         }
         // Wire hygiene: a report with a registration below its own
         // watermark moves nothing.
         if !registry.holds_nothing_below() {
+            if retargeted {
+                let remaining = old.remaining(&acks.keys().copied().collect());
+                return ReconfigurerStep::Stopped { remaining };
+            }
             return ReconfigurerStep::Ignored;
         }
         *decree_floor = (*decree_floor).max(decree_promised);
