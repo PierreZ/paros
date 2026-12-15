@@ -2016,6 +2016,32 @@ fn a_refusal_naming_a_retired_node_stores_the_configuration_a_matchmaker_keeps()
     );
 }
 
+/// A kept configuration that names the retired node is never stored, even
+/// when the matchmakers that hold it retired make no quorum: here the
+/// quorum refuses the campaign for two different nodes.
+#[test]
+fn a_refusal_never_stores_a_configuration_that_names_the_retired_node() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    let _ = drain_match_requests(&mut n);
+    let b = n.ballot();
+    let one = MatchRefusal::Retired {
+        node: NodeId(1),
+        newest: None,
+    };
+    let _ = n.on_match_reply(refused(1, b, one));
+    let two = MatchRefusal::Retired {
+        node: NodeId(2),
+        newest: Some((ballot(9, 1), cfg(&[0, 2]))),
+    };
+    let _ = n.on_match_reply(refused(0, b, two));
+    assert_eq!(
+        n.stored_config(),
+        None,
+        "a configuration naming the retired node is no replacement"
+    );
+}
+
 /// An owner's order that names a node a matchmaker quorum holds retired is
 /// dead: the refusals replace it with the configuration the matchmakers
 /// keep.
