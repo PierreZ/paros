@@ -251,9 +251,15 @@ when its part is built again.
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
     host that a wipe hit before that call counts as a whole copy. A host whose wipe is
     decided but not landed at the call counts as lost, and stays lost: no later call adds it.
-  - A booking whose call got no answer stays declared until its caller books again (the call
-    can still start), and a controller's booking stays until its rules are steady. This
-    protects more than the journal needs, never less.
+  - A booking (one shard for each fence and target of a caller) ends at an answer that says
+    the move started (its leader declared it before the answer left) or can never start, or
+    once a later fence passes it: the next call of the handle, or a leader bound to a later
+    configuration in the controller's view. A call with no answer, or a refusal that a
+    repeated packet can still turn into a start (L25), leaves its booking declared until then,
+    and a handle that never calls again never ends it. This protects more than the journal
+    needs. A deposed leader still bound to the old fence can take a late copy of the call
+    after the booking ended; it declares the move before it registers the target, but a host
+    wiped between the end of the booking and that copy is not protected.
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.

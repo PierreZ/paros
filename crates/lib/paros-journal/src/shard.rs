@@ -30,8 +30,12 @@
 //!   majority of the configuration (MMP §3.2). The caller that books a
 //!   move (an operator's handle, a journal controller) declares its target
 //!   in a shard of its own ([`booking`]) before the call leaves, since the
-//!   leader declares the move only once the call reaches it: the handle
-//!   ends it at an answer, and the controller once its rules are steady. A
+//!   leader declares the move only once the call reaches it. Each call
+//!   gets its own shard, ended when the call started or can no longer
+//!   start: an answer that says so, or a later fence of the same caller
+//!   (the handle) or a leader bound to a later configuration (the
+//!   controller); a refusal that a repeated packet can still turn into a
+//!   start leaves it standing (`Bookings`). A
 //!   leader declares again
 //!   when its view changes, and every [`RENEW_BEATS`] beats, so that a late
 //!   call of a deposed leader stands only for a short time.
@@ -59,10 +63,10 @@
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
 //! as the effective configuration, and a booking whose call got no answer
-//! stays until its caller books again: these are entries of
+//! or a passing refusal stays until a later fence passes it: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
@@ -72,6 +76,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
+use crate::wire::{ChangeRefusal, ClientAnswer};
 
 /// A leader declares its view again every this many beats, also when it
 /// did not change: a deposed leader that declared late is then replaced
@@ -103,26 +108,101 @@ pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
 }
 
-/// The name of the shard of the move that the caller at `by` asked of
-/// `journal` last: an operator's handle or a journal controller.
+/// The name of the shard of the move that the caller at `by` asks of
+/// `journal`: the configuration `members`, fenced by `since`. One caller is
+/// one address, so the clones of one handle share their shards; each
+/// (fence, target) pair has a shard of its own, so two calls of one caller
+/// never replace each other's shard. The shard holds no record: it only
+/// keeps a majority of the hosts of the target.
 #[must_use]
-pub fn booking(journal: JournalId, by: &Address) -> String {
-    format!("journal {} booking by {by}", journal.0)
+pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeId]) -> String {
+    let named: Vec<String> = members.iter().map(|id| id.0.to_string()).collect();
+    format!(
+        "journal {} booking by {by} since {since} naming {}",
+        journal.0,
+        named.join(" ")
+    )
 }
 
-/// Declares the target of the move that the caller at `by` asks for, its
-/// hosts `hosts`, which must keep a majority, before the call leaves.
-pub(crate) fn declare_booking(config: &JournalConfig, by: &Address, hosts: &[String]) {
-    shard!(
-        booking(config.journal, by),
-        keep = Keep::Majority,
-        members = hosts
-    );
+/// The moves that one caller booked and whose shards still stand: each is
+/// a fence (`since`) and a target. A caller declares a target before its
+/// call leaves, since the leader declares the move only once the call
+/// reaches it, and a target that loses its majority in between binds every
+/// later campaign once it is registered.
+#[derive(Debug, Default)]
+pub(crate) struct Bookings {
+    booked: BTreeSet<(Ballot, Vec<NodeId>)>,
 }
 
-/// Ends the shard of the move that the caller at `by` asked for.
-pub(crate) fn end_booking(config: &JournalConfig, by: &Address) {
-    shard!(booking(config.journal, by), gone);
+impl Bookings {
+    /// Declares the target `members` of the call fenced by `since` that the
+    /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    pub(crate) fn book(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        since: Ballot,
+        members: &[NodeId],
+        hosts: &[String],
+    ) {
+        shard!(
+            booking(config.journal, by, since, members),
+            keep = Keep::Majority,
+            members = hosts
+        );
+        self.booked.insert((since, members.to_vec()));
+    }
+
+    /// Ends the shard of the call fenced by `since` to `members`, if it
+    /// stands: the call started (its leader declared the move before it
+    /// answered) or never starts.
+    pub(crate) fn end(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        since: Ballot,
+        members: &[NodeId],
+    ) {
+        if self.booked.remove(&(since, members.to_vec())) {
+            shard!(booking(config.journal, by, since, members), gone);
+        }
+    }
+
+    /// Ends the shard of every call fenced below `since`: a configuration
+    /// bound to `since` was in force, and a leader refuses a call whose
+    /// fence is not the configuration in force (`ChangeRefusal::Stale`).
+    pub(crate) fn end_below(&mut self, config: &JournalConfig, by: &Address, since: Ballot) {
+        let below: Vec<(Ballot, Vec<NodeId>)> = self
+            .booked
+            .iter()
+            .take_while(|(fence, _)| *fence < since)
+            .cloned()
+            .collect();
+        for (fence, members) in below {
+            self.end(config, by, fence, &members);
+        }
+    }
+}
+
+/// Whether the answer `answer` to a reconfiguration call settles its
+/// booking: the move started, and its leader declared it before the answer
+/// left, or the call can never start. A move in progress, an unproven
+/// configuration or a handover only delays it: the network may repeat the
+/// packet, and a copy that lands later can still start the move (L25 of
+/// `docs/architecture/12-known-limits-v1.md`), so the booking stands.
+pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
+    match answer {
+        ClientAnswer::Reconfiguring(_) => true,
+        ClientAnswer::ChangeRefused(refusal) => match refusal {
+            ChangeRefusal::Stale
+            | ChangeRefusal::Unchanged
+            | ChangeRefusal::UnknownMember
+            | ChangeRefusal::Retired
+            | ChangeRefusal::RoundExhausted => true,
+            ChangeRefusal::Moving | ChangeRefusal::Unproven | ChangeRefusal::HandingOver => false,
+        },
+        _ => false,
+    }
 }
 
 /// The name of the shard of the configuration `members` that `node` of
@@ -261,6 +341,44 @@ mod tests {
             round,
             node: NodeId(node),
         }
+    }
+
+    #[test]
+    fn only_a_start_or_a_final_refusal_settles_a_booking() {
+        assert!(settles_booking(&ClientAnswer::Reconfiguring(ballot(4, 1))));
+        for refusal in [
+            ChangeRefusal::Stale,
+            ChangeRefusal::Unchanged,
+            ChangeRefusal::UnknownMember,
+            ChangeRefusal::Retired,
+            ChangeRefusal::RoundExhausted,
+        ] {
+            assert!(
+                settles_booking(&ClientAnswer::ChangeRefused(refusal)),
+                "{refusal:?} is final"
+            );
+        }
+        // A repeated packet can still start the move after these.
+        for refusal in [
+            ChangeRefusal::Moving,
+            ChangeRefusal::Unproven,
+            ChangeRefusal::HandingOver,
+        ] {
+            assert!(
+                !settles_booking(&ClientAnswer::ChangeRefused(refusal)),
+                "{refusal:?} passes"
+            );
+        }
+        assert!(!settles_booking(&ClientAnswer::Retired));
+    }
+
+    #[test]
+    fn a_booking_name_holds_its_fence_and_target() {
+        let by = Address("handle".to_owned());
+        assert_eq!(
+            booking(JournalId(1), &by, ballot(3, 2), &[NodeId(4), NodeId(6)]),
+            "journal 1 booking by handle since 3.2 naming 4 6"
+        );
     }
 
     #[test]

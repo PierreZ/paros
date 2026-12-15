@@ -114,6 +114,9 @@ struct Inner<N, C> {
     /// last call, the node that a hint named, or the node after one that
     /// did not answer.
     first: Mutex<Option<NodeId>>,
+    /// The moves that this handle and its clones booked and whose shards
+    /// still stand ([`shard::Bookings`]).
+    booked: Mutex<shard::Bookings>,
 }
 
 impl<N: Network, C: Clock> Handle<N, C> {
@@ -146,6 +149,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             next_id: AtomicU64::new(random.between(0, FIRST_IDS)),
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
+            booked: Mutex::new(shard::Bookings::default()),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -317,19 +321,30 @@ impl<N: Network, C: Clock> Handle<N, C> {
             let hosts = shard::hosts(&inner.config, &members, &|a: &Address| {
                 inner.network.host(a)
             });
-            shard::declare_booking(&inner.config, &inner.me, &hosts);
+            let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
+            // The caller saw a configuration bound to `since` in force: a
+            // call fenced below it is refused wherever it lands.
+            booked.end_below(&inner.config, &inner.me, since);
+            booked.book(&inner.config, &inner.me, since, &members, &hosts);
             probe!(
                 reachable,
                 "paros-journal: a caller declares the move it books"
             );
         }
-        let answer = self.ask(ClientCall::Reconfigure { since, members }).await;
-        if !matches!(answer, Err(CallError::Unknown)) {
-            // A started move is declared by its leader before the answer
-            // leaves, and a refused one starts never. A call with no answer
-            // can still start: its booking stays until this handle books
-            // again.
-            shard::end_booking(&inner.config, &inner.me);
+        let answer = self
+            .ask(ClientCall::Reconfigure {
+                since,
+                members: members.clone(),
+            })
+            .await;
+        if let Ok(answer) = &answer
+            && shard::settles_booking(answer)
+        {
+            inner
+                .booked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .end(&inner.config, &inner.me, since, &members);
         }
         match answer? {
             ClientAnswer::Reconfiguring(ballot) => Ok(ballot),

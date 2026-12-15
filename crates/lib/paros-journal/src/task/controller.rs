@@ -25,7 +25,7 @@ mod handover;
 #[cfg(test)]
 mod owners;
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
@@ -158,6 +158,12 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
+    /// The moves that this controller booked and whose shards still stand
+    /// ([`shard::Bookings`]).
+    bookings: shard::Bookings,
+    /// The fence and the target of each reconfiguration call whose booking
+    /// stands, by call id: an answer that settles it ends its shard.
+    calls: BTreeMap<u64, (Ballot, Vec<NodeId>)>,
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
     next_call: u64,
@@ -223,6 +229,8 @@ impl<'a, N: Network> Controller<'a, N> {
             named: BTreeSet::new(),
             refused: BTreeSet::new(),
             last_order: None,
+            bookings: shard::Bookings::default(),
+            calls: BTreeMap::new(),
             next_call: first_call(random),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
@@ -251,10 +259,10 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// Keeps a feedback, and the spares of a reconfiguration refused as
-    /// retired; steps an answer of a matchmaker to the handover; answers
-    /// the handover call of an operator. Every other packet is not for a
-    /// controller (the other answers to an order included: the next
-    /// feedback shows what it did).
+    /// retired; ends the booking of a reconfiguration whose answer settles
+    /// it; steps an answer of a matchmaker to the handover; answers the
+    /// handover call of an operator. Every other packet is not for a
+    /// controller (the next feedback shows what an order did).
     async fn take(&mut self, packet: Packet) {
         match packet {
             Packet::FromMatchmaker(FromMatchmaker::Reconfigure(reply)) => {
@@ -281,11 +289,15 @@ impl<'a, N: Network> Controller<'a, N> {
                         .await;
                 }
             }
-            Packet::Answer {
-                id,
-                answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
-            } => {
-                if let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id) {
+            Packet::Answer { id, answer } => {
+                if shard::settles_booking(&answer)
+                    && let Some((since, members)) = self.calls.remove(&id)
+                {
+                    self.bookings.end(self.config, &self.me, since, &members);
+                }
+                if answer == ClientAnswer::ChangeRefused(ChangeRefusal::Retired)
+                    && let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id)
+                {
                     self.refused.extend(adds);
                 }
             }
@@ -339,11 +351,18 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
-        if decision == Decision::Steady {
-            // The configuration in force is the one the rules want: a move
-            // this controller booked started (its leader declares it) or
-            // will never start.
-            shard::end_booking(self.config, &self.me);
+        // A leader bound to a later configuration refuses every call fenced
+        // below it, so the moves booked below its fence never start.
+        let fence = self
+            .view
+            .nodes()
+            .values()
+            .filter(|aged| aged.feedback.leading.is_some())
+            .map(|aged| aged.feedback.since)
+            .max();
+        if let Some(fence) = fence {
+            self.bookings.end_below(self.config, &self.me, fence);
+            self.calls.retain(|_, (since, _)| *since >= fence);
         }
         if let Decision::Order(order) = decision {
             self.carry(order).await;
@@ -446,7 +465,13 @@ impl<'a, N: Network> Controller<'a, N> {
                     // leader ([`crate::shard`]).
                     let hosts =
                         shard::hosts(self.config, &members, &|a: &Address| self.network.host(a));
-                    shard::declare_booking(self.config, &self.me, &hosts);
+                    self.bookings
+                        .book(self.config, &self.me, since, &members, &hosts);
+                    self.calls.insert(id, (since, members.clone()));
+                    probe!(
+                        reachable,
+                        "paros-journal: controller: declares the move it orders"
+                    );
                 }
                 let adds = members
                     .iter()
