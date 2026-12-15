@@ -33,13 +33,14 @@ matchmaker 6.5
 multi-paxos 20
 node 18
 node-more 6
+owner-config 1.5
 proxy-leader 3.5
 read-replica 1
 reconfig-guards 0.5
 reads 19
 reads-live 10
 retire-fence 20
-retire-takeover 9
+retire-takeover 9.5
 stranded 0.5
 truncation 8.5
 truncation-reconfig 15
