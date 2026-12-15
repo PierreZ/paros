@@ -22,32 +22,33 @@ impl ColocatedNode {
     // ---- election / leadership --------------------------------------------
 
     /// Election clock fired: campaign for leadership at a fresh ballot with
-    /// the acceptor configuration this node believes is the latest.
+    /// the acceptor configuration this node stores
+    /// ([`ColocatedNode::campaign_config`]).
     ///
-    /// On a deployment with matchmakers a node campaigns only when it is a
-    /// **member** of that configuration: leadership belongs inside the
-    /// acceptor set (a removed node that campaigned would lead a cluster it
-    /// is not part of, and a spare that campaigned would register a
-    /// configuration nobody asked for). A reconfiguration that removes the
-    /// sitting leader is the one deliberate exception, and it runs through
-    /// [`ColocatedNode::reconfigure`], not here.
+    /// On a deployment with matchmakers any node of the pool campaigns, a
+    /// member of that configuration or not: in Matchmaker Paxos an outside
+    /// service picks the configuration of a round, and its proposer need not
+    /// be one of its acceptors (MMP §4.2; #1777 (campaign with the stored
+    /// configuration)). The configuration is the last one the node received,
+    /// from an owner order or a leadership it heard, and it survives a
+    /// restart (`WriteOp::StoredConfig`).
     ///
-    /// A node whose belief is only the **bootstrap default**
-    /// ([`BeliefSource::Bootstrap`]) neither campaigns on it nor skips on it:
-    /// it probes the matchmakers for the configuration in force first
-    /// (#173). The default is not something it heard, and acting on it went
-    /// wrong both ways — a successor whose every member rebooted was a
-    /// cluster where each member believed itself outside and nobody ever
-    /// campaigned, and a member that campaigned registered the default, a
-    /// record naming retired identities that every later `H_b` had to
-    /// cover. The probe registers nothing
-    /// ([`crate::matchmaking::MembershipProbe`]); a node whose probe finds
-    /// it inside campaigns from there. A node whose heard belief leaves it
-    /// outside keeps probing on the same clock, so a configuration that
-    /// names it is heard even when no campaign ever registers it (#270).
+    /// A node that stores no configuration and whose belief is only the
+    /// **bootstrap default** ([`BeliefSource::Bootstrap`]) probes the
+    /// matchmakers for the configuration in force first (#173), and
+    /// campaigns from there ([`crate::matchmaking::MembershipProbe`]). A
+    /// configuration that no matchmaker quorum can take (a matchmaker holds
+    /// one of its nodes retired) is probed again (#1692).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn on_check_leader(&mut self) {
         if self.role == NodeRole::Leader {
+            return;
+        }
+        if self.retire_mark.checked {
+            // A retirement is final: every matchmaker holds this node
+            // retired, and a node that may campaign with any configuration
+            // would still take a leadership away from the journal. It stays
+            // a learner and opens nothing.
             return;
         }
         let ballot = self.ballot;
@@ -61,14 +62,15 @@ impl ColocatedNode {
             self.matchmaking.is_none(),
             "a leader check meets no open matchmaking phase"
         );
+        let config = self.campaign_config();
         if self.config.has_matchmakers()
             && self.role == NodeRole::Follower
-            && self.quorum_refuses(self.belief.config())
+            && self.quorum_refuses(&config)
         {
-            // A belief that no matchmaker quorum can take (the matchmakers
-            // that hold a node of it retired leave no quorum) takes no
-            // campaign: probe again, and fall back (#1692 (no leader after
-            // a check of a named node), `retired_heard`).
+            // A configuration that no matchmaker quorum can take (the
+            // matchmakers that hold a node of it retired leave no quorum)
+            // takes no campaign: probe again, and fall back (#1692 (no leader
+            // after a check of a named node), `retired_heard`).
             probe!(
                 reachable,
                 "matchmaking: a belief naming a retired node is probed again"
@@ -76,38 +78,16 @@ impl ColocatedNode {
             self.probe_membership();
             return;
         }
-        if self.config.has_matchmakers() && !self.belief.config().contains(self.config.id) {
-            probe!(
-                reachable,
-                "reconfiguration: a node outside the acceptor set declines to campaign"
-            );
-            self.counters.membership.campaigns_skipped =
-                self.counters.membership.campaigns_skipped.saturating_add(1);
-            // A heard belief that leaves this node outside is re-asked on
-            // the same clock (#270): a probe may have adopted a
-            // reconfiguration only one matchmaker held, which no quorum ever
-            // completes. Its members never hear of it and stay out on the
-            // bootstrap; without the re-probe, nobody campaigned again (the
-            // sweep went red on "cluster converged after chaos", and green
-            // with it).
-            if self.role != NodeRole::Follower {
-                probe!(
-                    reachable,
-                    "reconfiguration: a removed candidate abandons its reconfiguration campaign before probing"
-                );
-                // A removed leader's own reconfiguration campaign timed out:
-                // give it up, as a member's timed-out campaign is given up,
-                // before the probe opens (a probe never overlaps a campaign).
-                self.become_follower(None);
-            }
-            assert!(
-                self.role == NodeRole::Follower,
-                "a non-member steps down before it probes"
-            );
-            self.probe_membership();
-            return;
-        }
-        self.open_campaign(RegistrationKind::Belief, self.belief.config().clone());
+        // Any node of the pool campaigns with the configuration it stores,
+        // member of it or not (MMP §4.2: the proposer of a round need not be
+        // one of its acceptors; #1777 (campaign with the stored
+        // configuration)).
+        probe!(
+            sometimes,
+            self.config.has_matchmakers() && !config.contains(self.config.id),
+            "reconfiguration: a node outside its stored configuration campaigns"
+        );
+        self.open_campaign(RegistrationKind::Belief, config);
         // A campaign only ever ratchets forward: a fresh ballot above
         // everything this node promised or led — or, with the round space
         // exhausted, nothing at all.
@@ -119,6 +99,28 @@ impl ColocatedNode {
             self.acceptor.promised() >= promised,
             "a campaign never lowers the promise"
         );
+    }
+
+    /// The ticks with no leader after which the election clock fires. A
+    /// node outside the configuration it stores waits two election
+    /// timeouts, a member one: any node of the pool may campaign (#1777
+    /// (campaign with the stored configuration)), and the members go first,
+    /// so a leader that its own reconfiguration removed and that resigned
+    /// does not take the leadership back at each timeout. A campaign that
+    /// waits on its matchmakers keeps the one timeout, its retry cadence, and
+    /// so does a node on its bootstrap belief, whose timeout opens a probe.
+    /// A driver's [`ColocatedNode::campaign`] campaigns at once.
+    pub(super) fn election_window(&self) -> u64 {
+        let timeout = self.election_timeout;
+        if self.config.has_matchmakers()
+            && self.matchmaking.is_none()
+            && self.belief_source == BeliefSource::Heard
+            && !self.campaign_config().contains(self.config.id)
+        {
+            timeout.saturating_mul(2)
+        } else {
+            timeout
+        }
     }
 
     /// The round the next campaign opens at: strictly above every round this

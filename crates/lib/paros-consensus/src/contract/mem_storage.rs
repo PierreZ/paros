@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::contract::config::Config;
 use crate::contract::hard_state::HardState;
 use crate::contract::storage::Storage;
-use crate::contract::write::{AcceptorWrite, RetireMark, WriteOp};
+use crate::contract::write::{AcceptorWrite, RetireMark, StoredConfig, WriteOp};
 use crate::journal::Command;
 use crate::journal::state::JournalState;
 use crate::types::{Ballot, Slot};
@@ -48,6 +48,9 @@ pub struct MemStorage {
     pub(crate) registration_fence: Ballot,
     /// The retire mark (#1002 (retire fence gaps)).
     pub(crate) retire_mark: RetireMark,
+    /// The stored configuration (#1777 (campaign with the stored
+    /// configuration)).
+    pub(crate) stored_config: Option<StoredConfig>,
 }
 
 impl MemStorage {
@@ -64,6 +67,7 @@ impl MemStorage {
             sealed: JournalState::default(),
             registration_fence: Ballot::zero(),
             retire_mark: RetireMark::default(),
+            stored_config: None,
         }
     }
 
@@ -126,6 +130,15 @@ impl MemStorage {
                 // Write half of the mark pair: a check is final.
                 assert!(mark.checked, "only a completed check writes the mark");
                 self.retire_mark = *mark;
+            }
+            WriteOp::StoredConfig(stored) => {
+                // Write half of the stored-configuration pair: a write is a
+                // change, never a repeat of what the store holds.
+                assert!(
+                    self.stored_config.as_ref() != Some(stored),
+                    "a stored configuration is written only when it changes"
+                );
+                self.stored_config = Some(stored.clone());
             }
         }
     }
@@ -202,6 +215,9 @@ impl Storage for MemStorage {
     }
     fn retire_mark(&self) -> RetireMark {
         self.retire_mark
+    }
+    fn stored_config(&self) -> Option<StoredConfig> {
+        self.stored_config.clone()
     }
 }
 

@@ -93,8 +93,8 @@ leadership the node knows won. A leader refuses a reconfiguration onto a dead co
 history, and Phase 1 covers it. The rule is on the node, in volatile state, plus one field of
 the probe answer: no new message and no new matchmaker state.
 
-A node outside a dead belief never campaigns on it, so no `Retired` refusal reaches it (the
-coverage nightly of 2026-12-12 found it). The reconfiguration of the race can leave every member
+A node that only probes registers nothing, so no `Retired` refusal reaches it (the coverage
+nightly of 2026-12-12 found it when a node outside its belief never campaigned). The reconfiguration of the race can leave every member
 of the configuration below, `{0,1,2}` to `{3,4,5}`: the nodes of `{0,1,2}` adopt `{3,4,5}` from
 the one matchmaker that holds it and stay outside, while the nodes of `{3,4,5}` hear the
 refusals, fall back to `{0,1,2}` and stay outside too. No node campaigns again. So a probe
@@ -212,7 +212,8 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
 - **A stranded node (decided by Pierre on 2026-12-12, #1711 (a retire stuck after a matchmaker
   handover)).** A node that a reconfiguration removed can open a campaign before it hears of
   the removal, at a ballot above the leader's, and abandon it. It then believes a configuration
-  that leaves it outside, so it never campaigns again. Its ballot and its `last_member_ballot`
+  that leaves it outside. It campaigns again only after two election timeouts with no leader
+  (#1777 (campaign with the stored configuration)), and a leader stands. Its ballot and its `last_member_ballot`
   stay above the leader, so it may retire only at a GC floor above that ballot, and only a
   leadership at a higher round makes one effective. The members follow the leader, so none
   opens that round. Rule 2 of `paros-controller` names such a node **stranded**: it reports a
@@ -330,3 +331,27 @@ the heal of a sealed segment at the matchmakers are removed from the core (R8 of
 decision of 2026-11-26 was that the core repairs the copies of the set that a segment names and
 that the controller changes the set. What stays of it: the controller is for autoscaling, not
 for each repair. What a holder that lost its disk does was Open in §4.7.5.
+
+#### 4.8.6 Who chooses the acceptor configuration
+
+Decided by Pierre on 2026-12-15 ("Want the full MMP paper implemented", plan of #1776 to
+#1781). In Matchmaker Paxos the configuration of a round comes from outside the protocol: "config
+selection is orthogonal — admin or external service" (MMP §4.2). In paros the journal controller
+is that service. It orders a configuration to the nodes (`ColocatedNode::order_configuration`,
+#1778 (the controller orders acceptor configurations)), and each node stores the last
+configuration it heard or was ordered, durably (`WriteOp::StoredConfig`, #1777 (campaign with
+the stored configuration)).
+
+- A boot campaigns with its stored configuration and asks the matchmakers nothing first. Only a
+  node that stores none probes them (#173).
+- Any node of the pool campaigns with its stored configuration, a member of it or not, as any
+  proposer of the paper. A node outside it waits two election timeouts, so a member campaigns
+  first.
+- An order is bound to no ballot. The next configuration the node hears (a leadership's beat, a
+  probe) replaces it, so the controller sends it again until it is in force.
+- A node whose retirement was checked never campaigns. The retirement guard stays: a check at
+  every matchmaker of the set in force, and the matchmakers refuse each later registration that
+  names the node (`specs/tla/owner-config/`, #1776 (TLA+ owner-chosen configurations): the
+  paper's GC alone lets a campaign on a configuration with retired members win).
+- #1779 (remove the probe and the effective configuration) removes the probe and the effective
+  configuration once the controller orders every configuration.

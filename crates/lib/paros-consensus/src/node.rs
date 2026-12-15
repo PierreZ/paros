@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 pub use self::counters::{MembershipCounters, NodeCounters, RepairCounters};
 pub use self::matchmaking::{MatchStep, MatchmakerStep};
 pub use self::ready::{Flight, Ready};
-pub use self::reconfigure::{ReconfigureRefusal, ReconfigureResult};
+pub use self::reconfigure::{OrderResult, ReconfigureRefusal, ReconfigureResult};
 pub use self::replication::HEARTBEAT_TICKS;
 use crate::acceptor::Acceptor;
 use crate::belief::Belief;
@@ -43,7 +43,7 @@ use crate::contract::hard_state::HardState;
 use crate::contract::limits::Limits;
 use crate::contract::message::{Audience, Message, Party};
 use crate::contract::storage::Storage;
-use crate::contract::write::{RetireMark, WriteOp};
+use crate::contract::write::{RetireMark, StoredConfig, WriteOp};
 use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::RetiredHeard;
@@ -259,20 +259,6 @@ pub struct ColocatedNode {
     /// the older reconfiguration that names it. At most `acceptors_since`;
     /// volatile.
     belief_fact: Ballot,
-    /// The highest reconfiguration fact a campaign of this node refuted: a
-    /// belief bound to it met `StaleConfiguration` with the configuration
-    /// a leadership this node knows won ran, below it. A late probe answer
-    /// at or below it is not adopted again ([`ColocatedNode::on_match_reply`],
-    /// #278): a reconfiguration a minority of the matchmakers holds, which
-    /// the won leadership registered but never ran, otherwise brought this
-    /// node back in on every re-probe, and each campaign it opened raised
-    /// the highest round past the won leadership's own campaign (witness
-    /// replay-recipe 14417936395176983165
-    /// 28163:4735761864443555,79094:11194683813547561891 on 45e0926: the
-    /// journal had no leader for the whole tail). A probe
-    /// quorum that names it still adopts it. `Ballot::zero()` until then;
-    /// volatile.
-    refuted_fact: Ballot,
     /// The nodes the matchmakers were heard to hold retired, and which
     /// matchmakers (`MatchRefusal::Retired`, #1692 (no leader after a check
     /// of a named node)). A configuration that no matchmaker quorum can take
@@ -327,6 +313,17 @@ pub struct ColocatedNode {
     /// [`WriteOp::RetireMark`]): whether every matchmaker agreed this node
     /// may retire. Read back at boot; unchecked on plain Multi-Paxos.
     retire_mark: RetireMark,
+    /// The **stored configuration** (#1777 (campaign with the stored
+    /// configuration)): the last acceptor configuration this node received,
+    /// from an owner order ([`ColocatedNode::order_configuration`]) or a
+    /// belief it heard ([`ColocatedNode::adopt_configuration`]). Durable
+    /// ([`WriteOp::StoredConfig`], written in the batch that changes it) and
+    /// read back at boot, where it becomes the belief: a restarted node
+    /// campaigns with it and does not probe the matchmakers. Every campaign
+    /// registers it (MMP §4.2: an outside service picks `C_i`, and the
+    /// proposer need not be a member of it). `None` on plain Multi-Paxos, and
+    /// on a node that never received one.
+    stored: Option<StoredConfig>,
     /// The highest GC floor a followed leadership's beat carried
     /// ([`Message::Heartbeat::gc_floor`]): evidence this node heard from a
     /// leader, never a belief of its own, for [`ColocatedNode::may_retire_heard`].
@@ -866,7 +863,8 @@ impl ColocatedNode {
             // (#122): it drives the change to completion — its inherited
             // rounds decided, its recovery and repair closed — and then
             // resigns, so an ordinary election lands leadership inside the
-            // new configuration (a node campaigns only as a member).
+            // new configuration (a node outside its configuration waits two
+            // election timeouts, so a member campaigns first).
             if self.role == NodeRole::Leader
                 && !self.is_acceptor()
                 && self.leadership_settled()
@@ -890,7 +888,7 @@ impl ColocatedNode {
                     .ticks_without_election_timeout
                     .saturating_add(1);
             }
-            if self.election_timeout != 0 && self.election_elapsed >= self.election_timeout {
+            if self.election_timeout != 0 && self.election_elapsed >= self.election_window() {
                 self.election_elapsed = 0;
                 self.needs_election_timeout = true;
                 if self.matchmaking.is_some() && self.round_floor >= self.ballot.round {

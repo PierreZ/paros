@@ -11,6 +11,7 @@
 
 use crate::journal::Command;
 use crate::journal::state::JournalState;
+use crate::membership::AcceptorConfig;
 use crate::types::{Ballot, Slot};
 
 /// The two durable writes an [`Acceptor`](crate::acceptor::Acceptor) makes,
@@ -146,6 +147,28 @@ pub enum WriteOp {
     /// it, once, when a retirement check completes. Synced: the driver may
     /// shut the node down as soon as it reads the mark.
     RetireMark(RetireMark),
+    /// Write the **stored configuration** (#1777 (campaign with the stored
+    /// configuration)): the last acceptor configuration this node received,
+    /// from an owner order or from a leadership it heard. Read back through
+    /// [`crate::Storage::stored_config`]: a restarted node campaigns with it,
+    /// as the proposer of Matchmaker Paxos uses the configuration an outside
+    /// service gave it (MMP §4.2), and never learns it again from the
+    /// matchmakers. Only a matchmaker deployment writes it. Synced: a
+    /// campaign may register it in the same batch.
+    StoredConfig(StoredConfig),
+}
+
+/// The acceptor configuration a node keeps on disk (#1777 (campaign with the
+/// stored configuration)), and the ballot it is bound to: the ballot of the
+/// leadership that ran it, or the ballot the node's belief had when an owner
+/// ordered it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct StoredConfig {
+    /// The ballot the configuration is bound to.
+    pub since: Ballot,
+    /// The configuration.
+    pub config: AcceptorConfig,
 }
 
 /// A node's **retire mark** in a journal (#1002 (retire fence gaps)):
@@ -217,7 +240,7 @@ impl MustSync {
 impl WriteOp {
     /// Whether this op requires an fsync (a promise-raise, an accepted or
     /// learned record, a truncate, a trim-point jump, or a registration
-    /// fence).
+    /// fence, a retire mark or a stored configuration).
     #[must_use]
     pub fn needs_sync(&self) -> bool {
         matches!(
@@ -228,6 +251,7 @@ impl WriteOp {
                 | WriteOp::TrimmedTo { .. }
                 | WriteOp::RegistrationFence(_)
                 | WriteOp::RetireMark(_)
+                | WriteOp::StoredConfig(_)
         )
     }
 }

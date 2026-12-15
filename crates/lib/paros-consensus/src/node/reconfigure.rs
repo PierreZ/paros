@@ -56,6 +56,7 @@
 //! is a permanent configuration, not a transitional one.
 
 use super::{ColocatedNode, NodeId, NodeRole};
+use crate::contract::write::StoredConfig;
 use crate::matchmaker::RegistrationKind;
 use crate::membership::AcceptorConfig;
 use crate::types::Ballot;
@@ -126,7 +127,86 @@ pub enum ReconfigureResult {
     Started(Ballot),
 }
 
+/// The outcome of [`ColocatedNode::order_configuration`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderResult {
+    /// The node stores the configuration; its next campaign registers it,
+    /// unless the node hears a configuration first (a leadership's beat, a
+    /// probe, a reconfiguration it leads), which replaces the order: the
+    /// owner sends the order again until it is in force. A leader answers
+    /// this when the configuration is already in force.
+    Stored,
+    /// The node stores the configuration, and leads: its reconfiguration
+    /// is under way at this ballot ([`ReconfigureResult::Started`]).
+    Started(Ballot),
+    /// Refused. With [`ReconfigureRefusal::NoMatchmakers`],
+    /// [`ReconfigureRefusal::UnknownMember`] or
+    /// [`ReconfigureRefusal::Retired`] nothing changed. With another
+    /// refusal the node is a leader that stores the configuration but could
+    /// not move to it now ([`ColocatedNode::reconfigure`]); the owner sends
+    /// the order again.
+    Refused(ReconfigureRefusal),
+}
+
 impl ColocatedNode {
+    /// **The owner's order** (#1777 (campaign with the stored
+    /// configuration)): the configuration owner (the journal controller, the
+    /// "admin or external service" of MMP §4.2) gives this node the
+    /// acceptor configuration of its next round. The node stores it
+    /// durably, so every later campaign of this node registers it, after a
+    /// restart too, until the node hears another configuration
+    /// ([`OrderResult::Stored`]). The order is bound to no ballot
+    /// (`Ballot::zero()`): no round ran it yet, and a ballot binds the one
+    /// configuration its round ran, so a restart on an order takes the
+    /// first leadership it hears as newer. A leader also moves to it now, as frankenpaxos's
+    /// `ForceReconfiguration` does: a reconfiguration
+    /// ([`ColocatedNode::reconfigure`]). The node need not be a member of
+    /// the configuration.
+    ///
+    /// Refused on a deployment without matchmakers, for a configuration
+    /// outside the pool, and for one that the matchmakers this node heard
+    /// hold a node of retired leave with no quorum.
+    ///
+    /// # Panics
+    ///
+    /// If an internal invariant is broken (a programmer error, never an
+    /// operating condition — every refusal is a result value).
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, members = config.members().len())))]
+    pub fn order_configuration(&mut self, config: &AcceptorConfig) -> OrderResult {
+        self.assert_landed();
+        if !self.config.has_matchmakers() {
+            return OrderResult::Refused(ReconfigureRefusal::NoMatchmakers);
+        }
+        if !config.is_drawn_from(&self.pool) {
+            return OrderResult::Refused(ReconfigureRefusal::UnknownMember);
+        }
+        if self.quorum_refuses(config) {
+            return OrderResult::Refused(ReconfigureRefusal::Retired);
+        }
+        self.store_config(StoredConfig {
+            since: Ballot::zero(),
+            config: config.clone(),
+        });
+        let result = if self.role == NodeRole::Leader && config != self.belief.config() {
+            match self.reconfigure(config) {
+                ReconfigureResult::Started(ballot) => OrderResult::Started(ballot),
+                ReconfigureResult::Refused(refusal) => OrderResult::Refused(refusal),
+                ReconfigureResult::NotLeader(_) => {
+                    unreachable!("a leader's reconfiguration never answers NotLeader")
+                }
+            }
+        } else {
+            OrderResult::Stored
+        };
+        // Postcondition: the order is what the next campaign registers.
+        assert!(
+            self.campaign_config() == *config,
+            "an ordered configuration is the next campaign's"
+        );
+        self.assert_invariants();
+        result
+    }
+
     /// Whether a recent proof of this leadership is a Phase-1 seal of each
     /// configuration in force (`ReconfigureRefusal::Unproven`): the acks of its open `CheckQuorum` window, or
     /// the last proof before it (the acks of the last window that closed, or

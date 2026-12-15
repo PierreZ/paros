@@ -1206,3 +1206,69 @@ fn a_re_send_that_drops_a_request_breaks_its_postcondition() {
     let r = MatchmakerReconfigurer::new(NodeId(7), 7);
     r.assert_requests_since(1);
 }
+
+/// An owner that chose a successor and stopped before any member served it
+/// left the old set frozen with a successor that no member serves, and that
+/// the frozen members name in their `Stopped` answers. A later
+/// owner, whatever target it brings, finishes that successor
+/// (`specs/tla/handover/`, `Start`: after the decree chose, an owner starts
+/// only on the chosen set): it bootstraps the chosen members again, the
+/// decree adopts the chosen value, and the members activate.
+#[test]
+fn a_later_owner_finishes_a_chosen_successor_that_no_member_serves() {
+    let mut pool = pool(6, &[0, 1, 2]);
+    let mut r1 = MatchmakerReconfigurer::new(NodeId(1), 1);
+    r1.start(&set(0, &[0, 1, 2]), ids(&[0, 3, 4])).expect("r1");
+    // Member 4 never hears r1; r1 stops right after the decree chose.
+    let mut chosen = false;
+    for _ in 0..8 {
+        let steps = exchange(&mut r1, &mut pool, &[4]);
+        if steps
+            .iter()
+            .any(|s| matches!(s, ReconfigurerStep::Chosen { .. }))
+        {
+            chosen = true;
+            break;
+        }
+        r1.resend();
+    }
+    assert!(chosen, "r1 chose its successor");
+    // Its publication reaches only the old members outside the successor:
+    // they record the successor, and no member of it activates.
+    let _ = exchange(&mut r1, &mut pool, &[0, 3, 4]);
+    assert_eq!(pool[1].successor(), Some(&set(1, &[0, 3, 4])));
+    drop(r1);
+    assert!(
+        [0, 3, 4]
+            .iter()
+            .all(|&m| pool[m].phase() != MatchmakerPhase::Active
+                || pool[m].set().generation == MatchmakerGeneration(0)),
+        "no member serves the successor yet"
+    );
+    let mut r2 = MatchmakerReconfigurer::new(NodeId(2), 2);
+    r2.start(&set(0, &[0, 1, 2]), ids(&[2, 5])).expect("r2");
+    let mut steps = Vec::new();
+    for _ in 0..12 {
+        steps.extend(exchange(&mut r2, &mut pool, &[]));
+        if !r2.is_busy() {
+            break;
+        }
+        r2.resend();
+    }
+    assert!(
+        steps.iter().any(
+            |s| matches!(s, ReconfigurerStep::Done { successor } if *successor == set(1, &[0, 3, 4]))
+        ),
+        "r2 finishes the chosen successor: {steps:?}"
+    );
+    let serving = [0, 3, 4]
+        .iter()
+        .filter(|&&m| *pool[m].set() == set(1, &[0, 3, 4]))
+        .count();
+    assert!(serving >= 2, "a majority of the successor serves it");
+    assert_ne!(
+        pool[5].phase(),
+        MatchmakerPhase::Active,
+        "r2's own target never runs"
+    );
+}

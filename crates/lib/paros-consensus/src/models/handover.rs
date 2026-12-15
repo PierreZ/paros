@@ -43,7 +43,8 @@
 //! 7. **the freeze closes at the `f + 1`-th `Stopped`** (MMP §5), and the
 //!    close proposes the target that its owner started with; a `Stop` names
 //!    no target (#1766 (matchmaker failure: one owner), rule 5), and a
-//!    finish proposes a target of its own owner, so every activated
+//!    finish proposes the target of its own owner or the successor that
+//!    the decree chose, so every activated
 //!    generation is a target that an owner started a handover with;
 //! 8. **a publication finishes only once a majority of the successor is
 //!    durably at its generation**, and a re-sent `Chosen` is answered
@@ -76,7 +77,7 @@ use crate::matchmaker::{
     MatchOutcome, MatchRefusal, MatchReply, MatchRequest, Matchmaker, MatchmakerConfig,
     MatchmakerHardState, MatchmakerPhase, MatchmakerReconfigurer, MatchmakerWriteOp, MemRegistry,
     ReconfigureOutcome, ReconfigurePurpose, ReconfigureReply, ReconfigureRequest,
-    ReconfigurerPhase, ReconfigurerStep, Registration, RegistrationKind,
+    ReconfigurerPhase, ReconfigurerStep, Reconstruction, Registration, RegistrationKind,
 };
 use crate::matchmaking::{MatchFold, Matchmaking, RegisteredPage};
 use crate::membership::{AcceptorConfig, QuorumSystem};
@@ -1130,8 +1131,8 @@ impl World {
             );
         }
         // Claim 7: the f + 1-th freeze ack closes the freeze (MMP §5), and
-        // the close proposes the target its `Stop` named; an ack short of
-        // the quorum leaves it open.
+        // the close proposes the run's own target or the chosen successor
+        // (`check_close`); an ack short of the quorum leaves it open.
         if matches!(step, ReconfigurerStep::Stopped { .. }) {
             assert!(
                 matches!(shape_after, PhaseShape::Stopping { .. }),
@@ -1139,28 +1140,7 @@ impl World {
             );
         }
         if let ReconfigurerStep::Closed { reconstruction } = &step {
-            let PhaseShape::Stopping {
-                target,
-                acks,
-                quorum,
-                ..
-            } = &shape_before
-            else {
-                panic!("only a freeze closes: node{} was at {shape_before:?}", to.0);
-            };
-            assert!(
-                acks.len() + 1 == *quorum,
-                "a freeze closes at the ack that completes its quorum"
-            );
-            assert!(
-                reconstruction.bootstrap.set.members() == target.as_slice(),
-                "a close proposes its own target: {:?} vs {target:?}",
-                reconstruction.bootstrap.set.members()
-            );
-            assert!(
-                self.started.contains(target),
-                "a close proposes a target that a node started"
-            );
+            self.check_close(to, reply, reconstruction, &shape_before);
         }
         // Claim 8: a publication finishes only once a majority of the
         // successor's members durably stand at its generation (or beyond) —
@@ -1211,6 +1191,49 @@ impl World {
             _ => {}
         }
         self.queue_requests(to);
+    }
+
+    /// Claim 7 at a close: the f + 1-th freeze ack closes the freeze, and
+    /// the close proposes the run's own target or the successor that the
+    /// decree of this generation chose, which the closing report named.
+    fn check_close(
+        &self,
+        to: NodeId,
+        reply: &ReconfigureReply,
+        reconstruction: &Reconstruction,
+        shape_before: &PhaseShape,
+    ) {
+        let PhaseShape::Stopping {
+            target,
+            acks,
+            quorum,
+            ..
+        } = shape_before
+        else {
+            panic!("only a freeze closes: node{} was at {shape_before:?}", to.0);
+        };
+        assert!(
+            acks.len() + 1 == *quorum,
+            "a freeze closes at the ack that completes its quorum"
+        );
+        // Its own target, or the successor that the decree of this
+        // generation chose, which the closing report named.
+        let named = match &reply.outcome {
+            ReconfigureOutcome::Stopped {
+                successor: Some(successor),
+                ..
+            } => Some(successor.members().to_vec()),
+            _ => None,
+        };
+        let proposed = reconstruction.bootstrap.set.members().to_vec();
+        assert!(
+            proposed == *target || named.as_ref() == Some(&proposed),
+            "a close proposes its own target or the chosen successor: {proposed:?} vs {target:?}"
+        );
+        assert!(
+            self.started.contains(&proposed),
+            "a close proposes a target that a node started"
+        );
     }
 
     /// The driver's discovery rules on a matchmaking reply: finish a frozen
@@ -1708,6 +1731,14 @@ impl World {
             let node = NodeId(self.rng.below(NODES));
             self.probe_pool(node);
         }
+        // Each node also probes on its own clock, in turn, as a driver's
+        // election timeout does: a busy network (another node's campaign
+        // paging a large registry) must not keep a rebooted node from ever
+        // asking.
+        if step % 40 == 20 {
+            let node = NodeId((step / 40) as u64 % NODES);
+            self.probe_pool(node);
+        }
         if step % 30 == 15 {
             self.heal_top_generation();
         }
@@ -1842,8 +1873,8 @@ impl World {
         }
         // Claim 7 at rest: the top generation is a target that an owner
         // started a handover with (MMP §5: the proposer chooses `M_new`). A
-        // finish proposes a target of its own owner, never the members that
-        // answered its own freeze.
+        // finish proposes the target of its own owner or the successor that
+        // the decree chose, never the members that answered its own freeze.
         assert!(
             top.0 == 0 || self.started.contains(top_set.members()),
             "seed {seed}: the top generation {} is a started target; it has {:?}{}",
@@ -2235,7 +2266,7 @@ fn finish_with_a_partial_quorum_and_a_late_straggler() {
     assert_eq!(
         chosen.members(),
         vec![MatchmakerId(3)],
-        "a finish proposes the target of its own owner"
+        "a finish proposes the target of its own owner, or the chosen successor"
     );
     let activated = world.sites[3].disk.registrations();
     assert!(

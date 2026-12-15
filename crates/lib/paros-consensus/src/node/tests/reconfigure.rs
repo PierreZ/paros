@@ -350,7 +350,7 @@ fn a_refusal_after_a_registration_is_ignored() {
 
 /// Shrink away from the leader: it drives the change, casts no vote of its
 /// own under `C_new`, contacts only `C_new` for accepts, and resigns once its
-/// inherited work is decided — then only members campaign.
+/// inherited work is decided — then the members campaign first.
 #[test]
 fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     let (mut nodes, mut mms) = deployed_cluster();
@@ -386,10 +386,10 @@ fn a_leader_removed_by_its_own_reconfiguration_resigns_once_settled() {
     nodes[0].tick();
     assert_eq!(nodes[0].role(), NodeRole::Follower);
     assert_eq!(nodes[0].counters().membership.step_downs, 1);
-    // ...and it never campaigns again as a non-member, while a member does.
-    campaign(&mut nodes[0]);
+    // ...and the members campaign first: one election timeout opens no
+    // campaign of the non-member, which waits two (`election_window`).
+    fire_election(&mut nodes[0]);
     assert_eq!(nodes[0].role(), NodeRole::Follower);
-    assert_eq!(nodes[0].counters().membership.campaigns_skipped, 1);
     assert_eq!(
         *nodes[1].acceptors(),
         new,
@@ -438,22 +438,25 @@ fn a_constructed_configuration_is_well_formed() {
     assert!(cfg(&[2, 0, 1, 1]).is_well_formed());
 }
 
-/// A node that restarts on a checked retire mark and hears its belief from
-/// a leader's beat campaigns with no probe. A retirement check asked of it
-/// then is no panic, and the matchmakers that hold it retired refuse its
-/// campaign: each refusal counts as no answer, and once the others cannot
-/// make a quorum the campaign ends, with no write. Witness of the panic:
-/// consensus-sim, flavor `retirement`, seed 68.
+/// A node that restarts on a checked retire mark campaigns never, whatever
+/// configuration it stores: a retirement is final, and any node of the pool
+/// may campaign (#1777 (campaign with the stored configuration)), so the
+/// retired node is held back by its mark. A retirement check asked of it is
+/// no panic.
 #[test]
-fn a_retired_node_campaigning_on_a_heard_belief_is_refused() {
+fn a_retired_node_never_campaigns() {
     use crate::contract::write::RetireMark;
     let (mut nodes, _) = deployed_cluster_with(3);
     // Node 1 restarts on a disk whose retirement every matchmaker took.
     let mut disk = MemStorage::from_node(&nodes[1]);
     disk.retire_mark = RetireMark { checked: true };
     let mut n = ColocatedNode::new(&disk, Limits::DEFAULT);
-    assert_eq!(n.belief_source(), BeliefSource::Bootstrap);
-    // The leader's beat teaches the belief before any probe runs.
+    assert_eq!(
+        n.belief_source(),
+        BeliefSource::Heard,
+        "the stored configuration is the belief"
+    );
+    // The leader's beat teaches the belief again.
     nodes[0].tick();
     let beats = drain(&mut nodes[0]);
     for (to, msg) in beats {
@@ -462,40 +465,22 @@ fn a_retired_node_campaigning_on_a_heard_belief_is_refused() {
         }
     }
     let _ = drain(&mut n);
-    assert_eq!(n.belief_source(), BeliefSource::Heard);
-    // The leader is gone: node 1 campaigns, with no probe.
+    // The leader is gone: node 1 opens nothing, at the timeout or when the
+    // driver asks.
     fire_election(&mut n);
-    assert_eq!(n.role(), NodeRole::Candidate);
-    assert!(n.membership_probe().is_none(), "a campaign, not a probe");
-    let requests = drain_match_requests(&mut n);
-    let b = requests.first().expect("the campaign registers").1.ballot;
-    // An operator's retirement check on the candidate is no panic.
-    let _ = n.check_retirement(ballot(1, 0));
-    let set = n.matchmaker_set().cloned().expect("a set");
-    let refuse = |n: &mut ColocatedNode, mm: u64| {
-        n.on_match_reply(MatchReply {
-            generation: set.generation,
-            ..match_reply(
-                mm,
-                1,
-                b,
-                MatchOutcome::Refused(MatchRefusal::Retired { node: NodeId(1) }),
-            )
-        })
-    };
-    let step = refuse(&mut n, 0);
-    assert!(matches!(step, MatchStep::Ignored), "{step:?}");
-    let step = refuse(&mut n, 1);
-    assert!(
-        matches!(step, MatchStep::Refused(MatchRefusal::Retired { .. })),
-        "{step:?}"
-    );
+    n.campaign();
     assert_eq!(n.role(), NodeRole::Follower);
+    assert!(n.membership_probe().is_none(), "no probe either");
+    assert!(
+        drain_match_requests(&mut n).is_empty(),
+        "nothing is asked yet"
+    );
+    let _ = n.check_retirement(ballot(1, 0));
     assert_eq!(n.retire_mark(), RetireMark { checked: true });
     let ready = n.ready();
     let writes = ready.writes().len();
     ready.advance();
-    assert_eq!(writes, 0, "the refused campaign writes nothing");
+    assert_eq!(writes, 0, "a retired node writes nothing");
 }
 
 /// Node 0 leads `deployed_cluster`, then learns slot 40 chosen at a ballot

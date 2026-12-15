@@ -366,4 +366,5 @@ mod recovery;
 mod replication;
 mod retire_fence;
 mod silent;
+mod stored_config;
 mod wire_hygiene;
