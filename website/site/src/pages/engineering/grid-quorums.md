@@ -15,12 +15,13 @@ the load, and each write gets more expensive, not cheaper.
 ## The technique
 
 Lay the acceptors out in a grid of `r` rows and `w` columns, with `r, w >= 2`
-(Compartmentalized Paxos §3.2). At round `n`, slot `s` goes to column `(s + n) mod w`. A write
-needs **every** acceptor of its column; an election needs **every** acceptor of one row. A row
-and a column always share one acceptor, so an election meets every write.
+(Compartmentalized Paxos §3.2). At round `n`, slot `s` goes to column `(s + n) mod w`.
+
+A write needs **every** acceptor of its column; an election needs **every** acceptor of one row.
+A row and a column always share one acceptor, so an election meets every write.
 
 When an acceptor is down, its column cannot take a write. The leader never sends an `Accept`
-again: when the log stalls, a new round gives the slot the next column.
+again: when the log stalls, a new round gives the slot another column.
 
 ## Stop some acceptors
 

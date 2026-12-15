@@ -339,6 +339,54 @@ fn only_a_normalized_configuration_is_well_formed() {
     assert!(!raw(&[]).is_well_formed(), "empty");
 }
 
+/// A proxy or replica tier is well formed only with zero members, or with
+/// at least two and more than `f` (Compartmentalized Paxos §2.3). The
+/// setters refuse the other shapes, so they are built by hand here.
+#[test]
+fn a_tier_needs_two_members_and_more_than_f() {
+    let raw = |members: u64, proxies: usize, replicas: usize, failures: usize| AcceptorConfig {
+        members: nodes(1..=members),
+        quorum_system: QuorumSystem::Majority,
+        proxies,
+        replicas,
+        failures,
+    };
+    assert!(raw(3, 0, 0, 0).is_well_formed(), "no tier");
+    assert!(
+        !raw(3, 1, 0, 0).is_well_formed(),
+        "a proxy tier of one, f = 0"
+    );
+    assert!(
+        !raw(3, 0, 1, 0).is_well_formed(),
+        "a replica tier of one, f = 0"
+    );
+    assert!(raw(5, 3, 3, 2).is_well_formed(), "f + 1 in each tier");
+    assert!(!raw(5, 2, 0, 2).is_well_formed(), "a proxy tier of f");
+    assert!(!raw(5, 0, 2, 2).is_well_formed(), "a replica tier of f");
+}
+
+/// A wire configuration with no `failures` field gets the default `f`, the
+/// smaller of one and what the quorum system tolerates: one for five
+/// members, zero for one member.
+#[cfg(feature = "serde")]
+#[test]
+fn a_wire_configuration_with_no_f_gets_the_default_f() {
+    use super::SerdeAcceptorConfig;
+
+    let wire = |members: u64| {
+        AcceptorConfig::try_from(SerdeAcceptorConfig {
+            members: nodes(1..=members),
+            quorum_system: QuorumSystem::Majority,
+            proxies: 0,
+            replicas: 0,
+            failures: super::no_failures_field(),
+        })
+        .map(|config| config.failures())
+    };
+    assert_eq!(wire(5), Ok(1));
+    assert_eq!(wire(1), Ok(0));
+}
+
 /// A malformed configuration from the wire is refused with the rule it
 /// breaks, never a panic (decision 30: a peer's input is a result).
 #[cfg(feature = "serde")]
