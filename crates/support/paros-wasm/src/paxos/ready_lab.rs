@@ -494,7 +494,7 @@ fn write_view(op: &WriteOp) -> WriteView {
                     .iter()
                     .map(|n| n.0)
                     .collect::<Vec<_>>(),
-                show_ballot(stored.since)
+                show_ballot(stored.since())
             ),
         ),
     };

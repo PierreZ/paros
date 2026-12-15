@@ -5,6 +5,7 @@
 //! of **every** prior configuration, never of their union.
 
 use super::*;
+use crate::contract::write::{Bound, StoredConfig};
 
 /// Reply to `n`'s open matchmaking from `mms`, folding every answer.
 fn run_matchmaking(n: &mut ColocatedNode, mms: &mut [Matchmaker]) -> Vec<MatchStep> {
@@ -2252,4 +2253,138 @@ fn a_plain_win_writes_no_testimony() {
     nodes[2].step(prepare(1, higher));
     let msgs = drain(&mut nodes[2]);
     assert_eq!(testimony_to(&msgs, 1, higher), None);
+}
+
+/// The rule of `specs/tla/owner-config/` (`Stale = "refuse"`), on the
+/// node's side: a node that stores nothing registers the bootstrap bound at
+/// ballot zero. A matchmaker quorum refuses it as released, naming the
+/// newest registration it keeps; the node stores that configuration, bound
+/// to that registration, and its next campaign registers it, above it.
+#[test]
+fn a_released_belief_stores_the_configuration_a_matchmaker_keeps() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    let requests: Vec<_> = drain_match_requests(&mut n)
+        .into_iter()
+        .filter(|(_, r)| !r.purpose.is_probe())
+        .collect();
+    assert_ne!(requests, Vec::new());
+    assert!(
+        requests
+            .iter()
+            .all(|(_, r)| r.bound == Bound::Heard(Ballot::zero())),
+        "the bootstrap belief is bound at ballot zero"
+    );
+    let b = n.ballot();
+    let kept = ballot(9, 2);
+    let refusal = MatchRefusal::Released {
+        watermark: ballot(8, 2),
+        newest: Some((kept, cfg(&[0, 1]))),
+    };
+    assert_eq!(
+        n.on_match_reply(refused(0, b, refusal.clone())),
+        MatchStep::Ignored,
+        "one refusal is one missing answer"
+    );
+    assert_eq!(
+        n.stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1]),
+        }),
+        "the refusal teaches the kept configuration at once"
+    );
+    assert_eq!(
+        n.on_match_reply(refused(1, b, refusal.clone())),
+        MatchStep::Refused(refusal)
+    );
+    assert_eq!(n.role(), NodeRole::Follower);
+    let (_, writes) = drain_with(&mut n, |ready| ready.writes().to_vec());
+    assert!(
+        writes.contains(&WriteOp::StoredConfig(StoredConfig {
+            bound: Bound::Heard(kept),
+            config: cfg(&[0, 1]),
+        })),
+        "the stored configuration is durable"
+    );
+    campaign(&mut n);
+    assert!(
+        n.ballot().round > kept.round,
+        "the next campaign opens above the kept registration"
+    );
+    let requests = drain_match_requests(&mut n);
+    assert_ne!(requests, Vec::new());
+    for (_, request) in &requests {
+        assert_eq!(request.config, cfg(&[0, 1]));
+        assert_eq!(request.bound, Bound::Heard(kept));
+    }
+}
+
+/// An owner's order is bound to no ballot, and a released refusal never
+/// replaces it; neither does a configuration outside the pool replace a
+/// belief.
+#[test]
+fn an_order_and_the_pool_bound_what_a_refusal_stores() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    assert_eq!(n.campaign_bound(), Bound::Heard(Ballot::zero()));
+    n.store_released(ballot(9, 2), cfg(&[0, 1, 7]));
+    assert_eq!(n.stored_config(), None, "a configuration outside the pool");
+    let _ = n.order_configuration(&cfg(&[0, 1]));
+    assert_eq!(n.campaign_bound(), Bound::Order);
+    n.store_released(ballot(9, 2), cfg(&[1, 2]));
+    assert_eq!(
+        n.stored_config(),
+        Some(&StoredConfig {
+            bound: Bound::Order,
+            config: cfg(&[0, 1]),
+        }),
+        "an order stays"
+    );
+}
+
+/// A released refusal from a matchmaker that keeps no registration names
+/// nothing to store: the belief stays, and the next campaign still opens
+/// above the floor.
+#[test]
+fn a_released_refusal_with_no_kept_registration_stores_nothing() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    campaign(&mut n);
+    drain_match_requests(&mut n);
+    let b = n.ballot();
+    let refusal = MatchRefusal::Released {
+        watermark: ballot(8, 2),
+        newest: None,
+    };
+    let _ = n.on_match_reply(refused(0, b, refusal.clone()));
+    assert_eq!(
+        n.on_match_reply(refused(1, b, refusal.clone())),
+        MatchStep::Refused(refusal)
+    );
+    assert_eq!(n.campaign_bound(), Bound::Heard(Ballot::zero()));
+    campaign(&mut n);
+    assert!(
+        n.ballot().round > 8,
+        "the next campaign opens above the floor"
+    );
+}
+
+/// An owner's order is exempt for the first campaign that registers it,
+/// and bound to that campaign's ballot from then on; another configuration
+/// leaves it as it is.
+#[test]
+fn an_order_is_bound_to_the_first_campaign_that_registers_it() {
+    let mut n = deployed_node(0, &[0, 1, 2], &[0, 1, 2], 3);
+    let _ = n.order_configuration(&cfg(&[0, 1]));
+    drain_with(&mut n, |_| ());
+    assert_eq!(n.campaign_bound(), Bound::Order);
+    n.bind_order(&cfg(&[1, 2]));
+    assert_eq!(n.campaign_bound(), Bound::Order, "another configuration");
+    n.bind_order(&cfg(&[0, 1]));
+    let bound = Bound::Heard(n.ballot());
+    assert_eq!(n.campaign_bound(), bound);
+    let (_, writes) = drain_with(&mut n, |ready| ready.writes().to_vec());
+    assert!(writes.contains(&WriteOp::StoredConfig(StoredConfig {
+        bound,
+        config: cfg(&[0, 1]),
+    })));
 }

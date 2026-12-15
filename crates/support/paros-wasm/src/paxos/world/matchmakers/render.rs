@@ -237,6 +237,22 @@ pub(crate) fn why(refusal: &paros_consensus::matchmaker::MatchRefusal) -> String
                 node.0
             )
         }
+        paros_consensus::matchmaker::MatchRefusal::Released {
+            watermark,
+            newest: Some((ballot, config)),
+        } => format!(
+            "its watermark is {}, above the ballot of the belief; it keeps {} at {}",
+            show_ballot(*watermark),
+            show_members(config.members()),
+            show_ballot(*ballot)
+        ),
+        paros_consensus::matchmaker::MatchRefusal::Released {
+            watermark,
+            newest: None,
+        } => format!(
+            "its watermark is {}, above the ballot of the belief",
+            show_ballot(*watermark)
+        ),
     }
 }
 

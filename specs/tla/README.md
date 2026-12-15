@@ -272,6 +272,30 @@ model has no effective configuration, no stale-belief abort and no abandoned-bal
   the membership probe and of the rule that only a member campaigns. Its control is
   `retire-takeover/overtaken`, on the model of the code today. Step 4 removes both rules.
 
+**A stored configuration that every GC floor passed** (Pierre, 2026-12-15; a departure from the
+paper). `Stale` adds a node that campaigns with an old stored configuration: `Belief(b, s)`
+binds the configuration of ballot `b` to the earlier ballot `s` that ran it (zero for the
+bootstrap), while an owner's order (`Assign`) is bound to its own ballot and names a
+configuration with a live Phase-1 quorum. The code binds a stored order to the first campaign
+that registers it, so a later campaign that reuses it is a `Belief` bound to that ballot. The
+release condition of the faults needs every matchmaker floor past `since`; the refusal is
+decided at each matchmaker, as the code does. The node model of `specs/tla/node/` has no
+`Released` step: a refusal registers nothing, and the trace checks see no step for it. `Lose(a)` is a wipe that takes an acceptor for good,
+as the fault engine of journal-sim may: only while each configuration that a matchmaker keeps,
+and each belief that some matchmaker floor has not passed, keeps a live Phase-1 quorum without
+it. `Live` counts lost acceptors as down.
+
+| `Stale` | Rule |
+|---|---|
+| `off` | No belief and no loss (the checks above). |
+| `refuse` | The rule (`matchmaker.rs`, `MatchRefusal::Released`): a matchmaker refuses a belief bound below its floor whose configuration it keeps no registration of. |
+| `none` | Control: the matchmaker registers every belief above its floor. |
+
+Results: `stale` passes (288,267 distinct states); `stale_none` breaks `Electable` in 14 steps.
+A move to `{a2}` becomes effective, the faults take `a1`, and a node that stores the bootstrap
+`{a1}` registers it at ballot 2 above the floor: every later `H_b` needs a quorum of `{a1}`.
+This is the stall of journal-sim top 1770631419742841741 on 7c5f3ab.
+
 ### `retire-fence/`: when a removed node may shut down, for #1002 (retire fence gaps)
 
 The model is the control side of Matchmaker Paxos: campaigns that register a belief,

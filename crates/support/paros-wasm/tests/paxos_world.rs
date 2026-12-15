@@ -1604,7 +1604,7 @@ fn a_matchmaker_set_handover_chooses_one_successor() {
 }
 
 #[test]
-fn a_campaign_on_a_stale_belief_abandons_and_adopts_the_set_in_force() {
+fn a_campaign_on_a_released_belief_abandons_and_stores_the_set_in_force() {
     let mut world = matchmaker_cluster(&[0, 1, 2, 3], &[0, 1, 2], &[0, 1], &[]);
     world.start_election(NodeId(0)).expect("node 0 campaigns");
     deliver_everything(&mut world);
@@ -1633,17 +1633,18 @@ fn a_campaign_on_a_stale_belief_abandons_and_adopts_the_set_in_force() {
     );
     world.crash(NodeId(0)).expect("running");
     world.start_election(NodeId(2)).expect("node 2 campaigns");
-    // The quorum's histories name the change: the campaign is abandoned.
+    // The GC floor passed the leadership whose set node 2 stores: the
+    // matchmakers refuse its campaign as released and name the set they
+    // keep, which node 2 stores for its next campaign.
     deliver_everything(&mut world);
     assert_eq!(
         world
             .node(NodeId(2))
             .expect("running")
-            .acceptors()
-            .members()
-            .len(),
-        4,
-        "it adopted the set in force"
+            .stored_config()
+            .map(|stored| stored.config.members().len()),
+        Some(4),
+        "it stores the set in force"
     );
     assert!(
         world.node(NodeId(2)).expect("running").role() != NodeRole::Leader,

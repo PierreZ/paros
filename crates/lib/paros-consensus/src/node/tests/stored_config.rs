@@ -6,7 +6,7 @@
 
 use super::reconfigure::deployed_cluster;
 use super::*;
-use crate::contract::write::StoredConfig;
+use crate::contract::write::{Bound, StoredConfig};
 use crate::matchmaker::{MatchPurpose, RegistrationKind};
 use crate::node::OrderResult;
 use crate::node::ReconfigureRefusal;
@@ -35,7 +35,7 @@ fn a_heard_configuration_is_stored_and_survives_a_restart() {
     n.step(beat(1, won).config(cfg(&[3])));
     let writes = persist(&mut n, &mut storage);
     let stored = StoredConfig {
-        since: won,
+        bound: Bound::Heard(won),
         config: cfg(&[3]),
     };
     assert!(
@@ -113,7 +113,7 @@ fn a_follower_stores_an_order_and_campaigns_with_it() {
     assert_eq!(
         writes,
         vec![WriteOp::StoredConfig(StoredConfig {
-            since: Ballot::zero(),
+            bound: Bound::Order,
             config: ordered.clone(),
         })],
         "an order on a follower writes the stored configuration only"
@@ -333,7 +333,7 @@ fn a_stored_configuration_admits_its_late_members_at_boot() {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
     storage.stored_config = Some(StoredConfig {
-        since: ballot(3, 0),
+        bound: Bound::Heard(ballot(3, 0)),
         config: cfg(&[0, 1, 9]),
     });
     let node = ColocatedNode::new(&storage, Limits::DEFAULT);
@@ -353,7 +353,7 @@ fn a_repeated_stored_configuration_write_is_refused() {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
     storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
     let write = WriteOp::StoredConfig(StoredConfig {
-        since: ballot(3, 0),
+        bound: Bound::Heard(ballot(3, 0)),
         config: cfg(&[0, 1, 2]),
     });
     storage.apply(std::slice::from_ref(&write));
@@ -364,7 +364,7 @@ fn a_repeated_stored_configuration_write_is_refused() {
 #[test]
 fn a_stored_configuration_needs_a_sync() {
     let write = WriteOp::StoredConfig(StoredConfig {
-        since: Ballot::zero(),
+        bound: Bound::Order,
         config: cfg(&[0]),
     });
     assert!(write.needs_sync());
@@ -385,7 +385,7 @@ fn an_order_of_the_stored_configuration_keeps_its_binding() {
         .stored_config()
         .cloned()
         .expect("a leader that won stores the configuration it won with");
-    assert!(before.since > Ballot::zero(), "a won election binds it");
+    assert!(before.since() > Ballot::zero(), "a won election binds it");
     leader.pending_writes.clear();
     let in_force = before.config.clone();
     assert_eq!(leader.order_configuration(&in_force), OrderResult::Stored);

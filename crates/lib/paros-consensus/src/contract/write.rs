@@ -167,17 +167,48 @@ pub enum WriteOp {
     StoredConfig(StoredConfig),
 }
 
+/// What binds a configuration that a node campaigns with (Pierre,
+/// 2026-12-15, `specs/tla/owner-config/`, `Stale = "refuse"`).
+///
+/// A node campaigns with the configuration it stores (MMP §4.2). A
+/// configuration it heard from a leader is bound to the ballot of that
+/// leadership; once the GC floor of every matchmaker passed that ballot,
+/// nothing keeps the members of that configuration alive, and a
+/// registration of it above the floor could put a configuration with no
+/// live quorum in every later `H_b`. An owner's order and an operator's
+/// reconfiguration name a configuration that is in force now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Bound {
+    /// An owner's order or an operator's reconfiguration: bound to no
+    /// earlier ballot, never refused as released.
+    Order,
+    /// A belief: the configuration that the leadership of this ballot ran
+    /// (zero for the bootstrap configuration).
+    Heard(Ballot),
+}
+
 /// The acceptor configuration a node keeps on disk (#1777 (campaign with the
-/// stored configuration)), and the ballot it is bound to: the ballot of the
-/// leadership that ran it, or the ballot the node's belief had when an owner
-/// ordered it.
+/// stored configuration)), and what binds it ([`Bound`]): the ballot of the
+/// leadership that ran it, or an owner's order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StoredConfig {
-    /// The ballot the configuration is bound to.
-    pub since: Ballot,
+    /// What binds the configuration.
+    pub bound: Bound,
     /// The configuration.
     pub config: AcceptorConfig,
+}
+
+impl StoredConfig {
+    /// The ballot the configuration is bound to: zero for an order.
+    #[must_use]
+    pub fn since(&self) -> Ballot {
+        match self.bound {
+            Bound::Order => Ballot::zero(),
+            Bound::Heard(since) => since,
+        }
+    }
 }
 
 /// A node's **retire mark** in a journal (#1002 (retire fence gaps)):
