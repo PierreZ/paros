@@ -133,7 +133,7 @@ judges:
 - A `Retire` passes the six legs of `ColocatedNode::may_retire` (`node/gc.rs`). The GC floor is
   the one of the paper [MMP §3.4–§3.5]. The sixth leg is a rule of paros, not of the paper:
   every matchmaker agrees that no registration at or above the floor names the node (#1002
-  (retire fence gaps), root `AGENTS.md`, "Retire carries the evidence").
+  (retire fence gaps), `docs/design/consensus-rules.md`, "Retire carries the evidence").
 - Two controllers can give opposite orders: one retires node `n`, the other names `n` in a new
   configuration. The matchmakers decide alone: a matchmaker that holds a registration that names
   `n` above the floor refuses the check, and one that agreed refuses each later registration that

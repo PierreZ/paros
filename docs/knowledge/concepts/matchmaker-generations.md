@@ -19,7 +19,7 @@ And the matchmakers of `g` must not keep registering after the successor took th
 ## 2. Model
 
 - `M_g` is `2f + 1` matchmakers; matchmaker quorums and the decree's quorums are **majorities
-  only** (root `AGENTS.md`).
+  only** (`docs/design/consensus-rules.md`).
 - Matchmakers crash and restart from their disk. A wiped matchmaker never serves empty: a
   bootstrap member whose store has no format marker boots inactive, and a handover replaces it
   ([boot safety](boot-safety.md), #1670 (wiped matchmaker guard)).
@@ -136,8 +136,6 @@ generations in one quorum.
 | The driver | `paros-roles/src/node/operator.rs`: `reconfigure_matchmakers`; `paros-roles/src/node/shared.rs` (the stall budget) |
 | Who asks in a cell | `paros-coordinator/src/tenant/sets.rs`: places each tenant's set and moves it off a draining machine (#501) |
 
-The rows that name `paros-coordinator`, `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The models `specs/tla/handover/` (the owner design: no target in a `Stop`, the close at
@@ -150,18 +148,6 @@ The rows that name `paros-coordinator`, `paros-roles` point to code at the git t
   matchmaker booted inactive". `Mutant::ShrinkBootstrap` is refused by the trace check.
 - A matchmaker serves one journal (#1430 (tenant catalog in the cell)), so a `Stopped` answer
   carries its whole registry and a `Bootstrap` the whole rebuilt one.
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- `"generation: at most one matchmaker set is authoritative per generation"`, `"generation: a
-  reconstruction is the union of the frozen quorum above its maximum watermark"`, `"generation: a
-  frozen generation never thaws"` (`audit/matchmaker.rs`).
-- `"generation: a chosen set was voted by a majority of its old generation at one ballot"`,
-  `"generation: a matchmaker-set handover completes"`, `"generation: a node finishes a handover
-  whose reconfigurer died"` (`audit/matchmaking.rs`).
-- Driver sites (`paros-roles/src/node/draws.rs`, `shared.rs`): abandon a handover while stopping,
-  bootstrapping or deciding; `"generation: a freeze closes on its first quorum"`; `"generation: the driver skips a
-  due handover re-send"`.
 
 **Divergences from the sources:**
 

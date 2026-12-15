@@ -345,6 +345,14 @@ pub const MUST_REACH: &[Must] = &[
         "each registered configuration keeps a majority, whoever leads next",
     ),
     mark(
+        "paros-journal: a caller declares the move it books",
+        "a booked target keeps a majority before its leader declares it",
+    ),
+    mark(
+        "paros-journal: controller: declares the move it orders",
+        "a controller's target keeps a majority before its leader declares it",
+    ),
+    mark(
         "paros-journal: a floor ends the shard of a registration",
         "the protection of a registration ends once a floor passes its ballot",
     ),

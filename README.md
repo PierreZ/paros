@@ -25,25 +25,15 @@ The design is **sans-IO**: [`paros-consensus`](crates/lib/paros-consensus) is a 
 randomness. A driver owns it and performs all side effects, honoring the persist-before-send
 rule at the heart of Paxos safety.
 
-Today the repository holds the consensus core and its proofs: the core and its tests, the
-[`paros`](crates/lib/paros) facade, the TLA+ models of [`specs/tla/`](specs/tla), and the Paxos pages of the
-site. The next step is a TLA+ model for every Paxos flavor the core builds, then a journal
-designed again on top of it. [`docs/architecture/`](docs/architecture) is the target design.
+The repository holds the consensus core (Matchmaker Paxos and Compartmentalized Paxos, built
+as their papers give them), the journal controller, a journal built on the core (on moonpool
+for its network and storage), the [`paros`](crates/lib/paros) facade, the TLA+ models and
+proofs of [`specs/tla/`](specs/tla), the simulations of the core and of the journal, and the
+Paxos pages of the site.
 
-The journal service that came before (`parosd`, `parosctl`, `paros-bench`, the library layers
-and the `paros-sim` simulation) is at the git tag
+The journal service that came before (`parosd`, `parosctl`, `paros-bench` and the `paros-sim`
+simulation) is at the git tag
 [`v0.2.0-alpha.1`](https://github.com/PierreZ/paros/tree/v0.2.0-alpha.1).
-[`docs/archive/v0.2.0-alpha.1/`](docs/archive/v0.2.0-alpha.1) has one recap per removed crate.
-
-The journal v1 of design A (`paros-journal`, its IO crate, its controller, the election library and
-the `journal-sim` walks, with their TLA+ models and the `docs/journal/` design) was removed on
-2026-11-24. It is at the git tag `journal-design-a`, and
-[`docs/archive/journal-design-a/`](docs/archive/journal-design-a) lists what it held. The pure host of
-actors `paros-host` was removed on 2026-11-25
-([`docs/archive/paros-host/`](docs/archive/paros-host)). Segments were removed on 2026-12-02
-([`docs/archive/segments/`](docs/archive/segments)). The work now is one stable version of the
-consensus core, with Matchmaker Paxos and Compartmentalized Paxos; a new plan for what comes above
-the core follows.
 
 👉 **[Read the site](https://pierrez.github.io/paros/)**
 
@@ -53,12 +43,18 @@ the core follows.
 |------|------------|
 | [`crates/lib/paros-consensus`](crates/lib/paros-consensus) | the sans-IO Paxos roles (proposer, acceptor, replica, matchmaker, proxy leader, quorum reads) and `ColocatedNode`; std-only, wasm-safe, zero deps with `default-features = false` |
 | [`crates/lib/paros-controller`](crates/lib/paros-controller) | the journal controller: a pure function over the feedback of the deployments of one journal that orders a spare in place of a silent acceptor, or the retirement of a node that left; wasm-safe |
+| [`crates/lib/paros-journal`](crates/lib/paros-journal) | the journal as a library: the tasks of one journal, the handle with its four calls, the traits a program implements |
+| [`crates/lib/paros-journal-moonpool`](crates/lib/paros-journal-moonpool) | the journal's network, clock and storage on moonpool |
+| [`crates/lib/paros-journal-port`](crates/lib/paros-journal-port) | the four calls of a journal as one trait, and a journal in memory |
+| [`crates/lib/paros-replicated-state-machine`](crates/lib/paros-replicated-state-machine) | a state kept on a journal (parked) |
 | [`crates/lib/paros`](crates/lib/paros) | the facade a program depends on |
+| [`crates/sim/consensus-sim`](crates/sim/consensus-sim) | the random walks, trace checks and coverage gate of the core |
+| [`crates/sim/journal-sim`](crates/sim/journal-sim) | the journal under deterministic simulation, with its judges |
 | [`crates/support/paros-wasm`](crates/support/paros-wasm) | the engine of the step-through diagrams of the site's Paxos pages |
 | [`crates/support/paros-authz-biscuit`](crates/support/paros-authz-biscuit) | Biscuit tokens: root keys, offline mint and derive, the verifier of a request |
 | [`specs/tla`](specs/tla) | TLA+ models of the protocol rules, checked with TLC |
 | [`website`](website) | the site |
-| [`docs`](docs) | the target design, the Paxos knowledge base, design notes and paper references |
+| [`docs`](docs) | the design, the Paxos knowledge base, design notes and paper references |
 
 ## Learning Paxos with paros-consensus
 

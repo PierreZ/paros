@@ -4,8 +4,8 @@ Design note for the three closing steps of the Matchmaker milestone (#22): confi
 garbage collection (#123, M4.5), reconfiguration under the full fault matrix (#124, M4.6)
 and matchmaker-set reconfiguration (#125, M4.7), against "Matchmaker Paxos: A
 Reconfigurable Consensus Protocol" (Whittaker et al., 2021), §3.4–§3.5, §4.5, §5 and
-Appendices A, B and D. It follows the shape of `docs/archive/handoff/dpaxos-leader-handoff.md`:
-what the paper says, what paros actually has, and the rule that survives the translation.
+Appendices A, B and D. It says what the paper says, what paros has, and the rule that survives
+the translation.
 
 Code: `crates/lib/paros-core/src/node/gc.rs` (the leader's GC decision),
 `crates/lib/paros-core/src/matchmaker.rs` (generations, fencing, the durable decree

@@ -138,8 +138,6 @@ its caller drives the retries (the matchmaker reconfigurer, or the machine that 
 | The durable writes | `paros-consensus/src/contract/write.rs`: `AcceptorWrite::SetPromise`, `AcceptorWrite::AppendAccepted` |
 | Decree users | `paros-consensus/src/matchmaker/reconfigurer.rs` (the matchmaker handover, `SuccessorDecree`); `paros-machine` (`cell init`, #277) |
 
-The rows that name `paros-machine` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 The rule is stated in the module docs of `acceptor.rs` (the acceptor knows nothing but its
 votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one slot).
 
@@ -153,19 +151,6 @@ votes) and `decree.rs` (no separate kernel: a decree is the `Proposer` over one 
 - In the walks of a `Cluster`, `ONE_VALUE` ("at most one value is chosen per slot") and
   `PERSIST_BEFORE_SEND` (`oracle/ledger.rs`) judge every step; their controls are
   `Mutant::ForgetVotes` and `Mutant::SkipPersist`.
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- `"a node's promised ballot never decreases"` (`paros-sim/src/audit/state.rs`) and
-  `"a node's accepted ballot never exceeds its promised ballot"` (`audit/node.rs`).
-- `"a sent Promise carries a durably promised ballot"` (`audit/node.rs`).
-- `"at most one command is ever accepted for one (slot, ballot)"` and
-  `"a durable accept quorum never decides two values for a slot"` (`audit/state.rs`).
-- For the handover decree: `"generation: one value is voted per decree ballot"`
-  (`audit/matchmaking.rs`).
-- Unit tests: `a_lone_proposal_is_chosen_by_a_quorum`,
-  `a_later_proposal_adopts_the_highest_prior_vote`,
-  `a_nack_preempts_and_names_the_promise_to_beat` (`paros-consensus/src/decree/tests.rs`).
 
 **Divergences from the sources:**
 

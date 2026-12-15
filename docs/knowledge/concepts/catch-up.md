@@ -143,13 +143,6 @@ and in the comments of `on_heartbeat`.
 - The model `specs/tla/multi-paxos/` (commit and catch-up) and the trim-point jump of
   `specs/tla/truncation/`.
 
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- `"a lagging node converges via catch-up"` (`paros-sim/src/audit/world.rs`).
-- `"the driver drops a catch-up request at the send seam"` (`paros-sim/src/audit/net.rs`).
-- `"a node's applied prefix advances one slot at a time (a forward jump only at the compaction
-  floor or a snapshot install)"` (`audit/state.rs`): a jump is legal only at a floor.
-
 **Divergences from the sources:**
 
 - etcd-raft's leader **probes** each follower and pushes appends ([etcd-raft replication §2]).

@@ -140,17 +140,6 @@ never covers Phase-1-shaped work).
   `Mutant::CorruptCommit`, `Mutant::LoseChosenIndex`.
 - Each walk is traced against `specs/tla/node/MultiPaxosTrace.tla`.
 
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/state.rs`):
-
-- `"one ballot proposes at most one command for a slot"`,
-  `"a durable accept quorum never decides two values for a slot"`,
-  `"an accept at or above a decided ballot carries the decided value"`.
-- `"a node's applied prefix advances one slot at a time (a forward jump only at the compaction
-  floor or a snapshot install)"`.
-- Gates: `"a stable leader streams several slots"`, `"a multi-slot prefix is applied"`.
-- The client's history is checked for a linearization against the journal's model
-  (`ClientHistory`, `paros-sim`).
-
 **Divergences from the sources:**
 
 - [PMS §3] and [PMMC §2] apply arbitrary deterministic commands. paros runs no user application

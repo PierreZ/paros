@@ -11,7 +11,7 @@ exists and waits for its second reviewer), **planned** (no card yet; the sources
 |---|---|---|---|---|---|
 | Kernel | Single-decree Paxos | [single-decree-paxos](concepts/single-decree-paxos.md) | verified | `decree.rs`, `acceptor.rs` | paxos-made-simple §2.1–§2.5, generalised-distributed-consensus §3–§4.1, paxos-made-moderately-complex §4.1, frankenpaxos `02-single-decree-paxos.md` |
 | Kernel | Multi-Paxos log and stable leader | [multi-paxos-log](concepts/multi-paxos-log.md) | verified | `proposer.rs`, `replica.rs`, `node/phase2.rs`, `node/learn.rs` | paxos-made-simple §3, paxos-made-moderately-complex §2/§4.1/§4.3, paxos-made-live §4.2, frankenpaxos `03-multipaxos-core.md` |
-| Kernel | Persist before send (`Ready`, `HardState`, `WriteOp`) | [persist-before-send](concepts/persist-before-send.md) | verified | `node/ready.rs`, `contract/hard_state.rs`, `contract/write.rs`, `paros-roles` `node/ready.rs`; the journal's flight rule: `specs/tla/flight-rule/` (removed 2026-11-25, `docs/archive/paros-host/`) | paxos-made-simple §2.5, paxos-made-live §4.2, etcd-raft durable before send (`../references/etcd-raft/replication.md` §1), `../analysis/go-raft/etcd-raft-sans-io-patterns.md` §2 |
+| Kernel | Persist before send (`Ready`, `HardState`, `WriteOp`) | [persist-before-send](concepts/persist-before-send.md) | verified | `node/ready.rs`, `contract/hard_state.rs`, `contract/write.rs` | paxos-made-simple §2.5, paxos-made-live §4.2, etcd-raft durable before send (`../references/etcd-raft/replication.md` §1), `../analysis/go-raft/etcd-raft-sans-io-patterns.md` §2 |
 | Kernel | Pipelining and recovery by a new round (`Message::Recover`) | [pipelining-and-resend](concepts/pipelining-and-resend.md) | written | `node/recover.rs`, `proposer/rounds.rs`, `membership/acceptor_config.rs` (`column_of`, `proxy_of`) | paxos-made-simple §3, paxos-made-moderately-complex §2, frankenpaxos `03-multipaxos-core.md` (Recover), etcd-raft progress and inflight window (`../references/etcd-raft/replication.md` §2–§3) |
 | Kernel | Catch-up of a lagging follower | [catch-up](concepts/catch-up.md) | verified | `node/catch_up.rs`, `node/replication.rs` | paxos-made-live §4.2/§5.5, paxos-made-moderately-complex §4.2, etcd-raft progress states and snapshot fallback (`../references/etcd-raft/replication.md` §2, §4) |
 | Leader | Election, P2c merge and gap fill (`Noop`, `record_own_round`) | [election](concepts/election.md) | verified | `proposer/election.rs`, `proposer/recovery.rs`, `node/election.rs`, `node/phase2.rs` | paxos-made-moderately-complex §2–§4.1, paxos-made-live §4.1–§4.2, paxos-vs-raft §3.3–§5, frankenpaxos `03-multipaxos-core.md` §3 |
@@ -34,10 +34,7 @@ exists and waits for its second reviewer), **planned** (no card yet; the sources
 | Operations | Journal controller (feedback, `evaluate`, the `Reconfigure` and `Retire` orders) | [journal-controller](concepts/journal-controller.md) | verified | `paros-controller` (`lib.rs`, `rules.rs`, `view.rs`), `contract/feedback.rs`, `node/reconfigure.rs` (`Unproven`) | matchmaker-paxos §Abstract/§3.1–§3.5/§4.2–§4.5/§7.1, vertical-paxos §2, linkedin-northguard (Metadata), paxos-made-live §6.3, aws-cell-based-architecture §6.1 |
 
 Paths in the "paros code" column are relative to `crates/lib/paros-consensus/src/` unless they name
-another crate. `paros-roles`, `paros-storage`, `paros-client`, `paros-coordinator` and
-`paros-model` were removed on 2026-11-19: their paths point to the git tag `v0.2.0-alpha.1`
-(recaps in [`../archive/v0.2.0-alpha.1/`](../archive/v0.2.0-alpha.1/README.md)). Each card's §9
-says what judges the concept in the tree today.
+another crate. Each card's §9 says what judges the concept in the tree.
 
 ## Sources added for the knowledge base
 

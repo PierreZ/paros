@@ -64,8 +64,7 @@ The knowledge base in [`../knowledge/`](../knowledge/) organizes these sources b
   quorums (`fz`, `fn`) and object stealing for wide-area deployments; the source of
   `docs/architecture/05-failure-model-and-zones.md` §5's zone rules.
 - [`papers/dpaxos/`](papers/dpaxos/): Nawab, Agrawal, El Abbadi. Zones, delegate quorums and
-  leader zones that keep data close to users; pairs with
-  [`../archive/handoff/dpaxos-leader-handoff.md`](../archive/handoff/dpaxos-leader-handoff.md) (the handoff left the core on 2026-12-02).
+  leader zones that keep data close to users.
 
 ### Storage faults & recovery
 - [`papers/protocol-aware-recovery/`](papers/protocol-aware-recovery/) — Alagappan, Ganesan et al.

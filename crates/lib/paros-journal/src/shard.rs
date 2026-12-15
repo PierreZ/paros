@@ -27,8 +27,17 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). A leader declares again
-//!   when its view changes, and every [`RENEW_BEATS`] beats, so that a late
+//!   majority of the configuration (MMP §3.2). The caller that books a
+//!   move (an operator's handle, a journal controller) declares its target
+//!   in a shard of its own ([`booking`]) before the call leaves, since the
+//!   leader declares the move only once the call reaches it. Each call
+//!   (a fence and a target) gets its own shard (`Bookings`). It ends when
+//!   the answer says that the move started, or once a later fence passes
+//!   it: the next call of the handle, or a leader bound to a later
+//!   configuration in the view of the controller. A refusal leaves it
+//!   standing, since a copy of the call can still start the move at
+//!   another node. A leader declares again when its view changes, and
+//!   every [`RENEW_BEATS`] beats, so that a late
 //!   call of a deposed leader stands only for a short time.
 //!
 //!   A declaration names the host of every member of each configuration.
@@ -53,10 +62,11 @@
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a node
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
-//! as the effective configuration: these are entries of
+//! as the effective configuration, and a booking stays until a later fence passes it, or for the rest
+//! of the run when its caller never calls again or restarts: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moonpool_buggify::shard;
 use moonpool_buggify::shard::Keep;
@@ -66,6 +76,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
+use crate::wire::ClientAnswer;
 
 /// A leader declares its view again every this many beats, also when it
 /// did not change: a deposed leader that declared late is then replaced
@@ -95,6 +106,93 @@ pub fn older(journal: JournalId, index: usize) -> String {
 #[must_use]
 pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
+}
+
+/// The name of the shard of the move that the caller at `by` asks of
+/// `journal`: the configuration `members`, fenced by `since`. One caller is
+/// one address, so the clones of one handle share their shards; each
+/// (fence, target) pair has a shard of its own, so two calls of one caller
+/// never replace each other's shard. The shard holds no record: it only
+/// keeps a majority of the hosts of the target.
+#[must_use]
+pub fn booking(journal: JournalId, by: &Address, since: Ballot, members: &[NodeId]) -> String {
+    let named: Vec<String> = members.iter().map(|id| id.0.to_string()).collect();
+    format!(
+        "journal {} booking by {by} since {since} naming {}",
+        journal.0,
+        named.join(" ")
+    )
+}
+
+/// The moves that one caller booked and whose shards still stand: each is
+/// a fence (`since`) and a target. A caller declares a target before its
+/// call leaves, since the leader declares the move only once the call
+/// reaches it, and a target that loses its majority in between binds every
+/// later campaign once it is registered.
+#[derive(Debug, Default)]
+pub(crate) struct Bookings {
+    booked: BTreeSet<(Ballot, Vec<NodeId>)>,
+}
+
+impl Bookings {
+    /// Declares the target `members` of the call fenced by `since` that the
+    /// caller at `by` sends next: its hosts `hosts` must keep a majority.
+    pub(crate) fn book(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        since: Ballot,
+        members: &[NodeId],
+        hosts: &[String],
+    ) {
+        shard!(
+            booking(config.journal, by, since, members),
+            keep = Keep::Majority,
+            members = hosts
+        );
+        self.booked.insert((since, members.to_vec()));
+    }
+
+    /// Ends the shard of the call fenced by `since` to `members`, if it
+    /// stands: the call started (its leader declared the move before it
+    /// answered) or never starts.
+    pub(crate) fn end(
+        &mut self,
+        config: &JournalConfig,
+        by: &Address,
+        since: Ballot,
+        members: &[NodeId],
+    ) {
+        if self.booked.remove(&(since, members.to_vec())) {
+            shard!(booking(config.journal, by, since, members), gone);
+        }
+    }
+
+    /// Ends the shard of every call fenced below `since`: a configuration
+    /// bound to `since` was in force, and a leader refuses a call whose
+    /// fence is not the configuration in force (`ChangeRefusal::Stale`).
+    pub(crate) fn end_below(&mut self, config: &JournalConfig, by: &Address, since: Ballot) {
+        let below: Vec<(Ballot, Vec<NodeId>)> = self
+            .booked
+            .iter()
+            .take_while(|(fence, _)| *fence < since)
+            .cloned()
+            .collect();
+        for (fence, members) in below {
+            self.end(config, by, fence, &members);
+        }
+    }
+}
+
+/// Whether the answer `answer` to a reconfiguration call settles its
+/// booking: the move started, and its leader declared it before the answer
+/// left. A refusal settles nothing: it tells the state of one node, and a
+/// copy of the call that the network repeated or that an earlier hop left
+/// at another node can still start the move there (L25 of
+/// `docs/architecture/12-known-limits-v1.md`), so the booking stands until
+/// a later fence passes it.
+pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
+    matches!(answer, ClientAnswer::Reconfiguring(_))
 }
 
 /// The name of the shard of the configuration `members` that `node` of
@@ -227,12 +325,62 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::ChangeRefusal;
 
     fn ballot(round: u64, node: u64) -> Ballot {
         Ballot {
             round,
             node: NodeId(node),
         }
+    }
+
+    #[test]
+    fn only_a_start_settles_a_booking() {
+        assert!(settles_booking(&ClientAnswer::Reconfiguring(ballot(4, 1))));
+        for refusal in [
+            ChangeRefusal::Stale,
+            ChangeRefusal::Moving,
+            ChangeRefusal::Unchanged,
+            ChangeRefusal::UnknownMember,
+            ChangeRefusal::Retired,
+            ChangeRefusal::Unproven,
+            ChangeRefusal::RoundExhausted,
+            ChangeRefusal::HandingOver,
+        ] {
+            assert!(
+                !settles_booking(&ClientAnswer::ChangeRefused(refusal)),
+                "{refusal:?} tells one node only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fence_ends_only_the_bookings_below_it() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let by = Address("handle".to_owned());
+        let mut bookings = Bookings::default();
+        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
+        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
+        bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
+        bookings.end_below(&config, &by, ballot(2, 1));
+        let left: Vec<_> = bookings.booked.iter().cloned().collect();
+        assert_eq!(left, vec![(ballot(2, 1), vec![NodeId(2), NodeId(3)])]);
+        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
+        assert!(bookings.booked.is_empty());
+        // An end of a booking that does not stand changes nothing.
+        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
+        assert!(bookings.booked.is_empty());
+    }
+
+    #[test]
+    fn a_booking_name_holds_its_fence_and_target() {
+        let by = Address("handle".to_owned());
+        assert_eq!(
+            booking(JournalId(1), &by, ballot(3, 2), &[NodeId(4), NodeId(6)]),
+            "journal 1 booking by handle since 3.2 naming 4 6"
+        );
     }
 
     #[test]
