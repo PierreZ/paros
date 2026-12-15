@@ -25,7 +25,7 @@ mod handover;
 #[cfg(test)]
 mod owners;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 use paros_consensus::matchmaker::{FromMatchmaker, MatchmakerReconfigurer};
 use paros_consensus::membership::{MatchmakerGeneration, MatchmakerId, QuorumSystem};
@@ -159,11 +159,9 @@ struct Controller<'a, N> {
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
     /// The moves that this controller booked and whose shards still stand
-    /// ([`shard::Bookings`]).
+    /// ([`shard::Bookings`]). A leader bound to a later configuration ends
+    /// them: a started move moves the fence, and its leader declared it.
     bookings: shard::Bookings,
-    /// The fence and the target of each reconfiguration call whose booking
-    /// stands, by call id: an answer that settles it ends its shard.
-    calls: BTreeMap<u64, (Ballot, Vec<NodeId>)>,
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
     next_call: u64,
@@ -230,7 +228,6 @@ impl<'a, N: Network> Controller<'a, N> {
             refused: BTreeSet::new(),
             last_order: None,
             bookings: shard::Bookings::default(),
-            calls: BTreeMap::new(),
             next_call: first_call(random),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
@@ -259,10 +256,10 @@ impl<'a, N: Network> Controller<'a, N> {
     }
 
     /// Keeps a feedback, and the spares of a reconfiguration refused as
-    /// retired; ends the booking of a reconfiguration whose answer settles
-    /// it; steps an answer of a matchmaker to the handover; answers the
-    /// handover call of an operator. Every other packet is not for a
-    /// controller (the next feedback shows what an order did).
+    /// retired; steps an answer of a matchmaker to the handover; answers
+    /// the handover call of an operator. Every other packet is not for a
+    /// controller (the other answers to an order included: the next
+    /// feedback shows what it did).
     async fn take(&mut self, packet: Packet) {
         match packet {
             Packet::FromMatchmaker(FromMatchmaker::Reconfigure(reply)) => {
@@ -289,15 +286,11 @@ impl<'a, N: Network> Controller<'a, N> {
                         .await;
                 }
             }
-            Packet::Answer { id, answer } => {
-                if shard::settles_booking(&answer)
-                    && let Some((since, members)) = self.calls.remove(&id)
-                {
-                    self.bookings.end(self.config, &self.me, since, &members);
-                }
-                if answer == ClientAnswer::ChangeRefused(ChangeRefusal::Retired)
-                    && let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id)
-                {
+            Packet::Answer {
+                id,
+                answer: ClientAnswer::ChangeRefused(ChangeRefusal::Retired),
+            } => {
+                if let Some((_, adds)) = self.last_order.take_if(|(call, _)| *call == id) {
                     self.refused.extend(adds);
                 }
             }
@@ -362,7 +355,6 @@ impl<'a, N: Network> Controller<'a, N> {
             .max();
         if let Some(fence) = fence {
             self.bookings.end_below(self.config, &self.me, fence);
-            self.calls.retain(|_, (since, _)| *since >= fence);
         }
         if let Decision::Order(order) = decision {
             self.carry(order).await;
@@ -467,7 +459,6 @@ impl<'a, N: Network> Controller<'a, N> {
                         shard::hosts(self.config, &members, &|a: &Address| self.network.host(a));
                     self.bookings
                         .book(self.config, &self.me, since, &members, &hosts);
-                    self.calls.insert(id, (since, members.clone()));
                     probe!(
                         reachable,
                         "paros-journal: controller: declares the move it orders"

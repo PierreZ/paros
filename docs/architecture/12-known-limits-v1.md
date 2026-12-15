@@ -251,15 +251,17 @@ when its part is built again.
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
     host that a wipe hit before that call counts as a whole copy. A host whose wipe is
     decided but not landed at the call counts as lost, and stays lost: no later call adds it.
-  - A booking (one shard for each fence and target of a caller) ends at an answer that says
-    the move started (its leader declared it before the answer left) or can never start, or
-    once a later fence passes it: the next call of the handle, or a leader bound to a later
-    configuration in the controller's view. A call with no answer, or a refusal that a
-    repeated packet can still turn into a start (L25), leaves its booking declared until then,
-    and a handle that never calls again never ends it. This protects more than the journal
-    needs. A deposed leader still bound to the old fence can take a late copy of the call
-    after the booking ended; it declares the move before it registers the target, but a host
-    wiped between the end of the booking and that copy is not protected.
+  - A booking (one shard for each fence and target of a caller) ends at the answer that the
+    move started (its leader declared it before the answer left), or once a later fence
+    passes it: the next call of the handle, or a leader bound to a later configuration in the
+    controller's view. A refusal leaves it declared: it tells the state of one node, and a copy
+    of the call that the network repeated (L25) or that an earlier hop left at another node
+    can still start the move. A booking of a handle that never calls again, or of a controller
+    that restarted (it keeps its bookings in memory), stays declared for the rest of the run:
+    the engine keeps a majority of its hosts, which are spares or members. A deposed leader
+    still bound to the old fence can take a late copy of the call after the booking ended; it
+    declares the move before it registers the target, but a host wiped between the end of the
+    booking and that copy has no shard.
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.

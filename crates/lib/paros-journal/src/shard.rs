@@ -31,13 +31,13 @@
 //!   move (an operator's handle, a journal controller) declares its target
 //!   in a shard of its own ([`booking`]) before the call leaves, since the
 //!   leader declares the move only once the call reaches it. Each call
-//!   gets its own shard, ended when the call started or can no longer
-//!   start: an answer that says so, or a later fence of the same caller
-//!   (the handle) or a leader bound to a later configuration (the
-//!   controller); a refusal that a repeated packet can still turn into a
-//!   start leaves it standing (`Bookings`). A
-//!   leader declares again
-//!   when its view changes, and every [`RENEW_BEATS`] beats, so that a late
+//!   (a fence and a target) gets its own shard (`Bookings`). It ends when
+//!   the answer says that the move started, or once a later fence passes
+//!   it: the next call of the handle, or a leader bound to a later
+//!   configuration in the view of the controller. A refusal leaves it
+//!   standing, since a copy of the call can still start the move at
+//!   another node. A leader declares again when its view changes, and
+//!   every [`RENEW_BEATS`] beats, so that a late
 //!   call of a deposed leader stands only for a short time.
 //!
 //!   A declaration names the host of every member of each configuration.
@@ -62,8 +62,8 @@
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a node
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
-//! as the effective configuration, and a booking whose call got no answer
-//! or a passing refusal stays until a later fence passes it: these are entries of
+//! as the effective configuration, and a booking stays until a later fence passes it, or for the rest
+//! of the run when its caller never calls again or restarts: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,7 +76,7 @@ use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use crate::config::{Address, JournalConfig};
-use crate::wire::{ChangeRefusal, ClientAnswer};
+use crate::wire::ClientAnswer;
 
 /// A leader declares its view again every this many beats, also when it
 /// did not change: a deposed leader that declared late is then replaced
@@ -186,23 +186,13 @@ impl Bookings {
 
 /// Whether the answer `answer` to a reconfiguration call settles its
 /// booking: the move started, and its leader declared it before the answer
-/// left, or the call can never start. A move in progress, an unproven
-/// configuration or a handover only delays it: the network may repeat the
-/// packet, and a copy that lands later can still start the move (L25 of
-/// `docs/architecture/12-known-limits-v1.md`), so the booking stands.
+/// left. A refusal settles nothing: it tells the state of one node, and a
+/// copy of the call that the network repeated or that an earlier hop left
+/// at another node can still start the move there (L25 of
+/// `docs/architecture/12-known-limits-v1.md`), so the booking stands until
+/// a later fence passes it.
 pub(crate) fn settles_booking(answer: &ClientAnswer) -> bool {
-    match answer {
-        ClientAnswer::Reconfiguring(_) => true,
-        ClientAnswer::ChangeRefused(refusal) => match refusal {
-            ChangeRefusal::Stale
-            | ChangeRefusal::Unchanged
-            | ChangeRefusal::UnknownMember
-            | ChangeRefusal::Retired
-            | ChangeRefusal::RoundExhausted => true,
-            ChangeRefusal::Moving | ChangeRefusal::Unproven | ChangeRefusal::HandingOver => false,
-        },
-        _ => false,
-    }
+    matches!(answer, ClientAnswer::Reconfiguring(_))
 }
 
 /// The name of the shard of the configuration `members` that `node` of
@@ -335,6 +325,7 @@ pub fn declare_first(config: &JournalConfig, host: impl Fn(&Address) -> String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::ChangeRefusal;
 
     fn ballot(round: u64, node: u64) -> Ballot {
         Ballot {
@@ -344,32 +335,43 @@ mod tests {
     }
 
     #[test]
-    fn only_a_start_or_a_final_refusal_settles_a_booking() {
+    fn only_a_start_settles_a_booking() {
         assert!(settles_booking(&ClientAnswer::Reconfiguring(ballot(4, 1))));
         for refusal in [
             ChangeRefusal::Stale,
+            ChangeRefusal::Moving,
             ChangeRefusal::Unchanged,
             ChangeRefusal::UnknownMember,
             ChangeRefusal::Retired,
-            ChangeRefusal::RoundExhausted,
-        ] {
-            assert!(
-                settles_booking(&ClientAnswer::ChangeRefused(refusal)),
-                "{refusal:?} is final"
-            );
-        }
-        // A repeated packet can still start the move after these.
-        for refusal in [
-            ChangeRefusal::Moving,
             ChangeRefusal::Unproven,
+            ChangeRefusal::RoundExhausted,
             ChangeRefusal::HandingOver,
         ] {
             assert!(
                 !settles_booking(&ClientAnswer::ChangeRefused(refusal)),
-                "{refusal:?} passes"
+                "{refusal:?} tells one node only"
             );
         }
-        assert!(!settles_booking(&ClientAnswer::Retired));
+    }
+
+    #[test]
+    fn a_fence_ends_only_the_bookings_below_it() {
+        let nodes = [1, 2, 3].map(|n| (NodeId(n), Address(format!("node-{n}"))));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers);
+        let by = Address("handle".to_owned());
+        let mut bookings = Bookings::default();
+        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(2)], &[]);
+        bookings.book(&config, &by, ballot(1, 0), &[NodeId(1), NodeId(3)], &[]);
+        bookings.book(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)], &[]);
+        bookings.end_below(&config, &by, ballot(2, 1));
+        let left: Vec<_> = bookings.booked.iter().cloned().collect();
+        assert_eq!(left, vec![(ballot(2, 1), vec![NodeId(2), NodeId(3)])]);
+        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
+        assert!(bookings.booked.is_empty());
+        // An end of a booking that does not stand changes nothing.
+        bookings.end(&config, &by, ballot(2, 1), &[NodeId(2), NodeId(3)]);
+        assert!(bookings.booked.is_empty());
     }
 
     #[test]

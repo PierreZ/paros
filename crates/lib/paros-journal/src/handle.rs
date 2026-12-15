@@ -286,7 +286,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
 
     /// Moves the journal onto `members`, a configuration of nodes of the
     /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
-    /// ([`Members::since`]). Returns the ballot at which the move started:
+    /// ([`Members::since`]): the fence that the caller read, never a
+    /// later one, since a call ends the bookings of this handle below its
+    /// fence ([`crate::shard`]). Returns the ballot at which the move started:
     /// it is done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a
     /// leader that the move removes resigns once the move ran, and a node
