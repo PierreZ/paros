@@ -55,12 +55,14 @@ impl ColocatedNode {
             // a learner and opens nothing.
             return;
         }
-        if self.query.retire().is_some() {
+        if self.query.retire().is_some() && !self.campaign_config().contains(self.config.id) {
             // A node that checks its retirement is outside the configuration
             // in force at the floor (legs 1 to 5 of `may_retire`), and a
             // campaign would end the check: the clock asks the check again
             // instead, and the pool outside the set (#858 (boot from the
             // cached registry)). A check that ends lets the clock campaign.
+            // An owner's order that names this node lifts the hold: the
+            // campaign on the order ends the check.
             probe!(
                 reachable,
                 "election: an open retirement check holds the campaign"

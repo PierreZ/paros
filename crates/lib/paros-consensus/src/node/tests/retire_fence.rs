@@ -1000,6 +1000,22 @@ fn an_open_retirement_check_holds_the_campaign() {
     );
 }
 
+/// An owner's order that names the checking node lifts the hold: the node
+/// campaigns on the order, and the campaign ends the check. Without it the
+/// check could end with every matchmaker holding the node retired, and the
+/// order would be dead.
+#[test]
+fn an_order_naming_the_node_lifts_the_hold_of_a_check() {
+    let (mut n3, _, _, _) = checking_outsider();
+    assert_eq!(
+        n3.order_configuration(&cfg(&[1, 2, 3])),
+        OrderResult::Stored
+    );
+    n3.campaign();
+    assert_eq!(n3.role(), NodeRole::Candidate, "the order campaigns");
+    assert!(n3.query.retire().is_none(), "the campaign ends the check");
+}
+
 /// A check's tag is a round the node never campaigns at: it raises the
 /// round floor over it, so a campaign once the check is over sits strictly
 /// above it, and a late answer to the check is never a campaign's. A

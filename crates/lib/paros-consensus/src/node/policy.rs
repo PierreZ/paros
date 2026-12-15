@@ -99,7 +99,8 @@ impl ColocatedNode {
     /// same path a timeout takes) at a round above `seen.round`. A no-op on
     /// the leader, on a campaign that still waits on its matchmakers (its
     /// ballot is already promised) and on a node whose retirement check is
-    /// open (the check is asked again).
+    /// open while its campaign configuration leaves it out (the check is
+    /// asked again).
     ///
     /// Always sound: any node may campaign at any time, at any fresh round,
     /// and a campaign costs availability only. Paxos safety never depends on

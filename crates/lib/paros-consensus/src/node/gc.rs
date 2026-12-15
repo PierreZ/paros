@@ -397,7 +397,8 @@ impl ColocatedNode {
 
     /// Whether [`ColocatedNode::may_retire`] at `watermark` waits only for
     /// the matchmakers' check of the registrations that name this node (leg
-    /// 6): legs 1 to 5 hold and no probe closed under this belief yet. What
+    /// 6): legs 1 to 5 hold and no retirement check agreed under this belief
+    /// yet. What
     /// a driver reports as the `unchecked` refusal.
     ///
     /// # Panics

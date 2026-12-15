@@ -157,9 +157,9 @@ impl MatchRequest {
         request
     }
 
-    /// A **membership probe** from `from` (#173): "which configuration is in
-    /// force?", answered with the matchmaker's effective configuration and
-    /// nothing else ([`MatchOutcome::Probed`]). It registers nothing, so it
+    /// A query from `from` that registers nothing (#173), answered with
+    /// [`MatchOutcome::Probed`]: the registrations that name `from` and the
+    /// floor of a retirement check. It registers nothing, so it
     /// leaves no record a later campaign's `H_b` must cover; `ballot` only
     /// names the probe so its answers can be told apart, and `believed` is
     /// the configuration the prober holds, carried for observability.

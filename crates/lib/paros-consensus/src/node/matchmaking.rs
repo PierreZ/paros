@@ -40,10 +40,10 @@
 //! has landed at a **matchmaker quorum** — before, and independently of,
 //! any Phase 1 or Phase 2 the new acceptor set ever completes. From then on,
 //! quorum intersection puts that record in every later campaign's histories,
-//! and the effective configuration every ordinary campaign must register is
-//! the **highest-ballot reconfiguration registration** those histories name
-//! (`Matchmaking::effective`; a campaign never abandons on it, #1779
-//! (remove the membership probe)). Three
+//! and the campaign tallies the **highest-ballot reconfiguration
+//! registration** those histories name (`Matchmaking::effective`, observed
+//! only; a campaign never abandons on it, #1779 (remove the membership
+//! probe)). Three
 //! consequences a reader must not miss:
 //!
 //! - **Durability is the matchmaker quorum's**, not the acceptors'. A
@@ -348,6 +348,11 @@ impl ColocatedNode {
             self.config.has_matchmakers(),
             "only a matchmaker deployment checks a retirement"
         );
+        // With no leader, the election clock asks the check again
+        // (`on_check_leader`).
+        if self.leader.is_none() {
+            return;
+        }
         if self.query.tick_clock(self.election_timeout) {
             probe!(
                 reachable,
@@ -716,8 +721,7 @@ impl ColocatedNode {
 
     /// The `Registered` half of [`ColocatedNode::on_match_reply`]: union this
     /// matchmaker's history, and once a quorum has registered the ballot,
-    /// either adopt an effective configuration this campaign is stale against
-    /// or hand `H_b` to Phase 1.
+    /// hand `H_b` to Phase 1.
     ///
     /// # Panics
     ///
@@ -776,7 +780,7 @@ impl ColocatedNode {
         probe!(
             sometimes,
             self.pool.len() > before,
-            "matchmaking: a campaign meets a configuration outside the pool"
+            "matchmaking: a campaign's prior configuration grows the pool"
         );
         assert!(
             prior.iter().all(|c| self.pooled_all(c)),
@@ -823,8 +827,8 @@ impl ColocatedNode {
         let Some(check) = self.query.check_mut() else {
             return;
         };
-        // `on_match_reply` hands an outsider's answer to
-        // `fold_late_successor`: only a member of the set reaches here.
+        // `fold_check_answer` drops the answer of a matchmaker outside the
+        // set in force: only a member of the set reaches here.
         assert!(
             matchmakers.contains(matchmaker),
             "a retirement check folds only a member's answer"

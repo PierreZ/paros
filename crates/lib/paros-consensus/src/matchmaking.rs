@@ -44,8 +44,9 @@
 //! has landed at a matchmaker quorum — before, and independently of, any
 //! Phase 1 or Phase 2 under the new acceptor set. From then on quorum
 //! intersection puts that record in every later campaign's histories, and
-//! the effective configuration every ordinary campaign must register is the
-//! **highest-ballot reconfiguration registration** those histories name.
+//! the campaign tallies the **highest-ballot reconfiguration registration**
+//! those histories name (`Matchmaking::effective`, observed only; a campaign
+//! registers its stored configuration and never abandons on it).
 //! Beliefs never count: the ledger also records every candidate's belief,
 //! and "adopt the newest registration" made two candidates re-adopt each
 //! other's abandoned beliefs and flip-flop forever. GC collects the flagged

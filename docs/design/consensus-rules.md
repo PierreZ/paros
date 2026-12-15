@@ -13,8 +13,7 @@ these rules updates this page.
   a promise quorum of **every** configuration in `H_b` — never `quorum(union)` — and Phase 2
   addresses `C_b` alone. A refusal counts as no answer (MMP §3.2, f + 1 `MatchB`; #1677 (wait
   for f + 1 MatchB)): the campaign ends only once the matchmakers that did not refuse cannot make
-  a quorum, or at once when the refusal names a later matchmaker set. A membership probe counts
-  a refusal the same way, so a member that lags behind the set never holds a probe back. A
+  a quorum, or at once when the refusal names a later matchmaker set. A
   refusal raises the round floor at once. A slow campaign is re-asked on election timeouts, never abandoned by the clock.
 - **A belief is not a fact.** A registration is a belief (an ordinary campaign) or a
   reconfiguration; the **effective configuration** is the highest-ballot reconfiguration the
@@ -77,9 +76,9 @@ these rules updates this page.
   released node)). The fence is durable and covers registrations of other nodes too (#1002 (retire fence gaps)): the registration fence is a node scalar
   (`WriteOp::RegistrationFence`, read back at boot), and a sixth leg needs every matchmaker
   of the set in force to have agreed, under the node's belief, that no registration at or above
-  the floor names it (a membership probe whose answers carry `named` and echo the check's
-  floor in `retiring`, so a plain probe's late answer at a tag that a restart drew again is
-  no agreement, #1686 (stale probe answer); `check_retirement`, a
+  the floor names it (a `Retire` request whose answers carry `named` and echo the check's
+  floor in `retiring`, so a late answer at a tag that a restart drew again is no agreement,
+  #1686 (stale probe answer); `check_retirement`, a
   `Retire` refused `unchecked` until then). Each matchmaker that agrees records the node as
   retired, durably, before it answers, and refuses every later registration naming it
   (`MatchRefusal::Retired`); the record crosses a handover as a union.

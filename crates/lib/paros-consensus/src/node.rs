@@ -321,7 +321,9 @@ pub struct ColocatedNode {
     /// The **addressable pool** in force (#189): every node this one follows,
     /// counts and answers — `Config::pool` at boot, grown at runtime by
     /// [`ColocatedNode::extend_pool`] as the deployment's node registry
-    /// admits nodes. Grow-only, sorted and deduplicated, a superset of every
+    /// admits nodes, and by the members of a campaign's prior
+    /// configurations (`H_b`, MMP §3.2), which its Phase 1 must address.
+    /// Grow-only, sorted and deduplicated, a superset of every
     /// configuration this node has adopted. Volatile: a restart boots from
     /// `Config::pool` again and the driver extends it anew.
     pool: Vec<NodeId>,
