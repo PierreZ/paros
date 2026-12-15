@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* Two rules of the recovery of Compartmentalized Paxos that the paper and *)
 (* frankenpaxos do not give, on the acceptor grid (#1787 (Compartmentalized *)
-(* C1), which took in #1782 (C0a)).                                        *)
+(* C1)).                                                                   *)
 (*                                                                         *)
 (* The protocol around them is the paper's and frankenpaxos's, and this    *)
 (* model only abstracts it (the safety of Multi-Paxos on a grid is checked *)
@@ -27,14 +27,15 @@
 (*   "counter"  a control, frankenpaxos's round robin: one counter, one    *)
 (*              more for each `Phase2a`, over the same pairs. A round that *)
 (*              proposes the same NS slots again moves each slot NS pairs  *)
-(*              on. When NS and NP * Cols share a factor, a slot never     *)
-(*              meets some pairs: with NP = 2 and NS = 2, slot 0 always    *)
-(*              goes to the same proxy.                                    *)
+(*              on. The lowest slot that is not chosen holds the chosen    *)
+(*              watermark down, so each new round proposes the same slots  *)
+(*              again: with NP = 2 and NS = 2, that slot can keep the same *)
+(*              proxy at every round.                                      *)
 (*   "lockstep" a control: one counter for each `Phase2a`, proxy k % NP    *)
 (*              and column k % Cols: with NP = Cols, proxy i always goes   *)
 (*              with column i.                                             *)
-(*   "fixed"    a control, the code before #1787: proxy s % NP and column  *)
-(*              s % Cols at every round.                                   *)
+(*   "fixed"    a control: proxy s % NP and column s % Cols at every       *)
+(*              round.                                                     *)
 (*                                                                         *)
 (* Rule 2, a replica below the chosen watermark. The leader keeps the      *)
 (* highest `ChosenWatermark` of the replicas, and a new round proposes no  *)
@@ -45,7 +46,8 @@
 (*                                                                         *)
 (* At the start, at most f acceptors (`DownSets`) and at most one proxy    *)
 (* are down for good, and the network may lose `Losses` messages of Phase  *)
-(* 2. The network is partly synchronous: a replica's recover timer fires   *)
+(* 2 or `Commit`s. The leader sends the `Phase2a`s of a round in slot     *)
+(* order. The network is partly synchronous: a replica's recover timer fires   *)
 (* only once the round of its slot cannot end. The leader has `NB` rounds; *)
 (* the checks give it enough for the worst case of the rule of paros.      *)
 (***************************************************************************)
@@ -141,6 +143,7 @@ Up(x) == x.proxy \notin downP /\ Column(x.col) \cap downA = {}
 Propose(s) ==
   /\ s >= wm1
   /\ sent[s] = NoPair
+  /\ \A t \in Slots : wm1 <= t /\ t < s => sent[t] # NoPair
   /\ LET x == Picked(s) IN
        /\ sent' = [sent EXCEPT ![s] = x]
        /\ ctr' = IF Pick \in {"counter", "lockstep"} THEN ctr + 1 ELSE ctr
@@ -158,9 +161,11 @@ Propose(s) ==
              /\ UNCHANGED <<chosen, learned, lostTo>>
   /\ UNCHANGED <<round, wm1, cw, downA, downP>>
 
-\* Replica r learns slot s from replica q (rule 2).
+\* Replica r learns slot s, below the leader's chosen watermark, from
+\* replica q (rule 2). Above it, a hole heals by `Recover`.
 PeerLearn(r, q, s) ==
   /\ PeerCatchUp
+  /\ s < cw
   /\ s \notin learned[r]
   /\ s \in learned[q]
   /\ learned' = [learned EXCEPT ![r] = @ \cup {s}]

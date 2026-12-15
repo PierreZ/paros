@@ -6,7 +6,7 @@
 #
 # A grid of 2 x 2 (f = 1), two proxies, two replicas, two slots unless the
 # comment says otherwise. Any one acceptor and any one proxy may be down for
-# good, and the network may lose one message of Phase 2. The leader has 8
+# good, and the network may lose one message of Phase 2 or one `Commit`. The leader has 8
 # rounds: the rule of paros needs at most 4 to meet the one up pair of a
 # proxy and a column, and 4 more after a loss.
 #
@@ -17,11 +17,14 @@
 live           pass       ci
 live_three     pass       ci
 live_wide      pass       ci
-# The controls of rule 1. The frankenpaxos counter: each round proposes the
-# two slots again, so slot 1 always goes to the same proxy (the trace keeps
-# it on the down proxy for 16 rounds too). One counter for the proxy and the
-# column: proxy i always goes with column i (one slot). The code before
-# #1787: the same pair at every round.
+# The controls of rule 1. A liveness counterexample stutters at some round
+# up to NB, so the counter control gets 16 rounds, twice what the rule of
+# paros needs. The frankenpaxos counter: slot 0 is not chosen, so it holds the
+# chosen watermark at 0, each round proposes both slots again, the counter
+# moves two pairs on, and slot 0 keeps the down proxy at every round. One
+# counter for the proxy and the column: proxy i always goes with column i
+# (one slot). Proxy `s % NP` and column `s % Cols`: the same pair at every
+# round.
 live_counter   violation  ci
 live_lockstep  violation  ci
 live_fixed     violation  ci

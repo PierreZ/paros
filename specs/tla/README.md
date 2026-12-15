@@ -1377,26 +1377,25 @@ checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen
 ### `grid-recover/`: recovery by a new round, for #1787 (Compartmentalized C1)
 
 The model of two rules that the paper (SRSM) and frankenpaxos do not give. The rest of the
-recovery is theirs and needs no model of its own (Pierre, 2026-12-15: a move back to the paper
-needs no new model): nobody re-sends a `Phase2a`, a replica with a hole sends `Recover`, the
+recovery is theirs and needs no model of its own, since a rule of the paper is no departure: nobody re-sends a `Phase2a`, a replica with a hole sends `Recover`, the
 leader runs Phase 1 at a higher round, and its `Phase1a` carries the replicas' highest
 `ChosenWatermark`. `GridRecover.tla` abstracts that protocol: a round of a slot ends when its
 proxy and its whole column are up and no message of it is lost. One acceptor and one proxy may
-be down for good, and the network may lose one message of Phase 2. `Ends`: every replica learns
+be down for good, and the network may lose one message of Phase 2 or one `Commit`. `Ends`: every replica learns
 every slot.
 
 Rule 1: the paper draws the proxy and the column of each `Phase2a` at random, and the core has
 no random source. The rule: at its n-th round, the leader sends slot s to pair k = s + n (proxy
 `k % proxies`, column `(k / proxies) % cols`). Rule 2: a new round proposes nothing below the
 leader's chosen watermark, so a replica that lost such a `Commit` learns the slot from another
-replica, and the leader ignores a `Recover` below its chosen watermark.
+replica (only below the watermark: above it, a hole heals by `Recover`), and the leader ignores a `Recover` below its chosen watermark.
 
 | Check | Rule | Result |
 |---|---|---|
 | `live`, `live_three`, `live_wide` | the rules of paros; two slots, three slots, a grid of 2 x 3 | pass |
-| `live_counter` | frankenpaxos's counter, one more for each `Phase2a` | violation: each round proposes the same two slots, so slot 1 always goes to the same proxy |
+| `live_counter` | frankenpaxos's counter, one more for each `Phase2a` | violation, at 16 rounds: slot 0 holds the chosen watermark at 0, so each round proposes both slots again and slot 0 keeps the down proxy |
 | `live_lockstep` | one counter for the proxy and the column | violation: proxy i always goes with column i |
-| `live_fixed` | proxy `s % proxies` and column `s % cols` at every round (the code before #1787) | violation |
+| `live_fixed` | proxy `s % proxies` and column `s % cols` at every round (the code today) | violation |
 | `live_nopeer` | no replica learns from another | violation: a replica stays below the chosen watermark |
 | `reach_last`, `reach_lag` | reachability | violation |
 
