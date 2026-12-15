@@ -191,7 +191,7 @@ VARIABLES
   reg,      \* matchmaker: its registrations, <<ballot, configuration>>
   wm,       \* matchmaker: its GC watermark
   answers,  \* ballot: the matchmakers' answers, [mm, hist, w]
-  matched,  \* ballot: TRUE once its matchmaking closed
+  matched,  \* ballot: the matchmakers its matchmaking closed on ({} before)
   hist,     \* ballot: H_b, the configurations of its Phase 1
   retired,  \* the nodes that retired
   \* The compaction floor and CTRL.
@@ -240,7 +240,7 @@ TypeOK ==
   /\ cfg \in [Ballots -> SUBSET Acceptors]
   /\ reg \in [Matchmakers -> SUBSET Entry]
   /\ wm \in [Matchmakers -> 0..NB]
-  /\ matched \in [Ballots -> BOOLEAN]
+  /\ matched \in [Ballots -> SUBSET Matchmakers]
   /\ hist \in [Ballots -> SUBSET SUBSET Acceptors]
   /\ retired \subseteq Acceptors
   /\ floor \in [Acceptors -> 0..NS]
@@ -273,7 +273,7 @@ Init ==
   /\ reg = [m \in Matchmakers |-> {}]
   /\ wm = [m \in Matchmakers |-> 0]
   /\ answers = [b \in Ballots |-> {}]
-  /\ matched = [b \in Ballots |-> FALSE]
+  /\ matched = [b \in Ballots |-> {}]
   /\ hist = [b \in Ballots |-> {}]
   /\ retired = {}
   /\ floor = [a \in Acceptors |-> 0]
@@ -329,19 +329,32 @@ Union(S) ==
   LET w == IF S = {} THEN 0 ELSE Max({r.w : r \in S})
   IN {e[2] : e \in {e \in UNION {r.hist : r \in S} : e[1] >= w}}
 
+\* The matchmaker answers that the matchmaking of ballot b closed on. An
+\* answer that came later is not of them: a ballot that only such answers
+\* name is registered at no matchmaker of the closing quorum, each of
+\* which refuses it from then on (`MatchCheck`), so it never closes its own
+\* matchmaking, never prepares and holds no vote.
+Closed(b) == {r \in answers[b] : r.mm \in matched[b]}
+
 \* Configuration c of the history of ballot b that only abandoned ballots
-\* registered, given the messages M: the owner of each such ballot x
-\* promised b and x never won Phase 1. `Win` needs the owner's promise at
+\* registered, given the messages M: the owner of each such ballot x of
+\* the closing answers promised b and x never won Phase 1. `Win` needs the owner's promise at
 \* x, so x never wins once its owner promised b: x holds no vote and never
 \* gets one. The owner reports it in its promise from a durable scalar
 \* (`WriteOp::Phase2Opened`); `won` never shrinks, a restart included.
 AbandonedIn(b, c, M) ==
   /\ Matchmaking
   /\ \/ Gone = "any"
-     \/ \A r \in answers[b] : \A x \in {en[1] : en \in {en \in r.hist : en[2] = c}} :
+     \/ \A r \in Closed(b) : \A x \in {en[1] : en \in {en \in r.hist : en[2] = c}} :
           /\ x \notin won
           /\ \E m \in M : m.type = "1b" /\ m.acc = Owner[x] /\ m.bal = b
 Abandoned(b, c) == AbandonedIn(b, c, msgs)
+
+\* The owners of the ballots that the closing answers of ballot b name: a
+\* candidate asks each of them too, for its owner testimony (`Gone`), a
+\* member of a configuration of its history or not.
+Owners(b) ==
+  {Owner[x] : x \in {en[1] : en \in UNION {r.hist : r \in Closed(b)}} \cap DOMAIN Owner}
 
 \* The acceptors A hold a Phase-1 quorum for ballot b: of every
 \* configuration of its history that is not abandoned.
@@ -362,11 +375,12 @@ Select(b, c) ==
 
 \* Matchmaker m registers ballot b and answers with its registrations below
 \* b. It refuses a configuration that names a retired node. The code also
-\* refuses a ballot that it answered or that is below its watermark. Safety
-\* does not need these two, so the trace binding asks them: a GC floor is a
-\* ballot that a matchmaker quorum registered, so an answer below the
-\* highest floor cannot close a matchmaker quorum, and while a matchmaker
-\* holds a ballot, `MatchCheck` refuses it again.
+\* refuses a ballot that it answered or that is below its watermark. The
+\* skip of an abandoned configuration (`Closed`) needs `MatchCheck`: a
+\* matchmaker of a closing quorum never registers a lower ballot after it.
+\* The watermark check is for the trace binding: a GC floor is a ballot
+\* that a matchmaker quorum registered, so an answer below the highest
+\* floor cannot close a matchmaker quorum.
 Register(m, b) ==
   /\ cfg[b] # {}
   /\ MatchCheck => ~\E e \in reg[m] : e[1] >= b
@@ -400,7 +414,7 @@ Prepare(b) ==
         THEN /\ \E S \in SUBSET answers[b] :
                   /\ {r.mm : r \in S} \in MQuorums
                   /\ hist' = [hist EXCEPT ![b] = Union(S)]
-             /\ matched' = [matched EXCEPT ![b] = TRUE]
+                  /\ matched' = [matched EXCEPT ![b] = {r.mm : r \in S}]
         ELSE /\ hist' = [hist EXCEPT ![b] = {Static}]
              /\ UNCHANGED matched
      /\ phase' = [phase EXCEPT ![b] = "p1"]
@@ -428,7 +442,7 @@ Page(a, b, lo, hi) ==
       Ext(m) == [m EXCEPT !.upto = hi,
                           !.rep = [s \in Slots |-> IF lo <= s /\ s < hi THEN vote[a][s] ELSE @[s]]]
   IN /\ Live(a)
-     /\ Matchmaking => a \in UNION hist[b] \cup cfg[b]
+     /\ Matchmaking => a \in UNION hist[b] \cup cfg[b] \cup Owners(b)
      /\ FloorGuard = "nack" => lo >= floor[a]
      /\ lo <= hi /\ hi <= NS
      /\ ~Paged => hi = NS
@@ -1213,7 +1227,7 @@ ReplicaChosen ==
 \* Prepare: a ballot that started is one whose owner promised it, and a
 \* ballot whose matchmakers answered selected its configuration.
 PromisedPhase == \A b \in Ballots : phase[b] # "idle" => prom[Owner[b]] >= b
-AnsweredSelected == \A b \in Ballots : answers[b] # {} \/ matched[b] => cfg[b] # {}
+AnsweredSelected == \A b \in Ballots : answers[b] # {} \/ matched[b] # {} => cfg[b] # {}
 
 \* With one matchmaker, it answers a ballot once and keeps no registration
 \* below its watermark: it registered the ballot of its watermark, and
@@ -1228,11 +1242,12 @@ RegAboveWatermark == \A m \in Matchmakers : \A e \in reg[m] : e[1] >= wm[m]
 CfgFixed == [][\A b \in Ballots : cfg[b] # {} => cfg'[b] = cfg[b]]_vars
 
 \* With matchmakers, only the configurations of a ballot answer its
-\* `Prepare`: the members of `H_b` and of `C_b`, and its owner.
+\* `Prepare`: the members of `H_b` and of `C_b`, its owner, and the owners
+\* of the ballots of its closing answers (asked for their testimony).
 PromiseAddressed ==
   Matchmaking =>
     \A m \in msgs :
-      m.type = "1b" => m.acc \in UNION hist[m.bal] \cup cfg[m.bal] \cup {Owner[m.bal]}
+      m.type = "1b" => m.acc \in UNION hist[m.bal] \cup cfg[m.bal] \cup {Owner[m.bal]} \cup Owners(m.bal)
 
 \* The promise of a node that its ballot names (a member or the owner) is
 \* the promise of a ballot that started; without pages or matchmakers, the
