@@ -84,7 +84,8 @@ impl ColocatedNode {
     /// ([`AcceptorConfig::proxy_of`](crate::membership::AcceptorConfig::proxy_of));
     /// `None` runs the round colocated (always the answer on a deployment
     /// without proxies — the `None` arm — and for a round below the leader's
-    /// first unchosen slot, whatever the driver named).
+    /// first unchosen slot, whatever proxy of the deployment the driver
+    /// named).
     ///
     /// # Panics
     ///
@@ -96,6 +97,10 @@ impl ColocatedNode {
                 proxy.is_in(count),
                 "a delegated round names a proxy of the deployment"
             );
+        }
+        if count == 0 {
+            // A deployment without proxies runs every round colocated (#269).
+            return None;
         }
         if delegation != Delegation::Colocated && slot < self.first_unchosen() {
             // A round inside the leader's own chosen prefix: the repair of a
@@ -115,11 +120,9 @@ impl ColocatedNode {
             Delegation::Colocated => None,
             Delegation::Auto => {
                 let proxy = self.belief.config().proxy_of(slot, self.ballot.round);
-                // A proxy deployment delegates every automatic round; a
-                // deployment without proxies runs it colocated (#269).
                 assert!(
-                    proxy.is_some() == (count > 0),
-                    "auto delegation delegates exactly on a proxy deployment"
+                    proxy.is_some(),
+                    "a proxy deployment delegates every automatic round"
                 );
                 proxy
             }
