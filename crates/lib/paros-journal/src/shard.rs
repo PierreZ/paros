@@ -27,7 +27,11 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). A leader declares again
+//!   majority of the configuration (MMP §3.2). Each node also declares
+//!   its stored configuration ([`stored`]), the one it campaigns with,
+//!   from the moment it stores it: a node outside the configuration in
+//!   force can campaign with an old one long after a floor passed it. A
+//!   leader declares again
 //!   when its view changes, and every [`RENEW_BEATS`] beats, so that a late
 //!   call of a deposed leader stands only for a short time.
 //!
@@ -51,7 +55,8 @@
 //!
 //! A deposed leader that does not know it yet can declare its view for up
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a restarted
-//! node made stays declared, and a floor can end the shard of a move while
+//! node made stays declared, and a floor can end the shard of a
+//! registration while
 //! a matchmaker still holds its target as the effective configuration:
 //! these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
@@ -109,6 +114,32 @@ pub fn registration(journal: JournalId, node: NodeId, members: &[NodeId]) -> Str
         node.0,
         named.join(" ")
     )
+}
+
+/// The name of the shard of the stored configuration of `node` of
+/// `journal`: the configuration that the node campaigns with.
+#[must_use]
+pub fn stored(journal: JournalId, node: NodeId) -> String {
+    format!(
+        "journal {} stored configuration of node {}",
+        journal.0, node.0
+    )
+}
+
+/// Declares the stored configuration of `node`: its hosts `hosts`, which
+/// must keep a majority.
+pub(crate) fn declare_stored(config: &JournalConfig, node: NodeId, hosts: &[String]) {
+    shard!(
+        stored(config.journal, node),
+        keep = Keep::Majority,
+        members = hosts
+    );
+}
+
+/// Ends the shard of the stored configuration of `node`: the node never
+/// campaigns again (it retired, or its disk was lost).
+pub(crate) fn end_stored(config: &JournalConfig, node: NodeId) {
+    shard!(stored(config.journal, node), gone);
 }
 
 /// Declares the configuration `members` that `node` registered: its hosts
