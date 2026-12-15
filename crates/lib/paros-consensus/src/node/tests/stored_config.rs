@@ -1,0 +1,368 @@
+//! The stored configuration and the owner's order (#1777 (campaign with the
+//! stored configuration)), pinned at the mechanism: a node keeps the last
+//! configuration it received on disk, from an owner order or a belief it
+//! heard, campaigns with it after a restart without a probe, and any node of
+//! the pool campaigns with it, a member or not (MMP §4.2).
+
+use super::reconfigure::deployed_cluster;
+use super::*;
+use crate::contract::write::StoredConfig;
+use crate::matchmaker::{MatchPurpose, RegistrationKind};
+use crate::node::OrderResult;
+use crate::node::ReconfigureRefusal;
+
+/// The writes of one `Ready`, persisted into `storage`.
+fn persist(n: &mut ColocatedNode, storage: &mut MemStorage) -> Vec<WriteOp> {
+    let ready = n.ready();
+    let writes = ready.writes().to_vec();
+    storage.apply(&writes);
+    ready.advance();
+    writes
+}
+
+/// A beat teaches a follower a configuration: it stores it, durably, and a
+/// restart boots on it as a heard belief, with no probe and no write. Its
+/// next campaign registers it (the shape of #1795 (a restart registers the
+/// bootstrap): a node that won `{3}` keeps `{3}`).
+#[test]
+fn a_heard_configuration_is_stored_and_survives_a_restart() {
+    let mut storage = MemStorage::for_node(3, &[1, 2, 3]);
+    storage.config.nodes = [1, 2, 3].map(NodeId).to_vec();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(n.stored_config(), None, "a fresh node stores nothing");
+    let won = ballot(7, 1);
+    n.step(beat(1, won).config(cfg(&[3])));
+    let writes = persist(&mut n, &mut storage);
+    let stored = StoredConfig {
+        since: won,
+        config: cfg(&[3]),
+    };
+    assert!(
+        writes.contains(&WriteOp::StoredConfig(stored.clone())),
+        "the heard configuration is written: {writes:?}"
+    );
+    assert_eq!(n.stored_config(), Some(&stored));
+    // A second beat of the same leadership writes nothing.
+    n.step(beat(1, won).config(cfg(&[3])));
+    let writes = persist(&mut n, &mut storage);
+    assert!(
+        !writes.iter().any(|w| matches!(w, WriteOp::StoredConfig(_))),
+        "a repeat is no write"
+    );
+    // The restart.
+    let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(r.belief_source(), BeliefSource::Heard);
+    assert_eq!(*r.acceptors(), cfg(&[3]));
+    assert_eq!(r.acceptors_since(), won);
+    assert_eq!(r.stored_config(), Some(&stored));
+    assert!(r.last_member_ballot() >= won, "the member's fence follows");
+    let ready = r.ready();
+    assert!(ready.writes().is_empty(), "a boot writes nothing");
+    ready.advance();
+    fire_election(&mut r);
+    assert!(r.membership_probe().is_none(), "no probe");
+    assert_eq!(r.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut r);
+    assert!(!requests.is_empty(), "the campaign asks the matchmakers");
+    assert!(
+        requests
+            .iter()
+            .all(|(_, q)| !q.purpose.is_probe() && q.config == cfg(&[3])),
+        "the campaign registers the stored configuration, never the bootstrap"
+    );
+}
+
+/// A plain deployment stores nothing and refuses every order.
+#[test]
+fn a_plain_deployment_refuses_an_order() {
+    let mut n = node(0, &[0, 1, 2]);
+    assert_eq!(
+        n.order_configuration(&cfg(&[0, 1])),
+        OrderResult::Refused(ReconfigureRefusal::NoMatchmakers)
+    );
+    assert_eq!(n.stored_config(), None);
+    let ready = n.ready();
+    assert!(ready.writes().is_empty(), "nothing is written");
+    ready.advance();
+}
+
+/// An order names only nodes of the pool.
+#[test]
+fn an_order_outside_the_pool_is_refused() {
+    let mut n = deployed_node(1, &[0, 1, 2], &[0, 1, 2, 3], 3);
+    assert_eq!(
+        n.order_configuration(&cfg(&[0, 1, 7])),
+        OrderResult::Refused(ReconfigureRefusal::UnknownMember)
+    );
+    assert_eq!(n.stored_config(), None, "a refusal stores nothing");
+}
+
+/// A follower stores the order, durably; its next campaign registers it,
+/// and a member of nothing it orders campaigns all the same, after two
+/// election timeouts.
+#[test]
+fn a_follower_stores_an_order_and_campaigns_with_it() {
+    let mut storage = MemStorage::for_node(0, &[0, 1, 2]);
+    storage.config.nodes = (0..6).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    let ordered = cfg(&[3, 4, 5]);
+    assert_eq!(n.order_configuration(&ordered), OrderResult::Stored);
+    let writes = persist(&mut n, &mut storage);
+    assert_eq!(
+        writes,
+        vec![WriteOp::StoredConfig(StoredConfig {
+            since: Ballot::zero(),
+            config: ordered.clone(),
+        })],
+        "an order on a follower writes the stored configuration only"
+    );
+    assert_eq!(
+        n.order_configuration(&ordered),
+        OrderResult::Stored,
+        "a repeated order is stored already"
+    );
+    assert!(
+        persist(&mut n, &mut storage).is_empty(),
+        "and writes nothing"
+    );
+    // The restart boots on the order.
+    let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(*r.acceptors(), ordered);
+    fire_election(&mut r);
+    assert_eq!(
+        r.role(),
+        NodeRole::Follower,
+        "an outsider waits a second timeout"
+    );
+    fire_election(&mut r);
+    assert_eq!(r.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(&mut r);
+    assert!(
+        requests
+            .iter()
+            .all(|(_, q)| !q.purpose.is_probe() && q.config == ordered),
+        "the campaign registers the order"
+    );
+}
+
+/// A leader that gets an order moves to it at once: a reconfiguration
+/// (frankenpaxos's `ForceReconfiguration`). An order of the configuration in
+/// force is only stored.
+#[test]
+fn a_leader_moves_to_an_order() {
+    let (mut nodes, _) = deployed_cluster();
+    assert!(nodes[0].is_leader());
+    let current = nodes[0].acceptors().clone();
+    assert_eq!(
+        nodes[0].order_configuration(&current),
+        OrderResult::Stored,
+        "the configuration in force is only stored"
+    );
+    assert!(nodes[0].is_leader());
+    let ordered = cfg(&[0, 1, 3]);
+    let result = nodes[0].order_configuration(&ordered);
+    assert!(
+        matches!(result, OrderResult::Started(b) if b == nodes[0].ballot()),
+        "{result:?}"
+    );
+    assert_eq!(nodes[0].role(), NodeRole::Candidate);
+    assert_eq!(
+        nodes[0].stored_config().map(|s| s.config.clone()),
+        Some(ordered.clone())
+    );
+    let requests = drain_match_requests(&mut nodes[0]);
+    assert!(
+        requests.iter().all(|(_, q)| q.config == ordered
+            && q.purpose == MatchPurpose::Register(RegistrationKind::Reconfiguration)),
+        "the order runs as a reconfiguration"
+    );
+}
+
+/// A leader whose reconfiguration is refused still stores the order: the
+/// owner sends it again, and the node's next campaign registers it.
+#[test]
+fn a_leader_that_cannot_move_now_still_stores_the_order() {
+    let (mut nodes, mut mms) = deployed_cluster();
+    close_window(&mut nodes, 0);
+    assert!(matches!(
+        nodes[0].reconfigure(&cfg(&[0, 1, 3])),
+        ReconfigureResult::Started(_)
+    ));
+    let requests = drain_match_requests(&mut nodes[0]);
+    for reply in matchmake(&mut mms, requests) {
+        nodes[0].on_match_reply(reply);
+    }
+    pump(&mut nodes, 0);
+    assert!(nodes[0].is_leader());
+    // {0, 3} is a majority of {0, 1, 3}, not of {0, 1, 2}, still in force.
+    close_window_alone(&mut nodes[0], &[3]);
+    let ordered = cfg(&[0, 1, 4]);
+    assert_eq!(
+        nodes[0].order_configuration(&ordered),
+        OrderResult::Refused(ReconfigureRefusal::Unproven)
+    );
+    assert!(nodes[0].is_leader(), "a refused move keeps the leadership");
+    assert_eq!(
+        nodes[0].stored_config(),
+        Some(&StoredConfig {
+            since: Ballot::zero(),
+            config: ordered,
+        })
+    );
+}
+
+/// The order holds on a follower with no restart: its next campaign, two
+/// election timeouts later, registers it.
+#[test]
+fn a_follower_campaigns_with_an_order_without_a_restart() {
+    let (mut nodes, _) = deployed_cluster();
+    let follower = &mut nodes[3];
+    assert!(!follower.is_leader());
+    let ordered = cfg(&[0, 1, 4]);
+    assert_eq!(follower.order_configuration(&ordered), OrderResult::Stored);
+    follower.ready().advance();
+    fire_election(follower);
+    assert_eq!(follower.role(), NodeRole::Follower, "an outsider waits");
+    fire_election(follower);
+    assert_eq!(follower.role(), NodeRole::Candidate);
+    let requests = drain_match_requests(follower);
+    assert!(
+        !requests.is_empty()
+            && requests
+                .iter()
+                .all(|(_, q)| !q.purpose.is_probe() && q.config == ordered),
+        "the campaign registers the order: {requests:?}"
+    );
+}
+
+/// An order that the matchmakers refuse after it was stored (one of them
+/// holds node 4 retired, so no quorum can take it) is no panic: the next
+/// election timeout probes again, and the probe falls back.
+#[test]
+fn an_order_the_matchmakers_refuse_later_is_probed_again() {
+    let (mut nodes, _) = deployed_cluster();
+    assert_eq!(
+        nodes[1].order_configuration(&cfg(&[0, 1, 4])),
+        OrderResult::Stored
+    );
+    nodes[1].ready().advance();
+    nodes[1].retired_heard.hear(MatchmakerId(0), NodeId(4));
+    nodes[1].retired_heard.hear(MatchmakerId(1), NodeId(4));
+    fire_election(&mut nodes[1]);
+    assert!(
+        nodes[1].membership_probe().is_some(),
+        "the order is probed again"
+    );
+    assert_eq!(nodes[1].role(), NodeRole::Follower);
+}
+
+/// An outsider whose campaign waits on its matchmakers keeps one election
+/// timeout, its retry cadence; with no campaign open it waits two.
+#[test]
+fn an_outsider_with_an_open_campaign_keeps_one_timeout() {
+    let (mut nodes, _) = deployed_cluster();
+    let follower = &mut nodes[3];
+    assert_eq!(
+        follower.order_configuration(&cfg(&[0, 1, 4])),
+        OrderResult::Stored
+    );
+    follower.ready().advance();
+    let timeout = follower.election_timeout;
+    assert_eq!(follower.election_window(), 2 * timeout);
+    follower.campaign();
+    assert!(follower.matchmaking.is_some());
+    assert_eq!(follower.election_window(), timeout);
+}
+
+/// An order that no matchmaker quorum can register (a majority holds node 4
+/// retired) is refused and stores nothing: a campaign on it could never end
+/// (#1692 (no leader after a check of a named node)).
+#[test]
+fn an_order_no_matchmaker_quorum_can_take_is_refused() {
+    let (mut nodes, _) = deployed_cluster();
+    let before = nodes[1].stored_config().cloned();
+    for m in 0..2 {
+        nodes[1].retired_heard.hear(MatchmakerId(m), NodeId(4));
+    }
+    assert_eq!(
+        nodes[1].order_configuration(&cfg(&[0, 1, 4])),
+        OrderResult::Refused(ReconfigureRefusal::Retired)
+    );
+    assert_eq!(nodes[1].stored_config().cloned(), before);
+    assert!(
+        nodes[1].ready().writes().is_empty(),
+        "a refused order writes nothing"
+    );
+}
+
+/// A node retired by every matchmaker opens nothing, even when an order
+/// names it.
+#[test]
+fn a_retired_node_campaigns_on_no_order() {
+    use crate::contract::write::RetireMark;
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.nodes = (0..4).map(NodeId).collect();
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.retire_mark = RetireMark { checked: true };
+    let mut n = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(n.order_configuration(&cfg(&[1, 2, 3])), OrderResult::Stored);
+    let _ = persist(&mut n, &mut storage);
+    fire_election(&mut n);
+    n.campaign();
+    assert_eq!(n.role(), NodeRole::Follower);
+    assert!(
+        drain_match_requests(&mut n).is_empty(),
+        "a retired node asks nothing"
+    );
+}
+
+/// The driver's admission of a late node is not durable, so a boot admits
+/// the members of its stored configuration to the pool again: the node can
+/// still run the configuration it stored.
+#[test]
+fn a_stored_configuration_admits_its_late_members_at_boot() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    storage.stored_config = Some(StoredConfig {
+        since: ballot(3, 0),
+        config: cfg(&[0, 1, 9]),
+    });
+    let node = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert!(node.pool().contains(&NodeId(9)));
+    assert_eq!(node.pool().len(), 4);
+    assert_eq!(
+        node.stored_config().map(|s| &s.config),
+        Some(&cfg(&[0, 1, 9]))
+    );
+}
+
+/// Write half of the pair: the core writes a stored configuration only when
+/// it changes.
+#[test]
+#[should_panic(expected = "a stored configuration is written only when it changes")]
+fn a_repeated_stored_configuration_write_is_refused() {
+    let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
+    storage.config.matchmakers = (0..3).map(MatchmakerId).collect();
+    let write = WriteOp::StoredConfig(StoredConfig {
+        since: ballot(3, 0),
+        config: cfg(&[0, 1, 2]),
+    });
+    storage.apply(std::slice::from_ref(&write));
+    storage.apply(&[write]);
+}
+
+/// The stored configuration is fsync'd before the batch's messages leave.
+#[test]
+fn a_stored_configuration_needs_a_sync() {
+    let write = WriteOp::StoredConfig(StoredConfig {
+        since: Ballot::zero(),
+        config: cfg(&[0]),
+    });
+    assert!(write.needs_sync());
+    assert_eq!(
+        crate::contract::MustSync::for_batch(&[write]),
+        crate::contract::MustSync::Sync
+    );
+}

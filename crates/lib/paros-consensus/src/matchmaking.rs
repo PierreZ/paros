@@ -57,7 +57,8 @@
 //!
 //! [`MembershipProbe`] is the phase's registration-free sibling (#173): the
 //! tally of a node that is *not* campaigning — one whose belief is only the
-//! bootstrap default, or a heard belief that leaves it outside (#270) — and
+//! bootstrap default and who stores no configuration, or whose stored
+//! configuration no matchmaker quorum can take (#1692) — and
 //! asks a matchmaker quorum for nothing but
 //! the effective configuration. It shares the phase's intersection argument
 //! and none of its registrations.

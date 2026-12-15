@@ -24,9 +24,6 @@ pub struct RepairCounters {
 /// #122): monotone per incarnation, observability only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MembershipCounters {
-    /// Campaigns this node declined to open because it is not a member of
-    /// the configuration it would register.
-    pub campaigns_skipped: u64,
     /// Leaderships resigned once this node's own reconfiguration removed it
     /// from the acceptor set.
     pub step_downs: u64,

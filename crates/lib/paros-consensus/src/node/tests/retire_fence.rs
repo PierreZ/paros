@@ -174,9 +174,9 @@ fn a_stale_belief_of_another_node_holds_the_removed_member() {
 }
 
 /// Gap B. Node 1 registers its belief at 13, which names it, and meets the
-/// reconfiguration at 12 that left it out. Its fence is 13. It restarts,
-/// and its membership probe adopts the configuration at 12. The fence must
-/// still be 13: the registration is still in the matchmakers' histories.
+/// reconfiguration at 12 that left it out. Its fence is 13. It restarts on
+/// the configuration at 12, which it stored. The fence must still be 13:
+/// the registration is still in the matchmakers' histories.
 #[test]
 fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
@@ -213,20 +213,16 @@ fn a_restarted_registrant_keeps_the_fence_of_its_registration() {
     });
     assert_eq!(step, MatchStep::StaleConfiguration { newest: w });
     let _ = persist(&mut n, &mut storage);
-    // The restart: the probe adopts `{0}` at `w`, and node 1 is outside.
-    let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
-    fire_election(&mut r);
-    let tag = r.membership_probe().expect("a boot probes").ballot();
-    let generation = r.matchmaker_set().expect("a set").generation;
-    let _ = persist(&mut r, &mut storage);
-    let step = r.on_match_reply(MatchReply {
-        generation,
-        ..match_reply(0, 1, tag, probe_answer(effective, None))
-    });
+    // The restart: node 1 boots on the configuration it stored, `{0}` at
+    // `w` (#1777 (campaign with the stored configuration)), and is outside.
+    let r = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(r.belief_source(), BeliefSource::Heard);
+    assert_eq!(*r.acceptors(), cfg(&[0]));
     assert!(
-        matches!(step, MatchStep::ProbeClosed { member: false, .. }),
-        "{step:?}"
+        r.membership_probe().is_none(),
+        "a stored configuration needs no probe"
     );
+    let mut r = r;
     assert_eq!(r.acceptors_since(), w);
     assert!(
         r.last_member_ballot() >= b,
@@ -438,8 +434,8 @@ fn retire_node_2(
 /// process restarts from the kept store before the driver shuts it down.
 /// The boot reads the checked mark and keeps it: nothing asks the
 /// matchmakers to take the node back, and every matchmaker still refuses a
-/// registration that names it. The node's probe finds it outside, and it
-/// never campaigns.
+/// registration that names it. The node boots on the configuration it
+/// stored, which leaves it outside, and it never campaigns.
 #[test]
 fn a_retired_node_that_boots_again_stays_retired() {
     let mut mms = registries(3);
@@ -447,28 +443,18 @@ fn a_retired_node_that_boots_again_stays_retired() {
     let (_, old, _, generation) = retire_node_2(&mut mms, &mut storage);
     let mut r = ColocatedNode::new(&storage, Limits::DEFAULT);
     assert_eq!(r.retire_mark(), RetireMark { checked: true });
-    fire_election(&mut r);
-    let ready = r.ready();
-    let writes = ready.writes().to_vec();
-    storage.apply(&writes);
-    let requests = ready.match_requests().to_vec();
-    ready.advance();
-    assert!(
-        !writes.iter().any(|w| matches!(w, WriteOp::RetireMark(_))),
-        "a boot writes no retire mark"
-    );
-    assert!(!requests.is_empty(), "the boot probes its membership");
-    assert!(
-        requests
-            .iter()
-            .all(|(_, q)| q.purpose == MatchPurpose::Probe),
-        "the boot only probes"
-    );
-    for reply in matchmake(&mut mms, requests) {
-        let _ = r.on_match_reply(reply);
-        let _ = persist(&mut r, &mut storage);
+    // Two election timeouts: a node outside its stored configuration waits
+    // two, and a retired node opens nothing at either.
+    for _ in 0..2 {
+        fire_election(&mut r);
+        let ready = r.ready();
+        let writes = ready.writes().to_vec();
+        let requests = ready.match_requests().to_vec();
+        ready.advance();
+        assert!(writes.is_empty(), "a retired node writes nothing");
+        assert!(requests.is_empty(), "a retired node asks no matchmaker");
     }
-    assert!(!r.is_acceptor(), "the probe finds node 2 outside");
+    assert!(!r.is_acceptor());
     assert_eq!(
         r.role(),
         NodeRole::Follower,
@@ -599,10 +585,18 @@ fn a_plain_probe_answer_from_before_a_crash_is_no_retirement_agreement() {
     }
     n2.step(beat(0, w).config(new.clone()));
     let _ = persist(&mut n2, &mut storage);
-    // A plain re-probe on the election clock: the node is outside.
-    fire_election(&mut n2);
-    let plain = persist(&mut n2, &mut storage);
-    assert!(!plain.is_empty(), "an outsider re-probes");
+    // A plain probe of an incarnation that stored no configuration (the
+    // store lost the write before the crash): a boot on the bootstrap
+    // probes its membership on the election clock.
+    // It promised the leader's ballot `w`, so its probe draws the tag that
+    // the check after the crash draws again.
+    let mut lost = storage.clone();
+    lost.stored_config = None;
+    lost.hard_state.max_promised_ballot = w;
+    let mut early = ColocatedNode::new(&lost, Limits::DEFAULT);
+    fire_election(&mut early);
+    let plain = persist(&mut early, &mut lost);
+    assert!(!plain.is_empty(), "a bootstrap belief probes");
     assert!(plain.iter().all(|(_, q)| q.purpose == MatchPurpose::Probe));
     let tag = plain[0].1.ballot;
     let stale = matchmake(

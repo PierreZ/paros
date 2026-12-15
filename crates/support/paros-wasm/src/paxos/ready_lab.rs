@@ -481,6 +481,19 @@ fn write_view(op: &WriteOp) -> WriteView {
             }
             .to_string(),
         ),
+        WriteOp::StoredConfig(stored) => (
+            "StoredConfig",
+            format!(
+                "keep {:?} at {}",
+                stored
+                    .config
+                    .members()
+                    .iter()
+                    .map(|n| n.0)
+                    .collect::<Vec<_>>(),
+                show_ballot(stored.since)
+            ),
+        ),
     };
     WriteView {
         kind: kind.into(),

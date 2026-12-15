@@ -184,6 +184,8 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
+| Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | to be built in #1787 (Compartmentalized C1), which removes `grid-move/` | `grid-recover/` | #1787, model done |
+| The retirement guard when an owner chooses each configuration (full Matchmaker Paxos: the journal controller picks C_i, a node campaigns with the configuration it stores) | `node/gc.rs` (`may_retire`), `matchmaker.rs` (the check and the tombstones) | `owner-config/` | #1776 (owner-chosen configurations), done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
@@ -225,6 +227,50 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
+
+### `owner-config/`: the retirement guard when an owner chooses each configuration, for #1776
+
+Matchmaker Paxos lets "an admin or external service" choose the configuration C_i of a round
+(MMP §4.2). In full Matchmaker Paxos in paros, that owner is the journal controller, and a node
+campaigns with the last configuration that it stores (from an owner order or a leader's beat). No
+node learns a configuration from the matchmakers. The paper's retirement rule (shut down an
+acceptor that the configuration of an effective GC floor does not name) is not live: a campaign
+can register a configuration above a move, and the leader of the move then retires the members
+of that configuration. Every later campaign that hears that registration needs a Phase-1 quorum
+of a configuration with too few live members (the trace of 2026-12-08). paros keeps one guard for
+this, and the model selects it.
+
+The model is single-decree Matchmaker Paxos with values and votes, the matchmaking of MMP §3.2,
+GC as MMP §3.4, and a retirement. `Assign` gives each ballot any configuration: two owners, an
+owner that restarted and a node with an old stored configuration can each name any
+configuration. Constants:
+
+| Constant | Values |
+|---|---|
+| `Retire` | `all`: every matchmaker checks that it keeps no registration at or above the floor that names the acceptor, records it as retired (a tombstone) and refuses later registrations that name it. `paper`: the effective floor alone. `all_notomb`: the check at every matchmaker, no tombstone. `quorum`: the check and the tombstone at a matchmaker quorum. |
+| `Source` | `owner`: any configuration. `read`: the paper's choice, the newest registration of a matchmaker quorum (an operator's move names no retired acceptor). |
+
+The invariants are `Agreement`, `Electable` (each configuration that a matchmaker quorum gives a
+new campaign keeps a live Phase-1 quorum) and `Orderable` (some configuration keeps a live
+Phase-1 quorum and a matchmaker quorum holds none of its acceptors retired, so an owner can always
+order a configuration that wins).
+
+Results (`owner-config/checks.txt`, three matchmakers, two ballots, one-acceptor
+configurations): only `all` passes; `paper`, `all_notomb`, `quorum` and `read_paper` break
+`Electable`. So the guard of the code today (leg 6 of `may_retire`, the check at every matchmaker
+with tombstones) stays. A shutdown in the model needs only leg 6 and the effective floor: the
+model has no effective configuration, no stale-belief abort and no abandoned-ballot skip, and
+`Agreement` and `Electable` hold without them. What the model does not check:
+
+- It has no crash of an acceptor and no liveness property. The abandoned-ballot skip (PR #1064
+  (gone-node gap)) is for a registration that names a crashed node, so this model does not decide
+  it; step 4 (#1779) decides it.
+- `NoRevert` of the 2026-12-08 model does not apply: an owner may choose an older configuration.
+- It says nothing on legs 4 and 5 of `may_retire` (the fence `last_member_ballot`, and a belief
+  bound to the watermark).
+- It does not check the stall of #1760 (overtaken reconfiguration), which is a liveness stall of
+  the membership probe and of the rule that only a member campaigns. Its control is
+  `retire-takeover/overtaken`, on the model of the code today. Step 4 removes both rules.
 
 ### `retire-fence/`: when a removed node may shut down, for #1002 (retire fence gaps)
 
@@ -1372,6 +1418,31 @@ re-sends, a bound that the leader does not know. `Ends`: the slot is chosen.
 
 The safety of a move is the safety of a Phase 2 in any column: `multi-paxos/` (`AnyQ2`, the
 checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen in any column.
+
+### `grid-recover/`: recovery by a new round, for #1787 (Compartmentalized C1)
+
+The model of two rules that the paper (SRSM) and frankenpaxos do not give. The rest of the
+recovery is theirs and needs no model of its own, since a rule of the paper is no departure: nobody re-sends a `Phase2a`, a replica with a hole sends `Recover`, the
+leader runs Phase 1 at a higher round, and its `Phase1a` carries the replicas' highest
+`ChosenWatermark`. `GridRecover.tla` abstracts that protocol: a round of a slot ends when its
+proxy and its whole column are up and no message of it is lost. One acceptor and one proxy may
+be down for good, and the network may lose one message of Phase 2 or one `Commit`. `Ends`: every replica learns
+every slot.
+
+Rule 1: the paper draws the proxy and the column of each `Phase2a` at random, and the core has
+no random source. The rule: at its n-th round, the leader sends slot s to pair k = s + n (proxy
+`k % proxies`, column `(k / proxies) % cols`). Rule 2: a new round proposes nothing below the
+leader's chosen watermark, so a replica that lost such a `Commit` learns the slot from another
+replica (only below the watermark: above it, a hole heals by `Recover`), and the leader ignores a `Recover` below its chosen watermark.
+
+| Check | Rule | Result |
+|---|---|---|
+| `live`, `live_three`, `live_wide` | the rules of paros; two slots, three slots, a grid of 2 x 3 | pass |
+| `live_counter` | frankenpaxos's counter, one more for each `Phase2a` | violation, at 16 rounds: slot 0 holds the chosen watermark at 0, so each round proposes both slots again and slot 0 keeps the down proxy |
+| `live_lockstep` | one counter for the proxy and the column | violation: proxy i always goes with column i |
+| `live_fixed` | proxy `s % proxies` and column `s % cols` at every round (the code today) | violation |
+| `live_nopeer` | no replica learns from another | violation: a replica stays below the chosen watermark |
+| `reach_last`, `reach_lag` | reachability | violation |
 
 ### `check-quorum/`: the CheckQuorum window, for #1136 (rework 6.7)
 

@@ -4,7 +4,7 @@
 use super::{
     Acceptor, AcceptorConfig, Ballot, BeliefSource, ColocatedNode, Command, Config, HardState,
     Limits, MatchmakerId, MembershipProbe, NodeId, NodeRole, Proposer, ProxyId, QuorumReads,
-    ReadBasis, Replica, Seq, Slot,
+    ReadBasis, Replica, Seq, Slot, StoredConfig,
 };
 
 impl ColocatedNode {
@@ -134,6 +134,15 @@ impl ColocatedNode {
     #[must_use]
     pub fn belief_source(&self) -> BeliefSource {
         self.belief_source
+    }
+
+    /// The configuration this node stores for its next campaign (#1777
+    /// (campaign with the stored configuration)), as the store holds it
+    /// once the pending writes land. `None` on plain Multi-Paxos and on a
+    /// node that never received one.
+    #[must_use]
+    pub fn stored_config(&self) -> Option<&StoredConfig> {
+        self.stored.as_ref()
     }
 
     /// The open membership probe, if any (#173) — read-only, like

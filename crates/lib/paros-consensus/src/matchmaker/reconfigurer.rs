@@ -12,8 +12,8 @@
 //!   | start(current = M_g, target)
 //!   v
 //! Stopping        Stop{g} -> every member of M_g; close at the f+1-th
-//!   |             StopB (a StopB naming a successor means someone already
-//!   |             won: adopt)
+//!   |             StopB (a StopB naming a chosen successor retargets the
+//!   |             run onto it)
 //!   v
 //! Bootstrapping   reconstruct (w = max watermark, H = union of histories >= w),
 //!   |             Bootstrap{g+1, target, w, H} -> every member of the target;
@@ -107,7 +107,8 @@ pub enum ReconfigurerPhase {
         /// The generation being replaced.
         old: MatchmakerSet,
         /// The proposed successor membership: the owner's own target,
-        /// which no `Stop` names.
+        /// which no `Stop` names, or the successor that the decree chose,
+        /// once a frozen member names it.
         target: Vec<MatchmakerId>,
         /// The frozen registries collected so far, one per member.
         acks: BTreeMap<MatchmakerId, JournalRegistry>,
@@ -167,7 +168,8 @@ pub enum ReconfigurerPhase {
 pub enum ReconfigurerStep {
     /// Not for the running phase: nothing changed.
     Ignored,
-    /// One more frozen registry; `remaining` more before the quorum.
+    /// One more frozen registry, or a repeat that named the chosen
+    /// successor; `remaining` more before the quorum.
     Stopped {
         /// Stop acks still needed.
         remaining: usize,
@@ -242,9 +244,8 @@ pub enum ReconfigurerStep {
         /// The chosen successor.
         successor: MatchmakerSet,
     },
-    /// The generation already has a chosen successor (learned from a frozen
-    /// member, or from a member that moved on): aborted, and the driver
-    /// should adopt `successor`.
+    /// A member already serves a later generation (it refused with that
+    /// set): aborted, and the driver should adopt `successor`.
     Superseded {
         /// The successor already chosen.
         successor: MatchmakerSet,
@@ -704,8 +705,9 @@ impl MatchmakerReconfigurer {
     /// proposer receives STOPB messages from f + 1 matchmakers, it knows
     /// that the matchmakers have effectively been shut down"): reconstruct
     /// the successor's initial state from the stop quorum and move to
-    /// `Bootstrapping`. The proposal is this reconfigurer's own target, so
-    /// an ack after the quorum adds nothing that the reconstruction needs.
+    /// `Bootstrapping`. The proposal is the run's target (its own, or the
+    /// chosen successor a frozen member named), so an ack after the quorum
+    /// adds nothing that the reconstruction needs.
     ///
     /// # Panics
     ///
@@ -1058,9 +1060,9 @@ impl MatchmakerReconfigurer {
     fn fold_stopping(&mut self, from: MatchmakerId, reply: ReconfigureOutcome) -> ReconfigurerStep {
         let ReconfigurerPhase::Stopping {
             old,
+            target,
             acks,
             decree_floor,
-            ..
         } = &mut self.phase
         else {
             unreachable!("fold_stopping runs in the Stopping phase");
@@ -1078,22 +1080,51 @@ impl MatchmakerReconfigurer {
         if generation != old.generation || !old.contains(from) {
             return ReconfigurerStep::Ignored;
         }
+        let mut retargeted = false;
         if let Some(successor) = successor {
-            self.abort();
-            return ReconfigurerStep::Superseded { successor };
+            // The decree of this generation chose `successor` (its `Chosen`
+            // reached this member, and a matchmaker records only the next
+            // generation's set). The run finishes it, whatever target it
+            // brought (`specs/tla/handover/`, `Start`: after the decree
+            // chose, an owner starts only on the chosen set): only an owner
+            // sends a bootstrap, and a member of the successor with none
+            // never activates. The decree adopts the value it finds, so the
+            // run chooses the same set. A member that already serves the
+            // successor answers a later generation, which supersedes the
+            // run.
+            if target.as_slice() != successor.members() {
+                probe!(
+                    reachable,
+                    "reconfigurer: a run finishes the successor that the decree chose"
+                );
+                *target = successor.members().to_vec();
+                retargeted = true;
+            }
+            assert!(
+                target.as_slice() == successor.members(),
+                "a run that learns the chosen successor proposes it"
+            );
         }
         if acks.contains_key(&from) {
             // A member that already answered: the freeze is
-            // idempotent, so a re-sent `Stop` is answered again and
-            // the second copy moves nothing. Reporting it as
-            // progress reset the stall clock, which is how a phase
-            // whose remaining members were all dead stayed alive
-            // for the rest of a run.
+            // idempotent, so a re-sent `Stop` is answered again and the
+            // second copy moves nothing, and is no progress for the stall
+            // clock (a phase whose remaining members are all dead must
+            // stall). A repeat that named the chosen successor moved the
+            // target: that is progress.
+            if retargeted {
+                let remaining = old.remaining(&acks.keys().copied().collect());
+                return ReconfigurerStep::Stopped { remaining };
+            }
             return ReconfigurerStep::Ignored;
         }
         // Wire hygiene: a report with a registration below its own
         // watermark moves nothing.
         if !registry.holds_nothing_below() {
+            if retargeted {
+                let remaining = old.remaining(&acks.keys().copied().collect());
+                return ReconfigurerStep::Stopped { remaining };
+            }
             return ReconfigurerStep::Ignored;
         }
         *decree_floor = (*decree_floor).max(decree_promised);

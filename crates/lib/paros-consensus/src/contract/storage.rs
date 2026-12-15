@@ -2,7 +2,7 @@
 
 use crate::contract::config::Config;
 use crate::contract::hard_state::HardState;
-use crate::contract::write::RetireMark;
+use crate::contract::write::{RetireMark, StoredConfig};
 use crate::journal::Command;
 use crate::journal::state::JournalState;
 use crate::types::{Ballot, Slot};
@@ -25,12 +25,13 @@ use crate::types::{Ballot, Slot};
 /// the storage layer's job (its boot scan), done before the core reads
 /// anything back through this port.
 ///
-/// Six methods are required. The last two serve only a deployment with
+/// Six methods are required. The last three serve only a deployment with
 /// matchmakers, and their defaults fit a deployment without them: no
 /// registration fence, and the retire mark of a node that never retired. A
 /// deployment with matchmakers persists
 /// [`WriteOp::RegistrationFence`](crate::WriteOp::RegistrationFence) and
-/// [`WriteOp::RetireMark`](crate::WriteOp::RetireMark), so its store must
+/// [`WriteOp::RetireMark`](crate::WriteOp::RetireMark) and
+/// [`WriteOp::StoredConfig`](crate::WriteOp::StoredConfig), so its store must
 /// read them back: a default that hid a persisted fence would let a node
 /// retire below a registration that names it. Each default asserts that
 /// the configuration has no matchmakers, so a store that forgot to override
@@ -123,6 +124,27 @@ pub trait Storage {
             config.id
         );
         RetireMark::default()
+    }
+
+    /// The durable **stored configuration** (#1777 (campaign with the stored
+    /// configuration), [`crate::contract::WriteOp::StoredConfig`]): the last
+    /// configuration this node received, from an owner order or a
+    /// leadership it heard. Read once at construction. A plain deployment
+    /// never writes it, and a store that never held one returns `None`: the
+    /// node boots on the bootstrap configuration.
+    ///
+    /// # Panics
+    ///
+    /// The default panics when the configuration names matchmakers: such a
+    /// store must implement this method.
+    fn stored_config(&self) -> Option<StoredConfig> {
+        let (_, config) = self.initial_state();
+        assert!(
+            !config.has_matchmakers(),
+            "node {}: a store of a deployment with matchmakers implements Storage::stored_config",
+            config.id
+        );
+        None
     }
 }
 
