@@ -1,4 +1,4 @@
-use super::{APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE, RESEND_BATCH};
+use super::{APPLY_BATCH, Limits, PROMISE_BATCH, RECOVERY_BATCH, REGISTRY_PAGE};
 
 /// The default limits run every page at its ceiling. They pass their own
 /// check.
@@ -8,14 +8,8 @@ fn the_default_limits_are_the_ceilings() {
     assert_eq!(limits, Limits::DEFAULT);
     assert_eq!(limits.recovery_page, RECOVERY_BATCH);
     assert_eq!(limits.promise_page, PROMISE_BATCH);
-    assert_eq!(limits.resend_page, RESEND_BATCH);
     assert_eq!(limits.apply_page, APPLY_BATCH);
     assert_eq!(limits.registry_page, REGISTRY_PAGE);
-    assert_eq!(
-        limits.proxy_retention,
-        u64::MAX,
-        "a proxy keeps every round by default"
-    );
     assert_eq!(limits.page_bytes, u64::MAX, "no byte budget by default");
     limits.assert_valid();
 }
@@ -26,10 +20,8 @@ fn a_page_of_one_is_valid() {
     Limits {
         recovery_page: 1,
         promise_page: 1,
-        resend_page: 1,
         apply_page: 1,
         registry_page: 1,
-        proxy_retention: 1,
         page_bytes: 1,
     }
     .assert_valid();
@@ -53,18 +45,6 @@ fn a_page_of_zero_is_refused() {
 fn a_page_above_its_ceiling_is_refused() {
     Limits {
         apply_page: APPLY_BATCH + 1,
-        ..Limits::DEFAULT
-    }
-    .assert_valid();
-}
-
-/// A retention of zero would evict a round before its first re-fan-out.
-/// The check refuses it.
-#[test]
-#[should_panic(expected = "a proxy keeps a round for at least one re-fan-out")]
-fn a_proxy_retention_of_zero_is_refused() {
-    Limits {
-        proxy_retention: 0,
         ..Limits::DEFAULT
     }
     .assert_valid();

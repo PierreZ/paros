@@ -336,11 +336,15 @@ impl ColocatedNode {
                 "a delegated Accept names a deployed proxy"
             );
         }
-        let (audience, reply_to, config) = match proxy {
+        // A delegation carries the leader's chosen watermark, so the proxy
+        // forgets its rounds below it; an acceptor-bound `Accept` carries
+        // none.
+        let (audience, reply_to, config, chosen) = match proxy {
             Some(proxy) => (
                 Audience::Proxy(proxy),
                 Party::Proxy(proxy),
                 self.wire_config(),
+                self.first_unchosen(),
             ),
             None => (
                 Audience::AcceptorsOf {
@@ -349,8 +353,15 @@ impl ColocatedNode {
                 },
                 Party::Node(me),
                 None,
+                Slot(0),
             ),
         };
+        // Every slot below the watermark is chosen, and a round opens only
+        // at a slot not chosen.
+        assert!(
+            chosen <= slot,
+            "a delegation's watermark lies at or below its slot"
+        );
         self.pending_messages.push((
             audience,
             Message::Accept {
@@ -360,6 +371,7 @@ impl ColocatedNode {
                 slot,
                 command,
                 config,
+                chosen,
             },
         ));
     }

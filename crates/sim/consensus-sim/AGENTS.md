@@ -199,7 +199,8 @@ Test only: `publish = false`, never a dependency of another crate.
   (`Fold`, `Compact`, `Trim`): a node that jumps to a trim point learns from it on, so a spec
   that dropped the jump refuses a correct learn after it. `node.rs` defines the constants of
   the nine trace specs of `specs/tla/node/`; `handover.rs` defines those of its own model. A
-  proxy round that ends with no decision (a relayed `Nack`, or an eviction of `ProxyLeader::tick`) is a `Close`. In a batch, the tracer writes the votes that
+  proxy round never closes with no decision: it stays pending until a later delegation's
+  watermark forgets it, or the proxy crashes. In a batch, the tracer writes the votes that
   are not the leader's own round and each trim jump before the learns, and each compaction
   after them: a node learns a value it holds, from its trim point on. `reads.rs` records the
   read basis, the answers and the served reads; `truncation.rs` the journal fold of each slot (`Fold`, from the first party that
@@ -228,11 +229,11 @@ Test only: `publish = false`, never a dependency of another crate.
   `Flavor::chaos_steps` chaos steps each (600; `proxy-leaders` and `retiring-handover`
   take 4,800), plus the single decree
   and the batcher. The `proxy-leaders` walk is the judge of the proxy leader: besides its
-  commits, new rounds and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
-  again, ignore a delegation, close a superseded round and evict an unanswered one
+  commits, new rounds and crashes, a proxy must ignore a duplicate delegation, ignore a
+  delegation, and forget the rounds that a watermark or a later ballot passed
   (`reach::PROXY_*`, read from `ProxyLeader::counters`). The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
   grid of `2 × 3` with every Phase 2 colocated (`grid`: a column with a node down holds its
-  rounds until the leader moves them to the next column), proxy leaders on a majority
+  rounds until a new round of the leader gives them another column), proxy leaders on a majority
   (`proxies`), every compartment on a `2 × 2` grid (`compartments`: proxies, replicas, reads,
   truncation), Multi-Paxos on five steered toward compactions (`compaction`,
   `Steer::Compacting`: a client claims an unclaimed journal and often truncates, and the first

@@ -111,6 +111,7 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
                 slot: Slot(0),
                 command: ucmd(1, 1, 1),
                 config: None,
+                chosen: Slot(0),
             }
         )],
         "a delegation is the one Accept, to the proxy, and nothing else"
@@ -170,11 +171,13 @@ fn naming_a_proxy_the_deployment_lacks_is_a_programmer_error() {
     let _ = nodes[0].propose_in(entry(1, 1, 1), None, Delegation::To(ProxyId(2)));
 }
 
-/// An election's recovery and its gap fills are never proxied: the
-/// successor holds the delegated round's record from the proxy's fan-out,
-/// its Phase 1 reports it, and the P2c re-proposal runs colocated.
+/// An election's recovery runs ordinary Phase-2 rounds, each through the
+/// proxy of the pair rule (Compartmentalized Paxos §3.1): the successor
+/// holds the delegated round's record from the proxy's fan-out, its Phase 1
+/// reports it, and the P2c re-proposal is delegated again at the new
+/// ballot, with the leader's chosen watermark.
 #[test]
-fn a_fresh_leaderships_recovery_is_never_delegated() {
+fn a_fresh_leaderships_recovery_is_delegated() {
     let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
     let p = nodes[0]
@@ -183,7 +186,7 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
         .expect("a proxy deployment");
     let _ = nodes[0].propose(entry(1, 1, 1));
     let delegation = raw(&mut nodes[0]);
-    let mut proxy = ProxyLeader::new(p, nodes[0].config(), Limits::DEFAULT);
+    let mut proxy = ProxyLeader::new(p, nodes[0].config());
     for (_, m) in delegation {
         proxy.step(m);
     }
@@ -214,54 +217,71 @@ fn a_fresh_leaderships_recovery_is_never_delegated() {
     pump(&mut nodes, 1);
     assert!(nodes[1].is_leader());
     nodes[1].set_election_timeout(NO_CHECK_QUORUM);
-    assert!(
-        nodes[1].delegated_rounds().is_empty(),
-        "the P2c re-proposal of slot 0 ran colocated"
-    );
     nodes[1].advance_recovery();
-    pump(&mut nodes, 1);
-    for n in &nodes {
-        assert_eq!(n.chosen_at(Slot(0)), Some(&ucmd(1, 1, 1)));
-    }
-    assert!(nodes[1].ballot() > ballot, "a fresh ballot");
+    let won = nodes[1].ballot();
+    assert!(won > ballot, "a fresh ballot");
+    let p2 = nodes[1]
+        .acceptors()
+        .proxy_of(Slot(0), won.round)
+        .expect("a proxy deployment");
+    assert_eq!(
+        nodes[1].delegated_rounds(),
+        vec![(Slot(0), p2)],
+        "the P2c re-proposal of slot 0 runs through a proxy"
+    );
+    assert_eq!(
+        nodes[1].proposer().rounds().by_slot()[&Slot(0)].command(),
+        &ucmd(1, 1, 1),
+        "the re-proposal carries the recovered command"
+    );
 }
 
-/// A `Nack` a proxy relays deposes the leader by the ordinary rule.
+/// An acceptor refuses a delegated round to the leader that the `Accept`
+/// names, never to the proxy (frankenpaxos), and the leader steps down by
+/// the ordinary rule.
 #[test]
-fn a_relayed_nack_deposes_the_delegating_leader() {
+fn an_acceptors_nack_of_a_delegated_round_deposes_the_leader() {
     let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
     let _ = nodes[0].propose(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]);
-    let mut proxy = ProxyLeader::new(ProxyId(0), nodes[0].config(), Limits::DEFAULT);
-    proxy.step(Message::Accept {
+    // Node 2 promised a higher ballot.
+    nodes[2].step(prepare(
+        1,
+        Ballot {
+            round: ballot.round + 1,
+            node: NodeId(1),
+        },
+    ));
+    let _ = raw(&mut nodes[2]);
+    nodes[2].step(Message::Accept {
         reply_to: Party::Proxy(ProxyId(0)),
         leader: NodeId(0),
         ballot,
         slot: Slot(0),
         command: ucmd(1, 1, 1),
         config: None,
+        chosen: Slot(0),
     });
-    let _ = proxy.ready().messages().to_vec();
-    proxy.ready().advance();
-    proxy.step(Message::Nack {
-        from: NodeId(2),
-        ballot,
-        slot: Slot(0),
-    });
-    let relayed = proxy.ready().messages().to_vec();
-    assert_eq!(relayed.len(), 1);
-    let (audience, nack) = relayed.into_iter().next().expect("one relay");
-    assert_eq!(audience, Audience::Node(NodeId(0)));
-    nodes[0].step(nack);
+    let out = raw(&mut nodes[2]);
+    let nacks: Vec<&(Audience, Message)> = out
+        .iter()
+        .filter(|(_, m)| matches!(m, Message::Nack { .. }))
+        .collect();
+    assert_eq!(nacks.len(), 1);
+    assert_eq!(
+        nacks[0].0,
+        Audience::Node(NodeId(0)),
+        "the refusal goes to the leader"
+    );
+    nodes[0].step(nacks[0].1.clone());
     assert_eq!(nodes[0].role(), NodeRole::Follower);
 }
 
-/// A leadership with an open repair probe is not settled. It runs every
-/// new round colocated, also when the driver names a proxy. When the probe
-/// closes, the named proxy gets the next round.
+/// A leadership with an open repair probe delegates its new rounds as a
+/// settled one does: every Phase 2 goes through a proxy.
 #[test]
-fn an_open_repair_probe_runs_new_rounds_colocated() {
+fn an_open_repair_probe_delegates_new_rounds() {
     let mut nodes = proxied_cluster(2);
     // Slot 0 reaches node 1 only, and is never decided.
     assert!(matches!(
@@ -291,35 +311,15 @@ fn an_open_repair_probe_runs_new_rounds_colocated() {
     else {
         panic!("the leader admits the proposal");
     };
-    assert!(
-        nodes[0].delegated_rounds().is_empty(),
-        "a node without proxies delegates no round"
-    );
+    assert!(nodes[0].delegated_rounds().contains(&(slot, ProxyId(0))));
     let out = raw(&mut nodes[0]);
     assert!(
         out.iter().any(|(audience, m)| matches!(
             (audience, m),
-            (Audience::AcceptorsOf { .. }, Message::Accept { slot: s, reply_to: Party::Node(NodeId(0)), .. })
-                if *s == slot
+            (Audience::Proxy(ProxyId(0)), Message::Accept { slot: s, .. }) if *s == slot
         )),
-        "the round runs colocated"
+        "the round goes to the proxy"
     );
-    assert!(
-        out.iter()
-            .all(|(audience, _)| !matches!(audience, Audience::Proxy(_))),
-        "nothing goes to the proxy"
-    );
-
-    // Node 1 answers the probe's re-query: the probe closes.
-    nodes[0].tick();
-    pump(&mut nodes, 0);
-    assert_eq!(nodes[0].counters().blocked_repairs, 0);
-    let ProposeResult::Accepted(next) =
-        nodes[0].propose_in(entry(1, 3, 3), None, Delegation::To(ProxyId(0)))
-    else {
-        panic!("the leader admits the proposal");
-    };
-    assert_eq!(nodes[0].delegated_rounds(), vec![(next, ProxyId(0))]);
 }
 
 /// A slot learned chosen at a ballot below the leader's own ends the round
@@ -372,4 +372,23 @@ fn a_commit_at_an_older_ballot_closes_the_round_that_proposes_the_slot_again() {
         nodes[1].proposer().rounds().by_slot().is_empty(),
         "a slot learned chosen keeps no round open"
     );
+}
+
+/// A leader's beat reaches each proxy of its configuration too, with its
+/// ballot and its commit index: a proxy forgets the rounds of a deposed
+/// leadership and the rounds below the watermark only on a beat.
+#[test]
+fn a_leaders_beat_reaches_each_proxy() {
+    let mut nodes = proxied_cluster(3);
+    let ballot = nodes[0].ballot();
+    let _ = raw(&mut nodes[0]);
+    nodes[0].tick();
+    let beaten: Vec<ProxyId> = raw(&mut nodes[0])
+        .into_iter()
+        .filter_map(|(audience, m)| match (audience, m) {
+            (Audience::Proxy(p), Message::Heartbeat { ballot: at, .. }) if at == ballot => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(beaten, vec![ProxyId(0), ProxyId(1), ProxyId(2)]);
 }

@@ -302,13 +302,19 @@ impl Cluster {
 
     /// The driver loop of a [`ProxyLeader`]. A proxy leader holds nothing
     /// durable, so its batch has no writes: it only sends. It is the peer
-    /// of no node, so its fan-out leaves no node out.
+    /// of no node, so its fan-out leaves no node out. It knows no pool:
+    /// the driver sends its `Commit`s to every node it runs.
     fn pump_proxy(&mut self, id: ProxyId) {
+        let pool: Vec<NodeId> = self
+            .disks
+            .keys()
+            .filter(|node| !self.replicas.contains_key(node))
+            .copied()
+            .collect();
         let Some(proxy) = self.proxies.get_mut(&id) else {
             return;
         };
         for _ in 0..BUDGET {
-            let pool = proxy.pool().to_vec();
             let ready = proxy.ready();
             if ready.is_empty() {
                 ready.advance();
@@ -498,9 +504,6 @@ impl Cluster {
         for replica in self.replicas.values_mut() {
             replica.tick();
         }
-        for proxy in self.proxies.values_mut() {
-            proxy.tick();
-        }
         self.settle();
     }
 
@@ -522,7 +525,7 @@ impl Cluster {
     /// Start proxy leader `id`, empty. A proxy leader is built from the
     /// description of the deployment, the same `Config` that a node has.
     pub fn restart_proxy(&mut self, id: ProxyId) {
-        let proxy = ProxyLeader::new(id, &self.deployment, Limits::DEFAULT);
+        let proxy = ProxyLeader::new(id, &self.deployment);
         assert!(
             self.proxies.insert(id, proxy).is_none(),
             "the proxy was down"

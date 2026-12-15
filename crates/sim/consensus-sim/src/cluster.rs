@@ -35,7 +35,6 @@ use std::fmt::Write as _;
 use paros_consensus::types::fnv1a;
 
 use moonpool_walk::{Cx, Model, Phase, sometimes};
-use paros_consensus::Limits;
 use paros_consensus::contract::message::Audience;
 use paros_consensus::contract::write::{AcceptorWrite, MustSync};
 use paros_consensus::journal::{
@@ -106,17 +105,15 @@ pub mod reach {
     pub const TRIM_JUMP: &str = "cluster: a node jumped to a trim point";
     /// A proxy leader committed a slot.
     pub const PROXY_COMMIT: &str = "cluster: a proxy leader committed a slot";
-    /// A proxy leader relayed a `Nack` to the leader that delegated the
-    /// round.
-    pub const PROXY_NACK: &str = "cluster: a proxy leader relayed a Nack";
-    /// A proxy leader fanned a round out again on a re-delegation.
-    pub const PROXY_REFAN: &str = "cluster: a proxy leader re-fanned a re-delegated round";
-    /// A proxy leader ignored a delegation (a closed round, a lower ballot).
+    /// A proxy leader got a delegation of a round it holds pending: a
+    /// duplicate the network made.
+    pub const PROXY_DUPLICATE: &str = "cluster: a proxy leader ignored a duplicate delegation";
+    /// A proxy leader ignored a delegation (a decided round, a slot below
+    /// its watermark).
     pub const PROXY_IGNORED: &str = "cluster: a proxy leader ignored a delegation";
-    /// A proxy leader closed a lower ballot's rounds on a higher delegation.
-    pub const PROXY_SUPERSEDED: &str = "cluster: a proxy leader closed a superseded round";
-    /// A proxy leader evicted a round on its retention budget.
-    pub const PROXY_EXPIRED: &str = "cluster: a proxy leader evicted an unanswered round";
+    /// A proxy leader forgot rounds below a watermark or of a lower ballot.
+    pub const PROXY_FORGOTTEN: &str =
+        "cluster: a proxy forgot rounds below a watermark or a ballot";
     /// A proxy crashed with rounds open.
     pub const PROXY_CRASH: &str = "cluster: a proxy crashed with rounds open";
     /// A replica applied a slot.
@@ -180,8 +177,6 @@ pub mod reach {
     pub const ADMITTED: &str = "cluster: a node admitted a late node to its pool";
     /// A replica admitted a late node to its pool.
     pub const REPLICA_ADMITTED: &str = "cluster: a replica admitted a late node to its pool";
-    /// A proxy leader admitted a late node to its pool.
-    pub const PROXY_ADMITTED: &str = "cluster: a proxy admitted a late node to its pool";
     /// A node admitted a late matchmaker to its matchmaker pool.
     pub const MATCHMAKER_ADMITTED: &str = "cluster: a node admitted a late matchmaker";
     /// A handover chose a new matchmaker set.
@@ -223,8 +218,6 @@ pub mod reach {
 /// How long a node waits for its leader, in ticks: drawn per election.
 const TIMEOUT_MIN: u64 = 3;
 const TIMEOUT_SPREAD: u64 = 6;
-/// The driver's resend budgets for the proxies of a seed.
-const BUDGET_SPREAD: u64 = 4;
 /// One crash in this many drains between a persist and its send (when the
 /// persist left no write unsynced), and, in half of the seeds, before the
 /// persist.
@@ -248,16 +241,13 @@ enum ProxyAnswers {
     /// The network delivers them as it delivers any message.
     Delivered,
     /// The network loses every one of them whose slot is `2` or `3` modulo
-    /// `4` until `calm`; in half of the seeds the proxies also keep a round
-    /// for `10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)` re-fan-outs more (one
-    /// re-fan-out a proxy tick, so about ten of the longest election
-    /// timeouts: a new leadership has time to come), and in the other half
-    /// they evict it on their drawn retention ([`Steer::SupersededRounds`]).
-    /// Each proxy gets slots of both halves (`ProxyId::of` is the slot
-    /// modulo the proxy count, two here), so it still decides rounds in the
-    /// chaos. A lost message is a fault the contract allows: a new round of
-    /// the leader (a replica's `Recover`) decides each round the proxy cannot, and after `calm` the
-    /// proxy's re-fan-outs close every open round.
+    /// `4` until `calm` ([`Steer::StalledProxyRounds`]). Each proxy gets
+    /// slots of both halves (the pair rule moves a slot from proxy to
+    /// proxy), so it still decides rounds in the chaos. A lost message is a
+    /// fault the contract allows: the leader heals each stalled slot by a
+    /// new round (`node/recover.rs`), and the proxies keep the pending
+    /// rounds of the old ballots until a later ballot or a watermark passes
+    /// them.
     Lost,
 }
 
@@ -385,8 +375,6 @@ pub struct Cluster {
     wiped: BTreeSet<MatchmakerId>,
     /// The highest leader uuid a client used.
     next_uuid: u128,
-    /// The re-sends a proxy gives a round before it evicts it.
-    expire_after: u64,
     /// One crash before a persist in this many drains: drawn per seed.
     crash_odds: u64,
     /// What the chaos does to the answers bound for the proxy leaders:
@@ -431,9 +419,6 @@ pub struct Cluster {
     /// The late nodes each node and each replica admitted to its pool. The deployment's
     /// registry is durable: a node that boots admits them again.
     admitted: BTreeMap<NodeId, BTreeSet<NodeId>>,
-    /// The late nodes each proxy leader admitted to its pool, read again
-    /// when the proxy boots.
-    proxy_admitted: BTreeMap<ProxyId, BTreeSet<NodeId>>,
     /// The late matchmakers each node admitted to its matchmaker pool, read
     /// again when the node boots.
     matchmakers_admitted: BTreeMap<NodeId, BTreeSet<MatchmakerId>>,
@@ -642,13 +627,15 @@ impl Model for Cluster {
                 let keep = self.flavor.mutant == Some(Mutant::KeepProxyRounds);
                 let site = self.proxy_mut(id);
                 sometimes!(
-                    site.live.as_ref().is_some_and(|p| !p.rounds().is_empty()),
+                    site.live
+                        .as_ref()
+                        .is_some_and(|p| !p.pending_rounds().is_empty()),
                     reach::PROXY_CRASH
                 );
                 if !keep {
                     site.live = None;
                 }
-                let event = self.tracer.proxy_crash(id);
+                let event = trace::Tracer::proxy_crash(id);
                 cx.record(event);
             }
             Party::Replica(id) => self.replica_mut(id).live = None,
@@ -681,11 +668,10 @@ impl Model for Cluster {
                 }
             }
             Party::Proxy(id) => {
-                let config = self.proxy_config(id);
-                let limits = self.proxy_limits();
+                let config = self.proxy_config();
                 let site = self.proxy_mut(id);
                 if site.live.is_none() && !site.dead_for_good {
-                    site.live = Some(ProxyLeader::new(id, &config, limits));
+                    site.live = Some(ProxyLeader::new(id, &config));
                 }
             }
             Party::Replica(id) => {
@@ -754,14 +740,16 @@ impl Model for Cluster {
         self.stop_for_good(cx);
         // Some proxies stay dead for the tail: a new round of the leader,
         // which the pair rule gives a live proxy, is the only way their
-        // rounds decide. At most `f` of them: a configuration survives `f`
-        // failures with `f + 1` proxies (Compartmentalized Paxos §3.1), and
-        // with every proxy gone no slot decides again.
+        // rounds decide. At most `f` of them, and never every proxy: a
+        // configuration survives `f` failures with `f + 1` proxies
+        // (Compartmentalized Paxos §3.1), and with every proxy gone no slot
+        // decides again.
         let f = AcceptorConfig::new(
             (0..self.flavor.acceptors).map(NodeId).collect(),
             self.flavor.quorum,
         )
-        .failures();
+        .failures()
+        .min(self.proxies.len().saturating_sub(1));
         let mut dead = self
             .proxies
             .iter()
@@ -772,7 +760,7 @@ impl Model for Cluster {
                 dead += 1;
                 site.dead_for_good = true;
                 if site.live.take().is_some() {
-                    cx.record(self.tracer.proxy_crash(site.id));
+                    cx.record(trace::Tracer::proxy_crash(site.id));
                 }
             }
         }
@@ -827,8 +815,16 @@ impl Model for Cluster {
             ));
         }
         for site in &self.proxies {
-            if site.live.as_ref().is_some_and(|p| !p.rounds().is_empty()) {
-                return Err(format!("proxy {} holds open rounds", site.id.0));
+            if site
+                .live
+                .as_ref()
+                .is_some_and(|p| !p.pending_rounds().is_empty())
+            {
+                return Err(format!(
+                    "proxy {} holds pending rounds {:?}",
+                    site.id.0,
+                    site.live.as_ref().map(ProxyLeader::pending_rounds)
+                ));
             }
         }
         for site in self
@@ -891,12 +887,7 @@ impl Model for Cluster {
                 site.id.0,
                 site.live.is_some(),
                 site.dead_for_good,
-                site.live.as_ref().map(|p| p
-                    .rounds()
-                    .by_slot()
-                    .keys()
-                    .copied()
-                    .collect::<Vec<_>>()),
+                site.live.as_ref().map(ProxyLeader::pending_rounds),
             );
         }
         for site in &self.replicas {
@@ -924,21 +915,15 @@ impl Cluster {
         let pool: Vec<NodeId> = (0..flavor.acceptors + flavor.spares).map(NodeId).collect();
         let config = AcceptorConfig::new(members.clone(), flavor.quorum);
         let rule = Phase2Rule::new(&members, flavor.quorum);
-        let expire_after = 1 + cx.rng().below(BUDGET_SPREAD);
         let crash_odds = if cx.rng().chance(1, 2) {
             CRASH_ODDS
         } else {
             CRASH_ODDS_DENSE + cx.rng().below(CRASH_ODDS_DENSE_MAX - CRASH_ODDS_DENSE)
         };
-        let proxy_answers = if flavor.steer == Steer::SupersededRounds {
+        let proxy_answers = if flavor.steer == Steer::StalledProxyRounds {
             ProxyAnswers::Lost
         } else {
             ProxyAnswers::Delivered
-        };
-        let expire_after = if proxy_answers == ProxyAnswers::Lost && cx.rng().chance(1, 2) {
-            expire_after + 10 * (TIMEOUT_MIN + TIMEOUT_SPREAD)
-        } else {
-            expire_after
         };
         let mut cluster = Self {
             config,
@@ -954,7 +939,6 @@ impl Cluster {
             calmed: false,
             wiped: BTreeSet::new(),
             next_uuid: 0,
-            expire_after,
             crash_odds,
             proxy_answers,
             leader_ballot: None,
@@ -968,7 +952,6 @@ impl Cluster {
             held_for_check: None,
             starved_member: None,
             admitted: BTreeMap::new(),
-            proxy_admitted: BTreeMap::new(),
             matchmakers_admitted: BTreeMap::new(),
             ready_digest: paros_consensus::types::FNV_OFFSET,
             control: control::Controllers::default(),
@@ -996,7 +979,7 @@ impl Cluster {
         cluster.proxies = (0..cluster.flavor.proxies)
             .map(|i| {
                 let id = ProxyId(i);
-                ProxySite::new(id, &cluster.proxy_config(id), cluster.proxy_limits())
+                ProxySite::new(id, &cluster.proxy_config())
             })
             .collect();
         for id in cluster.pool.clone() {
@@ -1161,22 +1144,13 @@ impl Cluster {
     }
 
     /// The deployment a proxy leader reads: the bootstrap configuration
-    /// with no counts (a proxy runs no proxy and no replica), and the whole
-    /// pool, late nodes too. A proxy has no registry fold of its own here:
-    /// it runs any configuration a leader of the deployment registered.
-    fn proxy_config(&self, id: ProxyId) -> Config {
+    /// with no counts (a proxy runs no proxy and no replica). A proxy keeps
+    /// no pool: it judges each round over the configuration its delegation
+    /// carried.
+    fn proxy_config(&self) -> Config {
         let mut config = self.party_config(NodeId(0));
         config.proxy_count = 0;
         config.replica_count = 0;
-        if !config.matchmakers.is_empty() {
-            // A proxy boots knowing no late node, as a node does, and
-            // admits again the late nodes it admitted before.
-            config
-                .nodes
-                .extend(self.proxy_admitted.get(&id).into_iter().flatten());
-            config.nodes.sort_unstable();
-            config.nodes.dedup();
-        }
         config
     }
 
@@ -1777,17 +1751,15 @@ impl Cluster {
             return;
         };
         let counters = proxy.counters();
-        sometimes!(counters.relayed_nacks > 0, reach::PROXY_NACK);
-        sometimes!(counters.refanned > 0, reach::PROXY_REFAN);
+        sometimes!(counters.duplicates > 0, reach::PROXY_DUPLICATE);
         sometimes!(counters.ignored > 0, reach::PROXY_IGNORED);
-        sometimes!(counters.superseded > 0, reach::PROXY_SUPERSEDED);
-        sometimes!(counters.expired > 0, reach::PROXY_EXPIRED);
+        sometimes!(counters.forgotten > 0, reach::PROXY_FORGOTTEN);
         let ready = proxy.ready();
         let messages = ready.messages().to_vec();
         ready.advance();
         self.fold_digest(digest_of(&(id, &messages)));
         let out = route(&messages, &pool, None, &replicas);
-        let events = self.tracer.proxy_batch(id, &messages);
+        let events = trace::Tracer::proxy_batch(id, &messages);
         for event in events {
             cx.record(event);
         }
@@ -1873,15 +1845,6 @@ impl Cluster {
 
     // ---- the clock and the clients ------------------------------------
 
-    /// The limits of a proxy leader: the flavor's, with this seed's
-    /// retention budget.
-    fn proxy_limits(&self) -> Limits {
-        Limits {
-            proxy_retention: self.expire_after,
-            ..self.flavor.limits
-        }
-    }
-
     fn tick_all(&mut self, cx: &mut Cx<'_, Self>) {
         if cx.phase() == Phase::Settle {
             self.admit_all();
@@ -1890,13 +1853,7 @@ impl Cluster {
         self.step_down_after_compaction(cx);
         for i in 0..self.proxies.len() {
             let id = ProxyId(i as u64);
-            if let Some(proxy) = self.proxy_mut(id).live.as_mut() {
-                let evicted = proxy.tick();
-                for slot in evicted {
-                    if let Some(event) = self.tracer.proxy_expired(id, slot) {
-                        cx.record(event);
-                    }
-                }
+            if self.proxy(id).live.is_some() {
                 self.drain_proxy(id, cx);
             }
         }

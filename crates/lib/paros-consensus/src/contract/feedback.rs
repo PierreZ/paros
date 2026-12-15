@@ -88,10 +88,8 @@ pub struct LeaderFeedback {
 pub struct ProxyFeedback {
     /// The proxy.
     pub id: ProxyId,
-    /// The highest ballot delegated to it: the leadership it works for.
+    /// The highest ballot delegated to it.
     pub ballot: Ballot,
-    /// The node pool it may address.
-    pub pool: Vec<NodeId>,
 }
 
 /// What a [`crate::matchmaker::Matchmaker`] reports about the journal it serves.

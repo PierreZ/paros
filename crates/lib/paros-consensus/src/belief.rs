@@ -2,11 +2,12 @@
 //! ballot it is bound to, and the read basis its leaderless reads are judged
 //! over.
 //!
-//! Each deployment that hears a configuration off the wire holds one:
-//! [`ColocatedNode`](crate::ColocatedNode) from a `Prepare`, an `Accept` and
-//! a beat, [`ProxyLeader`](crate::ProxyLeader) from a delegated `Accept`, and
-//! [`ReplicaNode`](crate::ReplicaNode) from a beat. This role holds the one
-//! rule all three follow, so a change of the rule (for example rule 1 of
+//! Each deployment that hears a configuration off the wire and keeps it
+//! holds one: [`ColocatedNode`](crate::ColocatedNode) from a `Prepare`, an
+//! `Accept` and a beat, and [`ReplicaNode`](crate::ReplicaNode) from a beat.
+//! (A [`ProxyLeader`](crate::ProxyLeader) keeps none: it judges each round
+//! over the configuration its delegation carried.) This role holds the one
+//! rule both follow, so a change of the rule (for example rule 1 of
 //! the rework, a node that learns its configuration from the register only)
 //! changes this file and no deployment.
 //!
@@ -101,12 +102,6 @@ impl Belief {
         );
         assert!(belief.basis.is_none(), "a bootstrap belief has no basis");
         belief
-    }
-
-    /// Whether the deployment has matchmakers.
-    #[must_use]
-    pub(crate) fn has_matchmakers(&self) -> bool {
-        self.matchmakers
     }
 
     /// The configuration in force.

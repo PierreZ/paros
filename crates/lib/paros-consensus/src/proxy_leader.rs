@@ -7,118 +7,108 @@
 //! the second off onto proxy leaders, so the leader handles two messages per
 //! command instead of `3f + 4`. A proxy **contributes nothing to the
 //! decision**: it votes on nothing, orders nothing, adopts no round
-//! (frankenpaxos §3(b)), so moving it cannot break agreement — a chosen
-//! value is still exactly what a Phase-2 quorum durably accepted at one
-//! ballot; the proxy only observes that quorum and announces it.
+//! (frankenpaxos §3(b)), so which proxy runs a round cannot break
+//! agreement — a chosen value is still exactly what a Phase-2 quorum
+//! durably accepted at one ballot; the proxy only observes that quorum and
+//! announces it.
+//!
+//! The proxy is the one of frankenpaxos (`ProxyLeader.scala`), #1788
+//! (Compartmentalized C2): for each round `(slot, ballot)` it holds
+//! nothing, a pending round or a done one. It has no timer, re-sends
+//! nothing and closes nothing on a refusal.
 //!
 //! # What it is
 //!
-//! **A [`Rounds`] plus routing, and nothing else.** There is no second
+//! **A [`Rounds`] for each ballot, plus routing.** There is no second
 //! Phase-2 kernel in the crate: the tally a proxy folds is the very
 //! [`crate::proposer::Rounds`] the [`Proposer`](crate::proposer::Proposer)
-//! embeds (rung 0 of #142 extracted it for exactly this), the column it
-//! fans out to comes from the same membership boundary
-//! ([`AcceptorConfig::phase2_addressees`]), and its decision is the same
-//! predicate ([`AcceptorConfig::has_phase2_quorum_in`]) — as the
-//! matchmaker-set decree reuses `Proposer` and `Acceptor` at slot zero
-//! rather than growing a kernel of its own. What this module adds is the
-//! wire half: which `Accept` is a delegation, where the fan-out goes, whom
-//! a `Commit` is for, and the two guards a round crosses on the way in.
+//! embeds, the column it fans out to comes from the same membership
+//! boundary ([`AcceptorConfig::phase2_addressees`]), and its decision is the
+//! same predicate ([`AcceptorConfig::has_phase2_quorum_in`]). What this
+//! module adds is the wire half: which `Accept` is a delegation, where the
+//! fan-out goes, whom a `Commit` is for, and which rounds it may forget.
 //!
 //! # The contract
 //!
 //! - **In: a delegated `Accept`** — `reply_to` names this proxy, `leader`
-//!   names the node exercising the ballot, and on a matchmaker deployment
-//!   `config` carries the ballot's configuration `C_b` (a proxy takes part
-//!   in no Phase 1 and hears no beat, so this is the one way it learns
-//!   one). The proxy opens the round and fans the same `Accept` out to
-//!   `C_b`'s addressees in the slot's column, `reply_to` still naming
-//!   itself and `config` stripped (an acceptor-bound `Accept` carries
-//!   none; the acceptors' wire is what it was). A duplicate at an **open**
-//!   round re-fans-out — P2b-idempotent. A delegation at a round this proxy
-//!   remembers **closed** at that ballot is ignored: the leader learns the
-//!   decision from the `Commit`, or opens a new round when its log stalls
-//!   (`node/recover.rs`) — liveness is the leader's, never a proxy's
-//!   re-`Commit`.
-//! - **In: an `Accepted`** — folded only from an addressee of the round's
-//!   column, at the round's ballot and command (the same guard the leader's
-//!   own `on_accepted` draws). A Phase-2 quorum in the column decides the
+//!   names the node that exercises the ballot, `chosen` is the leader's
+//!   chosen watermark, and on a matchmaker deployment `config` carries the
+//!   ballot's configuration `C_b`. A delegation below the highest ballot
+//!   the proxy heard is ignored: that leadership is over. A later ballot
+//!   forgets every round of the lower ones, and `chosen` forgets every
+//!   round below it. Then the proxy opens the round `(slot, ballot)` and
+//!   fans the same
+//!   `Accept` out to `C_b`'s addressees in the round's column, `reply_to`
+//!   still naming itself, and `config` and `chosen` stripped (the
+//!   acceptors' wire is what it was). A delegation of a round it holds,
+//!   pending or done, changes nothing: frankenpaxos ignores a second
+//!   `Phase2a`, and liveness is the leader's.
+//! - **In: an `Accepted`** — folded only into the pending round of its
+//!   ballot and slot, from an addressee of the round's column, for the
+//!   round's command (the guard the leader's own `on_accepted` draws). A
+//!   Phase-2 quorum of the round's configuration in the column decides the
 //!   round: the proxy emits **`Commit { from: Party::Proxy(me), .. }`** to
-//!   [`Audience::Learners`], closes the round and remembers it closed.
-//! - **In: a `Nack`** — some acceptor promised above the round's ballot,
-//!   so the round can never complete there. The proxy closes it and
-//!   **relays the `Nack` to the leader** that delegated it, which steps
-//!   down by the ordinary rule (`on_nack`: a refused ballot at an open
-//!   round supersedes the leadership). A proxy never decides what a
-//!   refusal means; it only makes sure the leader hears it.
+//!   [`Audience::Learners`] and marks the round done.
+//! - **No `Nack`.** An acceptor sends its refusal to the leader that the
+//!   `Accept` names, never to the proxy (frankenpaxos: the acceptor's
+//!   `Nack` goes to the leader). The leader steps down by the ordinary
+//!   rule. A pending round that a refusal ends stays here until a later
+//!   ballot or the watermark passes it.
 //! - **Out: nothing durable.** Ephemeral state only: no `HardState`, no
-//!   `WriteOp`, no storage seam. A proxy that crashes reboots empty; a
-//!   round it held heals by a new round of the leader (`node/recover.rs`),
-//!   which gives the slot another proxy by the pair rule (L30).
-//! - **A beat: [`ProxyLeader::tick`].** The driver calls it on each beat;
-//!   it evicts the rounds past their retention (below), then re-fans-out a
-//!   page of the open rounds. The leader sends no `Accept` again; the
-//!   proxy's re-send heals a fan-out that lost a vote, and it closes a
-//!   round that another round decided, or one whose leadership is gone,
-//!   because a proxy is not a learner and
-//!   no `Commit` reaches it: the re-sent `Accept` meets the acceptors'
-//!   idempotent re-accept (a redundant `Commit`, harmless) or their `Nack`
-//!   (relayed, round closed). Without the beat, a round of each kind stays
-//!   open forever. Skipping a beat is always safe.
-//! - **Bounded retention: [`Limits::proxy_retention`].** A round the beat
-//!   has re-fanned-out that many times without closing is **evicted**. The
-//!   re-send above closes a round only when the acceptors *answer* it, and
-//!   one class never answers: a slot every acceptor has compacted past —
-//!   an `Accept` below the floor is ignored, neither `Accepted` nor `Nack`
-//!   (the slot is chosen, so a refusal would depose a leader for nothing).
-//!   A delegation that reaches the proxy late (delayed on the wire until
-//!   a new round of the leader decided the slot and the cluster truncated
-//!   past it), or a round whose votes were lost until after the
-//!   truncation, would otherwise be re-fanned-out forever and hold its
-//!   command and its page of the re-send cursor for the rest of the
-//!   process's life. Eviction is **not a decision**: no `Commit`, no
-//!   `done` entry (a later delegation reopens the round fresh), and the
-//!   leader's new round remains the liveness: a replica that stalls on the
-//!   slot asks for it (`Message::Recover`, `node/recover.rs`), and the pair
-//!   rule gives the slot another proxy (L30). The threshold is driver policy
-//!   (`DriverTunables::proxy_round_resends` in `paros`), never a constant
-//!   of this state machine; floor 1, since evicting a round after one
-//!   unanswered re-fan-out is always safe.
+//!   `WriteOp`, no storage seam. A proxy that crashes reboots empty.
+//! - **In: the leader's beat.** The leader sends its `Heartbeat` to each
+//!   proxy too. Its ballot forgets the rounds of the lower ballots, and its
+//!   commit index forgets every round at or below it. A beat below the
+//!   proxy's highest ballot is ignored. A leadership that
+//!   ended leaves no round here once the next one beats. The beat opens
+//!   nothing and ends no round. A leader beats the proxies of its own
+//!   configuration (`0..proxy_count`): a proxy that a configuration with
+//!   fewer proxies left out hears no beat, and keeps its rounds until it
+//!   restarts (it decides nothing, so they cost only memory).
+//! - **No re-send.** A round whose `Accept` or `Accepted`s are lost does not
+//!   end here. The leader's log stalls, the leader or a follower node
+//!   whose log stalls asks to recover the slot (`node/recover.rs`), and the
+//!   leader runs a new round at a higher
+//!   ballot, which the pair rule ([`AcceptorConfig::proxy_of`]) sends to
+//!   another proxy and another column.
+//! - **Bounded memory: the watermark.** Every slot below the leader's
+//!   chosen watermark is chosen, so no round below it is needed again; a
+//!   delegation's `chosen` or a beat's commit index lets the proxy forget
+//!   them, pending or done. A proxy holds the rounds of one ballot only,
+//!   the highest it heard, so the rounds above the watermark are bounded
+//!   by that leader's pipeline.
+//!
+//! # Ballots and configurations
+//!
+//! A round is judged over the configuration that its delegation carried,
+//! the `C_b` its ballot registered, and over no other: the proxy keeps no
+//! configuration of its own (`specs/tla/proxy-leader/`, `Judge`, with the
+//! control `code_belief` where the proxy judges a round over the
+//! configuration of the highest ballot it was handed). One ballot has one
+//! configuration, so every round of one ballot shares it. On plain
+//! Multi-Paxos every delegation carries `None`, and the bootstrap
+//! configuration is the configuration for the proxy's whole life.
+//!
+//! A proxy holds the rounds of one ballot only, the highest it heard: a
+//! later ballot won Phase 1, so its leader recovers whatever a lower round
+//! could still choose. A delegation or a beat below the highest ballot is
+//! ignored, so the watermark moves only on what the leader of the highest
+//! ballot knows chosen, at that ballot (`forgot_at`). A delegation that the
+//! watermark gates is then a copy of a round its own leader knows chosen,
+//! and the gate costs that leader no round (`specs/tla/proxy-leader/`,
+//! `Learned`, with the control `live_stale`, where a deposed leader's beat
+//! moves the watermark and the leader of the highest ballot never learns
+//! the slot whose round the proxy dropped). A deposed leader's prefix is
+//! true, but that leader may know a slot chosen that the leader of the
+//! highest ballot does not.
 //!
 //! # What it deliberately does not know
 //!
 //! Its role in a deployment (it has none: it is neither an acceptor nor a
 //! replica, and lives in its own identity namespace, [`ProxyId`]), the
-//! leader's tally (the leader keeps a *delegated* round for every slot it
-//! hands out, but no vote), the log, the clock. It never adopts a ballot:
-//! the leader stamped it into the delegation and the proxy carries it.
-//! Which proxy a slot goes to is the leader's pure function
-//! ([`ProxyId::of`]) or the driver's override; a proxy never chooses.
-//!
-//! # Ballots and configurations
-//!
-//! A proxy carries the ballot it is handed, and **the highest ballot it has
-//! been handed is the leadership it works for**: a delegation at a higher
-//! ballot closes every round of a lower one (a superseded leadership's —
-//! the new leader's Phase 1 recovered them, colocated, and no `Commit` for
-//! them will ever reach a proxy, which is not a learner), and a delegation
-//! below that ballot is ignored (its leader is deposed or about to be; an
-//! acceptor's `Nack` deposes it). Without the rule, a round of a dead leadership stays open at a
-//! proxy forever. Both directions are safe because a proxy decides nothing: closing or
-//! refusing a round only stops this proxy folding it.
-//!
-//! The safety argument is single-configuration, as a round's is: a round
-//! is judged over the configuration its `Accept` carried, the `C_b` its
-//! ballot registered (`specs/tla/proxy-leader/`). The proxy holds the
-//! configuration of the highest ballot it has been handed in a
-//! `Belief`, and adopts a newer one by the follower rule that a node and
-//! a replica follow too (a matchmaker deployment, a higher ballot, a
-//! configuration drawn from the pool). A delegation whose configuration
-//! the proxy cannot run (none above the belief, or one that names a node
-//! outside the pool) is ignored, never run over the old configuration; a
-//! new round of the leader gives the slot another proxy (L30). On plain Multi-Paxos the bootstrap
-//! configuration is the configuration for the proxy's whole life and every
-//! delegation carries `None`.
+//! leader's tally, the log, the clock, the node pool. Which proxy a round
+//! goes to is the leader's pure function ([`AcceptorConfig::proxy_of`]) or
+//! the driver's override; a proxy never chooses.
 //!
 //! Checked by the `proxy-leaders` walk of `consensus-sim`: real
 //! [`ColocatedNode`](crate::ColocatedNode)s and real `ProxyLeader`s over a
@@ -129,49 +119,55 @@
 mod feedback;
 pub mod ready;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
-use crate::contract::limits::Limits;
 use crate::contract::message::{Audience, Message, Party};
 use crate::journal::{Command, command_fingerprint};
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::proposer::Rounds;
 use crate::types::{Ballot, NodeId, Slot};
 
-/// How many closed rounds a proxy remembers, so a leader's re-delegation of
-/// a slot it already decided is ignored rather than re-fanned-out. A memory
-/// policy, not a correctness one (frankenpaxos keeps `Done` forever): a
-/// forgotten closed round re-opened by a late re-delegation is re-decided
-/// idempotently, and everything a proxy holds is ephemeral anyway.
-pub const DONE_MEMORY: usize = 1024;
-
-// A proxy that remembers no decided round would re-fan-out every duplicate.
-const _: () = assert!(DONE_MEMORY > 0);
-
 /// Monotone counters this incarnation, for the driver's audit report and
 /// the examples: what a proxy did, never what it decided.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProxyCounters {
     /// Rounds opened from a delegation.
-    pub(crate) delegated: u64,
-    /// Delegations at an already-open round, re-fanned-out.
-    pub refanned: u64,
-    /// Delegations ignored: a round this proxy remembers closed at that
-    /// ballot, a ballot below the highest this proxy works for, a
-    /// misrouted reply party.
+    pub delegated: u64,
+    /// Delegations of a round this proxy holds pending: a duplicate.
+    pub duplicates: u64,
+    /// Delegations ignored: a round this proxy holds done, a ballot below
+    /// its highest, a round the watermark may have forgotten, a
+    /// configuration the deployment does not carry, a misrouted reply
+    /// party.
     pub ignored: u64,
     /// Rounds decided and committed here.
     pub decided: u64,
-    /// `Nack`s relayed to the delegating leader.
-    pub relayed_nacks: u64,
-    /// Rounds of a lower ballot closed because a delegation at a higher
-    /// ballot arrived.
-    pub superseded: u64,
-    /// Rounds evicted by [`ProxyLeader::tick`]: re-fanned-out
-    /// [`Limits::proxy_retention`] times without an answer.
-    pub expired: u64,
+    /// Rounds forgotten, pending or done: below a watermark, or of a ballot
+    /// below a later one.
+    pub forgotten: u64,
+}
+
+/// The rounds of one ballot at a proxy: the configuration and the leader
+/// that every delegation of the ballot carries, the pending rounds and the
+/// slots decided.
+#[derive(Clone, Debug)]
+struct BallotRounds {
+    /// The configuration the ballot's delegations carried (`C_b`): what the
+    /// fan-outs address and the decisions are judged over.
+    config: AcceptorConfig,
+    /// The node that exercises the ballot: the leader hint of the fan-out.
+    leader: NodeId,
+    /// The pending rounds of the ballot, folded here.
+    pending: Rounds<NodeId, Command>,
+    /// The slots decided here at the ballot.
+    done: BTreeSet<Slot>,
+}
+
+impl BallotRounds {
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.done.is_empty()
+    }
 }
 
 /// The proxy leader: a Phase-2 tally on a process of its own (see the
@@ -181,31 +177,28 @@ pub struct ProxyCounters {
 pub struct ProxyLeader {
     /// This proxy's identity, in its own namespace.
     id: ProxyId,
-    /// The belief ([`Belief`]): the configuration of the highest ballot
-    /// handed to this proxy, what its fan-outs address and its decisions
-    /// are judged over. The bootstrap configuration on plain Multi-Paxos,
-    /// for good. Every open round runs at the ballot it is bound to.
-    belief: Belief,
-    /// The node pool of the deployment (#189: the registry is the pool): a
-    /// delegation whose configuration names a node outside it is ignored.
-    /// Grow-only ([`ProxyLeader::extend_pool`]).
-    pool: Vec<NodeId>,
-    /// The re-send page and the retention budget, fixed for the
-    /// incarnation, as every deployment takes them.
-    limits: Limits,
-    /// The highest ballot ever delegated to this proxy: the leadership it
-    /// works for. Every open round runs at it.
-    ballot: Ballot,
-    /// The tally: every delegated round in flight, every one of them
-    /// colocated *here* — the proxy folds its own rounds.
-    rounds: Rounds<NodeId, Command>,
-    /// Per open round, the leader that delegated it — what the fan-out
-    /// names as the leader hint and what a `Nack` is relayed to. Refreshed
-    /// by every delegation.
-    delegators: BTreeMap<Slot, NodeId>,
-    /// Rounds closed here, with the ballot each was decided at, bounded by
-    /// [`DONE_MEMORY`].
-    done: BTreeMap<Slot, Ballot>,
+    /// The bootstrap configuration: the configuration of every round on
+    /// plain Multi-Paxos.
+    bootstrap: AcceptorConfig,
+    /// Whether the deployment has matchmakers: then each delegation carries
+    /// its ballot's configuration.
+    matchmakers: bool,
+    /// The rounds this proxy holds, by ballot. A ballot with no round left
+    /// is dropped.
+    ballots: BTreeMap<Ballot, BallotRounds>,
+    /// The highest ballot a delegation or a beat carried (its feedback):
+    /// every round of a lower ballot is forgotten, and a delegation below
+    /// it is ignored.
+    highest: Ballot,
+    /// The highest watermark a delegation or a beat carried: every round
+    /// below it is forgotten.
+    watermark: Slot,
+    /// The highest ballot when the watermark last moved: a round below the
+    /// watermark at this ballot or below may be forgotten, so a delegation
+    /// of one is ignored. A round below the watermark at a later ballot
+    /// was never opened here: a new leader that does not know the slot
+    /// chosen yet runs it, and its round opens.
+    forgot_at: Ballot,
     /// Outbound messages this batch, drained by [`ProxyReady`].
     pending_messages: Vec<(Audience, Message)>,
     counters: ProxyCounters,
@@ -213,35 +206,25 @@ pub struct ProxyLeader {
 
 impl ProxyLeader {
     /// A proxy `id` of the deployment that `config` describes, with nothing
-    /// in flight, under `limits` (it reads [`Limits::resend_page`] and
-    /// [`Limits::proxy_retention`]). The proxy reads three things of
-    /// `config`, as any node of the deployment holds it: the bootstrap
-    /// configuration (`Config::bootstrap`), the node pool
-    /// ([`Config::pool`]) and whether the deployment has matchmakers. It
+    /// in flight. The proxy reads two things of `config`, as any node of
+    /// the deployment holds it: the bootstrap configuration
+    /// (`Config::bootstrap`) and whether the deployment has matchmakers. It
     /// ignores `config.id`: a proxy is not a node.
     ///
     /// # Panics
     ///
-    /// If `limits` breaks [`Limits::assert_valid`], or the bootstrap
-    /// configuration names a node outside the pool.
+    /// If an assertion on its postconditions fails: a programmer error,
+    /// never an operating condition.
     #[must_use]
-    pub fn new(id: ProxyId, config: &Config, limits: Limits) -> Self {
-        limits.assert_valid();
-        let pool = config.pool().to_vec();
-        let bootstrap = config.bootstrap();
-        assert!(
-            bootstrap.is_drawn_from(&pool),
-            "a proxy's bootstrap configuration is drawn from the pool"
-        );
+    pub fn new(id: ProxyId, config: &Config) -> Self {
         let proxy = Self {
             id,
-            belief: Belief::new(bootstrap, config.has_matchmakers()),
-            pool,
-            limits,
-            ballot: Ballot::zero(),
-            rounds: Rounds::new(),
-            delegators: BTreeMap::new(),
-            done: BTreeMap::new(),
+            bootstrap: config.bootstrap(),
+            matchmakers: config.has_matchmakers(),
+            ballots: BTreeMap::new(),
+            highest: Ballot::zero(),
+            watermark: Slot(0),
+            forgot_at: Ballot::zero(),
             pending_messages: Vec::new(),
             counters: ProxyCounters::default(),
         };
@@ -249,19 +232,21 @@ impl ProxyLeader {
         proxy
     }
 
-    /// The single wire entry point: a delegated `Accept`, an `Accepted`, a
-    /// `Nack`. Every other message is not a proxy's to hear and is ignored.
+    /// The single wire entry point: a delegated `Accept`, an `Accepted` and
+    /// a leader's beat, whose chosen prefix the proxy forgets. Every other
+    /// message is not a proxy's to hear and is ignored.
     ///
     /// # Panics
     ///
-    /// If two delegations at one `(slot, ballot)` carry different commands
-    /// — one ballot has exactly one proposer (P2b), so that is a protocol
-    /// violation caught where it lands, as the node's `mark_chosen` catches
-    /// it — or an internal invariant is broken.
+    /// If two delegations at one `(slot, ballot)` carry different commands,
+    /// or two delegations at one ballot carry different configurations —
+    /// one ballot has exactly one proposer (P2b) and one registration, so
+    /// that is a protocol violation caught where it lands — or an internal
+    /// invariant is broken.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(proxy = self.id.0)))]
     pub fn step(&mut self, msg: Message) {
-        let ballot = self.ballot;
-        let since = self.belief.since();
+        let highest = self.highest;
+        let watermark = self.watermark;
         match msg {
             Message::Accept {
                 reply_to,
@@ -270,29 +255,55 @@ impl ProxyLeader {
                 slot,
                 command,
                 config,
-            } => self.on_delegated(reply_to, leader, ballot, slot, command, config),
+                chosen,
+            } => self.on_delegated(reply_to, leader, ballot, slot, command, config, chosen),
             Message::Accepted {
                 from,
                 ballot,
                 slot,
                 vhash,
             } => self.on_accepted(from, ballot, slot, vhash),
-            Message::Nack { from, ballot, slot } => self.on_nack(from, ballot, slot),
+            // A leader beats only once its ballot won Phase 1, and its beat
+            // carries its chosen prefix: every slot up to `commit` is
+            // chosen, so no round there is needed again.
+            Message::Heartbeat { ballot, commit, .. } => {
+                if ballot < self.highest {
+                    // A deposed leader's prefix is chosen, but the leader of
+                    // the highest ballot may not know it: a watermark it did
+                    // not teach would gate its next delegation below it.
+                    probe!(
+                        reachable,
+                        "proxy: a beat below its highest ballot is ignored"
+                    );
+                    self.counters.ignored += 1;
+                } else {
+                    self.raise_highest(ballot);
+                    if let Some(commit) = commit {
+                        self.forget_below(Slot(commit.0.saturating_add(1)));
+                    }
+                }
+            }
             _ => {}
         }
-        // The proxy works for the highest leadership it was handed, and its
-        // configuration only moves forward.
-        assert!(self.ballot >= ballot, "a proxy's ballot never falls");
         assert!(
-            self.belief.since() >= since,
-            "a proxy's configuration never moves back"
+            self.highest >= highest,
+            "a proxy's highest ballot never falls"
+        );
+        assert!(
+            self.watermark >= watermark,
+            "a proxy's watermark never falls"
         );
         self.assert_invariants();
     }
 
-    /// A leader handed this proxy the round for `slot` at `ballot` (or
-    /// re-delegated it): open it and fan out, re-fan-out an open round,
-    /// ignore a closed or stale one.
+    /// A leader handed this proxy the round for `slot` at `ballot`: forget
+    /// the rounds of lower ballots and below its watermark, then open the
+    /// round and fan out, unless this proxy holds it already or may have
+    /// forgotten it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one delegated Accept, unpacked by step"
+    )]
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(proxy = self.id.0, from = leader.0, round = ballot.round, slot = slot.0)))]
     fn on_delegated(
         &mut self,
@@ -302,6 +313,7 @@ impl ProxyLeader {
         slot: Slot,
         command: Command,
         config: Option<AcceptorConfig>,
+        chosen: Slot,
     ) {
         // Wire hygiene: a delegation names the proxy it is for; one that
         // names another party reached this process by mistake and is not
@@ -310,45 +322,58 @@ impl ProxyLeader {
             self.counters.ignored += 1;
             return;
         }
-        // The highest ballot handed to this proxy is the leadership it
-        // works for: a lower one is superseded and ignored, a higher one
-        // supersedes every round in flight (see the module doc).
-        if ballot < self.ballot {
-            self.counters.ignored += 1;
-            return;
-        }
-        // A delegated round runs over the configuration its `Accept`
-        // carried, and over no other: a delegation whose configuration this
-        // proxy cannot run is not folded (see `admits`).
-        if !self.admits(ballot, config.as_ref()) {
+        // A matchmaker deployment's delegation carries its ballot's
+        // configuration, and a plain one carries none: a delegation that
+        // does not is no round this proxy can judge.
+        let config = match (config, self.matchmakers) {
+            (Some(config), true) => config,
+            (None, false) => self.bootstrap.clone(),
+            _ => {
+                self.counters.ignored += 1;
+                return;
+            }
+        };
+        if ballot < self.highest {
+            // A later ballot won Phase 1: its leader recovers whatever this
+            // round could still choose, so the round is not needed.
             probe!(
                 reachable,
-                "proxy: a delegation with no configuration it can run is ignored"
+                "proxy: a delegation below its highest ballot is ignored"
             );
             self.counters.ignored += 1;
             return;
         }
-        // The state `close_below` exists for (#341): a new leadership's
-        // delegation meets rounds the old one left. At the ballot this proxy
-        // works for, every open round is already at it, and nothing closes.
-        probe!(
-            sometimes,
-            ballot > self.ballot && !self.rounds.is_empty(),
-            "proxy: a higher-ballot delegation meets a superseded leadership's rounds"
-        );
-        self.ballot = ballot;
-        self.close_below(ballot);
-        let _ = self.belief.learn(ballot, config, &self.pool);
-        if self.belief.has_matchmakers() {
-            assert!(
-                self.belief.since() == ballot,
-                "a delegated round runs over the configuration its Accept carried"
+        self.raise_highest(ballot);
+        self.forget_below(chosen);
+        if slot < self.watermark && ballot <= self.forgot_at {
+            // The round may be one the watermark forgot: a proxy never
+            // opens a forgotten round again. The slot is chosen.
+            probe!(
+                reachable,
+                "proxy: a delegation below the watermark is ignored"
             );
+            self.counters.ignored += 1;
+            return;
         }
-        if self.done.get(&slot) == Some(&ballot) {
-            // A round this proxy already decided at this ballot: the
-            // leader's `Commit` is on its way or was lost, and liveness is
-            // a new round of the leader, never a second `Commit` from here.
+        // A slot below the watermark at a later ballot is a leadership
+        // that does not know it chosen yet: its round opens, so that the
+        // leader's tally closes.
+        let rounds = self.ballots.entry(ballot).or_insert_with(|| BallotRounds {
+            config: config.clone(),
+            leader,
+            pending: Rounds::new(),
+            done: BTreeSet::new(),
+        });
+        // One ballot, one registration, one leader.
+        assert!(
+            rounds.config == config,
+            "one ballot carries one configuration"
+        );
+        assert!(rounds.leader == leader, "one ballot has one leader");
+        if rounds.done.contains(&slot) {
+            // A round this proxy decided: its `Commit` is on its way or was
+            // lost, and liveness is the leader's new round, never a second
+            // `Commit` from here.
             probe!(
                 reachable,
                 "proxy: a re-delegation of a slot it already decided is ignored"
@@ -356,64 +381,33 @@ impl ProxyLeader {
             self.counters.ignored += 1;
             return;
         }
-        let column = self.belief.config().column_of(slot, ballot.round);
-        if let Some(round) = self.rounds.by_slot().get(&slot) {
-            // Every open round runs at the ballot this proxy works for,
-            // and this delegation is at that ballot.
-            assert!(
-                round.ballot() == ballot,
-                "every open proxy round runs at the proxy's ballot"
-            );
-            // One ballot, one proposer (P2b): a re-delegation carries
-            // the round's own command, verbatim — a re-send carries what
-            // it sent.
+        if let Some(round) = rounds.pending.by_slot().get(&slot) {
+            // One ballot, one proposer (P2b): a duplicate carries the
+            // round's own command.
             assert!(
                 *round.command() == command,
-                "a re-delegation at the open round's ballot carries the round's command"
+                "a delegation of a pending round carries the round's command"
             );
-            self.delegators.insert(slot, leader);
-            self.counters.refanned += 1;
-            self.fan_out(leader, ballot, slot, command, column);
+            probe!(
+                reachable,
+                "proxy: a duplicate delegation of a pending round is ignored"
+            );
+            self.counters.duplicates += 1;
             return;
         }
+        let column = config.column_of(slot, ballot.round);
         // The proxy casts no vote: it is not an acceptor.
-        self.rounds
+        rounds
+            .pending
             .open(slot, ballot, command.clone(), None, column);
-        self.delegators.insert(slot, leader);
+        assert!(
+            rounds.pending.is_open_at(slot, ballot),
+            "a delegated round is pending here"
+        );
         self.counters.delegated += 1;
-        self.fan_out(leader, ballot, slot, command, column);
-        assert!(
-            self.rounds.is_open_at(slot, ballot),
-            "a delegated round is open here"
-        );
-        assert!(
-            self.delegators.get(&slot) == Some(&leader),
-            "a round names its delegator"
-        );
-    }
-
-    /// Queue the `Accept` for `slot` to the addressees of `column`, with
-    /// `reply_to` naming this proxy and no configuration (the acceptors'
-    /// wire is unchanged).
-    fn fan_out(
-        &mut self,
-        leader: NodeId,
-        ballot: Ballot,
-        slot: Slot,
-        command: Command,
-        column: Option<usize>,
-    ) {
-        // A proxy fans out only for the leadership it works for.
-        assert!(
-            ballot == self.ballot,
-            "a proxy fans out at the ballot it works for"
-        );
         let queued = self.pending_messages.len();
         self.pending_messages.push((
-            Audience::AcceptorsOf {
-                config: self.belief.config().clone(),
-                column,
-            },
+            Audience::AcceptorsOf { config, column },
             Message::Accept {
                 reply_to: Party::Proxy(self.id),
                 leader,
@@ -421,6 +415,7 @@ impl ProxyLeader {
                 slot,
                 command,
                 config: None,
+                chosen: Slot(0),
             },
         ));
         assert!(
@@ -429,138 +424,98 @@ impl ProxyLeader {
         );
     }
 
-    /// Whether this proxy can run a delegation at `ballot` (at or above
-    /// the ballot it works for) over the configuration `config` that its
-    /// `Accept` carried. On plain Multi-Paxos it always can: the bootstrap
-    /// configuration is the configuration for good, and a correct leader
-    /// carries none. On a matchmaker deployment the configuration is the
-    /// one the [`Belief`] learns by the follower rule, or, at the ballot the
-    /// belief is already bound to, the belief's own: one ballot has one
-    /// configuration. A delegation that carries none above the belief, or
-    /// one outside the pool, is refused: its round would be judged over a
-    /// configuration its ballot never registered. A new round of the
-    /// leader gives the slot another proxy (L30).
-    ///
-    /// # Panics
-    ///
-    /// If a delegation at the belief's ballot carries another configuration:
-    /// two configurations at one ballot break the matchmaking rule (one
-    /// registration per ballot), a detected safety violation.
-    fn admits(&self, ballot: Ballot, config: Option<&AcceptorConfig>) -> bool {
-        if !self.belief.has_matchmakers() {
-            return true;
+    /// A leader delegated or beat at `ballot`, so `ballot` won Phase 1:
+    /// raise the highest ballot to it, and forget every round of a lower
+    /// ballot, pending or done. The leader of `ballot` recovered whatever
+    /// such a round could still choose (its Phase 1 meets every Phase-2
+    /// quorum), so no round of a lower ballot is needed again.
+    fn raise_highest(&mut self, ballot: Ballot) {
+        if ballot <= self.highest {
+            return;
         }
-        assert!(
-            ballot >= self.belief.since(),
-            "a proxy's ballot covers its belief"
+        self.highest = ballot;
+        let kept = self.ballots.split_off(&ballot);
+        let forgotten: u64 = self
+            .ballots
+            .values()
+            .map(|rounds| (rounds.pending.by_slot().len() + rounds.done.len()) as u64)
+            .sum();
+        self.ballots = kept;
+        probe!(
+            sometimes,
+            forgotten > 0,
+            "proxy: a later ballot forgets the rounds of the lower ones"
         );
-        match self.belief.judge(ballot, config, &self.pool) {
-            Judgement::Learn => true,
-            Judgement::NotNewer => {
-                assert!(
-                    config == Some(self.belief.config()),
-                    "one ballot carries one configuration"
-                );
-                true
+        self.counters.forgotten += forgotten;
+        assert!(
+            self.ballots.keys().all(|at| *at >= ballot),
+            "no round of a ballot below the highest survives"
+        );
+    }
+
+    /// Every slot below `chosen` is chosen: raise the watermark to it and
+    /// forget every round below it, pending or done.
+    fn forget_below(&mut self, chosen: Slot) {
+        if chosen <= self.watermark {
+            return;
+        }
+        self.watermark = chosen;
+        self.forgot_at = self.highest;
+        let mut forgotten = 0_u64;
+        for rounds in self.ballots.values_mut() {
+            let below: Vec<Slot> = rounds
+                .pending
+                .by_slot()
+                .range(..chosen)
+                .map(|(slot, _)| *slot)
+                .collect();
+            for slot in below {
+                rounds.pending.close(slot);
+                forgotten += 1;
             }
-            Judgement::Absent => ballot == self.belief.since() && ballot != Ballot::zero(),
-            Judgement::OutsidePool => false,
-            Judgement::Plain => unreachable!("a matchmaker belief is not plain"),
+            let kept = rounds.done.split_off(&chosen);
+            forgotten += rounds.done.len() as u64;
+            rounds.done = kept;
         }
+        self.ballots.retain(|_, rounds| !rounds.is_empty());
+        probe!(
+            sometimes,
+            forgotten > 0,
+            "proxy: a watermark forgets rounds"
+        );
+        self.counters.forgotten += forgotten;
     }
 
-    /// Admit `nodes` to the pool this proxy runs configurations from (#189:
-    /// the registry is the pool), as [`crate::ColocatedNode::extend_pool`]
-    /// admits them on a node. **Grow-only.** Pure hygiene: it emits
-    /// nothing. Returns whether the pool grew.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its postconditions fails: a programmer error,
-    /// never an operating condition.
-    pub fn extend_pool(&mut self, nodes: &[NodeId]) -> bool {
-        let before = self.pool.len();
-        self.pool.extend_from_slice(nodes);
-        self.pool.sort_unstable();
-        self.pool.dedup();
-        let grew = self.pool.len() > before;
-        assert!(
-            self.pool.windows(2).all(|w| w[0] < w[1]),
-            "an extended pool is sorted with no duplicate"
-        );
-        assert!(self.pool.len() >= before, "the pool never shrinks");
-        assert!(
-            self.belief.config().is_drawn_from(&self.pool),
-            "the pool still holds the configuration in force"
-        );
-        self.assert_invariants();
-        grew
-    }
-
-    /// The node pool this proxy runs configurations from.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error,
-    /// never an operating condition.
-    #[must_use]
-    pub fn pool(&self) -> &[NodeId] {
-        assert!(
-            self.pool.windows(2).all(|w| w[0] < w[1]),
-            "a proxy's pool is sorted with no duplicate"
-        );
-        &self.pool
-    }
-
-    /// Close every round below `ballot`: a superseded leadership's, which
-    /// no `Commit` will ever close here.
-    fn close_below(&mut self, ballot: Ballot) {
-        for slot in self.rounds.close_below(ballot) {
-            self.delegators.remove(&slot);
-            self.counters.superseded += 1;
-        }
-        assert!(
-            self.rounds.all_at(ballot),
-            "a superseded leadership's rounds are gone"
-        );
-    }
-
-    /// An acceptor accepted `slot` at `ballot`: fold it, and decide on a
-    /// Phase-2 quorum of the round's column.
+    /// An acceptor accepted `slot` at `ballot`: fold it into the pending
+    /// round, and decide on a Phase-2 quorum of the round's configuration
+    /// in its column.
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(proxy = self.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
     fn on_accepted(&mut self, from: NodeId, ballot: Ballot, slot: Slot, vhash: u64) {
-        // The same guard the leader's own `on_accepted` draws: no open
-        // round, or a sender outside the round's column, and the vote is not
-        // the column's.
-        if !self
-            .rounds
-            .fold_accepted_in(self.belief.config(), from, ballot, slot, vhash)
+        let Some(rounds) = self.ballots.get_mut(&ballot) else {
+            return;
+        };
+        // The same guard the leader's own `on_accepted` draws: no pending
+        // round, or a sender outside the round's column, and the vote is
+        // not the column's.
+        if !rounds
+            .pending
+            .fold_accepted_in(&rounds.config, from, ballot, slot, vhash)
         {
             return;
         }
-        let Some((ballot, command)) = self.rounds.decided(slot, self.belief.config()) else {
+        let Some((decided, command)) = rounds.pending.decided(slot, &rounds.config) else {
             return;
         };
-        // Decision provenance, restated: the tally decided at the round's
-        // own ballot, and the value it decided is the delegated command. The
-        // tally already refused an `Accepted` that names another command
-        // (`Rounds::fold_accepted`, P2b and the trust rule of decision 30).
+        // Decision provenance: the tally decided at the round's own ballot,
+        // and the value it decided is the delegated command.
+        assert!(decided == ballot, "a proxy decides at the round's ballot");
         assert!(
             command_fingerprint(&command) == vhash,
             "a proxy decides the command it was delegated"
         );
-        self.rounds.close(slot);
-        self.delegators.remove(&slot);
-        self.remember_done(slot, ballot);
+        rounds.pending.close(slot);
+        rounds.done.insert(slot);
         self.counters.decided += 1;
-        assert!(
-            self.rounds.column(slot).is_none(),
-            "a decided proxy round is closed"
-        );
-        assert!(
-            !self.delegators.contains_key(&slot),
-            "a decided round forgets its delegator"
-        );
         self.pending_messages.push((
             Audience::Learners,
             Message::Commit {
@@ -572,164 +527,6 @@ impl ProxyLeader {
         ));
     }
 
-    /// An acceptor refused `slot` at `ballot`: close the round and relay the
-    /// refusal to the leader that delegated it.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(proxy = self.id.0, from = from.0, round = ballot.round, slot = slot.0)))]
-    fn on_nack(&mut self, from: NodeId, ballot: Ballot, slot: Slot) {
-        // Wire hygiene: only a member of the configuration in force can have
-        // been asked, so only a member's refusal is relayed.
-        if !self.belief.config().contains(from) || !self.rounds.is_open_at(slot, ballot) {
-            return;
-        }
-        self.rounds.close(slot);
-        let Some(leader) = self.delegators.remove(&slot) else {
-            return;
-        };
-        self.counters.relayed_nacks += 1;
-        assert!(
-            !self.rounds.is_open_at(slot, ballot),
-            "a refused proxy round is closed"
-        );
-        self.pending_messages
-            .push((Audience::Node(leader), Message::Nack { from, ballot, slot }));
-    }
-
-    /// **The beat.** Evict every open round re-fanned-out
-    /// [`Limits::proxy_retention`] times without closing, then re-fan-out a
-    /// fair bounded page ([`Limits::resend_page`]) of the rounds still open.
-    /// Returns the slots evicted. The driver calls it on each beat; skipping
-    /// a beat is always safe, and so is an eviction: a proxy decides
-    /// nothing, and a new round of the leader recovers a round that is
-    /// still needed (see the module doc).
-    ///
-    /// # Panics
-    ///
-    /// If an internal invariant is broken (a programmer error, never an
-    /// operating condition).
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(proxy = self.id.0)))]
-    pub fn tick(&mut self) -> Vec<Slot> {
-        let evicted = self.expire_stale(self.limits.proxy_retention);
-        self.resend_pending();
-        assert!(
-            evicted
-                .iter()
-                .all(|slot| self.rounds.column(*slot).is_none()),
-            "a re-fan-out never reopens an evicted round"
-        );
-        evicted
-    }
-
-    /// Re-fan-out a fair bounded page of this proxy's open rounds
-    /// ([`Rounds::resend_page`]), each to the column it was opened against
-    /// with the leader hint its last delegation named.
-    fn resend_pending(&mut self) {
-        let ballot = self.ballot;
-        for accept in self.rounds.resend_page(self.limits.resend_page) {
-            let leader = *self
-                .delegators
-                .get(&accept.slot)
-                .expect("every open proxy round names the leader that delegated it");
-            self.fan_out(
-                leader,
-                accept.ballot,
-                accept.slot,
-                accept.command,
-                accept.column,
-            );
-        }
-        assert!(
-            self.ballot == ballot,
-            "a re-fan-out never moves the proxy's ballot"
-        );
-        self.assert_invariants();
-    }
-
-    /// Whether this proxy holds rounds whose `Accept`s can be re-sent —
-    /// what a driver asks before consulting a policy hook about skipping
-    /// the beat.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub fn has_pending_accepts(&self) -> bool {
-        let pending = !self.rounds.is_empty();
-        assert!(
-            pending != self.delegators.is_empty(),
-            "a proxy holds a delegator exactly for each open round"
-        );
-        pending
-    }
-
-    /// **Bounded retention** (see the module doc): close every open round
-    /// re-fanned-out at least `after` times ([`Rounds::stalled`]) without
-    /// closing, and report the slots evicted. Nothing is emitted and
-    /// nothing is remembered as done: an eviction is not a decision, and a
-    /// later delegation of the slot reopens it fresh.
-    fn expire_stale(&mut self, after: u64) -> Vec<Slot> {
-        let stale = self.rounds.stalled(after);
-        // Read from the rounds, apart from `stalled` (#269): only a round
-        // that reached the budget is evicted.
-        assert!(
-            stale.iter().all(|slot| self
-                .rounds
-                .by_slot()
-                .get(slot)
-                .is_some_and(|r| r.resends() >= after)),
-            "an evicted round reached the retention budget"
-        );
-        for slot in &stale {
-            self.rounds.close(*slot);
-            self.delegators.remove(slot);
-            self.counters.expired += 1;
-        }
-        assert!(
-            stale.iter().all(|slot| self.rounds.column(*slot).is_none()),
-            "an evicted round is gone"
-        );
-        assert!(
-            self.rounds.by_slot().values().all(|r| r.resends() < after),
-            "no round past the retention budget survives"
-        );
-        self.assert_invariants();
-        stale
-    }
-
-    /// Remember `slot` closed at `ballot`, forgetting the lowest slot past
-    /// [`DONE_MEMORY`].
-    fn remember_done(&mut self, slot: Slot, ballot: Ballot) {
-        assert!(
-            ballot == self.ballot,
-            "a proxy decides at the ballot it works for"
-        );
-        self.done.insert(slot, ballot);
-        while self.done.len() > DONE_MEMORY {
-            self.done.pop_first();
-        }
-        assert!(
-            self.done.len() <= DONE_MEMORY,
-            "a proxy's closed-round memory is bounded"
-        );
-        assert!(
-            self.belief.since() <= self.ballot,
-            "a proxy's belief is bound at or below the ballot it works for"
-        );
-        assert!(
-            self.belief.config().is_drawn_from(&self.pool),
-            "a proxy's configuration is drawn from its pool"
-        );
-        // The round that just closed ran over the configuration its
-        // `Accept` carried: on a matchmaker deployment, the belief stays
-        // bound to the round's ballot until a newer ballot moves both.
-        if self.belief.has_matchmakers() {
-            assert!(
-                self.belief.since() == self.ballot,
-                "a closed proxy round ran over the configuration its ballot carried"
-            );
-        }
-    }
-
     /// Borrow the proxy to drain one batch of messages. The returned
     /// [`ProxyReady`] holds the unique `&mut` borrow, so a second `ready()`
     /// before [`ProxyReady::advance`] is a **compile error**, as on the node.
@@ -738,41 +535,54 @@ impl ProxyLeader {
         ProxyReady { proxy: self }
     }
 
-    /// This proxy's own cross-field invariants: every open round has the
-    /// leader that delegated it, every round is judged over the one
-    /// configuration held, and the closed-round memory is bounded.
+    /// This proxy's own cross-field invariants: every round sits at the
+    /// highest ballot, a round is pending
+    /// or done and never both, every pending round runs at its ballot, a
+    /// proxy folds its own rounds, and an empty ballot is dropped.
     ///
     /// # Panics
     ///
     /// Panics when a proxy invariant is broken: a programmer error, never
     /// an operating condition.
     pub(crate) fn assert_invariants(&self) {
-        self.belief.assert_invariants(&self.pool);
+        if !self.matchmakers {
+            assert!(
+                self.ballots
+                    .values()
+                    .all(|rounds| rounds.config == self.bootstrap),
+                "a plain proxy judges every round over the bootstrap configuration"
+            );
+        }
         assert!(
-            self.rounds
-                .by_slot()
-                .keys()
-                .all(|slot| self.delegators.contains_key(slot)),
-            "every open proxy round names the leader that delegated it"
+            self.forgot_at <= self.highest,
+            "the watermark moved at a ballot the proxy heard"
         );
-        assert!(
-            self.delegators
-                .keys()
-                .all(|slot| self.rounds.by_slot().contains_key(slot)),
-            "a proxy remembers a delegator only for an open round"
-        );
-        assert!(
-            self.rounds.by_slot().values().all(|r| r.proxy().is_none()),
-            "a proxy folds its own rounds"
-        );
-        assert!(
-            self.rounds.all_at(self.ballot),
-            "every open proxy round runs at the ballot the proxy works for"
-        );
-        assert!(
-            self.done.len() <= DONE_MEMORY,
-            "a proxy's closed-round memory is bounded"
-        );
+        for (ballot, rounds) in &self.ballots {
+            assert!(
+                *ballot == self.highest,
+                "a proxy holds the rounds of its highest ballot only"
+            );
+            assert!(!rounds.is_empty(), "a proxy drops a ballot with no round");
+            assert!(
+                rounds.pending.all_at(*ballot),
+                "a pending round runs at its ballot"
+            );
+            assert!(
+                rounds
+                    .pending
+                    .by_slot()
+                    .values()
+                    .all(|r| r.proxy().is_none()),
+                "a proxy folds its own rounds"
+            );
+            assert!(
+                rounds
+                    .done
+                    .iter()
+                    .all(|slot| !rounds.pending.by_slot().contains_key(slot)),
+                "a round is pending or done, never both"
+            );
+        }
     }
 
     // ---- accessors ------------------------------------------------------
@@ -783,75 +593,70 @@ impl ProxyLeader {
         self.id
     }
 
-    /// The configuration this proxy fans out to and judges over.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error,
-    /// never an operating condition.
+    /// The highest ballot a delegation or a beat carried.
     #[must_use]
-    pub(crate) fn acceptors(&self) -> &AcceptorConfig {
-        assert!(
-            self.belief.config().is_drawn_from(&self.pool),
-            "a proxy's configuration is drawn from its pool"
-        );
-        self.belief.config()
+    pub fn highest(&self) -> Ballot {
+        self.highest
     }
 
-    /// The limits this proxy was built with.
+    /// The highest watermark a delegation or a beat carried: no round below
+    /// it is held, except a round of a later ballot.
     #[must_use]
-    pub fn limits(&self) -> Limits {
-        self.limits
+    pub fn watermark(&self) -> Slot {
+        self.watermark
     }
 
-    /// The highest ballot ever delegated to this proxy: the leadership it
-    /// works for.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error,
-    /// never an operating condition.
+    /// Whether this proxy holds the round `(slot, ballot)` pending.
     #[must_use]
-    pub(crate) fn ballot(&self) -> Ballot {
-        assert!(
-            self.belief.since() <= self.ballot,
-            "a proxy's configuration is bound at or below its ballot"
-        );
-        self.ballot
+    pub fn is_pending(&self, slot: Slot, ballot: Ballot) -> bool {
+        self.ballots
+            .get(&ballot)
+            .is_some_and(|rounds| rounds.pending.is_open_at(slot, ballot))
     }
 
-    /// The tally: every delegated round in flight, for drivers / oracles.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants fails: a programmer error,
-    /// never an operating condition.
+    /// Whether this proxy decided the round `(slot, ballot)`, and still
+    /// remembers it (the watermark forgets it).
     #[must_use]
-    pub fn rounds(&self) -> &Rounds<NodeId, Command> {
-        assert_eq!(
-            self.rounds.by_slot().len(),
-            self.delegators.len(),
-            "a proxy names one delegator per open round"
-        );
-        &self.rounds
+    pub fn is_done(&self, slot: Slot, ballot: Ballot) -> bool {
+        self.ballots
+            .get(&ballot)
+            .is_some_and(|rounds| rounds.done.contains(&slot))
     }
 
-    /// The leader that delegated the open round at `slot`, if one is open.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
+    /// Every pending round, as `(slot, ballot)` in ballot then slot order,
+    /// for drivers and oracles.
     #[must_use]
-    pub fn delegator(&self, slot: Slot) -> Option<NodeId> {
-        let delegator = self.delegators.get(&slot).copied();
-        if delegator.is_some() {
-            assert!(
-                self.rounds.column(slot).is_some(),
-                "a delegator names an open round"
-            );
-        }
-        delegator
+    pub fn pending_rounds(&self) -> Vec<(Slot, Ballot)> {
+        self.ballots
+            .iter()
+            .flat_map(|(ballot, rounds)| {
+                rounds
+                    .pending
+                    .by_slot()
+                    .keys()
+                    .map(move |slot| (*slot, *ballot))
+            })
+            .collect()
+    }
+
+    /// The configuration the rounds of `ballot` are judged over, while this
+    /// proxy holds a round of it.
+    #[must_use]
+    pub fn config_of(&self, ballot: Ballot) -> Option<&AcceptorConfig> {
+        self.ballots.get(&ballot).map(|rounds| &rounds.config)
+    }
+
+    /// The voters counted for the pending round `(slot, ballot)`, for
+    /// drivers and oracles.
+    #[must_use]
+    pub fn voters(&self, slot: Slot, ballot: Ballot) -> Option<&BTreeSet<NodeId>> {
+        self.ballots
+            .get(&ballot)?
+            .pending
+            .by_slot()
+            .get(&slot)
+            .filter(|round| round.ballot() == ballot)?
+            .accepted_by()
     }
 
     /// Monotone counters this incarnation.
@@ -866,10 +671,6 @@ impl ProxyLeader {
 
     pub(crate) fn clear_pending(&mut self) {
         self.pending_messages.clear();
-        assert!(
-            self.pending_messages.is_empty(),
-            "an advanced proxy batch has no message left"
-        );
     }
 }
 

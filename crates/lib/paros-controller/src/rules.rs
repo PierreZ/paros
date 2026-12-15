@@ -840,9 +840,10 @@ fn candidate_spares(
     candidates
 }
 
-/// Rule 11: whether `spare` is in the pool of the leader, of each fresh
-/// member of the leader's configuration and of each fresh proxy leader,
-/// and whether its own pool holds the leader and each member but `silent`.
+/// Rule 11: whether `spare` is in the pool of the leader and of each fresh
+/// member of the leader's configuration, and whether its own pool holds
+/// the leader and each member but `silent`. A proxy leader keeps no pool:
+/// it fans out to the configuration its delegation carries.
 /// A role whose pool does not hold it could not address it, and
 /// `ColocatedNode::order_configuration` refuses a configuration outside
 /// the leader's pool.
@@ -878,13 +879,8 @@ fn admitted(
         .nodes()
         .values()
         .filter(|aged| aged.age <= policy.max_age && config.contains(aged.feedback.id));
-    let proxies = view
-        .proxies()
-        .values()
-        .filter(|aged| aged.age <= policy.max_age);
     members
         .map(|aged| &aged.feedback.pool)
-        .chain(proxies.map(|aged| &aged.feedback.pool))
         .all(|pool| pool.contains(&spare))
 }
 

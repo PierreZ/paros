@@ -4,7 +4,7 @@
 //! The same [`Run`] as the page's stories (three [`ColocatedNode`]s, two
 //! [`ProxyLeader`]s, two [`ReplicaNode`]s), but the reader moves each
 //! message: deliver it or lose it. A few more moves (a client writes, a
-//! beat, a proxy leader crashes) are [`Verb`]s. The desk holds no protocol
+//! replica asks for a new round, a proxy leader crashes) are [`Verb`]s. The desk holds no protocol
 //! rule: every answer comes from the roles of `paros-consensus`.
 //!
 //! [`ColocatedNode`]: paros_consensus::ColocatedNode
@@ -31,8 +31,6 @@ pub enum Verb {
     /// Replica 0's log stalled: it asks node 0 for a new round
     /// (`Message::Recover`).
     Recover,
-    /// Proxy leader `id` beats: it sends the Accepts of its open slots again.
-    ProxyBeats(u64),
     /// Proxy leader `id` crashes. It holds nothing on disk.
     CrashProxy(u64),
 }
@@ -200,14 +198,39 @@ impl Desk {
     }
 
     /// Whether proxy leader `id` is up and counts the votes of `slot`: it
-    /// sends its Accepts again on each of its beats.
+    /// holds a pending round of the slot.
     #[must_use]
     pub fn counts(&self, id: u64, slot: u64) -> bool {
         self.run
             .proxies
             .get(usize::try_from(id).expect("a small id"))
             .and_then(Option::as_ref)
-            .is_some_and(|proxy| proxy.delegator(Slot(slot)).is_some())
+            .is_some_and(|proxy| {
+                proxy
+                    .pending_rounds()
+                    .iter()
+                    .any(|(held, _)| *held == Slot(slot))
+            })
+    }
+
+    /// How many acceptors' votes proxy leader `id` counted for its pending
+    /// round of `slot`: 0 when it is down or holds no such round.
+    #[must_use]
+    pub fn votes(&self, id: u64, slot: u64) -> usize {
+        self.run
+            .proxies
+            .get(usize::try_from(id).expect("a small id"))
+            .and_then(Option::as_ref)
+            .map_or(0, |proxy| {
+                proxy
+                    .pending_rounds()
+                    .iter()
+                    .filter(|(held, _)| *held == Slot(slot))
+                    .filter_map(|(held, ballot)| proxy.voters(*held, *ballot))
+                    .map(std::collections::BTreeSet::len)
+                    .max()
+                    .unwrap_or(0)
+            })
     }
 
     /// Whether node 0 opened a new round at `slot` on a replica's
@@ -309,6 +332,19 @@ impl Desk {
                     );
                     return Ok(());
                 }
+                let leader = &self.run.nodes[0];
+                let first_unchosen = leader
+                    .hard_state()
+                    .chosen_index
+                    .map_or(0, |chosen| chosen.0 + 1);
+                if leader.proposer().next_slot().0 <= first_unchosen {
+                    // A replica asks for a new round only when its log
+                    // stalls: a slot was given to a write and is not chosen.
+                    return Err(
+                        "Replica 0's log has not stalled: every slot node 0 gave out is chosen."
+                            .to_string(),
+                    );
+                }
                 let slot = self.run.recover();
                 let says = if self.leads() {
                     format!(
@@ -326,20 +362,6 @@ impl Desk {
                     )
                 };
                 self.run.event("replica 0 asks for a new round", says);
-            }
-            Verb::ProxyBeats(id) => {
-                let index = usize::try_from(*id).expect("a small id");
-                if self.run.proxies.get(index).is_none_or(Option::is_none) {
-                    return Err(format!("Proxy leader {id} is down."));
-                }
-                self.run.proxy_beats(*id);
-                self.run.event(
-                    &format!("proxy leader {id} beats"),
-                    format!(
-                        "Proxy leader {id} beats. It sends the Accepts of each slot that it \
-                         holds and that is not chosen yet."
-                    ),
-                );
             }
             Verb::CrashProxy(id) => {
                 let index = usize::try_from(*id).expect("a small id");

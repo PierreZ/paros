@@ -183,7 +183,12 @@ fn a_replica_holds_a_slot_above_its_prefix_and_says_so() {
 fn a_compartments_move_to_a_dead_proxy_is_refused() {
     let mut lab = Lab::new("lost-votes").expect("an exercise");
     lab.play(&Move::Extra { index: 1 });
-    assert!(lab.view().refused.is_none(), "an idle proxy may beat");
+    assert!(
+        lab.view().refused.is_some(),
+        "a replica whose log has not stalled asks for no new round"
+    );
+    lab.play(&Move::Extra { index: 0 });
+    assert!(lab.view().refused.is_none(), "an idle proxy takes a write");
     let mut lab = Lab::new("proxy-down").expect("an exercise");
     let view = lab.view();
     assert_eq!(view.alive.len(), view.lanes.len());
@@ -539,7 +544,8 @@ fn replay(id: &str, moves: &[Move]) -> Lab {
 /// The parts of each guided exercise that have a dead end, by index. An
 /// exercise can have none: with the disk rule off, `two-values` can always
 /// wipe a disk and open a ballot again, so no state stops it; in
-/// `proxy-down`, every loss heals on a beat of node 0.
+/// `proxy-down` and in the second part of `lost-votes`, every loss heals on
+/// a new round that a replica asks for.
 const DEAD_ENDS: &[(&str, &[usize])] = &[
     ("vote-not-chosen", &[0, 1]),
     ("two-values", &[]),
@@ -549,7 +555,7 @@ const DEAD_ENDS: &[(&str, &[usize])] = &[
     ("majority", &[0, 1, 2]),
     ("grid-column", &[0, 1]),
     ("proxy-down", &[]),
-    ("lost-votes", &[0, 1]),
+    ("lost-votes", &[0]),
     ("replica-waits", &[0, 1]),
 ];
 
@@ -798,25 +804,25 @@ fn votes_that_choose_alpha_first_are_a_dead_end() {
     let stuck = lab.view().stuck.expect("no vote for slot 0 comes again");
     assert_eq!(stuck.part, 0);
     assert!(
-        stuck.says.starts_with("Proxy leader 1 heard a majority"),
+        stuck.says.starts_with("A majority's votes arrived"),
         "{}",
         stuck.says
     );
 }
 
-/// A lost hand-off of slot 0: no proxy leader counts it, and node 0 does
-/// not beat in this exercise, so alpha is never chosen.
+/// A lost hand-off of slot 0 is no dead end: the hint asks for a new
+/// round, which hands the slot to a proxy leader again.
 #[test]
-fn a_lost_hand_off_of_slot_0_is_a_dead_end() {
+fn a_lost_hand_off_of_slot_0_heals_on_a_new_round() {
     let mut lab = Lab::new("lost-votes").expect("lost-votes exists");
     lab.extra("The client writes alpha");
     lab.drop_all(|m| m.kind == "Accept" && m.to == "p1");
-    let stuck = lab.view().stuck.expect("slot 0 is never chosen");
-    assert_eq!(stuck.part, 0);
-    assert!(
-        stuck.says.starts_with("The hand-off of slot 0"),
-        "{}",
-        stuck.says
+    let view = lab.view();
+    assert!(view.stuck.is_none(), "{:?}", view.stuck);
+    assert_eq!(
+        view.hint.and_then(|hint| hint.next),
+        Some(Move::Extra { index: 1 }),
+        "the hint asks for a new round"
     );
 }
 

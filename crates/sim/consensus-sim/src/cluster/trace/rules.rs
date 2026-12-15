@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use paros_consensus::membership::MatchmakerId;
-use paros_consensus::{Ballot, NodeId};
+use paros_consensus::membership::{MatchmakerId, ProxyId};
+use paros_consensus::{Ballot, NodeId, Slot};
 
 use super::{ClusterEvent, Cmd, Spec};
 
@@ -111,8 +111,9 @@ const RESTART: Rule = exists!(
 );
 
 /// `ProxyLeaderTrace`: a proxy's commit, a commit of a proxy that crashed
-/// before and lost its rounds, and a round a proxy closes on a `Nack` or an
-/// eviction.
+/// before and lost its rounds, and a fan-out of a higher ballot while a
+/// round of a lower one is pending (the proxy forgets that round: the
+/// leader of the higher ballot recovers it).
 const PROXY: &[Rule] = &[
     exists!("a proxy commits a round", ClusterEvent::Commit { .. }),
     Rule {
@@ -129,10 +130,38 @@ const PROXY: &[Rule] = &[
             })
         },
     },
-    exists!(
-        "a proxy closes a round with no decision",
-        ClusterEvent::Close { .. }
-    ),
+    Rule {
+        name: "a proxy fans out a later ballot after an uncommitted fan-out of a lower one",
+        met: |events| {
+            let mut pending: BTreeSet<(ProxyId, Slot, Ballot)> = BTreeSet::new();
+            events.iter().any(|e| match e {
+                ClusterEvent::Fanout {
+                    proxy,
+                    ballot,
+                    slot,
+                    ..
+                } => {
+                    let over = pending.iter().any(|(p, _, b)| p == proxy && b < ballot);
+                    pending.insert((*proxy, *slot, *ballot));
+                    over
+                }
+                ClusterEvent::Commit {
+                    proxy,
+                    ballot,
+                    slot,
+                    ..
+                } => {
+                    pending.remove(&(*proxy, *slot, *ballot));
+                    false
+                }
+                ClusterEvent::Crash { proxy } => {
+                    pending.retain(|(p, _, _)| p != proxy);
+                    false
+                }
+                _ => false,
+            })
+        },
+    },
 ];
 
 /// `MatchmakerTrace`: a reconfiguration, Phase 1 over two configurations

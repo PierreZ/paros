@@ -173,11 +173,6 @@ impl ColocatedNode {
             self.limits.promise_page <= crate::contract::limits::PROMISE_BATCH,
             "a promise page never exceeds its ceiling"
         );
-        assert!(self.limits.resend_page > 0, "a re-send page is never empty");
-        assert!(
-            self.limits.resend_page <= crate::contract::limits::RESEND_BATCH,
-            "a re-send page never exceeds its ceiling"
-        );
         // The apply page the replica walks is the node's.
         assert!(
             self.replica.apply_page() == self.limits.apply_page,

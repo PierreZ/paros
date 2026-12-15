@@ -76,7 +76,6 @@ fn a_plain_belief_never_moves() {
     assert_eq!(judged, Judgement::Plain);
     assert_eq!(belief.config(), &majority(&[0, 1, 2]));
     assert_eq!(belief.since(), Ballot::zero());
-    assert!(!belief.has_matchmakers());
 }
 
 #[test]

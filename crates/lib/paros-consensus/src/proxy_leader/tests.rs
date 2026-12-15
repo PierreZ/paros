@@ -1,7 +1,6 @@
 use super::*;
 use crate::journal::{Entry, LeaderUuid, Seq};
 use crate::membership::QuorumSystem;
-use crate::proposer::Round;
 use crate::types::Value;
 
 fn ballot(round: u64, node: u64) -> Ballot {
@@ -49,14 +48,40 @@ fn matchmade(config: &AcceptorConfig, pool: &[u64]) -> Config {
     }
 }
 
-fn delegation(proxy: u64, leader: u64, b: Ballot, slot: u64, command: Command) -> Message {
+/// A delegation to `proxy` of the round (`slot`, `b`), with the
+/// configuration `config` and the watermark `chosen`.
+fn delegation_with(
+    proxy: u64,
+    b: Ballot,
+    slot: u64,
+    command: Command,
+    config: Option<AcceptorConfig>,
+    chosen: u64,
+) -> Message {
     Message::Accept {
         reply_to: Party::Proxy(ProxyId(proxy)),
-        leader: NodeId(leader),
+        leader: b.node,
         ballot: b,
         slot: Slot(slot),
         command,
+        config,
+        chosen: Slot(chosen),
+    }
+}
+
+/// A plain delegation: no configuration, no watermark.
+fn delegation(proxy: u64, b: Ballot, slot: u64, command: Command) -> Message {
+    delegation_with(proxy, b, slot, command, None, 0)
+}
+
+fn beat(from: u64, b: Ballot, commit: Option<Slot>) -> Message {
+    Message::Heartbeat {
+        from: NodeId(from),
+        ballot: b,
+        commit,
         config: None,
+        fence: None,
+        gc_floor: None,
     }
 }
 
@@ -76,36 +101,43 @@ fn drain(proxy: &mut ProxyLeader) -> Vec<(Audience, Message)> {
     out
 }
 
-/// The whole contract on one round: a delegation fans out to the column
-/// with the proxy as the reply party and the leader as the hint, votes
-/// from the column decide it, the `Commit` names the proxy, and a
-/// re-delegation of the closed round is ignored.
+fn commits(out: &[(Audience, Message)]) -> Vec<(Ballot, Slot)> {
+    out.iter()
+        .filter_map(|(_, m)| match m {
+            Message::Commit { ballot, slot, .. } => Some((*ballot, *slot)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The whole contract on one round: a delegation fans out with the proxy
+/// as the reply party, the leader as the hint, and no configuration and
+/// no watermark; votes of a quorum decide it, the `Commit` names the
+/// proxy, and a later delegation of the decided round is ignored.
 #[test]
 fn a_delegated_round_is_fanned_out_folded_and_committed() {
-    let mut proxy = ProxyLeader::new(ProxyId(1), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(1, 0, ballot(3, 0), 7, cmd(7)));
+    let mut proxy = ProxyLeader::new(ProxyId(1), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(1, ballot(3, 0), 7, cmd(7)));
     let out = drain(&mut proxy);
-    assert_eq!(out.len(), 1);
-    let (audience, msg) = &out[0];
     assert_eq!(
-        *audience,
-        Audience::AcceptorsOf {
-            config: majority(&[0, 1, 2]),
-            column: None
-        }
+        out,
+        vec![(
+            Audience::AcceptorsOf {
+                config: majority(&[0, 1, 2]),
+                column: None
+            },
+            Message::Accept {
+                reply_to: Party::Proxy(ProxyId(1)),
+                leader: NodeId(0),
+                ballot: ballot(3, 0),
+                slot: Slot(7),
+                command: cmd(7),
+                config: None,
+                chosen: Slot(0),
+            }
+        )]
     );
-    assert_eq!(
-        *msg,
-        Message::Accept {
-            reply_to: Party::Proxy(ProxyId(1)),
-            leader: NodeId(0),
-            ballot: ballot(3, 0),
-            slot: Slot(7),
-            command: cmd(7),
-            config: None,
-        }
-    );
-    assert_eq!(proxy.delegator(Slot(7)), Some(NodeId(0)));
+    assert!(proxy.is_pending(Slot(7), ballot(3, 0)));
     // A stray vote from outside the configuration never counts.
     proxy.step(accepted(9, ballot(3, 0), 7, &cmd(7)));
     proxy.step(accepted(2, ballot(3, 0), 7, &cmd(7)));
@@ -124,423 +156,258 @@ fn a_delegated_round_is_fanned_out_folded_and_committed() {
             }
         )]
     );
-    assert!(proxy.rounds().is_empty());
+    assert!(!proxy.is_pending(Slot(7), ballot(3, 0)));
+    assert!(proxy.is_done(Slot(7), ballot(3, 0)));
     assert_eq!(proxy.counters().decided, 1);
-    // The closed round is remembered: a late re-delegation is ignored.
-    proxy.step(delegation(1, 0, ballot(3, 0), 7, cmd(7)));
-    assert!(
-        drain(&mut proxy).is_empty(),
-        "a late re-delegation of a closed round is ignored"
-    );
+    // A vote that comes after the decision changes nothing.
+    proxy.step(accepted(1, ballot(3, 0), 7, &cmd(7)));
+    assert_eq!(drain(&mut proxy), []);
+    // A late delegation of the decided round is ignored.
+    proxy.step(delegation(1, ballot(3, 0), 7, cmd(7)));
+    assert_eq!(drain(&mut proxy), []);
     assert_eq!(proxy.counters().ignored, 1);
 }
 
-/// A re-delegation re-fans-out with the leader hint it carries, a lower
-/// ballot is ignored, a higher one replaces the
-/// round, and a delegation for another proxy is not this proxy's.
+/// A duplicate delegation of a pending round changes nothing: no second
+/// fan-out (frankenpaxos ignores a second `Phase2a`).
 #[test]
-fn re_delegations_refresh_the_leader_and_ballots_order_the_rounds() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    drain(&mut proxy);
-    proxy.step(delegation(0, 1, ballot(3, 0), 4, cmd(4)));
-    let out = drain(&mut proxy);
-    assert!(
-        matches!(&out[0].1, Message::Accept { leader, .. } if *leader == NodeId(1)),
-        "the re-fan-out names the hint of the re-delegation"
-    );
-    assert_eq!(proxy.counters().refanned, 1);
-    proxy.step(delegation(0, 2, ballot(2, 2), 4, cmd(9)));
-    assert!(drain(&mut proxy).is_empty(), "a stale ballot is ignored");
-    proxy.step(delegation(0, 0, ballot(3, 0), 6, cmd(6)));
-    drain(&mut proxy);
-    proxy.step(delegation(0, 2, ballot(5, 2), 4, cmd(9)));
-    assert_eq!(
-        proxy.counters().superseded,
-        2,
-        "a higher ballot closes every round of the lower one"
-    );
-    assert_eq!(proxy.ballot(), ballot(5, 2));
-    assert!(!proxy.rounds().by_slot().contains_key(&Slot(6)));
-    assert_eq!(
-        proxy.rounds().by_slot().get(&Slot(4)).map(Round::ballot),
-        Some(ballot(5, 2))
-    );
-    drain(&mut proxy);
-    proxy.step(delegation(0, 0, ballot(3, 0), 6, cmd(6)));
-    assert!(
-        drain(&mut proxy).is_empty(),
-        "a delegation from the superseded leadership is ignored"
-    );
-    proxy.step(delegation(1, 2, ballot(5, 2), 5, cmd(5)));
-    assert!(
-        drain(&mut proxy).is_empty(),
-        "a delegation for another proxy is not folded"
-    );
-    assert!(!proxy.rounds().by_slot().contains_key(&Slot(5)));
-}
-
-/// Bounded retention: a round nobody answers — the case is a slot every
-/// acceptor compacted past, whose `Accept` is ignored without a reply —
-/// is re-fanned-out the budget's worth of beats and then evicted with
-/// no `Commit` and no `done` entry, so a later delegation of the slot
-/// reopens it fresh instead of being ignored as decided. The scenario
-/// the eviction exists for: a delegation delayed on the wire until
-/// after the leader took the round back, decided it colocated and the
-/// cluster truncated past it, released and ticked under the same
-/// ballot, used to be re-fanned-out forever.
-#[test]
-fn an_unanswered_round_is_evicted_after_its_budget() {
-    let limits = Limits {
-        proxy_retention: 3,
-        ..Limits::DEFAULT
-    };
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), limits);
-    assert_eq!(proxy.limits(), limits);
-    // The late delegation of a slot the acceptors will never answer.
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
+fn a_duplicate_delegation_of_a_pending_round_is_ignored() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 2, cmd(2)));
     assert_eq!(drain(&mut proxy).len(), 1);
-    for beat in 1..=3 {
-        assert!(proxy.tick().is_empty(), "under budget at beat {beat}");
-        let out = drain(&mut proxy);
-        assert_eq!(out.len(), 1, "the round is re-fanned-out on beat {beat}");
-        assert!(matches!(out[0].1, Message::Accept { .. }));
-    }
-    assert_eq!(proxy.rounds().by_slot()[&Slot(4)].resends(), 3);
-    assert!(
-        proxy.expire_stale(4).is_empty(),
-        "a budget above the re-fan-outs evicts nothing"
-    );
-    assert_eq!(proxy.tick(), vec![Slot(4)]);
-    assert!(!proxy.has_pending_accepts());
-    assert_eq!(proxy.delegator(Slot(4)), None);
-    assert!(drain(&mut proxy).is_empty(), "an eviction emits nothing");
-    assert_eq!(proxy.counters().expired, 1);
-    assert_eq!(proxy.counters().decided, 0);
-    // Not a decision: the same delegation, under the same ballot, opens
-    // the round again (a leader that still needs it re-delegates), and
-    // a vote can still decide it.
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    assert_eq!(proxy.counters().delegated, 2);
-    assert_eq!(proxy.counters().ignored, 0);
-    assert_eq!(drain(&mut proxy).len(), 1);
-    proxy.step(accepted(1, ballot(3, 0), 4, &cmd(4)));
-    proxy.step(accepted(2, ballot(3, 0), 4, &cmd(4)));
-    assert!(
-        matches!(
-            drain(&mut proxy).as_slice(),
-            [(Audience::Learners, Message::Commit { .. })]
-        ),
-        "a reopened round decides as any round does"
-    );
+    proxy.step(delegation(0, ballot(1, 0), 2, cmd(2)));
+    assert_eq!(drain(&mut proxy), []);
+    assert_eq!(proxy.counters().duplicates, 1);
+    assert_eq!(proxy.counters().delegated, 1);
+    assert_eq!(proxy.pending_rounds(), vec![(Slot(2), ballot(1, 0))]);
 }
 
-/// A refusal closes the round and reaches the leader that delegated it.
+/// A round decides on votes at its own ballot and slot only. Two rounds of
+/// one ballot are two rounds.
 #[test]
-fn a_nack_is_relayed_to_the_delegating_leader() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    drain(&mut proxy);
-    proxy.step(Message::Nack {
-        from: NodeId(2),
-        ballot: ballot(3, 0),
-        slot: Slot(4),
-    });
+fn a_round_decides_on_votes_at_its_own_ballot() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(2, 1), 4, cmd(4)));
+    proxy.step(delegation(0, ballot(2, 1), 5, cmd(5)));
+    assert_eq!(drain(&mut proxy).len(), 2);
     assert_eq!(
-        drain(&mut proxy),
-        vec![(
-            Audience::Node(NodeId(0)),
-            Message::Nack {
-                from: NodeId(2),
-                ballot: ballot(3, 0),
-                slot: Slot(4),
-            }
-        )]
+        proxy.pending_rounds(),
+        vec![(Slot(4), ballot(2, 1)), (Slot(5), ballot(2, 1))]
     );
-    assert!(proxy.rounds().is_empty());
-    assert_eq!(proxy.counters().relayed_nacks, 1);
+    assert_eq!(proxy.highest(), ballot(2, 1));
+    // Votes at a lower ballot are not the round's.
+    proxy.step(accepted(0, ballot(1, 0), 4, &cmd(4)));
+    proxy.step(accepted(1, ballot(1, 0), 4, &cmd(4)));
+    assert_eq!(drain(&mut proxy), []);
+    // The round decides on votes at its own ballot.
+    proxy.step(accepted(0, ballot(2, 1), 4, &cmd(4)));
+    proxy.step(accepted(1, ballot(2, 1), 4, &cmd(4)));
+    assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(2, 1), Slot(4))]);
+    assert!(proxy.is_pending(Slot(5), ballot(2, 1)));
 }
 
-/// The delegation of `slot` at `b` with the configuration `config`.
-fn delegation_with(b: Ballot, leader: u64, slot: u64, config: Option<AcceptorConfig>) -> Message {
-    Message::Accept {
-        reply_to: Party::Proxy(ProxyId(0)),
-        leader: NodeId(leader),
-        ballot: b,
-        slot: Slot(slot),
-        command: cmd(slot),
-        config,
-    }
-}
-
-/// A matchmaker deployment's delegation carries `C_b`: the proxy adopts
-/// it, fans out to its column, and closes the rounds of the leadership
-/// it superseded.
+/// A delegation's watermark forgets every round below it, pending or done,
+/// and a delegation below the watermark is ignored; a lower watermark
+/// later moves nothing.
 #[test]
-fn a_delegation_teaches_the_proxy_its_configuration() {
-    let three = majority(&[0, 1, 2]);
-    let mut proxy = ProxyLeader::new(
-        ProxyId(0),
-        &matchmade(&three, &[0, 1, 2, 3]),
-        Limits::DEFAULT,
-    );
-    proxy.step(delegation_with(ballot(3, 0), 0, 4, Some(three.clone())));
-    drain(&mut proxy);
-    let grid = AcceptorConfig::new((0..4).map(NodeId).collect(), QuorumSystem::grid(2, 2));
-    proxy.step(delegation_with(ballot(4, 3), 3, 9, Some(grid.clone())));
-    assert_eq!(proxy.acceptors(), &grid);
+fn the_watermark_forgets_the_rounds_below_it() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 1, cmd(1)));
+    proxy.step(delegation(0, ballot(1, 0), 2, cmd(2)));
+    proxy.step(accepted(0, ballot(1, 0), 1, &cmd(1)));
+    proxy.step(accepted(1, ballot(1, 0), 1, &cmd(1)));
+    let _ = drain(&mut proxy);
+    assert!(proxy.is_done(Slot(1), ballot(1, 0)));
+    proxy.step(delegation_with(0, ballot(2, 1), 5, cmd(5), None, 3));
+    assert_eq!(proxy.watermark(), Slot(3));
+    assert!(!proxy.is_done(Slot(1), ballot(1, 0)));
+    assert!(!proxy.is_pending(Slot(2), ballot(1, 0)));
+    assert_eq!(proxy.pending_rounds(), vec![(Slot(5), ballot(2, 1))]);
+    assert_eq!(proxy.counters().forgotten, 2);
     assert!(
-        !proxy.rounds().by_slot().contains_key(&Slot(4)),
-        "the old leadership's round is closed"
+        proxy.config_of(ballot(1, 0)).is_none(),
+        "a ballot with no round left is dropped"
     );
+    let _ = drain(&mut proxy);
+    // A delegation below the watermark from a lower ballot, slow on the
+    // wire, is ignored.
+    proxy.step(delegation(0, ballot(1, 0), 2, cmd(2)));
+    assert_eq!(drain(&mut proxy), []);
+    assert_eq!(proxy.counters().ignored, 1);
+    // The ballot that moved the watermark knows the slot chosen: a
+    // delegation of it may be a round the watermark forgot, and is ignored.
+    proxy.step(delegation(0, ballot(2, 1), 2, cmd(2)));
+    assert_eq!(drain(&mut proxy), []);
+    assert_eq!(proxy.counters().ignored, 2);
+    // A later ballot is a leadership that does not know the slot chosen:
+    // its round opens, so that the leader's tally closes.
+    proxy.step(delegation(0, ballot(3, 2), 2, cmd(2)));
+    assert!(proxy.is_pending(Slot(2), ballot(3, 2)));
+    // A lower watermark moves nothing back.
+    proxy.step(delegation_with(0, ballot(3, 2), 6, cmd(6), None, 1));
+    assert_eq!(proxy.watermark(), Slot(3));
+    assert!(proxy.is_pending(Slot(6), ballot(3, 2)));
+}
+
+/// On a matchmaker deployment a round is judged over the configuration
+/// its delegation carried, and over no other: neither the configuration
+/// the proxy started with nor the one of another ballot makes one vote a
+/// quorum of a wide round (the control `code_belief` of
+/// `specs/tla/proxy-leader/`).
+#[test]
+fn a_round_is_judged_over_the_configuration_its_delegation_carried() {
+    let wide = majority(&[0, 1, 2]);
+    let narrow = majority(&[0]);
+    let mut proxy = ProxyLeader::new(ProxyId(0), &matchmade(&wide, &[0, 1, 2]));
+    proxy.step(delegation_with(
+        0,
+        ballot(1, 0),
+        0,
+        cmd(0),
+        Some(narrow.clone()),
+        0,
+    ));
     let out = drain(&mut proxy);
     assert_eq!(
         out[0].0,
         Audience::AcceptorsOf {
-            config: grid,
-            column: Some(1)
+            config: narrow.clone(),
+            column: None
+        },
+        "a round fans out to the configuration of its own ballot"
+    );
+    assert!(
+        matches!(
+            &out[0].1,
+            Message::Accept {
+                config: None,
+                chosen: Slot(0),
+                ..
+            }
+        ),
+        "a fan-out carries no configuration and no watermark"
+    );
+    assert_eq!(proxy.config_of(ballot(1, 0)), Some(&narrow));
+    proxy.step(accepted(0, ballot(1, 0), 0, &cmd(0)));
+    assert_eq!(
+        commits(&drain(&mut proxy)),
+        vec![(ballot(1, 0), Slot(0))],
+        "one vote is a quorum of the configuration of ballot 1"
+    );
+    proxy.step(delegation_with(
+        0,
+        ballot(2, 1),
+        1,
+        cmd(1),
+        Some(wide.clone()),
+        0,
+    ));
+    let out = drain(&mut proxy);
+    assert_eq!(
+        out[0].0,
+        Audience::AcceptorsOf {
+            config: wide.clone(),
+            column: None
         }
     );
-    assert!(
-        matches!(&out[0].1, Message::Accept { config: None, .. }),
-        "the fan-out carries no configuration"
-    );
-}
-
-/// A delegated round runs over the configuration its `Accept` carried, and
-/// over no other (#1101 (one Belief role)): on a matchmaker deployment a
-/// delegation above the belief that carries no configuration, or one that
-/// names a node outside the pool, is ignored whole. It opens no round, and
-/// the old configuration is kept. A delegation at the belief's own ballot
-/// with no configuration runs over the belief's.
-#[test]
-fn a_delegation_with_no_configuration_the_proxy_can_run_is_ignored() {
-    let three = majority(&[0, 1, 2]);
-    let mut proxy = ProxyLeader::new(
-        ProxyId(0),
-        &matchmade(&three, &[0, 1, 2, 3]),
-        Limits::DEFAULT,
-    );
-    // Above the bootstrap belief with nothing carried: no `C_b` to run.
-    proxy.step(delegation_with(ballot(3, 0), 0, 4, None));
-    assert!(proxy.rounds().is_empty(), "no configuration, no round");
+    assert_eq!(proxy.config_of(ballot(2, 1)), Some(&wide));
+    proxy.step(accepted(0, ballot(2, 1), 1, &cmd(1)));
     assert_eq!(
-        proxy.ballot(),
-        Ballot::zero(),
-        "an ignored delegation moves nothing"
+        drain(&mut proxy),
+        [],
+        "one vote is no quorum of the configuration of ballot 2"
     );
-    // A configuration outside the pool.
-    proxy.step(delegation_with(
-        ballot(3, 0),
-        0,
-        4,
-        Some(majority(&[0, 1, 9])),
-    ));
-    assert!(proxy.rounds().is_empty(), "outside the pool, no round");
-    assert_eq!(proxy.acceptors(), &three);
-    assert_eq!(proxy.counters().ignored, 2);
-    // The pool grows, and the same configuration is now one it can run.
-    assert!(
-        !proxy.pool().contains(&NodeId(9)),
-        "node 9 is not admitted yet"
-    );
-    let before = proxy.pool().len();
-    assert!(proxy.extend_pool(&[NodeId(9)]));
-    assert!(!proxy.extend_pool(&[NodeId(9)]), "the pool grows once");
-    assert!(proxy.pool().contains(&NodeId(9)), "the pool holds node 9");
-    assert_eq!(proxy.pool().len(), before + 1, "the pool grows by one node");
-    proxy.step(delegation_with(
-        ballot(3, 0),
-        0,
-        4,
-        Some(majority(&[0, 1, 9])),
-    ));
-    assert!(proxy.rounds().is_open_at(Slot(4), ballot(3, 0)));
-    assert_eq!(proxy.acceptors(), &majority(&[0, 1, 9]));
-    // At the belief's ballot a delegation with nothing carried runs over
-    // the belief's configuration.
-    proxy.step(delegation_with(ballot(3, 0), 0, 5, None));
-    assert!(proxy.rounds().is_open_at(Slot(5), ballot(3, 0)));
-    assert_eq!(proxy.counters().delegated, 2);
+    proxy.step(accepted(1, ballot(2, 1), 1, &cmd(1)));
+    assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(2, 1), Slot(1))]);
 }
 
-/// One ballot registers one configuration: two delegations at one ballot
-/// with two configurations are a detected safety violation.
+/// A delegation that does not carry what its deployment carries is no
+/// round this proxy can judge: none on a matchmaker deployment, one on a
+/// plain deployment, a reply party of another proxy.
+#[test]
+fn a_delegation_the_proxy_cannot_judge_is_ignored() {
+    let config = majority(&[0, 1, 2]);
+    let mut matchmade_proxy = ProxyLeader::new(ProxyId(0), &matchmade(&config, &[0, 1, 2]));
+    matchmade_proxy.step(delegation(0, ballot(1, 0), 0, cmd(0)));
+    assert_eq!(drain(&mut matchmade_proxy), []);
+    assert_eq!(matchmade_proxy.counters().ignored, 1);
+    let mut plain_proxy = ProxyLeader::new(ProxyId(0), &plain(&config));
+    plain_proxy.step(delegation_with(
+        0,
+        ballot(1, 0),
+        0,
+        cmd(0),
+        Some(config.clone()),
+        0,
+    ));
+    assert_eq!(drain(&mut plain_proxy), []);
+    plain_proxy.step(delegation(5, ballot(1, 0), 0, cmd(0)));
+    assert_eq!(drain(&mut plain_proxy), []);
+    assert_eq!(plain_proxy.counters().ignored, 2);
+    assert_eq!(plain_proxy.pending_rounds(), []);
+    assert_eq!(plain_proxy.highest(), Ballot::zero());
+}
+
+/// An acceptor's refusal goes to the leader, never to a proxy: a `Nack`
+/// that reaches a proxy is not its to hear, and the round stays pending.
+#[test]
+fn a_nack_is_not_a_proxy_s_to_hear() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 3, cmd(3)));
+    let _ = drain(&mut proxy);
+    proxy.step(Message::Nack {
+        from: NodeId(1),
+        ballot: ballot(1, 0),
+        slot: Slot(3),
+    });
+    assert_eq!(drain(&mut proxy), []);
+    assert!(proxy.is_pending(Slot(3), ballot(1, 0)));
+}
+
+/// Two configurations at one ballot break the matchmaking rule (one
+/// registration per ballot): a detected safety violation.
 #[test]
 #[should_panic(expected = "one ballot carries one configuration")]
 fn two_configurations_at_one_ballot_stop_the_proxy() {
-    let three = majority(&[0, 1, 2]);
-    let mut proxy = ProxyLeader::new(
-        ProxyId(0),
-        &matchmade(&three, &[0, 1, 2, 3]),
-        Limits::DEFAULT,
-    );
-    proxy.step(delegation_with(ballot(3, 0), 0, 4, Some(three)));
+    let wide = majority(&[0, 1, 2]);
+    let mut proxy = ProxyLeader::new(ProxyId(0), &matchmade(&wide, &[0, 1, 2]));
+    proxy.step(delegation_with(0, ballot(1, 0), 0, cmd(0), Some(wide), 0));
     proxy.step(delegation_with(
-        ballot(3, 0),
         0,
-        5,
-        Some(majority(&[1, 2, 3])),
+        ballot(1, 0),
+        1,
+        cmd(1),
+        Some(majority(&[0])),
+        0,
     ));
 }
 
-/// On plain Multi-Paxos the bootstrap configuration is the configuration
-/// for good: a configuration on the wire is a misconfiguration, never a
-/// reason to move it.
+/// Two commands at one ballot and slot break P2b: a detected safety
+/// violation.
 #[test]
-fn a_plain_proxy_never_moves_its_configuration() {
-    let three = majority(&[0, 1, 2]);
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&three), Limits::DEFAULT);
-    proxy.step(delegation_with(ballot(3, 0), 0, 4, Some(majority(&[0, 1]))));
-    assert_eq!(proxy.acceptors(), &three);
-    assert!(proxy.rounds().is_open_at(Slot(4), ballot(3, 0)));
+#[should_panic(expected = "a delegation of a pending round carries the round's command")]
+fn two_commands_at_one_ballot_and_slot_stop_the_proxy() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 0, cmd(0)));
+    proxy.step(delegation(0, ballot(1, 0), 0, cmd(1)));
 }
 
-/// A proxy batch is empty until a delegation queues a fan-out, and empty
-/// again after `advance`.
+/// A proxy batch is empty until a delegation, and empty again once
+/// advanced.
 #[test]
 fn a_proxy_batch_is_empty_until_a_delegation() {
-    let mut proxy = ProxyLeader::new(ProxyId(1), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    let ready = proxy.ready();
-    assert!(ready.is_empty(), "a fresh proxy owes nothing");
-    ready.advance();
-    proxy.step(delegation(1, 0, ballot(3, 0), 7, cmd(7)));
-    let ready = proxy.ready();
-    assert!(!ready.is_empty(), "the fan-out is queued");
-    ready.advance();
-    let ready = proxy.ready();
-    assert!(ready.is_empty(), "an advanced batch is gone");
-    ready.advance();
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    assert!(proxy.ready().is_empty());
+    proxy.step(delegation(0, ballot(1, 0), 0, cmd(0)));
+    assert!(!proxy.ready().is_empty());
+    proxy.ready().advance();
+    assert!(proxy.ready().is_empty());
 }
 
-/// The invariant check is the oracle of every proxy test: a delegator kept
-/// for a slot with no open round is a state that no call reaches, and the
-/// check must name it.
-#[test]
-#[should_panic(expected = "a proxy remembers a delegator only for an open round")]
-fn a_delegator_without_an_open_round_breaks_the_proxy_invariants() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.delegators.insert(Slot(3), NodeId(0));
-    proxy.assert_invariants();
-}
-
-/// Each ignored delegation counts once: one addressed to another proxy,
-/// one below the ballot the proxy works for.
-#[test]
-fn every_ignored_delegation_is_counted() {
-    let mut proxy = ProxyLeader::new(ProxyId(1), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    assert_eq!(proxy.id(), ProxyId(1));
-    proxy.step(delegation(2, 0, ballot(3, 0), 7, cmd(7)));
-    assert_eq!(proxy.counters().ignored, 1);
-    assert!(!proxy.has_pending_accepts());
-    proxy.step(delegation(1, 0, ballot(3, 0), 7, cmd(7)));
-    assert!(proxy.has_pending_accepts());
-    proxy.step(delegation(1, 0, ballot(2, 0), 8, cmd(8)));
-    assert_eq!(proxy.counters().ignored, 2);
-    assert_eq!(proxy.counters().delegated, 1);
-}
-
-/// A refusal from outside the configuration, or for a round that is not
-/// open at that ballot, is not relayed.
-#[test]
-fn only_a_member_s_refusal_of_an_open_round_is_relayed() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    drain(&mut proxy);
-    proxy.step(Message::Nack {
-        from: NodeId(9),
-        ballot: ballot(3, 0),
-        slot: Slot(4),
-    });
-    proxy.step(Message::Nack {
-        from: NodeId(2),
-        ballot: ballot(3, 0),
-        slot: Slot(5),
-    });
-    assert_eq!(drain(&mut proxy), Vec::new());
-    assert!(proxy.has_pending_accepts(), "the round is still open");
-    assert_eq!(proxy.counters().relayed_nacks, 0);
-}
-
-/// The proxy remembers the last `DONE_MEMORY` slots it decided, and no
-/// more: the oldest of them is still ignored on a re-delegation.
-#[test]
-fn the_closed_round_memory_holds_exactly_its_bound() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    let b = ballot(3, 0);
-    let rounds = u64::try_from(DONE_MEMORY).expect("small bound") + 1;
-    for slot in 0..rounds {
-        proxy.step(delegation(0, 0, b, slot, cmd(slot)));
-        proxy.step(accepted(0, b, slot, &cmd(slot)));
-        proxy.step(accepted(1, b, slot, &cmd(slot)));
-        drain(&mut proxy);
-    }
-    assert_eq!(proxy.counters().decided, rounds);
-    // Slot 1 is the oldest remembered; slot 0 is forgotten.
-    proxy.step(delegation(0, 0, b, 1, cmd(1)));
-    assert!(drain(&mut proxy).is_empty(), "slot 1 is remembered");
-    assert_eq!(proxy.counters().ignored, 1);
-    proxy.step(delegation(0, 0, b, 0, cmd(0)));
-    assert_eq!(drain(&mut proxy).len(), 1, "slot 0 is forgotten");
-}
-
-/// The beat re-fans-out one page of the open rounds, the page the proxy's
-/// `Limits` name, and a round past no budget stays open: the default keeps
-/// every round until it closes.
-#[test]
-fn the_beat_re_fans_out_one_page() {
-    let limits = Limits {
-        resend_page: 1,
-        ..Limits::DEFAULT
-    };
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), limits);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    proxy.step(delegation(0, 0, ballot(3, 0), 5, cmd(5)));
-    let _ = drain(&mut proxy);
-    for _ in 0..10 {
-        assert!(
-            proxy.tick().is_empty(),
-            "the default retention evicts nothing"
-        );
-        let out = drain(&mut proxy);
-        assert_eq!(out.len(), 1, "one round per page");
-        assert!(matches!(out[0].1, Message::Accept { .. }));
-    }
-    assert!(proxy.has_pending_accepts());
-    assert_eq!(proxy.counters().expired, 0);
-}
-
-/// A proxy takes its limits as every deployment does: checked at
-/// construction.
-#[test]
-#[should_panic(expected = "a proxy keeps a round for at least one re-fan-out")]
-fn a_proxy_refuses_invalid_limits() {
-    let _ = ProxyLeader::new(
-        ProxyId(0),
-        &plain(&majority(&[0, 1, 2])),
-        Limits {
-            proxy_retention: 0,
-            ..Limits::DEFAULT
-        },
-    );
-}
-
-/// Two delegations at one `(slot, ballot)` with two commands break P2b
-/// (one ballot, one proposer): a detected safety violation, so the proxy
-/// stops on it (decision 30 keeps such an assertion). A re-delegation of
-/// the same command at the same ballot is folded:
-/// `re_delegations_refresh_the_leader_and_ballots_order_the_rounds`.
-#[test]
-#[should_panic(expected = "a re-delegation at the open round's ballot carries the round's command")]
-fn two_commands_at_one_ballot_and_slot_stop_the_proxy() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    proxy.step(delegation(0, 1, ballot(3, 0), 4, cmd(5)));
-}
-
-/// On a grid the proxy fans a round out to the slot's column alone, and
-/// counts only the votes of that column (#907 (core unit tests)): a vote
-/// from another column is not the round's, and the full column decides.
+/// On a grid the proxy fans a round out to the column of the pair rule
+/// alone, and counts only the votes of that column (#907 (core unit
+/// tests)): a vote from another column is not the round's, and the full
+/// column decides.
 #[test]
 fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
     // A 2 x 2 grid, members in row order: slot 7 at round 4 is column
@@ -549,8 +416,8 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
         vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         QuorumSystem::grid(2, 2),
     );
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&grid), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(4, 0), 7, cmd(7)));
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&grid));
+    proxy.step(delegation(0, ballot(4, 0), 7, cmd(7)));
     let out = drain(&mut proxy);
     assert_eq!(out.len(), 1);
     assert_eq!(
@@ -559,7 +426,7 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
             config: grid,
             column: Some(1)
         },
-        "a grid round goes to its slot's column"
+        "a grid round goes to its column"
     );
     proxy.step(accepted(0, ballot(4, 0), 7, &cmd(7)));
     proxy.step(accepted(2, ballot(4, 0), 7, &cmd(7)));
@@ -572,52 +439,68 @@ fn a_grid_round_is_fanned_out_and_folded_in_its_column() {
         drain(&mut proxy).is_empty(),
         "half a column does not decide"
     );
-    proxy.step(accepted(3, ballot(4, 0), 7, &cmd(7)));
-    let out = drain(&mut proxy);
-    assert!(
-        matches!(out.as_slice(), [(Audience::Learners, Message::Commit { slot, .. })] if *slot == Slot(7)),
-        "the full column decides"
+    assert_eq!(
+        proxy.voters(Slot(7), ballot(4, 0)).map(BTreeSet::len),
+        Some(1)
     );
+    proxy.step(accepted(3, ballot(4, 0), 7, &cmd(7)));
+    assert_eq!(commits(&drain(&mut proxy)), vec![(ballot(4, 0), Slot(7))]);
 }
 
 // ---- feedback (#1564 (journal controller, version 1)) -----------------------
 
 #[test]
-fn the_feedback_reports_the_leadership_and_the_pool() {
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), Limits::DEFAULT);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
+fn the_feedback_reports_the_highest_ballot() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(3, 0), 4, cmd(4)));
+    proxy.step(delegation(0, ballot(2, 1), 5, cmd(5)));
     let _ = drain(&mut proxy);
     let feedback = proxy.feedback();
     assert_eq!(feedback.id, ProxyId(0));
     assert_eq!(feedback.ballot, ballot(3, 0));
-    assert_eq!(feedback.pool, vec![NodeId(0), NodeId(1), NodeId(2)]);
 }
 
+/// A delegation or a beat of a later ballot forgets the rounds of the lower
+/// ones. A beat carries its leader's chosen prefix, and the proxy forgets
+/// the rounds below it only when the beat is of its highest ballot.
 #[test]
-fn an_evicted_round_and_a_relayed_nack_are_counted() {
-    let limits = Limits {
-        proxy_retention: 1,
-        ..Limits::DEFAULT
-    };
-    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])), limits);
-    proxy.step(delegation(0, 0, ballot(3, 0), 4, cmd(4)));
-    let _ = proxy.tick();
-    let _ = proxy.tick();
+fn a_later_ballot_forgets_the_rounds_of_the_lower_ones() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 1, cmd(1)));
+    proxy.step(delegation(0, ballot(2, 1), 2, cmd(2)));
+    proxy.step(delegation(0, ballot(2, 1), 6, cmd(6)));
     let _ = drain(&mut proxy);
-    assert_eq!(proxy.counters().expired, 1);
-    assert_eq!(proxy.counters().relayed_nacks, 0, "no Nack yet");
-    // A member refuses an open round: the proxy relays it to the leader.
-    proxy.step(delegation(0, 0, ballot(3, 0), 5, cmd(5)));
-    let _ = drain(&mut proxy);
-    proxy.step(Message::Nack {
-        from: NodeId(2),
-        ballot: ballot(3, 0),
-        slot: Slot(5),
-    });
-    let _ = drain(&mut proxy);
+    // The delegation at the later ballot forgot the round of the lower one.
     assert_eq!(
-        proxy.counters().relayed_nacks,
-        1,
-        "the relayed Nack is counted"
+        proxy.pending_rounds(),
+        vec![(Slot(2), ballot(2, 1)), (Slot(6), ballot(2, 1))]
     );
+    assert_eq!(proxy.counters().forgotten, 1);
+    // A beat below the highest ballot is ignored: its commit index is
+    // chosen, but the leader of the highest ballot may not know it, and a
+    // watermark it did not teach would gate its next delegation below it.
+    proxy.step(beat(0, ballot(1, 0), Some(Slot(4))));
+    assert_eq!(proxy.watermark(), Slot(0));
+    assert_eq!(proxy.counters().ignored, 1);
+    proxy.step(delegation(0, ballot(2, 1), 3, cmd(3)));
+    assert!(proxy.is_pending(Slot(3), ballot(2, 1)));
+    let _ = drain(&mut proxy);
+    // The beat of the highest ballot forgets the rounds at or below its
+    // commit index.
+    proxy.step(beat(1, ballot(2, 1), Some(Slot(4))));
+    assert_eq!(proxy.watermark(), Slot(5));
+    assert_eq!(proxy.pending_rounds(), vec![(Slot(6), ballot(2, 1))]);
+    assert_eq!(proxy.counters().forgotten, 3);
+    // A delegation below the highest ballot is ignored.
+    proxy.step(delegation(0, ballot(1, 0), 8, cmd(8)));
+    assert_eq!(drain(&mut proxy), []);
+    assert!(!proxy.is_pending(Slot(8), ballot(1, 0)));
+    // The beat of a later leadership forgets the rounds of the one before.
+    proxy.step(beat(2, ballot(3, 2), None));
+    assert_eq!(proxy.pending_rounds(), []);
+    assert_eq!(proxy.counters().forgotten, 4);
+    // A beat with nothing chosen at the same ballot forgets nothing.
+    proxy.step(delegation(0, ballot(3, 2), 7, cmd(7)));
+    proxy.step(beat(2, ballot(3, 2), None));
+    assert!(proxy.is_pending(Slot(7), ballot(3, 2)));
 }

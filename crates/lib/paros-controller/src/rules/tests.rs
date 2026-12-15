@@ -169,7 +169,6 @@ fn rule_2_holds_when_a_node_or_a_proxy_reports_a_higher_ballot() {
     view.observe_proxy(ProxyFeedback {
         id: ProxyId(0),
         ballot: ballot(6, 2),
-        pool: ids(&[1, 2, 3]),
     });
     assert_eq!(decide(&view), Decision::Hold(HoldReason::LeadershipMoves));
 }
@@ -278,7 +277,6 @@ fn proxy(ballot: Ballot) -> ProxyFeedback {
     ProxyFeedback {
         id: ProxyId(0),
         ballot,
-        pool: ids(&[1, 2, 3]),
     }
 }
 
@@ -1365,18 +1363,6 @@ fn rule_11_holds_when_a_role_cannot_address_the_spare() {
         evaluate(&view, &nodes(&[spare(4)]), &POLICY),
         not_admitted,
         "member"
-    );
-    // A fresh proxy's pool.
-    let (_, mut view) = silent_three(&[4]);
-    view.observe_proxy(ProxyFeedback {
-        id: ProxyId(0),
-        ballot: LEADS,
-        pool: ids(&[1, 2, 3]),
-    });
-    assert_eq!(
-        evaluate(&view, &nodes(&[spare(4)]), &POLICY),
-        not_admitted,
-        "proxy"
     );
 }
 

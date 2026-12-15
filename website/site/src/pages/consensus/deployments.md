@@ -49,8 +49,9 @@ and [`grow`](https://github.com/PierreZ/paros/blob/main/crates/lib/paros-consens
 ## ProxyLeader
 
 The leader picks the slot, and the proxy sends the `Accept`s, counts the answers and sends the
-`Commit` (stage 5). It keeps nothing on disk: after a crash, a new round of the leader gives
-the slot another proxy.
+`Commit` (stage 5). It keeps nothing on disk and has no timer: it never sends an `Accept`
+again. A node whose log stalls (a follower, or the leader itself) asks for a new round, and the
+new round gives the slot another proxy.
 
 <div class="arch" role="img" aria-label="The leader gives each slot to a proxy leader. The proxy leader sends Accept to the acceptors of the slot's column, counts the Accepted answers and sends Commit to the learners.">
   <div class="box lead">leader <small>picks the slot</small></div>

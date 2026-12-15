@@ -141,6 +141,7 @@ fn a_message_naming_a_stranger_is_ignored() {
         slot: Slot(0),
         command: ucmd(1, 1, 9),
         config: None,
+        chosen: Slot(0),
     });
     assert!(drain(&mut n).is_empty(), "no answer to a stranger");
     assert_eq!(n.hard_state().max_promised_ballot, promised);

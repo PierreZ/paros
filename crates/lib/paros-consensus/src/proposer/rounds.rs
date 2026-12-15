@@ -1,6 +1,5 @@
-//! **Phase 2**: the per-slot `Accept` rounds a leader streams, their vote
-//! tallies, and the fair bounded page a re-send draws from — as a
-//! **standalone tally**, [`Rounds`], that the [`Proposer`](super::Proposer) embeds. A
+//! **Phase 2**: the per-slot `Accept` rounds a leader streams and their
+//! vote tallies — as a **standalone tally**, [`Rounds`], that the [`Proposer`](super::Proposer) embeds. A
 //! caller reaches it through `Proposer::rounds` and `Proposer::rounds_mut`.
 //!
 //! Why standalone (#142, rung 0): a Phase-2 round is the one tally of the
@@ -26,7 +25,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::RESEND_BATCH;
 use crate::membership::{AcceptorConfig, ProxyId};
 use crate::types::{Ballot, Fingerprint, Slot};
 
@@ -44,8 +42,7 @@ pub enum Custody<Id> {
         accepted_by: BTreeSet<Id>,
     },
     /// A proxy fans out and folds; the opener learns the decision from the
-    /// proxy's `Commit` and remembers only whom it asked (how often it asked
-    /// again is the round's [`Round::resends`]).
+    /// proxy's `Commit` and remembers only whom it asked.
     Delegated {
         /// The proxy the round was handed to.
         proxy: ProxyId,
@@ -74,13 +71,9 @@ pub struct Round<Id, V> {
     custody: Custody<Id>,
     /// The **column** this round was opened against
     /// ([`AcceptorConfig::column_of`] for the slot): the grid column its
-    /// `Accept` was addressed to, the column a proxy's re-send addresses
-    /// again, and the column its decision is judged by. `None` under a majority, which names no column.
+    /// `Accept` was addressed to, and the column its decision is judged
+    /// by. `None` under a majority, which names no column.
     column: Option<usize>,
-    /// How many re-send pages ([`Rounds::resend_page`]) this round has been
-    /// on without closing: the count a proxy's eviction of a round nobody
-    /// answers is judged on ([`Rounds::stalled`]).
-    resends: u64,
 }
 
 impl<Id, V> Round<Id, V> {
@@ -109,12 +102,6 @@ impl<Id, V> Round<Id, V> {
         &self.custody
     }
 
-    /// How many re-send pages this round has been on without closing.
-    #[must_use]
-    pub fn resends(&self) -> u64 {
-        self.resends
-    }
-
     /// The proxy this round is delegated to, if it is.
     #[must_use]
     pub fn proxy(&self) -> Option<ProxyId> {
@@ -125,8 +112,7 @@ impl<Id, V> Round<Id, V> {
     }
 
     /// The acceptors (incl. self) whose accept at this round's ballot has
-    /// been counted **here** — what a Phase-2 re-send addresses the
-    /// complement of. `None` on a delegated round: its votes are the proxy's.
+    /// been counted **here**. `None` on a delegated round: its votes are the proxy's.
     #[must_use]
     pub fn accepted_by(&self) -> Option<&BTreeSet<Id>> {
         match &self.custody {
@@ -136,26 +122,8 @@ impl<Id, V> Round<Id, V> {
     }
 }
 
-/// One round of a re-send page (`Rounds::resend_page`): what its
-/// `Accept` carries, the column it goes to, and the proxy it goes through
-/// when the round is delegated.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingAccept<V> {
-    /// The round's slot.
-    pub(crate) slot: Slot,
-    /// The round's ballot.
-    pub(crate) ballot: Ballot,
-    /// The round's command.
-    pub(crate) command: V,
-    /// The column the round was opened against (`None`: no column).
-    pub column: Option<usize>,
-    /// The proxy the round is delegated to (`None`: colocated — the
-    /// re-send fans out to the column itself).
-    pub proxy: Option<ProxyId>,
-}
-
-/// The **Phase-2 tally**: every in-flight per-slot round and the fair cursor
-/// a bounded re-send walks them with (see the module doc). Volatile, like
+/// The **Phase-2 tally**: every in-flight per-slot round (see the module
+/// doc). Volatile, like
 /// everything the proposer holds: it dies whole with the leadership that
 /// streamed it (`Rounds::clear`).
 ///
@@ -165,15 +133,12 @@ pub struct PendingAccept<V> {
 pub struct Rounds<Id, V> {
     /// Per-slot in-flight rounds, keyed by slot.
     by_slot: BTreeMap<Slot, Round<Id, V>>,
-    /// Fair cursor for bounded pending-`Accept` re-sends.
-    resend_cursor: Option<Slot>,
 }
 
 impl<Id, V> Default for Rounds<Id, V> {
     fn default() -> Self {
         Self {
             by_slot: BTreeMap::new(),
-            resend_cursor: None,
         }
     }
 }
@@ -230,11 +195,10 @@ impl<Id, V> Rounds<Id, V> {
         );
     }
 
-    /// Drop every round and the re-send cursor: the tally dies whole with
+    /// Drop every round: the tally dies whole with
     /// the leadership that streamed it.
     pub(crate) fn clear(&mut self) {
         self.by_slot.clear();
-        self.resend_cursor = None;
     }
 
     /// Whether a round is open at `slot` **at `ballot`** — the round half of
@@ -244,63 +208,11 @@ impl<Id, V> Rounds<Id, V> {
         self.by_slot.get(&slot).is_some_and(|r| r.ballot == ballot)
     }
 
-    /// Every round re-sent at least `after` times without closing, whatever
-    /// its custody: what a tally that holds nothing durable **evicts** (a
-    /// proxy leader's bounded retention in [`ProxyLeader::tick`]).
-    /// The threshold is the caller's policy.
-    ///
-    /// [`ProxyLeader::tick`]: crate::proxy_leader::ProxyLeader::tick
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    #[must_use]
-    pub(crate) fn stalled(&self, after: u64) -> Vec<Slot> {
-        let stalled: Vec<Slot> = self
-            .by_slot
-            .iter()
-            .filter(|(_, r)| r.resends >= after)
-            .map(|(s, _)| *s)
-            .collect();
-        assert!(
-            stalled.windows(2).all(|w| w[0] < w[1]),
-            "stalled rounds are reported in slot order"
-        );
-        stalled
-    }
-
-    /// Whether every open round runs at `ballot` — what a tally that works
-    /// for exactly one leadership at a time (the proxy leader) asserts.
+    /// Whether every open round runs at `ballot` — what a tally of one
+    /// ballot (a leadership, a proxy's rounds of one ballot) asserts.
     #[must_use]
     pub fn all_at(&self, ballot: Ballot) -> bool {
         self.by_slot.values().all(|r| r.ballot == ballot)
-    }
-
-    /// Close every round below `ballot` — a superseded leadership's, which
-    /// no decision will ever close — and report the slots closed, so a
-    /// caller keeping per-round bookkeeping beside the tally (a proxy's
-    /// delegators) can drop it in step.
-    ///
-    /// # Panics
-    ///
-    /// If an assertion on its own invariants, preconditions or postconditions
-    /// fails: a programmer error, never an operating condition.
-    pub fn close_below(&mut self, ballot: Ballot) -> Vec<Slot> {
-        let stale: Vec<Slot> = self
-            .by_slot
-            .iter()
-            .filter(|(_, r)| r.ballot < ballot)
-            .map(|(s, _)| *s)
-            .collect();
-        for slot in &stale {
-            self.by_slot.remove(slot);
-        }
-        assert!(
-            self.by_slot.values().all(|r| r.ballot >= ballot),
-            "no round below the ballot survives"
-        );
-        stale
     }
 }
 
@@ -309,8 +221,8 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// `own_vote` as its first accept when the opener is itself an
     /// addressee of that column and its promise allows the self-accept.
     /// `column` is what the configuration derived for the slot
-    /// ([`AcceptorConfig::column_of`]) — `None` under a majority; the round remembers it so a re-send and the decision
-    /// address and judge the same column.
+    /// ([`AcceptorConfig::column_of`]) — `None` under a majority; the round
+    /// remembers it so the decision judges the column the `Accept` went to.
     ///
     /// # Panics
     ///
@@ -337,9 +249,8 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// Open the round for `slot` at `ballot` against `column` **delegated**
     /// to `proxy` (#142): the proxy fans the `Accept` out and folds the
     /// `Accepted`s, and this tally only remembers the round exists — so the
-    /// allocator and the re-send page keep seeing it —
-    /// until the proxy's `Commit` closes it or a new round of the opener
-    /// supersedes it.
+    /// allocator keeps seeing it — until the opener learns the slot chosen
+    /// or its leadership ends.
     ///
     /// # Panics
     ///
@@ -384,7 +295,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
                 command,
                 custody,
                 column,
-                resends: 0,
             },
         );
         assert!(
@@ -401,7 +311,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// for the round's own ballot and command fingerprint, and only on a
     /// **colocated** round — a delegated round's votes are the proxy's, and
     /// an `Accepted` that reaches the opener for one (a stray reply, a reply
-    /// that outran a new round) is not counted. Whether it counted. Whether
+    /// that reaches the opener) is not counted. Whether it counted. Whether
     /// `from` is an addressee of the round's column is the caller's guard;
     /// the decision ([`Rounds::decided`]) restates it.
     ///
@@ -516,71 +426,6 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
             "a decision rests on at least one vote"
         );
         Some((round.ballot, round.command.clone()))
-    }
-
-    /// The next fair page of rounds whose `Accept`s are to be re-sent: at
-    /// most `limit` rounds (`1..=RESEND_BATCH`, #338) from the cursor up, wrapping
-    /// around from the lowest round held, and the cursor advances past the
-    /// page. Each entry carries the column the round was opened against, so
-    /// the re-send addresses exactly the column the first send did, and the
-    /// proxy a delegated round goes through. Every round on the page counts
-    /// one more re-send ([`Round::resends`]) — a delegated round's is a
-    /// **re-delegation** — so a stall is visible to the policies that
-    /// judge it ([`Rounds::stalled`]).
-    ///
-    /// # Panics
-    ///
-    /// If `limit` is zero or above [`RESEND_BATCH`], or an assertion on its
-    /// own invariants, preconditions or postconditions fails: a programmer
-    /// error, never an operating condition.
-    pub(crate) fn resend_page(&mut self, limit: usize) -> Vec<PendingAccept<V>> {
-        assert!(limit > 0, "a re-send page carries at least one round");
-        assert!(
-            limit <= RESEND_BATCH,
-            "a re-send page never exceeds its ceiling"
-        );
-        // No round survives below the compaction floor (the cross-role
-        // invariant `ColocatedNode::assert_invariants` pins), so a fresh cursor
-        // starts at the bottom of the map and needs no floor handed in.
-        let start = self.resend_cursor.unwrap_or(Slot(0));
-        let page = |(s, r): (&Slot, &Round<Id, V>)| PendingAccept {
-            slot: *s,
-            ballot: r.ballot,
-            command: r.command.clone(),
-            column: r.column,
-            proxy: r.proxy(),
-        };
-        let mut pending: Vec<PendingAccept<V>> =
-            self.by_slot.range(start..).take(limit).map(page).collect();
-        // A short page wraps around from the lowest round held (a full one
-        // takes nothing more).
-        let wrapped = pending.len();
-        pending.extend(self.by_slot.range(..start).take(limit - wrapped).map(page));
-        probe!(
-            sometimes,
-            pending.len() > wrapped && wrapped > 0,
-            "phase2: a re-send page wraps around past the highest open round"
-        );
-        for accept in &pending {
-            if let Some(round) = self.by_slot.get_mut(&accept.slot) {
-                round.resends = round.resends.saturating_add(1);
-            }
-        }
-        self.resend_cursor = pending
-            .last()
-            .and_then(|p| p.slot.0.checked_add(1).map(Slot));
-        // Postconditions: bounded, every entry an open round, no slot twice
-        // (the two ranges the page draws from are disjoint).
-        assert!(pending.len() <= limit, "a re-send page is bounded");
-        assert!(
-            pending.len() == limit.min(self.by_slot.len()),
-            "a re-send page is as full as the open rounds allow"
-        );
-        assert!(
-            pending.iter().all(|p| self.by_slot.contains_key(&p.slot)),
-            "a re-send page carries only open rounds"
-        );
-        pending
     }
 }
 

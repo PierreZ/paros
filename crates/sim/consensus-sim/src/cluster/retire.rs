@@ -20,7 +20,7 @@
 //! (`specs/tla/retire-fence`, `Rebook = FALSE`).
 
 use moonpool_walk::{Cx, sometimes};
-use paros_consensus::membership::{MatchmakerId, ProxyId};
+use paros_consensus::membership::MatchmakerId;
 use paros_consensus::{Ballot, NodeId};
 
 use super::{Cluster, ClusterEvent, Mutant, Steer, reach};
@@ -352,16 +352,8 @@ impl Cluster {
             .iter()
             .filter(|site| site.live.is_some() && !steer)
             .map(|site| Admitter::Replica(site.id));
-        // A proxy leader's pool lags too: a delegation whose configuration
-        // names a late node it has not admitted is ignored.
-        let proxies = self
-            .proxies
-            .iter()
-            .filter(|site| site.live.is_some() && !steer)
-            .map(|site| Admitter::Proxy(site.id));
         let pairs: Vec<(Admitter, NodeId)> = nodes
             .chain(replicas)
-            .chain(proxies)
             .flat_map(|who| late.iter().map(move |l| (who, *l)))
             .filter(|(who, l)| !self.admits(*who, *l))
             .collect();
@@ -415,12 +407,6 @@ impl Cluster {
                 sometimes!(grew, reach::REPLICA_ADMITTED);
                 self.admitted.entry(id).or_default().insert(late);
             }
-            Admitter::Proxy(id) => {
-                let proxy = self.proxy_mut(id).live.as_mut().expect("a live proxy");
-                let grew = proxy.extend_pool(&[late]);
-                sometimes!(grew, reach::PROXY_ADMITTED);
-                self.proxy_admitted.entry(id).or_default().insert(late);
-            }
         }
     }
 
@@ -431,14 +417,11 @@ impl Cluster {
             Admitter::Node(id) | Admitter::Replica(id) => {
                 id == late || self.admitted(id).contains(&late)
             }
-            Admitter::Proxy(id) => self
-                .proxy_admitted
-                .get(&id)
-                .is_some_and(|known| known.contains(&late)),
         }
     }
 
-    /// Every node, replica and proxy leader admits every late node.
+    /// Every node and replica admits every late node (a proxy leader keeps
+    /// no pool).
     /// Every node also admits every late matchmaker: a matchmaker pool lags
     /// through the quiet phase, where leaders stand and collect.
     pub(super) fn admit_all(&mut self) {
@@ -455,20 +438,9 @@ impl Cluster {
                 }
             }
         }
-        let late = self.late_ids();
-        for site in &mut self.proxies {
-            self.proxy_admitted
-                .entry(site.id)
-                .or_default()
-                .extend(late.iter().copied());
-            if let Some(proxy) = site.live.as_mut() {
-                let _ = proxy.extend_pool(&late);
-            }
-        }
     }
 
-    /// Every node and every replica admits every late node; the proxy
-    /// leaders do not.
+    /// Every node and every replica admits every late node.
     pub(super) fn admit_nodes_and_replicas(&mut self) {
         let late = self.late_ids();
         for site in &mut self.nodes {
@@ -495,5 +467,4 @@ impl Cluster {
 enum Admitter {
     Node(NodeId),
     Replica(NodeId),
-    Proxy(ProxyId),
 }

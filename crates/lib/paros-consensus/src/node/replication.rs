@@ -1,6 +1,6 @@
 use super::{Ballot, ColocatedNode, Message, NodeId, NodeRole, PULL_FALLBACK_BEATS, Slot};
 use crate::contract::message::Audience;
-use crate::membership::AcceptorConfig;
+use crate::membership::{AcceptorConfig, ProxyId};
 
 /// The leader's heartbeat cadence, in ticks: a leader beats on **every**
 /// tick ([`ColocatedNode::tick`] broadcasts unconditionally), so this is
@@ -51,14 +51,24 @@ impl ColocatedNode {
                 "only a matchmaker deployment's beat carries a floor"
             );
         }
-        self.broadcast(Message::Heartbeat {
+        let beat = Message::Heartbeat {
             from: self.config.id,
             ballot: self.ballot,
             commit: self.replica.chosen_index(),
             config,
             fence,
             gc_floor,
-        });
+        };
+        // The beat also reaches each proxy of the configuration: a proxy
+        // forgets its rounds below the chosen watermark, and a round whose
+        // slot another round chose gets no later delegation that would
+        // carry the watermark to it.
+        for proxy in 0..self.belief.config().proxy_count() {
+            let proxy = ProxyId(u64::try_from(proxy).expect("a proxy count fits a u64"));
+            self.pending_messages
+                .push((Audience::Proxy(proxy), beat.clone()));
+        }
+        self.broadcast(beat);
     }
 
     /// A follower receiving a leader's beat.

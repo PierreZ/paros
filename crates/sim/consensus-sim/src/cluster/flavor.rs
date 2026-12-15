@@ -125,13 +125,14 @@ pub enum Steer {
     /// asked a check for, as a [`Steer::Retiring`] one does, so a check that
     /// ends is followed by the retirement.
     HeldCheck,
-    /// Steered toward a proxy leader that closes the rounds of a superseded
-    /// leadership: the network loses the `Accepted`s and `Nack`s of half
-    /// the slots bound for a proxy during the chaos, and in half of the
-    /// seeds the proxies keep a round for 90 re-fan-outs more ([`Cluster`](super::Cluster)'s
-    /// `proxy_answers`). A proxy round otherwise closes within a few beats by
-    /// its `Commit`, so a new leadership's delegation seldom meets one.
-    SupersededRounds,
+    /// Steered toward the proxy rounds that stall: the network loses the
+    /// `Accepted`s of half the slots bound for a proxy during the chaos
+    /// ([`Cluster`](super::Cluster)'s `proxy_answers`). The leader heals
+    /// each stalled slot by a new round, and the proxies hold the pending
+    /// rounds of old ballots until a later ballot or a watermark forgets
+    /// them. A proxy round otherwise ends within a few beats by its
+    /// `Commit`, so a watermark seldom meets a pending round.
+    StalledProxyRounds,
     /// Steered toward a handover of the set in force to itself
     /// (`specs/tla/handover-heal/`, the control `noself`): at each handover
     /// that an owner starts in the chaos, the network loses every bootstrap
@@ -262,7 +263,7 @@ impl Flavor {
         Self {
             name: "proxy-leaders",
             proxies: 2,
-            steer: Steer::SupersededRounds,
+            steer: Steer::StalledProxyRounds,
             // A new leadership that meets a proxy's open rounds comes in
             // about one seed in sixteen at the default length: the crashes
             // of the chaos leave a leader standing only for short stretches.
@@ -273,11 +274,9 @@ impl Flavor {
                 reach::PROXY_COMMIT,
                 reach::RECOVER_ROUND,
                 reach::PROXY_CRASH,
-                reach::PROXY_NACK,
-                reach::PROXY_REFAN,
+                reach::PROXY_DUPLICATE,
                 reach::PROXY_IGNORED,
-                reach::PROXY_SUPERSEDED,
-                reach::PROXY_EXPIRED,
+                reach::PROXY_FORGOTTEN,
                 reach::LOST_UNSYNCED,
             ],
             ..Self::multi_paxos()
@@ -439,7 +438,6 @@ impl Flavor {
                 reach::NODE_READ,
                 reach::ADMITTED,
                 reach::REPLICA_ADMITTED,
-                reach::PROXY_ADMITTED,
             ],
             ..Self::compartments()
         }
@@ -692,7 +690,7 @@ impl Flavor {
     }
 
     /// The same flavor with every page at its floor: a `Promise`, a
-    /// recovery, a re-send, an apply walk and a registry answer each carry
+    /// recovery, an apply walk and a registry answer each carry
     /// one item before a continuation (`paros_consensus::contract::limits`).
     /// The paging branches of the core run only when a page is full.
     #[must_use]
@@ -701,7 +699,6 @@ impl Flavor {
             limits: Limits {
                 recovery_page: 1,
                 promise_page: 1,
-                resend_page: 1,
                 apply_page: 1,
                 registry_page: 1,
                 ..Limits::DEFAULT

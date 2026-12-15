@@ -422,44 +422,57 @@ fn every_compartmentalized_run_is_a_story_that_leads_back_to_the_choices() {
 }
 
 #[test]
-fn a_proxy_sends_its_accepts_again_when_the_votes_are_lost() {
+fn a_lost_vote_heals_on_a_new_round_and_the_proxy_sends_nothing_again() {
     let trace = page("compartmentalized");
     let run = run(&trace, "lost-vote");
-    let beat = run
+    let recover = run
         .steps
         .iter()
-        .position(|step| step.label == "proxy leader 1 beats")
-        .expect("the proxy beats");
+        .position(|step| step.label == "replica 0 asks for a new round")
+        .expect("a replica asks for a new round");
     assert!(
-        run.steps[..beat]
+        run.steps[..recover]
             .iter()
             .filter(|step| step.label.starts_with("Accepted"))
             .all(|step| step.kind == "drop"),
-        "every vote is lost before the beat"
+        "every vote is lost before the new round"
+    );
+    let first = run.steps[..recover]
+        .iter()
+        .filter(|step| step.from.as_deref() == Some("p1") && step.label.starts_with("Accept "))
+        .count();
+    assert!(
+        first > 0,
+        "proxy leader 1 sends the Accepts of the first round"
     );
     assert!(
-        run.steps[beat..]
+        run.steps[recover..]
             .iter()
-            .any(|step| step.from.as_deref() == Some("p1") && step.label.starts_with("Accept ")),
-        "the proxy sends its Accepts again"
+            .any(|step| step.label.starts_with("Prepare")),
+        "the new round runs Phase 1"
     );
     assert_eq!(run.steps.last().unwrap().chosen, ["slot 0 = alpha"]);
 }
 
 #[test]
-fn a_proxy_relays_a_nack_and_the_leader_steps_down() {
+fn an_acceptors_nack_reaches_the_leader_and_the_leader_steps_down() {
     let trace = page("compartmentalized");
     let run = run(&trace, "proxy-nack");
-    let relay = run
-        .steps
-        .iter()
-        .find(|step| {
-            step.label.starts_with("Nack")
-                && step.from.as_deref() == Some("p1")
-                && step.to.as_deref() == Some("n0")
-        })
-        .expect("the proxy relays the Nack");
-    assert!(relay.says.contains("stops leading"), "{}", relay.says);
+    assert!(
+        run.steps
+            .iter()
+            .filter(|step| step.label.starts_with("Nack"))
+            .all(|step| step.to.as_deref() == Some("n0")
+                && step
+                    .from
+                    .as_deref()
+                    .is_some_and(|from| from.starts_with('n'))),
+        "each Nack goes from an acceptor to node 0, never through a proxy"
+    );
+    assert!(
+        run.steps.iter().any(|step| step.label.starts_with("Nack")),
+        "the acceptors refuse"
+    );
     assert!(
         run.steps.last().unwrap().chosen.is_empty(),
         "nothing is chosen"

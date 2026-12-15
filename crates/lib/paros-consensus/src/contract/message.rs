@@ -270,12 +270,13 @@ pub enum Message {
     /// ([`Audience::Proxy`], `reply_to` naming that proxy) it is the
     /// **delegation** — the proxy fans exactly this message out to the
     /// column, folds the `Accepted`s the acceptors send to `reply_to`, and
-    /// emits the `Commit`. A duplicate at a proxy's open round re-fans-out
-    /// (P2b-idempotent); the leader re-delegates on every re-send.
+    /// emits the `Commit`. A proxy ignores a delegation of a round it
+    /// holds; the leader re-delegates nothing (a stalled slot gets a new
+    /// round, `node/recover.rs`).
     Accept {
-        /// Where the `Accepted` (or `Nack`) is addressed. The **reply
-        /// party** alone: the leader on a colocated round, the proxy on a
-        /// delegated one.
+        /// Where the `Accepted` is addressed: the leader on a colocated
+        /// round, the proxy on a delegated one. A `Nack` always goes to
+        /// `leader` (frankenpaxos: the acceptor refuses to the leader).
         reply_to: Party,
         /// The node exercising `ballot`'s Phase-2 authority — the **leader
         /// hint** an acceptor adopts and a client is redirected to. It equals
@@ -297,11 +298,17 @@ pub enum Message {
         /// on the **delegation** a matchmaker deployment's leader hands a
         /// proxy: the proxy fans out to `C_b`'s addressees and judges the
         /// decision over it, and it has no other way to learn a
-        /// configuration (it takes part in no Phase 1 and hears no beat).
+        /// configuration (it takes part in no Phase 1).
         /// **`None` on plain Multi-Paxos** and on every acceptor-bound
         /// `Accept`, whose wire is unchanged; an acceptor ignores it.
         #[cfg_attr(feature = "serde", serde(default))]
         config: Option<AcceptorConfig>,
+        /// On a **delegation**, the leader's chosen watermark: every slot
+        /// below it is chosen, so the proxy forgets its rounds below it.
+        /// `Slot(0)` (nothing to forget) on every acceptor-bound `Accept`;
+        /// an acceptor ignores it.
+        #[cfg_attr(feature = "serde", serde(default))]
+        chosen: Slot,
     },
     /// Acceptor → proposer: durably accepted the proposal for `slot` at `ballot`.
     Accepted {
@@ -403,7 +410,8 @@ pub enum Message {
     // ---- Liveness ----
     /// Leader → peers: a liveness beat carrying the leader's commit index so
     /// followers advance their chosen prefix. Broadcast on the leader's tick
-    /// cadence, never received by its sender.
+    /// cadence, never received by its sender. The leader also sends it to
+    /// each proxy: its ballot and commit index let a proxy forget rounds.
     Heartbeat {
         /// The leader heartbeating.
         from: NodeId,

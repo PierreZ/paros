@@ -234,13 +234,10 @@ Step ==
        /\ Led(e.bal) /\ Proposed(e.bal, e.slot) = e.val
        /\ Delegate(e.bal, e.slot, e.proxy)
   \/ e.event = "fanout" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
-       /\ round[e.proxy][e.slot] # [bal |-> e.bal, val |-> e.val]
        /\ Fanout(e.proxy, e.bal, e.slot, e.val)
   \/ e.event = "commit" /\ IsBallot /\ IsSlot /\ IsValue /\ IsProxy
-       /\ round[e.proxy][e.slot] = [bal |-> e.bal, val |-> e.val]
-       /\ Decide(e.proxy, e.slot)
-  \/ e.event = "close" /\ IsSlot /\ IsProxy /\ round[e.proxy][e.slot] # NoRound
-       /\ Close(e.proxy, e.slot)
+       /\ round[e.proxy][e.slot][e.bal].val = e.val
+       /\ Decide(e.proxy, e.slot, e.bal)
   \/ e.event = "crash" /\ IsProxy /\ Crash(e.proxy)
   \/ e.event = "select" /\ IsBallot /\ Has("cfg") /\ e.cfg \in Configs /\ Select(e.bal, e.cfg)
   \/ e.event = "register" /\ IsMatchmaker /\ IsBallot

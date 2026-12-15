@@ -100,8 +100,8 @@ const PROXY_DOWN_PARTS: &[Part] = &[
     Part {
         label: "bravo is chosen at slot 1",
         holds: |lab| chosen(lab, 1, "bravo"),
-        idea: "The new round's Phase 1 finds node 0's own record of slot 1, and node 0 sends \
-               the Accepts itself: a recovery is never handed to a proxy leader.",
+        idea: "The new round's Phase 1 finds node 0's own record of slot 1. The new round \
+               names another proxy leader for the slot: (slot + round) mod 2.",
         plan: "Deliver the Prepares, the promises, the Accepts and the votes. If a message is \
                lost, ask for a new round again.",
         next: |lab| deliver_first(lab, |_| true).or(Some(Move::Extra { index: RECOVER })),
@@ -120,7 +120,7 @@ const PROXY_DOWN_GUIDE: &[Step] = &[
     },
     Step {
         says: "Replica 0 sees slot 1 stall and asks node 0 for a new round. Node 0 campaigns \
-               at a new ballot, finds its record of slot 1, and sends the Accepts itself. \
+               at a new ballot, finds its record of slot 1, and hands it to proxy leader 1. \
                bravo is chosen.",
         play: |lab| {
             lab.extra("Replica 0 asks for a new round");
@@ -171,94 +171,89 @@ pub(super) const PROXY_DOWN: Exercise = Exercise {
 
 /// The extra moves of `lost-votes`, by their index in its list.
 const ALPHA: usize = 0;
-const PROXY_1_BEATS: usize = 1;
+const ASK_ROUND: usize = 1;
 
-/// The votes of slot 0 to proxy leader 1 that were lost.
+/// The move that gets alpha written: the write itself while node 0 leads,
+/// else the move that lets a new round of node 0 win first.
+fn write_alpha(lab: &Lab) -> Option<Move> {
+    if lab.desk().leads() {
+        Some(Move::Extra { index: ALPHA })
+    } else {
+        deliver_first(lab, |_| true).or(Some(Move::Extra { index: ASK_ROUND }))
+    }
+}
+
+/// The votes of slot 0 that were lost on their way back: to a proxy
+/// leader, or to node 0 when it runs a round itself.
 fn votes_lost(lab: &Lab) -> usize {
-    lab.desk().lost("Accepted", "p1", 0)
+    ["p0", "p1", "n0"]
+        .iter()
+        .map(|lane| lab.desk().lost("Accepted", lane, 0))
+        .sum()
 }
 
-/// A vote of slot 0 on its way to proxy leader 1.
-fn vote_to_p1(m: &WireMessage) -> bool {
-    is(m, "Accepted", 0, "n", "p1")
+/// A vote of slot 0 on its way back to a proxy leader or to node 0.
+fn vote_to_proxy(m: &WireMessage) -> bool {
+    is(m, "Accepted", 0, "n", "p") || is(m, "Accepted", 0, "n", "n0")
 }
 
-/// An Accept of slot 0 from proxy leader 1 on its way to an acceptor.
-fn accept_of_p1(m: &WireMessage) -> bool {
-    is(m, "Accept", 0, "p1", "n")
-}
-
-/// Node 0 hands slot 0 to proxy leader 1.
-fn hand_off_0(m: &WireMessage) -> bool {
-    is(m, "Accept", 0, "n0", "p1")
-}
-
-/// Proxy leader 1 still counts slot 0, or will once it gets the slot: it
-/// sends the Accepts again on each of its beats, so more votes come.
-fn p1_will_count(lab: &Lab) -> bool {
-    !lab.desk().written(0) || lab.desk().counts(1, 0) || on_wire(lab, hand_off_0) > 0
+/// A message that brings a vote of slot 0 to a proxy leader closer: node
+/// 0's hand-off of the slot, or a proxy leader's Accept of it.
+fn brings_vote(m: &WireMessage) -> bool {
+    is(m, "Accept", 0, "n0", "p") || is(m, "Accept", 0, "p", "n")
 }
 
 const LOST_VOTES_PARTS: &[Part] = &[
     Part {
-        label: "Two votes for slot 0 are lost on their way to proxy leader 1",
+        label: "Two votes for slot 0 are lost on their way back",
         holds: |lab| votes_lost(lab) >= 2,
         idea: "A proxy leader counts the votes of its slots. A vote that is lost never counts.",
-        plan: "Write alpha and deliver the Accepts of proxy leader 1. Drop each vote on its way \
-               back to proxy leader 1.",
+        plan: "Write alpha and deliver the Accepts of its proxy leader. Drop each vote on its \
+               way back to the proxy leader.",
         next: |lab| {
             if !lab.desk().written(0) {
-                return Some(Move::Extra { index: ALPHA });
+                return write_alpha(lab);
             }
-            drop_first(lab, vote_to_p1)
-                .or_else(|| deliver_first(lab, |m| accept_of_p1(m) || hand_off_0(m)))
+            drop_first(lab, vote_to_proxy)
+                .or_else(|| deliver_first(lab, brings_vote))
                 .or_else(|| {
-                    lab.desk().counts(1, 0).then_some(Move::Extra {
-                        index: PROXY_1_BEATS,
-                    })
+                    if lab.desk().leads() {
+                        Some(Move::Extra { index: ASK_ROUND })
+                    } else {
+                        deliver_first(lab, |_| true).or(Some(Move::Extra { index: ASK_ROUND }))
+                    }
                 })
         },
+        // While slot 0 is not decided, a new round hands it to a proxy
+        // leader again, and its votes can be dropped. A Commit of slot 0 on
+        // the wire is a decision that the next delivery makes known.
         dead: |lab| {
-            let more = on_wire(lab, vote_to_p1) + on_wire(lab, accept_of_p1);
-            if votes_lost(lab) + more >= 2 || p1_will_count(lab) {
-                None
-            } else if lab.desk().lost("Accept", "p1", 0) > 0 {
-                Some(
-                    "The hand-off of slot 0 to proxy leader 1 was lost, so no Accept and no vote \
-                     of slot 0 comes. Node 0 does not beat here. Undo that move.",
-                )
-            } else {
-                Some(
-                    "Proxy leader 1 heard a majority and closed slot 0, so no vote for slot 0 \
-                     comes again. Undo to before the votes reached it.",
-                )
-            }
+            let decided =
+                chosen(lab, 0, "alpha") || on_wire(lab, |m| is(m, "Commit", 0, "", "")) > 0;
+            (votes_lost(lab) < 2 && decided).then_some(
+                "A majority's votes arrived and slot 0 was decided, so no vote for slot 0 \
+                 comes again. Undo to before the votes arrived.",
+            )
         },
     },
     Part {
         label: "alpha is chosen at slot 0",
         holds: |lab| chosen(lab, 0, "alpha"),
-        idea: "A proxy leader that hears no majority sends the same Accepts again on its beat. \
-               An acceptor that voted answers with the same vote.",
-        plan: "Let proxy leader 1 beat, and deliver its Accepts, the votes and the Commits.",
+        idea: "A proxy leader has no timer and sends nothing again. A replica whose log stalls \
+               asks node 0 for a new round, and its Phase 1 finds the votes.",
+        plan: "Let replica 0 ask node 0 for a new round. Deliver the Prepares, the promises, \
+               the Accepts, the votes and the Commits.",
         next: |lab| {
-            deliver_first(lab, |m| {
-                is(m, "Commit", 0, "p1", "n") || accept_of_p1(m) || vote_to_p1(m) || hand_off_0(m)
-            })
-            .or_else(|| {
-                lab.desk().counts(1, 0).then_some(Move::Extra {
-                    index: PROXY_1_BEATS,
-                })
-            })
-            .or_else(|| (!lab.desk().written(0)).then_some(Move::Extra { index: ALPHA }))
+            if !lab.desk().written(0) {
+                return write_alpha(lab);
+            }
+            if lab.desk().recovered(0) || !lab.desk().leads() {
+                deliver_first(lab, |_| true).or(Some(Move::Extra { index: ASK_ROUND }))
+            } else {
+                Some(Move::Extra { index: ASK_ROUND })
+            }
         },
-        dead: |lab| {
-            let commit = on_wire(lab, |m| is(m, "Commit", 0, "p1", "n")) > 0;
-            (!chosen(lab, 0, "alpha") && !commit && !p1_will_count(lab)).then_some(
-                "No proxy leader counts slot 0 now, and no Commit of slot 0 is on its way to an \
-                 acceptor. Node 0 does not beat here. Undo the move that lost it.",
-            )
-        },
+        dead: |_| None,
     },
 ];
 
@@ -268,19 +263,19 @@ const LOST_VOTES_GUIDE: &[Step] = &[
                each acceptor. Each acceptor votes.",
         play: |lab| {
             lab.extra("The client writes alpha");
-            lab.settle(|m| !vote_to_p1(m));
+            lab.settle(|m| !vote_to_proxy(m));
         },
     },
     Step {
         says: "Drop each vote on its way to proxy leader 1. The proxy hears no majority, so \
-               it decides nothing.",
-        play: |lab| lab.drop_all(vote_to_p1),
+               it decides nothing, and it sends nothing again.",
+        play: |lab| lab.drop_all(vote_to_proxy),
     },
     Step {
-        says: "Proxy leader 1 beats and sends the same Accepts again. Each acceptor answers \
-               with its vote, and alpha is chosen.",
+        says: "Replica 0 sees slot 0 stall and asks node 0 for a new round. Its Phase 1 finds \
+               the votes for alpha, and the new round chooses alpha.",
         play: |lab| {
-            lab.extra("Proxy leader 1 beats");
+            lab.extra("Replica 0 asks for a new round");
             lab.settle(|_| true);
         },
     },
@@ -290,11 +285,11 @@ pub(super) const LOST_VOTES: Exercise = Exercise {
     id: "lost-votes",
     title: "Lost votes",
     task: "The client writes alpha, and proxy leader 1 sends the Accepts. Drop at least two \
-           votes (Accepted) on their way to proxy leader 1. Then get alpha chosen anyway.",
+           votes (Accepted) on their way back. Then get alpha chosen anyway.",
     rule_off: None,
-    done: "A proxy leader that hears no majority sends the same Accepts again on its next \
-           beat. An acceptor that already voted answers with the same vote, so a re-send \
-           is always safe.",
+    done: "A proxy leader that hears no majority sends nothing again: it has no timer. A \
+           replica whose log stalls asks node 0 for a new round. The new round's Phase 1 \
+           finds the votes, so alpha stays.",
     setup_on: Setup::Compartments,
     setup: |_| {},
     intro: NONE,
@@ -306,10 +301,13 @@ pub(super) const LOST_VOTES: Exercise = Exercise {
                 "The client writes alpha",
                 Extra::Compart(Verb::Write("alpha")),
             ),
-            ("Proxy leader 1 beats", Extra::Compart(Verb::ProxyBeats(1))),
+            (
+                "Replica 0 asks for a new round",
+                Extra::Compart(Verb::Recover),
+            ),
         ];
         assert_eq!(extras[ALPHA].0, "The client writes alpha");
-        assert_eq!(extras[PROXY_1_BEATS].0, "Proxy leader 1 beats");
+        assert_eq!(extras[ASK_ROUND].0, "Replica 0 asks for a new round");
         extras
     },
     goal: |lab| LOST_VOTES_PARTS.iter().all(|part| (part.holds)(lab)),
@@ -325,8 +323,6 @@ pub(super) const LOST_VOTES: Exercise = Exercise {
 /// The extra moves of `replica-waits`, by their index in its list.
 const WRITE_ALPHA: usize = 0;
 const WRITE_BRAVO: usize = 1;
-const P1_BEATS: usize = 2;
-const P0_BEATS: usize = 3;
 
 /// The proxy leader of `slot`: node 0 leads at ballot 1.0 in every
 /// exercise, and slot s goes to proxy leader (s + round) mod 2
@@ -342,18 +338,29 @@ fn moves_slot(m: &WireMessage, slot: u64) -> bool {
     m.slot == Some(slot) && m.to != "r1"
 }
 
-/// Replica 0 can still learn `slot`: it knows it, a Commit of it is on its
-/// way to replica 0, its proxy leader still counts it (or will, once it gets
-/// the slot), or node 0 has not given it to a write yet.
+/// The votes that decide a slot: a majority of the three acceptors.
+const MAJORITY: usize = 2;
+
+/// Replica 0 can still learn `slot`: it knows it, node 0 has not given it
+/// to a write yet, a Commit of it to replica 0 or its hand-off is on the
+/// wire, or its proxy leader still counts it and the votes it counted, the
+/// votes on the wire and the Accepts on the wire (one vote each) still make
+/// a majority. A proxy leader sends no Accept again.
 fn can_learn(lab: &Lab, slot: u64) -> bool {
     let desk = lab.desk();
     let proxy = proxy_of(slot);
+    let lane = format!("p{proxy}");
     desk.knows(0, slot)
         || !desk.written(slot)
-        || desk.counts(proxy, slot)
         || on_wire(lab, |m| {
-            is(m, "Commit", slot, "p", "r0") || is(m, "Accept", slot, "n0", &format!("p{proxy}"))
+            is(m, "Commit", slot, "p", "r0") || is(m, "Accept", slot, "n0", &lane)
         }) > 0
+        || (desk.counts(proxy, slot)
+            && desk.votes(proxy, slot)
+                + on_wire(lab, |m| {
+                    is(m, "Accept", slot, &lane, "n") || is(m, "Accepted", slot, "n", &lane)
+                })
+                >= MAJORITY)
 }
 
 /// The move that writes the next value: alpha takes slot 0, bravo slot 1.
@@ -375,11 +382,7 @@ fn push_slot(lab: &Lab, slot: u64) -> Option<Move> {
     if desk.knows(0, slot) {
         return None;
     }
-    deliver_first(lab, |m| moves_slot(m, slot)).or_else(|| {
-        let proxy = proxy_of(slot);
-        let index = if proxy == 0 { P0_BEATS } else { P1_BEATS };
-        desk.counts(proxy, slot).then_some(Move::Extra { index })
-    })
+    deliver_first(lab, |m| moves_slot(m, slot))
 }
 
 const REPLICA_WAITS_PARTS: &[Part] = &[
@@ -399,8 +402,8 @@ const REPLICA_WAITS_PARTS: &[Part] = &[
                 )
             } else if !can_learn(lab, 1) {
                 Some(
-                    "Slot 1 can no longer reach replica 0: its Commit or its hand-off was lost, \
-                     and nothing sends it again. Undo that move.",
+                    "Slot 1 can no longer reach replica 0: a message of it was lost, and \
+                     nothing sends it again. Undo that move.",
                 )
             } else {
                 None
@@ -416,8 +419,8 @@ const REPLICA_WAITS_PARTS: &[Part] = &[
         next: |lab| push_slot(lab, 0).or_else(|| push_slot(lab, 1)),
         dead: |lab| {
             (!can_learn(lab, 0) || !can_learn(lab, 1)).then_some(
-                "A slot can no longer reach replica 0: its Commit or its hand-off was lost, and \
-                 nothing sends it again. Undo that move.",
+                "A slot can no longer reach replica 0: a message of it was lost, and nothing \
+                 sends it again. Undo that move.",
             )
         },
     },
@@ -467,13 +470,9 @@ pub(super) const REPLICA_WAITS: Exercise = Exercise {
                 "The client writes bravo",
                 Extra::Compart(Verb::Write("bravo")),
             ),
-            ("Proxy leader 1 beats", Extra::Compart(Verb::ProxyBeats(1))),
-            ("Proxy leader 0 beats", Extra::Compart(Verb::ProxyBeats(0))),
         ];
         assert_eq!(extras[WRITE_ALPHA].0, "The client writes alpha");
         assert_eq!(extras[WRITE_BRAVO].0, "The client writes bravo");
-        assert_eq!(extras[P1_BEATS].0, "Proxy leader 1 beats");
-        assert_eq!(extras[P0_BEATS].0, "Proxy leader 0 beats");
         extras
     },
     goal: |lab| REPLICA_WAITS_PARTS.iter().all(|part| (part.holds)(lab)),

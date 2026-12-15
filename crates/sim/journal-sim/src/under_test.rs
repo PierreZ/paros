@@ -146,22 +146,20 @@ const PAGES: &str = "journal-sim core pages";
 
 /// The pages of the core of this seed, drawn on the first call: half of
 /// the seeds run the default pages (each at its ceiling), the others draw
-/// small pages of the recovery, the promises, the re-sends and the apply
-/// walk, one to eight entries, so that each walks its continuation: a
-/// recovery over many batches, a `Promise` and a re-send over many pages,
-/// and an apply walk that yields.
+/// small pages of the recovery, the promises and the apply walk, one to
+/// eight entries, so that each walks its continuation: a recovery over many
+/// batches, a `Promise` over many pages, and an apply walk that yields.
 fn core_pages(ctx: &SimContext) -> Limits {
-    let (recovery_page, promise_page, resend_page, apply_page) =
-        if let Some(pages) = ctx.state().get::<(usize, usize, usize, usize)>(PAGES) {
+    let (recovery_page, promise_page, apply_page) =
+        if let Some(pages) = ctx.state().get::<(usize, usize, usize)>(PAGES) {
             pages
         } else {
             let random = ctx.random();
             let pages = if random.random_bool(0.5) {
                 let d = Limits::DEFAULT;
-                (d.recovery_page, d.promise_page, d.resend_page, d.apply_page)
+                (d.recovery_page, d.promise_page, d.apply_page)
             } else {
                 (
-                    random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
                     random.random_range(1..9usize),
@@ -173,7 +171,6 @@ fn core_pages(ctx: &SimContext) -> Limits {
     Limits {
         recovery_page,
         promise_page,
-        resend_page,
         apply_page,
         ..Limits::DEFAULT
     }

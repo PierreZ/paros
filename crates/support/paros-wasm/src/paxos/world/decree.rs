@@ -1085,6 +1085,7 @@ impl DecreeWorld {
                     slot: DECREE,
                     command: candidate.clone(),
                     config: None,
+                    chosen: Slot(0),
                 },
             );
         }

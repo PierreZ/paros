@@ -606,9 +606,8 @@ impl ColocatedNode {
     /// Whether the leadership is **settled**: no Phase-1-shaped work is
     /// open on the proposer, neither an election recovery nor a CTRL repair
     /// probe. Both tallies were reported by a Phase-1 quorum and re-propose
-    /// or decide on its strength, so only a settled leadership delegates a
-    /// round (a proxy never runs a round that a fresh recovery depends on),
-    /// sets a GC floor and fills up to a vote watermark, and a
+    /// or decide on its strength, so only a settled leadership sets a GC
+    /// floor and fills up to a vote watermark, and a
     /// removed leader resigns only once settled. Always true on a node that
     /// does not lead: Phase-1-shaped work dies with the leadership
     /// (`assert_leadership_state_invariants`).
