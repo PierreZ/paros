@@ -21,7 +21,7 @@ one round trip, only at a round change ([MMP §1]).
 
 - The Flexible Paxos model with a configuration `C = (A; P1; P2)` per round ([MMP §2.3]).
 - `2f + 1` matchmakers, crash failures, durable registries. paros's matchmaker quorums are
-  **majorities only** (root `AGENTS.md`).
+  **majorities only** (`docs/design/consensus-rules.md`).
 - Each round is statically owned by one proposer, which picks one configuration for it, so
   matchmakers cannot disagree about a round's configuration ([MMP §3.2]).
 
@@ -72,7 +72,7 @@ sequenceDiagram
   only once the matchmakers that did not refuse cannot make a quorum, and the next one opens
   above the refuser's highest round (#1677 (wait for f + 1 MatchB)).
 - **A slow matchmaker.** A slow phase is re-asked on each election timeout and never abandoned by
-  the clock (root `AGENTS.md`).
+  the clock (`docs/design/consensus-rules.md`).
 - **A stale belief.** If the histories name a reconfiguration to another configuration, the
   ordinary campaign is abandoned, adopts it and campaigns again (`MatchStep::StaleConfiguration`;
   reconfiguration card).
@@ -119,8 +119,6 @@ Two facts paros asserts make this hold:
 | The analysis | `docs/analysis/consensus/matchmaker-interaction-verification.md` |
 | The TLA+ model | `specs/tla/matchmaker/` (#1200): the phase, `H_b` above the maximum watermark, Phase 1 over every configuration, each rule with a control |
 
-The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The model `specs/tla/matchmaker/` and the trace specs `MatchmakerTrace.tla` and
@@ -128,17 +126,6 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 - `consensus-sim`'s flavor `Flavor::matchmakers`; `ONE_VALUE` binds each ballot to the
   configuration the matchmakers registered for it (`oracle/ledger.rs`, `Ledger`).
 - The many core probes of `node/matchmaking.rs` and `matchmaker.rs`, all reached in CI.
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit.rs` and `audit/`):
-
-- `"matchmaking: no Prepare leaves before a matchmaker quorum registered its ballot"` (`audit.rs`).
-- `"matchmaking: the watermark used is the maximum reported"`, `"matchmaking: the prior set is the
-  union of every registering reply above the watermark"`, `"matchmaker: two matchmakers never
-  register one ballot with different configurations"` (`audit/matchmaker.rs`).
-- `"reconfiguration: no Accept leaves before every prior configuration promised a quorum"`
-  (`audit/state.rs`).
-- `"matchmaker: a run deploys matchmakers"` and `"matchmaker: a run deploys no matchmakers"`: the
-  swarm draws both, so one campaign proves both modes.
 
 **Divergences from the sources:**
 

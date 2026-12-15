@@ -6,7 +6,7 @@ description: Edit paros-consensus, the sans-IO Paxos roles and ColocatedNode, wi
 # Changing paros-consensus
 
 This codebase is yours: how it's built is your call, and you'll keep building
-on it. What paros is for stays Pierre's call (`docs/architecture/`, #69).
+on it. What paros is for stays Pierre's call (root `AGENTS.md`).
 Merge repeated code and fix what you find next to your change, in the same PR.
 
 `paros-consensus` is a pure synchronous state machine: `step`/`tick` in, one
@@ -110,7 +110,7 @@ cargo nextest run -p paros-consensus                   # incl. the handover mode
 
 Every core change needs unit tests that pin each mechanism locally, and a
 change to a protocol rule needs its TLA+ model in `specs/tla/` first, with a
-control that finds the bug without the rule. `/ub-mode` measures the unit side.
+control that finds the bug without the rule.
 The handover model checker's knobs are env vars, the only ones in the workspace:
 `HANDOVER_MODEL_SEEDS`, `HANDOVER_MODEL_STEPS`, `HANDOVER_MODEL_TRACE`.
 

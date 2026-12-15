@@ -182,21 +182,6 @@ lists two of them under "Protocol invariants to remember".
   `recovery_picks_highest_ballot_value_per_slot`, `truncated_quorum_refuses_a_blind_candidate`
   (`paros-consensus/src/node/tests/election.rs`).
 
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/`):
-
-- `"one ballot proposes at most one command for a slot"` and
-  `"a durable accept quorum never decides two values for a slot"` (`state.rs`): the safety
-  claims this card exists for.
-- `"a new leader gap-fills a hole its promise quorum never reported"` (`node.rs`, a
-  `reach_once!`): the gap fill runs.
-- `"a fresh leader has not promised a ballot above the one it won"` and
-  `"a node's leadership ballots strictly increase"` (`node.rs`).
-- Core probe `"phase1: a promise quorum reports two different values for one slot and P2c keeps
-  the higher ballot"` (`proposer.rs`): the merge sees a real conflict.
-- Unit tests: `election_fills_a_hole_the_promise_quorum_never_reported`,
-  `recovery_picks_highest_ballot_value_per_slot`, `truncated_quorum_refuses_a_blind_candidate`
-  (`paros-consensus/src/node/tests/election.rs`).
-
 **Divergences from the sources:**
 
 - [PMMC §2] lets each ballot's leader pick any free value; paros always picks `Noop`, which

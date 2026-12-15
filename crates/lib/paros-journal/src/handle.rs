@@ -39,6 +39,7 @@ use paros_consensus::{Ballot, NodeId};
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
+use crate::shard;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 pub use paros_journal_port::{Page, Written};
@@ -113,6 +114,9 @@ struct Inner<N, C> {
     /// last call, the node that a hint named, or the node after one that
     /// did not answer.
     first: Mutex<Option<NodeId>>,
+    /// The moves that this handle and its clones booked and whose shards
+    /// still stand ([`shard::Bookings`]).
+    booked: Mutex<shard::Bookings>,
 }
 
 impl<N: Network, C: Clock> Handle<N, C> {
@@ -145,6 +149,7 @@ impl<N: Network, C: Clock> Handle<N, C> {
             next_id: AtomicU64::new(random.between(0, FIRST_IDS)),
             waiting: Mutex::new(BTreeMap::new()),
             first: Mutex::new(None),
+            booked: Mutex::new(shard::Bookings::default()),
         });
         let receiver = Receiver {
             inner: Arc::clone(&inner),
@@ -281,7 +286,9 @@ impl<N: Network, C: Clock> Handle<N, C> {
 
     /// Moves the journal onto `members`, a configuration of nodes of the
     /// pool that runs on a majority of them, if the configuration in force is still the one bound to `since`
-    /// ([`Members::since`]). Returns the ballot at which the move started:
+    /// ([`Members::since`]): the fence that the caller read, never a
+    /// later one, since a call ends the bookings of this handle below its
+    /// fence ([`crate::shard`]). Returns the ballot at which the move started:
     /// it is done when [`Handle::members`] reports `members` bound to this
     /// ballot or a later one, and no move. The ballot can be later: a
     /// leader that the move removes resigns once the move ran, and a node
@@ -307,7 +314,41 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if !inside(&members, &self.inner.config.nodes) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
-        match self.ask(ClientCall::Reconfigure { since, members }).await? {
+        let inner = &self.inner;
+        if moonpool_buggify::shard::is_active() {
+            // The target keeps a majority from the moment the caller books
+            // it: the leader declares the move only once the call reaches
+            // it, and a target that loses its majority in between binds
+            // every later campaign once it is registered ([`crate::shard`]).
+            let hosts = shard::hosts(&inner.config, &members, &|a: &Address| {
+                inner.network.host(a)
+            });
+            let mut booked = inner.booked.lock().unwrap_or_else(PoisonError::into_inner);
+            // The caller saw a configuration bound to `since` in force: a
+            // call fenced below it is refused wherever it lands.
+            booked.end_below(&inner.config, &inner.me, since);
+            booked.book(&inner.config, &inner.me, since, &members, &hosts);
+            probe!(
+                reachable,
+                "paros-journal: a caller declares the move it books"
+            );
+        }
+        let answer = self
+            .ask(ClientCall::Reconfigure {
+                since,
+                members: members.clone(),
+            })
+            .await;
+        if let Ok(answer) = &answer
+            && shard::settles_booking(answer)
+        {
+            inner
+                .booked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .end(&inner.config, &inner.me, since, &members);
+        }
+        match answer? {
             ClientAnswer::Reconfiguring(ballot) => Ok(ballot),
             ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
             answer => Err(CallError::Unexpected(answer)),

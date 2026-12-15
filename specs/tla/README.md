@@ -1561,8 +1561,7 @@ reported a vote), or, above the new frontier, it is free again. The model has:
   answers. It answers a held batch `Unknown` at any time, or `ok` when the slot chose that batch.
   It never answers `NotLeader` for a batch that holds a slot. The batcher treats `Unknown` as an
   ambiguous batch. A single writer resolves an `Unknown` with a resend at the same
-  `expected_seq`; `multi-writer/` checked that half (`AckTrue`, `RefusalFinal`, `ExactlyOnce`). It
-  left the tree with the journal of design A (`docs/archive/journal-design-a/README.md`).
+  `expected_seq`. No model in the tree checks that half.
 - **The unbatcher** (`Unbatcher::scatter`) cuts the answer in batch order, so each write gets
   its own dense range.
 - **An ambiguous batch**: a batch with no answer in time is answered unanswered, write by
@@ -2005,9 +2004,7 @@ leader and an acceptor that votes for nothing.
 `truncation-retries/checks.txt` lists the checks; a comment above each line says what it
 shows.
 
-The model came from `held-floor/`, which had these checks beside the floor at a held segment
-and was removed with it (D11 of `docs/archive/segments/04-7-segments.md`). What is not in the
-model: a restart (the checks have `Restarts = 0`), two leaders, and two retries of one write.
+What is not in the model: a restart (the checks have `Restarts = 0`), two leaders, and two retries of one write.
 
 
 ### `ctrl-grid/`: the CTRL tally on a grid and across configurations, the scrub and the repair, for #1263

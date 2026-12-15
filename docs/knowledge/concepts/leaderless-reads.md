@@ -188,18 +188,6 @@ and does not read the segment table at a matchmaker quorum on each read (decided
   leaderless read" and "quorum read: a promise above the basis opens no read".
 - Core probes of `quorum_read.rs` and `node/quorum_reads.rs`.
 
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/node.rs` and `audit/state.rs`):
-
-- `"quorum read: a read serves every slot chosen before it opened"`.
-- `"quorum read: a node serves only once its prefix covers the row's watermark"`.
-- `"quorum read: a node never reuses a read token"`.
-- Outcomes: `"quorum read: a read is served by a node that is not the leader"`, `"quorum read: a
-  read is served after a leader change"`, `"quorum read: the row's watermark lies past the
-  server's prefix"`, `"grid: a quorum read is served by a row of a grid"`, `"replica: a quorum
-  read is served by a replica"`.
-- The client history is searched for a linearization of every `Read` against the journal's model
-  (#205).
-
 **Divergences from the sources:**
 
 - [SRSM §3.4] has the client collect the watermarks and send `Read⟨x, i⟩` to one replica. In

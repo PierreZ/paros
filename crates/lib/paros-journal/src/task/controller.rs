@@ -35,6 +35,7 @@ use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, Vie
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
+use crate::shard;
 use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
@@ -157,6 +158,10 @@ struct Controller<'a, N> {
     /// The id of the last reconfiguration call and the spares that it adds.
     /// An answer to an older call is late: the rules sent a newer order.
     last_order: Option<(u64, Vec<NodeId>)>,
+    /// The moves that this controller booked and whose shards still stand
+    /// ([`shard::Bookings`]). A leader bound to a later configuration ends
+    /// them: a started move moves the fence, and its leader declared it.
+    bookings: shard::Bookings,
     /// The id of the next call that carries an order, from
     /// [`first_call`] up.
     next_call: u64,
@@ -222,6 +227,7 @@ impl<'a, N: Network> Controller<'a, N> {
             named: BTreeSet::new(),
             refused: BTreeSet::new(),
             last_order: None,
+            bookings: shard::Bookings::default(),
             next_call: first_call(random),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
@@ -338,6 +344,18 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
+        // A leader bound to a later configuration refuses every call fenced
+        // below it, so the moves booked below its fence never start.
+        let fence = self
+            .view
+            .nodes()
+            .values()
+            .filter(|aged| aged.feedback.leading.is_some())
+            .map(|aged| aged.feedback.since)
+            .max();
+        if let Some(fence) = fence {
+            self.bookings.end_below(self.config, &self.me, fence);
+        }
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -433,6 +451,19 @@ impl<'a, N: Network> Controller<'a, N> {
                 assert!(!config.has_proxies(), "the journal has no proxy leader");
                 assert!(!config.has_replicas(), "the journal has no replica");
                 let members = config.members().to_vec();
+                if moonpool_buggify::shard::is_active() {
+                    // The target keeps a majority from the moment this
+                    // controller books it, before the call reaches the
+                    // leader ([`crate::shard`]).
+                    let hosts =
+                        shard::hosts(self.config, &members, &|a: &Address| self.network.host(a));
+                    self.bookings
+                        .book(self.config, &self.me, since, &members, &hosts);
+                    probe!(
+                        reachable,
+                        "paros-journal: controller: declares the move it orders"
+                    );
+                }
                 let adds = members
                     .iter()
                     .filter(|id| self.config.spares().contains(id))
