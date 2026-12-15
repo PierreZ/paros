@@ -51,6 +51,6 @@ never a silent local reimplementation of simulator infrastructure.
    publishes the API, and blocks a paros release.
 2. Read moonpool's changes between the two versions for anything that changes
    the assertion macros the core's `probe!` uses.
-3. Run the gates of the root `AGENTS.md` (*Build, test, gates*).
+3. Run the gates of the root `AGENTS.md` (*Build and test*).
 4. Delete the paros-side stand-in the upstream fix replaces, in the same PR,
    and note the version in the commit message.

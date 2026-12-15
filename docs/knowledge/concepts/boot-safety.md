@@ -4,8 +4,8 @@ Group: Storage. Status: verified 2026-10-31.
 
 The code this card maps (the format marker, the boot claim and the amnesia refusal) was in
 `paros-storage`, `paros-roles` and `paros-machine`, which were removed on 2026-11-19. It is at
-the git tag `v0.2.0-alpha.1` (recaps in `docs/archive/v0.2.0-alpha.1/`). The rule stays: the
-journal v1 must build it again on its own storage. The matchmaker's half is built again in
+the git tag `v0.2.0-alpha.1`. The node's half is built
+again in `paros-journal`: a storage with no identity mark never runs under its id. The matchmaker's half is built again in
 `paros-consensus` (#1670 (wiped matchmaker guard), 2026-12-08). §9 says what the tree holds
 today.
 
@@ -131,8 +131,6 @@ sequenceDiagram
 | The marker in the store | `paros-storage/src/journal.rs`: the metainfo (two local copies) |
 | The machine identity | `paros-machine/src/lifecycle.rs` (the machine record); `docs/architecture/03-2-machines.md` |
 
-The rows that name `paros-machine`, `paros-roles`, `paros-storage` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - In the tree today, only the core's half: `ColocatedNode::new` boots from its `Storage`
@@ -152,17 +150,6 @@ The rows that name `paros-machine`, `paros-roles`, `paros-storage` point to code
   `specs/tla/handover/` checks the rule (control `wipe_active`).
 - The node's format marker and the amnesia refusal below were in `paros-storage` and
   `paros-roles`; they are not built again yet.
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/process/node.rs` unless named):
-
-- `"storage: an amnesia refusal names a wiped identity"`: only a wiped disk is ever amnesiac.
-- `"storage: a first boot never meets a formatted store"`, `"storage: a configuration refusal
-  names an operator's edit"`, `"storage: a restarted node's disk is wiped and the identity
-  retired"`.
-- `"generation: a matchmaker's registry is lost for good"` (`audit/matchmaker.rs`).
-- Machine wipes roll (moonpool #344 (rolling wipes)): one unhealed wipe at a time, healed once the
-  cell holds no booking on the old id and no configuration or matchmaker set in force names it
-  (`paros_sim::machine::heal`); a wiped initial member heals like any machine.
 
 **Divergences from the sources:**
 

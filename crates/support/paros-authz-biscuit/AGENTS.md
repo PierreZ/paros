@@ -12,10 +12,8 @@ it implements the `Authz` port over an external crate (`biscuit-auth`, which dra
 the `paros` facade. Biscuit's wasm32 clock needs JavaScript, so the crate does not build for
 `wasm32-unknown-unknown` (a finding of #1411 (CI checks that hold the layering)).
 
-It came back from the tag `v0.2.0-alpha.1` on 2026-11-21 without its adapter to the old
-frontend (`src/frontend.rs`: `BiscuitAuthz`, `operation`, `since_epoch`). A new frontend writes
-its own adapter: it builds a `Request` for each call and calls `authorize`. The recap of the
-old crate is `docs/archive/v0.2.0-alpha.1/paros-authz-biscuit.md`.
+It came from the tag `v0.2.0-alpha.1` without its adapter to the old frontend. A new
+frontend writes its own adapter: it builds a `Request` for each call and calls `authorize`.
 
 ## Map
 

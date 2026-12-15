@@ -444,16 +444,10 @@ performance gains over Multi-Paxos and leaderless alternatives for spatially-loc
   place. `docs/architecture/05-failure-model-and-zones.md` §5 reaches the WPaxos-adjacent conclusion for the same reason:
   shrinking Phase-1 at the expense of zone survival is a trade paros's single-region,
   multi-AZ deployment doesn't need to make.
-- **Leader Handoff (§4.4) mapped directly onto `ColocatedNode::relinquish_to`** (removed on
-  2026-12-02), restated in `docs/archive/handoff/dpaxos-leader-handoff.md`. The paper's exact rules line up one for one
-  with that note's structural safety argument: "a leader sends `relinquish()` at most once for any
-  slot, and refrains from acting as leader for those slots afterward" is the note's "the old
-  leader relinquishes each authority at most once, and once it has, it never exercises that
-  authority again" (the whole of the Paxos Phase-2 safety argument, per that note); "if the
-  message is lost, neither leader may act, only a Leader Election round can recover" is the note's
-  "a failed handoff costs availability, never safety" plus its fence argument (`become_follower`
-  happens synchronously with queuing `Relinquish`, so a lost message just leaves an ordinary
-  election to run). The paper frames Handoff as general to any Paxos variant, not DPaxos-specific,
+- **Leader Handoff (§4.4) mapped directly onto `ColocatedNode::relinquish_to`** (since
+  removed from the core): "a leader sends `relinquish()` at most once for any slot, and
+  refrains from acting as leader for those slots afterward", and "if the message is lost,
+  neither leader may act, only a Leader Election round can recover". The paper frames Handoff as general to any Paxos variant, not DPaxos-specific,
   which is exactly how paros's `node/handoff.rs` treats it (independent of matchmakers,
   reconfiguration, or any particular deployment shape).
 - **One place paros goes beyond the paper.** DPaxos's rule ("at most once per slot, then refrain")

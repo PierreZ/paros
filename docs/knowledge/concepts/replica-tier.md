@@ -106,8 +106,6 @@ replica waits until its prefix covers the maximum vote watermark of a row, and s
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): the walk in slot order (`walk_skip`), the refold at boot (`boot_keep`), the leaderless read of a replica that never votes (`read_local`, `read_replicas`) |
 | The driver | `paros-roles/src/replica.rs`: `run_replica`; a machine runs the replica of each `Role::Replica` booking the registry holds for it (PR #780 (machine replicas), #765) |
 
-The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The model `specs/tla/compartments/` and the trace spec `specs/tla/node/CompartmentsTrace.tla`.
@@ -117,16 +115,6 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   (control: `Mutant::CorruptCommit`).
 - Core probes of `replica.rs`: "compaction: a retained retry holds the floor down", "apply: a walk
   yields with the next slot already chosen".
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/state.rs` unless named):
-
-- `"replica: a slot is applied on a replica that never voted"`.
-- `"replica: a replica's id is outside the node pool"` (`audit/replica.rs`).
-- `"replica: a quorum read is served by a replica"`, `"replica: a quorum read is served by a
-  replica on a matchmaker deployment"`.
-- `"replica: a replica below the floor jumps to the trim point"`.
-- The lagging-replica scenario holds one replica down until the cell decides past it, at most
-  until the chaos cutoff (`paros_sim::world::lagging_replica`, #550).
 
 **Divergences from the sources:**
 

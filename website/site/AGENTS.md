@@ -306,9 +306,7 @@ The grid quorums page of Engineering and the driver page of Consensus show somet
 | `quorums` | grid-quorums | the quorum picker: stop acceptors, `paros-consensus` says what still holds (`quorum_reach`) |
 
 A widget holds no protocol logic: every fact comes from the core. No bench figures and no
-performance numbers on the site (Pierre, 2026-10-31). The widgets that ran the playground engine
-(simulation, same-code, swarm, durable-writes, fsync, dogfooding) are at the tag
-`v0.2.0-alpha.1` (`docs/archive/v0.2.0-alpha.1/paros-wasm-playground.md`).
+performance numbers on the site (Pierre, 2026-10-31).
 
 ## Tests (#1362 (browser smoke test and link check))
 

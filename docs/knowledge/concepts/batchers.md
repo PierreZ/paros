@@ -116,8 +116,6 @@ journal refuse a write it already holds. A single-writer journal merges in its c
 | The decision | `docs/journal/02-data-plane.md` §J2.4 (tag `journal-design-a`) |
 | The TLA+ model | `specs/tla/compartments/` (#1190 (rework 6.10)): one range for each write, also across a `TooLarge` split and a leader change, with the control `resend_ambiguous` (a batcher that sends an ambiguous batch again applies a write two times) |
 
-The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - `consensus-sim`'s batcher walk (`src/batcher.rs`) with its oracles: "a batch holds the writes
@@ -127,19 +125,6 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
   walk: a write over the limits went alone" and "batcher walk: a write landed twice".
 - The models `specs/tla/batcher/` (traced by `BatcherTrace.tla`) and `specs/tla/compartments/`.
 - Core probes "batcher: a write goes alone" and "unbatcher: a merged write is scattered".
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- `"batcher: a write's range holds exactly its records"`, `"batcher: two writes never share a
-  position"` (`paros-sim/src/workload/fleet/created.rs`).
-- `"batcher: a merged write joins its journal's appended set"` (`workload/system.rs`).
-- Scenarios: `"batchers: a run draws the batchers scenario"` and the batcher-limits scenario,
-  where every machine boots with a record limit of two or three and every batcher starts at
-  four times its machine's limits (`paros::observe::scenario::BATCHER_ABOVE_LIMITS`), so the
-  too-large path fires (#702, commit `c88d808`; #911 (rare gates into buggify)).
-- Driver gates: `"batcher: a merged write over the leader's limits is split"`, `"batcher: a
-  merged write goes unanswered and is answered ambiguous"`, `"batcher: a fenced write passes
-  through alone"`, `"batcher: a batch is re-sent across a leader change"`.
 
 **Divergences from the sources:**
 

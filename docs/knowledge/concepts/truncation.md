@@ -131,8 +131,6 @@ The compaction floor and the GC watermark never wait on each other: one is per n
 | The client | `paros-client/src/lib.rs`: `truncate`; `paros-client/src/checkpoint.rs`: `Checkpointer`, `truncate_to` |
 | The decision | `docs/journal/02-data-plane.md` §J2 (tag `journal-design-a`) |
 
-The rows that name `paros-client` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - The models `specs/tla/truncation/` and `specs/tla/truncation-reconfig/`, and the trace spec `specs/tla/node/TruncationTrace.tla`.
@@ -141,19 +139,6 @@ The rows that name `paros-client` point to code at the git tag `v0.2.0-alpha.1`:
   point" and "cluster: a truncate raised first_seq".
 - Controls: `Mutant::CompactPastFold` (refused by the trace check) and `Mutant::CorruptTrimJump`
   (caught by `JOURNAL_FOLD`).
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history (paths: `paros-sim/src/audit/node.rs` unless named):
-
-- `"a node truncates its log prefix behind the chosen index"`, `"a compaction floor never
-  regresses"`, `"a compaction floor never passes the quorum-decided frontier"`.
-- `"a truncated record is never recovered on boot (the log stays bounded)"`.
-- `"a candidate prepares below a peer's compaction floor"`; `"a below-floor node recovers by
-  jumping to a peer's trim point"` (`audit/state.rs`).
-- `"chain: a superseded owner sends a stale truncate"`, `"chain: a truncation never lowers the
-  journal's floor"` (`workload/truncate.rs`); `"checkpoint: a superseded owner's truncate is never
-  applied"` (`workload/system.rs`).
-- The split-floor scenario: acceptors whose floor passed a slot the others hold go down, then the
-  others (`paros_sim::world::scenarios::split_floor`, #409).
 
 **Divergences from the sources:**
 

@@ -1,7 +1,7 @@
 # Review rules
 
 What a reviewer checks on a paros pull request, by the kind of diff. The doctrine is in
-`AGENTS.md`; this file only says where to look first. A reviewer is an agent or a person who did
+`AGENTS.md` and `crates/lib/paros-consensus/AGENTS.md`; this file only says where to look first. A reviewer is an agent or a person who did
 not write the change. Report a finding with its file and line, and say which rule it breaks.
 
 ## On every pull request
@@ -9,11 +9,11 @@ not write the change. Report a finding with its file and line, and say which rul
 - **The description matches the diff.** Each change is named, the small ones too. A file that
   the description does not explain is a finding.
 - **The evidence is real.** The description says what was run and what it printed: the gates
-  of `AGENTS.md` (*Build, test, gates*), and the TLA+ check when a spec changed. "Verified" with
+  of `AGENTS.md` (*Build and test*), and the TLA+ check when a spec changed. "Verified" with
   no run named is a finding.
 - **The judge did not move.** Compare the judges on the branch with `main`. A pull request that
   changes behaviour and also loosens a judge of that behaviour is a finding, whatever its
-  reason (`AGENTS.md`, "A pull request does not change its own judge").
+  reason (`AGENTS.md`, the absolute rule: "No weaker check").
 - **A new mechanism has a test that fails without it.** For a fix, the description names the
   test that was red first.
 - **A comment states the invariant in the present tense.** A comment that the diff adds or

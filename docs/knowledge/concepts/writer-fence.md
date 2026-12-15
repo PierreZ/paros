@@ -121,8 +121,6 @@ sequenceDiagram
 | The writer | `paros-client/src/writer.rs`: `Writer`; `paros-client/src/pipeline.rs`: `Pipeline` |
 | The decision | `docs/journal/02-data-plane.md` §J2.2–§2.4 (tag `journal-design-a`) |
 
-The rows that name `paros-client` point to code at the git tag `v0.2.0-alpha.1`: those crates were removed on 2026-11-19, and [`docs/archive/v0.2.0-alpha.1/`](../../archive/v0.2.0-alpha.1/README.md) has one recap per crate. The journal is designed again on the core with segments; the journal v1 of design A is at the git tag `journal-design-a`.
-
 **Judges today:**
 
 - `JOURNAL_FOLD` (`consensus-sim/src/oracle/journal.rs`): every party folds each slot to the
@@ -133,19 +131,6 @@ The rows that name `paros-client` point to code at the git tag `v0.2.0-alpha.1`:
 - The models `specs/tla/multi-writer/` and `specs/tla/journal-state/`, and the journal's pure
   fold (`paros-journal`) walked by `journal-sim`, were removed with the journal of design A on
   2026-11-24; they are at the git tag `journal-design-a`.
-
-**Sim gates of the removed `paros-sim`** (at the tag `v0.2.0-alpha.1`, [recap](../../archive/v0.2.0-alpha.1/paros-sim.md); the paths below are in that crate). They judged the old service and are kept as history:
-
-- The client's own history (`ClientHistory`, `paros-sim/src/audit/client.rs`) is searched for a
-  linearization against the sequential model in `audit/linearizability.rs`.
-- Every node's verdicts are folded by `audit/journal_model.rs`: `"journal: a SetLeader wins only
-  over the leader in force"`.
-- `"created: a superseded writer's write is never written"` (`workload/fleet/created.rs`).
-- `"chain: a superseded writer reinstates its old uuid"` and `"chain: a reinstated uuid leads
-  again"` (`workload.rs`); `"journal: a claim fences the rest of an owner's burst"`.
-- `"client: a read-back alone proves an ambiguous write fenced"` and `"client: a read-back alone
-  proves an ambiguous write written"` (`workload/write.rs`).
-- `"election: a leader uuid leads one term"` (`audit/installs.rs`).
 
 **Divergences from the sources:**
 
