@@ -79,6 +79,7 @@ impl ColocatedNode {
         let matchmaker_pool = config.matchmaker_pool().to_vec();
         let ballot = hard_state.max_promised_ballot;
         let registration_fence = read_registration_fence(storage, &config);
+        let phase2_opened = read_phase2_opened(storage, &config, ballot);
         let retire_mark = read_retire_mark(storage, &config);
         let stored = read_stored_config(storage, &config);
 
@@ -128,9 +129,9 @@ impl ColocatedNode {
             // (#1002 (retire fence gaps)).
             last_member_ballot: registration_fence,
             registration_fence,
-            // Every ballot this node prepared before the restart is at or
-            // below its durable promise: it prepares only at its own promise.
-            phase1_opened: hard_state.max_promised_ballot,
+            // The owner testimony is durable: every ballot this node won
+            // before the restart is at or below it.
+            phase2_opened,
             registrations_checked: None,
             retire_mark,
             stored: None,
@@ -224,6 +225,28 @@ fn read_registration_fence<S: Storage>(storage: &S, config: &Config) -> Ballot {
         );
     }
     fence
+}
+
+/// Read half of the owner testimony pair (the gone-node gap, PR #1064): a
+/// plain deployment never wrote one, and a node wins only at its own
+/// promise, which never falls, so the testimony is at or below the durable
+/// promise. The write half is
+/// [`WriteOp::Phase2Opened`](crate::contract::WriteOp::Phase2Opened).
+fn read_phase2_opened<S: Storage>(storage: &S, config: &Config, promise: Ballot) -> Ballot {
+    let won = storage.phase2_opened();
+    if !config.has_matchmakers() {
+        assert!(
+            won == Ballot::zero(),
+            "node {}: a plain deployment holds no won ballot, and the store reads back {won}",
+            config.id
+        );
+    }
+    assert!(
+        won <= promise,
+        "node {}: a won ballot {won} is at or below the durable promise {promise}",
+        config.id
+    );
+    won
 }
 
 /// Read half of the retire mark pair (#1002 (retire fence gaps)): a plain

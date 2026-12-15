@@ -687,7 +687,7 @@ impl Matchmaking {
     /// so its registration is in the history of every later campaign) or
     /// at or above this ballot is not listed: Phase 1 always covers it.
     /// Phase 1 may drop a listed configuration once the owner of each of its
-    /// ballots testifies it never opened Phase 1 there
+    /// ballots testifies it never won Phase 1 there
     /// (`Proposer::note_testimony`).
     ///
     /// Every reported ballot naming the configuration counts, those below

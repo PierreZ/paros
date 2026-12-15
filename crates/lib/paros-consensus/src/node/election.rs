@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use super::{
     BTreeMap, Ballot, BeliefSource, ColocatedNode, Command, Control, Delegation, Message, NodeId,
-    NodeRole, Slot,
+    NodeRole, Slot, WriteOp,
 };
 use crate::contract::limits::RECOVERY_BATCH;
 use crate::matchmaker::RegistrationKind;
@@ -311,7 +311,7 @@ impl ColocatedNode {
         // toward none when it is in none of them — a fresh member of `C_b`,
         // or a reconfiguring leader that removed itself: the
         // per-configuration tally decides).
-        let targets = self.proposer.open_phase1(
+        let mut targets = self.proposer.open_phase1(
             Campaign {
                 me: Some(me),
                 ballot: self.ballot,
@@ -324,16 +324,35 @@ impl ColocatedNode {
         );
         // The gone-node gap (PR #1064): a prior configuration that only
         // abandoned ballots registered needs no Phase-1 quorum once the owner
-        // of each testifies it never prepared there. This node testifies for
-        // its own ballots first, with what it prepared before this Phase 1.
+        // of each testifies it never won there. This node testifies for its
+        // own ballots first, with the highest ballot it ever won.
         if !abandonable.is_empty() {
+            // The owner of an abandoned ballot testifies only in a promise of
+            // this ballot, so it is asked too: a stale campaign's owner is
+            // often outside every configuration of `H_b`. Its promise counts
+            // toward no configuration it is not a member of.
+            let mut asked = false;
+            for owner in abandonable
+                .iter()
+                .flat_map(|(_, ballots)| ballots.iter().map(|b| b.node))
+            {
+                if owner != me && self.in_pool(owner) && !targets.contains(&owner) {
+                    targets.push(owner);
+                    asked = true;
+                }
+            }
+            probe!(
+                sometimes,
+                asked,
+                "phase1: a candidate asks the owner of an abandoned ballot outside its configurations"
+            );
             let owned = abandonable
                 .into_iter()
                 .map(|(c, ballots)| (c, ballots.into_iter().map(|b| (b.node, b)).collect()))
                 .collect();
             self.proposer.mark_abandonable(owned);
             self.proposer
-                .note_testimony(me, self.ballot, self.phase1_opened);
+                .note_testimony(me, self.ballot, self.phase2_opened);
         }
         self.send_prepare(targets, self.ballot, from_slot, wire_config);
         // Proactive catch-up probe. The election clock fires precisely when we have
@@ -378,7 +397,7 @@ impl ColocatedNode {
         accepted: BTreeMap<Slot, (Ballot, Command)>,
         faulty: BTreeMap<Slot, Ballot>,
         next_from_slot: Option<Slot>,
-        prepared: Option<Ballot>,
+        won: Option<Ballot>,
     ) {
         // Quorum sets are keyed by NodeId: an id outside the addressable pool
         // must never inflate one (wire hygiene; peers are trusted but a
@@ -397,14 +416,13 @@ impl ColocatedNode {
         }
         // The owner testimony counts before the page: a promise at this
         // ballot is all it needs, complete suffix or not.
-        if let Some(prepared) = prepared {
-            self.proposer.note_testimony(from, ballot, prepared);
+        if let Some(won) = won {
+            self.proposer.note_testimony(from, ballot, won);
         }
         match self
             .proposer
             .fold_promise(from, ballot, from_slot, accepted, faulty, next_from_slot)
         {
-            PromiseFold::Ignored => return,
             PromiseFold::Continue(next) => {
                 // A continuation only ever moves forward through the suffix.
                 assert!(next > from_slot, "a promise page's cursor advances");
@@ -418,7 +436,11 @@ impl ColocatedNode {
                 self.request_promise_page(from, ballot, next);
                 return;
             }
-            PromiseFold::Answered => {}
+            // A promise the tally ignores (an owner of an abandoned ballot
+            // outside every configuration of `H_b`) may still have dropped a
+            // configuration with its testimony, and that alone can win; the
+            // win gate refuses every other case.
+            PromiseFold::Answered | PromiseFold::Ignored => {}
         }
         self.try_become_leader();
     }
@@ -714,6 +736,16 @@ impl ColocatedNode {
         // The plain path's static configuration stays bound to no ballot.
         if self.config.has_matchmakers() {
             self.adopt_configuration(outcome.config.clone(), outcome.ballot);
+            // The owner testimony covers this win before its first `Accept`
+            // leaves: the write goes in this batch. A campaign wins only at
+            // its own promise, above every ballot this node won before.
+            assert!(
+                outcome.ballot > self.phase2_opened,
+                "a win is above every ballot this node won before"
+            );
+            self.phase2_opened = outcome.ballot;
+            self.pending_writes
+                .push(WriteOp::Phase2Opened(outcome.ballot));
         } else {
             assert!(
                 *self.belief.config() == outcome.config,

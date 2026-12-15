@@ -213,7 +213,7 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 
 | Check | Result | Distinct states | Time |
 |---|---|---|---|
-| `abandoned-ballot/owner_noguard` | violation | 9.9 million | 5 min |
+| `abandoned-ballot/owner_noguard` (the rule before 2026-12-15, now `phase2_noguard`) | violation | 9.9 million | 5 min |
 | `reads/learner_strict` | pass | 4.2 million | 1.5 min |
 | `reads/learner_any` | pass | 4.2 million | 2 min |
 | `retire-fence/ask_quorum_tomb_weak` | pass | 3.7 million | 6 min |
@@ -223,7 +223,7 @@ Each gave the result that its `checks.txt` expects, except the two bounded runs 
 | `retire-fence/crash_majority` | pass | 7.8 million | 16 min |
 | `retire-fence/retired_abandon` | pass | 9.4 million | 15 min |
 | `retire-fence/retired_abandon_live` | pass | 17.7 million | 53 min |
-| `abandoned-ballot/owner` | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
+| `abandoned-ballot/owner` (the rule before 2026-12-15, now `phase2`) | no violation in 89 million distinct states (bounded: the disk filled after 50 min) | 89 million | 50 min |
 
 ## Models
 
@@ -444,24 +444,27 @@ no matchmaker quorum takes promised above the leader and never learns the leader
 configuration (a journal-sim seed at the cut level). A step-down changes no promise and no
 record, so the model judges liveness only.
 
-### `abandoned-ballot/`: skip a registration whose ballot never opened Phase 1, for PR #1064 (gone-node gap)
+### `abandoned-ballot/`: skip a registration whose ballot never won Phase 1, for PR #1064 (gone-node gap)
 
 The model is single-decree Matchmaker Paxos with values and votes. A campaign registers a
 configuration (a stale belief, a reconfiguration, or the one in force) and may stop at any time
-before its first `Prepare`. Its registration stays above the GC floor, so every later Phase 1
-needs a quorum of that configuration. The rule under test lets a candidate drop such a
-configuration from `H_b` when the ballot provably never opened Phase 1. The quorum system is a
+before or after its first `Prepare`. Its registration stays above the GC floor, so every later
+Phase 1 needs a quorum of that configuration. The rule under test lets a candidate drop such a
+configuration from `H_b` when the ballot provably never won Phase 1: such a ballot sent no
+`Accept` and holds no vote. A campaign that prepared but lost (its owner restarted with a stale
+stored configuration whose members are gone, journal-sim `wipe` 13968478716021152790 on
+1d7391d) is skipped too. The quorum system is a
 2x2 grid `G`, whose Phase-1 quorums are disjoint rows, and a majority `M`.
 
 | Constant | Values |
 |---|---|
-| `Skip` | `"none"`: no skip. `"owner"`: the owner of ballot `j` promised the candidate, and its promise reports the highest ballot at which it sent a `Prepare`, below `j`. A node opens Phase 1 only at its own promise, so it never opens `j` (the rule that ships, `Promise::prepared`). `"ownerNoGuard"`: a control, the same with no promise guard on `Prepare`. `"acceptor"`, `"both"`: an acceptor-side fallback for a dead owner (not shipped, not checked here). |
+| `Skip` | `"none"`: no skip. `"phase2"`: the owner of ballot `j` promised the candidate, and its promise reports the highest ballot at which it won Phase 1, durable before its first `Accept` (`WriteOp::Phase2Opened`), below `j`. A node wins only at its own promise, so it never wins `j` (the rule that ships, `Promise::won`). `"phase2NoGuard"`: a control, the same with no promise guard on the win. `"acceptor"`, `"both"`: an acceptor-side fallback for a dead owner (not shipped, not checked here). |
 | `Ask`, `Anchor` | Used by the acceptor fallback only. |
 | `Page` | What a matchmaker's answer leaves out (below). |
 
 `abandoned-ballot/checks.txt` lists the checks; a comment above each line says what it shows.
 
-The rules that `owner_two` and `owner` check besides `Agreement` and `SkipSafe` (#1345 (guards
+The rules that `phase2_two` and `phase2` check besides `Agreement` and `SkipSafe` (#1345 (guards
 that survive mutation)): `OneValue` (a ballot proposes one value), `VotesInConfig` (Phase 2
 addresses `C_b` alone), `RegTrue` (a matchmaker holds the configuration and the kind that the
 ballot campaigned with), `HistComplete` (a matchmaker never registers a ballot below one it
@@ -472,8 +475,10 @@ value is chosen), `PromisedPrepared` (an acceptor promises only a ballot whose o
 a ballot's life goes one way). The model has no crash and no stop action: a crashed acceptor or a
 campaign that stops takes no more step, which every behaviour already holds. The GC is always on.
 
-The control shows why the guard matters: an owner whose testimony is below `j` can still open
-Phase 1 at `j` if it does not promise first, and a value chosen there is lost.
+The control shows why the guard matters: an owner whose testimony is below `j` can still win
+at `j` after it promised the candidate, and a value chosen there is lost. `reach_phase2` shows
+that the rule skips a ballot that sent `Prepare`s, which the earlier testimony (the highest
+ballot at which the owner sent a `Prepare`) never could.
 
 A matchmaker's answer leaves out a belief that a later record of the answer repeats (#570
 (election duel outlasts the recovery tail)), so that an answer does not grow with each failed

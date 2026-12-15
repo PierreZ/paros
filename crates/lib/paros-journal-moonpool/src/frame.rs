@@ -277,7 +277,7 @@ mod tests {
                 accepted: page(config.core_limits().promise_page),
                 faulty: BTreeMap::new(),
                 next_from_slot: Some(Slot(u64::MAX)),
-                prepared: Some(ballot()),
+                won: Some(ballot()),
             }),
             peer(Message::CatchUpResponse {
                 from: NodeId(u64::MAX),
