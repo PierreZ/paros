@@ -285,6 +285,13 @@ impl ColocatedNode {
             self.pool.len() > before,
             "boot: a stored configuration admits a late node to the pool"
         );
+        // An owner's order is bound to no ballot: a leader that restarts in
+        // the middle of the move it was ordered campaigns with the order.
+        probe!(
+            sometimes,
+            stored.since == Ballot::zero(),
+            "boot: a node campaigns with an order of the owner"
+        );
         self.belief.bind(stored.config.clone(), stored.since);
         self.belief_source = BeliefSource::Heard;
         self.record_membership();

@@ -110,10 +110,10 @@ orders the replacement.
   leader, the ballot and `since` of a `Configure` with the node before it calls
   `order_configuration`.
 - A `Configure` is the owner's order of MMP §4.2: the leader stores the configuration durably
-  before it moves, so a leader that restarts campaigns with it. The controller keeps nothing on
-  disk and gives the order again in each round until the leader's configuration is the ordered
-  one.
-- A leader stores a `Configure` but does not move to it unless a recent proof of its leadership is a Phase-1 seal of
+  once its move starts, so a leader that restarts in the middle of the move campaigns with it. A
+  refused move stores nothing. The controller keeps nothing on disk and derives each order from
+  its view again, so it orders again while its rules still want the move.
+- A leader moves to a `Configure` only when a recent proof of its leadership is a Phase-1 seal of
   each configuration in force (`ReconfigureRefusal::Unproven`). The proof is the acks of the open
   `CheckQuorum` window, the acks of the last window that closed, or the promises of the election
   it won. The caller asks again after the next window.

@@ -2,7 +2,7 @@
 //! 1), step 6): the driver gathers the feedback of every party that runs,
 //! two controllers fold it into their views, decide with
 //! `paros_controller::evaluate`, and the driver carries each
-//! order with the calls of today (`ColocatedNode::reconfigure`,
+//! order with the calls of the core (`ColocatedNode::order_configuration`,
 //! `check_retirement`, `may_retire`).
 //!
 //! - The **fresh** controller sees each feedback that reaches it at once.

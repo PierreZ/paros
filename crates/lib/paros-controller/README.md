@@ -17,9 +17,10 @@ paros is a learning project. It is not for production. Releases go to crates.io 
 3. Carry the `Decision`:
    - `Order::Configure { leader, ballot, since, config }`: when the node `leader` still leads
      at `ballot` with its configuration bound to `since`, call
-     `ColocatedNode::order_configuration`: the leader stores `config` durably and moves to it. The
-     controller is the owner of acceptor configurations (MMP §4.2) and keeps nothing on disk, so it
-     gives the order again in each round until the leader's configuration is `config`.
+     `ColocatedNode::order_configuration`: the leader moves to `config` and stores it durably, so a
+     restart in the middle of the move campaigns with it; a refused move stores nothing. The
+     controller is the owner of acceptor configurations (MMP §4.2). It keeps nothing on disk and
+     derives each order from its view again, so it orders again while its rules still want a move.
    - `Order::Retire { node, watermark }`: call `ColocatedNode::check_retirement`, then
      `may_retire`, on that node. Keep the order at the node: once the matchmakers checked it,
      the rules order no more, and the node retires when `may_retire(watermark)` holds.

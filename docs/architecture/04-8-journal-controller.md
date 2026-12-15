@@ -350,11 +350,14 @@ the stored configuration)).
 - An order is bound to no ballot. The next configuration the node hears (a leadership's beat, a
   probe) replaces it, so the controller sends it again until it is in force.
 - The controller gives its order to the leader it sees (rule 14, `Order::Configure`), fenced by
-  the leader's ballot and the ballot its configuration is bound to, so a late order never moves
-  a leadership that the view did not see. The leader stores the order before it moves, so a
-  leader that restarts in the middle of the move campaigns with the new configuration. The
-  controller keeps nothing on disk: a controller that restarts, or a second controller, reads
-  the same feedback and gives the same order again (#1778).
+  the ballot that the leader's configuration is bound to (`since`; a driver may compare the
+  leader's ballot too), so a late order never moves a configuration that the view did not see.
+  An election that a node wins binds its configuration to the new ballot, so the fence also
+  drops an order for a leadership that ended. The leader stores the order once its move starts,
+  so a leader that restarts in the middle of the move campaigns with the new configuration; a
+  move it refuses stores nothing. The controller keeps nothing on disk: it derives each order
+  from its view again, so it orders again while its rules still want a move, and a controller
+  that restarts, or a second controller, orders from the same feedback (#1778).
 - A node whose retirement was checked never campaigns. The retirement guard stays: a check at
   every matchmaker of the set in force, and the matchmakers refuse each later registration that
   names the node (`specs/tla/owner-config/`, #1776 (TLA+ owner-chosen configurations): the

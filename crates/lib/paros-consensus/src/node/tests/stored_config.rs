@@ -180,10 +180,11 @@ fn a_leader_moves_to_an_order() {
     );
 }
 
-/// A leader whose reconfiguration is refused still stores the order: the
-/// owner sends it again, and the node's next campaign registers it.
+/// A leader whose reconfiguration is refused stores nothing: the owner may
+/// no longer want the configuration, so no later campaign registers it.
+/// The owner orders again while it still wants it.
 #[test]
-fn a_leader_that_cannot_move_now_still_stores_the_order() {
+fn a_leader_that_cannot_move_now_stores_nothing() {
     let (mut nodes, mut mms) = deployed_cluster();
     close_window(&mut nodes, 0);
     assert!(matches!(
@@ -204,12 +205,18 @@ fn a_leader_that_cannot_move_now_still_stores_the_order() {
         OrderResult::Refused(ReconfigureRefusal::Unproven)
     );
     assert!(nodes[0].is_leader(), "a refused move keeps the leadership");
-    assert_eq!(
-        nodes[0].stored_config(),
-        Some(&StoredConfig {
-            since: Ballot::zero(),
-            config: ordered,
-        })
+    assert!(
+        nodes[0]
+            .stored_config()
+            .is_none_or(|stored| stored.config != ordered),
+        "a refused order is not stored"
+    );
+    assert!(
+        !nodes[0]
+            .pending_writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::StoredConfig(stored) if stored.config == ordered)),
+        "a refused order writes nothing"
     );
 }
 
@@ -364,5 +371,30 @@ fn a_stored_configuration_needs_a_sync() {
     assert_eq!(
         crate::contract::MustSync::for_batch(&[write]),
         crate::contract::MustSync::Sync
+    );
+}
+
+/// An order of the configuration a node already stores keeps the ballot that
+/// the stored copy is bound to: the order changes nothing.
+#[test]
+fn an_order_of_the_stored_configuration_keeps_its_binding() {
+    let (mut nodes, _mms) = deployed_cluster();
+    let leader = &mut nodes[0];
+    assert!(leader.is_leader());
+    let before = leader
+        .stored_config()
+        .cloned()
+        .expect("a leader that won stores the configuration it won with");
+    assert!(before.since > Ballot::zero(), "a won election binds it");
+    leader.pending_writes.clear();
+    let in_force = before.config.clone();
+    assert_eq!(leader.order_configuration(&in_force), OrderResult::Stored);
+    assert_eq!(leader.stored_config(), Some(&before));
+    assert!(
+        !leader
+            .pending_writes
+            .iter()
+            .any(|op| matches!(op, WriteOp::StoredConfig(_))),
+        "an order of the stored configuration writes nothing"
     );
 }

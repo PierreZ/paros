@@ -132,19 +132,21 @@ pub enum ReconfigureResult {
 pub enum OrderResult {
     /// The node stores the configuration; its next campaign registers it,
     /// unless the node hears a configuration first (a leadership's beat, a
-    /// probe, a reconfiguration it leads), which replaces the order: the
-    /// owner sends the order again until it is in force. A leader answers
-    /// this when the configuration is already in force.
+    /// probe, a reconfiguration it leads), which replaces the order. A
+    /// leader answers this when the configuration is already in force. A
+    /// stored copy of the same configuration keeps the ballot it is bound
+    /// to.
     Stored,
     /// The node stores the configuration, and leads: its reconfiguration
     /// is under way at this ballot ([`ReconfigureResult::Started`]).
     Started(Ballot),
-    /// Refused. With [`ReconfigureRefusal::NoMatchmakers`],
+    /// Refused; nothing changed. With a refusal other than
+    /// [`ReconfigureRefusal::NoMatchmakers`],
     /// [`ReconfigureRefusal::UnknownMember`] or
-    /// [`ReconfigureRefusal::Retired`] nothing changed. With another
-    /// refusal the node is a leader that stores the configuration but could
-    /// not move to it now ([`ColocatedNode::reconfigure`]); the owner sends
-    /// the order again.
+    /// [`ReconfigureRefusal::Retired`] the node is a leader that could not
+    /// move to the configuration now ([`ColocatedNode::reconfigure`]), and
+    /// it stores nothing: the owner orders again while it still wants the
+    /// configuration.
     Refused(ReconfigureRefusal),
 }
 
@@ -160,8 +162,9 @@ impl ColocatedNode {
     /// configuration its round ran, so a restart on an order takes the
     /// first leadership it hears as newer. A leader also moves to it now, as frankenpaxos's
     /// `ForceReconfiguration` does: a reconfiguration
-    /// ([`ColocatedNode::reconfigure`]). The node need not be a member of
-    /// the configuration.
+    /// ([`ColocatedNode::reconfigure`]); it stores the order only once the
+    /// move starts, so a move it refuses leaves nothing behind. The node
+    /// need not be a member of the configuration.
     ///
     /// Refused on a deployment without matchmakers, for a configuration
     /// outside the pool, and for one that the matchmakers this node heard
@@ -183,14 +186,17 @@ impl ColocatedNode {
         if self.quorum_refuses(config) {
             return OrderResult::Refused(ReconfigureRefusal::Retired);
         }
-        self.store_config(StoredConfig {
-            since: Ballot::zero(),
-            config: config.clone(),
-        });
-        let result = if self.role == NodeRole::Leader && config != self.belief.config() {
+        let leads_elsewhere = self.role == NodeRole::Leader && config != self.belief.config();
+        let result = if leads_elsewhere {
+            // A leader stores the order only once its move starts: a move
+            // it refuses changes nothing, so no configuration that the
+            // owner may no longer want waits for its next campaign.
             match self.reconfigure(config) {
                 ReconfigureResult::Started(ballot) => OrderResult::Started(ballot),
-                ReconfigureResult::Refused(refusal) => OrderResult::Refused(refusal),
+                ReconfigureResult::Refused(refusal) => {
+                    self.assert_invariants();
+                    return OrderResult::Refused(refusal);
+                }
                 ReconfigureResult::NotLeader(_) => {
                     unreachable!("a leader's reconfiguration never answers NotLeader")
                 }
@@ -198,6 +204,18 @@ impl ColocatedNode {
         } else {
             OrderResult::Stored
         };
+        // A stored copy of the same configuration keeps its binding: an
+        // order of it changes nothing.
+        if self
+            .stored
+            .as_ref()
+            .is_none_or(|stored| stored.config != *config)
+        {
+            self.store_config(StoredConfig {
+                since: Ballot::zero(),
+                config: config.clone(),
+            });
+        }
         // Postcondition: the order is what the next campaign registers.
         assert!(
             self.campaign_config() == *config,

@@ -415,9 +415,10 @@ where
     /// controller orders acceptor configurations)): this leader takes
     /// `members` as the configuration of its next rounds, if the
     /// configuration in force is still bound to `since` and no move is
-    /// under way. The core stores the order durably and moves to it now
+    /// under way. The core stores the order durably once the move starts
     /// (`ColocatedNode::order_configuration`), so a leader that restarts in
-    /// the middle of the move campaigns with it.
+    /// the middle of the move campaigns with it; a refused order stores
+    /// nothing, so the refusal still means that nothing changed.
     fn reconfigure(&mut self, since: Ballot, members: Vec<NodeId>) -> ClientAnswer {
         let now = match self.members() {
             Ok(now) => now,
@@ -438,15 +439,13 @@ where
                 self.declare_reconfiguration(&from, config.members());
                 ClientAnswer::Reconfiguring(ballot)
             }
-            // A leader stores an order of the configuration it already runs
-            // and has nothing to move.
-            OrderResult::Stored | OrderResult::Refused(ReconfigureRefusal::Unchanged) => {
-                ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged)
-            }
+            // A leader that already runs the configuration has nothing to
+            // move.
+            OrderResult::Stored => ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged),
             OrderResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
+                ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,
                 ReconfigureRefusal::Retired => ChangeRefusal::Retired,
-                ReconfigureRefusal::Unchanged
-                | ReconfigureRefusal::UnknownMember
+                ReconfigureRefusal::UnknownMember
                 | ReconfigureRefusal::Malformed
                 | ReconfigureRefusal::NoMatchmakers => ChangeRefusal::UnknownMember,
                 ReconfigureRefusal::Unproven => ChangeRefusal::Unproven,

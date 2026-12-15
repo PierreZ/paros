@@ -121,10 +121,12 @@ pub enum Order {
     /// of its next rounds (`ColocatedNode::order_configuration`, MMP §4.2:
     /// the configuration comes from "an admin or external service"). The
     /// leader stores the order durably and moves to it now, as
-    /// frankenpaxos's `ForceReconfiguration` does; a leader that cannot move
-    /// now keeps the order, and a restart campaigns with it. The controller
-    /// keeps nothing on disk: it gives the order again in each round while
-    /// the leader's configuration is not `config`. The driver first compares
+    /// frankenpaxos's `ForceReconfiguration` does, so a leader that restarts
+    /// in the middle of the move campaigns with it; a leader that refuses
+    /// the move stores nothing. The controller keeps nothing on disk: it
+    /// derives the order again from its view in each round, so it orders
+    /// again while the rules still want a move, and a controller that
+    /// restarts orders from the feedback alone. The driver first compares
     /// the three with the node: an order for another leadership is dropped,
     /// so a late order never moves a leadership that the view did not see.
     Configure {

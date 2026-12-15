@@ -833,8 +833,8 @@ fn candidate_spares(
 /// member of the leader's configuration and of each fresh proxy leader,
 /// and whether its own pool holds the leader and each member but `silent`.
 /// A role whose pool does not hold it could not address it, and
-/// `ColocatedNode::reconfigure` refuses a configuration outside the
-/// leader's pool.
+/// `ColocatedNode::order_configuration` refuses a configuration outside
+/// the leader's pool.
 fn admitted(
     view: &View,
     policy: &Policy,
