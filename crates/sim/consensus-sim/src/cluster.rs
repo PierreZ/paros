@@ -253,8 +253,8 @@ enum ProxyAnswers {
     /// they evict it on their drawn retention ([`Steer::SupersededRounds`]).
     /// Each proxy gets slots of both halves (`ProxyId::of` is the slot
     /// modulo the proxy count, two here), so it still decides rounds in the
-    /// chaos. A lost message is a fault the contract allows: a leader's
-    /// take-back decides each round the proxy cannot, and after `calm` the
+    /// chaos. A lost message is a fault the contract allows: a new round of
+    /// the leader (a replica's `Recover`) decides each round the proxy cannot, and after `calm` the
     /// proxy's re-fan-outs close every open round.
     Lost,
 }
@@ -741,7 +741,8 @@ impl Model for Cluster {
         // here, with the other faults. The pools of the proxy leaders lag
         // through the quiet phase, where leaders stand and reconfigure onto
         // a late node, so a delegation meets a proxy that ignores it until a
-        // take-back or a move runs the round (`ProxyLeader::admits`). A
+        // new round of the leader gives the slot another proxy
+        // (`ProxyLeader::admits`). A
         // lagging-reader walk keeps every pool lagging through the quiet
         // phase. Every pool catches up when the settle rounds start
         // (`Cluster::tick_all`).
@@ -749,8 +750,9 @@ impl Model for Cluster {
             self.admit_nodes_and_replicas();
         }
         self.stop_for_good(cx);
-        // Some proxies stay dead for the tail: a leader's take-back is the
-        // only way their rounds decide.
+        // Some proxies stay dead for the tail: a new round of the leader,
+        // which the pair rule gives a live proxy, is the only way their
+        // rounds decide.
         for site in &mut self.proxies {
             if cx.rng().chance(1, 3) {
                 site.dead_for_good = true;

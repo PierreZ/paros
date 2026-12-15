@@ -96,8 +96,8 @@ pub struct Limits {
     pub registry_page: usize,
     /// How many re-fan-outs a proxy leader gives an open round before
     /// [`crate::ProxyLeader::tick`] evicts it (bounded retention), at least
-    /// one. An eviction is never a decision: the leader's re-delegation and
-    /// take-back recover a round that is still needed. `u64::MAX` keeps
+    /// one. An eviction is never a decision: a new round of the leader
+    /// recovers a round that is still needed. `u64::MAX` keeps
     /// every round until it closes.
     pub proxy_retention: u64,
     /// The most bytes of commands one `Promise` page or one

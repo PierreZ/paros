@@ -226,11 +226,13 @@ that the core cannot meet by composition is a new optional behaviour of the core
 arm stays unchanged. This extends "plain Multi-Paxos is a shape of the core" of AGENTS.md to
 every flavor.
 
-**No role sends an `Accept` again, on the plain arm too** (decision D3 of the Compartmentalized
-Paxos plan, Pierre, 2026-12-14; #1787 (grid and recover)). A lost `Accept` or `Accepted` heals
-only by a new round: the leader's own election clock, or a learner's `Recover` (frankenpaxos's
+**The leader sends no `Accept` again, on the plain arm too** (decision D3 of the
+Compartmentalized Paxos plan, Pierre, 2026-12-14; #1787 (grid and recover)). The proxy leader's
+own re-send goes in #1788 (C2 proxy leaders). A lost `Accept` or `Accepted` heals only by a new
+round: the leader's own election clock, or a learner's `Recover` (frankenpaxos's
 Compartmentalized MultiPaxos), one election timeout later (`node/recover.rs`). On plain
-Multi-Paxos this costs a campaign, and the leader refuses writes while it campaigns.
+Multi-Paxos this costs a campaign (matchmaking and Phase 1 on a matchmaker deployment, and the
+GC tally starts again), and the leader refuses writes while it campaigns.
 frankenpaxos's plain MultiPaxos keeps a re-send timer; the core does not.
 
 **How the journal applies the rule** (the journal fold stays out of the core; the journal's register is an optional role; Pierre, 2026-11-20, #1315 (bring docs and models in step with the v1 scope)) is in `docs/journal/04-roles.md` §J4.3 (tag `journal-design-a`).

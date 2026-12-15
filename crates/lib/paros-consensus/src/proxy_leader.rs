@@ -52,15 +52,15 @@
 //!   round supersedes the leadership). A proxy never decides what a
 //!   refusal means; it only makes sure the leader hears it.
 //! - **Out: nothing durable.** Ephemeral state only: no `HardState`, no
-//!   `WriteOp`, no storage seam. A proxy that crashes reboots empty, and
-//!   the leader's next re-delegation rebuilds every round it still needs.
+//!   `WriteOp`, no storage seam. A proxy that crashes reboots empty; a
+//!   round it held heals by a new round of the leader (`node/recover.rs`),
+//!   which gives the slot the next proxy by the pair rule.
 //! - **A beat: [`ProxyLeader::tick`].** The driver calls it on each beat;
 //!   it evicts the rounds past their retention (below), then re-fans-out a
-//!   page of the open rounds, exactly as a leader re-sends its own. Two liveness paths meet here and neither replaces the
-//!   other: the leader's re-delegation heals a proxy that *lost* a round
-//!   (a crash), the proxy's re-send heals a fan-out that lost a vote — and
-//!   it is what closes a round the leader took back and decided itself,
-//!   or one whose leadership is gone, because a proxy is not a learner and
+//!   page of the open rounds. The leader sends no `Accept` again; the
+//!   proxy's re-send heals a fan-out that lost a vote, and it closes a
+//!   round that another round decided, or one whose leadership is gone,
+//!   because a proxy is not a learner and
 //!   no `Commit` reaches it: the re-sent `Accept` meets the acceptors'
 //!   idempotent re-accept (a redundant `Commit`, harmless) or their `Nack`
 //!   (relayed, round closed). Without the beat, a round of each kind stays
@@ -72,16 +72,15 @@
 //!   an `Accept` below the floor is ignored, neither `Accepted` nor `Nack`
 //!   (the slot is chosen, so a refusal would depose a leader for nothing).
 //!   A delegation that reaches the proxy late (delayed on the wire until
-//!   the leader took the round back, decided it colocated and the cluster
-//!   truncated past it), or a round whose votes were lost until after the
+//!   a new round of the leader decided the slot and the cluster truncated
+//!   past it), or a round whose votes were lost until after the
 //!   truncation, would otherwise be re-fanned-out forever and hold its
 //!   command and its page of the re-send cursor for the rest of the
 //!   process's life. Eviction is **not a decision**: no `Commit`, no
-//!   `done` entry (a later re-delegation reopens the round fresh, which is
-//!   what a leader that still needs it does on its next re-send page), and
-//!   the leader's take-back remains the liveness — an evicted round the
-//!   leader still needs is at worst re-delegated and taken back on the
-//!   leader's own budget. The threshold is driver policy
+//!   `done` entry (a later delegation reopens the round fresh), and the
+//!   leader's new round remains the liveness: a replica that stalls on the
+//!   slot asks for it (`Message::Recover`, `node/recover.rs`), and the pair
+//!   rule gives the slot the next proxy. The threshold is driver policy
 //!   (`DriverTunables::proxy_round_resends` in `paros`), never a constant
 //!   of this state machine; floor 1, since evicting a round after one
 //!   unanswered re-fan-out is always safe.
@@ -103,9 +102,8 @@
 //! ballot closes every round of a lower one (a superseded leadership's —
 //! the new leader's Phase 1 recovered them, colocated, and no `Commit` for
 //! them will ever reach a proxy, which is not a learner), and a delegation
-//! below that ballot is ignored (its leader is deposed or about to be; its
-//! take-back runs the round colocated and meets the `Nack` that deposes
-//! it). Without the rule, a round of a dead leadership stays open at a
+//! below that ballot is ignored (its leader is deposed or about to be; an
+//! acceptor's `Nack` deposes it). Without the rule, a round of a dead leadership stays open at a
 //! proxy forever. Both directions are safe because a proxy decides nothing: closing or
 //! refusing a round only stops this proxy folding it.
 //!
@@ -117,8 +115,8 @@
 //! a replica follow too (a matchmaker deployment, a higher ballot, a
 //! configuration drawn from the pool). A delegation whose configuration
 //! the proxy cannot run (none above the belief, or one that names a node
-//! outside the pool) is ignored, never run over the old configuration; the
-//! leader takes the round back. On plain Multi-Paxos the bootstrap
+//! outside the pool) is ignored, never run over the old configuration; a
+//! new round of the leader gives the slot the next proxy. On plain Multi-Paxos the bootstrap
 //! configuration is the configuration for the proxy's whole life and every
 //! delegation carries `None`.
 //!
@@ -350,7 +348,7 @@ impl ProxyLeader {
         if self.done.get(&slot) == Some(&ballot) {
             // A round this proxy already decided at this ballot: the
             // leader's `Commit` is on its way or was lost, and liveness is
-            // the leader's take-back, never a second `Commit` from here.
+            // a new round of the leader, never a second `Commit` from here.
             probe!(
                 reachable,
                 "proxy: a re-delegation of a slot it already decided is ignored"
@@ -440,8 +438,8 @@ impl ProxyLeader {
     /// belief is already bound to, the belief's own: one ballot has one
     /// configuration. A delegation that carries none above the belief, or
     /// one outside the pool, is refused: its round would be judged over a
-    /// configuration its ballot never registered. The leader takes the
-    /// round back.
+    /// configuration its ballot never registered. A new round of the
+    /// leader gives the slot the next proxy.
     ///
     /// # Panics
     ///
@@ -601,8 +599,8 @@ impl ProxyLeader {
     /// fair bounded page ([`Limits::resend_page`]) of the rounds still open.
     /// Returns the slots evicted. The driver calls it on each beat; skipping
     /// a beat is always safe, and so is an eviction: a proxy decides
-    /// nothing, and the leader's re-delegation and take-back recover a
-    /// round that is still needed (see the module doc).
+    /// nothing, and a new round of the leader recovers a round that is
+    /// still needed (see the module doc).
     ///
     /// # Panics
     ///

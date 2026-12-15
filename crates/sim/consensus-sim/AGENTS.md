@@ -228,7 +228,7 @@ Test only: `publish = false`, never a dependency of another crate.
   `Flavor::chaos_steps` chaos steps each (600; `proxy-leaders` and `retiring-handover`
   take 4,800), plus the single decree
   and the batcher. The `proxy-leaders` walk is the judge of the proxy leader: besides its
-  commits, take-backs and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
+  commits, new rounds and crashes, a proxy must relay a `Nack`, fan a re-delegated round out
   again, ignore a delegation, close a superseded round and evict an unanswered one
   (`reach::PROXY_*`, read from `ProxyLeader::counters`). The flavors: plain Multi-Paxos (`multi_paxos`), acceptor
   grid of `2 × 3` with every Phase 2 colocated (`grid`: a column with a node down holds its

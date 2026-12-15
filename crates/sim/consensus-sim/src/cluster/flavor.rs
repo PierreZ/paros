@@ -550,6 +550,7 @@ impl Flavor {
                 reach::OWNER_CRASH_BOOTSTRAPPING,
                 reach::OWNER_CRASH_DECIDING,
                 reach::OWNER_CRASH_PUBLISHING,
+                reach::OWNER_CRASH_STARVED,
             ],
             ..Self::matchmakers()
         }

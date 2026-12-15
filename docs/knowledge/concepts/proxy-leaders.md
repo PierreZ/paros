@@ -111,9 +111,10 @@ open, commits a value that no quorum chose (`specs/tla/node/`, control `proxy_be
 ## 7. Liveness
 
 - Proxies are embarrassingly parallel: add them until they are not the bottleneck ([SRSM §3.1]).
-- A dead proxy costs a take-back, never a stuck slot.
+- A dead proxy costs a new round of the leader, never a stuck slot: the pair rule gives the slot
+  the next proxy.
 - More machines shorten the expected time to `f` failures ([SRSM §3.1]); a proxy's failure costs
-  only latency, because the leader takes its rounds back.
+  only latency, because a new round of the leader moves its slots to the next proxy.
 
 ## 8. Costs
 

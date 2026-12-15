@@ -63,7 +63,8 @@ when its part is built again.
   about one slot in `cols` (or in `p`) of each round lands on it. Each such slot heals only by
   a new round: a learner's `Recover`, or the leader's own clock, one election timeout later
   (`node/recover.rs`). Every slot ends (`specs/tla/grid-recover/`), but the leader campaigns
-  again often and refuses writes during each campaign. The pairs walk one step per round only
+  again often and refuses writes during each campaign. Each campaign also starts the GC tally
+  again (`node/gc.rs`), so a floor becomes effective, and a node retires, later. The pairs walk one step per round only
   while one leader campaigns again; a round that jumps (a refusal raises the round floor) can
   land on the same dead pair again. A rule that skips a pair the leader
   knows is dead is a change to the paper and needs a TLA+ check and Pierre's go.

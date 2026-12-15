@@ -338,7 +338,8 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// to `proxy` (#142): the proxy fans the `Accept` out and folds the
     /// `Accepted`s, and this tally only remembers the round exists — so the
     /// allocator and the re-send page keep seeing it —
-    /// until the proxy's `Commit` closes it or the opener takes it back.
+    /// until the proxy's `Commit` closes it or a new round of the opener
+    /// supersedes it.
     ///
     /// # Panics
     ///
@@ -400,7 +401,7 @@ impl<Id: Copy + Ord, V: Clone + Fingerprint> Rounds<Id, V> {
     /// for the round's own ballot and command fingerprint, and only on a
     /// **colocated** round — a delegated round's votes are the proxy's, and
     /// an `Accepted` that reaches the opener for one (a stray reply, a reply
-    /// that outran a take-back) is not counted. Whether it counted. Whether
+    /// that outran a new round) is not counted. Whether it counted. Whether
     /// `from` is an addressee of the round's column is the caller's guard;
     /// the decision ([`Rounds::decided`]) restates it.
     ///
