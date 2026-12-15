@@ -124,6 +124,13 @@ parosd needs them.
 The controller stays out of placement: the caller chooses which machines are spares and where
 they are; the controller only keeps the shape (the size, the quorum system and the counts).
 
+**One copy on each machine (Pierre, 2026-12-14, #1764 (adopt the fault engine)).** The nodes of
+a journal are spread: each runs on a machine of its own, so a machine holds at most one copy of
+the journal, and a fault of one machine costs one copy. The controller keeps it: it never
+replaces a member with a spare on a machine that already holds a member
+(`Controller::member_hosts` of `paros-journal`). journal-sim places each node and each
+matchmaker on a machine of its own.
+
 **Where a controller runs (decided by Pierre on 2026-12-12).** A controller is a stateless role,
 like the other stateless roles of Compartmentalized Paxos: the matchmakers store acceptor
 configurations only, and a controller is not in the matchmaker information (the paper keeps it

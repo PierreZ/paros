@@ -45,10 +45,9 @@
 //! nodes, and the journal controller replaces a wiped node with a spare.
 //! The operator still moves the journal on the seeds whose swarm turns
 //! moves on, so a wipe can land during a move that the operator started.
-//! It never names a wiped node, and it asks the system before each move
-//! ([`System::may_book`]): the kill policy keeps a fresh spare for each
-//! lost node until its heal ends, and the operator names no spare that a
-//! heal needs. The journal must heal with nobody watching: the judge of the
+//! It never names a lost node: it asks the system before each move
+//! ([`System::may_book`]), which also knows a wipe that has not reached
+//! its next boot yet. The journal must heal with nobody watching: the judge of the
 //! quiet tail ([`Settle`]) turns red when a wiped node stays a member while
 //! a fresh spare is free.
 //!
@@ -193,22 +192,29 @@ impl Tally {
     }
 
     /// Counts what the system declared with `shard!` in one seed: the
-    /// declarations, and the moves that started, ended and were aborted;
-    /// and how often the attrition pushed a shard to its edge and aimed at
-    /// a move.
-    fn add_shards(&self, shards: &moonpool_sim::ShardCounts) {
+    /// declarations, the moves that started and ended, the faults that the
+    /// fault engine refused, and whether a shard met its edge.
+    fn add_shards(
+        &self,
+        shards: &moonpool_sim::ShardCounts,
+        reports: &BTreeMap<String, moonpool_sim::ShardReport>,
+    ) {
         let mut counts = self
             .0
             .lock()
             .expect("the tally lock: a prior task panicked");
+        // A seed meets the edge when a shard of the journal spends time
+        // with room for no more loss: the fault engine then refuses each
+        // fault that would cost one more copy of it.
+        let edge = reports
+            .values()
+            .any(|report| report.room[0] > std::time::Duration::ZERO);
         for (kind, count) in [
             ("shard declared", shards.declarations),
             ("shard move started", shards.moves_started),
             ("shard move done", shards.moves_done),
-            ("shard move aborted", shards.moves_aborted),
-            ("shard withdrawn", shards.withdrawn),
-            ("shard edge", shards.edge),
-            ("shard aimed", shards.aimed),
+            ("shard faults refused", shards.refused_total()),
+            ("shard at its edge", u64::from(edge)),
         ] {
             *counts.entry(kind).or_default() += count;
         }
@@ -260,10 +266,9 @@ fn wiped_with_tasks(ctx: &SimContext) -> usize {
     let Some(topology) = Topology::drawn(ctx.state()) else {
         return 0;
     };
-    moonpool_sim::WipeLedger::unhealed(ctx.state())
-        .into_iter()
-        .filter_map(|ip| topology.process_of(&ip.to_string()))
+    (0..topology.processes.len())
         .filter(|process| topology.tasks_in(*process).next().is_some())
+        .filter(|process| crate::under_test::disks::wipes(ctx, &topology.processes[*process]) > 0)
         .count()
 }
 
@@ -1313,11 +1318,11 @@ impl Operator<'_> {
 
     /// Sends a move onto `members` from the configuration bound to
     /// `since`, if the system lets the operator book them
-    /// ([`System::may_book`]: no spare that a heal needs). Returns whether
+    /// ([`System::may_book`]: no lost node). Returns whether
     /// it started.
     async fn start_move(&mut self, since: ConfigTag, members: Vec<TaskId>) -> bool {
         if !self.system.may_book(self.ctx, &members) {
-            assert_sometimes!(true, "journal-sim: the operator keeps a spare for a heal");
+            assert_sometimes!(true, "journal-sim: the operator names no lost node");
             return false;
         }
         matches!(
@@ -1345,12 +1350,17 @@ impl Operator<'_> {
 
     /// The nodes of `pool` that a move may name: the `members`, and every
     /// node that never left (named by a configuration that the operator
-    /// read, or sent a vote), that did not retire, whose disk was not wiped
-    /// and whose store did not refuse on damage. A wiped node never runs
-    /// again under its id, and an operator knows that its machine lost its
-    /// disk.
+    /// read, or sent a vote), that did not retire, that no matchmaker
+    /// reported it holds retired, whose disk was not wiped and whose store
+    /// did not refuse on damage. A wiped node never runs again under its
+    /// id, and an operator knows that its machine lost its disk. A node
+    /// that one matchmaker holds retired is no spare (#1711): a move that
+    /// names it can become effective at the other matchmakers, and a
+    /// handover then unions the record into every matchmaker, which then
+    /// refuses every campaign on that configuration.
     fn free(&self, members: &[TaskId], pool: &[TaskId]) -> Vec<TaskId> {
-        let retired = self.system.retired(self.ctx);
+        let mut retired = self.system.retired(self.ctx);
+        retired.extend(self.held_retired());
         let voted: BTreeSet<TaskId> = self
             .registry
             .since(0)
@@ -1381,6 +1391,21 @@ impl Operator<'_> {
             matchmakers: chosen,
         })
         .await;
+    }
+
+    /// The nodes that a matchmaker reported it holds retired, in any
+    /// report of the run: the record is durable and crosses a handover.
+    fn held_retired(&self) -> BTreeSet<TaskId> {
+        self.registry
+            .since(0)
+            .iter()
+            .filter_map(|event| match &event.event {
+                Event::MatchmakerReport { report, .. } => Some(report.retired.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|acceptor| u16::try_from(acceptor.0).ok().map(TaskId))
+            .collect()
     }
 
     /// The nodes whose store refused on damage or whose disk was wiped in
@@ -1541,7 +1566,8 @@ impl Workload for JournalWorkload {
         // must not hide a safety red.
         let events = registry.since(0);
         self.tally.add(&events);
-        self.tally.add_shards(&ctx.shards().counts());
+        self.tally
+            .add_shards(&ctx.shards().counts(), &ctx.shards().reports());
         self.tally.add_wipes(wiped_with_tasks(ctx));
         let red = judge::reds(&events);
         match (red.is_empty(), liveness) {
@@ -1570,6 +1596,9 @@ fn settled_marks(ctx: &SimContext, system: &dyn System, events: &[Stamped], judg
     }
     if judge.retired_any() {
         assert_sometimes!(true, "journal-sim: every node that left retired");
+    }
+    if crate::helix::reached(events) {
+        assert_sometimes!(true, "journal-sim: every node holds a faulty slot at once");
     }
     if let Some(last_wipe) = last_wipe {
         assert_sometimes!(true, "journal-sim: the journal healed after a wipe");

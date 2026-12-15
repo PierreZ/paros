@@ -252,8 +252,7 @@ pub enum Event {
     },
     /// A matchmaker found a set chosen: as a frozen member, the successor
     /// that the handover of its generation chose, durable (a persist that
-    /// wrote it returned, or a boot read it back), before it withdraws its
-    /// view of the nodes; as a member of that successor, the registry it
+    /// wrote it returned, or a boot read it back); as a member of that successor, the registry it
     /// installed for it. Recorded once for each boot and set.
     SetChosen {
         /// The matchmaker.

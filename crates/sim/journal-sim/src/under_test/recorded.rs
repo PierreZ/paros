@@ -8,9 +8,7 @@
 //! - [`RecordedMatchmakerStorage`]: a chosen set, once: the successor of
 //!   the set of a matchmaker, when a persist that writes it returns or
 //!   when a boot reads it back (a persist can fail after its batch is
-//!   durable), and the set whose registry a member installs. The
-//!   matchmaker withdraws its view of the nodes only after one of those,
-//!   so the set in force of the registry never lags behind a withdraw.
+//!   durable), and the set whose registry a member installs.
 //! - [`RecordedNetwork`]: before a packet leaves, each promise and each
 //!   vote that it carries, and the feedback of a node or a matchmaker
 //!   ([`Report`]), when it changed.
@@ -110,7 +108,7 @@ where
     async fn load(&mut self) -> io::Result<S::Image> {
         let image = self.inner.load().await?;
         // A batch can be durable and its persist still fail: the boot
-        // finds the successor first, and the task withdraws after it.
+        // finds the successor first.
         self.learn(&image.initial_state());
         Ok(image)
     }
@@ -131,6 +129,10 @@ where
             }
         }
         Ok(())
+    }
+
+    async fn scrub(&mut self) -> io::Result<()> {
+        self.inner.scrub().await
     }
 }
 
@@ -208,6 +210,10 @@ where
             }
         }
         Ok(())
+    }
+
+    async fn scrub(&mut self) -> io::Result<()> {
+        self.inner.scrub().await
     }
 }
 

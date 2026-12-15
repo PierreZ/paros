@@ -41,12 +41,15 @@ moonpool line of the workspace, until moonpool publishes it.
   so the refusal comes back at every load, as on a real disk. Evidence of
   damage is a refusal of its own (`storage::is_damage`): the task lost
   what it held, so a program never runs it again under its id and heals
-  around it, as for a wiped disk. A broken rule is not damage. Each store
-  publishes its layout to the shard of its role (`Journal::open_published`
-  and `create_published` with `LayoutShard::Whole`: each new file before its
-  first write),
-  so the shard gate of moonpool-sim places rot only where the shard can
-  lose a copy.
+  around it, as for a wiped disk. A broken rule is not damage. A node
+  store names the shard of the nodes in its `JournalConfig::shard`, so
+  moonpool-journal declares each entry as a record of it (`record!`, the
+  position is the id): a fault on the disk costs one entry, and the fault
+  engine of moonpool-sim keeps each entry on a majority of clean copies.
+  A matchmaker store names no shard: it takes no storage fault. A node
+  store scrubs part of its files every `SCRUB_EVERY` beats of its node (`Storage::scrub`); damage that
+  the scrub finds stops the task, the process restarts, and the load hands
+  the faulty entries to the core (CTRL), which a leader repairs.
 - `src/address.rs` → `address(socket, task)` and `parse`: `ip:port/task`.
 - `src/time.rs` → `MoonpoolClock` (`now` is moonpool's drifting `timer`)
   and `MoonpoolRandom`.

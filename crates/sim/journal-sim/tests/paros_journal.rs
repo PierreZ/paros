@@ -61,7 +61,7 @@ fn green_at(level: Level) -> Report {
     let report = Campaign::new(ParosJournal::default(), level)
         .seeds(seeds)
         .run();
-    assert!(report.is_green(), "{report:#?}");
+    assert!(report.is_green(), "{}\n{report:#?}", report.red_lines());
     // The judge of the quiet tail reads the reports of the tasks: a
     // campaign whose tasks report nothing judges no change.
     for kind in ["node report", "matchmaker report"] {
@@ -91,7 +91,6 @@ fn green_at(level: Level) -> Report {
         "members after a handover",
         "shard move started",
         "shard move done",
-        "shard withdrawn",
     ] {
         assert!(
             report.answered(kind) > 0,
@@ -116,9 +115,10 @@ fn the_journal_is_green_with_no_fault() {
     }
 }
 
-/// Clean reboots and crashes of the processes, near the limit: the
-/// attrition pushes the shards of the journal to their edge (every node
-/// outside one majority down at once) and aims at its moves. A leader that
+/// Clean reboots and crashes of the processes, near the limit: moonpool's
+/// fault engine chooses each reboot from what the shards of the journal
+/// allow, and takes a majority of a set down at times, so a shard spends
+/// time with room for no more loss (its edge). A leader that
 /// crashes after it voted a slot alone leaves an orphan vote, and a node
 /// that holds one reports it on its beat ack, so the next leader fills the
 /// slot and a read at that node is served (#1709 (orphan vote blocks
@@ -126,13 +126,11 @@ fn the_journal_is_green_with_no_fault() {
 #[test]
 fn the_journal_is_green_across_reboots() {
     let report = green_at(Level::Reboot);
-    for kind in ["shard edge", "shard aimed"] {
-        assert!(
-            report.answered(kind) > 0,
-            "the attrition never did {kind:?}: {:?}",
-            report.answers
-        );
-    }
+    assert!(
+        report.answered("shard at its edge") > 0,
+        "no shard met its edge: {:?}",
+        report.answers
+    );
     let orphan = "beat ack: a member reports a vote past the leader's frontier";
     assert!(report.reached(orphan), "no seed reached {orphan:?}");
 }
@@ -209,9 +207,9 @@ fn the_journal_is_green_when_a_process_stays_down() {
 /// with no memory, and two of them act at one time, while the journal
 /// heals.
 ///
-/// No budget counts the wipes: the kill policy allows every wipe that
-/// leaves each configuration in force a majority and a fresh spare for
-/// each lost member, so a seed loses more than one process.
+/// No budget counts the wipes: moonpool's fault engine allows every wipe
+/// that leaves each configuration that the journal declares a majority of
+/// clean copies, so a seed loses more than one process.
 #[test]
 fn the_journal_heals_a_wiped_node() {
     let report = green_at(Level::Wipe);
@@ -236,13 +234,13 @@ fn the_journal_heals_a_wiped_node() {
     }
 }
 
-/// The planted break one step past the edge: the kill policy lets a
-/// configuration lose one node more than a majority allows and asks for no
-/// spare, and the shard gate is off for the nodes. A seed turns red, in the
-/// judge of the chain (acknowledged blocks lost) or in liveness (the
-/// journal stops for good): one node past the majority edge loses the
-/// journal. The gate off and the spares ignored without the extra node
-/// keep every seed green, so the reds come from the extra node.
+/// The planted break of a fault rule past the edge: the network of each
+/// node names one machine as the host of every node, so the journal
+/// declares that one machine and the fault engine may wipe a majority of a
+/// configuration. A seed turns red in the judge of the chain
+/// (acknowledged blocks lost) or in liveness (the journal stops for good).
+/// The same seeds with the journal's declarations stay green
+/// (`the_journal_heals_a_wiped_node`), so the reds come from the rule.
 #[test]
 fn a_wipe_past_the_edge_turns_red() {
     let report = Campaign::new(ParosJournal::past_the_edge(), Level::Wipe)
@@ -302,14 +300,15 @@ fn the_journal_is_green_when_the_disk_fails() {
 }
 
 /// Rotted, misdirected and phantom writes, and reads that fail with a
-/// latent sector error, on top of the torn writes and the wipes. The
-/// stores publish their layout, so the shard gate of moonpool places damage
-/// only where the journal can lose that copy. A record whose bytes rotted
+/// latent sector error, on top of the torn writes and the wipes. The node
+/// stores declare each entry as a record of the shard of the nodes
+/// (`record!`), so moonpool's fault engine places damage only where a
+/// majority of clean copies of each entry stays. A record whose bytes rotted
 /// and whose ballot survived is a faulty record of the core (CTRL): the
 /// node reports it at its boot, and a leader heals it from its peers. Any
 /// other damage loses the state of the task: a node never runs again under
-/// its id and the controller replaces it with a spare, a matchmaker never
-/// runs again and its set goes on with a majority. Every judge stays green,
+/// its id and the controller replaces it with a spare. A matchmaker store
+/// takes no storage fault (#1770 (matchmaker faults in journal-sim)). Every judge stays green,
 /// and the journal heals.
 #[test]
 fn the_journal_survives_rot() {

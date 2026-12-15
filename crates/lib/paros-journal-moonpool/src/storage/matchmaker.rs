@@ -19,6 +19,12 @@ use super::node::{ballot_id, id_ballot};
 /// the next position below it, so the two never meet.
 pub const SCALARS: u64 = u64::MAX;
 
+/// The stamp of the scalars `state` and of the clear of an install: the
+/// generation of the matchmaker set they describe.
+fn generation_stamp(state: &MatchmakerHardState) -> u64 {
+    state.generation.0
+}
+
 /// The metainfo of a matchmaker store: a marker that tells it from a store
 /// of another kind. The scalars are an entry, at [`SCALARS`].
 const MARK: &[u8] = b"paros-journal matchmaker";
@@ -31,6 +37,12 @@ const MARK: &[u8] = b"paros-journal matchmaker";
 /// registration and puts the new ones, and each batch that changes the
 /// scalars puts them at [`SCALARS`]. So the registrations and the scalars of
 /// a batch are kept whole or absent together.
+///
+/// The stamp of each write (moonpool-journal keeps a `u64` with every put
+/// and clear) is the Paxos time it belongs to: a registration carries the
+/// round of its ballot, the scalars and the clear of an install carry the
+/// generation of the matchmaker set, and the clear of the registrations
+/// below a raised watermark carries the round of that watermark.
 ///
 /// A store with no journal (never formatted, or a wiped disk) does not
 /// load: the task stops. The core would boot such a bootstrap member
@@ -93,10 +105,12 @@ impl<P: LocalStorageProvider> MatchmakerStore<P> {
             .await
             .map_err(|e| open_failed("the store of a matchmaker cannot be formatted", e))?;
         let mut batch = Batch::new();
+        let scalars = MatchmakerHardState::formatted();
         batch.put(
             SCALARS,
+            generation_stamp(&scalars),
             [0; ID_SIZE],
-            encode(&MatchmakerHardState::formatted())?,
+            encode(&scalars)?,
         );
         batch.set_meta(MARK.to_vec());
         journal
@@ -121,9 +135,14 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
 
     async fn load(&mut self) -> io::Result<MemRegistry> {
         self.open = None;
-        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
-            .await
-            .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
+        let opened = files::open(
+            self.provider.clone(),
+            &self.dir,
+            self.id,
+            self.config.clone(),
+        )
+        .await
+        .map_err(|e| open_failed("the store of a matchmaker does not open", e))?;
         let Some((journal, _recovery)) = opened else {
             return Err(refused(
                 "the store of a matchmaker",
@@ -184,7 +203,7 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
         let mut positions = open.positions.clone();
         let mut next = open.next;
         if install {
-            batch.clear(0..next);
+            batch.clear(0..next, generation_stamp(registry.hard_state()));
             positions.clear();
         } else {
             // The registrations that the batch dropped (below a raised
@@ -197,7 +216,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
                 .collect();
             for ballot in dropped {
                 if let Some(position) = positions.remove(&ballot) {
-                    batch.clear(position..=position);
+                    batch.clear(
+                        position..=position,
+                        registry.hard_state().gc_watermark().round,
+                    );
                 }
             }
         }
@@ -215,13 +237,23 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
                 "a held registration keeps its value"
             );
             if !positions.contains_key(ballot) {
-                batch.put(next, ballot_id(*ballot), encode(registration)?);
+                batch.put(
+                    next,
+                    ballot.round,
+                    ballot_id(*ballot),
+                    encode(registration)?,
+                );
                 positions.insert(*ballot, next);
                 next += 1;
             }
         }
         if registry.hard_state() != open.registry.hard_state() || install {
-            batch.put(SCALARS, [0; ID_SIZE], encode(registry.hard_state())?);
+            batch.put(
+                SCALARS,
+                generation_stamp(registry.hard_state()),
+                [0; ID_SIZE],
+                encode(registry.hard_state())?,
+            );
         }
         if batch.is_empty() {
             return Ok(());
@@ -251,6 +283,10 @@ impl<P: LocalStorageProvider> Storage for MatchmakerStore<P> {
                 Err(failed)
             }
         }
+    }
+    /// A matchmaker store takes no storage fault and checks nothing.
+    fn scrub(&mut self) -> impl Future<Output = io::Result<()>> {
+        std::future::ready(Ok(()))
     }
 }
 

@@ -13,8 +13,9 @@ use paros_consensus::{Ballot, Config, HardState, NodeId, Slot, Storage as CoreSt
 use paros_journal::ports::Storage;
 use serde::{Deserialize, Serialize};
 
+use super::SCRUB_EVERY;
 use super::files;
-use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused};
+use super::files::{clear, commit_failed, failed, merge, open_failed, read_failed, refused, scrub};
 
 /// The metainfo of a node store: its identity mark and its scalars.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +154,10 @@ impl CoreStorage for NodeImage {
 }
 
 /// The store of a node on a moonpool journal in directory `dir`.
+///
+/// Each record of the log is an entry at its slot, whose id is its ballot
+/// (`ballot_id`) and whose stamp (moonpool-journal keeps a `u64` with
+/// every put) is the round of that ballot: the Paxos time of the vote.
 pub struct NodeStore<P: LocalStorageProvider> {
     provider: P,
     dir: String,
@@ -160,6 +165,8 @@ pub struct NodeStore<P: LocalStorageProvider> {
     config: JournalConfig,
     /// The open journal and the metainfo it holds, from the last load.
     open: Option<(Journal<P>, NodeMeta)>,
+    /// The beats since the store was created ([`Storage::scrub`]).
+    beats: u64,
 }
 
 impl<P: LocalStorageProvider> NodeStore<P> {
@@ -173,6 +180,7 @@ impl<P: LocalStorageProvider> NodeStore<P> {
             id,
             config,
             open: None,
+            beats: 0,
         }
     }
 
@@ -206,9 +214,14 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
 
     async fn load(&mut self) -> io::Result<Option<NodeImage>> {
         self.open = None;
-        let opened = files::open(self.provider.clone(), &self.dir, self.id, self.config)
-            .await
-            .map_err(|e| open_failed("the store of a node does not open", e))?;
+        let opened = files::open(
+            self.provider.clone(),
+            &self.dir,
+            self.id,
+            self.config.clone(),
+        )
+        .await
+        .map_err(|e| open_failed("the store of a node does not open", e))?;
         // No journal: the store holds no identity mark.
         let Some((journal, _recovery)) = opened else {
             return Ok(None);
@@ -295,7 +308,7 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
         for (slot, (ballot, command)) in &puts {
             let payload = postcard::to_allocvec(command)
                 .map_err(|e| refused("a record of a node does not encode", e))?;
-            batch.put(slot.0, ballot_id(*ballot), payload);
+            batch.put(slot.0, ballot.round, ballot_id(*ballot), payload);
         }
         if next.first > before.first {
             batch.truncate_prefix(next.first.0);
@@ -326,6 +339,26 @@ impl<P: LocalStorageProvider> Storage for NodeStore<P> {
                 Err(failed)
             }
         }
+    }
+
+    async fn scrub(&mut self) -> io::Result<()> {
+        self.beats += 1;
+        if !self.beats.is_multiple_of(SCRUB_EVERY) {
+            return Ok(());
+        }
+        let Some((journal, _)) = &mut self.open else {
+            return Ok(());
+        };
+        // A merge removes the damage that the scrub cannot repair.
+        let scrubbed = match scrub(journal).await {
+            Ok(()) => merge(journal).await,
+            failed => failed,
+        };
+        if scrubbed.is_err() {
+            // The journal can be poisoned: the next load opens it again.
+            self.open = None;
+        }
+        scrubbed
     }
 }
 

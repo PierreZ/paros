@@ -23,16 +23,16 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::io::{AsyncReadExt, AsyncWriteExt};
 use moonpool_sim::{
-    AttritionVictims, NetworkProvider, OpenOptions, RandomProvider, SECTOR_SIZE, SimContext,
-    SimulationBuilder, SimulationError, SimulationResult, StorageFile, StorageProvider,
-    TcpListenerTrait, TimeProvider, Workload, assert_sometimes, hint,
+    NetworkProvider, OpenOptions, RandomProvider, SECTOR_SIZE, SimContext, SimulationBuilder,
+    SimulationError, SimulationResult, StorageFile, StorageProvider, TcpListenerTrait,
+    TimeProvider, Workload, assert_sometimes, hint,
 };
 
 use journal_sim::event::{Ballot, Event, Registry, VoteRecord};
 use journal_sim::judge;
 use journal_sim::level::Level;
 use journal_sim::runner::{self, Recorder, Stop, Tasks};
-use journal_sim::topology::{GROUP, Placement, Shape, Task, TaskId, Topology};
+use journal_sim::topology::{Placement, Shape, Task, TaskId, Topology};
 
 /// How long the proposer drives the acceptors while the faults run.
 const RUN_FOR: Duration = Duration::from_secs(10);
@@ -438,8 +438,6 @@ impl Tasks for StandIn {
             holders: (0..count)
                 .map(|id| TaskId(u16::try_from(id).expect("a few tasks")))
                 .collect(),
-            tolerates: f,
-            kept: Vec::new(),
             first: Vec::new(),
         }
     }
@@ -511,7 +509,7 @@ struct SeenInner {
     seeds_with_votes: usize,
     /// The boots after the first boot of each task: the reboots.
     reboots: u64,
-    shapes: BTreeSet<(usize, Placement, usize)>,
+    shapes: BTreeSet<(usize, Vec<Placement>, usize)>,
 }
 
 struct Proposer {
@@ -608,7 +606,7 @@ impl Workload for Proposer {
             seen.reboots += boots.saturating_sub(topology.tasks.len()) as u64;
             seen.shapes.insert((
                 topology.processes.len(),
-                topology.placement,
+                topology.placement.clone(),
                 topology.tasks.len(),
             ));
         }
@@ -626,15 +624,10 @@ impl Workload for Proposer {
 fn campaign(tasks: StandIn, level: Level, seeds: usize) -> (Vec<String>, Seen) {
     let tasks = Arc::new(tasks);
     let seen = Seen::default();
-    let builder = runner::processes(SimulationBuilder::new(), Arc::clone(&tasks));
+    let builder = runner::processes(SimulationBuilder::new(), &tasks, level);
     let workload_seen = seen.clone();
     let builder = level
-        .apply_to(
-            AttritionVictims::group(GROUP),
-            *tasks.process_count().end(),
-            false,
-            builder,
-        )
+        .apply_to(false, builder)
         .workload_factory(move || {
             Box::new(Proposer {
                 tasks: Arc::clone(&tasks),

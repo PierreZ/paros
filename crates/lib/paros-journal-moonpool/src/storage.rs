@@ -57,12 +57,27 @@
 //! no store loses a batch that `persist` returned for. The cost is the two
 //! synced metainfo copies of each commit.
 //!
-//! **Shards.** After each open, a store publishes its layout as a whole
-//! copy in the shard that it holds a copy of (`paros_journal::shard`): the
-//! node store in the shard of the nodes, the matchmaker
-//! store in the shard of the matchmakers. A simulation then places damage
-//! only where the shard can lose that copy, so rot stays inside what the
-//! journal survives. Every provider but a simulator ignores it.
+//! **Records.** The node store names the shard of the nodes in its
+//! `JournalConfig` (`paros_journal::shard`): moonpool-journal then declares
+//! each put as one record of that shard, its slot the identifier
+//! (`moonpool_buggify::record!`), so a simulation may damage one slot of one
+//! node, and the same slot on no majority. The matchmaker store names no
+//! shard: a simulation gives no storage fault to the matchmakers. Every
+//! provider but a simulator ignores it.
+//!
+//! **Scrub.** Every [`SCRUB_EVERY`] beats of its node
+//! (`paros_journal::ports::Storage::scrub`), the node store scrubs about
+//! [`SCRUB_BUDGET`] bytes of its journal ([`Journal::scrub`]): moonpool
+//! repairs a damaged metainfo copy, file header or hint record from its
+//! twin, and reports a damaged entry. A damaged entry stops the task as a
+//! failed disk call does; the load after the restart hands it to the core
+//! as a faulty entry, and the node repairs it from its peers. So a running
+//! node sees rot before a second fault makes its next open refuse. The
+//! beats drive the scrub, not the commits: a quiet journal still repairs
+//! its disk. A damaged entry that no key points at any more has no twin
+//! and nothing to fetch, but the open still reads its batch: the store
+//! then merges until its file pair is gone
+//! ([`Journal::holds_stale_damage`]).
 //!
 //! **Space.** A store calls [`Journal::merge`] after a commit once it holds
 //! more than [`MERGE_ABOVE`] file pairs, so the dead entries of the oldest
@@ -82,5 +97,13 @@ pub const MERGE_ABOVE: usize = 4;
 
 /// The bytes that one merge call may copy.
 pub const MERGE_BUDGET: u64 = 64 << 10;
+
+/// The node store scrubs its journal once every this many beats of its
+/// node.
+pub const SCRUB_EVERY: u64 = 8;
+
+/// The bytes that one scrub call reads, about: each call checks at least
+/// one batch.
+pub const SCRUB_BUDGET: u64 = 64 << 10;
 
 pub use moonpool_journal::{Journal, JournalConfig};

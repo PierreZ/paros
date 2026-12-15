@@ -98,20 +98,23 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
 - `src/level.rs`: the fault levels, from no fault family to every family
   (the `buggify!` points of the system under test fire at every level). No
   process is lost for good at any level. Near the limit (Pierre, 2026-12-12):
-  no fault budget sits below the edge. The shard gate bounds kills and cuts
-  by what the journal declares (`max_dead` is the count of processes), the
-  attrition pushes a shard to its edge on half of its rounds and aims at
-  moves, and from the wipe level the system's kill policy judges each wipe
-  on the live state (no wipe budget).
+  no fault budget sits below the edge. moonpool's fault engine decides
+  every reboot, wipe and storage fault on what the journal declares
+  (`shard!`, `record!`): each set keeps a majority of clean copies; it
+  chooses its faults from what the rule allows, pushes shards to their
+  edge on some seeds, and counts no wipe. Each group of processes takes the
+  kinds of fault that `Level::kinds` gives what it holds.
 - `src/topology.rs`: the topology that each seed draws: the tasks that
-  the system under test draws (`Shape`), the processes that moonpool
-  draws (1 to 8; 4 to 8 at the wipe levels), and how much the tasks share
-  processes: a degree drawn per seed (Pierre, 2026-12-12) from a normal
+  the system under test draws (`Shape`), the groups of processes it puts
+  them in (`Group`: moonpool gives each group its own machines, draws its
+  count, and gives it a fault rule, `GroupFaults`), and how much the tasks
+  of a group share its processes: a degree drawn per seed (Pierre, 2026-12-12) from a normal
   spread around the middle and as often near each extreme
   (`collocation`). Each process gets one task first, so no process is
   idle (moonpool draws fault victims among all processes, and a fault on
   an idle one tests nothing); the degree then gives how many of the other
-  tasks pile up on one process (`piled`), from all of them to none.
+  tasks pile up on one process (`piled`), from all of them to none. One
+  degree per seed serves every group.
 - `src/runner.rs`: the runner. It starts the tasks of each process at each
   boot, declares the data of the journal with `shard!` when the system
   gives its holders (`Shape::holders`; paros-journal declares its own), and
@@ -147,36 +150,36 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   (`handover_stall`), so a handover given up in its decree is finished on
   a new round that adopts the earlier vote; half of the seeds run small
   pages of the core (`core_pages`: recovery, promise, re-send and apply
-  pages of 1 to 8 entries), so a long one walks its continuation. A seed that wipes
-  disks (`workload::wipes_on`, from the wipe level) also runs one or two journal
-  controllers (placed freely: a task of their own that may share a process
-  with a node), has a spare node at least, keeps the matchmakers in the first process
-  (`Shape::kept`, `Placement::split`), and publishes a `KillPolicy` judged on
-  the live state, with no budget: moonpool wipes only a process with no
-  matchmaker, whose loss leaves each configuration that the journal declares
-  a majority of nodes that are not lost, and a fresh spare elsewhere for each
-  lost node that a declared configuration names, until its heal ends (the
-  shard gate is the second guard). The operator moves the journal on wipe
-  seeds too: it names no wiped node, and books its spares first
-  (`System::may_book`), so it never takes a spare that a heal needs. The
-  judge of the quiet tail turns red on a wiped member while a fresh spare
-  is free; red on any wiped member waits for the controller to heal a lost
-  node before one that only restarts (#1746 (stricter journal-sim judges),
-  item 4). A node of a wiped process (moonpool's `WipeLedger`) gets a blank disk, records
-  `Event::Wiped` once, runs `run_node` on its blank disk, which must refuse
-  it (`TaskError::Blank`, else the seed is red), and never runs again; `ParosJournal::rebooking_wiped` is the planted
-  break that formats it again under its old id, `ParosJournal::past_the_edge` the
-  planted break that lets the kill policy go one node past a majority, and
+  pages of 1 to 8 entries), so a long one walks its continuation. Three
+  groups of processes (`Tasks::groups`): the nodes and spare nodes
+  (`Dynamic`: the journal declares them), the matchmakers and spare
+  matchmakers (`Dynamic`, reboot only: #1770 (matchmaker faults in
+  journal-sim)), and one or two journal controllers (`Random`: they hold
+  nothing). A seed that wipes disks (`workload::wipes_on`, from the wipe
+  level) has a spare node at least. The operator moves the journal on wipe
+  seeds too: it names no lost node (`System::may_book`, which reads the
+  wipes of the fault timeline, so a wipe that did not reach its next boot
+  counts): the fault engine takes a machine that a declaration adds as a
+  whole copy. The judge of the quiet tail turns red on a wiped member
+  while a fresh spare is free; red on any wiped member waits for the
+  controller to heal a lost node before one that only restarts (#1746
+  (stricter journal-sim judges), item 4). A node whose store a wipe deleted
+  (`Disks::wiped`: a wipe of its process, from the timeline, after its
+  format) gets a blank disk, records `Event::Wiped` once, runs `run_node`
+  on its blank disk, which must refuse it (`TaskError::Blank`, else the
+  seed is red), and never runs again; `ParosJournal::rebooking_wiped` is
+  the planted break that formats it again under its old id, and
   `ParosJournal::stale_accepts` the planted break of a node that takes an
   accept late, below its durable promise, writes the vote and answers it
   (`stale.rs`: two wrappers around the node, outside the core);
-  `ParosJournal::planted` takes a planted break of a change (`planted.rs`). Each leader
-  feedback is checked: every configuration in force is declared (`shard!`) in some view,
-  so the kill policy protects it. `recorded.rs` holds the
-  wrappers that call the `Recorder` (at a boot, the votes and the records that the disk
-  reports damaged, the reports of the feedback of nodes and matchmakers, and the
-  successor that a matchmaker writes: the matchmaker set in force moves on it,
-  before the replaced set withdraws its views); `disks.rs` formats the stores of
+  `ParosJournal::planted` takes a planted break of a change (`planted.rs`).
+  Each leader feedback is checked: the configuration in force and the last
+  prior configuration are the `members` or `next` of the declared shard of
+  the nodes, so the fault engine protects them. `recorded.rs` holds the
+  wrappers that call the `Recorder` (at a boot, the votes and the records
+  that the disk reports damaged, the reports of the feedback of nodes and
+  matchmakers, and the successor that a matchmaker writes: the matchmaker
+  set in force moves on it); `disks.rs` formats the stores of
   paros-journal-moonpool on the simulated disk, once at the first boot of a
   task, and knows which disks a wipe made blank and which tasks lost their
   state to damage. A store error that
@@ -185,15 +188,9 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   the node: it never runs again under its id (`Event::Damaged`), as a wiped
   node. A matchmaker store takes no storage fault (Pierre, 2026-12-13: the
   fault tolerance of matchmakers is not decided yet), so its refusal is a
-  finding. From the rot level, the aimed rot
-  (`aimed_rot.rs`, a `FaultInjector`, on half of the seeds) rots one byte of
-  the payload of the newest vote of a node that is ahead, restarts it, and
-  then stops the leader: the next election needs the rotted node and lacks
-  the other copy, so the leader keeps a repair probe open while a member is
-  silent (rule 8 of `paros-controller`). Every step goes through the shard
-  gate and the kill policy. The stores publish their
-  layout as whole copies in the shards of the journal, so the shard gate
-  of moonpool places damage only where the journal can lose that copy. Any
+  finding. The node stores declare each entry as a record of the shard of
+  the nodes (`record!` in moonpool-journal), so the fault engine places
+  damage only where each entry keeps a majority of clean copies. Any
   other refusal (a broken rule of the store) fails the seed, and any other
   store error is `Stop::Disk`. The network is paros-journal-moonpool on
   moonpool-rpc: one runtime for each task (at the task's `ip:port`) and one
@@ -204,8 +201,8 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   topologies, with every kind of answer, a started move, a retirement, a
   started and a finished handover of the matchmakers, and a `shard!` move
   that starts and ends; at the calm level every kind of
-  recorded event; at the reboot level an attrition strike on a moving
-  shard, and a leader that fills the orphan vote that a member reports on
+  recorded event; at the reboot level a fault that the fault engine
+  refused, and a leader that fills the orphan vote that a member reports on
   its beat ack (#1709 (orphan vote blocks reads)); at the message level
   every input class (`src/inputs.rs`) and each refusal that the odd inputs
   ask for; at the wipe level a wiped node, and the journal settles with no
@@ -217,8 +214,7 @@ journal plan: <https://claude.ai/artifact/MwHhXTvf22h5sRTFfnHhZS>, tab
   wipe; at the rot level a node and a matchmaker whose store refused on
   damage, a faulty record reported at a boot, and the journal heals. The planted
   break of a wiped node that comes back under its id turns red in the
-  judge of votes, the planted break one node past the edge turns a seed
-  red, and at the reboot level the planted stale accept that answers turns
+  judge of votes, and at the reboot level the planted stale accept that answers turns
   red in the judge of votes, at the send. The three planted breaks of a
   change (`under_test::planted`: a move that never ends, a retirement that
   waits for its check for ever, a handover left half done) each turn red

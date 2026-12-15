@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use moonpool_sim::{AttritionVictims, SimContext, SimulationBuilder, SimulationResult};
+use moonpool_sim::{SimContext, SimulationBuilder, SimulationResult};
 
 use crate::level::Level;
 use crate::operation::{Answer, Change, ChangeAnswer, Operation};
@@ -40,12 +40,10 @@ pub trait System: Send + Sync + 'static {
         let _ = level;
     }
 
-    /// Adds the processes of the system to `builder`.
+    /// Adds the processes of the system to `builder`: its groups, each
+    /// with the faults that its group and the level of [`System::at_level`]
+    /// allow.
     fn processes(&self, builder: SimulationBuilder) -> SimulationBuilder;
-
-    /// The processes that the levels may stop, and how many may be down at
-    /// one time.
-    fn victims(&self) -> (AttritionVictims, usize);
 
     /// The nodes that stopped after a retirement in this run, for the
     /// operator: it never books a retired node. A system that never retires
@@ -79,26 +77,18 @@ pub trait System: Send + Sync + 'static {
         None
     }
 
-    /// May the operator start a move onto `nodes` now? A system whose
-    /// kill policy keeps a fresh spare for each lost node until its heal
-    /// ends says no when the move would name a spare that a heal needs, or
-    /// when a majority of `nodes` is not left once the lost nodes are out
-    /// (a wipe already decided counts). It does not count the members that
-    /// are down, as the kill policy does at a wipe: the operator does not
-    /// know which process is down. A booking is never released, also when
-    /// the move is refused: the policy stays on the safe side.
-    /// On yes, it holds the spares of `nodes` as used from now on, so that
-    /// a later wipe counts on none of them. A system that wipes nothing
-    /// says yes.
+    /// May the operator start a move onto `nodes` now? A system that
+    /// loses nodes says no when a majority of `nodes` is not left once the
+    /// lost nodes are out: a move onto them could never end, and every
+    /// later leader would need a majority of them. A system that loses no
+    /// node says yes.
     fn may_book(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         let _ = (ctx, nodes);
         true
     }
 
-    /// Does a move onto `nodes` keep a majority of nodes that are not lost
-    /// (a wipe already decided counts)? The quiet tail asks only this: no
-    /// wipe comes after the faults stop, so it keeps no spare in reserve.
-    /// A system that wipes nothing says yes.
+    /// Does a move onto `nodes` keep a majority of nodes that are not lost?
+    /// The quiet tail asks this. A system that loses no node says yes.
     fn keeps_majority(&self, ctx: &SimContext, nodes: &[TaskId]) -> bool {
         let _ = (ctx, nodes);
         true

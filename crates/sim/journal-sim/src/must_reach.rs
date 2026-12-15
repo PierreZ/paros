@@ -322,7 +322,7 @@ pub const MUST_REACH: &[Must] = &[
     ),
     mark(
         "paros-journal: handover: a chosen successor supersedes it",
-        "an owner adopts a successor that another owner chose",
+        "an owner adopts a successor that another owner chose, and tells its members",
     ),
     mark(
         "paros-journal: handover: the successor is chosen",
@@ -431,12 +431,12 @@ pub const MUST_REACH: &[Must] = &[
         "the operator moves the journal onto spares",
     ),
     mark(
-        "journal-sim: the operator keeps a spare for a heal",
-        "the operator gives up a move that would take a spare a heal needs",
+        "journal-sim: the operator names no lost node",
+        "the operator gives up a move that would name a lost node",
     ),
     mark(
-        "journal-sim: a wipe lands during a move",
-        "the kill policy allows a wipe while a move is declared",
+        "journal-sim: a wipe is seen during a move",
+        "the fault engine wipes a node while the journal declares a move",
     ),
     mark(
         "journal-sim: a call is sent again",
@@ -477,34 +477,32 @@ pub const MUST_REACH: &[Must] = &[
     ),
     count("shard move done", "a shard move ends"),
     count(
-        "shard move aborted",
-        "a move that ends without its target reaches the simulation as an aborted shard move",
-    ),
-    count("shard edge", "the attrition pushes a shard to its edge"),
-    count("shard aimed", "the attrition strikes a moving shard"),
-    mark(
-        "paros-journal: a matchmaker declares a bootstrap registry",
-        "each member of a proposed matchmaker set declares the registry it may activate on, before it answers the bootstrap",
+        "shard faults refused",
+        "the fault engine refuses a fault that would take a shard below its rule",
     ),
     mark(
-        "paros-journal: a stopped matchmaker withdraws its node view",
-        "a matchmaker that a chosen successor set replaced withdraws its view of the nodes",
-    ),
-    count(
-        "shard withdrawn",
-        "a withdrawn view leaves the shard book of the simulation",
-    ),
-    mark(
-        "journal-sim: a wipe that a withdrawn view would have kept",
-        "the kill policy frees a process that only the view of a replaced matchmaker held",
+        "journal-sim: a leader declares a prior configuration",
+        "the declared check reads a leader whose garbage collection of a move is not effective",
     ),
     mark(
         "journal-sim: a node store refused on damage",
-        "rot that the shard gate allowed loses a node's state, and the journal heals onto a spare",
+        "rot that the fault engine allowed loses a node's state, and the journal heals onto a spare",
     ),
     mark(
         "journal-sim: a node boots with a faulty record",
         "rot keeps the ballot of a record and loses its value: the node reports a faulty entry (CTRL)",
+    ),
+    mark(
+        "journal-sim: every node holds a faulty slot at once",
+        "helical damage: each node of the configuration in force holds a faulty slot at the same time, each slot keeps a majority of clean copies, and the journal heals after the faults stop (#1765)",
+    ),
+    mark(
+        "phase1: a fresh leader heals a faulty chosen slot from its promise quorum",
+        "a faulty entry is repaired in place by a new leader (rule 8)",
+    ),
+    mark(
+        "acceptor: an Accept inside the chosen prefix heals a faulty chosen record",
+        "a faulty chosen record is repaired in place by an Accept of the leader",
     ),
     mark(
         "journal-sim: the journal healed after a damage",

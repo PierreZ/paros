@@ -56,6 +56,11 @@ pub struct Planted<N> {
     pub inner: N,
     /// The break, `None` for the journal as it is.
     pub planted: Option<Break>,
+    /// The planted break of a fault rule past the edge: the host that
+    /// [`Network::host`] names for every address, so that the journal
+    /// declares one machine and the simulation protects no other. `None`
+    /// for the journal as it is.
+    pub one_host: Option<String>,
 }
 
 impl<N: Network> Network for Planted<N> {
@@ -71,6 +76,9 @@ impl<N: Network> Network for Planted<N> {
     }
 
     fn host(&self, address: &Address) -> String {
-        self.inner.host(address)
+        match &self.one_host {
+            Some(host) => host.clone(),
+            None => self.inner.host(address),
+        }
     }
 }

@@ -165,6 +165,19 @@ struct Controller<'a, N> {
     handover: MatchmakerReconfigurer,
     /// The beats before the next re-send of the handover.
     resend_in: u64,
+    /// The chosen set that this controller met as the successor of the
+    /// set it stopped, while a member of it does not serve it: the
+    /// controller tells its members again on each re-send of the beat
+    /// ([`handover`]).
+    superseded: Option<paros_consensus::membership::MatchmakerSet>,
+    /// The operator's handover call that runs and is not answered yet: the
+    /// address to answer, the call id and the generation it names
+    /// ([`handover`]).
+    answering: Option<(Address, u64, MatchmakerGeneration)>,
+    /// Whether a member of the old set reported a decree vote in a promise
+    /// of the handover that runs: an earlier owner may have chosen a
+    /// successor, so the operator's call is answered `Stale` ([`handover`]).
+    saw_vote: bool,
     /// The beats with no progress after which this controller gives up its
     /// handover ([`handover::patience_after_give_up`]).
     patience: u64,
@@ -212,6 +225,9 @@ impl<'a, N: Network> Controller<'a, N> {
             next_call: first_call(random),
             handover: MatchmakerReconfigurer::new(id, random.between(1, u64::MAX)),
             resend_in: 0,
+            superseded: None,
+            answering: None,
+            saw_vote: false,
             patience: config.tunables.handover_stall_ticks,
             patience_generation: None,
             declared: None,
@@ -257,11 +273,12 @@ impl<'a, N: Network> Controller<'a, N> {
                 if !self.take_once(&reply_to, id) {
                     return;
                 }
-                let answer = self.hand_over(generation, matchmakers).await;
-                let _ = self
-                    .network
-                    .send(&reply_to, Packet::Answer { id, answer })
-                    .await;
+                if let Some(answer) = self.hand_over(&reply_to, id, generation, matchmakers).await {
+                    let _ = self
+                        .network
+                        .send(&reply_to, Packet::Answer { id, answer })
+                        .await;
+                }
             }
             Packet::Answer {
                 id,
@@ -351,8 +368,9 @@ impl<'a, N: Network> Controller<'a, N> {
     /// The nodes that the controller offers to replace a silent member:
     /// the spares of the journal that no configuration it saw named, that
     /// did not report it was named, that no matchmaker holds retired, whose
-    /// retirement no check marked, and that no refused reconfiguration
-    /// added.
+    /// retirement no check marked, that no refused reconfiguration added,
+    /// and whose machine holds no member of a configuration that a fresh
+    /// node reports ([`Self::member_hosts`]).
     fn spare_nodes(&self) -> Vec<NodeId> {
         let checked = |id: &NodeId| {
             self.view
@@ -360,10 +378,34 @@ impl<'a, N: Network> Controller<'a, N> {
                 .get(id)
                 .is_some_and(|aged| aged.feedback.retire_mark.checked)
         };
+        let taken = self.member_hosts();
+        let free = |id: &NodeId| {
+            self.config
+                .nodes
+                .get(id)
+                .is_some_and(|address| !taken.contains(&self.network.host(address)))
+        };
         self.config
             .spares()
             .into_iter()
             .filter(|id| !self.named.contains(id) && !self.refused.contains(id) && !checked(id))
+            .filter(free)
+            .collect()
+    }
+
+    /// The machines ([`Network::host`]) of the members of every
+    /// configuration that a fresh node reports. A journal keeps one copy
+    /// on each machine: a spare on the machine of a member would be a
+    /// second copy that one fault of that machine takes with the first, so
+    /// the journal could lose more copies than its configuration survives.
+    fn member_hosts(&self) -> BTreeSet<String> {
+        self.view
+            .nodes()
+            .values()
+            .filter(|aged| aged.age <= self.policy.max_age)
+            .flat_map(|aged| aged.feedback.acceptors.members().iter())
+            .filter_map(|id| self.config.nodes.get(id))
+            .map(|address| self.network.host(address))
             .collect()
     }
 
@@ -542,6 +584,7 @@ mod tests {
     use super::*;
 
     /// A network that records each packet it sends and delivers nothing.
+    /// The host of an address is its part before a `/`.
     #[derive(Default)]
     struct Recording(RefCell<Vec<(Address, Packet)>>);
 
@@ -556,7 +599,7 @@ mod tests {
         }
 
         fn host(&self, address: &Address) -> String {
-            address.0.clone()
+            address.0.split('/').next().unwrap_or_default().to_owned()
         }
     }
 
@@ -633,6 +676,36 @@ mod tests {
         let mut spare = feedback(&config, 4);
         spare.retirement_unchecked = Some(Ballot::zero());
         take(&mut controller, Packet::Feedback(Feedback::Node(spare)));
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+    }
+
+    #[test]
+    fn a_spare_on_the_machine_of_a_member_is_not_offered() {
+        // Spare 4 shares the machine of member 1; spare 5 has a machine of
+        // its own.
+        let nodes = [
+            (1, "m1/node-1"),
+            (2, "m2/node-2"),
+            (3, "m3/node-3"),
+            (4, "m1/node-4"),
+            (5, "m5/node-5"),
+        ]
+        .map(|(n, address)| (NodeId(n), Address(address.to_owned())));
+        let matchmakers = [0, 1, 2].map(|m| (MatchmakerId(m), Address(format!("mm-{m}"))));
+        let config = JournalConfig::new(JournalId(1), nodes, matchmakers)
+            .with_members([1, 2, 3].map(NodeId));
+        let mut controller = controller(&config);
+        // With no fresh feedback, no member is known: both spares stand.
+        assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
+        take(
+            &mut controller,
+            Packet::Feedback(Feedback::Node(feedback(&config, 2))),
+        );
+        assert_eq!(controller.spare_nodes(), [NodeId(5)]);
+        // A feedback that ages out no longer names the machines.
+        for _ in 0..=POLICY.max_age {
+            controller.view.tick();
+        }
         assert_eq!(controller.spare_nodes(), [NodeId(4), NodeId(5)]);
     }
 
@@ -899,16 +972,20 @@ mod tests {
         sees_the_first_set(&mut controller, &config);
         take(&mut controller, hand_over_call(1));
         take(&mut controller, hand_over_call(1));
-        assert_eq!(
-            answers(&controller),
-            [ClientAnswer::HandingOver(MatchmakerGeneration(0))],
-            "the copy gets no second answer, so no refusal says that nothing runs"
+        assert!(
+            answers(&controller).is_empty(),
+            "a handover that starts is answered once its decree proposes, and the copy gets no \
+             refusal that says that nothing runs"
+        );
+        assert!(
+            controller.answering.is_some(),
+            "the call waits for its answer"
         );
         // Another call is a new call: one handover runs at a time.
         take(&mut controller, hand_over_call(2));
         assert_eq!(
-            answers(&controller)[1],
-            ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver)
+            answers(&controller),
+            [ClientAnswer::ChangeRefused(ChangeRefusal::HandingOver)]
         );
     }
 }

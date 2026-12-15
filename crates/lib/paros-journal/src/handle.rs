@@ -367,10 +367,22 @@ impl<N: Network, C: Clock> Handle<N, C> {
     /// with no successor (the controller that ran the handover stopped)
     /// finishes it toward a target of its own.
     ///
+    /// A controller refuses at once, but answers a handover that starts
+    /// only once its decree proposes: then the matchmakers have shown that
+    /// the set of `generation` was still in force (a controller's view can
+    /// lag behind it). A controller that does not answer before the call
+    /// timeout passes the call to the next controller, which may start a
+    /// handover of the same generation: two owners can run one, and they
+    /// choose one set. The first controller can still choose the target
+    /// after the call left it; the next one then finds the votes of that
+    /// choice and answers [`ChangeRefusal::Stale`], although the change the
+    /// call asked for is made.
+    ///
     /// # Errors
     ///
     /// [`CallError::ChangeRefused`], or [`CallError::Unknown`] when no
-    /// controller answered in time: the handover may start later, or never.
+    /// controller answered in time: a handover may already run, or may
+    /// start later, or never. Read the set in force to know.
     pub async fn hand_over_matchmakers(
         &self,
         generation: MatchmakerGeneration,

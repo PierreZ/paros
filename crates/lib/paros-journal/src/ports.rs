@@ -69,6 +69,19 @@ pub trait Storage {
     /// in the cache, fsyncgate). The kinds of the errors are those of
     /// [`Storage::load`].
     async fn persist(&mut self, writes: &[Self::Write]) -> io::Result<()>;
+
+    /// Checks and repairs a part of what the storage holds, between two
+    /// batches: a node calls it at each beat, so damage on its disk is
+    /// found and repaired with no write to drive it, also in a quiet
+    /// journal. A storage that checks nothing returns at once. The method
+    /// has no default on purpose: a wrapper around a storage must forward
+    /// it, or the scrub of the storage it wraps never runs.
+    ///
+    /// # Errors
+    ///
+    /// The kinds of the errors are those of [`Storage::load`]. The task
+    /// stops, as after a failed [`Storage::persist`].
+    async fn scrub(&mut self) -> io::Result<()>;
 }
 
 /// The network of one task or one handle: packets to an address, and the

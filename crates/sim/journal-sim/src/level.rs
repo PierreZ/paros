@@ -24,27 +24,16 @@
 //!
 //! **Near the limit**: the faults are as bad as they can be without
 //! leaving the journal unable to heal or to go on. No level keeps a fault
-//! budget below that edge. The edge is computed from the live state of each
-//! seed, never from a fixed count:
-//!
-//! - a kill, a hold-down and a cut are judged by the shard gate of moonpool
-//!   on what the journal declares (`shard!`): a fault that would leave a
-//!   configuration in force with fewer live processes than its majority
-//!   becomes a clean restart, or is not made. The gate counts a live
-//!   process as up even when its node does not run (a wiped node), so a
-//!   kill can still stop the journal until the killed process restarts;
-//!   it never loses data, and the journal goes on after the restart. So
-//!   `max_dead` is the count of processes of the system
-//!   ([`System::victims`]): the gate alone bounds it;
-//! - the attrition pushes a shard to its minimum on half of its rounds
-//!   ([`EDGE`]: every replica outside one minimal set that keeps `progress`
-//!   goes down at once). On each declaring site that starts a move, which
-//!   moonpool turns on with probability one half per seed, it strikes the
-//!   replicas of the moving shard [`AIM`] times as often while the move is
-//!   in flight;
-//! - a wipe is judged by the system's kill policy (`moonpool_sim::KillPolicy`)
-//!   on the live state, and then by the gate: any other wipe runs as a
-//!   crash. No wipe budget counts wipes.
+//! budget below that edge. moonpool's fault engine decides every reboot,
+//! wipe and storage fault with one rule: after the fault, each shard that
+//! the journal declares (`shard!`, `paros_journal::shard`) still keeps a
+//! majority of clean copies, of the whole copy and of each slot (the node
+//! store declares its slots with `record!`). It chooses its faults from
+//! what the rule allows, and on a share of the seeds that it draws it
+//! pushes a shard to its edge or takes a whole quorum down for a while.
+//! The network is not judged: its faults stay random. Each group of
+//! processes takes the kinds of fault that the level gives what it holds
+//! ([`Level::kinds`]).
 //!
 //! No process is lost for good at any level (Pierre, 2026-12-11): a process
 //! always restarts. Below [`Level::Wipe`] it restarts with its data. From
@@ -58,26 +47,28 @@
 
 use std::ops::Range;
 
+use moonpool_sim::engine::Kind;
 use moonpool_sim::{
-    Aim, Attrition, AttritionScope, AttritionVictims, Chaos, ChaosMode, GrayFailure, NetworkFault,
-    NetworkFaultMask, ShardFaults, SimulationBuilder, StorageFault, StorageFaultMask,
+    Attrition, AttritionScope, Chaos, ChaosMode, GrayFailure, NetworkFault, NetworkFaultMask,
+    SimulationBuilder, StorageFault, StorageFaultMask,
 };
 
 use crate::system::System;
 
-/// The share of the attrition rounds that push a shard to its edge: every
-/// live replica outside one minimal set that keeps `progress` goes down at
-/// once (`moonpool_sim::ShardFaults::edge`). Half: the other half keeps the
-/// single kills, which reach the states between the edge and no fault.
-pub const EDGE: f64 = 0.5;
-
-/// How much more often the attrition strikes the replicas of a shard while
-/// it moves (`moonpool_sim::Aim::moves`): a move is where the journal holds
-/// on two configurations at once, so it is closest to its edge there. The
-/// shard gate still bounds each strike, so a high factor stays inside what
-/// the journal heals: a move lasts a few hundred milliseconds, and a factor
-/// of 8 struck a moving shard in 7 of 200 reboot seeds, 64 in 18 of 200.
-pub const AIM: f64 = 64.0;
+/// What a group of processes holds: the level gives each group the kinds
+/// of fault that fit it ([`Level::kinds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    /// Data that a node may lose and heal: the node and spare tasks.
+    Data,
+    /// The registries of the matchmakers. They reboot, and never lose
+    /// their disk nor take a storage fault: the behaviour of a matchmaker
+    /// whose store fails is not decided yet (#1770 (matchmaker faults in
+    /// journal-sim)).
+    Matchmakers,
+    /// Nothing durable: a stateless task, a journal controller.
+    Nothing,
+}
 
 /// One fault level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -206,68 +197,67 @@ impl Level {
         }
     }
 
+    /// The kinds of fault that moonpool's fault engine may use on a group
+    /// that holds `holds` at this level: a reboot from [`Level::Reboot`]
+    /// on, a wipe from [`Level::Wipe`] on and the storage faults from
+    /// [`Level::TornWrite`] on, never a wipe nor a storage fault for the
+    /// matchmakers.
+    #[must_use]
+    pub fn kinds(self, holds: Holds) -> Vec<Kind> {
+        let mut kinds = Vec::new();
+        if self >= Self::Reboot {
+            kinds.push(Kind::Reboot);
+        }
+        if holds == Holds::Matchmakers {
+            return kinds;
+        }
+        if self >= Self::Wipe {
+            kinds.push(Kind::Wipe);
+        }
+        if self >= Self::TornWrite {
+            kinds.push(Kind::Damage);
+        }
+        kinds
+    }
+
     /// Turns on the faults of this level for `system` in `builder`.
     #[must_use]
     pub fn apply(self, system: &dyn System, builder: SimulationBuilder) -> SimulationBuilder {
-        let (victims, max_dead) = system.victims();
-        self.apply_to(victims, max_dead, system.survives_rot(), builder)
-    }
-
-    /// The shard fault shapes of this level: from [`Level::Reboot`] on, the
-    /// attrition pushes the shards to their edge ([`EDGE`]) and aims at
-    /// moves ([`AIM`]). The gate is on at every level.
-    #[must_use]
-    pub fn shard_faults(self) -> ShardFaults {
-        if self >= Self::Reboot {
-            ShardFaults::default().edge(EDGE).aim(Aim::moves(AIM))
-        } else {
-            ShardFaults::default()
-        }
+        self.apply_to(system.survives_rot(), builder)
     }
 
     /// Turns on the faults of this level in `builder`: the levels with
-    /// reboots stop `victims`, at most `max_dead` at one time (and the
-    /// shard gate bounds each stop by what the system declared). A system
-    /// that does not survive a rotted record never gets one.
+    /// reboots reboot the processes that moonpool's fault engine allows
+    /// (each group takes the kinds of [`Level::kinds`]). A system that does
+    /// not survive a rotted record never gets one.
     #[must_use]
-    pub fn apply_to(
-        self,
-        victims: AttritionVictims,
-        max_dead: usize,
-        survives_rot: bool,
-        builder: SimulationBuilder,
-    ) -> SimulationBuilder {
+    pub fn apply_to(self, survives_rot: bool, builder: SimulationBuilder) -> SimulationBuilder {
         let mut chaos = Vec::new();
         if self >= Self::Reboot {
             chaos.push(Chaos::Attrition {
                 config: Attrition {
-                    max_dead,
                     prob_graceful: 0.4,
                     prob_crash: 0.6,
                     prob_wipe: 0.0,
                     recovery_delay_ms: Some(self.recovery()),
                     grace_period_ms: None,
                     scope: AttritionScope::PerProcess,
-                    victims: victims.clone(),
-                    wipe_budget: None,
                 },
                 mode: ChaosMode::Swarm,
             });
         }
         if self >= Self::Wipe {
+            // A regime of wipes alone, so a seed at this level always has
+            // wipes, whatever its swarm draws. The fault engine judges each
+            // one on the live state: no budget counts them.
             chaos.push(Chaos::Attrition {
                 config: Attrition {
-                    max_dead,
                     prob_graceful: 0.0,
                     prob_crash: 0.0,
                     prob_wipe: 1.0,
                     recovery_delay_ms: Some(self.recovery()),
                     grace_period_ms: None,
                     scope: AttritionScope::PerProcess,
-                    victims,
-                    // The kill policy of the system and the shard gate judge
-                    // each wipe on the live state: no budget counts them.
-                    wipe_budget: None,
                 },
                 mode: ChaosMode::Random,
             });
@@ -290,7 +280,6 @@ impl Level {
             chaos.push(Chaos::BuggifyKnobs);
         }
         builder
-            .shard_faults(self.shard_faults())
             .network_fault_mask(self.network())
             .storage_fault_mask(self.storage(survives_rot))
             .enable_chaos(chaos)

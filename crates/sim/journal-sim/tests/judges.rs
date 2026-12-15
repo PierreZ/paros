@@ -2675,8 +2675,8 @@ fn a_node_that_left_and_forgot_it_is_a_spare_again() {
 }
 
 /// The set in force follows a chosen successor as soon as a member of the
-/// set it replaces writes it, before any of its members serves: the
-/// replaced set withdraws its views then. A stale report of an older
+/// set it replaces writes it, before any of its members serves. A stale
+/// report of an older
 /// generation moves nothing back.
 #[test]
 fn the_set_in_force_follows_a_chosen_successor() {
