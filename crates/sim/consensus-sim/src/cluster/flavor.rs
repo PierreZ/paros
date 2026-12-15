@@ -183,6 +183,7 @@ macro_rules! for_each_flavor {
             compartments_compacting,
             disk_faults,
             disk_faults_three,
+            disk_faults_proxies,
             matchmakers,
             reconfigured_compartments,
             reconfiguring,
@@ -389,6 +390,20 @@ impl Flavor {
                 reach::COMPACTED,
             ],
             ..Self::disk_faults()
+        }
+    }
+
+    /// Disk faults on three acceptors with two proxy leaders. A leader whose
+    /// own copy of a chosen slot rotted repairs it inside its own chosen
+    /// prefix, and that round runs colocated: a proxy that holds the
+    /// leader's watermark would ignore it.
+    #[must_use]
+    pub fn disk_faults_proxies() -> Self {
+        Self {
+            name: "disk-faults-proxies",
+            proxies: 2,
+            reach: &[reach::ROT_CHOSEN, reach::SCRUBBED, reach::COMPACTED],
+            ..Self::disk_faults_three()
         }
     }
 

@@ -40,12 +40,12 @@
 (*     answer and the served index;                                        *)
 (*   - the rounds of a proxy leader (`proxy_leader.rs`): the delegation of  *)
 (*     a proposed round, the fan-out that opens the round (slot, ballot)   *)
-(*     at the proxy (pending), the `Commit` on a Phase-2 quorum of the     *)
+(*     at the proxy (pending) when its ballot is not below the highest     *)
+(*     one the proxy was handed, the `Commit` on a Phase-2 quorum of the   *)
 (*     configuration of the round's ballot (done), a proxy crash, and the  *)
-(*     leader's own `Accept` of a round it runs itself (`Direct`). A       *)
-(*     proxy forgets a round below a watermark or of a ballot below a      *)
-(*     later one with no step here: it never opens a forgotten round       *)
-(*     again, and never decides one;                                       *)
+(*     leader's own `Accept` of a round it runs itself (`Direct`). The     *)
+(*     code forgets a round below a watermark or of a lower ballot; the    *)
+(*     model keeps it and may still decide it, which only adds behaviours; *)
 (*   - the leadership: a leadership is a state of a node (`leads`,       *)
 (*     `nxt`). A leader records every round it opens as its own vote       *)
 (*     (`record_own_round`), so a restart reads its frontier from its      *)
@@ -758,14 +758,15 @@ Delegate(b, s, p) ==
                  floorVars, repVars, readVars>>
 
 \* Proxy p reads a delegation of the round (b, v) at slot s (`on_delegated`)
-\* and fans the round's `Accept` out: the round is pending. A round it
-\* holds, pending or done, changes nothing. The code forgets the rounds of
-\* lower ballots here; the model keeps them, and the code never decides
-\* them, so a trace of the code is a behaviour of the model.
+\* and fans the round's `Accept` out: the round is pending. A delegation
+\* below the highest ballot p was handed, or a round it holds, pending or
+\* done, changes nothing. The code forgets the rounds of lower ballots
+\* here; the model keeps them (`Decide`).
 Fanout(p, b, s, v) ==
   /\ [type |-> "del", bal |-> b, slot |-> s, val |-> v, proxy |-> p] \in msgs
+  /\ b >= pbal[p]
   /\ round[p][s][b].st = "none"
-  /\ pbal' = [pbal EXCEPT ![p] = IF b > @ THEN b ELSE @]
+  /\ pbal' = [pbal EXCEPT ![p] = b]
   /\ round' = [round EXCEPT ![p][s][b] = [st |-> "pending", val |-> v]]
   /\ UNCHANGED <<logVars, leadVars, crashes, mmVars, floorVars, repVars, readVars>>
 
@@ -784,7 +785,11 @@ Counted(c, b, s, v) ==
        ELSE \E x \in Q : \A a \in Q \ {x} : Voted(a)
 
 \* Proxy p decides its pending round of slot s at ballot b (`on_accepted`):
-\* it sends the `Commit` and marks the round done.
+\* it sends the `Commit` and marks the round done. The code forgets a round
+\* below the highest ballot p was handed and decides none; the model may
+\* still decide it. That is more than the code does, so safety here holds
+\* for the code too, and the control `Judge = "belief"` keeps a lower round
+\* to judge over a later configuration.
 Decide(p, s, b) ==
   LET r == round[p][s][b]
   IN /\ r.st = "pending"

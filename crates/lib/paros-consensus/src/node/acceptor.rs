@@ -317,6 +317,11 @@ impl ColocatedNode {
                     self.pending_writes.len() == writes_at_entry,
                     "a nacked accept queues no durable write"
                 );
+                // `leader` can be this node: a proxy fans out the round of a
+                // leader that has since promised a higher ballot, and the
+                // fan-out reaches that leader as one of the acceptors. The
+                // `Nack` then comes back to this node, which ignores it as
+                // the stale answer of a ballot it no longer leads.
                 self.push_nack(Party::Node(leader), ballot, slot);
             }
         }

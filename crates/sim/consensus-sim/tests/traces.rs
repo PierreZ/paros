@@ -349,6 +349,7 @@ fn tlc_accepts_the_read_replica_walks() {
 fn tlc_accepts_the_disk_fault_walks() {
     accepts(Spec::Faults, &Flavor::disk_faults());
     accepts(Spec::Faults, &Flavor::disk_faults_three());
+    accepts(Spec::Faults, &Flavor::disk_faults_proxies());
 }
 
 /// The seeds that every control searches, from seed 1: one bound for all,

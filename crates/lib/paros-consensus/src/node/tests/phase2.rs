@@ -392,3 +392,75 @@ fn a_leaders_beat_reaches_each_proxy() {
         .collect();
     assert_eq!(beaten, vec![ProxyId(0), ProxyId(1), ProxyId(2)]);
 }
+
+/// A leader whose own copy of a chosen slot rotted repairs it by CTRL
+/// Case 1, inside its own chosen prefix. On a proxy deployment that round
+/// runs colocated: a delegation would carry a watermark above its slot, and
+/// a proxy that holds that watermark ignores the round.
+#[test]
+fn a_round_inside_the_leaders_chosen_prefix_runs_colocated() {
+    let mut nodes = proxied_cluster(2);
+    for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
+        let _ = nodes[0].propose_in(entry(1, seq, b), None, Delegation::Colocated);
+        pump(&mut nodes, 0);
+    }
+    // Slot 3 is chosen by nodes 0 and 1 only: node 2 never sees it.
+    let _ = nodes[0].propose_in(entry(1, 4, 40), None, Delegation::Colocated);
+    let q = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, q, |to, m| match m {
+        Message::Accept { .. } => to != NodeId(2),
+        Message::Commit { .. } => false,
+        _ => true,
+    });
+    assert!(nodes[0].replica.is_chosen(Slot(3)));
+    // Node 0 reboots with its copy of slot 3 rotted: the slot stays inside
+    // its chosen prefix, but its value is lost.
+    let mut storage = MemStorage::from_node(&nodes[0]);
+    storage.rot(Slot(3));
+    nodes[0] = ColocatedNode::new(&storage, Limits::DEFAULT);
+    assert_eq!(nodes[0].first_unchosen(), Slot(4));
+    assert!(!nodes[0].replica.is_chosen(Slot(3)));
+    // Node 1's promise is withheld: node 2 knows nothing of slot 3, so the
+    // slot is blocked.
+    campaign(&mut nodes[0]);
+    let q = drain(&mut nodes[0]);
+    deliver_filtered(&mut nodes, q, |to, _m| to != NodeId(1));
+    assert!(nodes[0].is_leader());
+    assert_eq!(nodes[0].counters().blocked_repairs, 1);
+    // The repair probe asks node 1 again; its `have` resolves slot 3 by
+    // Case 1.
+    nodes[0].set_election_timeout(NO_CHECK_QUORUM);
+    nodes[0].tick();
+    let q = drain(&mut nodes[0]);
+    let mut answers = Vec::new();
+    for (to, m) in q {
+        if to == NodeId(1) {
+            let n = node_at(&mut nodes, to);
+            n.step(m);
+            answers.extend(drain(n));
+        }
+    }
+    let mut out = Vec::new();
+    for (to, m) in answers {
+        if to == NodeId(0) {
+            nodes[0].step(m);
+            out.extend(raw(&mut nodes[0]));
+        }
+    }
+    assert_eq!(nodes[0].counters().repair.case1, 1);
+    assert!(out.iter().any(|(audience, m)| matches!(
+        (audience, m),
+        (
+            Audience::AcceptorsOf { .. },
+            Message::Accept {
+                slot: Slot(3),
+                reply_to: Party::Node(NodeId(0)),
+                ..
+            }
+        )
+    )));
+    assert!(!out.iter().any(|(audience, m)| matches!(
+        (audience, m),
+        (Audience::Proxy(_), Message::Accept { slot: Slot(3), .. })
+    )));
+}

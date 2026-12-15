@@ -28,6 +28,10 @@ reach_beat        violation  ci
 # The code: a proxy judges a round over the configuration its delegation
 # carried, one crash.
 code              pass       ci
+# The code with every round at `p1`: one proxy holds the rounds of both
+# ballots, so a higher delegation and a beat meet a lower round at the same
+# proxy (the pair rule of `code` sends them to two proxies), one crash.
+code_any          pass       ci
 # The code, two slots, one command, no crash, every round at `p1`.
 code_slots        pass       ci
 # The control of the carried configuration: the proxy judges a round over

@@ -88,7 +88,7 @@ pub struct LeaderFeedback {
 pub struct ProxyFeedback {
     /// The proxy.
     pub id: ProxyId,
-    /// The highest ballot delegated to it.
+    /// The highest ballot it heard: from a delegation or a leader's beat.
     pub ballot: Ballot,
 }
 

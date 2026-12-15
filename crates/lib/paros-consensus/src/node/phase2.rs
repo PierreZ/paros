@@ -88,6 +88,20 @@ impl ColocatedNode {
     /// If an explicit proxy is not one of the deployment's `proxy_count`.
     fn proxy_for(&self, slot: Slot, delegation: Delegation) -> Option<ProxyId> {
         let count = self.belief.config().proxy_count();
+        if count > 0 && delegation != Delegation::Colocated && slot < self.first_unchosen() {
+            // A round inside the leader's own chosen prefix: the repair of a
+            // copy that a disk lost (CTRL), by the election's recovery or by
+            // the repair probe. The delegation would carry a watermark above
+            // its slot, and a proxy that holds that watermark at this ballot
+            // ignores the round, while the leader's log does not stall and
+            // asks for no new round. So the leader runs it colocated: the one
+            // Phase 2 that does not go through a proxy.
+            probe!(
+                reachable,
+                "phase2: a round inside the leader's chosen prefix runs colocated"
+            );
+            return None;
+        }
         match delegation {
             Delegation::Colocated => None,
             Delegation::Auto => {
