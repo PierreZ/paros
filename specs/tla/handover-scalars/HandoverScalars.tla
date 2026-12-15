@@ -223,4 +223,8 @@ ChosenOnce == [][chosen # None => chosen' = chosen]_vars
 NoRetireCarried ==
   ~ (/\ \E k \in done : k[2] = 0
      /\ \A m \in M1 : gen[m] = 1)
+\* A member of M1 activates with a GC floor and a registration above it
+\* that the handover carried.
+NoFloorCarried ==
+  ~ \E m \in M1 : gen[m] = 1 /\ wm[m] > 0 /\ regs[m] # {}
 =============================================================================

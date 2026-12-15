@@ -326,9 +326,10 @@ pub struct Registration {
 }
 
 /// Why a configuration was registered: a candidate's stored
-/// configuration, or a leader's move to a new acceptor set. A matchmaker
-/// never refuses a reconfiguration as released: it is bound to the order
-/// that started it, not to a ballot below a floor.
+/// configuration, or a leader's move to a new acceptor set. A node sends a
+/// reconfiguration bound to the order that started it
+/// ([`Bound::Order`](super::Bound::Order)), never to a ballot, so a
+/// matchmaker never refuses one as released.
 ///
 /// It is an enum rather than a `bool` because both values are meaningful and
 /// neither is the "off" state: a campaign is always one or the other, and

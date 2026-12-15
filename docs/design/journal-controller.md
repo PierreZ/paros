@@ -67,7 +67,7 @@ and only one matchmaker takes it. Controller A orders the retirement check of `n
 matchmakers hold no registration that names `n`, so they agree and hold `n` retired; the first
 one names the reconfiguration, so the check fails and `n` never retires. The first matchmaker
 still holds the reconfiguration, every campaign on it is refused `Retired`, and no leader is
-elected again (a coverage walk of 2026-12-09 found it). The checks
+elected again. The checks
 `takeover_reach` and `takeover_none_live` of `specs/tla/retire-takeover/` (three matchmakers) find
 it with `Takeover`: some live node can still open a campaign that a matchmaker quorum takes.
 

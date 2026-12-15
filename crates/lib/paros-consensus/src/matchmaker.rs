@@ -152,9 +152,9 @@ use crate::contract::limits::REGISTRY_PAGE;
 /// page ends the answer. What to leave out is judged over the whole window,
 /// so a page asked from a cursor is exactly the suffix of the whole answer.
 ///
-/// A **belief** is left out when a later registration of the window carries
-/// the same configuration (#570 (election duel outlasts the recovery tail)),
-/// unless it is the lowest registration of its configuration by its owner
+/// A registration (a belief or a reconfiguration) is left out when a later
+/// registration of the window carries the same configuration (#570
+/// (election duel outlasts the recovery tail)), unless it is the lowest registration of its configuration by its owner
 /// (`ballot.node`) in the window (the gone-node gap, PR #1064). The
 /// highest-ballot record of each configuration is kept, so the candidate's
 /// fold is unchanged: its union of the configurations above any watermark

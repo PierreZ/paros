@@ -113,7 +113,7 @@ Two facts paros asserts make this hold:
 
 | What | Where |
 |---|---|
-| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `effective`, `fold` |
+| The phase's tally | `paros-consensus/src/matchmaking.rs`: `Matchmaking`, `quorum_held`, `prior`, `fold` |
 | The wiring | `paros-consensus/src/node/matchmaking.rs`; `ColocatedNode::step_matchmaker`; `paros-consensus/src/node/election.rs`: `start_phase1` |
 | The registry | `paros-consensus/src/matchmaker.rs`, `matchmaker/state.rs`: `Matchmaker`, `MatchmakerHardState` |
 | The driver | `paros-roles/src/matchmaker.rs`: `run_matchmaker` |

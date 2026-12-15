@@ -621,6 +621,7 @@ Results (`handover-scalars/checks.txt`):
 | `quorum_one` | a majority completes a check, the close takes one report | `RetireCarried` violation |
 | `reach_retire` | reachability: a retirement completes at generation 0 and every member of `M1` is active | violation (reached) |
 | `floor` | two ballots, GC floors, no retirement | `RegsAboveFloor`, `FloorMatched`, `NoServeNoChange` pass (212 thousand states) |
+| `reach_floor` | reachability: a member of `M1` activates with a floor and a registration above it | violation (reached) |
 
 What the model finds: no rule of the code is refuted. The record crosses the handover because
 of two rules together: a check needs every matchmaker, and a frozen matchmaker answers none.

@@ -1140,7 +1140,7 @@ fn an_active_matchmaker_names_its_set_only_to_a_request_behind_it() {
 /// The accessors read back what the matchmaker was built with and what it
 /// registered.
 #[test]
-fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
+fn a_matchmaker_reports_its_identity_limits_and_newest_reconfiguration() {
     let limits = Limits {
         registry_page: 2,
         ..Limits::DEFAULT
@@ -1159,6 +1159,49 @@ fn a_matchmaker_reports_its_identity_limits_and_effective_configuration() {
     assert_eq!(
         mm.feedback().reconfigured,
         Some((ballot(1, 1), config(&[0, 1, 2])))
+    );
+}
+
+/// The newest reconfiguration a feedback reports is the newest one the
+/// registry keeps: a later reconfiguration replaces it, a belief does not,
+/// and a GC floor above every one leaves none.
+#[test]
+fn the_reported_reconfiguration_follows_the_registry() {
+    let mut mm = Matchmaker::new(
+        &mmconfig(1, &[0, 1, 2]),
+        &MemRegistry::formatted(),
+        Limits::DEFAULT,
+    );
+    mm.step(MatchRequest::reconfigure(
+        NodeId(1),
+        ballot(1, 1),
+        config(&[0, 1, 2]),
+        G0,
+    ));
+    mm.step(MatchRequest::reconfigure(
+        NodeId(1),
+        ballot(2, 1),
+        config(&[0, 1, 3]),
+        G0,
+    ));
+    mm.step(MatchRequest::new(
+        NodeId(2),
+        ballot(3, 2),
+        config(&[0, 1, 2]),
+        G0,
+    ));
+    drain(&mut mm);
+    assert_eq!(
+        mm.feedback().reconfigured,
+        Some((ballot(2, 1), config(&[0, 1, 3]))),
+        "the newest reconfiguration, not the newest belief"
+    );
+    assert_eq!(mm.advance_gc_watermark(G0, ballot(3, 2)), GcOutcome::Raised);
+    drain(&mut mm);
+    assert_eq!(
+        mm.feedback().reconfigured,
+        None,
+        "the floor collected every reconfiguration"
     );
 }
 
