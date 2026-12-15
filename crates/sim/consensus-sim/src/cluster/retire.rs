@@ -139,6 +139,37 @@ impl Cluster {
         self.drain_node(id, cx);
     }
 
+    /// A walk move of the [`Steer::Retiring`] and [`Steer::HeldCheck`]
+    /// walks: the operator that asked a retirement check comes back on each
+    /// beat, as rule 6 of `paros-controller` asks `may_retire` at each tick
+    /// (`Cluster::finish_retirements`). Once the check of the node it waits
+    /// for has passed, under the floor the node heard or under a leader's
+    /// effective floor, the retire move follows at once. A leadership that
+    /// a stalled slot replaces (`node/recover.rs`) seldom lasts until a
+    /// random retire move comes back.
+    pub(super) fn follow_check(&mut self, cx: &mut Cx<'_, Self>) {
+        if !matches!(self.flavor.steer, Steer::Retiring | Steer::HeldCheck)
+            || cx.phase() == moonpool_walk::Phase::Settle
+        {
+            return;
+        }
+        let Some(id) = self.checking else {
+            return;
+        };
+        let floors: Vec<Ballot> = self
+            .leaders()
+            .iter()
+            .filter_map(|&leader| self.node(leader).live.as_ref()?.gc_effective())
+            .map(|(floor, _)| floor)
+            .collect();
+        let passed = self.node(id).live.as_ref().is_some_and(|node| {
+            node.may_retire_heard() || floors.iter().any(|&floor| node.may_retire(floor))
+        });
+        if passed {
+            self.retire(cx);
+        }
+    }
+
     /// The steer of a [`Steer::HeldCheck`] walk, once node `id` asked its
     /// retirement check before the settle rounds: half the time, while no
     /// matchmaker is held yet, one member of the set that the node believes

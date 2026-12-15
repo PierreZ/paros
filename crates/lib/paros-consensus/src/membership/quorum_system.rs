@@ -32,7 +32,8 @@ pub enum QuorumSystem {
     /// never add up, and neither do promises from two rows.
     ///
     /// What the grid buys: each slot's Phase 2 is addressed to **one column**
-    /// ([`QuorumSystem::column_of`], `(slot + round) % cols`), so every acceptor sees
+    /// ([`QuorumSystem::column_of`], under the pair rule of
+    /// `AcceptorConfig::column_of`), so every acceptor sees
     /// `1 / cols` of the commands and the acceptor tier's throughput scales
     /// with `cols`; each quorum read is addressed to one row
     /// (`QuorumSystem::row_of`), so the read load scales with `rows`. What

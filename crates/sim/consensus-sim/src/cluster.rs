@@ -1918,6 +1918,7 @@ impl Cluster {
             self.drain_node(id, cx);
         }
         self.tick_owners(cx);
+        self.follow_check(cx);
         for id in self.replica_ids() {
             if let Some(replica) = self.replica_mut(id).live.as_mut() {
                 replica.tick();

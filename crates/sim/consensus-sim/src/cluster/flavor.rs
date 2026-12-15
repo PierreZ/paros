@@ -550,12 +550,7 @@ impl Flavor {
                 reach::OWNER_CRASH_BOOTSTRAPPING,
                 reach::OWNER_CRASH_DECIDING,
                 reach::OWNER_CRASH_PUBLISHING,
-                reach::OWNER_CRASH_STARVED,
             ],
-            // The crashes of the chaos leave few handovers that finish in
-            // it, and a matchmaker of a later generation can lose its disk
-            // only after one. Eight times the chaos gives it more of them.
-            chaos_steps: 8 * CHAOS_STEPS,
             ..Self::matchmakers()
         }
     }
@@ -563,12 +558,18 @@ impl Flavor {
     /// The handovers of [`Flavor::handover`], steered by
     /// [`Steer::LaterWipe`]: the crashes of the chaos come mostly before
     /// the first handover finishes and spend the spares there, so this walk
-    /// keeps the last spare for a matchmaker of a later generation.
+    /// keeps the last spare for a matchmaker of a later generation, and on
+    /// every beat of the chaos wipes a wipeable member of a later set in
+    /// force.
     #[must_use]
     pub fn later_wipe() -> Self {
         Self {
             name: "later-wipe",
             steer: Steer::LaterWipe,
+            // The crashes of the chaos leave few handovers that finish in
+            // it, and a matchmaker of a later generation can lose its disk
+            // only after one. Eight times the chaos gives it more of them.
+            chaos_steps: 8 * CHAOS_STEPS,
             reach: &[
                 reach::HANDED_OVER,
                 reach::MATCHMAKER_WIPED,
@@ -632,13 +633,10 @@ impl Flavor {
                 reach::CHECK_HELD,
             ],
             // A check that ends, then the retirement it allows, comes in
-            // few seeds: the held matchmaker and the handover take most of
-            // the chaos, a member that a handover starved holds every check
-            // until a handover brings it in, and each stalled slot costs a
-            // new campaign. Sixteen times the chaos and twice the seeds
-            // give it several seeds in each run.
-            chaos_steps: 16 * CHAOS_STEPS,
-            seeds: 2 * SEEDS,
+            // about one seed in eighteen at the default length: the held
+            // matchmaker and the handover take most of the chaos. Eight
+            // times the chaos gives it about one seed in ten.
+            chaos_steps: 8 * CHAOS_STEPS,
             ..Self::retirement()
         }
     }

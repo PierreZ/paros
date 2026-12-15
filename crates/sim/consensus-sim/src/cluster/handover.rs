@@ -362,13 +362,14 @@ impl Cluster {
         }
     }
 
-    /// A steer: in the chaos, on every beat, a member of the set in force
-    /// of a later generation that may lose its disk crashes with a wipe
-    /// (`Cluster::may_wipe` keeps a spare for each wipe). The crashes of the chaos come mostly before the first handover
-    /// finishes, so a crash alone seldom wipes a matchmaker of a later
-    /// generation.
+    /// A steer of a [`Steer::LaterWipe`] walk: in the chaos, on every
+    /// beat, a member of the set in force of a later generation that may
+    /// lose its disk crashes with a wipe (`Cluster::may_wipe` keeps a spare
+    /// for each wipe and a majority of state in each held set). The crashes
+    /// of the chaos come mostly before the first handover finishes, so a
+    /// crash alone seldom wipes a matchmaker of a later generation.
     fn wipe_a_later_member(&mut self, cx: &mut Cx<'_, Self>) {
-        if !self.flavor.matchmaker_wipes || cx.phase() != Phase::Chaos {
+        if self.flavor.steer != super::Steer::LaterWipe || cx.phase() != Phase::Chaos {
             return;
         }
         let Some(set) = self.set_in_force() else {

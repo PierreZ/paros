@@ -149,7 +149,10 @@ Test only: `publish = false`, never a dependency of another crate.
     stops and stays down, and a handover starts toward a set without it, so only the rest of
     the pool can name the new set to the check (#1734 (retire check stalls on an inactive
     matchmaker)); it comes back once the node believes a set without it, or at the settle
-    rounds.
+    rounds. In the `Steer::Retiring` and `Steer::HeldCheck` walks the operator comes back on
+    each beat to the node whose check it asked (`follow_check`), as rule 6 of
+    `paros-controller` asks `may_retire` at each tick: once the check passed, the retirement
+    follows.
   - `cluster/control.rs` → the two journal controllers of a flavor with `controllers` (#1564):
     each tick the driver gathers the `feedback()` of every party that runs (in the chaos, one
     feedback in four is lost), the fresh controller observes each round at once and the stale
@@ -172,7 +175,11 @@ Test only: `publish = false`, never a dependency of another crate.
     its state, and no more wipes than spares); a wiped one never serves under its id again
     (`judge_wiped`). Two steers: an owner crashes at the chosen set and its bootstraps in
     flight are lost, and an owner starves one member of the bootstrap after the first write
-    closed, then crashes at the chosen set.
+    closed, then crashes at the chosen set. Flavor `owner-heal` (`Steer::StarvedMember`)
+    starves a member from the start of every handover and does not crash it until the set it
+    lacks is healed, so only a handover of the set to itself brings it in. Flavor `later-wipe`
+    (`Steer::LaterWipe`) keeps the last spare from a crash at generation 0 and, on every beat
+    of the chaos, wipes a wipeable member of a later set in force.
   - `cluster.rs` → a client retry inside `Action::Propose` (the same records at a position
     written before). The core heals a stalled log by a new round on its own clock (`tick`, the
     `Recover` of frankenpaxos); the tick marks `reach::RECOVER_ROUND` when a leader opened one,
