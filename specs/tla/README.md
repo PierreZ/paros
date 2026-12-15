@@ -184,6 +184,7 @@ multi-paxos)). The index of the models is #1020 (the models of the rework).
 | The matchmaker set handover | `matchmaker/reconfigurer.rs` | `handover/` and `handover-budget/` (the same model); `handover-chain/` for three generations and clients that reach one member at a time; `handover-scalars/` for the retirement records and the effective configuration; `generations/` for the chain of handovers that the code runs, with the registrations and the floor of a journal; `decree-restart/` for the decree ballot across a restart of the owner; `handover-heal/` for the owner's one matchmaker rule (#1766 (matchmaker failure: one owner); `paros-consensus` follows the models since #1768, the controller fully since #1769) | #1097 (rework 1.8), done |
 | Grid quorums | `membership/quorum_system.rs` | `grid/`, used by `reads/`, `multi-paxos/`, `compartments/` and `proxy-leader/` | #1102 (rework 1.13), done |
 | The move of a stalled round to the next column of a grid | `node/policy.rs` (`resend_pending`, `move_stalled_rounds`), `proposer/rounds.rs` (`stalled_in_column`) | `grid-move/` | #1663 (move a stalled round in the core), done |
+| Recovery by a new round on the grid (Compartmentalized Paxos): the choice of proxy and column for each `Phase2a`, and a replica below the chosen watermark | to be built in #1787 (Compartmentalized C1), which removes `grid-move/` | `grid-recover/` | #1787, model done |
 | The guards of a reconfiguration (`Unproven`; `Unsettled` removed) | `node/reconfigure.rs` | `reconfig-guards/` | #1665 (model the reconfigure guards), done |
 | The proxy leader | `proxy_leader.rs` | `proxy-leader/` | #1188 (rework 2.9), done |
 | The batcher, the replica and the read replica | `batcher.rs`, `replica.rs`, `replica_node.rs` | `compartments/`; `batcher/` for the batcher walk | #1190 (rework 6.10), done |
@@ -1372,6 +1373,32 @@ re-sends, a bound that the leader does not know. `Ends`: the slot is chosen.
 
 The safety of a move is the safety of a Phase 2 in any column: `multi-paxos/` (`AnyQ2`, the
 checks named `any` and `move`) and `proxy-leader/` (`Move`) let a slot be chosen in any column.
+
+### `grid-recover/`: recovery by a new round, for #1787 (Compartmentalized C1)
+
+The model of two rules that the paper (SRSM) and frankenpaxos do not give. The rest of the
+recovery is theirs and needs no model of its own (Pierre, 2026-12-15: a move back to the paper
+needs no new model): nobody re-sends a `Phase2a`, a replica with a hole sends `Recover`, the
+leader runs Phase 1 at a higher round, and its `Phase1a` carries the replicas' highest
+`ChosenWatermark`. `GridRecover.tla` abstracts that protocol: a round of a slot ends when its
+proxy and its whole column are up and no message of it is lost. One acceptor and one proxy may
+be down for good, and the network may lose one message of Phase 2. `Ends`: every replica learns
+every slot.
+
+Rule 1: the paper draws the proxy and the column of each `Phase2a` at random, and the core has
+no random source. The rule: at its n-th round, the leader sends slot s to pair k = s + n (proxy
+`k % proxies`, column `(k / proxies) % cols`). Rule 2: a new round proposes nothing below the
+leader's chosen watermark, so a replica that lost such a `Commit` learns the slot from another
+replica, and the leader ignores a `Recover` below its chosen watermark.
+
+| Check | Rule | Result |
+|---|---|---|
+| `live`, `live_three`, `live_wide` | the rules of paros; two slots, three slots, a grid of 2 x 3 | pass |
+| `live_counter` | frankenpaxos's counter, one more for each `Phase2a` | violation: each round proposes the same two slots, so slot 1 always goes to the same proxy |
+| `live_lockstep` | one counter for the proxy and the column | violation: proxy i always goes with column i |
+| `live_fixed` | proxy `s % proxies` and column `s % cols` at every round (the code before #1787) | violation |
+| `live_nopeer` | no replica learns from another | violation: a replica stays below the chosen watermark |
+| `reach_last`, `reach_lag` | reachability | violation |
 
 ### `check-quorum/`: the CheckQuorum window, for #1136 (rework 6.7)
 
