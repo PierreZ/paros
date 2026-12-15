@@ -91,7 +91,13 @@ impl ColocatedNode {
     /// If an explicit proxy is not one of the deployment's `proxy_count`.
     fn proxy_for(&self, slot: Slot, delegation: Delegation) -> Option<ProxyId> {
         let count = self.belief.config().proxy_count();
-        if count > 0 && delegation != Delegation::Colocated && slot < self.first_unchosen() {
+        if let Delegation::To(proxy) = delegation {
+            assert!(
+                proxy.is_in(count),
+                "a delegated round names a proxy of the deployment"
+            );
+        }
+        if delegation != Delegation::Colocated && slot < self.first_unchosen() {
             // A round inside the leader's own chosen prefix: the repair of a
             // copy that a disk lost (CTRL), by the election's recovery or by
             // the repair probe. The delegation would carry a watermark above
@@ -117,13 +123,7 @@ impl ColocatedNode {
                 );
                 proxy
             }
-            Delegation::To(proxy) => {
-                assert!(
-                    proxy.is_in(count),
-                    "a delegated round names a proxy of the deployment"
-                );
-                Some(proxy)
-            }
+            Delegation::To(proxy) => Some(proxy),
         }
     }
 

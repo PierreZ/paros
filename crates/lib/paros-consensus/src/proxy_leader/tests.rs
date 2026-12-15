@@ -249,6 +249,42 @@ fn the_watermark_forgets_the_rounds_below_it() {
     assert!(proxy.is_pending(Slot(6), ballot(3, 2)));
 }
 
+/// A watermark at the proxy's own ballot forgets that ballot's rounds below
+/// it, pending and done, and counts each; a ballot left with no round is
+/// dropped.
+#[test]
+fn a_watermark_at_the_same_ballot_forgets_its_rounds_below_it() {
+    let b = ballot(1, 0);
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, b, 1, cmd(1)));
+    proxy.step(delegation(0, b, 2, cmd(2)));
+    proxy.step(accepted(0, b, 1, &cmd(1)));
+    proxy.step(accepted(1, b, 1, &cmd(1)));
+    let _ = drain(&mut proxy);
+    assert!(proxy.is_done(Slot(1), b));
+    // The leader's beat says slots 0 to 2 are chosen.
+    proxy.step(beat(0, b, Some(Slot(2))));
+    assert_eq!(proxy.watermark(), Slot(3));
+    assert!(!proxy.is_done(Slot(1), b));
+    assert!(!proxy.is_pending(Slot(2), b));
+    assert_eq!(proxy.counters().forgotten, 2);
+    assert!(
+        proxy.config_of(b).is_none(),
+        "a ballot with no round left is dropped"
+    );
+}
+
+/// The invariants catch a proxy whose watermark moved at a ballot it
+/// never heard.
+#[test]
+#[should_panic(expected = "the watermark moved at a ballot the proxy heard")]
+fn the_invariants_catch_a_watermark_above_the_highest_ballot() {
+    let mut proxy = ProxyLeader::new(ProxyId(0), &plain(&majority(&[0, 1, 2])));
+    proxy.step(delegation(0, ballot(1, 0), 1, cmd(1)));
+    proxy.forgot_at = ballot(2, 0);
+    proxy.assert_invariants();
+}
+
 /// On a matchmaker deployment a round is judged over the configuration
 /// its delegation carried, and over no other: neither the configuration
 /// the proxy started with nor the one of another ballot makes one vote a
