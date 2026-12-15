@@ -76,7 +76,7 @@ The leader now handles two messages per command, not `3f + 4` ([SRSM §3.1]).
   (`ProxyLeader::tick`). Skipping a beat is safe.
 - **A proxy that crashed or never answers.** The leader never delegates a round again. When
   the log stalls for an election timeout, a new round opens (`node/recover.rs`, frankenpaxos's
-  `Recover`), and its ballot gives the slot the next proxy ([pipelining and
+  `Recover`), and its ballot gives the slot another proxy ([pipelining and
   recovery](pipelining-and-resend.md)). Liveness is the leader's, never a proxy's. A duplicate
   delegation at an open round re-fans-out (P2b-idempotent).
 - **A round no acceptor answers** (a slot every acceptor compacted past). The proxy evicts it
@@ -112,9 +112,9 @@ open, commits a value that no quorum chose (`specs/tla/node/`, control `proxy_be
 
 - Proxies are embarrassingly parallel: add them until they are not the bottleneck ([SRSM §3.1]).
 - A dead proxy costs a new round of the leader, never a stuck slot: the pair rule gives the slot
-  the next proxy.
+  another proxy.
 - More machines shorten the expected time to `f` failures ([SRSM §3.1]); a proxy's failure costs
-  only latency, because a new round of the leader moves its slots to the next proxy.
+  only latency, because a new round of the leader moves its slots to another proxy.
 
 ## 8. Costs
 
@@ -163,7 +163,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 - [SRSM §3.1] sends each `Phase2a` to a randomly selected proxy, and frankenpaxos moves a
   round-robin counter. paros uses `(slot + round) % proxy_count`, because the core has no RNG
-  and each new round must give a stalled slot the next proxy (`specs/tla/grid-recover/`); the
+  and each new round must give a stalled slot another proxy (`specs/tla/grid-recover/`); the
   driver may override it.
 - frankenpaxos's proxy sends to a thrifty `f + 1` subset. paros's proxy addresses the whole
   column or membership.
@@ -185,7 +185,7 @@ The rows that name `paros-roles` point to code at the git tag `v0.2.0-alpha.1`: 
 
 ## 11. Relatives
 
-- [Pipelining and recovery](pipelining-and-resend.md): the new round that moves a slot to the next proxy.
+- [Pipelining and recovery](pipelining-and-resend.md): the new round that moves a slot to another proxy.
 - [Grid quorums](grid-quorums.md): a proxy fans out to one column.
 - [Batchers and unbatchers](batchers.md): the other leader bottleneck.
 

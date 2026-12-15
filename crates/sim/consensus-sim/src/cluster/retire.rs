@@ -140,7 +140,11 @@ impl Cluster {
     /// beat, as rule 6 of `paros-controller` asks `may_retire` at each tick
     /// (`Cluster::finish_retirements`). Once the check of the node it waits
     /// for has passed, under the floor the node heard or under a leader's
-    /// effective floor, the node retires on that evidence at once. A leadership that
+    /// effective floor, the node retires on that evidence at once. It plays
+    /// the first operator only: when a reconfiguration that the operator
+    /// asked above the floor names the node, it drops the check, and the
+    /// second controller of a `Steer::Retiring` walk retires such a node
+    /// only by a random retire move. A leadership that
     /// a stalled slot replaces (`node/recover.rs`) seldom lasts until a
     /// random retire move comes back.
     pub(super) fn follow_check(&mut self, cx: &mut Cx<'_, Self>) {

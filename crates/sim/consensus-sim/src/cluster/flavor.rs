@@ -140,6 +140,12 @@ pub enum Steer {
     /// hands that member the bootstrap. In the other walks with handovers
     /// half the handovers starve a member later, at the first write.
     StarvedMember,
+    /// Steered toward an owner that crashes at the choice after it starved
+    /// a member: every handover that reaches its decree in the chaos starves
+    /// a member that lacks the bootstrap from there on (the other walks with
+    /// handovers starve one handover in two). The owner then crashes at the
+    /// choice, before its `Publishing` hands that member the bootstrap.
+    StarvedAtDecree,
     /// Steered toward a wipe of a matchmaker of a later generation: a crash
     /// of a matchmaker at generation 0 does not take the last spare, so a
     /// set that a handover brought in can still lose a disk. The other
@@ -552,6 +558,7 @@ impl Flavor {
                 reach::OWNER_CRASH_PUBLISHING,
                 reach::OWNER_CRASH_STARVED,
             ],
+            steer: Steer::StarvedAtDecree,
             ..Self::matchmakers()
         }
     }

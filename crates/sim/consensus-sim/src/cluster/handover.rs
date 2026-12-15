@@ -569,8 +569,7 @@ impl Cluster {
             reach::OWNER_SUPERSEDED
         );
         // A steer: once the first write closed at a majority, one time in
-        // two in the chaos (every time in a walk that must reach the crash
-        // after a starve), the network loses every bootstrap to one member
+        // two in the chaos (every time in a `StarvedAtDecree` walk), the network loses every bootstrap to one member
         // that lacks it until the decree chooses the set, and then the owner
         // crashes, before its `Publishing` hands that member the bootstrap.
         // Only a new handover of the set to itself brings it in. A
@@ -578,7 +577,7 @@ impl Cluster {
         if self.flavor.steer != super::Steer::StarvedMember
             && matches!(step, ReconfigurerStep::Deciding { .. })
             && cx.phase() == Phase::Chaos
-            && (self.flavor.reach.contains(&reach::OWNER_CRASH_STARVED) || cx.rng().chance(1, 2))
+            && (self.flavor.steer == super::Steer::StarvedAtDecree || cx.rng().chance(1, 2))
         {
             let owner = self.owners[Self::index(index)]
                 .live

@@ -54,7 +54,7 @@
 //! - **Out: nothing durable.** Ephemeral state only: no `HardState`, no
 //!   `WriteOp`, no storage seam. A proxy that crashes reboots empty; a
 //!   round it held heals by a new round of the leader (`node/recover.rs`),
-//!   which gives the slot the next proxy by the pair rule.
+//!   which gives the slot another proxy by the pair rule (L30).
 //! - **A beat: [`ProxyLeader::tick`].** The driver calls it on each beat;
 //!   it evicts the rounds past their retention (below), then re-fans-out a
 //!   page of the open rounds. The leader sends no `Accept` again; the
@@ -80,7 +80,7 @@
 //!   `done` entry (a later delegation reopens the round fresh), and the
 //!   leader's new round remains the liveness: a replica that stalls on the
 //!   slot asks for it (`Message::Recover`, `node/recover.rs`), and the pair
-//!   rule gives the slot the next proxy. The threshold is driver policy
+//!   rule gives the slot another proxy (L30). The threshold is driver policy
 //!   (`DriverTunables::proxy_round_resends` in `paros`), never a constant
 //!   of this state machine; floor 1, since evicting a round after one
 //!   unanswered re-fan-out is always safe.
@@ -116,7 +116,7 @@
 //! configuration drawn from the pool). A delegation whose configuration
 //! the proxy cannot run (none above the belief, or one that names a node
 //! outside the pool) is ignored, never run over the old configuration; a
-//! new round of the leader gives the slot the next proxy. On plain Multi-Paxos the bootstrap
+//! new round of the leader gives the slot another proxy (L30). On plain Multi-Paxos the bootstrap
 //! configuration is the configuration for the proxy's whole life and every
 //! delegation carries `None`.
 //!
@@ -439,7 +439,7 @@ impl ProxyLeader {
     /// configuration. A delegation that carries none above the belief, or
     /// one outside the pool, is refused: its round would be judged over a
     /// configuration its ballot never registered. A new round of the
-    /// leader gives the slot the next proxy.
+    /// leader gives the slot another proxy (L30).
     ///
     /// # Panics
     ///
