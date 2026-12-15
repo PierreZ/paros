@@ -14,8 +14,8 @@
 - **A pure function decides.** `evaluate(view, spares, policy) -> Decision`, with `Steady`,
   `Order(..)` or `Hold(reason)`. The view holds the last feedback of each role and its age in
   ticks of the holder of the view.
-- **Five orders.** Three are calls of today to a node. `Reconfigure` replaces a silent acceptor
-  with a spare (`ColocatedNode::reconfigure`). `Retire` retires a node outside each
+- **Five orders.** Three are calls of today to a node. `Configure` replaces a silent acceptor
+  with a spare: the owner's order (`ColocatedNode::order_configuration`, §4.8.6). `Retire` retires a node outside each
   configuration in force, once the GC floor is effective (`check_retirement`, `may_retire`).
   `StepDown` deposes a leader that a stranded node keeps from retiring
   (`ColocatedNode::step_down`; §4.8.4, "A stranded node"). Two are acts of the controller
@@ -192,7 +192,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   first rule that applies gives the decision. A member is silent on two witnesses: the leader
   missed it for at least `Policy::silent_windows` windows in a row, and the member itself sent
   no fresh feedback. Each order needs fresh feedback from a matchmaker majority and from a
-  Phase-1 quorum of the configuration in force (rules 3, 4). A `Reconfigure` also needs the
+  Phase-1 quorum of the configuration in force (rules 3, 4). A `Configure` also needs the
   fresh nodes to be a Phase-1 quorum of the new configuration that holds a Phase-2 quorum of
   each of its columns (rule 13).
 - **A proven leadership (step 5, PR #1575 (proven leadership)).** `ColocatedNode::reconfigure`
@@ -209,7 +209,7 @@ Steps 1 to 6 of #1564 (journal controller, version 1) built version 1. Each item
   retires: rule 6 orders no more once the matchmakers checked the node at the floor in force (a check at an earlier floor does not count).
   Rule 6 is read after rules 7 to 14 (decided 2026-12-03, #1589 (a retirement check that never
   ends hides a silent member), option 1 of the issue): a `Retire` never takes the place of a
-  `Reconfigure`. A check needs each matchmaker of the set in force, so a matchmaker that does
+  `Configure`. A check needs each matchmaker of the set in force, so a matchmaker that does
   not answer kept rule 6 true in each round and starved rules 10 to 14. The walk holds a
   matchmaker down from the calm until the member is replaced, in half its seeds. The oracle of goal 2
   (`HEALED`) judges each seed at the end of the settle rounds: each member of the configuration in
@@ -356,6 +356,15 @@ the stored configuration)).
   first.
 - An order is bound to no ballot. The next configuration the node hears (a leadership's beat, a
   probe) replaces it, so the controller sends it again until it is in force.
+- The controller gives its order to the leader it sees (rule 14, `Order::Configure`), fenced by
+  the ballot that the leader's configuration is bound to (`since`; a driver may compare the
+  leader's ballot too), so a late order never moves a configuration that the view did not see.
+  An election that a node wins binds its configuration to the new ballot, so the fence also
+  drops an order for a leadership that ended. The leader stores the order once its move starts,
+  so a leader that restarts in the middle of the move campaigns with the new configuration; a
+  move it refuses stores nothing. The controller keeps nothing on disk: it derives each order
+  from its view again, so it orders again while its rules still want a move, and a controller
+  that restarts, or a second controller, orders from the same feedback (#1778).
 - A node whose retirement was checked never campaigns. The retirement guard stays: a check at
   every matchmaker of the set in force, and the matchmakers refuse each later registration that
   names the node (`specs/tla/owner-config/`, #1776 (TLA+ owner-chosen configurations): the

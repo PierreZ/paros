@@ -11,7 +11,7 @@ use std::time::Duration;
 use moonpool_buggify::hint;
 use paros_consensus::journal::{Command, Control, Entry, Outcome};
 use paros_consensus::membership::{AcceptorConfig, QuorumSystem};
-use paros_consensus::node::{ProposeResult, ReconfigureRefusal, ReconfigureResult};
+use paros_consensus::node::{OrderResult, ProposeResult, ReconfigureRefusal};
 use paros_consensus::quorum_read::ReadOpen;
 use paros_consensus::replica::LogRead;
 use paros_consensus::{Ballot, ColocatedNode, NodeId, Slot, WriteOp};
@@ -420,8 +420,14 @@ where
         })
     }
 
-    /// The operator moves the journal onto `members`, if the configuration
-    /// in force is still bound to `since` and no move is under way.
+    /// The owner's order (an operator or a controller, #1778 (the
+    /// controller orders acceptor configurations)): this leader takes
+    /// `members` as the configuration of its next rounds, if the
+    /// configuration in force is still bound to `since` and no move is
+    /// under way. The core stores the order durably once the move starts
+    /// (`ColocatedNode::order_configuration`), so a leader that restarts in
+    /// the middle of the move campaigns with it; a refused order stores
+    /// nothing, so the refusal still means that nothing changed.
     fn reconfigure(&mut self, since: Ballot, members: Vec<NodeId>) -> ClientAnswer {
         let now = match self.members() {
             Ok(now) => now,
@@ -437,13 +443,15 @@ where
             return ClientAnswer::ChangeRefused(ChangeRefusal::UnknownMember);
         };
         let from = now.members;
-        match self.core.reconfigure(&config) {
-            ReconfigureResult::Started(ballot) => {
+        match self.core.order_configuration(&config) {
+            OrderResult::Started(ballot) => {
                 self.declare_reconfiguration(&from, config.members());
                 ClientAnswer::Reconfiguring(ballot)
             }
-            ReconfigureResult::NotLeader(hint) => ClientAnswer::NotLeader(hint),
-            ReconfigureResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
+            // A leader that already runs the configuration has nothing to
+            // move.
+            OrderResult::Stored => ClientAnswer::ChangeRefused(ChangeRefusal::Unchanged),
+            OrderResult::Refused(refusal) => ClientAnswer::ChangeRefused(match refusal {
                 ReconfigureRefusal::Unchanged => ChangeRefusal::Unchanged,
                 ReconfigureRefusal::Retired => ChangeRefusal::Retired,
                 ReconfigureRefusal::UnknownMember

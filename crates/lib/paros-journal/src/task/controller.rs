@@ -419,7 +419,7 @@ impl<'a, N: Network> Controller<'a, N> {
     async fn carry(&mut self, order: Order) {
         let id = self.next_call;
         let (to, call) = match order {
-            Order::Reconfigure {
+            Order::Configure {
                 leader,
                 since,
                 config,
@@ -482,7 +482,7 @@ impl<'a, N: Network> Controller<'a, N> {
 fn mark_decision(decision: &Decision) {
     match decision {
         Decision::Steady => probe!(reachable, "paros-journal: controller: steady"),
-        Decision::Order(Order::Reconfigure { .. }) => {
+        Decision::Order(Order::Configure { .. }) => {
             probe!(
                 reachable,
                 "paros-journal: controller: order a move onto a spare"
@@ -793,7 +793,7 @@ mod tests {
     fn a_reconfiguration_refused_as_retired_drops_its_spare() {
         let config = journal();
         let mut controller = controller(&config);
-        done(controller.carry(Order::Reconfigure {
+        done(controller.carry(Order::Configure {
             leader: NodeId(1),
             ballot: Ballot::zero(),
             since: Ballot::zero(),
@@ -836,7 +836,7 @@ mod tests {
             next_call: first_call(&Fixed(3)),
             ..controller(&config)
         };
-        done(first.carry(Order::Reconfigure {
+        done(first.carry(Order::Configure {
             leader: NodeId(1),
             ballot: Ballot::zero(),
             since: Ballot::zero(),
@@ -854,7 +854,7 @@ mod tests {
             next_call: first_call(&Fixed(1 << 40)),
             ..controller(&config)
         };
-        done(second.carry(Order::Reconfigure {
+        done(second.carry(Order::Configure {
             leader: NodeId(1),
             ballot: Ballot::zero(),
             since: Ballot::zero(),

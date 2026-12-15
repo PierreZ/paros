@@ -767,7 +767,7 @@ fn item_m2_comes_after_a_reconfiguration_and_before_a_retirement() {
     }
     assert!(matches!(
         evaluate(&view, &offer(&[4], &[3]), &POLICY),
-        Decision::Order(Order::Reconfigure { .. })
+        Decision::Order(Order::Configure { .. })
     ));
     // Node 4 waits for a retirement at an effective floor: the handover
     // first, since the check needs every member of the set.
@@ -1242,7 +1242,7 @@ fn silent_three(spares: &[u64]) -> (AcceptorConfig, View) {
 }
 
 fn reconfigure_to(config: AcceptorConfig) -> Decision {
-    Decision::Order(Order::Reconfigure {
+    Decision::Order(Order::Configure {
         leader: NodeId(1),
         ballot: LEADS,
         since: SINCE,
@@ -1448,7 +1448,7 @@ fn rule_14_keeps_the_counts_of_proxy_leaders_and_replicas() {
 #[test]
 fn rule_14_names_the_leadership_that_the_view_saw() {
     let (_, view) = silent_three(&[4]);
-    let Decision::Order(Order::Reconfigure {
+    let Decision::Order(Order::Configure {
         leader,
         ballot,
         since,
