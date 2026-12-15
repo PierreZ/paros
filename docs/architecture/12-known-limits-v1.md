@@ -232,7 +232,10 @@ when its part is built again.
   meets one of them needs a majority of it (#1803 (keep a started move protected)). A stale
   campaign (a node outside the configuration in force, with an old stored configuration) can
   register an old configuration above the floor of the leader, so a configuration that the
-  leader dropped can be needed again. Five gaps stay:
+  leader dropped can be needed again. The caller that books a move (an operator's handle, a
+  journal controller) declares the target before the call leaves, because the leader declares
+  the move only once the call reaches it, and a target wiped in between is registered with a
+  lost majority. Six gaps stay:
   - Only the node that registered a configuration ends its shard, from what it remembers. A
     node that restarts forgets its registrations, so their shards stay declared until it
     registers the same configuration again, and a node that retired or lost its disk never
@@ -248,6 +251,9 @@ when its part is built again.
   - A registration shard has no records, so a call that adds a host counts it as a copy. A
     host that a wipe hit before that call counts as a whole copy. A host whose wipe is
     decided but not landed at the call counts as lost, and stays lost: no later call adds it.
+  - A booking whose call got no answer stays declared until its caller books again (the call
+    can still start), and a controller's booking stays until its rules are steady. This
+    protects more than the journal needs, never less.
   - The last call of a shard wins. A deposed leader that does not know it yet declares its view
     again every `RENEW_BEATS` beats, until CheckQuorum makes it step down (within two windows of
     its clock). In that time its view replaces the view of the true leader.

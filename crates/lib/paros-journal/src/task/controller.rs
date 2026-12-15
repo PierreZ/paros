@@ -35,6 +35,7 @@ use paros_controller::{Decision, HoldReason, Learner, Order, Policy, Spares, Vie
 use crate::config::{Address, JournalConfig, Role};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, first};
+use crate::shard;
 use crate::task::TaskError;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Feedback, Packet};
 
@@ -338,6 +339,12 @@ impl<'a, N: Network> Controller<'a, N> {
         let spares = self.spares();
         let decision = evaluate(&self.view, &spares, &self.policy);
         mark_decision(&decision);
+        if decision == Decision::Steady {
+            // The configuration in force is the one the rules want: a move
+            // this controller booked started (its leader declares it) or
+            // will never start.
+            shard::end_booking(self.config, &self.me);
+        }
         if let Decision::Order(order) = decision {
             self.carry(order).await;
         }
@@ -433,6 +440,14 @@ impl<'a, N: Network> Controller<'a, N> {
                 assert!(!config.has_proxies(), "the journal has no proxy leader");
                 assert!(!config.has_replicas(), "the journal has no replica");
                 let members = config.members().to_vec();
+                if moonpool_buggify::shard::is_active() {
+                    // The target keeps a majority from the moment this
+                    // controller books it, before the call reaches the
+                    // leader ([`crate::shard`]).
+                    let hosts =
+                        shard::hosts(self.config, &members, &|a: &Address| self.network.host(a));
+                    shard::declare_booking(self.config, &self.me, &hosts);
+                }
                 let adds = members
                     .iter()
                     .filter(|id| self.config.spares().contains(id))

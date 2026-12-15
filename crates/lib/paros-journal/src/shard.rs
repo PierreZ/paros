@@ -27,7 +27,12 @@
 //!   registration can reach only some matchmakers, and a later leader whose
 //!   campaign met none of them declares its own view in the shard of the
 //!   nodes, while every later campaign that meets one of them needs a
-//!   majority of the configuration (MMP §3.2). A leader declares again
+//!   majority of the configuration (MMP §3.2). The caller that books a
+//!   move (an operator's handle, a journal controller) declares its target
+//!   in a shard of its own ([`booking`]) before the call leaves, since the
+//!   leader declares the move only once the call reaches it: the handle
+//!   ends it at an answer, and the controller once its rules are steady. A
+//!   leader declares again
 //!   when its view changes, and every [`RENEW_BEATS`] beats, so that a late
 //!   call of a deposed leader stands only for a short time.
 //!
@@ -53,7 +58,8 @@
 //! to [`RENEW_BEATS`] beats, the shard of a registration that a node
 //! restarted, retired or lost its disk after stays declared, and a floor
 //! can end the shard of a move while a matchmaker still holds its target
-//! as the effective configuration: these are entries of
+//! as the effective configuration, and a booking whose call got no answer
+//! stays until its caller books again: these are entries of
 //! `docs/architecture/12-known-limits-v1.md`.
 
 use std::collections::BTreeMap;
@@ -95,6 +101,28 @@ pub fn older(journal: JournalId, index: usize) -> String {
 #[must_use]
 pub fn matchmakers(journal: JournalId) -> String {
     format!("journal {} matchmakers", journal.0)
+}
+
+/// The name of the shard of the move that the caller at `by` asked of
+/// `journal` last: an operator's handle or a journal controller.
+#[must_use]
+pub fn booking(journal: JournalId, by: &Address) -> String {
+    format!("journal {} booking by {by}", journal.0)
+}
+
+/// Declares the target of the move that the caller at `by` asks for, its
+/// hosts `hosts`, which must keep a majority, before the call leaves.
+pub(crate) fn declare_booking(config: &JournalConfig, by: &Address, hosts: &[String]) {
+    shard!(
+        booking(config.journal, by),
+        keep = Keep::Majority,
+        members = hosts
+    );
+}
+
+/// Ends the shard of the move that the caller at `by` asked for.
+pub(crate) fn end_booking(config: &JournalConfig, by: &Address) {
+    shard!(booking(config.journal, by), gone);
 }
 
 /// The name of the shard of the configuration `members` that `node` of

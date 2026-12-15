@@ -39,6 +39,7 @@ use paros_consensus::{Ballot, NodeId};
 use crate::config::{Address, JournalConfig};
 use crate::ports::{Clock, Network, Random};
 use crate::race::{First, Mailbox, first};
+use crate::shard;
 use crate::wire::{ChangeRefusal, ClientAnswer, ClientCall, Members, Packet, RetireWait};
 
 pub use paros_journal_port::{Page, Written};
@@ -307,7 +308,30 @@ impl<N: Network, C: Clock> Handle<N, C> {
         if !inside(&members, &self.inner.config.nodes) {
             return Err(CallError::ChangeRefused(ChangeRefusal::UnknownMember));
         }
-        match self.ask(ClientCall::Reconfigure { since, members }).await? {
+        let inner = &self.inner;
+        if moonpool_buggify::shard::is_active() {
+            // The target keeps a majority from the moment the caller books
+            // it: the leader declares the move only once the call reaches
+            // it, and a target that loses its majority in between binds
+            // every later campaign once it is registered ([`crate::shard`]).
+            let hosts = shard::hosts(&inner.config, &members, &|a: &Address| {
+                inner.network.host(a)
+            });
+            shard::declare_booking(&inner.config, &inner.me, &hosts);
+            probe!(
+                reachable,
+                "paros-journal: a caller declares the move it books"
+            );
+        }
+        let answer = self.ask(ClientCall::Reconfigure { since, members }).await;
+        if !matches!(answer, Err(CallError::Unknown)) {
+            // A started move is declared by its leader before the answer
+            // leaves, and a refused one starts never. A call with no answer
+            // can still start: its booking stays until this handle books
+            // again.
+            shard::end_booking(&inner.config, &inner.me);
+        }
+        match answer? {
             ClientAnswer::Reconfiguring(ballot) => Ok(ballot),
             ClientAnswer::ChangeRefused(refusal) => Err(CallError::ChangeRefused(refusal)),
             answer => Err(CallError::Unexpected(answer)),

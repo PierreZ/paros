@@ -53,7 +53,10 @@ data; both do nothing outside a simulation. With the `assertions` feature
   node and configuration), which it ends once a garbage-collection floor
   above the highest ballot that registered it is effective (`passed`): a
   later leader that never heard the registration replaces the shard of
-  the nodes. Only the owner of the matchmaker set (a journal controller)
+  the nodes. The caller that books a move (`Handle::reconfigure`, the
+  controller's `Configure` order) declares the target first (`booking`,
+  one for each caller): the handle ends it at an answer, the controller
+  when its rules are steady. Only the owner of the matchmaker set (a journal controller)
   declares the matchmaker shard, once its decree chose a set: the members
   of the new set that hold the bootstrap, then every member (Pierre,
   2026-12-14, #1764 (adopt the fault engine): the leader alone declares the
