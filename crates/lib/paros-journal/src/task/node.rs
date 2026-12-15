@@ -84,6 +84,10 @@ struct Node<'a, S, N> {
     declared: Option<Declared>,
     /// The beats since this node last declared as the leader.
     beats_since_declared: u64,
+    /// The moves that this node started in this run of its task, by the
+    /// ballot of each, whose target shard it declared and did not end yet
+    /// ([`crate::shard`]).
+    started_moves: BTreeSet<Ballot>,
     /// The floors at which an operator's retirement asked the matchmakers
     /// to check this node. The node retires on its own once `may_retire`
     /// holds on one of them: the controller orders no more `Retire` once
@@ -186,6 +190,7 @@ where
         next_read: 0,
         declared: None,
         beats_since_declared: 0,
+        started_moves: BTreeSet::new(),
         retiring: BTreeSet::new(),
     };
     let tick = config.tunables.tick;
@@ -279,6 +284,7 @@ where
     /// declares again when it leads again.
     fn declare(&mut self) {
         self.declare_view(false);
+        self.end_passed_moves();
     }
 
     /// [`Self::declare`], also when the view did not change: the feedback
@@ -287,6 +293,7 @@ where
     /// deposed leader declared its view since ([`crate::shard`]).
     fn declare_now(&mut self) {
         self.declare_view(true);
+        self.end_passed_moves();
     }
 
     /// Declares the view of this leader: when `always`, or when it changed,
@@ -336,14 +343,13 @@ where
     /// this node is a candidate and declares nothing. It forgets what it
     /// declared as the leader, so that it declares again when it leads.
     ///
-    /// The target also gets a shard of its own, for the rest of the run.
-    /// The registration of the target can sit at a minority of the
-    /// matchmakers. A later leader whose campaign met none of them declares
-    /// its own view in place of this one. But each later campaign that
-    /// meets one of them needs a majority of the target (MMP §3.2), or
-    /// adopts it as the effective configuration. No floor ends that: the
-    /// effective configuration of a matchmaker survives its garbage
-    /// collection.
+    /// The target also gets a shard of its own, which this node ends only
+    /// once a garbage-collection floor above `ballot` is effective
+    /// ([`Self::end_passed_moves`]). Until then, the registration of the
+    /// target can sit at a minority of the matchmakers: a later leader
+    /// whose campaign met none of them declares its own view in place of
+    /// this one, while every later campaign that meets one of them needs a
+    /// majority of the target (MMP §3.2).
     fn declare_reconfiguration(&mut self, ballot: Ballot, from: &[NodeId], target: &[NodeId]) {
         if !moonpool_buggify::shard::is_active() {
             return;
@@ -357,7 +363,24 @@ where
             reachable,
             "paros-journal: a node declares the shard of its move"
         );
+        self.started_moves.insert(ballot);
         self.declared = None;
+    }
+
+    /// Ends the shard of each move that this node started and that a
+    /// garbage-collection floor passed: the one this node made effective
+    /// as the leader, or the highest one a leader's beat carried.
+    fn end_passed_moves(&mut self) {
+        let floor = self
+            .core
+            .gc_effective()
+            .map(|(floor, _)| floor)
+            .max(self.core.gc_floor_heard());
+        for ballot in shard::passed(&self.started_moves, floor) {
+            probe!(reachable, "paros-journal: a floor ends the shard of a move");
+            shard::end_move(self.config, self.id, ballot);
+            self.started_moves.remove(&ballot);
+        }
     }
 
     /// The operator asks this node to retire. It retires when
