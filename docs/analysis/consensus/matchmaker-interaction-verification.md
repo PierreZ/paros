@@ -34,15 +34,15 @@ it only above `last_member_ballot`, the highest ballot a configuration naming it
 to. That scalar is volatile. Does a reboot open a window in which a node that is still a
 member accepts its own retirement?
 
-**What enforces it.** `ColocatedNode::may_retire` (`crates/lib/paros-consensus/src/node/gc.rs:254`)
+**What enforces it.** `ColocatedNode::may_retire` (`crates/lib/paros-consensus/src/node/gc.rs`)
 requires four things: matchmakers, not an acceptor of the configuration the node believes
 in force, not the leader, and `watermark > last_member_ballot`. `last_member_ballot` is
-raised by `record_membership` (`crates/lib/paros-consensus/src/node/helpers.rs:69`) from every
+raised by `record_membership` (`crates/lib/paros-consensus/src/node/helpers.rs`) from every
 assignment to `acceptors_since` — `learn_config`, `try_become_leader`, a handoff install
 (`node/handoff.rs:558`) and the adoption of an effective configuration
 (`node/matchmaking.rs:417`) — and the invariant checker pins that a member's fence is at
 least the ballot its configuration is bound to (`node/invariants.rs:114`). It boots at
-`Ballot::zero()` (`crates/lib/paros-consensus/src/node/boot.rs:102`), beside the volatile `acceptors`
+`Ballot::zero()` (`crates/lib/paros-consensus/src/node/boot.rs`), beside the volatile `acceptors`
 that regresses to the bootstrap configuration.
 
 **Reading.** The window exists in the code and is exactly this: a node pulled in by a
@@ -105,7 +105,7 @@ the explorer is still the runner most likely to land in the state again.
 ## 2. Registry paging as protocol
 
 **The concern.** A matchmaker's history answer is paged (`REGISTRY_PAGE = 64`,
-`crates/lib/paros-consensus/src/matchmaker.rs:158`) and the candidate re-asks from a cursor. Paging
+`crates/lib/paros-consensus/src/matchmaker.rs`) and the candidate re-asks from a cursor. Paging
 is protocol, not transport: a page lost, duplicated, reordered, or answered from a registry
 that moved between two pages must never let a campaign close with a hole in `H_b`, and must
 never wedge it.
@@ -113,7 +113,7 @@ never wedge it.
 **What enforces it.** `Matchmaker::page` (`matchmaker.rs:562`) answers at most
 `REGISTRY_PAGE` records from `max(cursor, watermark)` and names the next cursor only when
 the page was full (`matchmaker.rs:439–443`). The candidate's `Matchmaking::accepts`
-(`crates/lib/paros-consensus/src/matchmaking.rs:238`) folds a page only from a matchmaker it asked,
+(`crates/lib/paros-consensus/src/matchmaking.rs`) folds a page only from a matchmaker it asked,
 at the cursor it owes (`page_next`, `matchmaking.rs:150`), and the fold maxes every reply's
 watermark into the closing one, above which the union is filtered at closure.
 
@@ -175,7 +175,7 @@ one. #134's P1 found that GC pruned its record. Two things must now hold: GC nev
 it, and a handover carries it into the successor generation.
 
 **What enforces it.** `MatchmakerHardState::effective` is a durable monotone scalar
-(`crates/lib/paros-consensus/src/matchmaker/state.rs:112–121`), folded as a max on every
+(`crates/lib/paros-consensus/src/matchmaker/state.rs`), folded as a max on every
 registration and carried in every `Registered` reply; `advance_gc_watermark`
 (`matchmaker.rs:530`) moves the window's floor and leaves the scalar alone; the freeze reply
 carries it (`ReconfigureReply::Stopped { effective }`, `matchmaker/message.rs:316`) and the
@@ -200,7 +200,7 @@ is an arm, not a rewrite. Paxos safety needs every Phase-1 quorum to intersect e
 Phase-2 quorum, not each phase's quorums to intersect each other, so the split is only safe
 if every tally is tagged with the phase whose claim it makes. Is any site tagged wrong?
 
-**The rule** (the *Doctrine* of `crates/lib/paros-consensus/AGENTS.md`): Phase 1 wherever a tally concludes what
+**The rule** (`crates/lib/paros-consensus/AGENTS.md`, *Every quorum question crosses `membership/`*): Phase 1 wherever a tally concludes what
 an *earlier* ballot could have chosen; Phase 2 wherever it claims no *later* ballot decided
 behind it. Matchmaker quorums are majorities only (`MatchmakerSet::has_quorum`), and the
 decree builds a `QuorumSystem::Majority` over the set it replaces.

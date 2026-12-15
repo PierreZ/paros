@@ -29,7 +29,8 @@ not change the consensus core.
 - A rule that changes updates the table in the doc of `rules.rs`, a test in `rules/tests.rs`,
   the card `docs/knowledge/concepts/journal-controller.md` and `docs/design/journal-controller.md`.
 - The walk that judges the controller is the `healing` flavor of `consensus-sim`
-  (`src/cluster/control.rs`, the oracles of `src/oracle/healed.rs`).
+  (`crates/sim/consensus-sim/src/cluster/control.rs`, the oracles of
+  `crates/sim/consensus-sim/src/oracle/healed.rs`).
 
 ## Tests & gates
 

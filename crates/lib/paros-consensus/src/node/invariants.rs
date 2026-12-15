@@ -271,8 +271,8 @@ impl ColocatedNode {
         );
     }
 
-    /// The `None` arm (the *Doctrine* of the crate's
-    /// `AGENTS.md`): a plain deployment hears no GC floor and queues no
+    /// The `None` arm (the crate's `AGENTS.md`,
+    /// *Plain Multi-Paxos is the `None` arm*): a plain deployment hears no GC floor and queues no
     /// matchmaker or GC request. The `Ready` getters and the floor's getter
     /// check the same, but only when a driver calls them.
     fn assert_plain_arm_invariants(&self) {

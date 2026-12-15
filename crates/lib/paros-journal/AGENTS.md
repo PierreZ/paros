@@ -17,7 +17,7 @@ data; both do nothing outside a simulation. With the `assertions` feature
   storage, a write applied across a move. journal-sim's must-reach list
   names each one, and its night fails when no seed reached one: a new
   probe goes on that list in the same pull request (the test
-  `tests/must_reach.rs` of journal-sim fails without it). An answer that
+  `crates/sim/journal-sim/tests/must_reach.rs` fails without it). An answer that
   no run can reach gets no probe, and its match arm says why.
 
 - `src/config.rs` → `JournalConfig` (the id, the address of each task, the

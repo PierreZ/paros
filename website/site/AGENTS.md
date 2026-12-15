@@ -23,9 +23,7 @@ in the repository; the old service is named only as "at the tag". No long book p
 | `/engineering/` | `src/pages/engineering/*` + `public/engineering.js` | how paros is made safe (#1361 (safety case)): the safety case (`index.astro`: one row per safety claim of `paros-consensus` and of the layered parosd (#1444 (Engineering pages), part 1: each model of #1409 adds its row in the pull request that merges the model), with its model and invariant, trace spec, walk and oracle, the controls and mutants that must die, and its state: checked, model only or open, with the issue; the open rows stay), one page each for TLA+ models (`tla.md`), simulation (`simulation.md`) and mutants and assertions (`mutants.md`), and grid quorums with its live widget. A figure on these pages comes from a dated run, with its date |
 | `/parosd/` | `src/pages/parosd/index.astro` | the service that paros is for (#1439 (the parosd page group)): what it will be, the goals of paros (read at build time from the table of `docs/design/goals.md`, "The goals"), the limits (nothing of it is built), and how to run the version before the rewrite at the tag. One page: the design is in [`docs/architecture/` at 7c5f3ab](https://github.com/PierreZ/paros/tree/7c5f3ab/docs/architecture), and the page links it and copies no rule. The five design pages (layers, control, machines, names and tokens, universe) left on 2026-12-03 and redirect to `/parosd/`. A page comes back when its code is built |
 
-The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349). The Journal
-pages left with the journal of design A on 2026-11-24 (at commit `1c225fd`); the
-journal is designed again in a new plan, after the shrink of the core.
+The top bar (`src/nav.ts`) is `Paxos · Consensus · parosd · Engineering` (#1349).
 
 Old URLs (the Zola book, the mdbook `.html` pages, `/play/`, `/sandbox/`, `/playground/`,
 `/docs/`, the old `/parosd/*` pages, the removed Engineering pages) redirect in

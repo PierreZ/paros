@@ -74,7 +74,7 @@ target/campaigns/nightly judge *.hits
 `src/must_reach.rs` holds the list; this table is the same list, and the
 test `tests/must_reach.rs` fails when the two differ. A **mark** is the
 message of a coverage mark that moonpool counts: a `probe!` of
-paros-journal (`src/probe.rs` there) or of paros-consensus, or an
+paros-journal (`crates/lib/paros-journal/src/probe.rs`) or of paros-consensus, or an
 `assert_sometimes!` of journal-sim. A **count** is a kind of answer, event
 or `shard!` declaration that the workload counts. Every input class of
 `src/inputs.rs` (`CLASSES`) is on the list too.

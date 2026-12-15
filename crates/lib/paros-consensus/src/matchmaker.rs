@@ -14,7 +14,7 @@
 //! persist-before-reply ordering is structural rather than remembered. It is a
 //! **separate handle the caller drives**: [`crate::ColocatedNode`] never steps a
 //! matchmaker message, and a cluster deployed without matchmakers never
-//! constructs one (see the *Doctrine* of the crate's `AGENTS.md`).
+//! constructs one (see the crate's `AGENTS.md`, *Plain Multi-Paxos is the `None` arm*).
 //!
 //! # Keying: one ballot, one proposer
 //!

@@ -8,13 +8,15 @@ on:
   push:
     branches: ["main"]
   pull_request:
+    branches: ["main"]
 
 permissions:
   contents: read
 
+# A new push cancels a pull request's older run, never a run on main.
 concurrency:
-  group: docs-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   paths:
@@ -22,5 +24,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+      - name: The check finds a dead path in its fixture
+        run: python3 scripts/check-doc-paths.py --self-test
       - name: Every path that a document names exists
         run: python3 scripts/check-doc-paths.py
