@@ -55,8 +55,8 @@ pub struct Disk {
     /// The acceptor's votes and their floor.
     records: BTreeMap<Slot, (Ballot, Command)>,
     first_slot: Slot,
-    /// The replica's learned log, its floor and its rotted records. An
-    /// acceptor only votes; the learned log is a copy of its own.
+    /// The replica's learned log, its floor and its rotted records: a copy
+    /// apart from the acceptor's records.
     learned: BTreeMap<Slot, (Ballot, Command)>,
     learned_first: Slot,
     learned_faulty: BTreeSet<Slot>,

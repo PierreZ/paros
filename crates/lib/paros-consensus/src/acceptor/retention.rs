@@ -3,10 +3,9 @@
 //! A module, not a role. The floor belongs to the acceptor's windows (the
 //! records and the faulty set both raise it), and the role that moves
 //! durable state emits the write that makes it durable, so the op stays a
-//! method of [`Acceptor`]. An acceptor never learns (Compartmentalized Paxos
-//! §3.3): the caller hands it a slot below which every slot is chosen and
-//! held by replicas, and the acceptor drops its votes there
-//! (`specs/tla/replica-watermark/`, `RaiseFloor`).
+//! method of [`Acceptor`]. The caller hands it a slot below which every
+//! slot is chosen and held by the replica's learned log, and the acceptor
+//! drops its votes there (`specs/tla/replica-watermark/`, `RaiseFloor`).
 
 use super::Acceptor;
 use crate::contract::write::WriteOp;

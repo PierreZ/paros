@@ -1,6 +1,6 @@
 //! The replica's **learned log** ([`LearnedLog`]): the records of the slots a
-//! replica learned chosen, apart from any acceptor's votes. Compartmentalized
-//! Paxos §3.3: an acceptor only votes, a replica learns. A
+//! replica learned chosen, apart from any acceptor's votes (Compartmentalized
+//! Paxos §3.3: a replica learns). A
 //! [`ReplicaNode`](crate::ReplicaNode) keeps one, and so does the replica half
 //! of a [`ColocatedNode`](crate::ColocatedNode); no rule of the acceptor half
 //! reads it.
@@ -147,7 +147,9 @@ impl LearnedLog {
             command: command.clone(),
         });
         self.hold(slot, (ballot, command.clone()));
-        self.faulty.remove(&slot);
+        if self.faulty.remove(&slot) {
+            probe!(reachable, "learn: a learn heals a faulty learned record");
+        }
         assert!(
             !self.faulty.contains(&slot),
             "a learned slot is no longer faulty"

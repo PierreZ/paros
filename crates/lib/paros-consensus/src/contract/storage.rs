@@ -57,8 +57,8 @@ pub trait Storage {
 
     /// The `(ballot, command)` the replica learned chosen at `slot`, if any
     /// ([`WriteOp::Learned`](crate::WriteOp::Learned)). The learned log is
-    /// apart from the acceptor's records: an acceptor only votes, a replica
-    /// learns (Compartmentalized Paxos §3.3).
+    /// apart from the acceptor's records (Compartmentalized Paxos §3.3: a
+    /// replica learns).
     fn learned(&self, slot: Slot) -> Option<(Ballot, Command)>;
 
     /// The replica's floor: the first slot the learned log still keeps

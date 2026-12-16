@@ -1047,3 +1047,98 @@ fn tlc_refuses_the_edited_retirement_traces() {
 fn tlc_refuses_the_edited_handover_traces() {
     refuses_the_cluster_edits(Spec::Handover, &Flavor::handover());
 }
+
+/// The record of a learn comes first: the walk writes the record of a
+/// learn before the learn in its batch, and the model's `Learn` asks for it
+/// (`LearnRecordsHeld`). The control: a trace of `spec` with the record
+/// before a learn dropped. TLC refuses the learn, or an event after it.
+fn learn_needs_its_record(spec: Spec, flavor: &Flavor) {
+    let check = spec.check();
+    require_tlc(&check);
+    // The walks of `flavor` from seed 1 on, encoded for `spec`: the first
+    // one with a learn that needs its record is the control. The traces
+    // that [`recorded`] keeps are picked by the rules of `spec` and need not
+    // hold such a learn next to its record.
+    let traces = (1..301).filter_map(|seed| {
+        let run = cluster_walk_of(flavor.clone(), 150)
+            .replay(seed)
+            .unwrap_or_else(|failure| panic!("{failure}"));
+        let events = kept(spec, &run);
+        (events.len() <= 200).then(|| spec.trace(flavor, &events))
+    });
+    let dropped = traces.into_iter().find_map(|trace| {
+        let events = trace.events();
+        let field = |e: &moonpool_tla::Value, f: &str| match e {
+            moonpool_tla::Value::Record(r) => r.get(f).cloned(),
+            _ => None,
+        };
+        let is = |e: &moonpool_tla::Value, name: &str| field(e, "event") == Some(name.into());
+        // The node's last vote at the slot of record `k` before it holds
+        // another value, or there is none: a record that only raises the
+        // ballot of a held value leaves the value that a learn reads.
+        // `rules::records_new_value` asks the same of the walk's events;
+        // here the trace is already encoded as TLA+ values, so the test
+        // reads the fields of the encoding.
+        let new_value = |k: usize| {
+            let r = &events[k];
+            let held = events[..k].iter().rev().find(|e| {
+                field(e, "slot") == field(r, "slot")
+                    && ((is(e, "accept") && field(e, "acc") == field(r, "node"))
+                        || (is(e, "record") && field(e, "node") == field(r, "node")))
+            });
+            held.is_none_or(|e| field(e, "val") != field(r, "val"))
+        };
+        // A record of a new value that a later learn of its batch needs:
+        // the learn is of the same node and slot, and every event between
+        // them is of that node or of no node.
+        let k = (0..events.len()).find(|&k| {
+            let r = &events[k];
+            is(r, "record")
+                && new_value(k)
+                && (k + 1..events.len())
+                    .take_while(|&i| !is(&events[i], "restart"))
+                    .take_while(|&i| {
+                        ["node", "acc", "by", "owner"]
+                            .iter()
+                            .find_map(|f| {
+                                field(&events[i], f)
+                                    .filter(|v| matches!(v, moonpool_tla::Value::Str(_)))
+                            })
+                            .is_none_or(|n| Some(n) == field(r, "node"))
+                    })
+                    .any(|i| {
+                        is(&events[i], "learn")
+                            && field(&events[i], "node") == field(r, "node")
+                            && field(&events[i], "slot") == field(r, "slot")
+                    })
+        })?;
+        let mut edited = trace.prefix(0);
+        for (i, event) in events.iter().enumerate() {
+            if i == k {
+                continue;
+            }
+            let moonpool_tla::Value::Record(mut fields) = event.clone() else {
+                unreachable!("an event is a record")
+            };
+            let Some(moonpool_tla::Value::Str(name)) = fields.remove("event") else {
+                unreachable!("an event has a name")
+            };
+            edited.event(&name, fields);
+        }
+        Some((k, edited))
+    });
+    let (k, edited) = dropped.expect("a recorded trace has the record of a learn");
+    match check.check(&edited).expect("TLC gives a verdict") {
+        Verdict::Rejected(rejection) => assert!(
+            rejection.index >= k,
+            "{spec:?}: the learn after {k} whose record is gone is refused, not {}",
+            rejection.index
+        ),
+        other => panic!("{spec:?}: TLC takes a learn with no record: {other:?}"),
+    }
+}
+
+#[test]
+fn tlc_refuses_a_learn_with_no_record_on_multi_paxos() {
+    learn_needs_its_record(Spec::MultiPaxos, &Flavor::compaction());
+}

@@ -63,16 +63,22 @@
 //! `ColocatedNode` lets its acceptor half read the replica half, or the
 //! other way round, and what is left of it.
 //!
-//! **Gone:** a learn no longer writes a vote. `mark_chosen`
-//! (`node/learn.rs`) writes the replica's learned log
+//! **Gone:** the chosen log is no longer the acceptor's records.
+//! `mark_chosen` (`node/learn.rs`) writes the replica's learned log
 //! ([`WriteOp::Learned`]), the boot rebuilds the chosen prefix from it, and
-//! the promise and the votes do not move. Catch-up is served from the
-//! learned log (`serve_catchup`, `node/catch_up.rs`), so a node serves what
-//! its replica learned, as a `ReplicaNode` does.
+//! catch-up is served from it (`serve_catchup`, `node/catch_up.rs`), so a
+//! node serves what its replica learned, as a `ReplicaNode` does.
 //!
 //! **Still load-bearing, until the leader carries the replicas' watermark
-//! (`specs/tla/replica-watermark/`):**
+//! (`specs/tla/replica-watermark/`) and GC counts replicas (Matchmaker
+//! Paxos §3.5, scenario 3):**
 //!
+//! 0. **A learn writes a record of the chosen value.** `mark_chosen` also
+//!    hands the learn to the acceptor (`Acceptor::learn_chosen`): the
+//!    promise rises to the choosing ballot and the record of the slot
+//!    carries the chosen command. The GC fence (3 below) needs it: a later
+//!    Phase 1 of `C_b` must find the value of a slot that a Phase-2 quorum
+//!    of `C_b` reported chosen.
 //! 1. **The compaction floor moves only inside the chosen prefix.** A
 //!    decided `Truncate` is executed when the contiguous walk *applies* it
 //!    (`ColocatedNode::compact`, "compaction never drops an undecided

@@ -42,32 +42,36 @@ impl Cluster {
         let Some(&id) = cx.rng().pick(&ids) else {
             return;
         };
+        let mut faulty = faulty;
+        // A learned record rots beside the vote: the replica pulls it again
+        // from its peers. The rot of a vote below keeps its own odds.
         let disk = &self.node(id).disk;
-        // A record is a vote (`false`) or a learned record (`true`).
-        let votes = disk
-            .last_slot()
-            .into_iter()
-            .flat_map(|last| disk.first_slot().0..=last.0)
-            .map(|slot| (Slot(slot), false))
-            .filter(|(slot, _)| disk.accepted(*slot).is_some());
-        let learned = disk
+        let learned: Vec<Slot> = disk
             .learned_last()
             .into_iter()
             .flat_map(|last| disk.learned_first().0..=last.0)
-            .map(|slot| (Slot(slot), true))
-            .filter(|(slot, _)| disk.learned(*slot).is_some());
-        let readable: Vec<(Slot, bool)> = votes
-            .chain(learned)
-            .filter(|(slot, _)| !faulty.contains(slot))
+            .map(Slot)
+            .filter(|slot| disk.learned(*slot).is_some() && !faulty.contains(slot))
             .collect();
-        let Some(&(slot, is_learned)) = cx.rng().pick(&readable) else {
+        if let Some(&slot) = cx.rng().pick(&learned) {
+            sometimes!(true, reach::ROT_LEARNED);
+            self.node_mut(id).rot_learned(slot);
+            faulty.push(slot);
+        }
+        let disk = &self.node(id).disk;
+        let first = disk.first_slot().0;
+        let readable: Vec<Slot> = disk
+            .last_slot()
+            .into_iter()
+            .flat_map(|last| first..=last.0)
+            .map(Slot)
+            .filter(|slot| disk.accepted(*slot).is_some() && !faulty.contains(slot))
+            .collect();
+        let Some(&slot) = cx.rng().pick(&readable) else {
             return;
         };
-        sometimes!(is_learned, reach::ROT_CHOSEN);
-        if is_learned {
-            self.node_mut(id).rot_learned(slot);
-            return;
-        }
+        let chosen = disk.hard_state().chosen_index.is_some_and(|c| slot <= c);
+        sometimes!(chosen, reach::ROT_CHOSEN);
         self.node_mut(id).rot(slot);
         // A scrub finds the damage while the node runs, or it stays latent
         // until the next boot reads the disk.

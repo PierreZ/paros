@@ -223,6 +223,14 @@ pub enum ClusterEvent {
         cmd: Cmd,
         own: bool,
     },
+    /// `node` learned `cmd` chosen at `ballot` and `slot`, and wrote it as
+    /// its accepted record, below its promise (`mark_chosen`).
+    Record {
+        node: NodeId,
+        ballot: Ballot,
+        slot: Slot,
+        cmd: Cmd,
+    },
     /// `node`'s disk holds `cmd` chosen at `slot`.
     Learn { node: NodeId, slot: Slot, cmd: Cmd },
     /// `node` booted again from its disk (`Restart`). `upto` is the first
@@ -752,20 +760,24 @@ impl Tracer {
         if self.votes.insert((id, slot), vote) == Some(vote) {
             return;
         }
-        // An acceptor only votes, at or above its promise: a learn goes to
-        // the learned log, never to a vote.
-        assert!(
-            self.promise.get(&id).is_none_or(|p| *p <= ballot),
-            "node {id}: no vote lies below its promise"
-        );
-        self.raise(id, ballot);
-        events.push(ClusterEvent::Accept {
-            acceptor: id,
-            ballot,
-            slot,
-            cmd,
-            own: leads == Some(ballot),
-        });
+        if self.promise.get(&id).is_some_and(|p| *p > ballot) {
+            // No acceptor votes below its promise: this is a learn.
+            events.push(ClusterEvent::Record {
+                node: id,
+                ballot,
+                slot,
+                cmd,
+            });
+        } else {
+            self.raise(id, ballot);
+            events.push(ClusterEvent::Accept {
+                acceptor: id,
+                ballot,
+                slot,
+                cmd,
+                own: leads == Some(ballot),
+            });
+        }
     }
 
     /// The events of one batch that proxy `id` sends: a round it opened,

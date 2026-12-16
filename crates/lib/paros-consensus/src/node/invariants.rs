@@ -670,15 +670,20 @@ impl ColocatedNode {
             self.ballot.node == self.config.id,
             "an elected leader's ballot names its own node"
         );
-        // The #67/#88 allocator bound: the winning Phase 1 reported
-        // everything decided at or below this ballot (quorum
-        // intersection), and a slot learned chosen above it ends the
-        // leadership (`mark_chosen`), so the allocator sits at or past the
+        // The #67/#88 allocator bound, gated exactly like the note
+        // above: a still-Leader that learned a higher-ballot `Commit`
+        // (or replayed catch-up decided past it) can see the chosen
+        // prefix pass its allocator before any deposing message
+        // arrives — but while its ballot still covers its own promise,
+        // quorum intersection guarantees the winning Phase 1 reported
+        // everything decided, so the allocator sits at or past the
         // prefix.
-        assert!(
-            self.proposer.next_slot() >= self.first_unchosen(),
-            "a leader's next slot never falls inside the chosen prefix"
-        );
+        if self.ballot >= self.acceptor.promised() {
+            assert!(
+                self.proposer.next_slot() >= self.first_unchosen(),
+                "a leader's next slot never falls inside the chosen prefix"
+            );
+        }
         assert!(
             self.proposer
                 .rounds()

@@ -13,8 +13,10 @@ restart          pass       ci
 grid             pass       ci
 reach            violation  ci
 reach_noop       violation  ci
+reach_record     violation  ci
 alloc_prefix     violation  ci
 pick_lowest      violation  ci
+record_any       violation  ci
 # Matchmaking on a move from {a1} to {a2}; the retirement with three
 # matchmakers.
 mm               pass       ci

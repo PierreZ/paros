@@ -468,11 +468,10 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
 }
 
 /// A leader that never saw its successor's `Prepare` learns the
-/// successor's `Commit`s: a slot chosen above its ballot ends its
-/// leadership, and its promise does not move (an acceptor never learns).
-/// Among them is a `Truncate` whose apply compacts its floor past its own
-/// allocator frontier, so a client `Write` there would open a proposal
-/// below the floor ("a proposal never lands below the floor").
+/// successor's `Commit`s: its promise moves, its role does not. Among them
+/// is a `Truncate` whose apply compacts its floor past its own allocator
+/// frontier, so a client `Write` there would open a proposal below the
+/// floor ("a proposal never lands below the floor").
 fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
@@ -522,14 +521,10 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let q = drain(&mut nodes[1]);
     deliver_filtered(&mut nodes, q, only_commits);
 
+    assert!(nodes[0].is_leader(), "node 0 is a still-Leader");
     assert!(
-        !nodes[0].is_leader(),
-        "a slot chosen above its ballot ends node 0's leadership"
-    );
-    assert_eq!(
-        nodes[0].ballot(),
-        nodes[0].acceptor().promised(),
-        "the learn moved no promise"
+        nodes[0].ballot() < nodes[0].acceptor().promised(),
+        "node 0's promise passed its ballot"
     );
     assert!(
         nodes[0].acceptor().first_slot() > nodes[0].proposer().next_slot(),
@@ -553,10 +548,15 @@ fn a_leadership_a_higher_ballot_passed_proposes_nothing() {
 
 /// A leadership a higher ballot passed fills no watermark: a peer's
 /// `PreReadAck` that names a vote far past its frontier opens no `Noop`,
-/// because its allocator may sit below the floor.
+/// because its allocator may sit below the floor (the guard of
+/// `fill_to_watermark` that `propose_command` refuses after).
 #[test]
 fn a_leadership_a_higher_ballot_passed_fills_no_watermark() {
     let mut nodes = stale_leader_whose_floor_passed_its_frontier();
+    assert!(
+        nodes[0].leadership_settled(),
+        "node 0 is settled: only its passed ballot stops the fill"
+    );
     let fills = nodes[0].counters().watermark_fills;
     let frontier = nodes[0].proposer().next_slot();
     nodes[0].step(Message::PreReadAck {

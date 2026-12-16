@@ -219,6 +219,15 @@ fn round(
                 ],
             )
         }
+        ClusterEvent::Record {
+            node: id,
+            ballot,
+            slot,
+            cmd,
+        } => {
+            let [b, s, v] = at(*ballot, *slot, *cmd);
+            ("record", vec![("node", node(*id)), b, s, v])
+        }
         ClusterEvent::Learn {
             node: id,
             slot: s,

@@ -13,9 +13,9 @@
 (* runs them:                                                              *)
 (*   - the log (`multi-paxos/`): Phase 1 from the first slot the owner     *)
 (*     does not hold, the frontier, the recovery with the `Noop` gap fill, *)
-(*     Phase 2, the learns, and a restart that keeps the disk: the votes,  *)
-(*     and the learned log apart from them (Compartmentalized Paxos §3.3:  *)
-(*     an acceptor only votes, a replica learns);                          *)
+(*     Phase 2, the learns, the records of a learn (`mark_chosen`), and a  *)
+(*     restart that keeps the disk: the votes, and the learned log apart   *)
+(*     from them (Compartmentalized Paxos §3.3: a replica learns);         *)
 (*   - matchmaking (`matchmaker/`): a ballot selects a configuration,      *)
 (*     registers it, and closes on a matchmaker quorum; Phase 1 needs a    *)
 (*     quorum of every configuration of `H_b` but the ones that only       *)
@@ -86,6 +86,8 @@
 (*               counts the retained votes only.                           *)
 (*   Tally       "ctrl": a faulty report above the highest readable one    *)
 (*               blocks a slot. "none": a faulty report counts as no vote. *)
+(*   RecordAt    "chosen": a record keeps a value chosen at its ballot or  *)
+(*               below. "any": it keeps any value.                         *)
 (*   ReadCount   "quorum": a read is served on a Phase-1 quorum of the     *)
 (*               answers of its round. "one": on one answer.               *)
 (*   Fence       "promise": a read answer's fence is at or above the       *)
@@ -106,10 +108,10 @@
 (*               was handed.                                               *)
 (*   Count       "quorum": a proxy decides on a Phase-2 quorum. "short":   *)
 (*               one vote short of it.                                     *)
-(* `Learners` are the nodes that learn: every node in a trace; a check    *)
-(* may leave out a node that owns no ballot.                               *)
+(* `Learners` are the nodes that learn and keep records of a learn: every  *)
+(* node in a trace; a check may leave out a node that owns no ballot.      *)
 (* Bounds of a check (a trace sets each from its events): `Restarts`, the  *)
-(* restarts; `Faults`, the rotten records (votes or learned records); `MaxPos`, the positions of the  *)
+(* restarts; `Faults`, the rotten records; `MaxPos`, the positions of the  *)
 (* fold; `Paged`, TRUE when a promise may come in pages; `Floors`, TRUE    *)
 (* when nodes compact and jump; `Proxies`, the proxy leaders, and         *)
 (* `Crashes`, their crashes; `StepDowns`, TRUE when a leader may step     *)
@@ -124,7 +126,7 @@ CONSTANTS Acceptors, Learners, Commands, Noop, NB, NS, Owner,
           Replicas, Ctxs,
           Restarts, Faults, MaxPos, Paged, Floors, Proxies, Crashes, StepDowns, Reads,
           Alloc, Pick, Phase1, MatchCheck, Gone, Gc, Retire,
-          FloorGuard, Release, TrimPoint, Watermark, Tally,
+          FloorGuard, Release, TrimPoint, Watermark, Tally, RecordAt,
           ReadCount, Fence,
           Judge, Count, Moves, Hold
 
@@ -151,6 +153,7 @@ ASSUME Release \in {"fold", "none"}
 ASSUME TrimPoint \in {"floor", "any"}
 ASSUME Watermark \in {"floor", "votes"}
 ASSUME Tally \in {"ctrl", "none"}
+ASSUME RecordAt \in {"chosen", "any"}
 ASSUME ReadCount \in {"quorum", "one"}
 ASSUME Fence \in {"promise", "none"}
 ASSUME Judge \in {"carried", "belief"}
@@ -673,32 +676,46 @@ Accept(a, b, s, v) ==
                  repVars, readVars>>
 
 -----------------------------------------------------------------------------
-(* Learns and restarts *)
+(* Learns, records and restarts *)
+
+\* Node n keeps value v as its record of slot s at ballot b, below its
+\* promise (`mark_chosen` keeps the ballot of the `Commit` or of the
+\* catch-up that taught it the value). The value is chosen at b or below:
+\* a later leader proposes the chosen value again at its own ballot, so a
+\* node can learn it at that ballot before a quorum votes there. It is no
+\* vote: it sends no 2b. The code also never lowers a recorded ballot
+\* (`mark_chosen` keeps a held record of v at b or above); no check here
+\* needs that rule, so the model leaves it out. The matchmaker GC fence
+\* needs this record (`node/gc.rs`): it counts the learned prefix of a
+\* Phase-2 quorum of `C_b` as votes a later Phase 1 of `C_b` finds.
+Record(n, b, s, v) ==
+  /\ n \in Learners
+  /\ Live(n)
+  /\ s >= floor[n]
+  /\ b < prom[n]
+  /\ RecordAt = "chosen" => \E c \in 1..b : ChosenAt(c, s, v)
+  /\ vote' = [vote EXCEPT ![n][s] = [bal |-> b, val |-> v]]
+  /\ UNCHANGED <<prom, learned, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
+                 floorVars, repVars, readVars>>
 
 \* Node n learns that v is chosen at slot s: a `Commit` or a catch-up
 \* taught it, and its chosen prefix grows by s; or n leads a ballot that a
 \* Phase-2 quorum chose v at, above its prefix (the proposer's own tally). A slot below its
-\* floor is not learned. The learned record goes to the node's learned log,
-\* durable in the batch of the learn; the votes do not move (`mark_chosen`:
-\* an acceptor only votes). A slot chosen above a ballot of n ends it, as a
-\* higher promise did when a learn raised the promise: a leader learns only
-\* a value chosen at its ballot or below, as a slot chosen above its ballot
-\* ends its leadership first (`mark_chosen` steps down, a `StepDown`), and
-\* the learn closes each campaign of n below a ballot that chose v. With
-\* `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
+\* floor is not learned. It holds v as its record already: the record of a
+\* learn reaches the disk in the same batch, before the learn
+\* (`mark_chosen`). The learned record goes to the node's learned log,
+\* apart from the votes (Compartmentalized Paxos §3.3: a replica learns).
+\* With `Hold = "decide"`, v is chosen at a ballot whose fence is met (the
 \* decision hold of a move).
 Learn(n, s, v) ==
-  LET Below(b) == (\E c \in 1..b : ChosenAt(c, s, v)) = FALSE IN
   /\ n \in Learners
   /\ Live(n)
   \* Each test is a value, so TLC does not branch on its witnesses.
   /\ Chosen(s, v) = TRUE
-  /\ leads[n] # 0 => ~Below(leads[n])
   /\ Hold = "decide" => \E c \in Ballots : ChosenAt(c, s, v) /\ FenceMet(c)
+  /\ vote[n][s].val = v
   /\ learned' = [learned EXCEPT ![n][s] = v]
-  /\ phase' = [b \in Ballots |-> IF Owner[b] = n /\ phase[b] = "p1" /\ Below(b) THEN "dead"
-                                ELSE phase[b]]
-  /\ UNCHANGED <<prom, vote, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
+  /\ UNCHANGED <<prom, vote, phase, front, won, msgs, restarts, leadVars, proxyVars, mmVars,
                  floorVars, repVars, readVars>>
 
 \* The frontier node n reads from its disk at a boot (`node/boot.rs`): one
@@ -1148,7 +1165,7 @@ Next ==
   \/ \E a \in Acceptors, b \in Ballots, lo \in 0..NS, hi \in 0..NS : Page(a, b, lo, hi)
   \/ \E b \in Ballots, s \in Slots, v \in Values : Probe(b, s, v)
   \/ \E n \in Acceptors, s \in Slots, v \in Values : Allocate(n, s, v)
-  \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v)
+  \/ \E a \in Acceptors, b \in Ballots, s \in Slots, v \in Values : Accept(a, b, s, v) \/ Record(a, b, s, v)
   \/ \E a \in Acceptors, s \in Slots, v \in Values : Learn(a, s, v)
   \/ \E a \in Acceptors, upto \in 0..NS, lost \in SUBSET Slots : Restart(a, upto, lost)
   \/ \E n \in Acceptors : StepDown(n)
@@ -1183,6 +1200,12 @@ Agreement == \A s \in Slots, v, w \in Values : Chosen(s, v) /\ Chosen(s, w) => v
 
 \* What a node learned is chosen.
 LearnedChosen == \A n \in Acceptors, s \in Slots : learned[n][s] # None => Chosen(s, learned[n][s])
+
+\* A learned slot holds its record (`mark_chosen`), or a faulty copy of it
+\* that a boot read (`Rot`).
+LearnRecordsHeld ==
+  \A n \in Acceptors, s \in Slots :
+    learned[n][s] # None => vote[n][s].val \in {learned[n][s], Lost}
 
 \* One proposal for each slot and ballot.
 OneProposal ==
@@ -1407,6 +1430,10 @@ NoOwnRecordOutside == ~\E n \in Acceptors, s \in Slots :
                         /\ vote[n][s].bal > 0
                         /\ n = Owner[vote[n][s].bal]
                         /\ n \notin cfg[vote[n][s].bal]
+NoRecordAbove == ~\E n \in Acceptors, s \in Slots :
+                   /\ vote[n][s].bal > 0
+                   /\ ~ChosenAt(vote[n][s].bal, s, vote[n][s].val)
+                   /\ \A m \in msgs : ~(m.type = "2b" /\ m.acc = n /\ m.slot = s /\ m.bal = vote[n][s].bal)
 NoServe == \A c \in Ctxs : rds[c].state # "done"
 NoRetire == retired = {}
 \* A leader moves to its next ballot (`MoveOn`).

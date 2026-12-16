@@ -40,10 +40,10 @@
 //! **The learned log.** The replica holds no command. It reads the command
 //! chosen at a slot through a port, [`ChosenLog`], that the deployment hands
 //! it on each call: the learned log (`replica/learned.rs`) that a
-//! `ReplicaNode` and the replica half of a `ColocatedNode` each keep. An
-//! acceptor only votes (Compartmentalized Paxos §3.3): a learn writes the
-//! learned log, never a vote, so a node holds each retained command two
-//! times, its vote and its learned record.
+//! `ReplicaNode` and the replica half of a `ColocatedNode` each keep
+//! (Compartmentalized Paxos §3.3: a replica learns). A node also keeps the
+//! acceptor's record of each learn (`node/learn.rs`), so it holds each
+//! retained command two times.
 //!
 //! It knows nothing about ballots, promises, leadership, quorums or the
 //! network. Durable changes are emitted as [`WriteOp`]s into the caller's

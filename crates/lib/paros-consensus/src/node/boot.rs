@@ -87,8 +87,8 @@ impl ColocatedNode {
 
         let (first_slot, accepted, faulty) =
             read_back_log(storage, config.id, hard_state.max_promised_ballot);
-        // The replica half reads its own learned log: the acceptor half
-        // only votes (Compartmentalized Paxos §3.3).
+        // The replica half reads its own learned log, apart from the
+        // acceptor's records (Compartmentalized Paxos §3.3).
         let first_unchosen = hard_state.chosen_index.map_or(Slot(0), |ci| Slot(ci.0 + 1));
         let LearnedBoot {
             log: learned,
@@ -106,18 +106,13 @@ impl ColocatedNode {
         // Next free slot: one past the highest accepted entry (readable or
         // faulty) or learned record, or (when both logs are empty, e.g.
         // fully truncated) one past the durable chosen index.
-        let next_slot = accepted
-            .keys()
-            .chain(faulty.keys())
-            .chain(learned_above.keys())
-            .max()
-            .map_or(first_unchosen, |s| Slot(s.0 + 1))
-            .max(first_unchosen);
-        assert!(
-            next_slot >= first_unchosen,
-            "node {}: the rebuilt next slot never falls inside the chosen prefix \
-             (next slot {next_slot}, first unchosen slot {first_unchosen})",
-            config.id
+        let next_slot = next_free_slot(
+            accepted
+                .keys()
+                .chain(faulty.keys())
+                .chain(learned_above.keys())
+                .copied(),
+            first_unchosen,
         );
 
         let pool = config.pool().to_vec();
@@ -188,6 +183,12 @@ impl ColocatedNode {
             node.restore_stored(stored);
         }
         node.learn_again(learned_above);
+        // The acceptor floor follows the replica's floor (a compaction or a
+        // jump writes both in one batch), so it never passes the prefix.
+        assert!(
+            node.acceptor.first_slot() <= node.first_unchosen(),
+            "the acceptor floor sits inside the chosen prefix at boot"
+        );
         node.finish_boot();
         node
     }
@@ -384,4 +385,19 @@ fn read_back_log<S: Storage>(storage: &S, node: NodeId, promised: Ballot) -> Boo
     }
 
     (first_slot, accepted, faulty)
+}
+
+/// One past the highest slot of `held`, and never inside the chosen prefix
+/// that ends below `first_unchosen`.
+fn next_free_slot(held: impl Iterator<Item = Slot>, first_unchosen: Slot) -> Slot {
+    let next_slot = held
+        .max()
+        .map_or(first_unchosen, |s| Slot(s.0 + 1))
+        .max(first_unchosen);
+    assert!(
+        next_slot >= first_unchosen,
+        "the rebuilt next slot never falls inside the chosen prefix \
+         (next slot {next_slot}, first unchosen slot {first_unchosen})"
+    );
+    next_slot
 }

@@ -774,7 +774,10 @@ fn a_leadership_a_higher_ballot_passed_decides_no_repair() {
         command: ucmd(9, 5, 5),
     });
     let _ = drain(&mut n);
-    assert!(!n.is_leader(), "a higher decision ends the leadership");
+    assert!(
+        n.ballot() < n.acceptor().promised(),
+        "the promise passed the ballot"
+    );
     let repairs = n.counters().repair;
     n.step(promise_page(1, won, BTreeMap::new(), BTreeMap::new(), None));
     let out = drain(&mut n);

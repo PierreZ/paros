@@ -11,10 +11,10 @@ a measure in the core and a refusal in the driver. The measure is in the tree
 
 - A `Value` shares its bytes (`Arc<[u8]>`). A clone of a command costs a reference count.
 - The replica keeps no chosen map. It holds the set of chosen slots and reads each chosen
-  command through the port `replica::ChosenLog`, from the acceptor's records on a
-  `ColocatedNode` and from the learned records on a `ReplicaNode`.
+  command through the port `replica::ChosenLog`, from its learned log (`replica/learned.rs`).
 
-So a node holds each retained command once in memory. The memory still grows with the log:
+Since #1791 (C5 code) a `ColocatedNode` keeps its learned log apart from the acceptor's records,
+so a node holds each retained command two times in memory: a vote and a learned record. The memory still grows with the log:
 every record from the compaction floor (`Acceptor::first_slot`) to the highest accepted slot
 stays in memory until a `Truncate` raises the floor. Nothing bounds it.
 

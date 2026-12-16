@@ -452,10 +452,8 @@ fn a_fresh_leader_fills_the_permanent_gap() {
     );
 }
 
-/// A `Commit` teaches the replica and leaves the acceptor's vote alone: an
-/// acceptor only votes (Compartmentalized Paxos §3.3).
 #[test]
-fn a_commit_teaches_the_replica_and_keeps_the_stale_vote() {
+fn a_commit_replaces_a_stale_record() {
     // Five nodes, so a promise quorum can miss the one acceptor that voted.
     let mut world = cluster(5);
     elect(&mut world, 0);
@@ -516,18 +514,14 @@ fn a_commit_teaches_the_replica_and_keeps_the_stale_vote() {
     deliver_all(&mut world);
     let leader = world.node(NodeId(2)).expect("running");
     let chosen = leader.chosen_at(Slot(0)).expect("slot 0 is chosen").clone();
-    let follower = world.node(NodeId(1)).expect("running");
-    assert_eq!(
-        follower.chosen_at(Slot(0)),
-        Some(&chosen),
-        "node 1 learns the chosen value"
-    );
-    let (at, held) = follower
+    let (at, held) = world
+        .node(NodeId(1))
+        .expect("running")
         .acceptor()
         .record(Slot(0))
-        .expect("node 1 still holds its vote");
-    assert!(*at < leader.ballot(), "the vote keeps its own ballot");
-    assert_ne!(*held, chosen, "and its own value");
+        .expect("node 1 still holds a record");
+    assert_eq!(*at, leader.ballot(), "the choosing ballot wins");
+    assert_eq!(*held, chosen, "and its value replaces the stale one");
 }
 
 // ---- truncation and the trim point (Act III) --------------------------------

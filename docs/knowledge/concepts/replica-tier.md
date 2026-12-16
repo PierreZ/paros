@@ -32,10 +32,11 @@ replica can crash, restart and lag; it is healed from the acceptors, never from 
 A replica answers no `Prepare` and no `Accept`, is never in `Config::peers` or the node pool,
 acks no beat and counts toward no quorum (the `replica_node.rs` module doc).
 
-**What still ties an acceptor to a chosen index.** An acceptor only votes (§3.3): a learn writes
-the learned log of the node's replica half (`replica/learned.rs`), never a vote, and catch-up is
-served from that learned log, by a node as by a `ReplicaNode`. The module doc lists what is left,
-coupling by coupling: the acceptor floor follows the replica's floor at a compaction or a jump
+**What still ties an acceptor to a chosen index.** A learn writes the learned log of the node's
+replica half (`replica/learned.rs`), and catch-up is served from that learned log, by a node as by
+a `ReplicaNode`. The module doc lists what is left, coupling by coupling: a learn still writes the
+acceptor's record of the chosen value (the GC fence needs it until GC counts replicas, Matchmaker
+Paxos §3.5 scenario 3); the acceptor floor follows the replica's floor at a compaction or a jump
 (`WriteOp::AcceptorFloor`); the repair probe and the election recovery skip chosen slots; the GC
 fence counts chosen indices; and the journal fold is judged at apply. #1791 (C5 code) moves the
 floor and the recovery to the replicas' watermark next.

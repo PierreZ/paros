@@ -60,8 +60,8 @@ pub enum AcceptorWrite<V> {
 /// moves only by an [`Acceptor`](WriteOp::Acceptor) or
 /// [`AcceptorFloor`](WriteOp::AcceptorFloor) op, emitted by
 /// [`Acceptor`](crate::acceptor::Acceptor) in the method that makes the
-/// change. The replica's learned log (Compartmentalized Paxos §3.3: an
-/// acceptor only votes, a replica learns) moves only by
+/// change. The replica's learned log (Compartmentalized Paxos §3.3: a
+/// replica learns) moves only by
 /// [`Learned`](WriteOp::Learned), [`SetChosenIndex`](WriteOp::SetChosenIndex),
 /// [`Truncate`](WriteOp::Truncate) and [`TrimmedTo`](WriteOp::TrimmedTo).
 /// [`Proposer`](crate::proposer::Proposer) emits no log op: it holds no
@@ -91,9 +91,9 @@ pub enum WriteOp {
     },
     /// Raise the acceptor's floor to `slot`, and drop every accepted record
     /// and faulty entry below it. Monotonically non-decreasing. Emitted by
-    /// the log's acceptor ([`crate::acceptor::Acceptor`]) only: an acceptor
-    /// never learns, so the slot comes from a replica's fold
-    /// (Compartmentalized Paxos §3.3, `specs/tla/replica-watermark/`).
+    /// the log's acceptor ([`crate::acceptor::Acceptor`]) only; the slot
+    /// comes from a replica's fold (Compartmentalized Paxos §3.3,
+    /// `specs/tla/replica-watermark/`).
     AcceptorFloor(Slot),
     /// Advance the durable chosen index (commit index) to `slot`.
     SetChosenIndex(Slot),
@@ -232,7 +232,8 @@ impl From<AcceptorWrite<Command>> for WriteOp {
 /// crash that loses it lets a node renege on a promise or vote, so it requires an
 /// fsync. A batch that only learns chosen slots and advances the chosen index
 /// carries no new promise or vote — the chosen value is already durable in the
-/// quorum of votes that chose it — so it may use a relaxed (non-fsync) write:
+/// quorum of votes that chose it — so it may use a relaxed (non-fsync) write
+/// that a store may lose, but only as a suffix of its writes:
 /// a crash that loses it makes the replica forget what it learned above its
 /// durable chosen index, and it learns those slots again. A learned record
 /// always comes before the chosen index that covers it, so a lost suffix never

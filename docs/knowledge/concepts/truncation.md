@@ -134,7 +134,8 @@ The compaction floor and the GC watermark never wait on each other: one is per n
 **Judges today:**
 
 - The models `specs/tla/truncation/` and `specs/tla/truncation-reconfig/`, and the trace spec `specs/tla/node/TruncationTrace.tla`.
-- Designed, not built (#1791): `specs/tla/replica-watermark/`, the acceptor floor on the
+- Partly built (#1791, part 1: the acceptor floor is its own op, `WriteOp::AcceptorFloor`, and
+  follows the replica's floor): `specs/tla/replica-watermark/`, the acceptor floor on the
   watermark of `f + 1` replicas when acceptors only vote.
 - `consensus-sim`'s flavors `Flavor::compaction` and `Flavor::compartments_compacting`, with the
   sites "cluster: a node's disk dropped a truncated prefix", "cluster: a node jumped to a trim

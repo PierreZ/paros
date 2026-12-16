@@ -376,6 +376,7 @@ impl Flavor {
             },
             reach: &[
                 reach::ROT_CHOSEN,
+                reach::ROT_LEARNED,
                 reach::SCRUBBED,
                 reach::COMPACTED,
                 reach::LOST_UNSYNCED,

@@ -74,12 +74,16 @@ fn chosen_value_survives_restart_over_a_stale_accept() {
     assert_eq!(
         n.retained_bytes(),
         2,
-        "the stale vote and the learned record weigh one byte each"
+        "the record of the learn and the learned record weigh one byte each"
     );
     assert_eq!(
-        restarted.acceptor().record(Slot(0)).map(|(b, _)| *b),
-        Some(ballot(1, 1)),
-        "the acceptor keeps its own vote: it never learns"
+        restarted
+            .acceptor()
+            .record(Slot(0))
+            .and_then(|(_, c)| crate::test_support::only_write(c))
+            .map(|e| e.records[0].clone()),
+        Some(val(2)),
+        "the learn replaced the stale vote with a record of the chosen value"
     );
 }
 

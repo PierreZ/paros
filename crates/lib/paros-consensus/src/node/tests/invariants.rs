@@ -29,7 +29,7 @@ fn same_slot_same_ballot_different_command_trips_the_acceptor() {
 /// `Commit` that regresses the ballot with a different command is a broken
 /// decision, not a stale message.
 #[test]
-#[should_panic(expected = "a decision at or below this node's vote carries the voted command")]
+#[should_panic(expected = "an accept at or below the recorded ballot carries the recorded command")]
 fn a_lower_ballot_decision_with_a_different_command_trips_the_acceptor() {
     let mut n = node(0, &[0, 1, 2]);
     n.step(accept(1, ballot(2, 1), 0, ucmd(1, 1, 10)));
@@ -631,7 +631,8 @@ fn a_landed_flight_lets_the_node_take_inputs() {
 }
 
 /// Agreement on the node's own write path: a write of another command at a
-/// chosen slot is a detected safety violation, whatever path makes it.
+/// chosen slot is a detected safety violation, whatever path makes it (the
+/// record is the one copy of the chosen command).
 #[test]
 #[should_panic(expected = "a write at a chosen slot carries the chosen command")]
 fn an_own_write_of_another_command_at_a_chosen_slot_trips_the_node() {
@@ -718,4 +719,22 @@ fn a_won_ballot_never_falls_in_the_store() {
     let mut storage = MemStorage::for_node(1, &[0, 1, 2]);
     storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
     storage.apply(&[WriteOp::Phase2Opened(ballot(2, 1))]);
+}
+
+/// A late `Accept` below the ballot a node learned a slot at is a correct
+/// peer's message (a deposed leader's round still in flight): the learn
+/// raised the promise to the choosing ballot, so the `Accept` is refused
+/// and the record of the chosen command stays.
+#[test]
+fn a_late_accept_below_a_learned_ballot_is_refused() {
+    let mut n = node(0, &[0, 1, 2]);
+    let chosen = ucmd(5, 1, 9);
+    n.step(commit(1, ballot(5, 1), 0, chosen.clone()));
+    assert_eq!(n.acceptor().promised(), ballot(5, 1));
+    n.step(accept(2, ballot(3, 2), 0, ucmd(6, 1, 7)));
+    assert_eq!(
+        n.acceptor().record(Slot(0)),
+        Some(&(ballot(5, 1), chosen)),
+        "the late Accept leaves the record of the chosen command"
+    );
 }

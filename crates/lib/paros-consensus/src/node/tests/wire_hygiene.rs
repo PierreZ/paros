@@ -289,9 +289,9 @@ fn commit_from(from: Party, round: u64) -> Message {
 }
 
 /// A `Commit` from outside the pool, or from a proxy rank past the cap,
-/// teaches nothing: a learn raises the round floor to the wire ballot, and
-/// one misrouted `Commit` at the top ballot would end every later campaign.
-/// The same `Commit` from a pooled node, or a proxy, is learned.
+/// teaches nothing: a learn raises the durable promise to the wire ballot,
+/// and one misrouted `Commit` at the top ballot would end every later
+/// campaign. The same `Commit` from a pooled node, or a proxy, is learned.
 #[test]
 fn a_commit_from_a_stranger_is_ignored() {
     let mut n = follower();
@@ -304,12 +304,7 @@ fn a_commit_from_a_stranger_is_ignored() {
         assert!(n.replica.chosen().is_empty(), "{stranger:?}");
     }
     n.step(commit_from(Party::Proxy(ProxyId(0)), 3));
-    assert_eq!(n.replica.chosen().len(), 1);
-    assert_eq!(
-        n.acceptor.promised(),
-        Ballot::zero(),
-        "a learn moves no promise"
-    );
+    assert_eq!(n.acceptor.promised(), ballot(3, 0));
     n.step(commit_from(Party::Node(NodeId(0)), 3));
     assert_eq!(n.replica.chosen().len(), 1);
 }
@@ -333,6 +328,7 @@ fn a_catch_up_page_from_a_stranger_is_ignored() {
         from: NodeId(2),
         entries,
     });
+    assert_eq!(n.acceptor.promised(), ballot(7, 0));
     assert_eq!(n.replica.chosen().len(), 1);
 }
 

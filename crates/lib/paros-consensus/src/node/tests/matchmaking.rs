@@ -1262,7 +1262,8 @@ fn a_floor_raised_over_the_cursor_between_two_pages_still_completes_the_campaign
 
 /// A live campaign's promise sits at its ballot (`assert_invariants`): a
 /// candidate still in its matchmaking phase that learns a slot chosen at a
-/// higher ballot closes its campaign, as a higher `Prepare` closes it. Its matchmaker quorum answering afterwards
+/// higher ballot raises its promise there, so its campaign closes, as a
+/// higher `Prepare` closes it. Its matchmaker quorum answering afterwards
 /// opens no Phase 1 (which would run at a ballot its own promise refuses),
 /// and its next campaign opens above the learned ballot.
 #[test]
@@ -1281,8 +1282,8 @@ fn a_slot_chosen_above_a_matchmaking_campaign_closes_it() {
     assert_eq!(chosen_at(&n, 0), Some(val(2)), "the slot is learned chosen");
     assert_eq!(
         n.hard_state().max_promised_ballot,
-        b,
-        "a learn moves no promise"
+        above,
+        "the promise follows it"
     );
     assert_eq!(n.role(), NodeRole::Follower, "the campaign is closed");
     assert!(!n.matchmaking_pending());
@@ -1294,7 +1295,7 @@ fn a_slot_chosen_above_a_matchmaking_campaign_closes_it() {
         sent_to(&drain(&mut n), "Prepare").is_empty(),
         "no Phase 1 opens"
     );
-    // The next campaign opens above the round of the learned ballot.
+    // The next campaign opens above the ballot the promise learned.
     campaign(&mut n);
     assert_eq!(n.role(), NodeRole::Candidate);
     assert!(n.ballot() > above);

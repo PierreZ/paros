@@ -181,8 +181,10 @@ pub mod reach {
     pub const REPLICA_REPLIED: &str = "cluster: the replica of a slot answered a client";
     /// A result batch named an unbatcher after the first: the turn moved.
     pub const LATER_UNBATCHER: &str = "cluster: a result batch went to a later unbatcher";
-    /// A disk lost the value of a learned record: a chosen one.
+    /// A disk lost the value of a chosen record.
     pub const ROT_CHOSEN: &str = "cluster: a disk rotted a chosen record";
+    /// A disk lost the value of a learned record.
+    pub const ROT_LEARNED: &str = "cluster: a disk rotted a learned record";
     /// A disk lost the value of a record that a peer already trimmed and
     /// that a third node lacks.
     pub const ROT_SPLIT_FLOOR: &str = "cluster: a disk rotted a record below a peer's floor";
