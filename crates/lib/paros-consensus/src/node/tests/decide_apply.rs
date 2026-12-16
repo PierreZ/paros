@@ -6,7 +6,7 @@ fn leader_streams_multiple_slots_and_all_nodes_agree() {
     make_leader(&mut nodes, 0);
 
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
-        let r = nodes[0].propose(entry(1, seq, b));
+        let r = nodes[0].propose_entry(entry(1, seq, b));
         assert!(
             matches!(r, ProposeResult::Accepted(_)),
             "leader admits proposal"
@@ -20,7 +20,12 @@ fn leader_streams_multiple_slots_and_all_nodes_agree() {
         assert_eq!(chosen_at(n, 2), Some(val(30)));
         let listed: Vec<(Slot, Option<Value>)> = n
             .chosen_commands()
-            .map(|(slot, command)| (slot, command.write().map(|e| e.records[0].clone())))
+            .map(|(slot, command)| {
+                (
+                    slot,
+                    crate::test_support::only_write(command).map(|e| e.records[0].clone()),
+                )
+            })
             .filter(|(_, value)| value.is_some())
             .collect();
         assert_eq!(
@@ -36,7 +41,7 @@ fn leader_streams_multiple_slots_and_all_nodes_agree() {
             .acceptor()
             .records()
             .values()
-            .filter_map(|(_, command)| command.write())
+            .filter_map(|(_, command)| crate::test_support::only_write(command))
             .flat_map(|entry| entry.records.iter())
             .map(|record| record.len() as u64)
             .sum();
@@ -59,7 +64,7 @@ fn non_leader_propose_redirects() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     // node 1 learned the leader via the election traffic.
-    let r = nodes[1].propose(entry(1, 1, 7));
+    let r = nodes[1].propose_entry(entry(1, 1, 7));
     assert_eq!(r, ProposeResult::NotLeader(Some(NodeId(0))));
     assert!(
         drain(&mut nodes[1]).is_empty(),
@@ -101,7 +106,7 @@ fn accepted_fingerprint_must_match_the_inflight_command() {
     n.step(promise(1, camp));
     let _ = drain(&mut n);
 
-    let ProposeResult::Accepted(slot) = n.propose(entry(4, 5, 6)) else {
+    let ProposeResult::Accepted(slot) = n.propose_entry(entry(4, 5, 6)) else {
         panic!("leader must admit the proposal");
     };
     let expected = command_fingerprint(n.proposer.rounds().by_slot()[&slot].command());
@@ -142,17 +147,17 @@ fn restart_rebuilds_state_from_hard_state() {
     // nobody owns the journal), slot 2 is not.
     assert_eq!(n.replica().folded(), Slot(2));
     assert!(matches!(
-        n.replica().outcome_at(Slot(1)),
+        n.replica().only_outcome_at(Slot(1)),
         Some(crate::journal::Outcome::Refused(_))
     ));
-    assert_eq!(n.replica().outcome_at(Slot(2)), None);
+    assert_eq!(n.replica().only_outcome_at(Slot(2)), None);
 }
 
 #[test]
-fn propose_control_is_leader_only() {
+fn a_control_request_is_leader_only() {
     let mut nodes = cluster_with_three_chosen();
     // A follower refuses to admit a control command and redirects to the leader.
-    let r = nodes[1].propose_control(Control::Truncate {
+    let r = nodes[1].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(7),
         up_to: Seq(1),
         seen: Seq(u64::MAX),
@@ -224,7 +229,11 @@ fn a_driver_named_column_is_the_round_s_column() {
     // Slot 0 would go to column 0 = {0, 3}; the driver names column 2 =
     // {2, 5}, of which the leader is not a member.
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 1, 10), Some(2), Delegation::Auto),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 1, 10)),
+            Some(2),
+            Delegation::Auto
+        ),
         ProposeResult::Accepted(Slot(0))
     ));
     let first = drain(&mut nodes[0]);
@@ -252,7 +261,11 @@ fn a_driver_named_column_is_the_round_s_column() {
         .column_of(Slot(1), ballot.round)
         .expect("a grid names a column");
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 2, 20), None, Delegation::Auto),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 2, 20)),
+            None,
+            Delegation::Auto
+        ),
         ProposeResult::Accepted(Slot(1))
     ));
     let column: Vec<NodeId> = [c, 3 + c]
@@ -279,7 +292,7 @@ fn a_stuck_round_heals_by_a_new_round() {
         .expect("a grid names a column");
     let silent = NodeId(u64::try_from(c + 3).expect("a small id"));
     assert!(matches!(
-        nodes[0].propose(entry(1, 1, 10)),
+        nodes[0].propose_entry(entry(1, 1, 10)),
         ProposeResult::Accepted(Slot(0))
     ));
     let first = drain(&mut nodes[0]);
@@ -326,10 +339,10 @@ fn a_hole_sends_recover_and_the_leader_judges_it() {
     make_leader(&mut nodes, 0);
     let leading = nodes[0].ballot();
     // Slot 0 is lost on its way to node 2; slot 1 reaches it.
-    let _ = nodes[0].propose(entry(1, 1, 10));
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
     let lost = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, lost, |to, _| to != NodeId(2));
-    let _ = nodes[0].propose(entry(1, 2, 20));
+    let _ = nodes[0].propose_entry(entry(1, 2, 20));
     pump(&mut nodes, 0);
     assert_eq!(chosen_at(&nodes[2], 0), None);
     assert_eq!(chosen_at(&nodes[2], 1), Some(val(20)));
@@ -396,7 +409,7 @@ fn a_one_acceptor_recovery_round_leads_again_at_once() {
     }
     assert!(node.is_leader(), "a lone acceptor elects itself");
     for n in 0..3u8 {
-        let _ = node.propose(entry(1, u64::from(n) + 1, 10 + n));
+        let _ = node.propose_entry(entry(1, u64::from(n) + 1, 10 + n));
         // Every delegation to a proxy is lost: no proxy runs.
         let _ = drain(&mut node);
     }
@@ -429,7 +442,7 @@ fn a_new_round_moves_a_slot_to_the_next_proxy() {
     make_leader(&mut nodes, 0);
     let round = nodes[0].ballot().round;
     assert!(matches!(
-        nodes[0].propose(entry(1, 1, 10)),
+        nodes[0].propose_entry(entry(1, 1, 10)),
         ProposeResult::Accepted(Slot(0))
     ));
     let _ = drain(&mut nodes[0]);
@@ -447,4 +460,60 @@ fn a_new_round_moves_a_slot_to_the_next_proxy() {
         Some(proxy),
         "the next round picks the other proxy"
     );
+}
+
+/// With no replica tier the leader answers the clients of a slot it
+/// applied (§3.3), and a follower that applies the slot answers nobody. A
+/// request of no client gets no reply.
+#[test]
+fn the_leader_answers_the_clients_and_a_follower_does_not() {
+    use crate::journal::{ClientId, Op, Request, RequestId};
+    let mut nodes = cluster::<3>();
+    make_leader(&mut nodes, 0);
+    let write = |seq: u64, b: u8| Entry {
+        leader: LeaderUuid(1),
+        seq: Seq(seq),
+        records: vec![val(b)],
+    };
+    let client = Request {
+        client: ClientId(7),
+        id: RequestId(1),
+        op: Op::Write(write(1, 10)),
+    };
+    let anonymous = Request::anonymous(Op::Write(write(2, 20)));
+    let r = nodes[0].propose(vec![client, anonymous]);
+    let ProposeResult::Accepted(slot) = r else {
+        panic!("the leader takes it: {r:?}")
+    };
+    let mut replies: BTreeMap<NodeId, Vec<crate::contract::Reply>> = BTreeMap::new();
+    let (mut queue, first) = drain_with(&mut nodes[0], |ready| ready.results().to_vec());
+    assert!(first.is_empty(), "nothing is chosen yet");
+    while let Some((to, msg)) = queue.pop() {
+        let n = node_at(&mut nodes, to);
+        n.step(msg);
+        let (out, results) = drain_with(n, |ready| ready.results().to_vec());
+        queue.extend(out);
+        for batch in results {
+            assert_eq!(batch.unbatcher, None, "the deployment has no unbatcher");
+            replies.entry(to).or_default().extend(batch.replies);
+        }
+    }
+    assert!(
+        nodes.iter().all(|n| n.chosen_at(slot).is_some()),
+        "every node applied the slot"
+    );
+    let leader = &replies[&NodeId(0)];
+    assert_eq!(
+        leader.len(),
+        1,
+        "one reply: the anonymous request gets none"
+    );
+    assert_eq!(leader[0].client, ClientId(7));
+    assert_eq!(leader[0].slot, slot);
+    let ran = nodes[0].replica().outcomes_at(slot).expect("folded");
+    assert_eq!(
+        leader[0].outcome, ran[0],
+        "the reply is the request's outcome"
+    );
+    assert_eq!(replies.len(), 1, "no follower answers");
 }

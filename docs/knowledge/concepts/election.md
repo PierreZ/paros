@@ -64,7 +64,7 @@ A `Ballot` is `{ round: u64, node: NodeId }`, ordered by round, then by node
    `Recovery`.
 8. `pump_leader_recovery` walks `[first_unchosen, next_slot)` one bounded page at a time: a
    reported slot is re-proposed with its value (`RecoveryStep::Recovered`), an unreported slot
-   gets `Control::Noop` (`RecoveryStep::Fill`).
+   gets `Command::Noop` (`RecoveryStep::Fill`).
 
 ```mermaid
 sequenceDiagram
@@ -160,7 +160,7 @@ quorum drawn mostly from `C1` can miss every Phase-2 quorum of `C2`.
 | The promise tally and P2c merge | `paros-consensus/src/proposer/election.rs`: `Election`, `Proposer::open_phase1`, `fold_promise`, `phase1_won`, `close_phase1`; `proposer.rs`: `merge_report` |
 | The win, the allocator, the gap fill | `node/election.rs`: `try_become_leader`, `pump_leader_recovery` |
 | What licenses a fill | `paros-consensus/src/proposer/recovery.rs`: `Recovery` (always out of a won Phase 1) |
-| The `Noop` | `paros-consensus/src/journal/command.rs`: `Control::Noop` |
+| The `Noop` | `paros-consensus/src/journal/command.rs`: `Command::Noop` |
 | The durable frontier | `paros-consensus/src/node/phase2.rs`: `record_own_round` |
 | The acceptor side | `paros-consensus/src/node/acceptor.rs`: `on_prepare` |
 

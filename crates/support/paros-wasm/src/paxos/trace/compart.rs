@@ -13,10 +13,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 
 use paros_consensus::batcher::{Batch, BatchLimits, Batcher, Unbatcher};
-use paros_consensus::contract::{Audience, MemStorage};
-use paros_consensus::journal::{Command, Control, Entry, JournalId, Outcome, Seq, WriterMode};
-use paros_consensus::membership::{ProxyId, QuorumSystem};
+use paros_consensus::contract::{Audience, MemStorage, ResultBatch};
+use paros_consensus::journal::{
+    ClientId, Command, Entry, JournalId, Op, Outcome, Request, RequestId, Seq, WriterMode,
+};
+use paros_consensus::membership::{ProxyId, QuorumSystem, ReplicaId, UnbatcherId};
 use paros_consensus::node::{Delegation, ProposeResult};
+use paros_consensus::replica::{Committed, replies_of};
 use paros_consensus::{
     ColocatedNode, Config, Limits, Message, NodeId, ProxyLeader, ReplicaNode, Slot, Value,
 };
@@ -170,7 +173,7 @@ struct Run {
     nodes: Vec<ColocatedNode>,
     proxies: Vec<Option<ProxyLeader>>,
     replicas: Vec<ReplicaNode>,
-    batcher: Batcher<u64>,
+    batcher: Batcher,
     /// The messages in flight, oldest first, each with its id and the id of
     /// its broadcast.
     wire: VecDeque<Wired>,
@@ -194,7 +197,7 @@ struct Run {
     /// The (counter, slot) pairs whose votes already made a quorum.
     decided: BTreeSet<(String, Slot)>,
     /// The batch on its way to the leader, and its slot once proposed.
-    batch: Option<(Batch<u64>, Option<Slot>)>,
+    batch: Option<(Batch, Option<Slot>)>,
     recording: bool,
     /// The chapter of the tour that plays the run, if it is a tour run.
     tour: Option<story::Tour>,
@@ -235,6 +238,7 @@ impl Run {
                 (0..REPLICAS as u64)
                     .map(|r| {
                         ReplicaNode::new(
+                            ReplicaId(r),
                             &MemStorage::new(config(REPLICA_BASE + r, layout)),
                             Limits::DEFAULT,
                         )
@@ -246,7 +250,7 @@ impl Run {
             batcher: Batcher::new(BatchLimits {
                 max_records: 8,
                 max_bytes: 1024,
-                flush_records: 2,
+                flush_requests: 2,
             }),
             wire: VecDeque::new(),
             next_id: 0,
@@ -860,18 +864,18 @@ impl Run {
         records: &[&str],
         delegation: Delegation,
     ) -> Result<Slot, ProposeResult> {
-        let result = self.nodes[0].propose_in(
-            Entry {
-                leader: paros_consensus::journal::LeaderUuid::UNSET,
-                seq: Seq(0),
-                records: records
-                    .iter()
-                    .map(|record| Value::from(record.as_bytes().to_vec()))
-                    .collect(),
-            },
-            None,
-            delegation,
-        );
+        let request = Request::anonymous(Op::Write(write_of(records)));
+        self.try_propose(vec![request], delegation)
+    }
+
+    /// Hand node 0 a batch of requests; the core's answer when it does not
+    /// admit it.
+    fn try_propose(
+        &mut self,
+        requests: Vec<Request>,
+        delegation: Delegation,
+    ) -> Result<Slot, ProposeResult> {
+        let result = self.nodes[0].propose_in(requests, None, delegation);
         let ProposeResult::Accepted(slot) = result else {
             return Err(result);
         };
@@ -914,9 +918,12 @@ impl Run {
     /// Two writers send to the batcher, which sends one write to node 0.
     fn batch(&mut self, writes: &[(u64, &str)]) {
         for (writer, value) in writes {
-            let flushed =
-                self.batcher
-                    .push(JournalId::UNSET, *writer, vec![value.as_bytes().to_vec()]);
+            let request = Request {
+                client: ClientId(*writer),
+                id: RequestId(1),
+                op: Op::Write(write_of(&[value])),
+            };
+            let flushed = self.batcher.push(JournalId::UNSET, request);
             let says = if flushed.is_empty() {
                 format!(
                     "Writer {writer} sends {value} to the batcher. The batcher waits for more writes."
@@ -934,21 +941,19 @@ impl Run {
         }
     }
 
-    /// The batcher's merged write reaches the leader, which proposes it in
-    /// one slot.
-    fn send_batch(&mut self, batch: Batch<u64>) {
-        let records: Vec<String> = batch
-            .records
-            .iter()
-            .map(|record| String::from_utf8_lossy(record).into_owned())
-            .collect();
-        let writers: Vec<String> = batch
-            .writes
-            .iter()
-            .map(|(writer, count)| format!("writer {writer}: {count}"))
-            .collect();
-        let refs: Vec<&str> = records.iter().map(String::as_str).collect();
-        let slot = self.write(&refs, Delegation::Auto);
+    /// The batcher's batch reaches the leader, which proposes it in one
+    /// slot.
+    fn send_batch(&mut self, batch: Batch) {
+        let mut records = Vec::new();
+        let mut writers = Vec::new();
+        for request in &batch.requests {
+            let text = value_text(&Command::single(request.clone()));
+            writers.push(format!("writer {}: {text}", request.client.0));
+            records.push(text);
+        }
+        let slot = self
+            .try_propose(batch.requests.clone(), Delegation::Auto)
+            .unwrap_or_else(|result| panic!("the leader admits the batch: {result:?}"));
         let proxy = self.proxy_of(slot);
         let (wire, nodes) = self.story_state();
         self.push(Step {
@@ -958,18 +963,18 @@ impl Run {
             kind: "deliver".to_string(),
             from: Some(Who::Batcher.lane()),
             to: Some(Who::Node(0).lane()),
-            label: format!("Write · {} writes", batch.writes.len()),
+            label: format!("Batch · {} writes", batch.requests.len()),
             phase: Some("other".to_string()),
             reply: false,
             stage: Some(Stage {
                 title: "Batch".to_string(),
-                about: "The batcher puts the writes of many writers in one write. The leader \
-                        gives the whole write one slot, so one round of Phase 2 chooses all \
-                        of them."
+                about: "The batcher puts the writes of many writers in one batch. The leader \
+                        gives the whole batch one slot, so one round of Phase 2 chooses all \
+                        of them. The replicas then run each write alone."
                     .to_string(),
             }),
             says: format!(
-                "The batcher sends {} as one write. Node 0 gives it one slot, slot {}, and \
+                "The batcher sends {} as one batch. Node 0 gives it one slot, slot {}, and \
                  hands it to proxy leader {}.",
                 records.join(" and "),
                 slot.0,
@@ -982,11 +987,11 @@ impl Run {
                     value: records.join(", "),
                 },
                 Field {
-                    name: "records per writer".to_string(),
+                    name: "write of each writer".to_string(),
                     value: writers.join("; "),
                 },
             ],
-            voice: format!("Please write {} as one write.", records.join(" and ")),
+            voice: format!("Please write {} in one slot.", records.join(" and ")),
             state: self.state(),
             chosen: self.chosen(),
             tally: None,
@@ -996,33 +1001,54 @@ impl Run {
         self.batch = Some((batch, Some(slot)));
     }
 
-    /// The batcher cuts the answer of its merged write into one answer per
-    /// writer.
+    /// The replica of the batch's slot runs each write alone and sends the
+    /// results to an unbatcher, which answers each writer.
     fn unbatch(&mut self) {
         let (batch, slot) = self.batch.take().expect("a batch was sent");
         let slot = slot.expect("the batch has a slot");
-        let Some(Outcome::Accepted { seq, count }) = self.nodes[0].replica().outcome_at(slot)
-        else {
-            panic!("the leader applied the batch");
+        let outcomes = self.nodes[0]
+            .replica()
+            .outcomes_at(slot)
+            .expect("the leader applied the batch")
+            .to_vec();
+        let committed = Committed {
+            slot,
+            ballot: self.nodes[0].ballot(),
+            command: Command::Batch(batch.requests),
+            outcomes,
         };
-        let answers: Vec<String> = Unbatcher::scatter(&batch.writes, seq.0, *count)
-            .expect("the leader answers the batch it accepted")
+        let results = ResultBatch {
+            unbatcher: Some(UnbatcherId(0)),
+            slot,
+            replies: replies_of(&committed),
+        };
+        let answers: Vec<String> = Unbatcher::scatter(results)
             .into_iter()
-            .map(|(writer, at, n)| {
-                if n == 1 {
-                    format!("writer {writer} gets position {at}")
+            .map(|reply| {
+                let Outcome::Accepted { seq, count } = reply.outcome else {
+                    panic!("the journal accepts each write of the batch");
+                };
+                let writer = reply.client.0;
+                if count == 1 {
+                    format!("writer {writer} gets position {}", seq.0)
                 } else {
-                    format!("writer {writer} gets positions {at} to {}", at + n - 1)
+                    format!(
+                        "writer {writer} gets positions {} to {}",
+                        seq.0,
+                        seq.0 + count - 1
+                    )
                 }
             })
             .collect();
+        let replier = ReplicaId::replier_of(slot, REPLICAS).expect("the run has replicas");
         self.event(
-            "the batcher answers each writer",
+            "the unbatcher answers each writer",
             format!(
-                "Slot {} is chosen, and its write starts at position {}. The batcher cuts the \
-                 answer in one per writer: {}.",
+                "Slot {} is chosen. Replica {} (slot mod {REPLICAS}) runs each write of the \
+                 batch alone and sends the results to the unbatcher, which answers each \
+                 writer: {}.",
                 slot.0,
-                seq.0,
+                replier.0,
                 answers.join(", ")
             ),
         );
@@ -1037,11 +1063,7 @@ impl Run {
             from: paros_consensus::contract::Party::Proxy(ProxyId(proxy)),
             ballot: self.nodes[0].ballot(),
             slot,
-            command: Command::Write(Entry {
-                leader: paros_consensus::journal::LeaderUuid::UNSET,
-                seq: Seq(0),
-                records: vec![Value::from(value.as_bytes().to_vec())],
-            }),
+            command: Command::single(Request::anonymous(Op::Write(write_of(&[value])))),
         };
         let fan = self.next_id;
         for rank in 0..REPLICAS as u64 {
@@ -1246,6 +1268,18 @@ fn waiting(replica: &ReplicaNode) -> Vec<Slot> {
         .collect()
 }
 
+/// A multi-writer write of `records`.
+fn write_of(records: &[&str]) -> Entry {
+    Entry {
+        leader: paros_consensus::journal::LeaderUuid::UNSET,
+        seq: Seq(0),
+        records: records
+            .iter()
+            .map(|record| Value::from(record.as_bytes().to_vec()))
+            .collect(),
+    }
+}
+
 fn learned(index: Option<Slot>) -> String {
     match index {
         Some(slot) => format!("learned to slot {}", slot.0),
@@ -1254,10 +1288,10 @@ fn learned(index: Option<Slot>) -> String {
 }
 
 fn cell(slot: Slot, command: &Command, chosen: bool) -> LogCell {
-    let control = matches!(command, Command::Control(_));
+    let control = crate::paxos::view::control_kind(command).is_some();
     LogCell {
         slot: slot.0,
-        value: if matches!(command, Command::Control(Control::Noop)) {
+        value: if matches!(command, Command::Noop) {
             "no-op".to_string()
         } else {
             value_text(command)
@@ -1654,11 +1688,7 @@ fn break_the_rule() -> Scenario {
              bug is the Commit: a replica trusts it, because it counts no vote of its own.",
         );
     let result = run.nodes[2].propose_in(
-        Entry {
-            leader: paros_consensus::journal::LeaderUuid::UNSET,
-            seq: Seq(0),
-            records: vec![Value::from(b"bravo".to_vec())],
-        },
+        vec![Request::anonymous(Op::Write(write_of(&["bravo"])))],
         None,
         Delegation::Colocated,
     );

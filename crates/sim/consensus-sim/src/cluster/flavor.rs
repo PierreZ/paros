@@ -22,6 +22,10 @@ pub struct Flavor {
     pub proxies: u64,
     /// Replicas that learn and serve reads but never vote (§3.3).
     pub replicas: u64,
+    /// Unbatchers that the result batches take in turn (§4.2). The walk
+    /// has none of its own: the driver scatters each batch, and checks the
+    /// unbatcher it names.
+    pub unbatchers: u64,
     /// The optional moves that are on (see [`Flavor::allows`]). The clock,
     /// the writes, the claims and the step-down are always on.
     pub options: &'static [Action],
@@ -220,6 +224,7 @@ impl Flavor {
             quorum: QuorumSystem::Majority,
             proxies: 0,
             replicas: 0,
+            unbatchers: 0,
             options: &[],
             matchmakers: 0,
             spares: 0,
@@ -295,11 +300,14 @@ impl Flavor {
             quorum: QuorumSystem::grid(2, 2),
             proxies: 2,
             replicas: 2,
+            unbatchers: 2,
             options: &[Action::Read, Action::Truncate],
             reach: &[
                 reach::PROXY_COMMIT,
                 reach::NAMED_COLUMN,
                 reach::REPLICA_APPLIED,
+                reach::REPLICA_REPLIED,
+                reach::LATER_UNBATCHER,
                 reach::REPLICA_READ,
                 reach::NODE_READ,
                 reach::COMPACTED,
@@ -854,6 +862,23 @@ pub enum Mutant {
     /// another way than the rules give. Caught by
     /// [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD).
     CorruptTrimJump,
+    /// The network empties the client table of the journal state that a
+    /// trim-point jump carries. A copy of a request that ran below the
+    /// point then runs again on the node that jumps. Caught by
+    /// [`JOURNAL_FOLD`](crate::oracle::journal::JOURNAL_FOLD) at the jump.
+    DropTrimTable,
+    /// The network rewrites the outcome of each reply to a refusal. Caught
+    /// by [`REPLY_RAN`](crate::oracle::ledger::REPLY_RAN).
+    CorruptReply,
+    /// The driver delivers each result batch as sent by the next party:
+    /// the next replica of the tier, or the next node of the pool, as it
+    /// leads or not. Caught
+    /// by [`REPLIER`](crate::cluster::REPLIER).
+    MisroutedResults,
+    /// The driver loses the last result batch of each drain of a replica or
+    /// a node: a replier applies a slot and answers none of its clients. Caught by
+    /// [`REPLIER`](crate::cluster::REPLIER).
+    DropReplies,
     /// The driver drops every order of the journal controllers: the member
     /// that stopped for good stays in the configuration. Caught by
     /// [`HEALED`](crate::oracle::healed::HEALED) at the end of the settle

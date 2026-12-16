@@ -5,7 +5,7 @@ use moonpool_journal::{Batch, Journal, JournalConfig};
 use paros_consensus::contract::{AcceptorWrite, MemStorage, RetireMark};
 use paros_consensus::journal::state::JournalState;
 use paros_consensus::journal::{
-    Command, Control, Entry, JournalId as ParosJournal, LeaderUuid, Seq,
+    Command, Entry, JournalId as ParosJournal, LeaderUuid, Op, Request, Seq,
 };
 use paros_consensus::{Ballot, Config, NodeId, Slot, Storage as CoreStorage, Value, WriteOp};
 use paros_journal::ports::Storage;
@@ -59,11 +59,11 @@ fn ballot(round: u64, node: u64) -> Ballot {
 }
 
 fn write(seq: u64, bytes: &[u8]) -> Command {
-    Command::Write(Entry {
+    Command::single(Request::anonymous(Op::Write(Entry {
         leader: LeaderUuid(7),
         seq: Seq(seq),
         records: vec![Value::from(bytes.to_vec())],
-    })
+    })))
 }
 
 fn accept(slot: u64, at: Ballot, command: Command) -> WriteOp {
@@ -169,7 +169,7 @@ fn every_write_reads_back_as_the_reference_store_holds_it() {
             accept(2, ballot(1, 2), write(2, b"two")),
         ],
         vec![
-            accept(1, ballot(1, 2), Command::Control(Control::Noop)),
+            accept(1, ballot(1, 2), Command::Noop),
             WriteOp::SetChosenIndex(Slot(1)),
         ],
         // An overwrite of a slot, a fence and a won ballot.

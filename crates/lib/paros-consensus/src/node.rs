@@ -44,17 +44,18 @@ use crate::contract::config::Config;
 use crate::contract::hard_state::HardState;
 use crate::contract::limits::Limits;
 use crate::contract::message::{Audience, Message, Party};
+use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::{RetireMark, StoredConfig, WriteOp};
-use crate::journal::{Command, Control, Entry, Seq, command_fingerprint};
+use crate::journal::{Command, Request, Seq, command_fingerprint};
 use crate::matchmaker::{GcRequest, MatchRequest};
 use crate::matchmaking::Matchmaking;
 use crate::matchmaking::RetiredHeard;
 use crate::membership::{AcceptorConfig, MatchmakerId, MatchmakerSet, ProxyId};
 use crate::proposer::Proposer;
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadState};
-use crate::replica::Replica;
 use crate::replica::catch_up::CatchUp;
+use crate::replica::{Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot};
 
 /// Election timeouts a leader's blocked repair probe may stay open before the
@@ -95,8 +96,10 @@ pub enum NodeRole {
 
 /// The outcome of [`ColocatedNode::propose`], telling the driver how to answer the
 /// client: redirect on `NotLeader`, or hold the reply for `Accepted` until the
-/// slot is applied and answer from its [`crate::journal::Outcome`] (#204) — a proposal
-/// is never judged here, only at apply.
+/// slot is applied and answer from its [`crate::journal::Outcome`]s (#204) — a
+/// proposal is never judged here, only at apply. A request of a client
+/// ([`Request::client`] set) is answered by a replica instead
+/// ([`crate::replica_node`]): its proposer holds nothing.
 ///
 /// A held reply belongs to the command, not to the slot (#1232 (held writes)).
 /// After a leader change, the slot of a deposed leader can choose another command
@@ -111,19 +114,25 @@ pub enum NodeRole {
 ///
 /// ```
 /// use paros_consensus::contract::MemStorage;
-/// use paros_consensus::journal::{Control, JournalId};
+/// use paros_consensus::journal::{Control, JournalId, LeaderUuid, Op, Request};
 /// use paros_consensus::node::ProposeResult;
 /// use paros_consensus::{ColocatedNode, Config, Limits, NodeId, Slot};
 ///
 /// let config = Config::new(NodeId(1), JournalId::UNSET).with_peers([NodeId(1)]);
 /// let mut node = ColocatedNode::new(&MemStorage::new(config), Limits::DEFAULT);
 ///
+/// let set_leader = || {
+///     vec![Request::anonymous(Op::Control(Control::SetLeader {
+///         new: LeaderUuid(7),
+///         old: None,
+///     }))]
+/// };
 /// // A follower admits nothing, and this one knows no leader yet.
-/// assert_eq!(node.propose_control(Control::Noop), ProposeResult::NotLeader(None));
+/// assert_eq!(node.propose(set_leader()), ProposeResult::NotLeader(None));
 ///
-/// // A leader gives the command the next slot.
+/// // A leader gives the batch the next slot.
 /// node.campaign();
-/// assert_eq!(node.propose_control(Control::Noop), ProposeResult::Accepted(Slot(0)));
+/// assert_eq!(node.propose(set_leader()), ProposeResult::Accepted(Slot(0)));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProposeResult {
@@ -343,6 +352,12 @@ pub struct ColocatedNode {
     /// Semantic durable write deltas produced this batch, in apply order.
     pending_writes: Vec<WriteOp>,
     pending_messages: Vec<(Audience, Message)>,
+    /// The result batches this node's replica answers clients with this
+    /// batch (Compartmentalized Paxos §3.3, [`crate::contract::reply`]):
+    /// only the leader, and only on a deployment with no replica tier.
+    pending_results: Vec<ResultBatch>,
+    /// The turn over the unbatchers that the result batches follow.
+    unbatcher_turn: UnbatcherTurn,
     /// The **reader** (#143, [`crate::quorum_read`]): the quorum reads
     /// this node has open, leaderless, on any role, bound to the
     /// configuration each was opened against and dropped by TTL, and the
@@ -576,22 +591,25 @@ impl ColocatedNode {
         self.assert_invariants();
     }
 
-    /// Client entry point (#204, `Write`): get `entry` decided into the next
-    /// slot. Only the leader admits it; a non-leader returns
-    /// [`ProposeResult::NotLeader`] with a redirect hint. Nothing about the
-    /// write is judged here — not its writer, not its position, not whether
-    /// it retries an earlier one: every rule is the journal state machine's,
-    /// at apply, in slot order ([`crate::journal::state`]). A retry takes a
-    /// fresh slot and is answered from the log itself.
+    /// Client entry point (#204; Compartmentalized Paxos §4.1): get the
+    /// `batch` of requests decided into the next slot, each request judged
+    /// alone at apply. Only the leader admits it; a non-leader returns
+    /// [`ProposeResult::NotLeader`] with a redirect hint, and a batcher sends
+    /// the batch again to the next leader ([`crate::batcher`]). Nothing about
+    /// a request is judged here — not its writer, not its position, not
+    /// whether it repeats an earlier one: every rule is the client table's
+    /// and the journal state machine's, at apply, in slot order
+    /// ([`crate::journal::state`]).
     ///
     /// # Panics
     ///
-    /// If a batch is still in flight (the driver has not called
-    /// [`ColocatedNode::durable`]), or an internal invariant is broken: a
-    /// programmer error, never an operating condition.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, leader = %entry.leader, seq = entry.seq.0)))]
-    pub fn propose(&mut self, entry: Entry) -> ProposeResult {
-        self.propose_in(entry, None, Delegation::Auto)
+    /// If `batch` is empty (a batcher never flushes an empty lane: a
+    /// programmer error), if a batch is still in flight (the driver has not
+    /// called [`ColocatedNode::durable`]), or an internal invariant is
+    /// broken.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, requests = batch.len())))]
+    pub fn propose(&mut self, batch: Vec<Request>) -> ProposeResult {
+        self.propose_in(batch, None, Delegation::Auto)
     }
 
     /// [`ColocatedNode::propose`] with the driver naming the **column** the
@@ -623,16 +641,17 @@ impl ColocatedNode {
     /// or past the deployment's `proxy_count`. The driver derives both
     /// overrides from [`ColocatedNode::acceptors`] and
     /// [`ColocatedNode::config`], so this is a programmer error, never an
-    /// operating condition. Also if a batch is still in flight, or an internal
-    /// invariant is broken.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, leader = %entry.leader, seq = entry.seq.0, column = ?column, delegation = ?delegation)))]
+    /// operating condition. Also if `batch` is empty, if a batch is still
+    /// in flight, or an internal invariant is broken.
+    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, requests = batch.len(), column = ?column, delegation = ?delegation)))]
     pub fn propose_in(
         &mut self,
-        entry: Entry,
+        batch: Vec<Request>,
         column: Option<usize>,
         delegation: Delegation,
     ) -> ProposeResult {
-        self.propose_command(Command::Write(entry), column, delegation)
+        assert!(!batch.is_empty(), "a proposed batch holds a request");
+        self.propose_command(Command::Batch(batch), column, delegation)
     }
 
     /// The one proposal path: a node that does not lead, or a leadership
@@ -689,27 +708,6 @@ impl ColocatedNode {
         self.assert_marks_monotone(marks);
         self.assert_invariants();
         ProposeResult::Accepted(slot)
-    }
-
-    /// Leader entry point for a **control command**: get `control` chosen into the
-    /// next log slot by ordinary Paxos. Only the leader admits it; a non-leader
-    /// returns [`ProposeResult::NotLeader`] with a redirect hint.
-    ///
-    /// Each proposal takes a fresh slot. It is a normal Phase-2 round from the
-    /// acceptors' point of view (they store it opaquely, exactly like a client
-    /// write). Its *effect* — a [`Control::SetLeader`]'s compare-and-swap, a
-    /// [`Control::Truncate`]'s new first position and the log prefix it drops —
-    /// is judged and applied by every node when the slot enters its contiguous
-    /// chosen prefix (see `ColocatedNode::advance_chosen_index`).
-    ///
-    /// # Panics
-    ///
-    /// If a batch is still in flight (the driver has not called
-    /// [`ColocatedNode::durable`]), or an internal invariant is broken: a
-    /// programmer error, never an operating condition.
-    #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all, fields(node = self.config.id.0, control = ?control)))]
-    pub fn propose_control(&mut self, control: Control) -> ProposeResult {
-        self.propose_command(Command::Control(control), None, Delegation::Auto)
     }
 
     /// Decided log compaction (a journal `Truncate`, #204): drop every
@@ -1189,6 +1187,15 @@ impl ColocatedNode {
         &self.pending_messages
     }
 
+    pub(crate) fn pending_results(&self) -> &[ResultBatch] {
+        // A node answers clients only with no replica tier, as the leader.
+        assert!(
+            self.pending_results.is_empty() || self.belief.config().replica_count() == 0,
+            "a node answers no client beside a replica tier"
+        );
+        &self.pending_results
+    }
+
     pub(crate) fn pending_committed(&self) -> &[Committed] {
         let committed = self.replica.committed();
         // Persist-before-apply: every surfaced entry is inside the chosen
@@ -1276,6 +1283,7 @@ impl ColocatedNode {
     pub(crate) fn clear_pending(&mut self) {
         self.pending_writes.clear();
         self.pending_messages.clear();
+        self.pending_results.clear();
         self.replica.clear_committed();
         self.quorum_reads.clear_served();
         self.pending_match_requests.clear();

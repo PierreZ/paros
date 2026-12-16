@@ -9,7 +9,7 @@
 //! of this oracle are its unit tests below and the mutants of the core,
 //! which the `mutants` job runs against these walks.
 
-use paros_consensus::journal::Command;
+use paros_consensus::journal::{Command, Op};
 
 /// The oracle's message.
 pub const RETAINED_BYTES: &str = "a party's retained bytes are the bytes of the records it holds";
@@ -23,9 +23,11 @@ pub const RETAINED_BYTES: &str = "a party's retained bytes are the bytes of the 
 pub fn retained<'a>(who: &str, reported: u64, held: impl IntoIterator<Item = &'a Command>) {
     let mut summed = 0_u64;
     for command in held {
-        if let Command::Write(entry) = command {
-            for record in &entry.records {
-                summed += record.as_bytes().len() as u64;
+        for request in command.requests() {
+            if let Op::Write(entry) = &request.op {
+                for record in &entry.records {
+                    summed += record.as_bytes().len() as u64;
+                }
             }
         }
     }
@@ -38,21 +40,21 @@ pub fn retained<'a>(who: &str, reported: u64, held: impl IntoIterator<Item = &'a
 #[cfg(test)]
 mod tests {
     use paros_consensus::Value;
-    use paros_consensus::journal::{Command, Control, Entry, LeaderUuid, Seq};
+    use paros_consensus::journal::{Command, Entry, LeaderUuid, Op, Request, Seq};
 
     use super::{RETAINED_BYTES, retained};
 
     fn write(bytes: &[u8]) -> Command {
-        Command::Write(Entry {
+        Command::single(Request::anonymous(Op::Write(Entry {
             leader: LeaderUuid(1),
             seq: Seq(0),
             records: vec![Value::from(bytes)],
-        })
+        })))
     }
 
     #[test]
     fn the_sum_of_the_records_passes_and_a_drift_is_red() {
-        let held = [write(b"abc"), Command::Control(Control::Noop), write(b"de")];
+        let held = [write(b"abc"), Command::Noop, write(b"de")];
         retained("node 0", 5, &held);
         for drifted in [4, 6, 0] {
             let error = std::panic::catch_unwind(|| retained("node 0", drifted, &held))

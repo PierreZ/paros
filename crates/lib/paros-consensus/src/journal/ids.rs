@@ -1,4 +1,4 @@
-//! The identifiers of a journal: journal, leader uuid, position.
+//! The identifiers of a journal: journal, leader uuid, client, request, position.
 
 /// The identity of one **journal** (#184, #1402 (remove the tenant from
 /// the core)): an independent ordered log with its own ballots, its own
@@ -31,6 +31,7 @@ impl JournalId {
 const _: () = assert!(!JournalId::UNSET.is_set());
 const _: () = assert!(!LeaderUuid::UNSET.is_set());
 const _: () = assert!(JournalId(1).is_set());
+const _: () = assert!(!ClientId::UNSET.is_set());
 
 /// A single-writer journal's **leader uuid** (#241, `docs/knowledge/concepts/writer-fence.md`):
 /// the one fence a `Write` and a `Truncate` are judged against. A
@@ -61,6 +62,33 @@ impl core::fmt::Display for LeaderUuid {
         write!(f, "{:032x}", self.0)
     }
 }
+
+/// A **client** of a journal (Compartmentalized Paxos §3.3): the key of the
+/// client table, and the party a replica's reply names. Random, drawn by
+/// the client for its own life, like a frankenpaxos client pseudonym. `0`
+/// is unset: a request of no client, which skips the client table and gets
+/// no reply from a replica.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ClientId(pub u64);
+
+impl ClientId {
+    /// No client.
+    pub const UNSET: Self = Self(0);
+
+    /// Whether this names a client: `0` is unset.
+    #[must_use]
+    pub const fn is_set(self) -> bool {
+        self.0 != 0
+    }
+}
+
+/// A client's id for one request: it grows with each new request of the
+/// client, and a re-sent request keeps it. The client table keeps the
+/// highest one executed for each client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct RequestId(pub u64);
 
 /// A **position** in a journal (#204): the dense index of an accepted
 /// record, assigned at apply. A batch of `n` records accepted at `seq`

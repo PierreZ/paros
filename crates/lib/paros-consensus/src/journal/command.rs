@@ -1,10 +1,10 @@
-//! The value a journal decides into one slot: a client write or a control command.
+//! The value a journal decides into one slot: a batch of client requests, or a `Noop`.
 
 use crate::types::{FNV_OFFSET, Fingerprint, Value, Weigh, fnv1a};
 
-use super::ids::{LeaderUuid, Seq};
+use super::ids::{ClientId, LeaderUuid, RequestId, Seq};
 
-/// A journal **`Write`** as it is decided into one slot (#204): the batch
+/// A journal **`Write`**, one request of a slot's batch (#204): the
 /// `records`, to be accepted at position `seq` iff `leader` is the
 /// journal's current leader uuid and `seq` its next position — judged at
 /// apply, in slot order, by the journal state machine
@@ -33,15 +33,14 @@ impl Entry {
     }
 }
 
-/// A paros-interpreted **control command**: journal metadata decided into a
-/// log slot by ordinary consensus, rather than a client's records.
+/// A paros-interpreted **control command**: journal metadata a client asks
+/// for, decided into a slot by ordinary consensus beside its writes.
 ///
 /// A control command *is* interpreted — by the replica/apply path only, when
 /// the slot it occupies enters the contiguous chosen prefix. The
 /// acceptor/consensus paths (`Prepare`/`Accept`/`Promise`/catch-up) treat a
-/// whole [`Command`] opaquely, exactly as Compartmentalized Paxos treats a
-/// `Noop`, so deciding journal metadata does not leak into the vote
-/// machinery.
+/// whole [`Command`] opaquely, so deciding journal metadata does not leak
+/// into the vote machinery.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Control {
@@ -80,6 +79,81 @@ pub enum Control {
         /// The leader uuid the caller believes current, `None` for none.
         old: Option<LeaderUuid>,
     },
+}
+
+/// What one client request asks the journal: a [`Entry`] (a journal
+/// `Write`) or a [`Control`] command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Op {
+    /// A client's `Write` (the core never interprets its records).
+    Write(Entry),
+    /// A paros-interpreted control command.
+    Control(Control),
+}
+
+/// One **client request** (Compartmentalized Paxos §3.3, §4.1): what a
+/// client sends, named by the client and its own request id. A slot holds a
+/// batch of them ([`Command::Batch`]), and the replica judges each one
+/// alone at apply, in batch order.
+///
+/// The pair `(client, id)` is the key of the **client table**
+/// ([`JournalState`](crate::journal::state::JournalState)): a request
+/// whose id is the client's last executed one is answered from the table
+/// and runs no second time, and an older id is dropped. So a client may
+/// send a request again, through any batcher and to any leader, and the
+/// request runs once. A client keeps one request in flight (the paper's
+/// closed-loop client): a request older than its last executed one gets
+/// no reply, so a client that pipelines and sends an older id again waits
+/// for nothing. [`ClientId::UNSET`] names no client: such a request
+/// skips the table and gets no reply from a replica (its proposer answers
+/// it from the walk).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Request {
+    /// The client that sent the request.
+    pub client: ClientId,
+    /// The client's id for this request: it grows with each new request.
+    pub id: RequestId,
+    /// What the request asks.
+    pub op: Op,
+}
+
+impl Request {
+    /// A request of no client ([`ClientId::UNSET`]): it skips the client
+    /// table, and its proposer answers it from the walk.
+    #[must_use]
+    pub fn anonymous(op: Op) -> Self {
+        Self {
+            client: ClientId::UNSET,
+            id: RequestId(0),
+            op,
+        }
+    }
+
+    /// The client [`Entry`] if the request is a write, else `None`.
+    #[must_use]
+    pub(crate) fn write(&self) -> Option<&Entry> {
+        match &self.op {
+            Op::Write(entry) => Some(entry),
+            Op::Control(_) => None,
+        }
+    }
+}
+
+/// What a single log slot decides: a **batch** of client requests (§4.1,
+/// each judged alone at apply) or a `Noop`.
+///
+/// This is the per-slot value the whole protocol carries (in `Accept`,
+/// `Promise`, `Commit`, catch-up, and the durable accepted log). Only the
+/// replica/apply path looks inside; every acceptor/consensus path stores and
+/// relays a `Command` without inspecting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Command {
+    /// The requests of one batch, in the order the replica judges them. A
+    /// batch holds at least one request.
+    Batch(Vec<Request>),
     /// A **no-op**: decides the slot without doing anything at apply time.
     ///
     /// The gap filler. A new leader re-proposes every slot its promise quorum
@@ -98,22 +172,6 @@ pub enum Control {
     Noop,
 }
 
-/// What a single log slot decides: a client's [`Entry`] (a journal `Write`)
-/// or a paros-interpreted [`Control`] command.
-///
-/// This is the per-slot value the whole protocol carries (in `Accept`,
-/// `Promise`, `Commit`, catch-up, and the durable accepted log). Only the
-/// replica/apply path distinguishes the two variants; every acceptor/consensus
-/// path stores and relays a `Command` without inspecting it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum Command {
-    /// A client's `Write` (the core never interprets its records).
-    Write(Entry),
-    /// A paros-interpreted control command (interpreted only at apply time).
-    Control(Control),
-}
-
 impl Fingerprint for Command {
     fn fingerprint(&self) -> u64 {
         command_fingerprint(self)
@@ -121,25 +179,31 @@ impl Fingerprint for Command {
 }
 
 impl Weigh for Command {
-    /// A write weighs its records' bytes, the measure of a read's
-    /// `max_bytes`. A control command carries no client bytes and weighs
-    /// nothing: the weight bounds what clients put in the log.
+    /// A batch weighs its writes' record bytes, the measure of a read's
+    /// `max_bytes`. A control command and a `Noop` carry no client bytes and
+    /// weigh nothing: the weight bounds what clients put in the log.
     fn weight(&self) -> u64 {
-        match self {
-            Self::Write(entry) => {
-                let bytes: u64 = entry
-                    .records
-                    .iter()
-                    .map(|record| u64::try_from(record.len()).expect("a record fits in u64"))
-                    .sum();
-                assert!(
-                    entry.records.iter().all(|r| r.is_empty()) == (bytes == 0),
-                    "a write weighs nothing only when every record is empty"
-                );
-                bytes
-            }
-            Self::Control(_) => 0,
-        }
+        self.requests()
+            .iter()
+            .filter_map(Request::write)
+            .map(Entry::bytes)
+            .sum()
+    }
+}
+
+impl Entry {
+    /// Its records' bytes.
+    fn bytes(&self) -> u64 {
+        let bytes: u64 = self
+            .records
+            .iter()
+            .map(|record| u64::try_from(record.len()).expect("a record fits in u64"))
+            .sum();
+        assert!(
+            self.records.iter().all(|r| r.is_empty()) == (bytes == 0),
+            "a write weighs nothing only when every record is empty"
+        );
+        bytes
     }
 }
 
@@ -153,8 +217,25 @@ impl Weigh for Command {
 #[must_use]
 pub fn command_fingerprint(command: &Command) -> u64 {
     match command {
-        Command::Write(entry) => {
-            let hash = fnv1a(FNV_OFFSET, &[0]);
+        Command::Noop => fnv1a(FNV_OFFSET, &[2]),
+        Command::Batch(requests) => {
+            let hash = fnv1a(FNV_OFFSET, &[4]);
+            let mut hash = fnv1a(hash, &(requests.len() as u64).to_le_bytes());
+            for request in requests {
+                hash = fnv1a(hash, &request.client.0.to_le_bytes());
+                hash = fnv1a(hash, &request.id.0.to_le_bytes());
+                hash = op_fingerprint(hash, &request.op);
+            }
+            hash
+        }
+    }
+}
+
+/// Fold one request's `op` into `hash`.
+fn op_fingerprint(hash: u64, op: &Op) -> u64 {
+    match op {
+        Op::Write(entry) => {
+            let hash = fnv1a(hash, &[0]);
             let hash = fnv1a(hash, &entry.leader.0.to_le_bytes());
             let mut hash = fnv1a(hash, &entry.seq.0.to_le_bytes());
             hash = fnv1a(hash, &entry.count().to_le_bytes());
@@ -164,19 +245,18 @@ pub fn command_fingerprint(command: &Command) -> u64 {
             }
             hash
         }
-        Command::Control(Control::Truncate {
+        Op::Control(Control::Truncate {
             leader,
             up_to,
             seen,
         }) => {
-            let hash = fnv1a(FNV_OFFSET, &[1]);
+            let hash = fnv1a(hash, &[1]);
             let hash = fnv1a(hash, &leader.0.to_le_bytes());
             let hash = fnv1a(hash, &up_to.0.to_le_bytes());
             fnv1a(hash, &seen.0.to_le_bytes())
         }
-        Command::Control(Control::Noop) => fnv1a(FNV_OFFSET, &[2]),
-        Command::Control(Control::SetLeader { new, old }) => {
-            let hash = fnv1a(FNV_OFFSET, &[3]);
+        Op::Control(Control::SetLeader { new, old }) => {
+            let hash = fnv1a(hash, &[3]);
             let hash = fnv1a(hash, &new.0.to_le_bytes());
             // `None` folds as the unset uuid, which no `new` can be.
             fnv1a(hash, &old.map_or(0, |old| old.0).to_le_bytes())
@@ -185,12 +265,18 @@ pub fn command_fingerprint(command: &Command) -> u64 {
 }
 
 impl Command {
-    /// The client [`Entry`] if this is a [`Command::Write`], else `None`.
+    /// A batch of one request.
     #[must_use]
-    pub(crate) fn write(&self) -> Option<&Entry> {
+    pub fn single(request: Request) -> Self {
+        Self::Batch(vec![request])
+    }
+
+    /// The requests the slot holds: none for a `Noop`.
+    #[must_use]
+    pub fn requests(&self) -> &[Request] {
         match self {
-            Command::Write(entry) => Some(entry),
-            Command::Control(_) => None,
+            Command::Batch(requests) => requests,
+            Command::Noop => &[],
         }
     }
 }

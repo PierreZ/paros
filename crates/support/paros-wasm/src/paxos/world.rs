@@ -57,7 +57,7 @@ mod reads;
 mod render;
 mod verbs;
 
-use paros_consensus::journal::Command;
+use paros_consensus::journal::{Command, Op, Request};
 use paros_consensus::matchmaker::{
     GcAck, GcRequest, MatchReply, MatchRequest, ReconfigureReply, ReconfigureRequest,
 };
@@ -543,9 +543,10 @@ impl World {
                 // A write is answered when its slot folds, with the verdict
                 // the journal gave it there (#204) — and only if the slot
                 // decided this write, not a fill.
-                let command = Command::Write(proposal.entry.clone());
+                let command =
+                    Command::single(Request::anonymous(Op::Write(proposal.entry.clone())));
                 if let (Some(node), Some(at)) = (self.nodes[index].as_ref(), proposal.slot)
-                    && node.replica().outcome_at(at).is_some()
+                    && node.replica().outcomes_at(at).is_some()
                     && node.chosen_at(at) == Some(&command)
                 {
                     proposal.acked = true;

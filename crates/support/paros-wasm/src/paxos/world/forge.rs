@@ -8,7 +8,7 @@
 //! world.
 
 use paros_consensus::contract::Party as ReplyParty;
-use paros_consensus::journal::{Command, Entry, LeaderUuid, Seq};
+use paros_consensus::journal::{Command, Entry, LeaderUuid, Op, Request, Seq};
 use paros_consensus::{Ballot, Message, NodeId, Slot, Value};
 
 use crate::paxos::action::ActionError;
@@ -46,11 +46,11 @@ impl World {
             ballot > promised,
             "the forged ballot is above the sender's promise"
         );
-        let command = Command::Write(Entry {
+        let command = Command::single(Request::anonymous(Op::Write(Entry {
             leader: LeaderUuid::UNSET,
             seq: Seq(0),
             records: vec![Value::from(value.as_bytes().to_vec())],
-        });
+        })));
         self.forged[index] = Some(ballot);
         for to in self.pool.clone().into_iter().filter(|to| *to != id) {
             self.send(

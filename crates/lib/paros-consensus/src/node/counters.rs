@@ -43,12 +43,12 @@ pub struct NodeCounters {
     pub repair: RepairCounters,
     /// The campaign-membership counters (#122, #260).
     pub membership: MembershipCounters,
-    /// Undecided holes filled with a [`crate::journal::Control::Noop`] when this node won
+    /// Undecided holes filled with a [`crate::journal::Command::Noop`] when this node won
     /// its *current* leadership: 0 on a node that has never led, and re-set
     /// at each election it wins.
     pub election_gap_fills: u64,
     /// Slots this node, as a settled leader, filled with a
-    /// [`crate::journal::Control::Noop`] because a pre-read reported a vote watermark at or
+    /// [`crate::journal::Command::Noop`] because a pre-read reported a vote watermark at or
     /// past its allocator frontier.
     pub watermark_fills: u64,
     /// `CheckQuorum` step-downs (#95): full election-timeout windows

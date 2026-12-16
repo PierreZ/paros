@@ -15,7 +15,7 @@ journal (the leader uuid, `expected_seq`, `first_seq`) are judged at apply.
 | Proxy leader | `ProxyLeader` |
 | Acceptor, grid quorums | `Acceptor`; `QuorumSystem::Majority` or `QuorumSystem::Grid` |
 | Replica | `ReplicaNode` |
-| Batcher and unbatcher | `Batcher`, `Unbatcher` (multi-writer journals only) |
+| Batcher and unbatcher | `Batcher`, `Unbatcher` |
 | Matchmaker | `Matchmaker`; one set for each journal; `MatchmakerReconfigurer` runs a handover |
 
 ## The paths
@@ -25,9 +25,10 @@ A proxy leader does the Phase-2 work for that slot, so the leader's CPU and netw
 bottleneck. Acceptors may form the grid of SRSM §3.2, so a Phase-2 quorum is one column and not
 a majority of all.
 Replicas learn chosen slots, walk the contiguous prefix and apply them; that apply is where the
-journal state machine judges each `Write`, `Truncate` and `SetLeader`. Batchers and unbatchers
-(multi-writer journals only) group many clients' writes into one slot and fan the
-answers back out.
+journal state machine judges each `Write`, `Truncate` and `SetLeader` of a slot's batch alone,
+through a client table that runs each client request once. The replica `slot % replicas`
+answers the clients of a slot. Batchers group many clients' requests into one slot, and
+unbatchers fan the replica's results back out to the clients.
 
 ```
  clients ──► batchers ──► LEADER ──────► proxy leaders ──► acceptors (grid)
@@ -39,7 +40,8 @@ answers back out.
    │                                         │ chosen(slot)
    │                                         ▼
    └──── unbatchers ◄──── replicas: walk the chosen prefix, apply in slot order
-          (opt-in)        (journal state machine: leader uuid, expected_seq, first_seq)
+          (opt-in)        (journal state machine: leader uuid, expected_seq, first_seq,
+                           client table; replica slot % n answers)
 ```
 
 **A stalled slot gets a new round.** No role sends an `Accept` again (#1787 (grid and recover)): the proxy leader has no timer either (#1788 (C2 proxy leaders)).

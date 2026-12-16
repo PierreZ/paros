@@ -5,7 +5,7 @@
 //! Act IV). An accessor lives beside the verb that fills it: `compacts()`
 //! beside `compact`.
 
-use paros_consensus::journal::{Control, Entry, Seq};
+use paros_consensus::journal::{Control, Entry, Op, Request, Seq};
 use paros_consensus::membership::{MatchmakerId, QuorumSystem};
 use paros_consensus::node::ProposeResult;
 use paros_consensus::{ColocatedNode, Message, NodeId, Slot, Value};
@@ -392,7 +392,11 @@ impl World {
         let issued = self.take_event();
         let proposed = entry.clone();
         let result = self.drive(id, index, move |node| {
-            node.propose_in(proposed, column, paros_consensus::node::Delegation::Auto)
+            node.propose_in(
+                vec![Request::anonymous(Op::Write(proposed))],
+                column,
+                paros_consensus::node::Delegation::Auto,
+            )
         });
         let admitted = match result {
             Some(ProposeResult::NotLeader(hint)) => {
@@ -504,11 +508,11 @@ impl World {
         let accepted = self
             .drive(id, index, move |node| {
                 matches!(
-                    node.propose_control(Control::Truncate {
+                    node.propose(vec![Request::anonymous(Op::Control(Control::Truncate {
                         leader,
                         up_to: Seq(up_to),
                         seen,
-                    }),
+                    }))]),
                     ProposeResult::Accepted(_)
                 )
             })

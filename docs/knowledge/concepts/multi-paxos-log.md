@@ -38,9 +38,9 @@ A component never reads another's state: the caller hands in what a tally needs 
 
 ## 4. Normal flow
 
-1. A client's call reaches the leader: `ColocatedNode::propose` (a `Write`) or
-   `propose_control` (a `Truncate`, a `SetLeader`). A non-leader answers
-   `ProposeResult::NotLeader` with a hint.
+1. A batch of client requests reaches the leader: `ColocatedNode::propose` (each request a
+   `Write`, a `Truncate` or a `SetLeader`). A non-leader answers `ProposeResult::NotLeader`
+   with a hint.
 2. The leader takes `next_slot`, records the round in its own log (`record_own_round`), opens
    a `Round` and sends `Accept { ballot, slot, command }` to the Phase-2 addressees
    (`start_accept_round`, `node/phase2.rs`).
@@ -117,7 +117,7 @@ applied, so every replica applies the same sequence ([PMMC §2] R1–R3 ⇒ same
 
 | What | Where |
 |---|---|
-| The client entry points | `paros-consensus/src/node.rs`: `ColocatedNode::propose`, `propose_in`, `propose_control`, `ProposeResult` |
+| The client entry points | `paros-consensus/src/node.rs`: `ColocatedNode::propose`, `propose_in`, `ProposeResult` |
 | A round, and its decision | `paros-consensus/src/node/phase2.rs`: `start_accept_round`, `on_accepted`, `try_decide`; `paros-consensus/src/proposer/rounds.rs`: `Rounds` |
 | Learning a decision | `paros-consensus/src/node/learn.rs`: `on_commit`, `mark_chosen`, `advance_chosen_index` |
 | The replica: chosen map, chosen index, the walk, the fold | `paros-consensus/src/replica.rs`: `Replica::advance`, `first_unchosen`, `chosen_gap` |

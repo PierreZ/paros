@@ -12,7 +12,13 @@
 //!
 //! The rules, in the order the contract states them:
 //!
-//! - A `Noop` moves nothing.
+//! - A `Noop` moves nothing and answers nothing.
+//! - A batch answers each request alone, in batch order (Compartmentalized
+//!   Paxos §3.5). A request of a client goes first through the client
+//!   table (frankenpaxos `Replica`): an id below the client's last request
+//!   that ran is `Stale`; the same id is a `Repeat` of the outcome it got;
+//!   a higher id runs, and becomes the client's last request. A request of
+//!   no client (`ClientId::UNSET`) always runs.
 //! - A call under the unset uuid is of the other writer mode: `WrongMode`.
 //! - `Write(uuid, seq, batch)`: below `first_seq` it is `Truncated`. Below
 //!   `next_seq` it is a `Duplicate` when it is exactly the write accepted
@@ -29,7 +35,9 @@
 use std::collections::BTreeMap;
 
 use paros_consensus::Slot;
-use paros_consensus::journal::{Command, Control, Entry, JournalView, LeaderUuid, Outcome, Seq};
+use paros_consensus::journal::{
+    ClientId, Command, Control, Entry, JournalView, LeaderUuid, Op, Outcome, RequestId, Seq,
+};
 
 /// The oracle: every party folds a slot to the outcome the journal rules
 /// give, whatever the core computes.
@@ -43,8 +51,15 @@ pub struct JournalSpec {
     first: u64,
     /// Every accepted write, by the position of its first record.
     accepted: BTreeMap<u64, Entry>,
-    /// Per folded slot: the view before it and the outcome it gets.
-    folded: Vec<(JournalView, Outcome)>,
+    /// The client table: per client, its last request that ran and the
+    /// outcome it got.
+    clients: BTreeMap<ClientId, (RequestId, Outcome)>,
+    /// Per request of a client that ran: the slot it ran at and the
+    /// outcome it got.
+    ran: BTreeMap<(ClientId, RequestId), (Slot, Outcome)>,
+    /// Per folded slot: the view before it and the outcome of each of its
+    /// requests.
+    folded: Vec<(JournalView, Vec<Outcome>)>,
 }
 
 impl JournalSpec {
@@ -60,7 +75,7 @@ impl JournalSpec {
         &mut self,
         slot: Slot,
         chosen: impl Fn(Slot) -> Option<&'a Command>,
-    ) -> &(JournalView, Outcome) {
+    ) -> &(JournalView, Vec<Outcome>) {
         let index = usize::try_from(slot.0).expect("a small slot");
         while self.folded.len() <= index {
             let at = Slot(self.folded.len() as u64);
@@ -71,8 +86,8 @@ impl JournalSpec {
                 )
             });
             let before = self.view();
-            let outcome = self.step(command);
-            self.folded.push((before, outcome));
+            let outcomes = self.step(at, command);
+            self.folded.push((before, outcomes));
         }
         &self.folded[index]
     }
@@ -103,12 +118,69 @@ impl JournalSpec {
         }
     }
 
-    fn step(&mut self, command: &Command) -> Outcome {
-        match command {
-            Command::Control(Control::Noop) => Outcome::Noop,
-            Command::Write(entry) => self.write(entry),
-            Command::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
-            Command::Control(Control::Truncate {
+    /// The outcome the request `id` of `client` got when it ran, once the
+    /// spec folded its slot.
+    #[must_use]
+    pub fn ran(&self, client: ClientId, id: RequestId) -> Option<&Outcome> {
+        self.ran.get(&(client, id)).map(|(_, outcome)| outcome)
+    }
+
+    /// The client table after `slot`, once the spec folded every slot up
+    /// to it: per client, the last request that ran at or below `slot` and
+    /// its outcome. A client's ids only grow in the table, so the last one
+    /// is the highest.
+    ///
+    /// # Panics
+    ///
+    /// As [`JournalSpec::judge`].
+    pub fn table_after<'a>(
+        &mut self,
+        slot: Slot,
+        chosen: impl Fn(Slot) -> Option<&'a Command>,
+    ) -> BTreeMap<ClientId, (RequestId, Outcome)> {
+        let _ = self.judge(slot, chosen);
+        let mut table = BTreeMap::new();
+        for ((client, id), (at, outcome)) in &self.ran {
+            if *at <= slot {
+                table.insert(*client, (*id, outcome.clone()));
+            }
+        }
+        table
+    }
+
+    fn step(&mut self, at: Slot, command: &Command) -> Vec<Outcome> {
+        let Command::Batch(requests) = command else {
+            return Vec::new();
+        };
+        let mut outcomes = Vec::new();
+        for request in requests {
+            let seen = self.clients.get(&request.client);
+            let outcome = match seen {
+                Some((last, _)) if request.id < *last => Outcome::Stale,
+                Some((last, outcome)) if request.id == *last => {
+                    Outcome::Repeat(Box::new(outcome.clone()))
+                }
+                _ => {
+                    let outcome = self.run(&request.op);
+                    if request.client != ClientId::UNSET {
+                        self.clients
+                            .insert(request.client, (request.id, outcome.clone()));
+                        self.ran
+                            .insert((request.client, request.id), (at, outcome.clone()));
+                    }
+                    outcome
+                }
+            };
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    fn run(&mut self, op: &Op) -> Outcome {
+        match op {
+            Op::Write(entry) => self.write(entry),
+            Op::Control(Control::SetLeader { new, old }) => self.set_leader(*new, *old),
+            Op::Control(Control::Truncate {
                 leader,
                 up_to,
                 seen,
@@ -169,22 +241,31 @@ impl JournalSpec {
 #[cfg(test)]
 mod tests {
     use paros_consensus::Value;
+    use paros_consensus::journal::Request;
 
     use super::*;
 
-    fn write(uuid: u128, seq: u64, bytes: &[u8]) -> Command {
-        Command::Write(Entry {
+    fn one(op: Op) -> Command {
+        Command::single(Request::anonymous(op))
+    }
+
+    fn entry(uuid: u128, seq: u64, bytes: &[u8]) -> Entry {
+        Entry {
             leader: LeaderUuid(uuid),
             seq: Seq(seq),
             records: bytes.iter().map(|b| Value::from(vec![*b])).collect(),
-        })
+        }
+    }
+
+    fn write(uuid: u128, seq: u64, bytes: &[u8]) -> Command {
+        one(Op::Write(entry(uuid, seq, bytes)))
     }
 
     fn claim(new: u128, old: Option<u128>) -> Command {
-        Command::Control(Control::SetLeader {
+        one(Op::Control(Control::SetLeader {
             new: LeaderUuid(new),
             old: old.map(LeaderUuid),
-        })
+        }))
     }
 
     fn truncate(uuid: u128, up_to: u64) -> Command {
@@ -192,19 +273,66 @@ mod tests {
     }
 
     fn truncate_seen(uuid: u128, up_to: u64, seen: u64) -> Command {
-        Command::Control(Control::Truncate {
+        one(Op::Control(Control::Truncate {
             leader: LeaderUuid(uuid),
             up_to: Seq(up_to),
             seen: Seq(seen),
-        })
+        }))
     }
 
-    /// The outcomes of `log`, folded from slot zero.
+    /// The outcomes of `log`, folded from slot zero, one for each request
+    /// in log order.
     fn fold(log: &[Command]) -> Vec<Outcome> {
         let mut spec = JournalSpec::default();
         let last = Slot(log.len() as u64 - 1);
         spec.judge(last, |s| log.get(usize::try_from(s.0).ok()?));
-        spec.folded.into_iter().map(|(_, o)| o).collect()
+        spec.folded.into_iter().flat_map(|(_, o)| o).collect()
+    }
+
+    fn request(client: u64, id: u64, op: Op) -> Request {
+        Request {
+            client: ClientId(client),
+            id: RequestId(id),
+            op,
+        }
+    }
+
+    #[test]
+    fn a_batch_answers_each_request_and_the_table_runs_a_request_once() {
+        let write = |id, seq, bytes: &[u8]| request(1, id, Op::Write(entry(1, seq, bytes)));
+        let log = [
+            claim(1, None),
+            Command::Batch(vec![write(1, 0, b"a"), write(2, 1, b"b")]),
+            Command::Noop,
+            Command::Batch(vec![
+                write(2, 1, b"b"),
+                write(1, 0, b"a"),
+                write(3, 2, b"c"),
+            ]),
+        ];
+        let outcomes = fold(&log);
+        let accepted = |seq, count| Outcome::Accepted {
+            seq: Seq(seq),
+            count,
+        };
+        assert_eq!(outcomes.len(), 6, "a noop answers nothing");
+        assert_eq!(outcomes[1], accepted(0, 1));
+        assert_eq!(outcomes[2], accepted(1, 1));
+        assert_eq!(
+            outcomes[3],
+            Outcome::Repeat(Box::new(accepted(1, 1))),
+            "the last request again"
+        );
+        assert_eq!(outcomes[4], Outcome::Stale, "an older request");
+        assert_eq!(outcomes[5], accepted(2, 1));
+        let mut spec = JournalSpec::default();
+        spec.judge(Slot(3), |s| log.get(usize::try_from(s.0).ok()?));
+        assert_eq!(spec.ran(ClientId(1), RequestId(2)), Some(&accepted(1, 1)));
+        assert_eq!(
+            spec.ran(ClientId(0), RequestId(0)),
+            None,
+            "no client, no row"
+        );
     }
 
     fn view(leader: Option<u128>, next: u64, first: u64) -> JournalView {

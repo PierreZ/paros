@@ -1,142 +1,111 @@
 //! **Batchers and unbatchers** (#145, Compartmentalized Paxos §4.1-§4.2,
-//! `docs/knowledge/concepts/batchers.md`): the two roles that put many
-//! writers' writes of one **multi-writer** journal into one Paxos slot, and
-//! hand each write its own `seq` range back.
+//! `docs/knowledge/concepts/batchers.md`): the two stateless roles beside
+//! the write path. A batcher puts many clients' requests into one Paxos
+//! slot; an unbatcher sends each result of a slot to its client.
 //!
-//! A multi-writer journal has no leader and no expected sequence: the
-//! journal state machine gives an accepted write `[next_seq, next_seq + n)`
-//! at apply (`JournalState`). So `k` writes of one journal merged in order
-//! into one write of `n_1 + .. + n_k` records change nothing a writer can
-//! observe: the merged write lands at `[seq, seq + N)` as a whole or not at
-//! all, and write `i` sits at `[seq + n_1 + .. + n_(i-1), .. + n_i)`, dense
-//! and disjoint with its neighbours. A slot holds one write, as for a
-//! single-writer journal (whose one writer batches its own records);
-//! a batcher never touches a single-writer journal.
+//! A slot holds a **batch of requests** ([`Command::Batch`]), and the
+//! replica judges each request alone, in batch order: a batch merges no
+//! write and changes nothing a client can observe beside the order. So a
+//! batcher batches every journal of either writer mode, and every kind of
+//! request.
 //!
 //! - [`Batcher`] is pure accumulation with a flush rule: one lane per
-//!   journal, flushed when it holds [`BatchLimits::flush_records`] records,
-//!   when the next write would pass the leader's limits, or at a
-//!   driver-delivered [`Batcher::tick`] (the core has no timer). Lanes never
-//!   mix journals: a [`Batch`] names one journal, so a slot never holds two
-//!   journals' writes.
-//! - [`Unbatcher`] is a pure scatter: from the merged write's answer to one
-//!   answer per write, in the order the batch holds them.
+//!   journal, flushed when it holds [`BatchLimits::flush_requests`]
+//!   requests, when the next request would pass the leader's limits, or at
+//!   a driver-delivered [`Batcher::tick`] (the core has no timer). Lanes
+//!   never mix journals: a [`Batch`] names one journal. A request over the
+//!   limits by itself goes alone, and the leader refuses it at the edge.
+//! - **Re-send to a new leader** (frankenpaxos `Batcher`): a batch that a
+//!   node refused because it does not lead is held
+//!   ([`Batcher::not_leader`]), and goes out again once the driver learns
+//!   a new leader ([`Batcher::leader_changed`]). A batch can so reach two
+//!   leaders and be chosen two times: the client table runs each request
+//!   once ([`crate::journal::state`]). A batch that a leader took and then
+//!   lost is not held: the client sends its request again.
+//! - [`Unbatcher`] is a pure scatter: from a replica's [`ResultBatch`] to
+//!   one [`Reply`] for each client.
 //!
-//! A write the batcher must not merge goes out alone, in its own batch: an
-//! empty write (the journal refuses it, and a merged one would be accepted
-//! with its neighbours) and a write over the limits on its own (the leader
-//! refuses it at the edge, `TooLarge`, and that answer is the writer's).
-//! Within the limits a merged multi-writer write is never refused for its
-//! size. Every write of a batch is answered the same way when the merged
-//! write is refused or goes unanswered: a re-sent batch may duplicate its
-//! writes (at-least-once, §2.4), but never splits one.
+//! [`Command::Batch`]: crate::journal::Command::Batch
 
 use std::collections::BTreeMap;
 
-use crate::journal::JournalId;
+use crate::contract::reply::{Reply, ResultBatch};
+use crate::journal::{JournalId, Request};
 
 /// The flush rule's bounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchLimits {
-    /// The most records one merged write may carry: the leader's
-    /// `max_batch_records`. At least 1.
+    /// The most records the writes of one batch may carry together: the
+    /// leader's `max_batch_records`. At least 1.
     pub max_records: usize,
-    /// The most record bytes one merged write may carry: the leader's
-    /// `max_batch_bytes`. At least 1.
+    /// The most record bytes the writes of one batch may carry together:
+    /// the leader's `max_batch_bytes`. At least 1.
     pub max_bytes: usize,
-    /// A lane flushes once it holds this many records, before a tick. At
-    /// least 1 (every write flushes at once), at most `max_records`.
-    pub flush_records: usize,
+    /// A lane flushes once it holds this many requests, before a tick (the
+    /// paper's batch size). At least 1: every request flushes at once.
+    pub flush_requests: usize,
 }
 
 impl BatchLimits {
-    /// Whether the bounds are usable: every bound at least 1, and a lane
-    /// that flushes within the record limit.
+    /// Whether the bounds are usable: every bound at least 1.
     #[must_use]
     pub fn valid(&self) -> bool {
-        self.max_records >= 1
-            && self.max_bytes >= 1
-            && self.flush_records >= 1
-            && self.flush_records <= self.max_records
+        self.max_records >= 1 && self.max_bytes >= 1 && self.flush_requests >= 1
     }
 }
 
-/// The writes of one journal a batcher sends as one merged write.
+/// The requests of one journal a batcher sends as one slot's value.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Batch<T> {
-    /// The journal every write names.
+pub struct Batch {
+    /// The journal every request names.
     pub journal: JournalId,
-    /// Each write's token and record count, in the order its records sit
-    /// in `records`.
-    pub writes: Vec<(T, usize)>,
-    /// The merged write's records: each write's records in turn.
-    pub records: Vec<Vec<u8>>,
+    /// The requests, in the order they were pushed. At least one.
+    pub requests: Vec<Request>,
 }
 
-impl<T> Batch<T> {
-    /// Whether the batch holds more than one write.
+impl Batch {
+    /// The records its writes carry.
     #[must_use]
-    pub fn merged(&self) -> bool {
-        self.writes.len() > 1
+    pub fn records(&self) -> usize {
+        records_of(&self.requests)
     }
 
-    /// Its record bytes.
+    /// The record bytes its writes carry.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        bytes_of(&self.records)
+        bytes_of(&self.requests)
     }
 }
 
-/// The record bytes of `records`.
-fn bytes_of(records: &[Vec<u8>]) -> usize {
-    records.iter().map(Vec::len).fold(0, usize::saturating_add)
+/// The records the writes of `requests` carry.
+fn records_of(requests: &[Request]) -> usize {
+    requests
+        .iter()
+        .filter_map(Request::write)
+        .map(|entry| entry.records.len())
+        .fold(0, usize::saturating_add)
 }
 
-/// One journal's writes not yet flushed.
+/// The record bytes the writes of `requests` carry.
+fn bytes_of(requests: &[Request]) -> usize {
+    requests
+        .iter()
+        .filter_map(Request::write)
+        .flat_map(|entry| &entry.records)
+        .map(|record| record.len())
+        .fold(0, usize::saturating_add)
+}
+
+/// Pure accumulation of requests, one lane per journal, and the batches a
+/// non-leader refused (see the module doc).
 #[derive(Debug)]
-struct Lane<T> {
-    writes: Vec<(T, usize)>,
-    records: Vec<Vec<u8>>,
-    bytes: usize,
-}
-
-impl<T> Lane<T> {
-    fn new() -> Self {
-        Self {
-            writes: Vec::new(),
-            records: Vec::new(),
-            bytes: 0,
-        }
-    }
-
-    /// The lane as a batch of `journal`, emptied.
-    fn take(&mut self, journal: JournalId) -> Batch<T> {
-        let batch = Batch {
-            journal,
-            writes: std::mem::take(&mut self.writes),
-            records: std::mem::take(&mut self.records),
-        };
-        assert_eq!(
-            batch.writes.iter().map(|(_, n)| n).sum::<usize>(),
-            batch.records.len(),
-            "a batch's counts cover its records exactly"
-        );
-        assert_eq!(batch.bytes(), self.bytes, "a lane counts its bytes");
-        self.bytes = 0;
-        assert!(self.writes.is_empty() && self.records.is_empty());
-        batch
-    }
-}
-
-/// Pure accumulation of multi-writer writes, one lane per journal (see the
-/// module doc). `T` is the caller's token for a write's held reply.
-#[derive(Debug)]
-pub struct Batcher<T> {
+pub struct Batcher {
     limits: BatchLimits,
-    lanes: BTreeMap<JournalId, Lane<T>>,
+    lanes: BTreeMap<JournalId, Vec<Request>>,
+    held: Vec<Batch>,
 }
 
-impl<T> Batcher<T> {
+impl Batcher {
     /// A batcher under `limits`.
     ///
     /// # Panics
@@ -149,6 +118,7 @@ impl<T> Batcher<T> {
         let batcher = Self {
             limits,
             lanes: BTreeMap::new(),
+            held: Vec::new(),
         };
         assert_eq!(batcher.pending(), 0, "a new batcher holds nothing");
         batcher
@@ -160,18 +130,23 @@ impl<T> Batcher<T> {
         self.limits
     }
 
-    /// How many writes wait in its lanes.
+    /// How many requests wait in its lanes.
     #[must_use]
     pub fn pending(&self) -> usize {
-        self.lanes.values().map(|lane| lane.writes.len()).sum()
+        self.lanes.values().map(Vec::len).sum()
+    }
+
+    /// How many batches wait for a new leader.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.held.len()
     }
 
     /// Lower its limits to a leader's (`max_records`, `max_bytes`), learned
-    /// from a merged write the leader refused as too large. A limit only
-    /// goes down, and never below 1; the flush bound follows the record
-    /// limit down. A lane over the new limits goes out at its next flush,
-    /// whole: the leader refuses it again, and the caller sends each write
-    /// alone.
+    /// from a batch the leader refused as too large. A limit only goes down,
+    /// and never below 1. A lane over the new limits goes out at its next
+    /// flush, whole: the leader refuses it again, and the caller sends each
+    /// request alone.
     ///
     /// # Panics
     ///
@@ -180,7 +155,6 @@ impl<T> Batcher<T> {
         let before = self.limits;
         self.limits.max_records = self.limits.max_records.min(max_records.max(1));
         self.limits.max_bytes = self.limits.max_bytes.min(max_bytes.max(1));
-        self.limits.flush_records = self.limits.flush_records.min(self.limits.max_records);
         assert!(self.limits.valid(), "lowered limits keep their floors");
         assert!(
             self.limits.max_records <= before.max_records
@@ -189,138 +163,153 @@ impl<T> Batcher<T> {
         );
     }
 
-    /// Whether `records` alone is within the limits.
-    fn fits_alone(&self, records: &[Vec<u8>]) -> bool {
-        records.len() <= self.limits.max_records && bytes_of(records) <= self.limits.max_bytes
+    /// Whether `requests` together are within the limits.
+    fn fits(&self, requests: &[Request]) -> bool {
+        records_of(requests) <= self.limits.max_records
+            && bytes_of(requests) <= self.limits.max_bytes
     }
 
-    /// Queue write `token` of `records` for `journal`. Returns the batches
-    /// to send now, in order: the journal's lane when this write would pass
-    /// the limits beside it, a write that goes alone (empty, or over the
-    /// limits by itself), or the lane once it holds
-    /// [`BatchLimits::flush_records`] records.
+    /// Queue `request` for `journal`. Returns the batches to send now, in
+    /// order: the journal's lane when this request would pass the limits
+    /// beside it, a request that goes alone (over the limits by itself), or
+    /// the lane once it holds [`BatchLimits::flush_requests`] requests.
     ///
     /// # Panics
     ///
     /// Never: the asserts check that every lane stays within the limits.
-    pub fn push(&mut self, journal: JournalId, token: T, records: Vec<Vec<u8>>) -> Vec<Batch<T>> {
+    pub fn push(&mut self, journal: JournalId, request: Request) -> Vec<Batch> {
         let before = self.pending();
-        let count = records.len();
         let mut out = Vec::new();
-        if records.is_empty() || !self.fits_alone(&records) {
-            // Alone, after the writes that came before it on its journal.
+        let alone = std::slice::from_ref(&request);
+        if !self.fits(alone) {
+            // Alone, after the requests that came before it on its journal.
             if let Some(lane) = self.lanes.get_mut(&journal)
-                && !lane.writes.is_empty()
+                && !lane.is_empty()
             {
-                out.push(lane.take(journal));
+                out.push(Batch {
+                    journal,
+                    requests: std::mem::take(lane),
+                });
             }
             out.push(Batch {
                 journal,
-                writes: vec![(token, count)],
-                records,
+                requests: vec![request],
             });
             probe!(reachable, "batcher: a write goes alone");
-            assert!(self.pending() <= before, "a lone write queues nothing");
+            assert!(self.pending() <= before, "a lone request queues nothing");
             return out;
         }
-        let bytes = bytes_of(&records);
-        let limits = self.limits;
-        let lane = self.lanes.entry(journal).or_insert_with(Lane::new);
-        if lane.records.len() + count > limits.max_records || lane.bytes + bytes > limits.max_bytes
-        {
+        let mut lane = self.lanes.remove(&journal).unwrap_or_default();
+        lane.push(request);
+        if !self.fits(&lane) {
+            let last = lane.pop().expect("the lane holds the new request");
             assert!(
-                !lane.writes.is_empty(),
-                "a write that fits alone fits an empty lane"
+                !lane.is_empty(),
+                "a request that fits alone fits an empty lane"
             );
-            out.push(lane.take(journal));
+            out.push(Batch {
+                journal,
+                requests: std::mem::replace(&mut lane, vec![last]),
+            });
         }
-        lane.writes.push((token, count));
-        lane.records.extend(records);
-        lane.bytes += bytes;
-        assert!(
-            lane.records.len() <= limits.max_records && lane.bytes <= limits.max_bytes,
-            "a lane stays within the limits"
-        );
-        if lane.records.len() >= limits.flush_records {
-            out.push(lane.take(journal));
+        assert!(self.fits(&lane), "a lane stays within the limits");
+        if lane.len() >= self.limits.flush_requests {
+            out.push(Batch {
+                journal,
+                requests: std::mem::take(&mut lane),
+            });
+        }
+        if !lane.is_empty() {
+            self.lanes.insert(journal, lane);
         }
         for batch in &out {
             assert_eq!(batch.journal, journal, "a push flushes only its journal");
-            assert!(!batch.writes.is_empty(), "a batch holds a write");
+            assert!(!batch.requests.is_empty(), "a batch holds a request");
         }
         out
     }
 
-    /// Flush every lane that holds a write, in journal order: the
+    /// Flush every lane that holds a request, in journal order: the
     /// driver-delivered tick of the flush rule.
     ///
     /// # Panics
     ///
     /// Never: the asserts check that every lane is empty after it.
-    pub fn tick(&mut self) -> Vec<Batch<T>> {
-        let out: Vec<Batch<T>> = self
-            .lanes
-            .iter_mut()
-            .filter(|(_, lane)| !lane.writes.is_empty())
-            .map(|(journal, lane)| lane.take(*journal))
+    pub fn tick(&mut self) -> Vec<Batch> {
+        let out: Vec<Batch> = std::mem::take(&mut self.lanes)
+            .into_iter()
+            .filter(|(_, requests)| !requests.is_empty())
+            .map(|(journal, requests)| Batch { journal, requests })
             .collect();
-        self.lanes.clear();
         assert_eq!(self.pending(), 0, "a tick flushes every lane");
         for batch in &out {
-            assert!(!batch.writes.is_empty(), "a batch holds a write");
+            assert!(!batch.requests.is_empty(), "a batch holds a request");
         }
+        out
+    }
+
+    /// The node `batch` went to does not lead: hold the batch until the
+    /// driver learns a new leader.
+    ///
+    /// # Panics
+    ///
+    /// If `batch` holds no request: the batcher never sent one.
+    pub fn not_leader(&mut self, batch: Batch) {
+        assert!(!batch.requests.is_empty(), "a held batch holds a request");
+        let held = self.held.len();
+        self.held.push(batch);
+        assert!(self.held.len() == held + 1, "a refused batch is held");
+    }
+
+    /// The driver learned a new leader: the held batches, in the order they
+    /// were refused, to send to it. A batch the new leader refuses again
+    /// comes back through [`Batcher::not_leader`].
+    ///
+    /// # Panics
+    ///
+    /// Never: the assert checks that nothing stays held.
+    pub fn leader_changed(&mut self) -> Vec<Batch> {
+        let out = std::mem::take(&mut self.held);
+        probe!(
+            sometimes,
+            !out.is_empty(),
+            "batcher: a held batch goes to a new leader"
+        );
+        assert!(self.held.is_empty(), "a new leader takes every held batch");
         out
     }
 }
 
-/// The pure scatter of a merged write's answer (see the module doc).
+/// The **unbatcher** (§4.2): a stateless role that turns a replica's
+/// [`ResultBatch`] into one [`Reply`] for each client. It holds nothing, so
+/// any unbatcher serves any batch, and a lost batch is healed by the
+/// client's own re-send.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Unbatcher;
 
 impl Unbatcher {
-    /// Each write's `(token, seq, count)` of `writes`, a batch accepted at
-    /// `seq` with `count` records: in the batch's order, dense from `seq`.
-    ///
-    /// `seq` and `count` come from the leader's answer, an input: `None` when
-    /// `count` is not the sum of the writes' counts (the leader accepted
-    /// another write than this batch), or when the range `seq + count` does
-    /// not fit a `u64`. The caller answers each write of that batch as not
-    /// landed, as it answers a lost reply.
+    /// The replies of `batch`, each to its own client, in batch order.
     ///
     /// # Panics
     ///
-    /// If an assertion on its own postconditions fails (a programmer error).
+    /// If a reply names no client or another slot: a replica builds each
+    /// batch from one slot's requests of a client, so this is a programmer
+    /// error.
     #[must_use]
-    pub fn scatter<T: Copy>(
-        writes: &[(T, usize)],
-        seq: u64,
-        count: u64,
-    ) -> Option<Vec<(T, u64, u64)>> {
-        let total = writes
-            .iter()
-            .try_fold(0u64, |sum, (_, n)| sum.checked_add(u64::try_from(*n).ok()?))?;
-        if total != count {
-            return None;
+    pub fn scatter(batch: ResultBatch) -> Vec<Reply> {
+        let count = batch.replies.len();
+        for reply in &batch.replies {
+            assert!(reply.client.is_set(), "a reply names its client");
+            assert!(reply.slot == batch.slot, "a reply names its batch's slot");
         }
-        let end = seq.checked_add(count)?;
-        let mut at = seq;
-        let out: Vec<(T, u64, u64)> = writes
-            .iter()
-            .map(|(token, n)| {
-                let n = *n as u64;
-                let range = (*token, at, n);
-                at += n;
-                range
-            })
-            .collect();
-        assert_eq!(at, end, "the ranges cover the merged write");
-        assert_eq!(out.len(), writes.len(), "one answer per write");
         probe!(
             sometimes,
-            out.len() > 1,
-            "unbatcher: a merged write is scattered"
+            count > 1,
+            "unbatcher: a result batch answers several clients"
         );
-        Some(out)
+        let replies = batch.replies;
+        assert!(replies.len() == count, "one reply for each result");
+        replies
     }
 }
 

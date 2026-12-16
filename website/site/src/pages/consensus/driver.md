@@ -18,14 +18,14 @@ protocol looks like a bug in the I/O.
 the network and the timers.
 
 `ColocatedNode` takes three kinds of input: `step(message)`, `tick()`
-and a call from a client (`propose`, `propose_control`, `quorum_read`, `reconfigure`). After each
+and a call from a client (`propose` with a batch of requests, `quorum_read`, `reconfigure`). After each
 input, `ready()` gives one `Ready`, and the driver does its work in this order:
 
 | # | Bucket | What the driver does |
 |---|---|---|
 | 1 | `writes()` | persist each `WriteOp` in order, and fsync when `MustSync` says so |
 | 2 | `messages()` | send them, only after step 1 is durable |
-| 3 | `committed()` | answer the clients whose slots are chosen, with the `Outcome` of each |
+| 3 | `committed()`, `results()` | report the chosen slots, with the `Outcome` of each request; send the replies of `results()` to the clients (the replica of a slot answers); a request of no client is answered by its proposer from its `Outcome` |
 | 4 | `read_states()` | serve the reads that wait on those slots |
 | 5 | `advance()` | release the batch, then ask for the next `Ready` |
 

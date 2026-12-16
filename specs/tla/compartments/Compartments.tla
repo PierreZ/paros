@@ -18,7 +18,7 @@
 (* What the model has, and the code it follows:                            *)
 (*   - The batcher (`Batcher`): one lane of the journal. A write is pushed *)
 (*     into the lane while the lane fits the batcher's record limit, and   *)
-(*     the lane flushes as one batch at any time (`flush_records`, the     *)
+(*     the lane flushes as one batch at any time (`flush_requests`, the    *)
 (*     tick). A batch is one unfenced `Write` request to the leader. The   *)
 (*     transport delivers a request at most one time, or, with `Copies`,   *)
 (*     a few more times.                                                   *)
@@ -251,7 +251,7 @@ Push(w) ==
   /\ UNCHANGED <<limit, batches, reqs, replies, ranges, ambiguous>>
   /\ Unchanged_log /\ Unchanged_replicas
 
-\* The lane flushes as one batch (`flush_records` or the tick).
+\* The lane flushes as one batch (`flush_requests` or the tick).
 Flush ==
   /\ lane # <<>>
   /\ SendBatch(lane)

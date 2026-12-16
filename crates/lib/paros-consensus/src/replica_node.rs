@@ -46,13 +46,14 @@
 //! - **The walk:** [`ReplicaReady::committed`] in contiguous slot order, the
 //!   slots the prefix just moved over — reported by the driver, handed to no
 //!   application (#186: the client folds what it reads).
-//! - **No execution and no reply: a read replica.** In Compartmentalized
-//!   Paxos §3.3 a replica executes each chosen command, and one replica
-//!   (`slot % replica_count`) sends the result to the client. paros runs no
-//!   application (#186), so a `ReplicaNode` executes nothing and owns no
-//!   write reply: the node that took a write acks it. A `ReplicaNode` learns
-//!   the chosen log and serves leaderless reads on it (§3.4). This is a
-//!   recorded divergence from the paper.
+//! - **Execution and the reply.** As in Compartmentalized Paxos §3.3, a
+//!   replica executes each chosen batch: the journal state machine runs
+//!   each request alone, through the client table. One replica, `slot %
+//!   replica_count` ([`crate::membership::ReplicaId::replier_of`]), sends
+//!   the results of the slot to an unbatcher ([`ReplicaReady::results`]);
+//!   the proposer holds no waiter for a request of a client: only the
+//!   replier answers it. A `ReplicaNode` also serves leaderless reads
+//!   on the chosen log (§3.4).
 //!
 //! # The couplings: what forces an acceptor to keep a chosen index?
 //!
@@ -118,14 +119,15 @@ use crate::belief::{Belief, Judgement};
 use crate::contract::config::Config;
 use crate::contract::limits::{CATCHUP_BATCH, Limits, READ_TTL_TICKS};
 use crate::contract::message::{Audience, Message, Party};
+use crate::contract::reply::ResultBatch;
 use crate::contract::storage::Storage;
 use crate::contract::write::WriteOp;
 use crate::journal::state::JournalState;
 use crate::journal::{Command, Seq};
-use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT};
+use crate::membership::{AcceptorConfig, MAX_ROLE_COUNT, ReplicaId};
 use crate::quorum_read::{QuorumReads, ReadBasis, ReadOpen};
-use crate::replica::Replica;
 use crate::replica::catch_up::CatchUp;
+use crate::replica::{Replica, UnbatcherTurn};
 use crate::types::{Ballot, NodeId, Slot, Weigh};
 
 /// Monotone counters this incarnation, for the driver's audit report and
@@ -156,6 +158,9 @@ pub struct ReplicaCounters {
 /// shape as every other handle.
 #[derive(Clone, Debug)]
 pub struct ReplicaNode {
+    /// Its place in the replica tier: it answers the clients of each slot
+    /// `s` with `s % replica_count == id` ([`ReplicaId::replier_of`]).
+    id: ReplicaId,
     /// Who this replica is (outside the pool), the acceptors it pulls from
     /// before it has heard a leader, and the deployment's replica count.
     config: Config,
@@ -200,6 +205,10 @@ pub struct ReplicaNode {
     tick_count: u64,
     pending_writes: Vec<WriteOp>,
     pending_messages: Vec<(Audience, Message)>,
+    /// The result batches it answers clients with this batch.
+    pending_results: Vec<ResultBatch>,
+    /// The turn over the unbatchers that the result batches follow.
+    unbatcher_turn: UnbatcherTurn,
     counters: ReplicaCounters,
     /// The open pull of this replica's learner: a `TrimmedTo` is taken only
     /// when it answers a request below its point, as on a node. Volatile.
@@ -216,6 +225,9 @@ impl ReplicaNode {
     /// walk runs once: the first batch may carry the prefix they complete.
     ///
     /// The replica runs under `limits` for this incarnation: its apply page.
+    /// `id` is its place in the replica tier, the slots whose clients it
+    /// answers. A tier of `n` replicas has the ids `0..n`; the replica of an
+    /// id outside them answers no slot.
     ///
     /// # Panics
     ///
@@ -226,7 +238,7 @@ impl ReplicaNode {
     /// the write ordering (a floor past the chosen prefix, a hole in the
     /// retained chosen prefix).
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "debug", skip_all))]
-    pub fn new<S: Storage>(storage: &S, limits: Limits) -> Self {
+    pub fn new<S: Storage>(id: ReplicaId, storage: &S, limits: Limits) -> Self {
         limits.assert_valid();
         let (hard_state, config) = storage.initial_state();
         assert_replica_config_shape(&config);
@@ -278,6 +290,7 @@ impl ReplicaNode {
         replica.set_apply_page(limits.apply_page);
         let belief = Belief::new(config.bootstrap(), config.has_matchmakers());
         let mut node = Self {
+            id,
             config,
             replica,
             floor,
@@ -291,6 +304,8 @@ impl ReplicaNode {
             tick_count: 0,
             pending_writes: Vec::new(),
             pending_messages: Vec::new(),
+            pending_results: Vec::new(),
+            unbatcher_turn: UnbatcherTurn::default(),
             counters: ReplicaCounters::default(),
             catch_up: CatchUp::default(),
         };
@@ -825,9 +840,11 @@ impl ReplicaNode {
         // with the very `WriteOp::Learned` it persisted, and the boot scan
         // reads the prefix back from those records.
         let chosen = self.replica.chosen_index();
+        let walked = self.replica.committed().len();
         let truncate_up_to = self
             .replica
             .advance(&self.records, &mut self.pending_writes);
+        self.answer_clients(walked);
         if let Some(up_to) = truncate_up_to {
             self.compact(up_to);
         }
@@ -835,6 +852,31 @@ impl ReplicaNode {
         assert!(
             self.replica.chosen_index() >= chosen,
             "a replica's walk never retreats"
+        );
+    }
+
+    /// Answer the clients of the slots the walk applied past `walked`
+    /// (Compartmentalized Paxos §3.3): this replica answers a slot `s` when
+    /// `s % replica_count` names it, under the count of the configuration
+    /// it believes in force. Two replicas that disagree on the count can
+    /// both answer a slot, or neither: the client table makes a duplicate
+    /// safe, and the client's re-send heals a missing reply.
+    fn answer_clients(&mut self, walked: usize) {
+        let count = self.belief.config().replica_count();
+        let unbatchers = self.config.unbatcher_count;
+        let before = self.pending_results.len();
+        for committed in &self.replica.committed()[walked..] {
+            if ReplicaId::replier_of(committed.slot, count) != Some(self.id) {
+                continue;
+            }
+            if let Some(batch) = self.unbatcher_turn.batch(committed, unbatchers) {
+                self.pending_results.push(batch);
+            }
+        }
+        probe!(
+            sometimes,
+            self.pending_results.len() > before,
+            "reply: the replica of a slot answers its clients"
         );
     }
 
@@ -1176,6 +1218,7 @@ impl ReplicaNode {
     fn clear_pending(&mut self) {
         self.pending_writes.clear();
         self.pending_messages.clear();
+        self.pending_results.clear();
         self.quorum_reads.clear_served();
         self.replica.clear_committed();
         assert!(

@@ -19,7 +19,7 @@ fn follower_missing_only_slot_zero_catches_up_on_an_idle_beat() {
     // Slot 0 — the *only* slot this cluster ever decides. Node 2 receives the
     // `Accept` but not the `Commit`, so it accepted the value without ever
     // learning it was chosen: an empty contiguous prefix (`chosen_index: None`).
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, m| {
         !(to == NodeId(2) && matches!(m, Message::Commit { .. }))
@@ -64,7 +64,7 @@ fn a_leader_that_lost_its_chosen_index_is_pushed_the_first_slot_back() {
     // the leader kept advertising an empty prefix that no follower could correct.
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     pump(&mut nodes, 0);
 
     // The leader forgets: it beats an empty watermark at its current ballot.
@@ -91,13 +91,13 @@ fn follower_fills_a_hole_via_commit_replay_catch_up() {
     make_leader(&mut nodes, 0);
 
     // Slot 0: healthy — every node learns it.
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     pump(&mut nodes, 0);
 
     // Slot 1: drop *every* message addressed to node 2. Node 0 still decides with
     // the {0,1} quorum, so slot 1 is chosen — but node 2 misses both the `Accept`
     // and the `Commit`, opening a permanent hole.
-    nodes[0].propose(entry(1, 2, 20));
+    nodes[0].propose_entry(entry(1, 2, 20));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(2));
     assert_eq!(
@@ -113,7 +113,7 @@ fn follower_fills_a_hole_via_commit_replay_catch_up() {
 
     // Slot 2: healthy again — node 2 receives it, but its *contiguous* prefix is
     // stuck behind the slot-1 hole.
-    nodes[0].propose(entry(1, 3, 30));
+    nodes[0].propose_entry(entry(1, 3, 30));
     pump(&mut nodes, 0);
     assert_eq!(
         nodes[2].hard_state().chosen_index,
@@ -181,14 +181,14 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
     // position (#204).
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose_control(Control::SetLeader {
+    let _ = nodes[0].propose_anonymous_control(Control::SetLeader {
         new: LeaderUuid(1),
         old: None,
     });
     pump(&mut nodes, 0);
     // Slots 1..=3 hold positions 0..=2.
     for seq in 0..3u64 {
-        let _ = nodes[0].propose(Entry {
+        let _ = nodes[0].propose_entry(Entry {
             leader: LeaderUuid(1),
             seq: Seq(seq),
             records: vec![val(u8::try_from(seq).expect("small"))],
@@ -201,7 +201,7 @@ fn truncate_control_command_raises_the_floor_cluster_wide_on_apply() {
     }
 
     // The leader admits the truncate as a control command at the next slot (4).
-    let r = nodes[0].propose_control(Control::Truncate {
+    let r = nodes[0].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
         seen: Seq(u64::MAX),
@@ -384,6 +384,7 @@ fn a_trim_point_jump_moves_the_prefix_and_never_the_promise() {
             term: 1,
             next_seq: Seq(4),
             first_seq: Seq(2),
+            clients: std::collections::BTreeMap::default(),
         },
     });
     assert_eq!(
@@ -474,13 +475,13 @@ fn a_trim_point_jump_advances_over_an_out_of_order_chosen_slot() {
 fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose_control(Control::SetLeader {
+    let _ = nodes[0].propose_anonymous_control(Control::SetLeader {
         new: LeaderUuid(1),
         old: None,
     });
     pump(&mut nodes, 0);
     for seq in 0..3u64 {
-        let _ = nodes[0].propose(Entry {
+        let _ = nodes[0].propose_entry(Entry {
             leader: LeaderUuid(1),
             seq: Seq(seq),
             records: vec![val(u8::try_from(seq).expect("small"))],
@@ -503,7 +504,7 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
     let only_commits =
         |to: NodeId, m: &Message| to != NodeId(0) || matches!(m, Message::Commit { .. });
     for seq in 3..5u64 {
-        let _ = nodes[1].propose(Entry {
+        let _ = nodes[1].propose_entry(Entry {
             leader: LeaderUuid(1),
             seq: Seq(seq),
             records: vec![val(u8::try_from(seq).expect("small"))],
@@ -511,7 +512,7 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
         let q = drain(&mut nodes[1]);
         deliver_filtered(&mut nodes, q, only_commits);
     }
-    let r = nodes[1].propose_control(Control::Truncate {
+    let r = nodes[1].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(5),
         seen: Seq(u64::MAX),
@@ -538,7 +539,7 @@ fn stale_leader_whose_floor_passed_its_frontier() -> [ColocatedNode; 3] {
 fn a_leadership_a_higher_ballot_passed_proposes_nothing() {
     let mut nodes = stale_leader_whose_floor_passed_its_frontier();
     // Seed 935391525055755403 on merge(a2ec3f7, 55b319d): this Write panicked.
-    let r = nodes[0].propose(entry(1, 9, 99));
+    let r = nodes[0].propose_entry(entry(1, 9, 99));
     assert!(
         matches!(r, ProposeResult::NotLeader(_)),
         "a leadership a higher ballot passed proposes nothing, got {r:?}"
@@ -689,10 +690,7 @@ fn a_jump_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         "the only faulty slot lies below the floor: nothing is blocked"
     );
     assert_eq!(c.counters().blocked_repairs, 0);
-    c.step(promise(3, b).accepted(BTreeMap::from([(
-        Slot(0),
-        (ballot(1, 4), Command::Control(Control::Noop)),
-    )])));
+    c.step(promise(3, b).accepted(BTreeMap::from([(Slot(0), (ballot(1, 4), Command::Noop))])));
     assert!(c.is_leader());
     assert!(c.proposer().probe().is_none());
 }
@@ -711,21 +709,21 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
     let _ = drain(&mut c);
     c.step(promise(1, b).faulty(BTreeMap::from([(Slot(1), low)])));
     let commands = [
-        Command::Control(Control::SetLeader {
+        crate::test_support::control_command(Control::SetLeader {
             new: LeaderUuid(1),
             old: None,
         }),
-        Command::Write(Entry {
+        crate::test_support::write_command(Entry {
             leader: LeaderUuid(1),
             seq: Seq(0),
             records: vec![val(0)],
         }),
-        Command::Write(Entry {
+        crate::test_support::write_command(Entry {
             leader: LeaderUuid(1),
             seq: Seq(1),
             records: vec![val(1)],
         }),
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(1),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -747,10 +745,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
         c.proposer().probe().is_none(),
         "the only faulty slot lies below the floor: nothing is blocked"
     );
-    c.step(promise(3, b).accepted(BTreeMap::from([(
-        Slot(1),
-        (low, Command::Control(Control::Noop)),
-    )])));
+    c.step(promise(3, b).accepted(BTreeMap::from([(Slot(1), (low, Command::Noop))])));
     assert!(c.is_leader());
     assert!(c.proposer().probe().is_none());
 }
@@ -761,7 +756,7 @@ fn a_compaction_during_a_campaign_keeps_its_slot_out_of_the_repair_probe() {
 #[test]
 fn a_replay_page_stops_at_its_byte_budget() {
     use crate::types::Weigh;
-    let weight = Command::Write(entry(1, 1, 10)).weight();
+    let weight = crate::test_support::write_command(entry(1, 1, 10)).weight();
     let replay_under = |page_bytes: u64| -> Vec<Slot> {
         let limits = Limits {
             page_bytes,
@@ -771,7 +766,7 @@ fn a_replay_page_stops_at_its_byte_budget() {
             std::array::from_fn(|i| limited_node(i as u64, &[0, 1, 2], limits));
         make_leader(&mut nodes, 0);
         for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
-            let _ = nodes[0].propose(entry(1, seq, b));
+            let _ = nodes[0].propose_entry(entry(1, seq, b));
             pump(&mut nodes, 0);
         }
         let n = &mut nodes[1];

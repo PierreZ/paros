@@ -19,7 +19,7 @@
 //! discriminant ([`control_kind`]) so the renderer styles a `Truncate`
 //! differently from a client's `alpha` without parsing either.
 
-use paros_consensus::journal::{Command, Control};
+use paros_consensus::journal::{Command, Control, Op};
 use paros_consensus::membership::QuorumSystem;
 use paros_consensus::node::NodeRole;
 use paros_consensus::{Ballot, Slot};
@@ -51,33 +51,49 @@ pub fn show_command(command: &Command) -> String {
 #[must_use]
 pub fn value_text(command: &Command) -> String {
     match command {
-        Command::Write(entry) => entry
+        Command::Noop => "Noop".to_string(),
+        Command::Batch(requests) => requests
+            .iter()
+            .map(|request| op_text(&request.op))
+            .collect::<Vec<_>>()
+            .join("; "),
+    }
+}
+
+/// One request of a slot's batch, as [`value_text`] prints it.
+fn op_text(op: &Op) -> String {
+    match op {
+        Op::Write(entry) => entry
             .records
             .iter()
             .map(|record| String::from_utf8_lossy(record).into_owned())
             .collect::<Vec<_>>()
             .join(", "),
-        Command::Control(Control::Noop) => "Noop".to_string(),
-        Command::Control(Control::Truncate { up_to, .. }) => {
+        Op::Control(Control::Truncate { up_to, .. }) => {
             format!("Truncate before {}", up_to.0)
         }
-        Command::Control(Control::SetLeader { new, old }) => match old {
+        Op::Control(Control::SetLeader { new, old }) => match old {
             Some(old) => format!("SetLeader {new} after {old}"),
             None => format!("SetLeader {new}"),
         },
     }
 }
 
-/// Which control command this is, or `None` for an opaque client entry — the
+/// Which control command this is, or `None` for client entries — the
 /// discriminant the renderer colours by, so it never has to read
-/// [`value_text`].
+/// [`value_text`]. A batch of one control request is that control.
 #[must_use]
 pub fn control_kind(command: &Command) -> Option<String> {
     match command {
-        Command::Write(_) => None,
-        Command::Control(Control::Noop) => Some("noop".to_string()),
-        Command::Control(Control::Truncate { .. }) => Some("truncate".to_string()),
-        Command::Control(Control::SetLeader { .. }) => Some("set_leader".to_string()),
+        Command::Noop => Some("noop".to_string()),
+        Command::Batch(requests) => match requests.as_slice() {
+            [request] => match &request.op {
+                Op::Write(_) => None,
+                Op::Control(Control::Truncate { .. }) => Some("truncate".to_string()),
+                Op::Control(Control::SetLeader { .. }) => Some("set_leader".to_string()),
+            },
+            _ => None,
+        },
     }
 }
 

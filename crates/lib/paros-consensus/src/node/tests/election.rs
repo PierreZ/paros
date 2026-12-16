@@ -49,11 +49,11 @@ fn wedge_after_election() -> [ColocatedNode; 3] {
     make_leader(&mut nodes, 0);
 
     // Slot 0: healthy, so every node's chosen prefix starts at slot 0.
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     pump(&mut nodes, 0);
 
     // Slot 1: every `Accept` is lost, so only the leader holds it. Undecided.
-    nodes[0].propose(entry(1, 2, 20));
+    nodes[0].propose_entry(entry(1, 2, 20));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |_, msg| {
         !matches!(msg, Message::Accept { .. })
@@ -65,7 +65,7 @@ fn wedge_after_election() -> [ColocatedNode; 3] {
 
     // Slot 2: the `Accept` reaches node 1 only — enough for the {0,1} quorum, so
     // slot 2 *is* chosen and both followers learn it from the `Commit`.
-    nodes[0].propose(entry(1, 3, 30));
+    nodes[0].propose_entry(entry(1, 3, 30));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, msg| {
         !(matches!(msg, Message::Accept { .. }) && to == NodeId(2))
@@ -92,7 +92,7 @@ fn election_fills_a_hole_the_promise_quorum_never_reported() {
     // later slot that *did* reach the promise quorum — was neither recovered nor
     // re-allocated (`next_slot` jumped over it). Nothing would ever propose it
     // again, freezing the contiguous chosen prefix one below it forever. The new
-    // leader now fills it with a `Control::Noop`. `paros_sim::audit` catches this
+    // leader now fills it with a `Command::Noop`. `paros_sim::audit` catches this
     // in simulation (its chosen-gap check); this is the deterministic unit pin.
     let mut nodes = wedge_after_election();
 
@@ -104,7 +104,7 @@ fn election_fills_a_hole_the_promise_quorum_never_reported() {
     assert!(
         matches!(
             nodes[1].acceptor().records().get(&Slot(1)),
-            Some((_, Command::Control(Control::Noop)))
+            Some((_, Command::Noop))
         ),
         "the hole was filled with a no-op, not a client value"
     );
@@ -126,7 +126,7 @@ fn election_fills_a_hole_the_promise_quorum_never_reported() {
 
     // And the leader can serve fresh proposals past it, which is what the wedge
     // used to make impossible.
-    nodes[1].propose(entry(1, 4, 40));
+    nodes[1].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[1]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(0));
     assert_eq!(
@@ -548,7 +548,7 @@ fn leader_never_lowers_its_promise_on_self_accept() {
     let _ = drain(&mut nodes[0]);
     assert_eq!(nodes[0].hard_state().max_promised_ballot, higher);
     // The leader (now superseded) tries to stream; self-accept must be skipped.
-    let _ = nodes[0].propose(entry(1, 1, 1));
+    let _ = nodes[0].propose_entry(entry(1, 1, 1));
     assert_eq!(
         nodes[0].hard_state().max_promised_ballot,
         higher,
@@ -561,7 +561,7 @@ fn single_node_cluster_elects_and_chooses_immediately() {
     let mut n = node(0, &[0]);
     campaign(&mut n);
     assert!(n.is_leader(), "a single node wins its own election");
-    let r = n.propose(entry(1, 1, 42));
+    let r = n.propose_entry(entry(1, 1, 42));
     assert_eq!(r, ProposeResult::Accepted(Slot(0)));
     assert_eq!(
         chosen_at(&n, 0),
@@ -582,11 +582,11 @@ fn truncated_quorum_refuses_a_blind_candidate() {
 
     // Slots 0 and 1 chosen everywhere.
     for (seq, b) in [(1u64, 10u8), (2, 20)] {
-        let _ = nodes[0].propose(entry(1, seq, b));
+        let _ = nodes[0].propose_entry(entry(1, seq, b));
         pump(&mut nodes, 0);
     }
     // Slot 2 chosen on the quorum {0, 1} only: drop everything addressed to node 2.
-    let _ = nodes[0].propose(entry(1, 3, 30));
+    let _ = nodes[0].propose_entry(entry(1, 3, 30));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, _| to != NodeId(2));
     assert_eq!(nodes[0].hard_state().chosen_index, Some(Slot(2)));
@@ -660,7 +660,7 @@ fn a_candidate_that_learns_a_higher_ballot_commit_closes_its_campaign() {
     // A `Commit` at `b'` arrives: some other proposer won `b'` with a quorum X
     // was not part of, and decided slot 0. X learns it as a *learner*: the
     // promise rises to `b'`, so the campaign at `b` is over.
-    x.step(commit(2, b_prime, 0, Command::Control(Control::Noop)));
+    x.step(commit(2, b_prime, 0, Command::Noop));
     let _ = drain(&mut x);
     assert_eq!(
         x.hard_state().max_promised_ballot,
@@ -845,7 +845,7 @@ fn campaign_above_an_overwrite_reads_both_values() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     // Slot 0 reaches the leader alone: every `Accept` is lost.
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |_, msg| {
         !matches!(msg, Message::Accept { .. })
@@ -860,7 +860,7 @@ fn campaign_above_an_overwrite_reads_both_values() {
         NodeRole::Leader,
         "node 1 won without node 0"
     );
-    nodes[1].propose(entry(2, 1, 20));
+    nodes[1].propose_entry(entry(2, 1, 20));
     let q = drain(&mut nodes[1]);
     let overwrite = q
         .iter()

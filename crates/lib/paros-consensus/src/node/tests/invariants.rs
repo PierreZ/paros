@@ -58,10 +58,10 @@ fn a_higher_ballot_accept_replaces_a_stale_command() {
     let mut n = node(0, &[0, 1, 2]);
     n.step(accept(1, ballot(1, 1), 0, ucmd(1, 1, 10)));
     drain(&mut n);
-    n.step(accept(2, ballot(2, 2), 0, Command::Control(Control::Noop)));
+    n.step(accept(2, ballot(2, 2), 0, Command::Noop));
     assert_eq!(
         n.acceptor().records()[&Slot(0)],
-        (ballot(2, 2), Command::Control(Control::Noop))
+        (ballot(2, 2), Command::Noop)
     );
 }
 
@@ -121,7 +121,7 @@ fn a_duplicate_decision_with_the_same_value_is_idempotent() {
 #[should_panic(expected = "a decision at the open round's ballot carries the round's command")]
 fn a_decision_contradicting_the_open_round_trips_the_leader() {
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     drain(&mut nodes[0]);
     let b = nodes[0].ballot();
     nodes[0].step(commit(1, b, 3, ucmd(9, 9, 99)));
@@ -391,7 +391,7 @@ fn a_sealed_state_with_its_first_position_past_its_next_refuses_to_boot() {
 fn a_follower_with_an_in_flight_round_trips_the_node() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    let _ = nodes[0].propose(entry(1, 1, 10));
+    let _ = nodes[0].propose_entry(entry(1, 1, 10));
     assert!(!nodes[0].proposer.rounds().by_slot().is_empty());
     nodes[0].role = NodeRole::Follower;
     nodes[0].assert_invariants();
@@ -553,7 +553,7 @@ fn a_step_while_a_batch_flies_panics() {
 fn a_proposal_to_a_follower_in_flight_panics() {
     let mut n = node(0, &[0, 1, 2]);
     let _flight = n.ready().release();
-    let _ = n.propose(entry(1, 0, 7));
+    let _ = n.propose_entry(entry(1, 0, 7));
 }
 
 /// No batch is drained while an earlier one flies.

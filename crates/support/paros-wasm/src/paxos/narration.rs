@@ -725,10 +725,7 @@ fn sent_accepts(node: &str, sent: &Sent, system: QuorumSystem, out: &mut Vec<Nar
             acc
         });
     for (slot, (ballot, command, fan_out)) in accepts {
-        let noop = matches!(
-            command,
-            Command::Control(paros_consensus::journal::Control::Noop)
-        );
+        let noop = matches!(command, Command::Noop);
         if let Some(column) = system.column_of(slot.0.wrapping_add(ballot.round)) {
             let voters: Vec<NodeId> = sent
                 .iter()

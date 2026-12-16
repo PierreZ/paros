@@ -11,29 +11,41 @@
 //! shows, so CI runs it as a test.
 //!
 //! 1. Node 1 campaigns and wins: Phase 1, one time for the whole log.
-//! 2. A client becomes the writer of the journal with `SetLeader`.
+//! 2. A client becomes the writer of the journal with `SetLeader`; the
+//!    replica of the leader answers it.
 //! 3. The leader appends two records; each node serves them.
+//!
+//! A proposal is a batch of requests. Each request names its client and its
+//! request id: the replicas keep the last request of each client, so a copy
+//! of a request runs once.
 //! 4. Node 3 crashes, restarts from its disk, and catches up.
 
 use std::collections::{BTreeMap, VecDeque};
 
 use paros::consensus::contract::MemStorage;
-use paros::consensus::journal::{Control, Entry, JournalId, LeaderUuid, Outcome, Seq};
+use paros::consensus::contract::Reply;
+use paros::consensus::journal::{
+    ClientId, Control, Entry, JournalId, LeaderUuid, Op, Outcome, Request, RequestId, Seq,
+};
 use paros::consensus::node::ProposeResult;
 use paros::consensus::replica::LogRead;
 use paros::consensus::{ColocatedNode, Config, Limits, Message, NodeId, Slot, Value};
 
 const NODES: [NodeId; 3] = [NodeId(1), NodeId(2), NodeId(3)];
 const WRITER: LeaderUuid = LeaderUuid(0xA11CE);
+const CLIENT: ClientId = ClientId(1);
 /// The most batches that one pump drains before the example calls it a bug.
 const BUDGET: usize = 1_000;
 
-/// The nodes, their disks, the wire and what each node learned.
+/// The nodes, their disks, the wire, what each node learned and the
+/// replies of the client.
 struct Cluster {
     disks: BTreeMap<NodeId, MemStorage>,
     nodes: BTreeMap<NodeId, ColocatedNode>,
     wire: VecDeque<(NodeId, Message)>,
-    learned: BTreeMap<NodeId, BTreeMap<Slot, Outcome>>,
+    learned: BTreeMap<NodeId, BTreeMap<Slot, Vec<Outcome>>>,
+    replies: BTreeMap<RequestId, Reply>,
+    next_request: u64,
 }
 
 impl Cluster {
@@ -43,6 +55,8 @@ impl Cluster {
             nodes: BTreeMap::new(),
             wire: VecDeque::new(),
             learned: BTreeMap::new(),
+            replies: BTreeMap::new(),
+            next_request: 0,
         };
         for id in NODES {
             let config = Config::new(id, JournalId::UNSET).with_peers(NODES);
@@ -88,7 +102,14 @@ impl Cluster {
             }
             let learned = self.learned.entry(id).or_default();
             for committed in ready.committed() {
-                learned.insert(committed.slot, committed.outcome.clone());
+                learned.insert(committed.slot, committed.outcomes.clone());
+            }
+            // The replica of the leader answers the clients: a plain
+            // deployment has no replica tier and no unbatcher.
+            for batch in ready.results() {
+                for reply in &batch.replies {
+                    self.replies.insert(reply.id, reply.clone());
+                }
             }
             ready.advance();
             node.advance_recovery();
@@ -122,6 +143,16 @@ impl Cluster {
             }
         }
         self.settle();
+    }
+
+    /// A batch of one request of the client, with a new request id.
+    fn request(&mut self, op: Op) -> Vec<Request> {
+        self.next_request += 1;
+        vec![Request {
+            client: CLIENT,
+            id: RequestId(self.next_request),
+            op,
+        }]
     }
 
     fn propose(&mut self, result: ProposeResult) -> Slot {
@@ -159,15 +190,20 @@ fn main() {
     println!("   node 1 leads at ballot {}", cluster.node(n1).ballot());
 
     println!("== 2. a client becomes the writer");
-    let result = cluster.node(n1).propose_control(Control::SetLeader {
+    let batch = cluster.request(Op::Control(Control::SetLeader {
         new: WRITER,
         old: None,
-    });
+    }));
+    let id = batch[0].id;
+    let result = cluster.node(n1).propose(batch);
     let slot = cluster.propose(result);
+    let reply = &cluster.replies[&id];
+    assert_eq!(reply.slot, slot);
     assert!(matches!(
-        cluster.learned[&n1].get(&slot),
-        Some(Outcome::Leader(view)) if view.leader == Some(WRITER)
+        &reply.outcome,
+        Outcome::Leader(view) if view.leader == Some(WRITER)
     ));
+    println!("   the replica of node 1 answers request {}", id.0);
 
     println!("== 3. two records");
     for (seq, text) in [(0, "alpha"), (1, "bravo")] {
@@ -176,15 +212,19 @@ fn main() {
             seq: Seq(seq),
             records: vec![Value::from(text.as_bytes().to_vec())],
         };
-        let result = cluster.node(n1).propose(entry);
+        let batch = cluster.request(Op::Write(entry));
+        let result = cluster.node(n1).propose(batch);
         let slot = cluster.propose(result);
         for id in NODES {
             assert_eq!(
-                cluster.learned[&id].get(&slot),
-                Some(&Outcome::Accepted {
-                    seq: Seq(seq),
-                    count: 1
-                }),
+                cluster.learned[&id].get(&slot).map(Vec::as_slice),
+                Some(
+                    [Outcome::Accepted {
+                        seq: Seq(seq),
+                        count: 1
+                    }]
+                    .as_slice()
+                ),
                 "node {id} judged slot {slot} as the leader did"
             );
         }
@@ -201,7 +241,8 @@ fn main() {
         seq: Seq(2),
         records: vec![Value::from(b"charlie".to_vec())],
     };
-    let result = cluster.node(n1).propose(entry);
+    let batch = cluster.request(Op::Write(entry));
+    let result = cluster.node(n1).propose(batch);
     cluster.propose(result);
     cluster.restart(n3);
     assert_eq!(cluster.journal(n3), ["alpha", "bravo"]);

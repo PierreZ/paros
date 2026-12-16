@@ -171,7 +171,7 @@ fn entry(client: u64, seq: u64, b: u8) -> Entry {
 
 /// A client [`Command`] wrapping [`entry`], the common per-slot value in tests.
 fn ucmd(client: u64, seq: u64, b: u8) -> Command {
-    Command::Write(entry(client, seq, b))
+    crate::test_support::write_command(entry(client, seq, b))
 }
 
 fn ballot(round: u64, node: u64) -> Ballot {
@@ -219,7 +219,7 @@ fn drain_with<'n, T>(
 /// no client value and reads back as `None`).
 fn chosen_at(n: &ColocatedNode, slot: u64) -> Option<Value> {
     n.chosen_at(Slot(slot))
-        .and_then(Command::write)
+        .and_then(crate::test_support::only_write)
         .map(|e| e.records[0].clone())
 }
 
@@ -324,7 +324,7 @@ fn cluster_with_three_chosen() -> [ColocatedNode; 3] {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
-        let _ = nodes[0].propose(entry(1, seq, b));
+        let _ = nodes[0].propose_entry(entry(1, seq, b));
         pump(&mut nodes, 0);
     }
     nodes

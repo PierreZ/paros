@@ -372,7 +372,7 @@ fn the_compartmentalized_page_moves_the_work_off_the_leader() {
         before.iter().all(|lane| lane.starts_with('n')),
         "{before:?}"
     );
-    // Two writers, one slot.
+    // Two writers, one slot: a batch of two requests.
     let batcher = run(&trace, "batcher");
     assert_eq!(
         batcher
@@ -384,7 +384,7 @@ fn the_compartmentalized_page_moves_the_work_off_the_leader() {
     );
     assert_eq!(
         batcher.steps.last().expect("steps").chosen,
-        ["slot 0 = alpha, bravo"]
+        ["slot 0 = alpha; bravo"]
     );
     // A read on a replica, served with no leader.
     let read = run(&trace, "read");

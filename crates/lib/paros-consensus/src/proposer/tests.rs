@@ -11,7 +11,7 @@ fn ballot(round: u64, node: u64) -> Ballot {
 }
 
 fn cmd(seq: u64) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(1),
         seq: Seq(seq),
         records: vec![Value::from(seq.to_le_bytes().to_vec())],

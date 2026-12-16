@@ -198,6 +198,32 @@ impl ColocatedNode {
         );
     }
 
+    /// Answer the clients of the slots the walk applied past `walked` (an
+    /// index into the batch's applied entries), Compartmentalized Paxos
+    /// §3.3: on a deployment with no replica tier, the leader's own
+    /// replica answers; with a replica tier, the replica `slot %
+    /// replica_count` does ([`crate::ReplicaNode`]), and a node answers
+    /// nobody. A deposed leader that still answers, or a new one that does
+    /// not yet, costs a duplicate or a re-send: the client table makes
+    /// either safe.
+    fn answer_clients(&mut self, walked: usize) {
+        if self.role != NodeRole::Leader || self.belief.config().replica_count() > 0 {
+            return;
+        }
+        let unbatchers = self.config.unbatcher_count;
+        let before = self.pending_results.len();
+        for committed in &self.replica.committed()[walked..] {
+            if let Some(batch) = self.unbatcher_turn.batch(committed, unbatchers) {
+                self.pending_results.push(batch);
+            }
+        }
+        probe!(
+            sometimes,
+            self.pending_results.len() > before,
+            "reply: a leader's colocated replica answers clients"
+        );
+    }
+
     /// Walk the contiguous chosen prefix forward
     /// ([`crate::replica::Replica::advance`]), then apply what the walk
     /// decided: the truncation a `Truncate` control command ordered (lazily,
@@ -209,12 +235,14 @@ impl ColocatedNode {
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all, fields(node = self.config.id.0)))]
     pub(super) fn advance_chosen_index(&mut self) {
         let chosen = self.replica.chosen_index();
+        let walked = self.replica.committed().len();
         // A faulty record inside the chosen prefix is a hole in the journal
         // fold: the replica holds the walk until it heals (catch-up pulled
         // by `tick_repair`, a trim-point jump, or this node's own election).
         let truncate_up_to = self
             .replica
             .advance(&self.acceptor, &mut self.pending_writes);
+        self.answer_clients(walked);
         if let Some(up_to) = truncate_up_to {
             self.compact(up_to);
         }

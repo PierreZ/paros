@@ -15,7 +15,7 @@ fn follower_resets_election_clock_on_leader_traffic() {
         NodeRole::Follower,
         "two ticks is under the timeout"
     );
-    let r = nodes[0].propose(entry(1, 1, 9));
+    let r = nodes[0].propose_entry(entry(1, 1, 9));
     assert!(matches!(r, ProposeResult::Accepted(_)));
     pump(&mut nodes, 0);
     nodes[1].tick();
@@ -69,7 +69,7 @@ fn a_leader_without_an_ack_quorum_steps_down_after_its_window() {
 fn demotion_tick_with_late_accepted(late: Option<u64>) -> u64 {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
-    let r = nodes[0].propose(entry(1, 1, 9));
+    let r = nodes[0].propose_entry(entry(1, 1, 9));
     assert!(matches!(r, ProposeResult::Accepted(_)));
     // The Accept reaches node 1 only; its Accepted is held in flight.
     let accept = drain(&mut nodes[0])
@@ -154,7 +154,7 @@ fn voluntary_step_down_resigns_and_drops_the_volatile_leadership_state() {
     let promise_before = nodes[0].hard_state().max_promised_ballot;
     let ballot_before = nodes[0].ballot();
 
-    nodes[0].propose(entry(9, 1, 90));
+    nodes[0].propose_entry(entry(9, 1, 90));
     let _ = drain(&mut nodes[0]);
     // Snapshot the log *after* the proposal self-accepted into slot 3: that
     // accept is durable and must survive the resignation too.
@@ -219,11 +219,11 @@ fn a_lost_accept_heals_by_a_new_round_not_a_re_send() {
     make_leader(&mut nodes, 0);
 
     // Slot 0: healthy.
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     pump(&mut nodes, 0);
 
     // Slot 1: every `Accept` is lost, so the round is pending on the leader alone.
-    nodes[0].propose(entry(1, 2, 20));
+    nodes[0].propose_entry(entry(1, 2, 20));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |_, msg| {
         !matches!(msg, Message::Accept { .. })
@@ -278,16 +278,16 @@ fn a_step_down_makes_a_never_re_sent_hole_permanent_until_the_noop_fill() {
     // 2 decides normally, and then the leader resigns (also safe). The volatile
     // `proposer` map goes with the leadership, so nothing will ever re-propose
     // slot 1 — and a promise quorum that never saw it steps clean over it. The
-    // `Control::Noop` gap fill is the only thing that closes it.
+    // `Command::Noop` gap fill is the only thing that closes it.
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
 
     // Slot 0: healthy.
-    nodes[0].propose(entry(1, 1, 10));
+    nodes[0].propose_entry(entry(1, 1, 10));
     pump(&mut nodes, 0);
 
     // Slot 1: its `Accept`s are lost and the driver never re-sends it.
-    nodes[0].propose(entry(1, 2, 20));
+    nodes[0].propose_entry(entry(1, 2, 20));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |_, msg| {
         !matches!(msg, Message::Accept { .. })
@@ -295,7 +295,7 @@ fn a_step_down_makes_a_never_re_sent_hole_permanent_until_the_noop_fill() {
 
     // Slot 2: reaches node 1, so the {0,1} quorum decides it — an *undecided* slot
     // now sits below a *decided* one.
-    nodes[0].propose(entry(1, 3, 30));
+    nodes[0].propose_entry(entry(1, 3, 30));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, msg| {
         !(matches!(msg, Message::Accept { .. }) && to == NodeId(2))

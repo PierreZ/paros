@@ -81,7 +81,7 @@ fn accept_repairs_a_faulty_slot_in_place() {
     // Rot an *unchosen* accepted slot: reboot a follower that accepted slot 3
     // but never learned it chosen.
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[0]);
     // Deliver the Accept to node 1 but drop its ack and the commit, so node 1
     // holds an accepted-but-unchosen record at slot 3.
@@ -112,7 +112,7 @@ fn full_none_quorum_noop_fills_over_an_excluded_faulty_reporter() {
     // Node 1 holds a faulty record at slot 3 (accepted from a deposed leader,
     // never chosen anywhere); nodes 0 and 2 have nothing at slot 3.
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, m| keep_slot3_undecided(to, m, true));
     let mut storage = MemStorage::from_node(&nodes[1]);
@@ -132,7 +132,7 @@ fn full_none_quorum_noop_fills_over_an_excluded_faulty_reporter() {
     pump(&mut nodes, 2);
     assert_eq!(
         nodes[2].chosen_at(Slot(3)),
-        Some(&Command::Control(Control::Noop)),
+        Some(&Command::Noop),
         "the faulty-but-uncommitted slot was decided as a no-op"
     );
     // The repaired follower's copy was overwritten by the decided Noop.
@@ -145,7 +145,7 @@ fn full_none_quorum_noop_fills_over_an_excluded_faulty_reporter() {
 #[test]
 fn blocked_slot_waits_then_resolves_case1_from_a_straggler() {
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[0]);
     // Only node 1 accepts slot 3; the round never completes.
     deliver_filtered(&mut nodes, q, |to, m| keep_slot3_undecided(to, m, true));
@@ -193,7 +193,7 @@ fn blocked_slot_waits_then_resolves_case1_from_a_straggler() {
 #[test]
 fn blocked_slot_waits_then_resolves_case2_from_a_straggler() {
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[0]);
     // No `Accept` leaves: node 0's own record is the only copy of slot 3.
     deliver_filtered(&mut nodes, q, |_, m| {
@@ -219,7 +219,7 @@ fn blocked_slot_waits_then_resolves_case2_from_a_straggler() {
     assert_eq!(nodes[0].counters().blocked_repairs, 0, "the probe closed");
     assert_eq!(
         nodes[0].chosen_at(Slot(3)),
-        Some(&Command::Control(Control::Noop)),
+        Some(&Command::Noop),
         "a quorum of none decides the slot a no-op"
     );
     let crate::node::RepairCounters { case1, case2, .. } = nodes[0].counters().repair;
@@ -233,7 +233,7 @@ fn blocked_slot_waits_then_resolves_case2_from_a_straggler() {
 #[test]
 fn recovery_timeout_steps_the_leader_down() {
     let mut nodes = cluster_with_three_chosen();
-    let _ = nodes[0].propose(entry(1, 4, 40));
+    let _ = nodes[0].propose_entry(entry(1, 4, 40));
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, m| keep_slot3_undecided(to, m, true));
     let mut s0 = MemStorage::from_node(&nodes[0]);
@@ -531,7 +531,7 @@ fn ctrl_5_1_1_mixed_epoch_three_decisions_in_one_election() {
     for n in &nodes {
         assert_eq!(
             n.chosen_at(Slot(1)),
-            Some(&Command::Control(Control::Noop)),
+            Some(&Command::Noop),
             "slot 1 decided as a no-op"
         );
     }

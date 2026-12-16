@@ -183,7 +183,7 @@ pub(super) struct ReplicaSite {
 impl ReplicaSite {
     pub(super) fn new(id: NodeId, config: Config, limits: Limits) -> Self {
         let disk = MemStorage::new(config);
-        let live = Some(ReplicaNode::new(&disk, limits));
+        let live = Some(ReplicaNode::new(super::replica_rank(id), &disk, limits));
         Self { id, disk, live }
     }
 }

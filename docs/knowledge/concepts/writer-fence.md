@@ -142,7 +142,9 @@ sequenceDiagram
   same idea, drawn by the client instead of a global number held in the database, so a writer can
   fence its own older writes by drawing a new one.
 - A **multi-writer** journal has no fence: an unfenced `Write` lands at apply, at-least-once
-  ([`02-data-plane.md` §2.4 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)). A call shaped for the other mode is `Outcome::WrongMode`.
+  ([`02-data-plane.md` §2.4 at 7c5f3ab](https://github.com/PierreZ/paros/blob/7c5f3ab/docs/architecture/02-data-plane.md)),
+  when its request names no client. A request that names its client runs once: the client table
+  answers a copy with the first outcome ([batchers](batchers.md)). A call shaped for the other mode is `Outcome::WrongMode`.
 - The mode is the leader value itself (decided by Pierre on 2026-11-20, #1274 (multi-writer mode
   through SetLeader(None) and expected_seq)): `SetLeader(None, old)` makes the journal
   multi-writer and `SetLeader(new, None)` single-writer again. The fold judges the position of a

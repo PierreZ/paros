@@ -12,7 +12,7 @@ fn ballot(round: u64) -> Ballot {
 }
 
 fn command(byte: u8) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(1),
         seq: Seq(u64::from(byte)),
         records: vec![Value::from(vec![byte])],
@@ -387,7 +387,7 @@ fn a_promise_page_budget_of_zero_is_a_programmer_error() {
 }
 
 fn sized(byte: u8, len: usize) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(1),
         seq: Seq(u64::from(byte)),
         records: vec![Value::from(vec![byte; len])],
@@ -423,7 +423,7 @@ fn the_retained_bytes_follow_every_record_written_and_dropped() {
     acceptor.record_accepted(
         Slot(3),
         ballot(2),
-        Command::Control(crate::journal::Control::Noop),
+        crate::journal::Command::Noop,
         &mut writes,
     );
     assert_eq!(

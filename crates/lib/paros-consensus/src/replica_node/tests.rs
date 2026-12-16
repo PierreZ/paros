@@ -30,7 +30,7 @@ fn config(id: u64) -> Config {
 }
 
 fn cmd(seq: u64) -> Command {
-    Command::Write(Entry {
+    crate::test_support::write_command(Entry {
         leader: LeaderUuid(1),
         seq: Seq(seq),
         records: vec![Value::from(vec![u8::try_from(seq).expect("small seq")])],
@@ -61,7 +61,14 @@ impl Tier {
                 .collect(),
             replicas: disks
                 .iter()
-                .map(|disk| ReplicaNode::new(disk, Limits::DEFAULT))
+                .enumerate()
+                .map(|(i, disk)| {
+                    ReplicaNode::new(
+                        crate::membership::ReplicaId(i as u64),
+                        disk,
+                        Limits::DEFAULT,
+                    )
+                })
                 .collect(),
             disks,
             applied: vec![Vec::new(); REPLICAS.len()],
@@ -166,7 +173,7 @@ impl Tier {
     /// A `Write` of one record at `seq` under leader uuid `leader` (`0`,
     /// the unset uuid, is refused at apply).
     fn write(&mut self, leader: u128, seq: u64, keep: impl Fn(NodeId, &Message) -> bool) {
-        let _ = self.nodes[0].propose(Entry {
+        let _ = self.nodes[0].propose_entry(Entry {
             leader: LeaderUuid(leader),
             seq: Seq(seq),
             records: vec![Value::from(vec![u8::try_from(seq).expect("small seq")])],
@@ -177,7 +184,7 @@ impl Tier {
 
     /// Client 1 claims the journal (generation 1) at the next slot.
     fn claim(&mut self, keep: impl Fn(NodeId, &Message) -> bool) {
-        let _ = self.nodes[0].propose_control(Control::SetLeader {
+        let _ = self.nodes[0].propose_anonymous_control(Control::SetLeader {
             new: LeaderUuid(1),
             old: None,
         });
@@ -352,7 +359,11 @@ fn a_replica_reboots_from_its_learned_records() {
     tier.propose(2, commit_to(10, 1));
     tier.propose(3, |_, _| true);
     assert_eq!(tier.applied_slots(0), vec![0]);
-    let rebooted = ReplicaNode::new(&tier.disks[0], Limits::DEFAULT);
+    let rebooted = ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &tier.disks[0],
+        Limits::DEFAULT,
+    );
     assert_eq!(
         tier.replicas[0].retained_bytes(),
         2,
@@ -397,7 +408,7 @@ fn a_replica_executes_a_decided_truncate_and_seals_its_journal_state() {
         );
     }
     let before = tier.replicas[0].retained_bytes();
-    let _ = tier.nodes[0].propose_control(Control::Truncate {
+    let _ = tier.nodes[0].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
         seen: Seq(u64::MAX),
@@ -432,7 +443,7 @@ fn a_replica_executes_a_decided_truncate_and_seals_its_journal_state() {
 fn held_bytes(replica: &ReplicaNode) -> u64 {
     replica
         .chosen_commands()
-        .filter_map(|(_, command)| command.write())
+        .filter_map(|(_, command)| crate::test_support::only_write(command))
         .flat_map(|entry| entry.records.iter())
         .map(|record| record.len() as u64)
         .sum()
@@ -448,7 +459,7 @@ fn a_replica_below_the_floor_jumps_to_the_trim_point() {
     for seq in 0..=2 {
         tier.write(1, seq, away);
     }
-    let _ = tier.nodes[0].propose_control(Control::Truncate {
+    let _ = tier.nodes[0].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
         seen: Seq(u64::MAX),
@@ -484,7 +495,11 @@ fn a_replica_below_the_floor_jumps_to_the_trim_point() {
 #[test]
 #[should_panic(expected = "a replica is never in the node pool")]
 fn a_replica_inside_the_pool_refuses_to_boot() {
-    let _ = ReplicaNode::new(&MemStorage::new(config(1)), Limits::DEFAULT);
+    let _ = ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &MemStorage::new(config(1)),
+        Limits::DEFAULT,
+    );
 }
 
 // ---- driver-facing helpers for a replica outside the `Tier` -----------------
@@ -567,12 +582,20 @@ fn matchmaker_replica() -> ReplicaNode {
         matchmakers: vec![MatchmakerId(0)],
         ..config(10)
     };
-    ReplicaNode::new(&MemStorage::new(config), Limits::DEFAULT)
+    ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &MemStorage::new(config),
+        Limits::DEFAULT,
+    )
 }
 
 /// A plain replica 10 with no chosen slot, under `limits`.
 fn plain_replica(limits: Limits) -> ReplicaNode {
-    ReplicaNode::new(&MemStorage::new(config(10)), limits)
+    ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &MemStorage::new(config(10)),
+        limits,
+    )
 }
 
 /// Open the read `ctx`, let `ticks` ticks pass, then let the whole row ack.
@@ -639,7 +662,11 @@ fn tier_with_a_rotted_replica() -> Tier {
     }
     assert_eq!(tier.applied_slots(0), vec![0, 1, 2]);
     tier.disks[0].rot(Slot(1));
-    tier.replicas[0] = ReplicaNode::new(&tier.disks[0], Limits::DEFAULT);
+    tier.replicas[0] = ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &tier.disks[0],
+        Limits::DEFAULT,
+    );
     tier.applied[0].clear();
     tier
 }
@@ -940,7 +967,7 @@ fn a_replica_serves_journal_reads_from_its_fold() {
     };
     assert_eq!(page.records, vec![value(1)], "the limit cuts the page");
     assert_eq!(page.next(), Seq(2));
-    let _ = tier.nodes[0].propose_control(Control::Truncate {
+    let _ = tier.nodes[0].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
         seen: Seq(u64::MAX),
@@ -980,7 +1007,7 @@ fn a_late_hole_fill_that_crosses_a_truncation_keeps_nothing_below_the_floor() {
             (Slot(s), (ballot, command))
         })
         .collect();
-    let _ = tier.nodes[0].propose_control(Control::Truncate {
+    let _ = tier.nodes[0].propose_anonymous_control(Control::Truncate {
         leader: LeaderUuid(1),
         up_to: Seq(2),
         seen: Seq(u64::MAX),
@@ -1052,7 +1079,11 @@ fn a_truncation_inside_the_first_write_keeps_that_write() {
         writer_mode: WriterMode::Multi,
         ..config(10)
     };
-    let mut replica = ReplicaNode::new(&MemStorage::new(config), Limits::DEFAULT);
+    let mut replica = ReplicaNode::new(
+        crate::membership::ReplicaId(0),
+        &MemStorage::new(config),
+        Limits::DEFAULT,
+    );
     let commit = |slot: u64, command: Command| Message::Commit {
         from: Party::Node(NodeId(0)),
         ballot: ballot(1),
@@ -1061,7 +1092,7 @@ fn a_truncation_inside_the_first_write_keeps_that_write() {
     };
     replica.step(commit(
         0,
-        Command::Write(Entry {
+        crate::test_support::write_command(Entry {
             leader: LeaderUuid(0),
             seq: Seq(0),
             records: vec![Value::from(vec![0]), Value::from(vec![1])],
@@ -1069,7 +1100,7 @@ fn a_truncation_inside_the_first_write_keeps_that_write() {
     ));
     replica.step(commit(
         1,
-        Command::Control(Control::Truncate {
+        crate::test_support::control_command(Control::Truncate {
             leader: LeaderUuid(0),
             up_to: Seq(1),
             seen: Seq(u64::MAX),
@@ -1155,6 +1186,7 @@ fn a_batch_of_writes_alone_is_not_empty() {
 fn a_small_apply_page_defers_the_walk_to_advance_recovery() {
     let disk = MemStorage::new(config(10));
     let mut replica = ReplicaNode::new(
+        crate::membership::ReplicaId(0),
         &disk,
         Limits {
             apply_page: 1,

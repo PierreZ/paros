@@ -45,7 +45,11 @@ fn a_plain_deployment_never_delegates() {
     let mut nodes = cluster::<3>();
     make_leader(&mut nodes, 0);
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 1, 1), None, Delegation::Auto),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 1, 1)),
+            None,
+            Delegation::Auto
+        ),
         ProposeResult::Accepted(Slot(0))
     ));
     assert!(
@@ -90,7 +94,7 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
         .proxy_of(Slot(0), ballot.round)
         .expect("a proxy deployment");
     assert!(matches!(
-        nodes[0].propose(entry(1, 1, 1)),
+        nodes[0].propose_entry(entry(1, 1, 1)),
         ProposeResult::Accepted(Slot(0))
     ));
     assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), p)]);
@@ -145,12 +149,20 @@ fn a_delegated_round_is_handed_to_the_proxy_and_closed_by_its_commit() {
 fn the_driver_may_name_the_proxy_or_run_the_round_colocated() {
     let mut nodes = proxied_cluster(3);
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 1, 1), None, Delegation::To(ProxyId(2))),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 1, 1)),
+            None,
+            Delegation::To(ProxyId(2))
+        ),
         ProposeResult::Accepted(Slot(0))
     ));
     assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), ProxyId(2))]);
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 2, 2), None, Delegation::Colocated),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 2, 2)),
+            None,
+            Delegation::Colocated
+        ),
         ProposeResult::Accepted(Slot(1))
     ));
     assert_eq!(nodes[0].delegated_rounds(), vec![(Slot(0), ProxyId(2))]);
@@ -168,7 +180,11 @@ fn the_driver_may_name_the_proxy_or_run_the_round_colocated() {
 #[should_panic(expected = "a delegated round names a proxy of the deployment")]
 fn naming_a_proxy_the_deployment_lacks_is_a_programmer_error() {
     let mut nodes = proxied_cluster(2);
-    let _ = nodes[0].propose_in(entry(1, 1, 1), None, Delegation::To(ProxyId(2)));
+    let _ = nodes[0].propose_in(
+        crate::test_support::one(entry(1, 1, 1)),
+        None,
+        Delegation::To(ProxyId(2)),
+    );
 }
 
 /// An election's recovery runs ordinary Phase-2 rounds, each through the
@@ -184,7 +200,7 @@ fn a_fresh_leaderships_recovery_is_delegated() {
         .acceptors()
         .proxy_of(Slot(0), ballot.round)
         .expect("a proxy deployment");
-    let _ = nodes[0].propose(entry(1, 1, 1));
+    let _ = nodes[0].propose_entry(entry(1, 1, 1));
     let delegation = raw(&mut nodes[0]);
     let mut proxy = ProxyLeader::new(p, nodes[0].config());
     for (_, m) in delegation {
@@ -243,7 +259,7 @@ fn a_fresh_leaderships_recovery_is_delegated() {
 fn an_acceptors_nack_of_a_delegated_round_deposes_the_leader() {
     let mut nodes = proxied_cluster(2);
     let ballot = nodes[0].ballot();
-    let _ = nodes[0].propose(entry(1, 1, 1));
+    let _ = nodes[0].propose_entry(entry(1, 1, 1));
     let _ = raw(&mut nodes[0]);
     // Node 2 promised a higher ballot.
     nodes[2].step(prepare(
@@ -285,7 +301,11 @@ fn an_open_repair_probe_delegates_new_rounds() {
     let mut nodes = proxied_cluster(2);
     // Slot 0 reaches node 1 only, and is never decided.
     assert!(matches!(
-        nodes[0].propose_in(entry(1, 1, 1), None, Delegation::Colocated),
+        nodes[0].propose_in(
+            crate::test_support::one(entry(1, 1, 1)),
+            None,
+            Delegation::Colocated
+        ),
         ProposeResult::Accepted(Slot(0))
     ));
     let q = drain(&mut nodes[0]);
@@ -306,9 +326,11 @@ fn an_open_repair_probe_delegates_new_rounds() {
     assert_eq!(nodes[0].counters().blocked_repairs, 1);
     nodes[0].set_election_timeout(NO_CHECK_QUORUM);
 
-    let ProposeResult::Accepted(slot) =
-        nodes[0].propose_in(entry(1, 2, 2), None, Delegation::To(ProxyId(0)))
-    else {
+    let ProposeResult::Accepted(slot) = nodes[0].propose_in(
+        crate::test_support::one(entry(1, 2, 2)),
+        None,
+        Delegation::To(ProxyId(0)),
+    ) else {
         panic!("the leader admits the proposal");
     };
     assert!(nodes[0].delegated_rounds().contains(&(slot, ProxyId(0))));
@@ -332,7 +354,7 @@ fn a_commit_at_an_older_ballot_closes_the_round_that_proposes_the_slot_again() {
     make_leader(&mut nodes, 0);
     let old = nodes[0].ballot();
     assert!(matches!(
-        nodes[0].propose(entry(1, 1, 1)),
+        nodes[0].propose_entry(entry(1, 1, 1)),
         ProposeResult::Accepted(Slot(0))
     ));
     // Nodes 0 and 1 choose slot 0 at the old ballot; every vote and every
@@ -401,11 +423,19 @@ fn a_leaders_beat_reaches_each_proxy() {
 fn a_round_inside_the_leaders_chosen_prefix_runs_colocated() {
     let mut nodes = proxied_cluster(2);
     for (seq, b) in [(1u64, 10u8), (2, 20), (3, 30)] {
-        let _ = nodes[0].propose_in(entry(1, seq, b), None, Delegation::Colocated);
+        let _ = nodes[0].propose_in(
+            crate::test_support::one(entry(1, seq, b)),
+            None,
+            Delegation::Colocated,
+        );
         pump(&mut nodes, 0);
     }
     // Slot 3 is chosen by nodes 0 and 1 only: node 2 never sees it.
-    let _ = nodes[0].propose_in(entry(1, 4, 40), None, Delegation::Colocated);
+    let _ = nodes[0].propose_in(
+        crate::test_support::one(entry(1, 4, 40)),
+        None,
+        Delegation::Colocated,
+    );
     let q = drain(&mut nodes[0]);
     deliver_filtered(&mut nodes, q, |to, m| match m {
         Message::Accept { .. } => to != NodeId(2),
